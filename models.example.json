@@ -1,0 +1,117 @@
+{
+  "llama_server": "C:/path/to/llama.cpp/llama-server.exe",
+  "base_args": [
+    "-ngl",
+    "auto",
+    "--fit",
+    "on",
+    "--fit-target",
+    "1024",
+    "--load-mode",
+    "none",
+    "-np",
+    "1",
+    "-fa",
+    "on",
+    "-ctk",
+    "q8_0",
+    "-ctv",
+    "q8_0",
+    "-t",
+    "6",
+    "--jinja"
+  ],
+  "prefill_fractions": [
+    0.25,
+    0.5,
+    0.8
+  ],
+  "load_timeout_s": 600,
+  "models": {
+    "stagai": {
+      "path": "C:/path/to/models/stagai/StagAI-CyberSecurity-26B-A4B-v2-VLM-GGUF-IQ4_NL.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024"
+      ],
+      "ctx": [
+        16384,
+        32768
+      ]
+    },
+    "qwen36": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024"
+      ],
+      "ctx": [
+        16384,
+        32768,
+        65536
+      ]
+    },
+    "qwen36-nothink": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+      "args": [
+        "--reasoning-budget",
+        "0"
+      ],
+      "ctx": [
+        32768
+      ]
+    },
+    "qwen36-ub4096": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024",
+        "-b",
+        "4096",
+        "-ub",
+        "4096"
+      ],
+      "ctx": [
+        32768
+      ]
+    },
+    "qwen36-launch": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024",
+        "-b",
+        "4096",
+        "-ub",
+        "4096"
+      ],
+      "ctx": [
+        65536
+      ]
+    },
+    "qwen36-q4km-launch": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024",
+        "-b",
+        "4096",
+        "-ub",
+        "4096"
+      ],
+      "ctx": [
+        65536
+      ]
+    },
+    "qwen36-q4km": {
+      "path": "C:/path/to/models/qwen36/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024"
+      ],
+      "ctx": [
+        65536
+      ]
+    }
+  }
+}
