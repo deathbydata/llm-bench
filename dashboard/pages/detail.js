@@ -1,0 +1,113 @@
+'use strict';
+/* page module: registers itself with the router in app.js (see Bench.register) */
+(function (B) {
+  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
+
+  function renderTranscript(d) {
+    const out = h('div', {});
+    if (d.error) out.appendChild(h('p', {}, h('span', { class: 'badge err' }, 'error'), ' ', d.error));
+    (d.turns || []).forEach((t) => {
+      const calls = t.calls || [];
+      out.appendChild(h('details', { class: 'turn' },
+        h('summary', {}, 'Turn ' + t.turn + ' - prompt ' + (t.prompt_tokens ?? '?') + ' tok, generated ' + (t.gen_tokens ?? '?') + ' tok, ' + calls.length + ' tool call' + (calls.length === 1 ? '' : 's')),
+        t.reasoning ? h('details', {}, h('summary', {}, 'reasoning (' + String(t.reasoning).length + ' chars)'), pre(String(t.reasoning))) : null,
+        t.content ? [h('div', { class: 'meta' }, 'content'), pre(String(t.content))] : null,
+        calls.map((c) => h('details', {}, h('summary', {}, (c.valid === false ? 'INVALID ' : '') + c.name + '(' + trunc(c.arguments ?? '', 120) + ') - result ' + String(c.result ?? '').length + ' chars'),
+          h('div', { class: 'meta' }, 'arguments'), pre(valText(c.arguments ?? '')), h('div', { class: 'meta' }, 'result'), pre(trunc(valText(c.result ?? ''), 6000))))));
+    });
+    out.appendChild(h('h3', {}, 'Final answer'));
+    out.appendChild(pre(d.final ? valText(d.final) : '(none)'));
+    return out;
+  }
+  function renderCases(d) {
+    const sets = Object.keys(d.sets || {});
+    if (!sets.length) return h('p', {}, 'No code-review cases recorded.');
+    return h('div', {}, sets.map((name) => {
+      const s = d.sets[name], cases = Object.keys(s.cases || {});
+      const errs = Object.entries(s.errors || {});
+      return h('div', {}, h('h3', {}, name.toUpperCase() + ' set (' + cases.length + ' cases)'),
+        errs.length ? h('p', {}, h('span', { class: 'badge err' }, 'errors'), ' ', errs.map(([k, v]) => k + ': ' + valText(v)).join('; ')) : null,
+        h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Case', 'File', 'Lang', 'Variant', 'Expected', 'Outcome', 'Model findings'].map((x) => h('th', {}, x)))),
+          h('tbody', {}, cases.map((id) => { const c = s.cases[id];
+            const fs = (c.findings || []).map((f) => (f.cwe ? 'CWE-' + f.cwe + ' ' : '') + (f.type ? f.type + ' ' : '') + (f.line ? 'L' + f.line + ': ' : '') + trunc(f.description || '', 160));
+            const bad = ['false-positive', 'missed', 'parse-fail', 'wrong-finding'].includes(c.outcome);
+            return h('tr', { class: bad ? 'err' : '' }, h('td', {}, id), h('td', { class: 'wrap mono' }, c.file || ''), h('td', {}, c.lang || ''), h('td', { class: 'wrap' }, c.variant || ''),
+              h('td', {}, c.expected), h('td', {}, h('b', {}, c.outcome)),
+              h('td', { class: 'wrap' }, fs.length ? fs.map((x) => h('div', {}, x)) : h('span', { class: 'dim' }, 'no findings'),
+                h('details', {}, h('summary', {}, 'raw answer'), pre(String(c.raw_answer ?? '')))));
+          })))));
+    }));
+  }
+  function viewDetail() {
+    if (!S.run) return emptyState('Click a run time in the Runs tab to see its details.');
+    const out = h('div', {}, h('p', { class: 'dim' }, 'Loading ' + S.run + '...'));
+    getJSON('/api/run/' + encodeURIComponent(S.run)).then((d) => { out.textContent = ''; out.appendChild(buildDetail(d.row, d.details)); })
+      .catch((e) => { out.textContent = ''; out.appendChild(emptyState('Run not found (' + S.run + '). ' + (e.message || ''))); });
+    return out;
+  }
+  function buildDetail(r, details) {
+    const out = h('div', {});
+    out.appendChild(h('h2', {}, r.model + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r)));
+    out.appendChild(h('p', {}, h('button', { class: 'btn', type: 'button', on: { click: () => { S.sel = S.sel.includes(r.id) ? S.sel : S.sel.concat([r.id]).slice(-6); update(); } } }, 'Add to comparison'), ' ',
+      h('span', { class: 'meta' }, 'id ' + r.id + ' - file ' + r.file)));
+    if (r.error) out.appendChild(h('div', {}, h('h3', {}, 'Error'), pre(String(r.error))));
+    out.appendChild(h('h3', {}, 'Configuration'));
+    out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Temperature', r.temperature ?? ''], ['Seed', r.seed ?? ''],
+      ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
+      .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
+    // metrics by module
+    const shown = new Set(['id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb']);
+    const numeric = S.metrics.filter((m) => num(r, m.key) !== undefined && m.module !== 'system');
+    const byMod = new Map();
+    for (const m of numeric) { if (!byMod.has(m.module)) byMod.set(m.module, []); byMod.get(m.module).push(m); shown.add(m.key); }
+    const others = new Map();
+    for (const k of Object.keys(r)) {
+      if (shown.has(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total') continue;
+      const mod = k.includes('_') ? k.split('_', 1)[0] : 'other';
+      if (!others.has(mod)) others.set(mod, []); others.get(mod).push(k);
+    }
+    const allMods = [...new Set([...byMod.keys(), ...others.keys()])].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
+    out.appendChild(h('h2', {}, 'Results by module'));
+    if (!allMods.length) out.appendChild(emptyState('No module results in this row.'));
+    for (const mod of allMods) {
+      const rowsEl = (byMod.get(mod) || []).map((m) => h('tr', {}, h('td', {}, m.label), h('td', { class: 'num' }, fmt(m.key, num(r, m.key)) + (m.max && !isBool(m.key) && m.max !== 1 ? ' / ' + m.max : '')), h('td', { class: 'dim mono' }, m.key)));
+      out.appendChild(h('h3', {}, modLabel(mod) + (r.module_status && r.module_status[mod] ? ' - ' + r.module_status[mod] : '')));
+      if (rowsEl.length) out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, rowsEl))));
+      for (const k of (others.get(mod) || [])) {
+        const v = r[k], t = valText(v);
+        out.appendChild(h('details', {}, h('summary', {}, k + (Array.isArray(v) ? ' (' + v.length + ' items)' : typeof v === 'string' ? ' (' + v.length + ' chars)' : '')), pre(t)));
+      }
+      if (mod === 'prefill' && (r.prefill || []).length) {
+        out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Fill', 'Prompt tokens', 'Prefill tok/s', 'Gen tok/s', 'Recall', 'Answer'].map((x) => h('th', {}, x)))),
+          h('tbody', {}, r.prefill.map((p) => h('tr', {}, h('td', {}, Math.round((p.frac || 0) * 100) + '%'), h('td', { class: 'num' }, p.prompt_n ?? ''), h('td', { class: 'num' }, p.pp_tps ?? ''), h('td', { class: 'num' }, p.gen_tps ?? ''), h('td', {}, p.recall ? 'yes' : 'no'), h('td', {}, String(p.answer ?? ''))))))));
+      }
+      if (!byMod.has(mod) && !(others.get(mod) || []).length) out.appendChild(h('p', { class: 'note' }, 'Not run. ' + (HINT[mod] ? 'Run ' + HINT[mod] : '')));
+    }
+    for (const m of ['hard', 'sast', 'sqli', 'xss', 'scan']) {
+      if (!allMods.includes(m) && modsOf(r).length) out.appendChild(h('p', { class: 'note' }, modLabel(m) + ': no results in this row. Run ' + hintFor(m)));
+    }
+    // system
+    out.appendChild(h('h2', {}, 'System state during this run'));
+    const sysm = S.metrics.filter((m) => m.module === 'system' && num(r, m.key) !== undefined);
+    if (sysm.length || r.ram_top_procs || r.ram_vm_mb) {
+      out.appendChild(kvList(sysm.map((m) => [m.label, fmt(m.key, num(r, m.key)) + (m.unit ? ' ' + m.unit : '')])
+        .concat(num(r, 'run_s') !== undefined ? [['Run time', fmt('run_s', num(r, 'run_s')) + ' s']] : [])));
+      if (r.ram_top_procs) out.appendChild(h('div', {}, h('h3', {}, 'Top processes by RAM'), h('ul', {}, r.ram_top_procs.map((p) => h('li', {}, String(p))))));
+      if (r.ram_vm_mb) out.appendChild(h('div', {}, h('h3', {}, 'Per-VM memory'), kvList(Object.entries(r.ram_vm_mb).map(([k, v]) => [k, v + ' MB']))));
+    } else out.appendChild(h('p', { class: 'note' }, 'No system information recorded for this run (older format).'));
+    // lazy details
+    const enc = encodeURIComponent(r.id);
+    if (details.includes('hard-board') || details.includes('hard-transcript')) out.appendChild(h('h2', {}, 'Hard investigation'));
+    if (details.includes('hard-board')) out.appendChild(lazy('Final board', async () => { const d = await getJSON('/api/detail/' + enc + '/hard-board'); return pre(d.text, 'board'); }, true));
+    if (details.includes('hard-transcript')) out.appendChild(lazy('Transcript, turn by turn', async () => renderTranscript(await getJSON('/api/detail/' + enc + '/hard-transcript')), false));
+    if (!details.includes('hard-board') && !details.includes('hard-transcript') && modsOf(r).includes('hard')) out.appendChild(h('p', { class: 'note' }, 'No hard board or transcript files for this run.'));
+    if (details.includes('code-cases')) { out.appendChild(h('h2', {}, 'Code review cases')); out.appendChild(lazy('Per-case results (sast / sqli / xss)', async () => renderCases(await getJSON('/api/detail/' + enc + '/code-cases')), true)); }
+    out.appendChild(h('h2', {}, 'Files'));
+    out.appendChild(details.includes('md-table') ? lazy('Run summary table (.md)', async () => pre((await getJSON('/api/detail/' + enc + '/md-table')).text), false) : h('p', { class: 'note' }, 'No .md table for this run.'));
+    out.appendChild(details.includes('log-tail') ? lazy('Server log, last 200 lines', async () => { const d = await getJSON('/api/detail/' + enc + '/log-tail'); return [h('p', { class: 'note' }, 'log size ' + d.file_bytes + ' bytes'), pre(d.lines.join('\n'))]; }, false) : h('p', { class: 'note' }, 'No server log for this run.'));
+    return out;
+  }
+
+
+  B.register({ id: 'detail', order: 9, group: '', code: 'RD', label: 'Run detail', parent: 'runs', view: viewDetail, needsRuns: true });
+})(window.Bench);

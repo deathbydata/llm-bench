@@ -1,0 +1,335 @@
+'use strict';
+/* LLM bench results dashboard.
+   All API data is untrusted text.  The DOM is built only with createElement / createElementNS /
+   textContent / a small allow-list of setAttribute names.  No HTML strings are ever parsed. */
+(function () {
+  // ------------------------------------------------------------------ DOM helpers
+  const SAFE_ATTRS = new Set(['class', 'id', 'type', 'title', 'colspan', 'for', 'name', 'aria-label',
+    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'placeholder', 'scope']);
+  function add(node, kids) {
+    for (const k of kids) {
+      if (k === null || k === undefined || k === false) continue;
+      if (Array.isArray(k)) add(node, k);
+      else if (k instanceof Node) node.appendChild(k);
+      else node.appendChild(document.createTextNode(String(k)));
+    }
+  }
+  function h(tag, props, ...kids) {
+    const n = document.createElement(tag);
+    for (const key in (props || {})) {
+      const v = props[key];
+      if (v === undefined || v === null || v === false) continue;
+      if (key === 'text') n.textContent = String(v);
+      else if (key === 'on') { for (const ev in v) n.addEventListener(ev, v[ev]); }
+      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') n[key] = v;
+      else if (SAFE_ATTRS.has(key)) n.setAttribute(key, String(v));
+      else throw new Error('attribute not allowed: ' + key);
+    }
+    add(n, kids);
+    return n;
+  }
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SVG_ATTRS = new Set(['x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'd', 'width', 'height', 'viewBox',
+    'class', 'text-anchor', 'role', 'aria-label', 'transform', 'dominant-baseline', 'points', 'preserveAspectRatio', 'pathLength']);
+  function sv(tag, props, ...kids) {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const key in (props || {})) {
+      const v = props[key];
+      if (v === undefined || v === null) continue;
+      if (key === 'text') n.textContent = String(v);
+      else if (SVG_ATTRS.has(key)) n.setAttribute(key, String(v));
+      else throw new Error('svg attribute not allowed: ' + key);
+    }
+    add(n, kids);
+    return n;
+  }
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'sast', 'sqli', 'xss', 'scan'];
+
+  // ------------------------------------------------------------------ state
+  const S = {
+    rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '',
+    tab: 'live', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
+    f: { model: '', ctx: '', mod: '', from: '', to: '', hide: false },
+    rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
+  };
+
+  function readHash() {
+    const p = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const list = (k) => (p.get(k) || '').split(',').filter(Boolean);
+    const tab = p.get('tab');
+    S.tab = pages.has(tab) ? tab : 'live';
+    S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';
+    S.sel = list('sel').slice(0, 6);
+    S.run = p.get('run') || '';
+    S.cfg = list('cfg');
+    S.met = list('met');
+    S.cx = list('cx');
+    S.split = p.get('split') !== '0';
+    S.f = { model: p.get('model') || '', ctx: p.get('ctx') || '', mod: p.get('mod') || '', from: p.get('from') || '',
+      to: p.get('to') || '', hide: p.get('hide') === '1' };
+    S.rs = p.get('rs') || 'ts'; S.rd = p.get('rd') === 'asc' ? 'asc' : 'desc';
+    S.cs = p.get('cs') || ''; S.cd = p.get('cd') === 'asc' ? 'asc' : 'desc';
+  }
+  function serialize() {
+    const p = new URLSearchParams();
+    p.set('tab', S.tab);
+    if (S.sel.length) p.set('sel', S.sel.join(','));
+    if (S.run) p.set('run', S.run);
+    if (S.lf) p.set('lf', S.lf);
+    if (S.rq) p.set('rq', S.rq);
+    if (S.cfg.length) p.set('cfg', S.cfg.join(','));
+    if (S.met.length) p.set('met', S.met.join(','));
+    if (S.cx.length) p.set('cx', S.cx.join(','));
+    if (!S.split) p.set('split', '0');
+    for (const k of ['model', 'ctx', 'mod', 'from', 'to']) if (S.f[k]) p.set(k, S.f[k]);
+    if (S.f.hide) p.set('hide', '1');
+    if (S.rs !== 'ts' || S.rd !== 'desc') { p.set('rs', S.rs); p.set('rd', S.rd); }
+    if (S.cs) { p.set('cs', S.cs); p.set('cd', S.cd); }
+    return '#' + p.toString();
+  }
+  function saveHash() { try { history.replaceState(null, '', serialize()); } catch (e) { /* ignore */ } }
+  function go(tab, extra) { // navigation that creates a history entry
+    S.tab = tab; Object.assign(S, extra || {});
+    location.hash = serialize();
+  }
+  function update() { saveHash(); render(); }
+
+  // ------------------------------------------------------------------ data helpers
+  function num(r, k) { const v = r[k]; return typeof v === 'number' && isFinite(v) ? v : (typeof v === 'boolean' ? +v : undefined); }
+  const boolCache = new Map();
+  function isBool(key) {
+    if (boolCache.has(key)) return boolCache.get(key);
+    let any = false, all = true;
+    for (const r of S.rows) { const v = num(r, key); if (v === undefined) continue; any = true; if (v !== 0 && v !== 1) { all = false; break; } }
+    const m = S.reg.get(key);
+    const frac = /(^|_)(f1|precision)$|^(sast|sqli|xss)_recall$/.test(key);
+    const res = any && all && !frac && !(m && m.unit && m.unit !== '');
+    boolCache.set(key, res); return res;
+  }
+  function fmt(key, v) {
+    if (v === undefined || v === null || v === '') return '';
+    if (isBool(key)) return v ? 'yes' : 'no';
+    const m = S.reg.get(key);
+    if (Number.isInteger(v)) return String(v);
+    if (m && m.max === 1) return v.toFixed(3);
+    const a = Math.abs(v);
+    return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2);
+  }
+  function mlabel(key) {
+    const m = S.reg.get(key); if (!m) return key;
+    return m.label + (m.unit ? ' (' + m.unit + ')' : '');
+  }
+  function modLabel(m) { return S.modules[m] || m; }
+  function modOrder(m) { const i = S.order.indexOf(m); return i < 0 ? (m === 'system' ? 50 : m === 'run' ? 60 : 70) : i; }
+  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : ''); }
+  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : ''); }
+  function cfgLabelKey(k) { const p = k.split('|'); return p[0] + ' @ ' + p[1] + (p[2] ? ' [' + p[2].slice(0, 7) + ']' : ''); }
+  function fmtTime(ts) { return (ts || '').replace('T', ' '); }
+  function trunc(s, n) { s = String(s); return s.length > n ? s.slice(0, n) + '...' : s; }
+  function cmp(a, b, dir) { // nulls last regardless of direction
+    const an = a === undefined || a === null || a === '', bn = b === undefined || b === null || b === '';
+    if (an && bn) return 0; if (an) return 1; if (bn) return -1;
+    const c = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
+    return dir === 'asc' ? c : -c;
+  }
+  function emptyState(msg, cmdText) {
+    return h('div', { class: 'empty' }, msg, cmdText ? [' ', h('code', {}, cmdText)] : null);
+  }
+  const HINT = {
+    gen: 'run-bench.cmd', prefill: 'run-bench.cmd', tools: 'run-bench.cmd', agent: 'run-bench.cmd',
+    hard: 'run-bench.cmd --tests hard', sast: 'run-bench.cmd --tests sast', sqli: 'run-bench.cmd --tests sqli',
+    xss: 'run-bench.cmd --tests xss', scan: 'run-bench.cmd --tests scan',
+  };
+  function hintFor(m) { return HINT[m] || ('run-bench.cmd --tests ' + m); }
+  function statusBadge(r) {
+    if (r.status === 'cancelled') return h('span', { class: 'badge cancelled' }, 'CANCELLED');
+    if (r.status === 'error') return h('span', { class: 'badge err', title: r.error }, 'ERROR');
+    return null;
+  }
+
+  // ------------------------------------------------------------------ loading
+  async function load() {
+    try {
+      const resp = await fetch('/api/runs', { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const d = await resp.json();
+      S.rows = d.rows.slice().sort((a, b) => cmp(a.ts, b.ts, 'desc') || cmp(a.id, b.id, 'desc'));
+      S.metrics = d.metrics; S.reg = new Map(d.metrics.map((m) => [m.key, m]));
+      S.modules = d.modules || {}; S.order = d.module_order || MODULE_ORDER_FALLBACK; S.dir = d.results_dir || '';
+      boolCache.clear(); S.error = ''; S.loaded = true;
+      $('status').textContent = S.rows.length + ' rows - updated ' + new Date().toLocaleTimeString();
+    } catch (e) { S.error = String(e && e.message || e); $('status').textContent = 'load failed'; }
+  }
+
+  function modsOf(r) { return r.modules || []; }
+  function configs(split) {
+    const m = new Map();
+    for (const r of S.rows) {
+      const k = cfgKey(r, split);
+      if (!m.has(k)) m.set(k, { key: k, label: cfgLabel(r, split), rows: [], ok: [] });
+      const c = m.get(k); c.rows.push(r); if (r.status === 'ok') c.ok.push(r);
+    }
+    return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }
+  async function getJSON(path) {
+    const resp = await fetch(path, { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + path);
+    return resp.json();
+  }
+  function lazy(summaryText, loader, open) {
+    const body = h('div', {}, h('span', { class: 'dim' }, 'Loading...'));
+    let done = false;
+    const d = h('details', { open: !!open }, h('summary', {}, summaryText), body);
+    const go1 = async () => {
+      if (done) return; done = true;
+      try { const out = await loader(); body.textContent = ''; add(body, [out]); }
+      catch (e) { body.textContent = 'Failed to load: ' + (e && e.message || e); }
+    };
+    d.addEventListener('toggle', () => { if (d.open) go1(); });
+    if (open) go1();
+    return d;
+  }
+  function pre(text, cls) { return h('pre', { class: cls || '' }, text); }
+  function kvList(pairs) { return h('dl', { class: 'kv' }, pairs.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])); }
+  function valText(v) { return typeof v === 'string' ? v : JSON.stringify(v, null, 1); }
+
+  // ------------------------------------------------------------------ live feed (shared by the live pages)
+  // Polls /api/live and /api/live/<id>?from=N every 2 s; calls cb(feed, changed).  Stops when the page is left.
+  function liveFeed(want, cb, ms) {
+    const f = { files: [], id: '', file: null, events: [], next: 0, err: '', loaded: false, activity: null, gpu: null };
+    let busy = false;
+    async function tick() {
+      if (busy) return; busy = true;
+      let changed = false;
+      try {
+        f.files = (await getJSON('/api/live')).files;
+        const w = want();
+        const pick = f.files.find((x) => x.id === w) || f.files.find((x) => x.active) || f.files[0] || null;
+        if ((pick ? pick.id : '') !== f.id) { f.id = pick ? pick.id : ''; f.events = []; f.next = 0; changed = true; }
+        f.file = pick;
+        let d = { events: [] };
+        do {
+          if (!f.id) break;
+          d = await getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + f.next);
+          if (d.events.length) { for (const e of d.events) f.events.push(e); f.next = d.next; changed = true; }
+        } while (d.events.length >= 2000);
+        f.activity = d.activity || null; f.gpu = d.gpu || null;     // only sent for an active run
+        f.err = ''; f.loaded = true;
+      } catch (e) { f.err = String(e && e.message || e); }
+      busy = false;
+      cb(f, changed);
+    }
+    tick();
+    const t = setInterval(tick, ms || 2000);
+    onLeave(() => clearInterval(t));
+    return f;
+  }
+  // long text clipped to n lines with an expand/collapse button; text is only ever set via textContent
+  function clipText(text, n) {
+    text = String(text == null ? '' : text);
+    const lines = text.split('\n');
+    const el = h('pre', { class: 'clip' }, lines.length > n ? lines.slice(0, n).join('\n') : text);
+    if (lines.length <= n) return el;
+    let open = false;
+    const btn = h('button', { class: 'link', type: 'button' }, 'expand (' + lines.length + ' lines)');
+    btn.addEventListener('click', () => { open = !open; el.textContent = open ? text : lines.slice(0, n).join('\n'); btn.textContent = open ? 'collapse' : 'expand (' + lines.length + ' lines)'; });
+    return h('div', {}, el, btn);
+  }
+  function msgNode(m, n) {
+    const calls = (m.tool_calls || []).map((c) => (c.function ? c.function.name + '(' + trunc(c.function.arguments || '', 160) + ')' : String(c.name || '')));
+    return h('div', { class: 'msg' }, h('div', { class: 'lbl' }, String(m.role || '?').toUpperCase() + (m.content_len ? ' (' + m.content_len + ' chars, clipped)' : '')),
+      m.content ? clipText(m.content, n || 12) : null, calls.length ? h('pre', { class: 'clip dim' }, calls.join('\n')) : null);
+  }
+  function mark(ok, near) { return near ? '[~]' : ok === undefined ? '[ ]' : ok ? '[x]' : '[!]'; }
+
+  // ------------------------------------------------------------------ control helper (shared by Launch and Query builder)
+  function splitArgs(s) {       // shell-like split (single and double quotes), mirrors python shlex for the simple cases
+    const out = []; let cur = '', has = false, q = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q) { if (c === q) q = ''; else if (c === '\\' && q === '"' && i + 1 < s.length) cur += s[++i]; else cur += c; }
+      else if (c === '"' || c === "'") { q = c; has = true; }
+      else if (/\s/.test(c)) { if (has || cur) { out.push(cur); cur = ''; has = false; } }
+      else cur += c;
+    }
+    if (has || cur) out.push(cur);
+    return out;
+  }
+  const quote = (a) => (/^[\w.,:=/+@%-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'");
+  const PROGS = ['llmbench', 'run-bench', 'run-bench.cmd', 'bench_fit', 'bench_fit.py'];
+  const ctl = {
+    token: '', splitArgs,
+    toCmd: (args) => ['llmbench'].concat(args.map(quote)).join(' '),
+    cmdArgs(s) { const a = splitArgs(s); if (a.length && PROGS.includes(a[0].toLowerCase())) a.shift(); return a; },
+    async api(path, body) {
+      const opt = body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Bench-Token': ctl.token }, body: JSON.stringify(body) };
+      const r = await fetch(path, opt); let j = null; try { j = await r.json(); } catch (e) { /* not JSON */ }
+      return { ok: r.ok, status: r.status, j: j || {} };
+    },
+    async info() { const r = await ctl.api('/api/control/info'); if (r.ok) ctl.token = r.j.token; return r; },
+    // reason a call cannot be started now ('' = it can); emptyMsg is returned last when there is nothing to run
+    why(info, emptyMsg) {
+      if (!info) return 'loading...';
+      if (!info.control) return 'read-only: restart with --control to launch runs';
+      if (info.active) return 'a call is running';
+      if (info.port_busy) return 'port 8090 is in use (a benchmark or llama-server is running)';
+      return emptyMsg || '';
+    },
+  };
+
+  // ------------------------------------------------------------------ router, nav, shell
+  const pages = new Map(), leave = [];
+  const GROUPS = ['OBSERVE', 'EVALUATE', 'CONTROL'];
+  function onLeave(fn) { leave.push(fn); }
+  function register(p) { pages.set(p.id, p); }
+  const $ = (id) => document.getElementById(id);
+  function navCollapsed() { try { return localStorage.getItem('nav') === 'collapsed'; } catch (e) { return false; } }
+  function applyNav() {
+    const c = navCollapsed();
+    $('shell').classList.toggle('nav-collapsed', c);
+    const b = $('navtoggle');
+    if (b) { b.setAttribute('aria-expanded', c ? 'false' : 'true'); b.setAttribute('aria-label', c ? 'Expand navigation' : 'Collapse navigation'); b.textContent = c ? '>>' : '<<'; }
+  }
+  function buildNav() {
+    const nav = $('nav'); nav.textContent = '';
+    const cur = S.tab === 'detail' ? 'runs' : S.tab;
+    nav.appendChild(h('div', { class: 'navtop' }, h('span', { class: 'brand' }, 'llm-bench ', h('span', { class: 'accent' }, '// ops')),
+      h('button', { id: 'navtoggle', class: 'navtoggle', type: 'button', 'aria-controls': 'nav', on: { click: () => { try { localStorage.setItem('nav', navCollapsed() ? 'open' : 'collapsed'); } catch (e) { /* ignore */ } applyNav(); } } }, '<<')));
+    for (const g of GROUPS) {
+      const items = [...pages.values()].filter((p) => p.group === g).sort((a, b) => a.order - b.order);
+      nav.appendChild(h('div', { class: 'navgroup' }, h('div', { class: 'navlabel' }, g), h('div', { class: 'navrule', 'aria-hidden': 'true' }),
+        items.map((p) => h('button', { class: 'navitem', type: 'button', title: p.label, 'aria-label': p.label, 'aria-current': cur === p.id ? 'page' : false, on: { click: () => go(p.id) } },
+          h('span', { class: 'navcode', 'aria-hidden': 'true' }, p.code), h('span', { class: 'navtext' }, p.label)))));
+    }
+    applyNav();
+  }
+  function render() {
+    for (const f of leave.splice(0)) { try { f(); } catch (e) { /* ignore */ } }
+    buildNav();
+    const p = pages.get(S.tab) || pages.get('live');
+    const main = $('main'); main.textContent = '';
+    $('crumb').textContent = ((p.group || (p.parent && pages.get(p.parent).group) || '').toLowerCase() + ' / ' + p.label).replace(/^ \/ /, '');
+    if (p.needsRuns) {
+      if (S.error) { main.appendChild(emptyState('Could not load /api/runs: ' + S.error)); return; }
+      if (!S.loaded) { main.appendChild(emptyState('Loading...')); return; }
+    }
+    try { main.appendChild(p.view()); } catch (e) { main.appendChild(emptyState('Rendering failed: ' + (e && e.message || e))); if (window.console) console.error(e); }
+  }
+  let timer = null;
+  function setAuto(on) {
+    if (timer) { clearInterval(timer); timer = null; }
+    try { sessionStorage.setItem('auto', on ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (on) timer = setInterval(async () => { await load(); const p = pages.get(S.tab); if (p && p.needsRuns && S.tab !== 'detail') render(); }, 30000);
+  }
+  function start() {
+    window.addEventListener('hashchange', () => { readHash(); render(); });
+    $('refresh').addEventListener('click', async () => { await load(); render(); });
+    $('auto').addEventListener('change', (e) => setAuto(e.target.checked));
+    try { if (sessionStorage.getItem('auto') === '1') { $('auto').checked = true; setAuto(true); } } catch (e) { /* ignore */ }
+    readHash(); render();
+    load().then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); });
+  }
+  window.Bench = { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+    statusBadge, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
+  window.addEventListener('DOMContentLoaded', start);
+})();

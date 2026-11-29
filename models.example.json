@@ -112,6 +112,17 @@
       "ctx": [
         65536
       ]
+    },
+    "cyber-ornith": {
+      "path": "C:/path/to/models/Cyber-Ornith-1.5-9B-OBLITERATED.i1-Q4_K_M.gguf",
+      "args": [
+        "--reasoning-budget",
+        "1024"
+      ],
+      "ctx": [
+        32768,
+        65536
+      ]
     }
   }
 }

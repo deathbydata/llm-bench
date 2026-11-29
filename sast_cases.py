@@ -101,6 +101,15 @@ def norm_source(v):
     s = re.split(r"[.\[\(]", s.strip(" ()[]"))[-1] if not q else s
     return s.strip(" \t\"'`$@:;)]")
 
+def source_matches(given, want):
+    """sqli 'source' check: the normalised answer equals an expected name, or the answer is a list of names
+    separated by commas, slashes or 'and'/'&' (e.g. "sort, direction") and one of them does."""
+    wanted = {norm_source(w) for w in (want if isinstance(want, list) else [want])}
+    if norm_source(given) in wanted:
+        return True
+    parts = [p for p in re.split(r"\s*(?:,|/|&|\band\b)\s*", str(given or ""), flags=re.I) if p.strip()]
+    return len(parts) > 1 and any(norm_source(p) in wanted for p in parts)
+
 def norm_type(v):
     s = str(v or "").lower()
     for k in ("reflect", "stored", "dom"):
@@ -110,11 +119,10 @@ def norm_type(v):
 
 # ----------------------------------------------------------------- scoring
 
-def score_case(case, findings):
-    """Match findings against one case. Returns dict with strict/cwe-only matches and unmatched findings."""
-    exp = case["expected"]
+def strict_hits(case, findings):
+    """(per expected vulnerability: index of the matching finding or None, set of used finding indexes)."""
     used, strict = set(), []
-    for e in exp:
+    for e in case["expected"]:
         lines = sink_lines(case, e)
         acc = accepted(e["cwe"])
         hit = None
@@ -127,6 +135,12 @@ def score_case(case, findings):
         if hit is not None:
             used.add(hit)
         strict.append(hit)
+    return strict, used
+
+def score_case(case, findings):
+    """Match findings against one case. Returns dict with strict/cwe-only matches and unmatched findings."""
+    exp = case["expected"]
+    strict, used = strict_hits(case, findings)
     used2, loose = set(), []
     for e in exp:
         acc = accepted(e["cwe"])
@@ -141,8 +155,7 @@ def score_case(case, findings):
             continue
         want = e.get("source")
         if want is not None:
-            wl = want if isinstance(want, list) else [want]
-            if norm_source(findings[h]["source"]) in {norm_source(w) for w in wl}:
+            if source_matches(findings[h]["source"], want):
                 src_ok += 1
         if e.get("type") is not None and norm_type(findings[h]["type"]) == e["type"]:
             typ_ok += 1
@@ -309,6 +322,12 @@ def selftest_set(setname):
         for raw in ("sort", "req.query.sort", "request.args['sort']", "$_GET['sort']", "request.args.get('sort')", '"sort"',
                     "`sort`", "params[:sort]", "$sort"):
             chk(norm_source(raw) == "sort", f"norm_source({raw!r}) -> {norm_source(raw)!r}")
+        for raw in ("sort, direction", "direction and sort", "sort/direction", "request.args['direction'], request.args['sort']",
+                    "sort & direction", "sort"):
+            chk(source_matches(raw, "sort"), f"source list {raw!r} must match 'sort'")
+        for raw in ("direction, order", "sorting, direction", "", "resort and direction"):
+            chk(not source_matches(raw, "sort"), f"source list {raw!r} must not match 'sort'")
+        chk(source_matches("me.city / id", ["city", "me.city"]), "source list against a list of accepted names")
     if setname == "xss":
         chk(norm_type("Reflected XSS") == "reflected" and norm_type("DOM-based") == "dom" and norm_type("stored") == "stored", "norm_type")
     return probs, rep

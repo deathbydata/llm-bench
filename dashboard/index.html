@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Bench Ops</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="shell">
+  <nav id="nav" aria-label="Primary"></nav>
+  <div id="content">
+    <header class="bar">
+      <span class="crumb" id="crumb"></span>
+      <span class="spacer"></span>
+      <span class="meta" id="status"></span>
+      <label class="meta"><input type="checkbox" id="auto"> auto-refresh runs (30 s)</label>
+      <button class="btn" id="refresh" type="button">Refresh</button>
+    </header>
+    <main id="main"><div class="empty">Loading...</div></main>
+  </div>
+</div>
+<noscript>This dashboard needs JavaScript (served locally, no external requests).</noscript>
+<script src="/app.js"></script>
+<!-- one file per page; each registers itself with the router in app.js -->
+<script src="/pages/live.js"></script>
+<script src="/pages/inspect.js"></script>
+<script src="/pages/runs.js"></script>
+<script src="/pages/compare.js"></script>
+<script src="/pages/time.js"></script>
+<script src="/pages/configs.js"></script>
+<script src="/pages/detail.js"></script>
+<script src="/pages/launch.js"></script>
+<script src="/pages/builder.js"></script>
+</body>
+</html>
