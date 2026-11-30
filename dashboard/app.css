@@ -375,3 +375,38 @@ th.col-drop-l { box-shadow: inset 3px 0 0 var(--accent); } th.col-drop-r { box-s
 table.queue td, table.queue th { vertical-align: top; }
 table.queue td.qact { white-space: nowrap; }
 table.queue td.qact button:disabled { opacity: .4; cursor: default; }
+
+/* Live monitor: playback transport bar, scrubber and the "viewing the past" treatment */
+.pbar { position: sticky; top: 0; z-index: 20; margin: 0 0 12px; padding: 8px 10px 10px; background: var(--bar); border: 1px solid var(--border); border-radius: var(--radius); }
+.pb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.pb-btns, .pb-seg { display: inline-flex; }
+.pb-btns button.btn, .pb-seg button.btn { padding: 4px 9px; min-width: 34px; border-radius: 0; margin-left: -1px; }
+.pb-btns button.btn:first-child, .pb-seg button.btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.pb-btns button.btn:last-child, .pb-seg button.btn:last-child { border-radius: 0 6px 6px 0; }
+.pb-seg button.btn.on { color: var(--bright); border-color: var(--accent); position: relative; }
+.pb-pos { font: 12px var(--mono); color: var(--muted); }
+.pb-behind { margin-left: 6px; font-size: 11px; color: var(--warn); }
+.pb-track { position: relative; height: 22px; margin-top: 16px; border-radius: 4px; background: #1B2622; cursor: pointer; touch-action: none; }
+.pb-fill { position: absolute; left: 0; top: 0; bottom: 0; background: #2c3a35; border-radius: 4px 0 0 4px; pointer-events: none; }
+.pb-thumb { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.pb-mark { position: absolute; bottom: 0; width: 5px; margin-left: -2px; height: 8px; }
+.pb-mark::before { content: ""; position: absolute; left: 2px; top: 0; bottom: 0; width: 1px; background: var(--muted); }
+.pb-mark.tool { top: 3px; height: 6px; }
+.pb-mark.tool::before { background: var(--accent); width: 3px; left: 1px; border-radius: 1px; }
+.pb-mark.problem, .pb-mark.mod, .pb-mark.prompt { top: 0; height: auto; }
+.pb-mark.problem::before { background: var(--fail); width: 2px; left: 1px; }
+.pb-mark.mod::before { background: var(--bright); }
+.pb-mark.prompt::before { background: var(--warn); border-left: 1px dotted var(--warn); }
+.pb-mark i { position: absolute; bottom: 100%; left: 2px; font: normal 10px var(--mono); color: var(--dim); white-space: nowrap; }
+.pb-body { border-top: 3px solid transparent; }
+.pb-body.pb-past { border-top-color: var(--warn); }
+.card.pb-cur { outline: 1px solid var(--warn); outline-offset: 1px; scroll-margin-top: 150px; }
+
+/* run controls strip on the Live page (beta) */
+.rc-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border: 1px dashed var(--warn, #c90); border-radius: 6px; }
+.rc-strip[hidden] { display: none; }
+.rc-label { font-weight: 600; letter-spacing: .06em; font-size: .8em; }
+.rc-beta { font-size: .7em; }
+.rc-hint, .rc-msg { font-size: .85em; opacity: .85; }
+.rc-msg { color: var(--bad, #c33); }
+.btn.danger { border-color: var(--bad, #c33); color: var(--bad, #c33); margin-left: 12px; }

@@ -562,6 +562,15 @@ class Results:
                         if lpath:
                             os.replace(lpath, os.path.join(tdir, "live", lname))
                             moved.append("live/" + lname)
+                            try:
+                                os.remove(lpath[:-6] + ".hold")     # a held run's pause file goes with its recording
+                            except OSError:
+                                pass
+                            for ext in (".endtest", ".kill"):     # and so do end-test and force-end requests
+                                try:
+                                    os.remove(lpath[:-6] + ext)
+                                except OSError:
+                                    pass
                         if md_before is not None:
                             with open(os.path.join(tdir, "md-before.md"), "wb") as f:
                                 f.write(md_before)
@@ -1002,7 +1011,8 @@ class Results:
             lt = last.get("t") or start.get("t") or 0
             ended = last.get("ev") == "run_end"
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
-                         "active": (not ended) and (time.time() - lt) < LIVE_ACTIVE_S, "size": size})
+                         "active": (not ended) and (time.time() - lt) < LIVE_ACTIVE_S, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
+                         "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
         rows.sort(key=lambda r: r["last_t"], reverse=True)
         return rows
 
@@ -1025,6 +1035,85 @@ class Results:
                 if len(events) >= LIVE_MAX_EVENTS:
                     break
         return {"events": events, "next": start + len(events)}
+
+    def held(self, fid):
+        return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
+
+    def hold_set(self, fid, on):
+        """Hold (on) or release a running benchmark: write or remove results/live/<id>.hold, which the harness waits on
+        before its next model request.  Returns (http code, body); an OSError is left to the caller."""
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid):
+            return 400, {"error": "recording must be a live recording id"}
+        if fid not in self.live_files():
+            return 404, {"error": "no such recording"}
+        hp = os.path.join(self.folder, "live", fid + ".hold")
+        if not on:
+            try:
+                os.remove(hp)
+            except FileNotFoundError:
+                pass
+            return 200, {"recording": fid, "held": False}
+        if not any(r["id"] == fid and r["active"] for r in self.live_list()):
+            return 409, {"error": "this run has ended; nothing to hold"}
+        tmp = f"{hp}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": time.time(), "by": "dashboard"}) + "\n")
+            os.replace(tmp, hp)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        return 200, {"recording": fid, "held": True}
+
+    def ending(self, fid, ext=".endtest"):
+        """The module named in results/live/<id>.endtest (or <id><ext>), or None (no file, or an unreadable one)."""
+        try:
+            with open(os.path.join(self.folder, "live", fid + ext), encoding="utf-8") as f:
+                m = json.loads(f.read()).get("module")
+            return m if isinstance(m, str) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def force_ending(self, fid):
+        """The module named in results/live/<id>.kill, or None."""
+        return self.ending(fid, ".kill")
+
+    def end_test(self, fid, module, ext=".endtest"):
+        """Ask a running benchmark to end its current test: write results/live/<id>.endtest, which the harness acts on
+        and then deletes.  With ext=".kill" (force end) the harness aborts the test at once instead.
+        module must name the test running now.  Returns (http code, body); an OSError is left to the caller."""
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid):
+            return 400, {"error": "recording must be a live recording id"}
+        if fid not in self.live_files():
+            return 404, {"error": "no such recording"}
+        if not isinstance(module, str) or len(module) > 40:
+            return 400, {"error": "module must be a test name of at most 40 characters"}
+        if not any(r["id"] == fid and r["active"] for r in self.live_list()):
+            return 409, {"error": "this run has ended; nothing to end"}
+        cur = None          # the last module_start with no later module_end for the same module
+        for e in self.live_all(fid) or []:
+            if e.get("ev") == "module_start":
+                cur = e.get("module")
+            elif e.get("ev") == "module_end" and e.get("module") == cur:
+                cur = None
+        if not isinstance(cur, str) or module != cur:
+            return 409, {"error": f"that test is not running (current test: {cur if isinstance(cur, str) else 'none'})"}
+        ep = os.path.join(self.folder, "live", fid + ext)
+        tmp = f"{ep}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": module}) + "\n")
+            os.replace(tmp, ep)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        return 200, {"recording": fid, "module": module, "force_ending" if ext == ".kill" else "ending": True}
 
     def read_text(self, path, limit=MAX_TEXT):
         with open(path, "rb") as f:
@@ -2177,6 +2266,9 @@ def make_handler(results, ctl, lan=False, auth=None):
                     d = results.live_events(parts[2], start) if LIVE_ID_RE.match(parts[2]) else None
                     if d is not None:
                         d.update(results.live_extra(parts[2]))
+                        d["held"] = results.held(parts[2])
+                        d["ending"] = results.ending(parts[2])
+                        d["force_ending"] = results.force_ending(parts[2])
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
@@ -2256,7 +2348,8 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path in ("/api/login", "/api/logout"):
                 return self._session(path)
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
-                            "/api/control/delete-runs", "/api/control/restore-runs", *("/api/control/queue/" + op for op in QUEUE_OPS)):
+                            "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
+                            "/api/control/end-test", "/api/control/force-end", *("/api/control/queue/" + op for op in QUEUE_OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -2293,6 +2386,23 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = 400, {"error": str(e)}
                 except OSError as e:
                     code, out = 500, {"error": f"could not save the queue: {e}"}
+                return self._json(out, code)
+            if path in ("/api/control/hold", "/api/control/release"):
+                if set(body) - {"recording"}:
+                    return self._json({"error": "unknown field (only recording is accepted)"}, 400)
+                try:
+                    code, out = results.hold_set(body.get("recording"), path.endswith("/hold"))
+                except OSError as e:
+                    code, out = 500, {"error": f"could not change the hold file: {e}"}
+                return self._json(out, code)
+            if path in ("/api/control/end-test", "/api/control/force-end"):
+                if set(body) - {"recording", "module"}:
+                    return self._json({"error": "unknown field (only recording and module are accepted)"}, 400)
+                kill = path.endswith("/force-end")
+                try:
+                    code, out = results.end_test(body.get("recording"), body.get("module"), ".kill" if kill else ".endtest")
+                except OSError as e:
+                    code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -3214,6 +3324,199 @@ def selftest_queue(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_hold(ok):
+    """Hold run / release: the routes write or remove results/live/<id>.hold; gating, id checks and 'held' in /api/live."""
+    import tempfile, urllib.request, urllib.error, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-hold-")
+    res = os.path.join(tmp, "res")
+    live = os.path.join(res, "live")
+    os.makedirs(live)
+    now = time.time()
+    with open(os.path.join(live, "act.jsonl"), "w") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in ({"ev": "run_start", "t": now - 5}, {"ev": "module_start", "t": now - 4, "module": "alpha"},
+                {"ev": "module_end", "t": now - 3, "module": "alpha"}, {"ev": "module_start", "t": now - 2, "module": "beta"}, {"ev": "request", "t": now})))
+    with open(os.path.join(live, "old.jsonl"), "w") as f:
+        f.write(json.dumps({"ev": "run_start", "t": now - 50}) + "\n" + json.dumps({"ev": "run_end", "t": now - 40, "status": "ok"}) + "\n")
+    ctl, ro = Control(res, True), Control(res, False)
+    servers = [make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1")]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    b, bro, bl = (f"http://127.0.0.1:{s.server_address[1]}" for s in servers)
+
+    def req(base, path, body=None, token=None):
+        h = {"Content-Type": "application/json", **({"X-Bench-Token": token} if token else {})}
+        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=h, method="GET" if data is None else "POST"), timeout=30) as resp:
+                    return resp.status, json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def hp(op, fid, **extra):
+        return req(b, "/api/control/" + op, {"recording": fid, **extra}, ctl.token)
+
+    def tree():
+        return sorted(os.path.relpath(os.path.join(r, n), tmp) for r, ds, fs in os.walk(tmp) for n in ds + fs)
+
+    def held():
+        rows = {r["id"]: r.get("held") for r in req(b, "/api/live")[1]["files"]}
+        return rows, req(b, "/api/live/act")[1].get("held")
+
+    try:
+        before = tree()
+        for op in ("hold", "release"):
+            # an empty body: a refused request leaves no unread bytes (clean close); without the gate it would be a 400
+            g = (req(b, "/api/control/" + op, b"")[0], req(b, "/api/control/" + op, b"", "wrong")[0], req(bro, "/api/control/" + op, b"", ro.token)[0])
+            ok(g == (403, 403, 403), f"hold: {op} without a token, with a wrong token, or without --control -> 403 {g}")
+            ok(req(b, "/api/control/" + op)[0] in (404, 405), f"hold: {op} via GET is refused")
+            servers[2]._test_client = "192.168.0.50"
+            c = req(bl, "/api/control/" + op, b"", ctl.token)[0]
+            servers[2]._test_client = None
+            ok(c == 403, f"hold: {op} from a locked LAN client -> 403 ({c})")
+            for fid, want in (("..", 400), ("a/b", 400), ("x.jsonl", 404), ("a\x00b", 400), ("a" * 300, 400), ("nope", 404), (5, 400), ("act\n", 400)):
+                c, r = hp(op, fid)
+                ok(c == want and "error" in r, f"hold: {op} of id {fid!r:.20} -> {want} ({c} {r})")
+            c, r = hp(op, "act", extra=1)
+            ok(c == 400 and "unknown field" in r["error"], f"hold: {op} with an extra body field -> 400 ({c} {r})")
+        ok(tree() == before, "hold: the refused requests created no file anywhere")
+        c, r = hp("hold", "old")
+        ok(c == 409 and r == {"error": "this run has ended; nothing to hold"} and tree() == before, f"hold: an ended recording -> 409 ({c} {r})")
+        c, r = hp("hold", "act")
+        ok(c == 200 and r == {"recording": "act", "held": True}, f"hold: an active recording -> 200 held ({c} {r})")
+        ok(sorted(os.listdir(live)) == ["act.hold", "act.jsonl", "old.jsonl"], f"hold: exactly <live>/act.hold was created {os.listdir(live)}")
+        try:
+            hd = json.loads(open(os.path.join(live, "act.hold"), encoding="utf-8").read())
+        except (OSError, ValueError):
+            hd = None
+        ok(isinstance(hd, dict) and hd.get("by") == "dashboard" and isinstance(hd.get("t"), (int, float)) and set(hd) == {"t", "by"}, f"hold: the file is one JSON line {{t, by}} ({hd})")
+        ok(held() == ({"act": True, "old": False}, True), f"hold: held is true in /api/live and /api/live/<id>; the .hold file is not a recording {held()}")
+        c, r = hp("hold", "act")
+        ok(c == 200 and r["held"] is True and sorted(os.listdir(live)) == ["act.hold", "act.jsonl", "old.jsonl"], "hold: holding twice is harmless")
+        c, r = hp("release", "act")
+        ok(c == 200 and r == {"recording": "act", "held": False} and sorted(os.listdir(live)) == ["act.jsonl", "old.jsonl"], f"hold: release removes the file ({c} {r})")
+        ok(held() == ({"act": False, "old": False}, False), f"hold: held is false after release {held()}")
+        c, r = hp("release", "act")
+        c2, r2 = hp("release", "old")
+        ok((c, r, c2, r2.get("held")) == (200, {"recording": "act", "held": False}, 200, False), "hold: release twice, and of an ended recording, is harmless")
+        # end test: POST /api/control/end-test writes <live>/<id>.endtest naming the module the recording is running now
+        def et(fid, module="beta", **extra):
+            return req(b, "/api/control/end-test", {"recording": fid, "module": module, **extra}, ctl.token)
+
+        def ending():
+            return {r["id"]: r.get("ending") for r in req(b, "/api/live")[1]["files"]}, req(b, "/api/live/act")[1].get("ending")
+        before = tree()
+        g = (req(b, "/api/control/end-test", b"")[0], req(b, "/api/control/end-test", b"", "wrong")[0], req(bro, "/api/control/end-test", b"", ro.token)[0])
+        ok(g == (403, 403, 403), f"end-test: without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(req(b, "/api/control/end-test")[0] in (404, 405), "end-test: via GET is refused")
+        servers[2]._test_client = "192.168.0.50"
+        c = req(bl, "/api/control/end-test", b"", ctl.token)[0]
+        servers[2]._test_client = None
+        ok(c == 403, f"end-test: from a locked LAN client -> 403 ({c})")
+        for fid, want in (("..", 400), ("a/b", 400), ("x.jsonl", 404), ("a\x00b", 400), ("a" * 300, 400), ("nope", 404), (5, 400), ("act\n", 400)):
+            c, r = et(fid)
+            ok(c == want and "error" in r, f"end-test: id {fid!r:.20} -> {want} ({c} {r})")
+        for m, want in ((None, 400), (5, 400), ("b" * 41, 400), ("alpha", 409), ("nope", 409), ("", 409)):
+            c, r = et("act", m)
+            ok(c == want and (r["error"] == "that test is not running (current test: beta)" if want == 409 else "error" in r), f"end-test: module {m!r:.20} -> {want} ({c} {r})")
+        c, r = req(b, "/api/control/end-test", {"recording": "act"}, ctl.token)
+        ok(c == 400 and "error" in r, f"end-test: a missing module -> 400 ({c} {r})")
+        c, r = et("act", extra=1)
+        ok(c == 400 and "unknown field" in r["error"], f"end-test: an extra body field -> 400 ({c} {r})")
+        c, r = et("old", "gamma")
+        ok(c == 409 and r == {"error": "this run has ended; nothing to end"}, f"end-test: an ended recording -> 409 ({c} {r})")
+        ok(tree() == before, "end-test: the refused requests created no file anywhere")
+        ok(ending() == ({"act": None, "old": None}, None), f"end-test: ending is null with no file {ending()}")
+        c, r = et("act")
+        ok(c == 200 and r == {"recording": "act", "module": "beta", "ending": True}, f"end-test: the current module -> 200 ({c} {r})")
+        ok(sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "old.jsonl"], f"end-test: exactly <live>/act.endtest was created {os.listdir(live)}")
+        try:
+            raw = open(os.path.join(live, "act.endtest"), encoding="utf-8").read()
+            ed = json.loads(raw)
+        except (OSError, ValueError):
+            raw, ed = "", None
+        ok(isinstance(ed, dict) and set(ed) == {"t", "by", "module"} and ed["by"] == "dashboard" and ed["module"] == "beta" and isinstance(ed["t"], (int, float))
+           and raw.count("\n") == 1 and raw.endswith("\n"), f"end-test: the file is one JSON line {{t, by, module}} ({raw!r})")
+        ok(ending() == ({"act": "beta", "old": None}, "beta"), f"end-test: ending names the module in /api/live and /api/live/<id>; the file is not a recording {ending()}")
+        c, r = et("act")
+        ok(c == 200 and r["ending"] is True and sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "old.jsonl"], "end-test: twice is harmless")
+        # force end: POST /api/control/force-end writes <live>/<id>.kill naming the module the recording is running now
+        FE = "/api/control/force-end"
+
+        def fe(fid, module="beta", **extra):
+            return req(b, FE, {"recording": fid, "module": module, **extra}, ctl.token)
+
+        def killing():
+            return {r["id"]: r.get("force_ending") for r in req(b, "/api/live")[1]["files"]}, req(b, "/api/live/act")[1].get("force_ending")
+        before = tree()
+        g = (req(b, FE, b"")[0], req(b, FE, b"", "wrong")[0], req(bro, FE, b"", ro.token)[0])
+        ok(g == (403, 403, 403), f"force-end: without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(req(b, FE)[0] in (404, 405), "force-end: via GET is refused")
+        servers[2]._test_client = "192.168.0.50"
+        c = req(bl, FE, b"", ctl.token)[0]
+        servers[2]._test_client = None
+        ok(c == 403, f"force-end: from a locked LAN client -> 403 ({c})")
+        for fid, want in (("..", 400), ("a/b", 400), ("x.jsonl", 404), ("a\x00b", 400), ("a" * 300, 400), ("nope", 404), (5, 400), ("act\n", 400)):
+            c, r = fe(fid)
+            ok(c == want and "error" in r, f"force-end: id {fid!r:.20} -> {want} ({c} {r})")
+        for m, want in ((None, 400), (5, 400), ("b" * 41, 400), ("alpha", 409), ("nope", 409), ("", 409)):
+            c, r = fe("act", m)
+            ok(c == want and (r["error"] == "that test is not running (current test: beta)" if want == 409 else "error" in r), f"force-end: module {m!r:.20} -> {want} ({c} {r})")
+        c, r = req(b, FE, {"recording": "act"}, ctl.token)
+        ok(c == 400 and "error" in r, f"force-end: a missing module -> 400 ({c} {r})")
+        c, r = fe("act", extra=1)
+        ok(c == 400 and "unknown field" in r["error"], f"force-end: an extra body field -> 400 ({c} {r})")
+        c, r = fe("old", "gamma")
+        ok(c == 409 and r == {"error": "this run has ended; nothing to end"}, f"force-end: an ended recording -> 409 ({c} {r})")
+        ok(tree() == before, "force-end: the refused requests created no file anywhere")
+        ok(killing() == ({"act": None, "old": None}, None), f"force-end: force_ending is null with no file {killing()}")
+        c, r = fe("act")
+        ok(c == 200 and r == {"recording": "act", "module": "beta", "force_ending": True}, f"force-end: the current module -> 200 ({c} {r})")
+        ok(sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "act.kill", "old.jsonl"], f"force-end: exactly <live>/act.kill was created {os.listdir(live)}")
+        try:
+            raw = open(os.path.join(live, "act.kill"), encoding="utf-8").read()
+            kd = json.loads(raw)
+        except (OSError, ValueError):
+            raw, kd = "", None
+        ok(isinstance(kd, dict) and set(kd) == {"t", "by", "module"} and kd["by"] == "dashboard" and kd["module"] == "beta" and isinstance(kd["t"], (int, float))
+           and raw.count("\n") == 1 and raw.endswith("\n"), f"force-end: the file is one JSON line {{t, by, module}} ({raw!r})")
+        ok(killing() == ({"act": "beta", "old": None}, "beta"), f"force-end: force_ending names the module in /api/live and /api/live/<id>; the file is not a recording {killing()}")
+        c, r = fe("act")
+        ok(c == 200 and r["force_ending"] is True and sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "act.kill", "old.jsonl"], "force-end: twice is harmless")
+        c, r = hp("hold", "act")
+        lv = {x["id"]: (x.get("held"), x.get("ending"), x.get("force_ending")) for x in req(b, "/api/live")[1]["files"]}
+        one = req(b, "/api/live/act")[1]
+        ok(c == 200 and lv == {"act": (True, "beta", "beta"), "old": (False, None, None)} and (one.get("held"), one.get("ending"), one.get("force_ending")) == (True, "beta", "beta"),
+           f"force-end: with .hold, .endtest and .kill all present each flag is reported and none is a recording ({c} {lv})")
+        os.remove(os.path.join(live, "act.endtest"))
+        c, r = et("act")
+        ok(c == 200 and r["ending"] is True and sorted(os.listdir(live)) == ["act.endtest", "act.hold", "act.jsonl", "act.kill", "old.jsonl"],
+           f"force-end: end-test after force-end writes .endtest and leaves .kill in place {os.listdir(live)}")
+        c, r = hp("release", "act")
+        # deleting a run to the trash removes its recording's .hold, .endtest and .kill files
+        with open(os.path.join(res, "20260101-100000.json"), "w", encoding="utf-8") as f:
+            json.dump({"meta": {}, "rows": [{"time": "2026-01-01T10:00:00", "model": "m", "ctx": 4096, "error": "", "live_file": "live/old.jsonl"}]}, f)
+        for ext in (".hold", ".endtest", ".kill"):
+            with open(os.path.join(live, "old" + ext), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": now, "by": "dashboard", "module": "gamma"}) + "\n")
+        c, r = req(b, "/api/control/delete-runs", {"ids": ["20260101-100000-0"]}, ctl.token)
+        ok(c == 200 and r.get("removed") == ["20260101-100000-0"] and sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "act.kill"],
+           f"trash: deleting a run removes its recording's .hold, .endtest and .kill files ({c} {r} {os.listdir(live)})")
+    finally:
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_lan(ok, tmp):
     """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
     loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
@@ -4004,6 +4307,7 @@ def selftest():
 
     selftest_control(ok)
     selftest_queue(ok)
+    selftest_hold(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)

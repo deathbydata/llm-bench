@@ -257,6 +257,9 @@
           if (d.events.length) { for (const e of d.events) f.events.push(e); f.next = d.next; changed = true; }
         } while (d.events.length >= 2000);
         f.activity = d.activity || null; f.gpu = d.gpu || null;     // only sent for an active run
+        const sig = [!!(pick && pick.held), (pick && pick.ending) || null, (pick && pick.force_ending) || null];   // run-control signal files
+        if (sig[0] !== f.held || sig[1] !== f.ending || sig[2] !== f.force_ending) changed = true;
+        f.held = sig[0]; f.ending = sig[1]; f.force_ending = sig[2];
         f.err = ''; f.loaded = true;
       } catch (e) { f.err = String(e && e.message || e); }
       busy = false;
