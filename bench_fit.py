@@ -116,8 +116,9 @@ SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in 
 SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
 FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)
 FORCE_JSON_SETS = ("sast", "sqli", "xss")
-FINAL_REASK = 0          # a model entry's "final_reask" (0..FINAL_REASK_MAX), set per model by run_one(): http() re-asks a forced final
-FINAL_REASK_MAX = 2      # (tools off, at a test's turn cap) whose reply holds no JSON object, up to this many times; 0 = never
+FINAL_REASK_DEFAULT = 1  # what a model entry without "final_reask" runs with (config_fp names the value only when it is another)
+FINAL_REASK = FINAL_REASK_DEFAULT   # a model entry's "final_reask" (0..FINAL_REASK_MAX), set per model by run_one(): http() re-asks a forced
+FINAL_REASK_MAX = 2      # final (tools off, at a test's turn cap) whose reply holds no answer, up to this many times; 0 = never
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
@@ -279,9 +280,10 @@ def _http_send(method, path, body, timeout):
         raise e
 
 def check_final_reask(v):
-    """A model entry's "final_reask" value: absent/None = 0, else an integer 0..FINAL_REASK_MAX; ValueError otherwise."""
+    """A model entry's "final_reask" value: absent/None = FINAL_REASK_DEFAULT (1), else an integer 0..FINAL_REASK_MAX;
+    ValueError otherwise."""
     if v is None:
-        return 0
+        return FINAL_REASK_DEFAULT
     if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= FINAL_REASK_MAX:
         raise ValueError(f"final_reask must be an integer from 0 to {FINAL_REASK_MAX}")
     return v
@@ -303,16 +305,46 @@ def _final_content(r):
     except Exception:
         return ""
 
-def _final_answered(r):
-    """True when the reply's content holds a JSON object (extract_json); anything else is no final answer."""
+def _final_answer_keys():
+    """The top-level keys of the final answers the forced-final modules ask for (hard, scan, scanplus)."""
+    keys = {"findings", "services", "server_banner", "hidden_path"}
     try:
-        return isinstance(extract_json(_final_content(r)), dict)
+        keys.update(scenario_hard.EXPECT_KEYS)
+    except Exception:
+        pass
+    return keys
+
+def _final_objects(text):
+    """The JSON objects in text, outermost only: each one decodable from a '{' that lies in no object found before it."""
+    dec, out, end = json.JSONDecoder(), [], 0
+    for m in re.finditer(r"\{", text or ""):
+        if m.start() < end:
+            continue
+        try:
+            obj, stop = dec.raw_decode(text, m.start())
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+            end = stop
+    return out
+
+def _final_tool_call(obj):
+    """True when a JSON object is a tool call written as text: a "name" key, an "arguments" or "parameters" key, and none
+    of the tests' answer keys."""
+    return "name" in obj and ("arguments" in obj or "parameters" in obj) and not _final_answer_keys() & set(obj)
+
+def _final_answered(r):
+    """True when the reply's content holds a JSON object that is not a tool call written as text; anything else (no JSON
+    object at all, an XML-style tool call, or JSON objects that are all tool calls) is no final answer."""
+    try:
+        return any(not _final_tool_call(o) for o in _final_objects(_final_content(r)))
     except Exception:
         return False
 
 def _final_reask(r, body, timeout, t0):
     """http(), FINAL_REASK > 0, after a live chat reply r to body (sent at t0): when body is a module's forced final (no
-    tools, last message one of _final_prompts()) and r holds no JSON object, send the same body again with r's content as
+    tools, last message one of _final_prompts()) and r holds no answer (_final_answered), send the same body again with r's content as
     an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the last reply,
     which the test scores as its forced final.  Not after an end test.  With a recording each extra request and each reply
     is recorded as its own request/response, with a final_reask event in front of each extra request."""
@@ -2031,8 +2063,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     try:
         reask = check_final_reask(mcfg.get("final_reask"))
     except ValueError:
-        reask = 0       # an invalid value never runs (main() refuses it)
-    if reask:
+        reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
+    if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
         d["final_reask"] = reask
     return _fp(d)
 
@@ -3385,7 +3417,9 @@ def selftest_fork():
             r0, r1 = s0.get("row") or {}, s1.get("row") or {}
             chk("error" not in s0 and "error" not in s1, f"settings run script: {s0.get('error')} {s1.get('error')}")
             chk(s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")
-            chk(r0 and r0 == r1 and r0.get("module_fps"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            reask1 = r1.pop("final_reask", None)     # the one row field added since: the effective final_reask (default 1, no settings key)
+            chk(r0 and r0 == r1 and r0.get("module_fps") and r0.get("config_fp"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            chk(reask1 == FINAL_REASK_DEFAULT and "final_reask" not in (st1 or {}), f"settings: the row gains final_reask 1, run_start settings nothing: {reask1} {st1}")
             chk(rs0 and rs0 == rs1 and "settings" not in rs0, f"settings: run_start identical apart from settings: {sorted(k for k in set(rs0) | set(rs1) if rs0.get(k) != rs1.get(k))}")
             chk(st1 == {"hard_guard": True, "hard_no_canary": False, "scanplus_levels": [1, 2, 3], "scanplus_guard": True, "juice_target": None,
                         "juice_turns": 40, "seed_offset": 0, "repeat": 2}, f"settings: run_start records them: {st1}")
@@ -3891,8 +3925,9 @@ def selftest_hold():
     return fails
 
 def selftest_final_reask():
-    """A model entry's "final_reask": http() re-asks a forced final (no tools, a module's forced-final text last) whose reply
-    holds no JSON object; 0 = unchanged; other requests never; recording, row count, config_fp and value check."""
+    """A model entry's "final_reask" (default 1): http() re-asks a forced final (no tools, a module's forced-final text last)
+    whose reply holds no answer (no JSON object, or only a tool call written as text); 0 = unchanged; other requests never;
+    recording, row count, config_fp (the default hashes as before the setting existed) and value check."""
     import contextlib, io, shutil, tempfile
     fails = []
     def chk(c, m):
@@ -3948,6 +3983,29 @@ def selftest_final_reask():
         for text in (scan_test.SCAN_FORCE, scanplus_test.FORCE):
             got, body = ask(1, [BAD, GOOD], last=text, tools=[])
             chk(len(sent) == 2 and got == GOOD, "the scan and scanplus forced-final texts are re-asked too")
+        # 4b) a tool call written as JSON text is no answer; an object with an answer key, or any other object, is one
+        calls = ('<tool_call>\n{"name": "read_log", "arguments": {"host": "web01", "name": "access.log"}}\n</tool_call>',
+                 '{"name": "search_all", "parameters": {"pattern": "powershell"}}',
+                 'I will check one more log.\n```json\n{"name": "list_logs", "arguments": {}}\n```',
+                 '{"name": "read_log", "arguments": {"host": "a"}} {"name": "list_logs", "arguments": {"host": "b"}}', BAD)
+        for c in calls:
+            got, body = ask(1, [c, GOOD])
+            chk(len(sent) == 2 and got == GOOD and sent[1]["messages"][-2] == {"role": "assistant", "content": c}, f"a tool call as text is re-asked: {c[:40]!r} {len(sent)}")
+        answers = ('{"name": "x", "arguments": {}, "c2_ip": "192.0.2.44"}', '{"findings": [{"class": "sqli", "evidence": {"name": "q", "parameters": 1}}], "server_banner": null}',
+                   '{"name": "read_log", "arguments": {"host": "a"}}\nFinal: {"initial_vector": "phishing", "lateral_targets": ["dc01"]}',
+                   '{"name": "web01"}', '{"services": [{"port": 80, "name": "http"}], "findings": [', GOOD)
+        for c in answers:
+            got, body = ask(2, [c, "never"])
+            chk(len(sent) == 1 and got == c and not FINAL_REASK_N, f"a reply with an answer object is not re-asked: {c[:40]!r} {len(sent)}")
+        # 4c) the default (a model entry without the field) is 1: one re-ask, no more
+        activate_profile({"path": os.path.join(d, "m.gguf"), "ctx": [4096]})
+        del sent[:]
+        replies[:] = [calls[0], BAD, "never"]
+        FINAL_REASK_N.clear()
+        dflt = FINAL_REASK
+        got = http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": scenario_hard.HARD_FORCE}], "max_tokens": 4000})["choices"][0]["message"]["content"]
+        chk(dflt == 1 == FINAL_REASK_DEFAULT and len(sent) == 2 and got == BAD and FINAL_REASK_N == {"hard": 1}, f"default: on, one re-ask: {dflt} {len(sent)}")
+        SAMPLING_EXTRA = {"top_p": 0.9}
         # 5) a recording: both requests and both replies are events, one final_reask event; the row gets the module's count
         REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
         recs.append(REC)
@@ -3979,22 +4037,34 @@ def selftest_final_reask():
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
         plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}
         fp0 = config_fp(cfg, plain, 4096)
-        chk(config_fp(cfg, dict(plain, final_reask=0), 4096) == fp0 and config_fp(cfg, dict(plain, final_reask=None), 4096) == fp0,
-            "config_fp: unchanged with final_reask absent or 0")
-        chk(len({fp0, config_fp(cfg, dict(plain, final_reask=1), 4096), config_fp(cfg, dict(plain, final_reask=2), 4096)}) == 3,
-            "config_fp: differs with final_reask on, per value")
+        src = inspect.getsource(config_fp)      # the formula before the setting existed: config_fp without its final_reask lines
+        a, b = src.index("    try:\n        reask ="), src.index("    return _fp(d)")
+        ns = {}
+        exec(src[:a] + src[b:], globals(), ns)
+        old_fp = ns["config_fp"]
+        remote = {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]}
+        chk("final_reask" not in src[:a] + src[b:] and old_fp(cfg, plain, 4096) == fp0 and old_fp(cfg, remote, 4096) == config_fp(cfg, remote, 4096)
+            and old_fp(cfg, dict(plain, sampling={"top_p": 0.8}), 4096) == config_fp(cfg, dict(plain, sampling={"top_p": 0.8}), 4096),
+            "config_fp: an entry without final_reask hashes exactly as before the setting existed (no key)")
+        chk(config_fp(cfg, dict(plain, final_reask=1), 4096) == fp0 and config_fp(cfg, dict(plain, final_reask=None), 4096) == fp0,
+            "config_fp: unchanged with final_reask absent, null or 1")
+        chk(len({fp0, config_fp(cfg, dict(plain, final_reask=0), 4096), config_fp(cfg, dict(plain, final_reask=2), 4096)}) == 3,
+            "config_fp: differs with final_reask 0 and 2, per value")
         def bad(v):
             try:
                 check_final_reask(v)
             except ValueError:
                 return True
             return False
-        chk(all(bad(v) for v in (3, -1, "1", True, 1.0, [1])) and [check_final_reask(v) for v in (None, 0, 1, 2)] == [0, 0, 1, 2],
+        chk(all(bad(v) for v in (3, -1, "1", True, 1.0, [1])) and [check_final_reask(v) for v in (None, 0, 1, 2)] == [1, 0, 1, 2],
             "final_reask: only integers 0..2 pass")
         activate_profile(dict(plain, final_reask=2))
         on = (FINAL_REASK, run_settings(False, 1).get("final_reask"))
+        activate_profile(dict(plain, final_reask=0))
+        off = (FINAL_REASK, run_settings(False, 1).get("final_reask"))
         activate_profile(plain)
-        chk(on == (2, 2) and FINAL_REASK == 0 and "final_reask" not in run_settings(False, 1), "activate_profile sets it per model; a model without it runs with 0")
+        chk(on == (2, 2) and off == (0, 0) and FINAL_REASK == 1 and "final_reask" not in run_settings(False, 1),
+            "activate_profile sets it per model; a model without it runs with 1 and adds no settings key")
     except Exception as e:
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
@@ -4837,8 +4907,8 @@ def run_settings(guard, rep):
     st = {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
           "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
           "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
-    if FINAL_REASK:
-        st["final_reask"] = FINAL_REASK     # the model entry's value, for the record only (a fork reads its own model entry)
+    if FINAL_REASK != FINAL_REASK_DEFAULT:
+        st["final_reask"] = FINAL_REASK     # the model entry's value when not the default, for the record only (a fork reads its own model entry)
     return st
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
@@ -4849,8 +4919,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING),
                 "force_json": bool(FORCE_JSON)})
-    if FINAL_REASK:
-        row["final_reask"] = FINAL_REASK
+    row["final_reask"] = FINAL_REASK      # the effective setting, 0 and the default included
     remote = bool(mcfg.get("endpoint"))
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
