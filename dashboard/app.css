@@ -36,6 +36,18 @@ body { margin: 0; background: var(--ground); color: var(--text); font: 14px/1.5 
 .nav-collapsed .navtext, .nav-collapsed .navlabel, .nav-collapsed .brand { display: none; }
 .nav-collapsed .navrule { display: block; }
 .nav-collapsed .navtop { justify-content: center; }
+.navfoot { margin-top: auto; border-top: 1px solid var(--border); padding-top: 10px; }
+.nav-collapsed .navfoot .navtext { display: none; }
+.aboutdlg { background: var(--bar); color: var(--text, inherit); border: 1px solid var(--border-2); border-radius: 10px; padding: 18px 22px; max-width: 460px; }
+.aboutdlg::backdrop { background: rgba(0, 0, 0, .6); }
+.aboutname { margin: 4px 0; color: var(--bright); font-size: 20px; }
+.aboutmeta { font: 12px var(--mono); color: var(--muted); }
+.aboutbtns { display: flex; gap: 10px; margin-top: 14px; }
+.aboutbtns .navitem { border: 1px solid var(--border-2); padding: 0 14px; color: var(--bright); }
+.chlog { max-width: 80ch; line-height: 1.55; }
+.chlog h1, .chlog h2, .chlog h3 { color: var(--bright); margin: 18px 0 6px; }
+.chlog ul { margin: 4px 0 8px 20px; padding: 0; }
+.chlog code { font-family: var(--mono); background: var(--inset); padding: 0 4px; border-radius: 4px; }
 .nav-collapsed .navitem { padding: 0 6px; }
 @media (max-width: 760px) {
   #shell { flex-direction: column; }

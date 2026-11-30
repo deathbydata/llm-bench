@@ -13,6 +13,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "dashboard")
+
+
+def _git_out(*args):
+    """One git query for the About box; any failure gives an empty string."""
+    try:
+        import subprocess
+        r = subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+_GIT_INFO = {}
+
+
+def about_info():
+    """Name, version, commit, branch and changelog for /api/about.  Commit and branch are read once; VERSION and CHANGELOG.md on every call."""
+    if not _GIT_INFO:
+        _GIT_INFO["commit"] = _git_out("rev-parse", "--short", "HEAD")
+        _GIT_INFO["branch"] = _git_out("rev-parse", "--abbrev-ref", "HEAD")
+
+    def _read(name, cap):
+        try:
+            with open(os.path.join(HERE, name), encoding="utf-8", errors="replace") as f:
+                return f.read(cap)
+        except OSError:
+            return ""
+    return {"name": "llm-bench", "version": _read("VERSION", 200).strip(), "commit": _GIT_INFO["commit"],
+            "branch": _GIT_INFO["branch"], "changelog": _read("CHANGELOG.md", 200000)}
 DEFAULT_RESULTS = os.path.join(HERE, "results")
 DEFAULT_PORT = 8765
 FORBIDDEN_PORTS = {8080, 8090, 18080} | set(range(18180, 18190))
@@ -1762,6 +1791,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except OSError:
                     return self._json({"error": "not found"}, 404, head)
                 return self._send(200, body, ct, head)
+            if path == "/api/about":
+                return self._json(about_info(), 200, head)
             if path == "/api/runs":
                 import scores
                 rows, _ = results.snapshot()
@@ -1985,6 +2016,7 @@ def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=
     """lan=True (--lan) serves the private network: binds 0.0.0.0, accepts private client addresses and private-IP /
     own-hostname Host headers, and keeps every control request loopback-only.  _bind is for the self-test only (it
     exercises the --lan request checks on a loopback socket so that nothing is ever exposed by a test)."""
+    about_info()  # commit and branch are read once, here
     host = _bind or bind_address(host, lan)
     if port in FORBIDDEN_PORTS:
         raise ValueError(f"port {port} is reserved for the benchmark servers")
@@ -2957,6 +2989,14 @@ def selftest():
     try:
         code, hdr, body = get("/api/runs")
         ok(code == 200 and hdr.get("Content-Type", "").startswith("application/json"), "/api/runs 200 JSON")
+        c_ab, h_ab, b_ab = get("/api/about")
+        try:
+            d_ab = json.loads(b_ab)
+        except ValueError:
+            d_ab = {}
+        ok(c_ab == 200 and h_ab.get("Content-Type", "").startswith("application/json")
+           and all(k in d_ab for k in ("name", "version", "commit", "branch", "changelog"))
+           and isinstance(d_ab.get("version"), str) and d_ab["version"], "/api/about 200 JSON with version")
         ok(hdr.get("Content-Security-Policy") == "default-src 'self'", "CSP header")
         ok(hdr.get("X-Content-Type-Options") == "nosniff", "nosniff header")
         data = json.loads(body)
