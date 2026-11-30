@@ -150,6 +150,8 @@
   function rowBadges(r) {
     const out = [];
     if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
+    if (r.force_json === true) out.push(h('span', { class: 'badge', title: 'sast, sqli and xss answers were constrained to a JSON schema' }, 'JSON'));
+    if (r.hard_no_canary === true) out.push(h('span', { class: 'badge', title: 'hard test run without canaries' }, 'NO CANARY'));
     if (r.hard_approx || r.scanplus_approx) {
       const nl = String.fromCharCode(10), tl = [];
       if (r.hard_approx) { tl.push(r.hard_approx_note || 'approximate hard scores'); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(5, -9) + ': ' + r[k])); }
