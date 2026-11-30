@@ -2,3 +2,8 @@ results/
 __pycache__/
 models.json
 tools/
+models.json.bak
+.dashboard-auth.json
+models.opt.json
+*.bak
+devtools/.test.lock
