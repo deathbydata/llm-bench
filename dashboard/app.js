@@ -48,7 +48,7 @@
   // ------------------------------------------------------------------ state
   const S = {
     rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '', scoring: null,
-    tab: 'live', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
+    tab: 'live', doc: '', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
     f: { model: '', ctx: '', mod: '', from: '', to: '', hide: false },
     rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
   };
@@ -58,6 +58,7 @@
     const list = (k) => (p.get(k) || '').split(',').filter(Boolean);
     const tab = p.get('tab');
     S.tab = pages.has(tab) ? tab : 'live';
+    S.doc = (p.get('doc') || '').slice(0, 80);
     S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';
     S.sel = list('sel').slice(0, 200);
     S.run = p.get('run') || '';
@@ -73,6 +74,7 @@
   function serialize() {
     const p = new URLSearchParams();
     p.set('tab', S.tab);
+    if (S.tab === 'docs' && S.doc) p.set('doc', S.doc);
     if (S.sel.length) p.set('sel', S.sel.join(','));
     if (S.run) p.set('run', S.run);
     if (S.lf) p.set('lf', S.lf);
@@ -348,12 +350,13 @@
     nav.appendChild(h('div', { class: 'navtop' }, h('span', { class: 'brand' }, 'llm-bench ', h('span', { class: 'accent' }, '// ops')),
       h('button', { id: 'navtoggle', class: 'navtoggle', type: 'button', 'aria-controls': 'nav', on: { click: () => { try { localStorage.setItem('nav', navCollapsed() ? 'open' : 'collapsed'); } catch (e) { /* ignore */ } applyNav(); } } }, '<<')));
     for (const g of GROUPS) {
-      const items = [...pages.values()].filter((p) => p.group === g).sort((a, b) => a.order - b.order);
+      const items = [...pages.values()].filter((p) => p.group === g && !p.hidden).sort((a, b) => a.order - b.order);
       nav.appendChild(h('div', { class: 'navgroup' }, h('div', { class: 'navlabel' }, g), h('div', { class: 'navrule', 'aria-hidden': 'true' }),
         items.map((p) => h('button', { class: 'navitem', type: 'button', title: p.label, 'aria-label': p.label, 'aria-current': cur === p.id ? 'page' : false, on: { click: () => go(p.id) } },
           h('span', { class: 'navcode', 'aria-hidden': 'true' }, p.code), h('span', { class: 'navtext' }, p.label)))));
     }
-    nav.appendChild(h('div', { class: 'navfoot' }, h('button', { id: 'aboutbtn', class: 'navitem', type: 'button', title: 'About', 'aria-label': 'About', on: { click: openAbout } },
+    nav.appendChild(h('div', { class: 'navfoot' }, h('button', { id: 'docsbtn', class: 'navitem', type: 'button', title: 'Docs', 'aria-label': 'Docs', 'aria-current': S.tab === 'docs' ? 'page' : false, on: { click: () => go('docs', { doc: '' }) } },
+      h('span', { class: 'navcode', 'aria-hidden': 'true' }, 'DC'), h('span', { class: 'navtext' }, 'Docs')), h('button', { id: 'aboutbtn', class: 'navitem', type: 'button', title: 'About', 'aria-label': 'About', on: { click: openAbout } },
       h('span', { class: 'navcode', 'aria-hidden': 'true' }, '?'), h('span', { class: 'navtext' }, ABOUT ? 'About v' + ABOUT.version : 'About'))));
     applyNav();
   }
