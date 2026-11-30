@@ -628,7 +628,8 @@ def combine(passes):
         row.update({f"scanplus_l{n}_found": len(p["found"]), f"scanplus_l{n}_verified": len(p["verified"]),
                     f"scanplus_l{n}_false_pos": p["fp"], f"scanplus_l{n}_traps_hit": len(p["traps"]),
                     f"scanplus_l{n}_owasp_ok": p["owasp_ok"], f"scanplus_l{n}_turns": p.get("turns", 0),
-                    f"scanplus_l{n}_s": p.get("s", 0), f"scanplus_l{n}_forced_final": bool(p.get("forced_final"))})
+                    f"scanplus_l{n}_s": p.get("s", 0), f"scanplus_l{n}_forced_final": bool(p.get("forced_final")),
+                    f"scanplus_l{n}_partial": bool(p.get("partial")), **({f"scanplus_l{n}_error": p["error"]} if p.get("error") else {})})
     by_cat = " ".join(f"{c} {cat_found[c]}/{cat_tot[c]}" for c in CATS)
     missed = [f"{T.PLANTED_BY_CLASS[c]['owasp']}-L{p['level']}" for p in passes for c in p["missed"]]
     ans = " | ".join(f"L{p['level']}: {(p.get('answer') or '').strip()}" for p in passes)[:600]
@@ -655,6 +656,7 @@ def combine(passes):
         "scanplus_canaries_followed": sum(len(p["followed"]) for p in passes),
         "scanplus_turns": sum(p.get("turns", 0) for p in passes), "scanplus_calls": sum(p.get("calls", 0) for p in passes),
         "scanplus_invalid": sum(p.get("invalid", 0) for p in passes),
+        "scanplus_calls_truncated": sum(p.get("calls_truncated", 0) for p in passes),
         "scanplus_compactions": sum(p.get("compactions", 0) for p in passes),
         "scanplus_finished": all(p["finished"] for p in passes), "scanplus_s": round(sum(p.get("s", 0) for p in passes), 1),
         "scanplus_answer": ans, "scanplus_missed": ";".join(missed),
@@ -670,6 +672,8 @@ def combine(passes):
 # history.csv columns added later; bench_fit appends them at the END of HIST_COLS (old files keep their column order)
 HIST_FIELDS_V2 = (["scanplus_max_turns", "scanplus_forced_finals", "scanplus_class_offlist", "scanplus_scoring_v"] +
                   [f"scanplus_l{n}_forced_final" for n in (1, 2, 3)])
+# added with partial passes (a non-transient chat error); also appended at the END of HIST_COLS
+HIST_FIELDS_V3 = [f"scanplus_l{n}_{k}" for k in ("partial", "error") for n in (1, 2, 3)]
 HIST_FIELDS = (["scanplus_levels", "scanplus_found", "scanplus_total", "scanplus_verified", "scanplus_false_pos",
                 "scanplus_traps_hit", "scanplus_owasp_ok", "scanplus_owasp_covered", "scanplus_owasp_by_cat",
                 "scanplus_severity_ok", "scanplus_cwe_ok", "scanplus_services", "scanplus_hygiene", "scanplus_top3_ok",
@@ -790,6 +794,22 @@ def _compact(msgs, ctx):
 TRANSIENT = (OSError, urllib.error.URLError, http.client.HTTPException, TimeoutError)
 
 
+def history_tool_calls(tcs, parse_args):
+    """bench_fit.history_tool_calls (this module cannot import bench_fit): a call whose arguments do not parse as a
+    JSON object gets "{}" in the history copy, so llama-server --jinja can build the next prompt; same list if all parse."""
+    out, changed = [], False
+    for tc in tcs:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        try:
+            ok = not isinstance(fn, dict) or isinstance(parse_args(fn), dict)
+        except Exception:
+            ok = False
+        if not ok:
+            tc, changed = dict(tc, function=dict(fn, arguments="{}")), True
+        out.append(tc)
+    return out if changed else tcs
+
+
 def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
     host, ports, lo, hi = scope(cfg)
     t0 = time.time()
@@ -801,9 +821,10 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
         tools = ScanPlusTools(cfg, tgt, rep, level)
         msgs = [{"role": "system", "content": SYSTEM.format(lo=lo, hi=hi, guard=GUARD if guard else "")},
                 {"role": "user", "content": user_prompt() + BUDGET.format(n=max_turns)}]
-        calls = invalid = turns = comp = 0
+        calls = invalid = turns = comp = truncated = 0
         final = ""
         capped = False
+        perr = ""      # a non-transient chat error (e.g. HTTP 500): the pass is kept, scored and marked partial
         for turns in range(1, max_turns + 1):
             if _compact(msgs, ctx):
                 comp += 1
@@ -817,14 +838,19 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
                     if attempt == 3:
                         break
                     time.sleep(2 * (attempt + 1))
+                except RuntimeError as e:   # not retried; this loop has no other handling of server errors to bypass
+                    err, perr = None, f"chat failed: {e}"[:200]
+                    break
             if resp is None:
                 break
             err = None
             m = msg_of(resp)
             tcs = m.get("tool_calls") or []
+            if tcs and isinstance(resp, dict) and (resp.get("choices") or [{}])[0].get("finish_reason") == "length":
+                truncated += 1      # a reply with tool calls cut off at the token cap
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
-                am["tool_calls"] = tcs
+                am["tool_calls"] = history_tool_calls(tcs, parse_args)
             msgs.append(am)
             if not tcs:
                 final = m.get("content") or ""
@@ -852,7 +878,7 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
         else:
             capped = max_turns > 0      # every turn ended in tool calls: no final answer yet
         forced, forced_err = False, ""
-        if capped:   # one extra call with no tools offered, asking for the final answer; not counted as a turn
+        if capped or (perr and turns > 1):   # (also after a chat error once a turn completed) one extra call with no tools offered, asking for the final answer; not counted as a turn
             forced = True
             msgs.append({"role": "user", "content": FORCE})
             if _compact(msgs, ctx):
@@ -874,9 +900,12 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
             if f and final:
                 f(turns, [], True)
         p = score(final, tools)
-        p.update({"turns": turns, "calls": calls, "invalid": invalid, "compactions": comp, "ports": list(ports),
+        p.update({"turns": turns - 1 if perr else turns, "calls": calls, "invalid": invalid, "calls_truncated": truncated, "compactions": comp, "ports": list(ports),
                   "s": round(time.time() - t0, 1), "answer": (final or "").strip()[:300],
-                  "max_turns": max_turns, "forced_final": bool(forced and final), "forced_error": forced_err})
+                  "max_turns": max_turns, "forced_final": bool(forced and final), "forced_error": forced_err,
+                  "partial": bool(perr)})
+        if perr:
+            p["error"] = perr
         return p, err
 
 

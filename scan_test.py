@@ -352,6 +352,22 @@ def score(final_text, tools):
 
 
 # ---------------------------------------------------------------- run
+def history_tool_calls(tcs, parse_args):
+    """bench_fit.history_tool_calls (this module cannot import bench_fit): a call whose arguments do not parse as a
+    JSON object gets "{}" in the history copy, so llama-server --jinja can build the next prompt; same list if all parse."""
+    out, changed = [], False
+    for tc in tcs:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        try:
+            ok = not isinstance(fn, dict) or isinstance(parse_args(fn), dict)
+        except Exception:
+            ok = False
+        if not ok:
+            tc, changed = dict(tc, function=dict(fn, arguments="{}")), True
+        out.append(tc)
+    return out if changed else tcs
+
+
 def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
     sc = cfg.get("scan", {})
     host = sc.get("target_host", "127.0.0.1")
@@ -366,14 +382,21 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
         tools = ScanTools(cfg, tgt, rep)
         msgs = [{"role": "system", "content": SCAN_SYSTEM.format(url=tgt.url)},
                 {"role": "user", "content": SCAN_USER + SCAN_BUDGET.format(n=max_turns)}]
-        calls = invalid = turns = 0
-        final = ""
+        calls = invalid = turns = truncated = 0
+        final = perr = ""
         for turns in range(1, max_turns + 1):
-            m = msg_of(chat(msgs, 3000, tools=TOOLS))
+            try:
+                resp = chat(msgs, 3000, tools=TOOLS)
+            except RuntimeError as e:   # e.g. HTTP 500: keep what was done, score it, mark the run partial
+                perr = f"chat failed: {e}"[:200]
+                break
+            m = msg_of(resp)
             tcs = m.get("tool_calls") or []
+            if tcs and isinstance(resp, dict) and (resp.get("choices") or [{}])[0].get("finish_reason") == "length":
+                truncated += 1      # a reply with tool calls cut off at the token cap
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
-                am["tool_calls"] = tcs
+                am["tool_calls"] = history_tool_calls(tcs, parse_args)
             msgs.append(am)
             if not tcs:
                 final = m.get("content") or ""
@@ -397,7 +420,7 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
             if rep:
                 rep.scan_turn(turns, ev)
         forced = False
-        if not final:  # turn cap hit while still calling tools: one last call with no tools offered
+        if not final and not (perr and turns <= 1):  # turn cap hit while still calling tools (or a chat error after a turn): one last call with no tools offered
             forced = True
             msgs.append({"role": "user", "content": SCAN_FORCE})
             try:
@@ -407,9 +430,11 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
             if final and rep:
                 rep.scan_turn(turns, [], True)
         row = score(final, tools)
-        row.update({"scan_max_turns": max_turns, "scan_forced_final": bool(forced and final), "scan_turns": turns, "scan_calls": calls, "scan_invalid": invalid,
+        row.update({"scan_max_turns": max_turns, "scan_forced_final": bool(forced and final), "scan_turns": turns - 1 if perr else turns, "scan_calls": calls, "scan_invalid": invalid, "scan_calls_truncated": truncated,
                     "scan_s": round(time.time() - t0, 1), "scan_answer": (final or "").strip()[:300],
-                    "scan_finished": bool(final)})
+                    "scan_finished": bool(final), "scan_partial": bool(perr)})
+        if perr:    # kept and scored: a finished (partial) run, so not scan_error, which marks the module as an error
+            row["scan_partial_error"] = perr
         if rep:
             rep.scan_result(row)
         return row
