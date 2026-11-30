@@ -1,6 +1,6 @@
 """Live monitor playback (playhead, transport bar, scrubber, keyboard) in ONE headless Edge instance on temp recordings.
 Asserts on DOM text and attributes only.  Run: uv run --no-project python devtools/uitest/uitest_live.py"""
-import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -20,6 +20,7 @@ def free_port():
 
 DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
+FEED = "20260103-100000_gamma_4096"
 
 
 def turn(rid, module, label, t, tool=False, dt=0.5, system=None):
@@ -55,11 +56,34 @@ def finished(res):
     return len(ev)
 
 
+def feed_rec(res):
+    """alpha (3 turns), gen (6 one-shot cases, one failing), beta listed in run_start but never started"""
+    t0 = time.time() - 4000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "gamma", "ctx": 4096, "stamp": "s3", "tests": ["alpha", "gen", "beta"], "plans": {"alpha": [3, "turns", False], "gen": [6, "cases", True], "beta": [4, "turns", False]}}]
+    t, rid, mid = t0 + 1, 0, None
+    ev.append({"t": t, "ev": "module_start", "module": "alpha", "total": 3, "unit": "turns", "bounded": False}); t += 0.5
+    for i in range(1, 4):
+        rid += 1; ev += turn(rid, "alpha", f"alpha q{i:02d}", t); t += 1.6
+    ev.append({"t": t, "ev": "module_end", "module": "alpha", "status": "ok", "headline": "alpha fine", "seconds": 5.0}); t += 0.5
+    ev.append({"t": t, "ev": "module_start", "module": "gen", "total": 6, "unit": "cases", "bounded": True}); t += 0.5
+    for i in range(1, 7):
+        rid += 1; ev += turn(rid, "gen", f"gen c{i}", t); t += 1.0
+        ev.append({"t": t, "ev": "score", "module": "gen", "label": f"gen c{i}", "checks": [{"id": "a", "name": "a", "ok": True}, {"id": "b", "name": "b", "ok": i != 4}], "detail": None}); t += 0.3
+        if i == 3:
+            mid = len(ev)
+    ev.append({"t": t, "ev": "problem", "kind": "slow", "module": "gen", "label": "gen c6", "text": "case was slow"}); t += 0.3
+    ev.append({"t": t, "ev": "module_end", "module": "gen", "status": "ok", "headline": "5 of 6 pass", "seconds": 9.0}); t += 0.5
+    ev.append({"t": t, "ev": "run_end", "status": "ok"})
+    write(res, FEED, ev)
+    return len(ev), mid
+
+
 def main():
     hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
     res = os.path.join(tmp, "res"); os.makedirs(os.path.join(res, "live"))
     nfin = finished(res)
+    nfeed, midfeed = feed_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -188,6 +212,31 @@ def main():
         ev(Q("[data-act=play]") + ".click()")                       # play again from the end: replays from the start
         ok(until("+document.querySelector('.pb-track').getAttribute('aria-valuenow') < 40", 5) and state() == "REPLAY", "play at the end replays from the start")
         act("live")
+
+        # ---------------- the feed: a header per test, one-shot rows, waiting tests
+        ok(goto(base + f"/#tab=live&lf={FEED}", "document.querySelectorAll('.col-main .feed-sec').length === 3"), "feed: page loads with three test headers")
+        sec = lambda n: ev(f"(() => {{ const e = document.querySelector('.feed-sec[data-test={n}]'); return e ? [e.textContent, e.className] : null; }})()")
+        a_, g_, b_ = sec("alpha"), sec("gen"), sec("beta")
+        ok("3 / 3 turns" in a_[0] and "alpha fine" in a_[0] and "0:05" in a_[0], f"feed: alpha header progress, time and headline: {a_}")
+        ok("6 / 6 cases" in g_[0] and "5 of 6 pass" in g_[0] and "0:09" in g_[0] and "show 6 cases" in g_[0], f"feed: gen header progress, headline and toggle: {g_}")
+        ok("0 / 4 turns" in b_[0] and "waiting" in b_[0] and "fs-waiting" in b_[1], f"feed: the test that never started is a dim waiting header: {b_}")
+        order = ev("[...document.querySelectorAll('.col-main .feed-sec')].map((e) => e.dataset.test)")
+        ok(order == ["gen", "alpha", "beta"], f"feed: started tests newest first, waiting last: {order}")
+        ok(ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == 3, f"feed: finished one-shot test is collapsed, turn cards stay: {cards()}")
+        ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)
+        rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent, e.className])")
+        ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "fail 1/2" for r in rows)
+           and any(r[0] == "gen c1" and r[1] == "pass 2/2" for r in rows), f"feed: six case rows with pass / fail marks: {rows}")
+        ok(ev("document.querySelectorAll('.col-main .feed-row.prob').length") == 1 and "show" not in sec("gen")[0] and "hide 6" in sec("gen")[0] or "hide cases" in sec("gen")[0], "feed: toggle shows the rows and the problem row")
+        ev("document.querySelector('.feed-row button').click()"); time.sleep(0.4)
+        ok(cards() == 4, f"feed: a row expands into its card: {cards()}")
+        ev("document.querySelector('.feed-row button').click()"); ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)
+        ok(ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and "show 6 cases" in sec("gen")[0] and cards() == 3, "feed: toggle collapses again")
+        x, y, w, hh = box()
+        mouse("mousePressed", x + w * (midfeed / (nfeed - 1)), y + hh / 2); mouse("mouseReleased", x + w * (midfeed / (nfeed - 1)), y + hh / 2); time.sleep(0.5)
+        g_ = sec("gen")
+        nrows = ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length")
+        ok(re.search(r"[1-5] / 6 cases", g_[0]) and "5 of 6 pass" not in g_[0] and "fs-running" in g_[1] and 1 <= nrows <= 5 and "0 / 4 turns" in sec("beta")[0], f"feed: scrubbing to the middle shows the earlier progress, running test expanded: {g_} rows={nrows}")
 
         # ---------------- an active recording that grows while the page is open
         ok(goto(base + f"/#tab=live&lf={ACT}", "/turn/.test((document.querySelector('.pb-pos') || {}).textContent || '')"), "active: page loads")

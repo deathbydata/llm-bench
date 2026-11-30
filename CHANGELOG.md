@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Live monitor: the right-hand feed shows every test of the run: a header per test (progress, elapsed, status and headline), one-line pass/fail rows for one-shot tests (collapsed when finished), problem rows, and dim "waiting" headers for tests not yet started.
 - Runs page: a "Scan+ found" column (found/total, per-level counts and false positives in the tooltip), sortable like the others.
 
 ### Added (beta, not yet independently checked)
