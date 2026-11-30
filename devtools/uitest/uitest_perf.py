@@ -1,6 +1,6 @@
 """Stage (b): Model performance scorecards and the Leaderboard, in ONE headless Edge instance on synthetic temp results.
 Writes screenshots (never opened) to a folder inside its temp dir.  Run: uv run --no-project python devtools/uitest/uitest_perf.py"""
-import base64, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import base64, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -192,8 +192,16 @@ def main():
         ok(goto(base + "/#tab=board", "!!document.querySelector('table.board')"), "leaderboard: loads")
         t = text()
         g = ev("[...document.querySelectorAll('table.board')].map((tb) => [...tb.tBodies[0].rows].map((r) => [...r.cells].slice(0, 5).map((c) => c.innerText.replace(/\\s+/g, ' ').trim())))")
-        ok("Largest comparable group" in t and g[0][0][0] == "1" and g[0][0][1].startswith("alpha @ 4096") and "SINGLE RUN" in " ".join(x[3] for grp in g for x in grp) and "Equal scores share a rank" in t and "shorter time" in t,
+        ok("Largest comparable group" not in t and len(g) == 1 and g[0][0][0] == "1" and g[0][0][1].startswith("alpha @ 4096") and "SINGLE RUN" in " ".join(x[3] for grp in g for x in grp) and "Equal scores share a rank" in t and "shorter time" in t,
            f"leaderboard total: ranked list with configuration label, score, runs and range; single-run entries marked: {g[0][0]}")
+        nb = ev("[...document.querySelectorAll('table.board tbody tr')].filter((r) => r.querySelector('.badge[title]') && [...r.querySelectorAll('.badge')].some((b) => b.textContent === 'NOTE')).map((r) => r.innerText.replace(/\s+/g, ' '))")
+        sent = ev("(document.querySelector('#lb-nc') || {innerText: ''}).innerText")
+        ok(len(nb) >= 1 and re.search(r"^\d+ of \d+ entries use a different test version or module set \(marked NOTE\); their ranks are indicative, not strictly comparable\.$", sent) and ("different test version of" in nb[0] or "built from other modules" in nb[0]),
+           f"leaderboard: NOTE badge and note text on a non-comparable entry, and the sentence with the counts: {sent!r} {nb[:1]}")
+        click("document.querySelector('#lb-strict')")
+        ok(until("document.querySelectorAll('table.board').length > 1") and "Largest comparable group" in text() and not ev("!!document.querySelector('#lb-nc')"), "leaderboard: ticking strict brings back the separate groups")
+        click("document.querySelector('#lb-strict')")
+        until("document.querySelectorAll('table.board').length === 1")
         lbn = ev("[...document.querySelectorAll('table.board tbody tr')].map((r) => { const n = r.querySelector('.lb-n'), b = n ? n.parentElement.querySelector('.badge') : r.querySelector('td.num .badge'); if (!b) return null; const a = b.getBoundingClientRect(), c = n ? n.getBoundingClientRect() : null; return c ? [c.left, c.right, a.left, a.right, c.top, c.bottom, a.top, a.bottom] : 'no .lb-n'; })")
         lbn = [x for x in lbn if x]
         ok(lbn and all(x != "no .lb-n" and x[2] - x[1] >= 4 for x in lbn), f"perf CHECK-D: leaderboard run count and SINGLE RUN badge do not touch (gap >= 4 px): {lbn[:2]}")
@@ -201,7 +209,7 @@ def main():
         choose("rank by", "m:tools")
         until("/Each case of Tool calling/.test(document.querySelector('#main').innerText)")
         g = ev("[...document.querySelectorAll('table.board')[0].tBodies[0].rows].map((r) => [...r.cells].slice(0, 5).map((c) => c.innerText.replace(/\\s+/g, ' ').trim()))")
-        ok([x[0] for x in g][:3] == ["1", "2", "3"] and g[0][1].startswith("alpha @ 4096") and g[0][2].startswith("100.0") and g[1][3] == "3" and g[1][4] == "80.0 - 100.0", f"leaderboard by module: rank, score, runs, range: {g[:2]}")
+        ok([x[0].split()[0] for x in g][:2] == ["1", "2"] and g[0][1].startswith("alpha @ 4096") and g[0][2].startswith("100.0") and g[1][3] == "3" and g[1][4] == "80.0 - 100.0", f"leaderboard by module: rank, score, runs, range (one list, ties share a rank): {g}")
         ok(ev("getComputedStyle(document.querySelector('table.board th.o-time')).display") == "none", "leaderboard: optional columns are off by default")
         click("document.querySelector('#lb-time')"); click("document.querySelector('#lb-turns')"); click("document.querySelector('#lb-tokens')")
         opt = ev("[...document.querySelectorAll('table.board')[0].tBodies[0].rows].map((r) => [...r.querySelectorAll('td.opt')].map((c) => c.textContent))")

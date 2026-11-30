@@ -1817,7 +1817,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                 rows, index = results.filtered(q)
                 cfg, err = results.scoring()
                 if path == "/api/ranks":
-                    return self._json({"ranks": scores.run_ranks(rows, cfg)}, 200, head)
+                    return self._json({"ranks": scores.run_ranks(rows, cfg, strict=one("strict") == "1")}, 200, head)
                 if path == "/api/configs":
                     return self._json({"configs": scores.aggregate(rows, cfg, results.run_stats), "runs": len(rows), "failed": sum(1 for r in rows if r["status"] != "ok"),
                                        "recorded": sum(1 for r in rows if r["status"] == "ok" and results.run_stats(r)["recorded"]), "ok": sum(1 for r in rows if r["status"] == "ok"),
@@ -1838,18 +1838,19 @@ def make_handler(results, ctl, lan=False, auth=None):
                     if k not in memo:
                         memo[k] = {c["id"]: {"pass": c["pass"], "n": c["n"], "label": c["label"]} for c in results.config_cases(rs, index, module)["cases"]}
                     return memo[k]
-                lb = scores.leaderboard(rows, cfg, by, unit, results.run_stats, rates)
+                st = one("strict") == "1"
+                lb = scores.leaderboard(rows, cfg, by, unit, results.run_stats, rates, strict=st)
                 brief = lambda e: {k: e[k] for k in ("config", "key", "model", "ctx", "settings", "score", "n", "rank", "single")}
                 # who leads each test: per module always; per case of the chosen module (largest comparable group only)
                 lb["module_leaders"] = []
                 for m in scores.MODULES:
-                    g = scores.leaderboard(rows, cfg, "m:" + m, "config")["groups"]
+                    g = scores.leaderboard(rows, cfg, "m:" + m, "config", strict=st)["groups"]
                     if g:
                         lb["module_leaders"].append({"module": m, "group": g[0]["label"], "entries": len(g[0]["entries"]), "other_groups": len(g) - 1, "top": [brief(e) for e in g[0]["entries"][:3]]})
                 lb["case_leaders"] = []
                 if kind in ("m", "c"):
                     mod = rest.split(":")[0]
-                    g = scores.leaderboard(rows, cfg, "m:" + mod, "config")["groups"]
+                    g = scores.leaderboard(rows, cfg, "m:" + mod, "config", strict=st)["groups"]
                     by_id = {r["id"]: r for r in rows}
                     per = [(e, rates([by_id[i] for i in e["runs"] if i in by_id and mod in (by_id[i].get("modules") or [])], mod)) for e in (g[0]["entries"] if g else [])]
                     order = []
@@ -3077,7 +3078,7 @@ def selftest():
         ok([c["model"] for c in json.loads(get("/api/configs?models=m-old")[2])["configs"]] == ["m-old"] and json.loads(get("/api/configs?tests=hard")[2])["runs"] == 1
            and json.loads(get("/api/configs?from=2026-01-05")[2])["runs"] == 1 and json.loads(get("/api/configs?ctx=8192")[2])["runs"] == 1, "/api/configs: model, tests, date and context filters")
         rk = json.loads(get("/api/ranks")[2])["ranks"]
-        ok(set(rk) == {oldr["id"], newr["id"]} and rk[newr["id"]]["modules"]["tools"]["rank"] == 1 and rk[oldr["id"]]["modules"]["tools"] == {"rank": 2, "of": 2, "score": 90.0, "group": "tools unversi"},
+        ok(set(rk) == {oldr["id"], newr["id"]} and rk[newr["id"]]["modules"]["tools"]["rank"] == 1 and rk[oldr["id"]]["modules"]["tools"] == {"rank": 2, "of": 2, "score": 90.0, "group": "tools unversi", "comparable_n": 2},
            f"/api/ranks: every scored ok run, failed and cancelled runs unranked ({sorted(rk)})")
         ok(json.loads(get(f"/api/run/{newr['id']}")[2])["row"]["ranks"]["modules"]["hard"]["of"] == 1 and json.loads(get(f"/api/run/{next(r for r in rows if r['status'] == 'error')['id']}")[2])["row"]["ranks"] is None,
            "/api/run/<id> carries the run's ranks (none for a failed run)")
