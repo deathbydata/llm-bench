@@ -54,6 +54,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 PAGE_RE = re.compile(r"^/pages/([a-z0-9_-]+)\.js$")
 LIVE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.I)   # Windows device names: never a recording id
+FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
@@ -1011,6 +1013,7 @@ class Results:
                         continue
             except (OSError, ValueError):
                 continue
+            start, last = (x if isinstance(x, dict) else {} for x in (start, last))     # a line can be JSON but not an object
             lt = last.get("t") or start.get("t") or 0
             ended = last.get("ev") == "run_end"
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
@@ -1057,7 +1060,7 @@ class Results:
     def hold_set(self, fid, on):
         """Hold (on) or release a running benchmark: write or remove results/live/<id>.hold, which the harness waits on
         before its next model request.  Returns (http code, body); an OSError is left to the caller."""
-        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid):
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
             return 400, {"error": "recording must be a live recording id"}
         if fid not in self.live_files():
             return 404, {"error": "no such recording"}
@@ -1100,7 +1103,7 @@ class Results:
         """Ask a running benchmark to end its current test: write results/live/<id>.endtest, which the harness acts on
         and then deletes.  With ext=".kill" (force end) the harness aborts the test at once instead.
         module must name the test running now.  Returns (http code, body); an OSError is left to the caller."""
-        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid):
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
             return 400, {"error": "recording must be a live recording id"}
         if fid not in self.live_files():
             return 404, {"error": "no such recording"}
@@ -1110,6 +1113,8 @@ class Results:
             return 409, {"error": "this run has ended; nothing to end"}
         cur = None          # the last module_start with no later module_end for the same module
         for e in self.live_all(fid) or []:
+            if not isinstance(e, dict):
+                continue
             if e.get("ev") == "module_start":
                 cur = e.get("module")
             elif e.get("ev") == "module_end" and e.get("module") == cur:
@@ -1444,6 +1449,20 @@ class Control:
             if "position" not in body:
                 raise ValueError("position is required")
             return 200, q.move(iid, body["position"])
+        if op == "remove":
+            # a removed (still waiting) fork's prompt file goes with it; the files of launched or finished forks stay, as the
+            # record of what they ran
+            it = next((x for x in q.state()["items"] if x.get("id") == iid and x.get("state") == "waiting"), None)
+            out = q.remove(iid)
+            args = it.get("args") if isinstance(it, dict) else None
+            for i, a in enumerate(args if isinstance(args, list) else []):
+                p = args[i + 1] if a == "--fork-system-file" and i + 1 < len(args) else a.split("=", 1)[1] if isinstance(a, str) and a.startswith("--fork-system-file=") else None
+                if isinstance(p, str) and self._fork_file(p):
+                    try:
+                        os.remove(os.path.realpath(p))
+                    except OSError:
+                        pass
+            return 200, out
         run = {"edit": lambda: q.edit(iid, fields), "remove": lambda: q.remove(iid), "duplicate": lambda: q.duplicate(iid, front=front, added_by=by),
                "clear-finished": q.clear_finished, "pause": q.pause, "resume": q.resume, "cancel": q.cancel_running,
                "settings": lambda: q.set_settings(body), "reset": q.reset}
@@ -1654,13 +1673,20 @@ class Control:
                 raw = a.split("=", 1)[1]
         if not re.fullmatch(r"[0-9]{1,12}", raw):
             raise ValueError("--fork-rid must be a request number (digits only)")
-        given = ns.fork_system_file or ""
-        rp = os.path.realpath(given)
-        if (os.path.normcase(os.path.dirname(rp)) != os.path.normcase(os.path.realpath(os.path.join(self.results, "forks")))
-                or not os.path.basename(given).endswith(".txt") or not os.path.basename(rp).endswith(".txt") or not os.path.isfile(rp)):
+        if not self._fork_file(ns.fork_system_file or "", existing=True):
             raise ValueError("--fork-system-file must be an existing .txt file directly inside <results>/forks/")
         if not ns.models or "," in ns.models or (ns.ctx and "," in ns.ctx):
             raise ValueError("a fork runs one model at one ctx: give exactly one --models name and at most one --ctx value")
+
+    def _fork_file(self, given, existing=False):
+        """True if `given` is a prompt file this dashboard writes: an absolute path, named <yyyymmdd>-<hhmmss>-<4 hex>.txt,
+        whose real path is directly inside <results>/forks/ (so no alternate data stream, no relative path, no link out)."""
+        if not isinstance(given, str) or not os.path.isabs(given) or not FORK_FILE_RE.fullmatch(os.path.basename(given)):
+            return False
+        rp = os.path.realpath(given)
+        return (FORK_FILE_RE.fullmatch(os.path.basename(rp)) is not None
+                and os.path.normcase(os.path.dirname(rp)) == os.path.normcase(os.path.realpath(os.path.join(self.results, "forks")))
+                and (not existing or os.path.isfile(rp)))
 
     def fork(self, body, results):
         """POST /api/control/fork {recording, rid, system}: write the edited system prompt to <results>/forks/<fork id>.txt,
@@ -1670,12 +1696,16 @@ class Control:
         if set(body) - {"recording", "rid", "system"}:
             raise ValueError("unknown field (only recording, rid and system are accepted)")
         fid, rid, text = body.get("recording"), body.get("rid"), body.get("system")
-        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or fid not in results.live_files():
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid) or fid not in results.live_files():
             return 404, {"error": "no such recording"}
         if type(rid) is not int or rid < 0:
             raise ValueError("rid must be an integer of at least 0")
         if not isinstance(text, str) or not 1 <= len(text) <= FORK_MAX_SYSTEM or "\0" in text:
             raise ValueError(f"system must be text of 1 to {FORK_MAX_SYSTEM} characters with no NUL")
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("system must be valid text") from None
         evs = [e for e in (results.live_all(fid) or []) if isinstance(e, dict)]
         if not any(e.get("ev") == "request" and type(e.get("id")) is int and e["id"] == rid for e in evs):
             raise ValueError("no such request in this recording")
@@ -1685,22 +1715,23 @@ class Control:
             raise ValueError(f"the recording's model {model!r} is not in the models config")
         if isinstance(ctx, bool) or not re.fullmatch(r"[0-9]{3,7}", str(ctx)) or int(ctx) < 512:
             raise ValueError(f"the recording's ctx {ctx!r} is not usable")
-        fdir = os.path.join(self.results, "forks")
+        fdir = os.path.join(os.path.abspath(self.results), "forks")
         os.makedirs(fdir, exist_ok=True)
-        while True:
+        while True:                 # create the file exclusively: a fork in the same second with the same id gets a new id
             name = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.txt"
             path = os.path.join(fdir, name)
-            if not os.path.exists(path):
-                break
-        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
-            os.replace(tmp, path)
-        except OSError:
             try:
-                os.remove(tmp)
-            except OSError:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+                break
+            except FileExistsError:
+                continue
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        except (OSError, ValueError):
+            try:
+                os.remove(path)
+            except (OSError, ValueError):
                 pass
             raise
         args = ["--fork-from", fid, "--fork-rid", str(rid), "--fork-system-file", path, "--models", model, "--ctx", str(int(ctx))]
@@ -3682,6 +3713,31 @@ def selftest_hold(ok):
            f"cross-side: the harness reads the hold, endtest and kill files the routes wrote ({c1} {c2} {c3} {h} {e} {k})")
         c = hp("release", "hrd")[0]
         ok(c == 200 and sig("hold") is None, f"cross-side: after release the harness sees no hold ({c} {sig('hold')})")
+        # a recording line that is valid JSON but not an object ([1,2], 7) breaks neither /api/live nor the controls
+        with open(os.path.join(live, "bad.jsonl"), "w") as f:
+            f.write("[1, 2]\n" + json.dumps({"ev": "request", "t": now}) + "\n7\n")
+        with open(os.path.join(live, "mix.jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in ({"ev": "run_start", "t": now}, {"ev": "module_start", "t": now, "module": "hard"}, 7, [1, 2],
+                                                           {"ev": "request", "t": now, "id": 0})))
+
+        def safe(fn):
+            try:
+                return fn()
+            except Exception as e:
+                return None, repr(e)
+        c, r = safe(lambda: req(b, "/api/live"))
+        ok(c == 200 and '"bad"' in json.dumps(r) and '"mix"' in json.dumps(r), f"non-object line: /api/live still answers 200 and lists the recordings ({c} {str(r)[:120]})")
+        got = [safe(f)[0] for f in (lambda: hp("hold", "hrd"), lambda: et("hrd", "hard"), lambda: fe("hrd", "hard"), lambda: hp("release", "hrd"))]
+        ok(got == [200, 200, 200, 200], f"non-object line: hold, end-test, force-end and release on a healthy recording still work ({got})")
+        got = [safe(f)[0] for f in (lambda: hp("hold", "mix"), lambda: et("mix", "hard"), lambda: fe("mix", "hard"), lambda: hp("release", "mix"))]
+        ok(got == [200, 200, 200, 200], f"non-object line: a recording with non-object lines inside can still be held and ended ({got})")
+        # Windows reserved device names are refused as recording ids, with or without an extension, in any case
+        for op, fid in (("hold", "CON"), ("release", "nul.txt"), ("hold", "Com1"), ("hold", "lpt9.jsonl"), ("release", "aux"), ("hold", "PRN.x")):
+            c, r = hp(op, fid)
+            ok(c == 400 and "live recording id" in r["error"], f"reserved id: {op} {fid} -> 400 ({c} {r})")
+        for fn, fid in ((et, "CON"), (fe, "com9"), (et, "Lpt1.txt"), (fe, "NUL")):
+            c, r = fn(fid, "hard")
+            ok(c == 400 and "live recording id" in r["error"], f"reserved id: end-test/force-end {fid} -> 400 ({c} {r})")
     finally:
         for s in servers:
             s.shutdown(); s.server_close()
@@ -3762,7 +3818,7 @@ def selftest_fork(ok):
         c = req(bl, F, b"", ctl.token)[0]
         servers[2]._test_client = None
         ok(c == 403, f"fork: from a locked LAN client -> 403 ({c})")
-        for fid in ("..", "a/b", "x.jsonl", "a\x00b", "a" * 300, "nope", 5, None, "act\n", "../live/act"):
+        for fid in ("..", "a/b", "x.jsonl", "a\x00b", "a" * 300, "nope", 5, None, "act\n", "../live/act", "CON", "nul.txt", "Com1"):
             c, r = fk(recording=fid)
             ok(c == 404 and r == {"error": "no such recording"}, f"fork: recording {fid!r:.20} -> 404 ({c} {r})")
         for rid in (1, 99, 2 ** 40):
@@ -3801,6 +3857,30 @@ def selftest_fork(ok):
         c, r = fk(system="busy")
         del ctl.active
         ok(c == 409 and sorted(os.listdir(forks)) == files and len(spawned) == 1, f"fork: a 409 from the launch path leaves no prompt file ({c} {r} {os.listdir(forks)})")
+        # a lone surrogate cannot be written as UTF-8: 400 and no file at all (no temp file left behind)
+        c, r = fk(system="\ud800")
+        ok(c == 400 and "system must be valid text" in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
+           f"fork: a lone surrogate -> 400, no file left ({c} {r} {os.listdir(forks)})")
+        # two forks in the same second with the same id: the second never overwrites the first's file, it picks a new id
+        import secrets
+        stamps = [time.strftime("%Y%m%d-%H%M%S", time.localtime(now_ + d)) for now_ in (time.time(),) for d in range(-1, 4)]
+        theirs = [os.path.join(forks, f"{s}-abcd.txt") for s in stamps]
+        for p in theirs:
+            open(p, "w").write("other")
+        calls, real_hex, real_exists = [], secrets.token_hex, os.path.exists
+        secrets.token_hex = lambda n=None: calls.append(n) or ("abcd" if len(calls) == 1 else "ef01")
+        os.path.exists = lambda p: False if str(p).endswith("-abcd.txt") else real_exists(p)    # the other writer creates it after any check
+        ctl.active = lambda: True
+        try:
+            c, r = fk(system="mine")
+        finally:
+            secrets.token_hex, os.path.exists = real_hex, real_exists
+            del ctl.active
+        intact = [open(p).read() if os.path.isfile(p) else None for p in theirs]
+        ok(c == 409 and intact == ["other"] * len(theirs) and len(calls) == 2, f"fork: a name collision never overwrites the other file and picks a new id ({c} {intact} {calls})")
+        for p in theirs:
+            if os.path.isfile(p):
+                os.remove(p)
         # while the queue holds the slot or has waiting items: the fork goes to the FRONT of the queue and nothing starts
         first = ctl.queue.add({"args": ["--models", "okm"], "note": "first"})["added"]
         ctl.queue_blocks = lambda: True
@@ -3812,6 +3892,10 @@ def selftest_fork(ok):
         ok(c == 200 and r.get("queued") is True and len(nf) == 1 and r.get("fork_file") == nf[0] and items[0]["id"] == r.get("id") and items[1]["id"] == first
            and items[0]["args"] == wq and items[0].get("note") == "fork of done at request 0" and items[0].get("added_by") == "user" and len(spawned) == 1,
            f"fork: with the queue busy the fork is queued first and nothing starts ({c} {r} {items[:2]})")
+        # removing the queued fork removes its prompt file; the launched fork's file stays (it records what was run)
+        c2, r2 = req(b, "/api/control/queue/remove", {"id": r.get("id")}, ctl.token)
+        ok(c2 == 200 and sorted(os.listdir(forks)) == files and not any(x["id"] == r.get("id") for x in ctl.queue.state()["items"]),
+           f"fork: removing the queued fork deletes its prompt file, the launched fork's file stays ({c2} {r2} {os.listdir(forks)})")
         # validate: the fork flags are checked wherever args come from (a queue item, a hand-written launch)
         ok(ctl.validate(want) is not None, "validate: the fork argv is accepted")
         outside = os.path.join(tmp, "outside.txt")
@@ -3832,6 +3916,16 @@ def selftest_fork(ok):
                  (want + want[:2], "go together")]
         if link:
             cases.append((rep(5, link), "directly inside"))
+        open(os.path.join(forks, "host"), "w").write("x")
+        try:
+            open(os.path.join(forks, "host:s.txt"), "w").write("x")       # an NTFS alternate data stream on Windows
+        except OSError:
+            pass
+        cases.append((rep(5, os.path.join(forks, "host:s.txt")), "directly inside"))
+        try:
+            cases.append((rep(5, os.path.relpath(ff)), "directly inside"))  # a relative path to a real fork file
+        except ValueError:
+            pass
         for args, frag in cases:
             try:
                 ctl.validate(args)
