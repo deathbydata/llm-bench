@@ -25,6 +25,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 - Runs page: a "Reset view" button (default columns, sort, filters and selection, scrolled left), plain-language column names with explanatory tooltips, and the table now scrolls inside a bounded box so its horizontal scrollbar is always visible.
 
+### Fixed
+
+- Dashboard: slow Model performance, Leaderboard and Launch data are cached
+
 ## 0.5.0 - 2026-11-30
 
 ### Added

@@ -370,9 +370,28 @@ def flatten_row(row, stamp, idx, fname):
 KNOWN_MODULE_SET = set(MODULE_ORDER)
 
 
+class Memo:
+    """A small thread-safe cache of computed answers (bytes), bounded; the oldest entry goes first."""
+    def __init__(self, size=16):
+        self.size, self._d, self._lock = size, {}, threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            return self._d.get(key)
+
+    def put(self, key, value):
+        with self._lock:
+            self._d.pop(key, None)
+            self._d[key] = value
+            while len(self._d) > self.size:
+                self._d.pop(next(iter(self._d)))
+
+
 class Results:
     def __init__(self, folder):
         self.folder = os.path.abspath(folder)
+        self.memo = Memo(16)          # derived answers (/api/runs, configs, leaderboard ...), keyed on sig()
+        self._dirs = {}               # live / tune folder -> (folder mtime, time scanned, {id: path})
         self._cache = {}      # path -> (mtime, size, parsed)
         self._live_start = {}  # live file path -> (mtime, size, first event)
         self._trash_lock = threading.Lock()
@@ -391,6 +410,28 @@ class Results:
         except OSError:
             pass
         return names
+
+    def sig(self):
+        """A cheap signature of everything a derived answer reads: every file of the results folder and of live/ (name,
+        mtime, size) and scoring.json.  It changes when a run is added, deleted, restored, re-scored or recorded further."""
+        out = []
+        for d in (self.folder, os.path.join(self.folder, "live")):
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        if e.is_file(follow_symlinks=False):
+                            st = e.stat(follow_symlinks=False)
+                            out.append((e.path, st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        try:
+            import scores
+            st = os.stat(self.scoring_file or scores.SCORING_FILE)
+            out.append(("scoring", st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+        out.sort()
+        return hash(tuple(out))
 
     def snapshot(self):
         """Return (rows, index) where index maps row id -> dict(kind -> path)."""
@@ -863,8 +904,18 @@ class Results:
         return reg
 
     # ---- live recorder files: results/live/<id>.jsonl (written by bench_fit's Recorder)
-    def live_files(self):
-        d, out = os.path.join(self.folder, "live"), {}
+    def _jsonl_dir(self, sub):
+        """{id: path} of the .jsonl files in results/<sub>.  The listing is kept while the folder's mtime is unchanged
+        (a scan costs ~4 ms and was repeated per row); a folder changed within the last 100 ms is rescanned every time."""
+        d = os.path.join(self.folder, sub)
+        try:
+            mt = os.stat(d).st_mtime_ns
+        except OSError:
+            return {}
+        c = self._dirs.get(d)
+        if c and c[0] == mt and c[1] - mt / 1e9 > 0.1:
+            return c[2]
+        now, out = time.time(), {}
         try:
             with os.scandir(d) as it:
                 for e in it:
@@ -872,19 +923,15 @@ class Results:
                         out[e.name[:-6]] = e.path
         except OSError:
             pass
+        self._dirs[d] = (mt, now, out)
         return out
+
+    def live_files(self):
+        return dict(self._jsonl_dir("live"))
 
     # -- tune event files (results/tune/<stamp>_<model>_<ctx>.jsonl, written by tune.py); same id rules as live files
     def tune_files(self):
-        d, out = os.path.join(self.folder, "tune"), {}
-        try:
-            with os.scandir(d) as it:
-                for e in it:
-                    if e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False) and LIVE_ID_RE.match(e.name[:-6]):
-                        out[e.name[:-6]] = e.path
-        except OSError:
-            pass
-        return out
+        return dict(self._jsonl_dir("tune"))
 
     def tune_events(self, fid):
         path = self.tune_files().get(fid)
@@ -1890,7 +1937,7 @@ class Control:
     def port_busy(self, port=BENCH_PORT):
         import socket
         with socket.socket() as s:
-            s.settimeout(0.5)
+            s.settimeout(0.05)      # a listener answers in under a millisecond; a closed port took ~250 ms to refuse on Windows
             return s.connect_ex(("127.0.0.1", port)) == 0
 
     def last_call_start(self):
@@ -2558,8 +2605,22 @@ def make_handler(results, ctl, lan=False, auth=None):
                 self.wfile.write(body)
 
         def _json(self, obj, code=200, head=False, extra=None):
-            self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8", head, extra)
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            memo = self.__dict__.pop("_memo", None)
+            if memo and code == 200:
+                memo[0].put(memo[1], body)
+            self._send(code, body, "application/json; charset=utf-8", head, extra)
+
+        def _cached(self, name, key, head):
+            """Answer from the derived-results cache (True), or arm _json to store the answer it is about to send (False).
+            The signature is read before computing, so a change during the computation just leaves a stale-keyed entry."""
+            full = (name, key, results.sig())
+            body = results.memo.get(full)
+            if body is None:
+                self._memo = (results.memo, full)
+                return False
+            self._send(200, body, "application/json; charset=utf-8", head)
+            return True
 
         # -- remote devices (--lan): read-only unless --control is on, a password is set and the device has logged in
         def _sid(self):
@@ -2647,6 +2708,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json(d, 200, head) if d else self._json({"error": "not found"}, 404, head)
             if path == "/api/runs":
                 import scores
+                if self._cached(path, "", head):
+                    return
                 rows, _ = results.snapshot()
                 cfg, err = results.scoring()
                 return self._json({"rows": results.with_scores(rows), "metrics": results.registry(rows),
@@ -2658,6 +2721,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                 one = lambda k: (q.get(k, [""])[0] or "")
                 if any(len(one(k)) > 4000 for k in q) or not re.fullmatch(r"[a-z]{0,20}", one("module")) or not re.fullmatch(r"[A-Za-z0-9_:.\-]{0,120}", one("by")):
                     return self._json({"error": "bad query"}, 400, head)
+                if self._cached(path, tuple(sorted((k, tuple(v)) for k, v in q.items())), head):
+                    return
                 rows, index = results.filtered(q)
                 cfg, err = results.scoring()
                 if path == "/api/ranks":
@@ -5030,6 +5095,84 @@ def selftest_trash(ok, tmp0):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_cache(ok, tmp0):
+    """Derived-result caches: identical bytes on a repeat call, and the answer follows every change to the results folder."""
+    import tempfile, urllib.request, urllib.error, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-cache-")
+    try:
+        def row(t, model, ctx, **kw):
+            return dict({"time": t, "model": model, "ctx": ctx, "repeat": 1, "seed": 42, "temperature": 0.0, "tests": "gen,tools", "error": "",
+                         "module_status": {"gen": "ok", "tools": "ok"}, "gen_tps": 20.5, "tools_ok": 9, "tools_total": 10}, **kw)
+        def put(name, rows):
+            with open(os.path.join(tmp, name + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"meta": {"stamp": name}, "rows": rows}, f, indent=2)
+        put("20260101-100000", [row("2026-01-01T10:00:00", "m1", 4096)])
+        put("20260102-100000", [row("2026-01-02T10:00:00", "m2", 4096)])
+        mp = os.path.join(tmp0, "cache-models.json")
+        json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(mp, "w"))
+        ctl = Control(tmp, True, mp)
+        ctl.port_busy = lambda port=BENCH_PORT: False
+        ctl.build_cmd = ctl.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the cache self-test must never spawn"))
+        srv = make_server(tmp, 0, ctl=ctl)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def raw(path, body=None):
+            h = {"Content-Type": "application/json", "X-Bench-Token": ctl.token} if body is not None else {}
+            for attempt in range(4):
+                try:
+                    r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, data=None if body is None else json.dumps(body).encode(), headers=h)
+                    with urllib.request.urlopen(r, timeout=10) as resp:
+                        return resp.status, resp.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read()
+                except (ConnectionError, TimeoutError, urllib.error.URLError):
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.3)
+        routes = ["/api/runs", "/api/configs", "/api/ranks", "/api/leaderboard?by=total", "/api/leaderboard?by=m:tools", "/api/leaderboard?by=m:tools&unit=run"]
+        runs = lambda: len(json.loads(raw("/api/runs")[1])["rows"])
+        first = {r: raw(r) for r in routes}
+        ok(all(c == 200 for c, _b in first.values()) and all(raw(r) == first[r] for r in routes), "cache: every cached route returns identical bytes on a repeat call")
+        ok(len(json.loads(raw("/api/configs")[1])["configs"]) == 2 and runs() == 2, "cache: two runs listed")
+        ok(raw("/api/configs?models=m1") != raw("/api/configs") and len(json.loads(raw("/api/configs?models=m1")[1])["configs"]) == 1, "cache: the query string is part of the key")
+        time.sleep(0.05)
+        put("20260103-100000", [row("2026-01-03T10:00:00", "m3", 4096)])
+        ok(runs() == 3 and len(json.loads(raw("/api/configs")[1])["configs"]) == 3 and raw("/api/ranks") != first["/api/ranks"]
+           and raw("/api/leaderboard?by=total") != first["/api/leaderboard?by=total"], "cache: a result file added changes every derived answer")
+        a = raw("/api/configs")
+        ok(raw("/api/configs") == a, "cache: repeat call after the change is again identical")
+        put("20260103-100000", [row("2026-01-03T10:00:00", "m3", 4096, gen_tps=99.0, tools_ok=10)])
+        ok(raw("/api/configs") != a and b"99" in raw("/api/runs")[1], "cache: a result file changed in place changes the answer")
+        ok(raw("/api/leaderboard?by=nope")[0] == 400 and raw("/api/leaderboard?by=nope")[0] == 400, "cache: an error answer is never served from the cache as success")
+        before = raw("/api/runs")
+        c, r = raw("/api/control/delete-runs", {"ids": ["20260101-100000-0"]})
+        d = json.loads(r)
+        ok(c == 200 and d["removed"] and runs() == 2 and raw("/api/runs") != before and len(json.loads(raw("/api/configs")[1])["configs"]) == 2, "cache: a deleted run leaves every derived answer")
+        c, r = raw("/api/control/restore-runs", {"trash_ids": d["trash_ids"]})
+        ok(c == 200 and runs() == 3 and len(json.loads(raw("/api/configs")[1])["configs"]) == 3, "cache: a restored run is back in every derived answer")
+        R = Results(tmp)
+        sp = os.path.join(tmp0, "scoring-cache.json")
+        R.scoring_file = sp
+        json.dump({"domains": {"x": {"weight": 1, "modules": {"tools": 1}}}}, open(sp, "w"))
+        g0 = R.sig()
+        ok(R.sig() == g0, "cache: the signature is stable while nothing changes")
+        time.sleep(0.05)
+        json.dump({"domains": {"x": {"weight": 1, "modules": {"gen": 1}}}}, open(sp, "w"))
+        ok(R.sig() != g0, "cache: a changed scoring.json changes the signature")
+        # /api/control/info is never served from a cache: models file and active state show at once
+        names = lambda: [m["name"] for m in json.loads(raw("/api/control/info")[1])["models"]]
+        ok(names() == ["good"], "cache: info lists the models file")
+        json.dump({"models": {"good": {"ctx": [4096], "path": "y"}, "extra": {"ctx": [2048], "path": "z"}}}, open(mp, "w"))
+        ok(names() == ["good", "extra"], "cache: info follows a changed models file at once")
+        ctl.cid, ctl.proc = "c1", type("P", (), {"poll": lambda self: None})()
+        ok(json.loads(raw("/api/control/info")[1])["active"] == "c1", "cache: info shows an active call at once")
+        ctl.proc = None
+        ok(json.loads(raw("/api/control/info")[1])["active"] is None, "cache: info shows the call ended at once")
+        srv.shutdown()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_fill(ok):
     """Request inspector: prompts missing from recordings made by the old recorder, rebuilt only when verified."""
     import tempfile, shutil, urllib.request, urllib.error
@@ -5431,6 +5574,7 @@ def selftest():
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
+    selftest_cache(ok, tmp)
     selftest_fill(ok)
     for kind, secs, how in STOP_TIMES:
         print(f"INFO stop timing: {kind}: {secs and round(secs, 1)} s {how}")
