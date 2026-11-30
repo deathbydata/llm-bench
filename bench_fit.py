@@ -207,6 +207,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
+    if SIG["skip"] is not None and path == "/v1/chat/completions":
+        return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
     if FORK is not None and body is not None and path == "/v1/chat/completions":
         body, replay = FORK.route(body, REC)    # a fork: edited system message; a replayed reply skips the server and the hold
         if replay is not None:
@@ -408,8 +410,13 @@ def _hold_adjust(sname, res, snap):
 # naming another module, or unreadable, is deleted.  Only with a recording (HOLD_PATH set): otherwise nothing changes.
 ENDTEST_FORCE = ("Stop now. Do not call any more tools. Reply with ONLY your final answer in the required format, "
                  "using what you have found so far.")
-SIG = {"end": {}, "pending": None, "killed": None}  # end: module -> request_n it was ended at; pending: forced final decided
-                                                     # at record time; killed: the module force-ended (.kill)
+SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n it was ended at; pending: forced final decided
+       "skip": None, "skipped": set(), "cases": {}, "checks": {}}  # at record time; killed: the module force-ended (.kill)
+# One-shot modules (End test, mode skip_rest): from the end on, each request is recorded but answered at once with an empty
+# reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
+# module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
+# run_modules then rewrites the module's result over the finished cases only (_endtest_oneshot).
+ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss")
 
 def _sig_path(ext):
     return HOLD_PATH[:-len(".hold")] + ext if HOLD_PATH else None
@@ -447,7 +454,7 @@ def _sig_named(ext, m):
 def _sig_start():
     """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
     global REC
-    SIG.update(end={}, pending=None, killed=None)
+    SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={})
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -461,7 +468,8 @@ def _sig_module_end(m):
         if path and who == m:
             _sig_drop(path)
     SIG["end"].pop(m, None)
-    SIG["pending"] = None
+    SIG["cases"].pop(m, None)
+    SIG.update(pending=None, skip=None, skipped=set(), checks={})
     if SIG["killed"] == m:
         SIG["killed"] = None
 
@@ -505,13 +513,102 @@ class _SigRecorder(recorder.Recorder):
         self._sig_inner = inner
 
     def request(self, messages, tools=None, max_tokens=None):
+        m = KEYS.module
+        if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
+            label = self.next_label or f"{m} {_sig_n() + 1}"
+            skip = _endtest_skip(m, label)
+            rid = self._sig_inner.request(messages, tools, max_tokens)
+            cases = SIG["cases"].setdefault(m, {})
+            cases[label] = cases.get(label, True) and not skip
+            SIG["skip"] = rid if skip else None
+            return rid
         f = SIG["pending"] = _endtest_decide(messages, max_tokens)
         if f is not None:
             messages, tools, max_tokens = f["messages"], None, f["max_tokens"]
         return self._sig_inner.request(messages, tools, max_tokens)
 
     def response(self, rid, resp, wall):
-        return self._sig_inner.response(rid, resp, wall)
+        out = self._sig_inner.response(rid, resp, wall)
+        if rid in SIG["skipped"]:
+            SIG["skipped"].discard(rid)
+            self.ev("skipped", rid=rid)
+        return out
+
+    def score(self, module, label, checks=None, detail=None):
+        if module in ENDTEST_ONESHOT and label != module:
+            SIG["checks"][label] = checks
+        return self._sig_inner.score(module, label, checks=checks, detail=detail)
+
+def _endtest_skip(m, label):
+    """True when one-shot module m's request (label) is answered without the model: the module was ended earlier, or a
+    .endtest naming it is there now (then end_test is recorded once).  Force end wins, as for the multi-turn modules."""
+    if m in SIG["end"]:
+        return True
+    if SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m):
+        return False
+    n = SIG["end"][m] = _sig_n() + 1
+    REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest")
+    return True
+
+def _skip_reply():
+    """http(): the empty reply of a one-shot request skipped after an end test (no model, zero usage and speeds)."""
+    _kill_check()
+    rid, SIG["skip"] = SIG["skip"], None
+    SIG["skipped"].add(rid)
+    return {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "timings": {"prompt_n": 0, "prompt_ms": 0.0, "prompt_per_second": 0.0,
+                        "predicted_n": 0, "predicted_ms": 0.0, "predicted_per_second": 0.0}}
+
+def _endtest_oneshot(m, res, store):
+    """run_modules, after an ended one-shot module returns: its result over the finished cases only (every request of the
+    case answered by the model), marked ended_by_user / ended_at (finished cases) / cases_planned.  No finished case: no
+    score fields."""
+    cases = SIG["cases"].get(m) or {}
+    done = [lab for lab, ok in cases.items() if ok]
+    res = dict(res)
+    if m == "gen":
+        if not done:        # skipped prompts have no speed, so gen_tps_all already holds the finished prompts only
+            res.pop("gen_tps", None)
+            res.pop("gen_tps_all", None)
+    elif m == "prefill":
+        if done:            # one request per depth, in order: the finished depths come first
+            res["prefill"] = list(res.get("prefill") or [])[:len(done)]
+        else:
+            res.pop("prefill", None)
+    elif m == "tools":
+        all_fails = res.get("tool_fails") or []
+        for k in ("tools_ok", "tools_total", "tools_reached", "tools_discovery", "tool_fails"):
+            res.pop(k, None)
+        if done:
+            ok = reached = disc = 0
+            for lab in done:
+                ch = {c.get("id"): c.get("ok") for c in (SIG["checks"].get(lab) or [])}
+                match = bool(ch.get("called") and ch.get("tool") and ch.get("args"))
+                ok, reached, disc = ok + match, reached + bool(match or ch.get("reached")), disc + ("reached" in ch)
+            prompts = {TOOL_CASES[int(lab.split()[-1]) - 1][0] for lab in done}
+            fails = [f for f in all_fails if f.get("prompt") in prompts]
+            res.update(tools_ok=ok, tools_total=len(done), tools_reached=reached, tools_discovery=disc, tool_fails=fails)
+    else:                   # sast, sqli, xss: score_set again over the finished cases and their answers
+        st = store.get(m) or {}
+        secs = res.get(f"{m}_s")
+        for k in [k for k in res if k.startswith(m + "_")]:
+            res.pop(k)
+        ids = {lab[len(m) + 1:] for lab in done}
+        cs = [c for c in sast_cases.load(m) if str(c["id"]) in ids]
+        if cs:
+            got = st.get("cases") or {}
+            mm, det = sast_cases.score_set(cs, {c["id"]: (got.get(c["id"]) or {}).get("raw_answer") or "" for c in cs}, m)
+            res.update(mm)
+            st["metrics"] = dict(mm, **{f"{m}_s": secs})
+            st["cases"] = {c["id"]: dict(got.get(c["id"]) or {}, **det[c["id"]]) for c in cs}
+            st["errors"] = {k: v for k, v in (st.get("errors") or {}).items() if k in st["cases"]}
+        else:
+            store.pop(m, None)
+        if secs is not None:
+            res[f"{m}_s"] = secs
+    res.update({f"{m}_ended_by_user": True, f"{m}_ended_at": len(done), f"{m}_cases_planned": len(cases)})
+    return res
 
 def _signals(body):
     """http(), before a chat request: an end test (decided as the request was recorded, or now when one came during a
@@ -3033,7 +3130,18 @@ def selftest_endtest():
                 on_send.pop(k)(box)
             tc = [{"id": f"t{k}", "type": "function", "function": {
                 "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((k - 1) % 4)})}}]
-            if KEYS.module != "hard":
+            if KEYS.module == "tools" and st.get("tools_ans") is not None:      # 9): per case right / look-up first / no call
+                i = next(j for j, c in enumerate(TOOL_CASES, 1) if c[0] == body["messages"][1]["content"])
+                _p, nm, ar = TOOL_CASES[i - 1]
+                how = "right" if body["messages"][-1]["role"] == "tool" else st["tools_ans"].get(i)
+                if how == "lookup":
+                    nm, ar = "list_logs", {"host": ar["host"]}
+                msg = {"content": ""}
+                if how:
+                    msg["tool_calls"] = [{"id": f"t{k}", "type": "function", "function": {"name": nm, "arguments": json.dumps(ar)}}]
+            elif KEYS.module in (st.get("refs") or {}):                         # 9): the reference answer of each case
+                msg = {"content": st["refs"][KEYS.module].get(body["messages"][-1]["content"], "")}
+            elif KEYS.module != "hard":
                 msg = {"content": '{"answer": "done"}'}
             elif not body.get("tools"):
                 msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
@@ -3042,7 +3150,9 @@ def selftest_endtest():
             else:
                 msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": tc}
             return {"choices": [{"message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
-                    "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                    **({"timings": {"prompt_n": 100, "prompt_per_second": 500.0, "predicted_n": 20, "predicted_per_second": 40.0 + k}}
+                       if KEYS.module in ("gen", "prefill") else {})}
         _http_once = stub
         def new_run(rid):           # what run_one does at the start of a recorded run
             global REC
@@ -3173,6 +3283,71 @@ def selftest_endtest():
         sig(".kill", "hard", "k5")
         new_run("k5")
         chk(not os.path.exists(os.path.join(live, "k5.kill")), "stale .kill deleted at run start")
+        # 9) End test of a one-shot module: every later request answered empty without the model, the result rewritten to
+        #    cover only the finished cases (all their requests answered by the model), no lenient score for it
+        def run_s(steps, store):
+            del sent[:]
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules(steps, row, status, store, [])
+            return row, status
+        tools = ("tools", test_tools)
+        jl = new_run("o1")
+        st["tools_ans"] = {1: "right", 2: "right", 3: None, 4: "right"}
+        on_send[4] = lambda box: sig(".endtest", "tools", "o1")
+        row, status = run([tools])
+        ev, sk, rq = events(jl, ("end_test",)), events(jl, ("skipped",)), events(jl, ("request",))
+        chk(len(sent) == 4 and status.get("tools") == "ok" and row.get("tools_total") == 4 and row.get("tools_ok") == 3
+            and row.get("tools_reached") == 3 and row.get("tools_discovery") == 0
+            and [f.get("prompt") for f in row.get("tool_fails") or []] == [TOOL_CASES[2][0]]
+            and row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 4 and row.get("tools_cases_planned") == 10,
+            f"tools ended after case 4: scored over cases 1-4 ({len(sent)} sent, {status}, {row})")
+        chk(len(ev) == 1 and ev[0]["mode"] == "skip_rest" and ev[0]["module"] == "tools" and ev[0]["request_n"] == 5
+            and ev[0]["label"] == "tools 5" and len(sk) == 6 and [e["rid"] for e in sk] == [q["id"] for q in rq[4:]],
+            f"tools: one end_test (skip_rest) and six skipped events: {ev} {sk}")
+        row["live_file"] = os.path.join("live", "o1.jsonl")
+        _add_lenient(row)
+        chk("tools_lenient" not in row and "lenient_error" not in row, f"tools ended: no lenient score: {row.get('tools_lenient')} {row.get('lenient_error')}")
+        jl = new_run("o2")
+        st["tools_ans"] = {1: "right", 2: "right", 3: "right", 4: "lookup"}
+        on_send[4] = lambda box: sig(".endtest", "tools", "o2")
+        row, status = run([tools])
+        st["tools_ans"] = None
+        chk(len(sent) == 4 and status.get("tools") == "ok" and row.get("tools_ended_at") == 3 and row.get("tools_total") == 3
+            and row.get("tools_ok") == 3 and row.get("tools_discovery") == 0 and not row.get("tool_fails")
+            and len(events(jl, ("skipped",))) == 7, f"tools ended inside case 4's follow-up: case 4 not finished ({len(sent)} sent, {row})")
+        cs = sast_cases.load("sqli")
+        refs = sast_cases.reference_answers(cs, "sqli")
+        st["refs"] = {"sqli": {sast_cases.build_prompt(c, "sqli"): refs[c["id"]] for c in cs}}
+        jl, store = new_run("o3"), {}
+        on_send[3] = lambda box: sig(".endtest", "sqli", "o3")
+        row, status = run_s([("sqli", lambda: test_code("sqli", store))], store)
+        want, _d = sast_cases.score_set(cs[:3], {c["id"]: refs[c["id"]] for c in cs[:3]}, "sqli")
+        full, _d = sast_cases.score_set(cs, {c["id"]: (refs[c["id"]] if i < 3 else "") for i, c in enumerate(cs)}, "sqli")
+        own = ("sqli_s", "sqli_ended_by_user", "sqli_ended_at", "sqli_cases_planned")
+        got = {k: v for k, v in row.items() if k.startswith("sqli_") and k not in own}
+        chk(len(sent) == 3 and status.get("sqli") == "ok" and got == want and want != full and row.get("sqli_ended_at") == 3
+            and row.get("sqli_cases_planned") == len(cs) and list((store.get("sqli") or {}).get("cases") or {}) == [c["id"] for c in cs[:3]]
+            and all(store["sqli"]["metrics"].get(k) == v for k, v in want.items()),
+            f"sqli ended after 3 cases: score_set over those 3 ({len(sent)} sent, {status}, {got} vs {want})")
+        jl, store = new_run("o4"), {}
+        sig(".endtest", "sqli", "o4")
+        row, status = run_s([("sqli", lambda: test_code("sqli", store))], store)
+        st["refs"] = None
+        chk(not sent and status.get("sqli") == "ok" and row.get("sqli_ended_by_user") is True and row.get("sqli_ended_at") == 0
+            and not [k for k in row if k.startswith("sqli_") and k not in own] and "sqli" not in store,
+            f"sqli ended before its first request: ok, nothing sent, no score ({len(sent)} sent, {status}, {row})")
+        jl = new_run("o5")
+        on_send[1] = lambda box: sig(".endtest", "gen", "o5")
+        row, status = run([("gen", test_gen)])
+        chk(len(sent) == 1 and status.get("gen") == "ok" and row.get("gen_tps_all") == [41.0] and row.get("gen_tps") == 41.0
+            and row.get("gen_ended_at") == 1 and row.get("gen_cases_planned") == len(GEN_PROMPTS), f"gen ended after prompt 1: {len(sent)} {row}")
+        jl = new_run("o6")
+        on_send[1] = lambda box: sig(".endtest", "prefill", "o6")
+        row, status = run([("prefill", lambda: {"prefill": test_prefill(4096, [0.25, 0.5, 0.8])})])
+        chk(len(sent) == 1 and status.get("prefill") == "ok" and [e.get("frac") for e in row.get("prefill") or []] == [0.25]
+            and row.get("prefill_ended_at") == 1 and row.get("prefill_cases_planned") == 3, f"prefill ended after depth 1: {len(sent)} {row}")
+        chk({"gen_ended_by_user", "prefill_ended_at", "tools_cases_planned", "xss_ended_at"} <= set(HIST_COLS), "history.csv has the one-shot ended columns")
         chk({"hard_force_ended", "tools_force_ended", "juiceshop_force_ended"} <= set(HIST_COLS), "history.csv has the force-ended columns")
         chk({"agent_ended_by_user", "hard_ended_at", "scan_ended_at", "scanplus_ended_by_user"} <= set(HIST_COLS), "history.csv has the ended columns")
     except Exception as e:
@@ -4247,7 +4422,9 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             R.module(sname)
             res = fn()
             _hold_adjust(sname, res, hsnap)
-            if sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
+            if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
+                res = _endtest_oneshot(sname, res, store)
+            elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
                 res[f"{sname}_ended_by_user"], res[f"{sname}_ended_at"] = True, SIG["end"][sname]
             status[sname] = "ok"
             if "hard_error" in res:
@@ -4344,6 +4521,10 @@ def _add_lenient(row):
         if row.get("live_file"):
             import lenient
             lenient.apply(row, os.path.join(RESULTS, row["live_file"]), TOOL_CASES, extract_json, AGENT_EXPECT)
+            for s in ("tools", "sast", "sqli", "xss"):     # an ended one-shot module: no lenient score (its recording
+                if row.get(f"{s}_ended_by_user"):          # holds the skipped cases' empty replies)
+                    for k in (["tools_lenient"] if s == "tools" else [f"{s}_{x}_lenient" for x in ("tp", "fp", "parse_fail")]):
+                        row.pop(k, None)
     except Exception as e:
         row["lenient_error"] = f"{type(e).__name__}: {e}"[:160]
 
@@ -4626,6 +4807,7 @@ HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
 HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"]
 HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in ("ended_by_user", "ended_at")]
 HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
+HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
