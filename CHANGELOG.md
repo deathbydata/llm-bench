@@ -12,6 +12,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 - Two launches are never started within the same two seconds, so their result files cannot share a name.
+- Replayed (approximate) scanplus results get the APPROX badge that approximate hard results have, partial scan and scanplus results get a PARTIAL badge, and run detail shows the replay note, the levels replayed, the original error and the tool calls cut off by the token cap.
 - Leaderboard: every result is ranked in one list. Entries made with a different test version or module set carry a NOTE with the reason, because their ranks are indicative, not strictly comparable. A "strict" option brings back the separate lists per test version. Run detail shows how many ranked results share the run's own test version.
 
 ## 0.4.0 - 2026-11-30
