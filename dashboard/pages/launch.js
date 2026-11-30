@@ -71,6 +71,10 @@
     // are refilled from the command whenever it changes, so typing a flag by hand and using a field are the same thing.
     const pIn = new Map(B.SAMPLING.map(([, label, flag, min, max, step]) => [flag, h('input', { type: 'number', min, max, step, 'aria-label': label })]));
     const noProf = h('input', { type: 'checkbox', id: 'noprofile' });
+    const sw = [['--quick', 'Quick (skip the agent test)'], ['--hard-guard', 'Hard guard'], ['--scanplus-no-guard', 'Scanplus without guard'],
+      ['--send-reasoning', 'Send earlier reasoning back'], ['--no-record', 'Do not record results']].map(([flag, label]) => [flag, label, h('input', { type: 'checkbox', id: 'sw' + flag.slice(2) })]);
+    const numIn = [['--repeat', 'repeat', 1], ['--seed-offset', 'seed offset', 0]].map(([flag, label, min]) => [flag, label, h('input', { type: 'number', min, step: 1, 'aria-label': label })]);
+    const levelsIn = h('input', { type: 'text', size: 6, placeholder: '1,2,3', 'aria-label': 'scanplus levels' });
     const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
     const remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
@@ -125,6 +129,12 @@
       const tv = flagValue(args, '--tests'), noHard = tv !== '' && !tv.split(',').includes('hard');
       if (noHard && args.includes('--hard-no-canary')) cmd.value = toCmd(setFlag(args, '--hard-no-canary', false));
       hardNoCan.disabled = noHard; if (document.activeElement !== hardNoCan) hardNoCan.checked = !noHard && args.includes('--hard-no-canary');
+      const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all');
+      if (noSp) { const a = cmdArgs(cmd.value); let b = setFlag(a, '--scanplus-no-guard', false); b = setFlag(b, '--scanplus-levels', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
+      const cur = cmdArgs(cmd.value);
+      for (const [flag, , el] of sw) { if (flag === '--scanplus-no-guard') el.disabled = noSp; if (document.activeElement !== el) el.checked = cur.includes(flag) && !el.disabled; }
+      for (const [flag, , el] of numIn) if (document.activeElement !== el) el.value = flagValue(cur, flag);
+      levelsIn.disabled = noSp; if (document.activeElement !== levelsIn) levelsIn.value = flagValue(cur, '--scanplus-levels');
       const st = m ? B.samplingText(m.sampling) : '', px = m && m.system_prefix || '';
       profNote.textContent = off ? 'Model profiles are ignored for this run (--no-profile): only the values set here are sent; temperature defaults to 0.'
         : names.length !== 1 ? 'An empty field uses each model\'s own profile (edit it on the Configurations page), else the default: temperature 0, the others not sent. Name exactly one model to see its profile here.'
@@ -137,6 +147,9 @@
     for (const [flag, el] of pIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
     forceJson.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--force-json', forceJson.checked)); refreshButtons(); });
     hardNoCan.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--hard-no-canary', hardNoCan.checked)); refreshButtons(); });
+    for (const [flag, , el] of sw) el.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.checked)); refreshButtons(); });
+    for (const [flag, , el] of numIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
+    levelsIn.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--scanplus-levels', levelsIn.value.trim())); refreshButtons(); });
     noProf.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-profile', noProf.checked)); refreshButtons(); });
 
     const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
@@ -235,6 +248,9 @@
         h('div', { class: 'params' },
           h('label', { class: 'inline', for: 'forcejson', title: 'sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration' }, forceJson, ' Force JSON answers (--force-json)'),
           h('label', { class: 'inline', for: 'hardnocanary', title: 'needs the hard test' }, hardNoCan, ' Hard test without canaries (--hard-no-canary)')),
+        h('div', { class: 'params' }, sw.map(([flag, label, el]) => h('label', { class: 'inline', for: el.id, title: flag }, el, ' ' + label + ' (' + flag + ')')),
+          numIn.map(([flag, label, el]) => h('label', { title: flag }, label + ' (' + flag + ')', el)),
+          h('label', { title: '--scanplus-levels; needs the scanplus test' }, 'scanplus levels (--scanplus-levels)', levelsIn)),
         h('div', { class: 'hint' }, 'Force JSON: sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration. No canaries: needs the hard test.'),
         profNote, remoteNote, profPrefix,
         remoteProblems, consentBox,
