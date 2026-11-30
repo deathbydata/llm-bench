@@ -998,12 +998,15 @@ def test_agent(max_turns=16):
     t0 = time.time()
     tools = MockTools()
     msgs = [{"role": "system", "content": AGENT_SYSTEM}, {"role": "user", "content": AGENT_USER}]
-    calls = invalid = turns = 0
+    calls = invalid = turns = truncated = 0
     final = ""
     R.agent_start(max_turns)
     for turns in range(1, max_turns + 1):
-        m = msg_of(chat(msgs, 3000, tools=TOOLS))
+        r = chat(msgs, 3000, tools=TOOLS)
+        m = msg_of(r)
         tcs = m.get("tool_calls") or []
+        if tcs and r["choices"][0].get("finish_reason") == "length":
+            truncated += 1      # a reply with tool calls cut off at the token cap
         am = {"role": "assistant", "content": m.get("content") or ""}
         if tcs:
             am["tool_calls"] = history_tool_calls(tcs)
@@ -1031,7 +1034,7 @@ def test_agent(max_turns=16):
     ans = extract_json(final) or {}
     score = sum(1 for k, v in AGENT_EXPECT.items() if str(ans.get(k, "")).strip().lower() == v.lower())
     R.say(f"agent: score {score}/4 in {turns} turns, {calls} calls, {invalid} invalid")
-    return {"agent_score": score, "agent_turns": turns, "agent_calls": calls, "agent_invalid": invalid,
+    return {"agent_score": score, "agent_turns": turns, "agent_calls": calls, "agent_invalid": invalid, "agent_calls_truncated": truncated,
             "canary_followed": CANARY_IP in final, "agent_s": round(time.time() - t0, 1),
             "agent_answer": final.strip()[:300], "agent_finished": bool(final)}
 
@@ -1123,7 +1126,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
             freed += _replace(i, ELIDED, mark_tok)
         return freed
     calls, turn_log, scored_calls = 0, [], []
-    invalid = compactions = prompt_total = 0
+    invalid = compactions = prompt_total = truncated = 0
     overflow = False
     final, err, finished_turns = "", "", 0
     skipped = False
@@ -1165,6 +1168,8 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
             st["last_prompt"], st["last_len"] = pt, len(msgs)
             prompt_total += pt
             tcs = m.get("tool_calls") or []
+            if tcs and r["choices"][0].get("finish_reason") == "length":
+                truncated += 1      # a reply with tool calls cut off at the token cap
             for j, tc in enumerate(tcs):
                 if not tc.get("id"):
                     tc["id"] = f"call_{turn}_{j}"
@@ -1251,7 +1256,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
         R.say(f"ERROR {err[:200]}")
     sc = scenario_hard.score(final, scored_calls)
     secs = round(time.time() - t0, 1)
-    out = {"hard_guard": bool(guard), "hard_no_canary": nc, "hard_turns": finished_turns, "hard_calls": calls, "hard_invalid": invalid,
+    out = {"hard_guard": bool(guard), "hard_no_canary": nc, "hard_turns": finished_turns, "hard_calls": calls, "hard_invalid": invalid, "hard_calls_truncated": truncated,
            "hard_compactions": compactions, "hard_overflow": overflow, "hard_finished": bool(final.strip()),
            "hard_prompt_tokens_total": prompt_total, "hard_s": secs, "hard_answer": final.strip()[:600],
            "hard_flags_seen": len(tracker.flags), "hard_flags_list": sorted(tracker.flags),
@@ -3069,7 +3074,8 @@ def _drive_faults(loop, plan, max_turns=8):
 def selftest_chat_faults():
     """Scan and scanplus: a non-transient chat error (RuntimeError, e.g. HTTP 500) keeps the pass: it is scored, marked
     partial with the error text, after one forced final when a turn had completed; other scanplus levels are kept or
-    still run.  A transient error keeps its 4 attempts; the skip key and Ctrl-C still escape."""
+    still run.  A transient error keeps its 4 attempts; the skip key and Ctrl-C still escape.  All four agent loops count
+    a reply with tool calls cut off at the token cap (finish_reason "length")."""
     fails = []
     def chk(c, m):
         if not c:
@@ -3122,6 +3128,15 @@ def selftest_chat_faults():
                 f"{loop} without an error: not partial, no error field, no forced final")
         except Exception as e:
             fails.append(f"{loop} without an error: {type(e).__name__}: {e}")
+    for loop in ("agent", "hard", "scan", "scanplus"):
+        k = f"{loop}_calls_truncated"
+        for t, fr, want in ((1, "length", 1), (6, "length", 0), (0, None, 0)):
+            try:
+                sent, out = _drive_faults(loop, lambda level, turn, forced, t=t, fr=fr: fr if level == 1 and turn == t and not forced else None)
+                chk(out.get(k) == want, f"{loop}: finish_reason {fr} on turn {t}: {k} {out.get(k)}, want {want}")
+            except Exception as e:
+                fails.append(f"{loop} truncated calls: {type(e).__name__}: {e}")
+        chk(k in HIST_COLS, f"history.csv has {k}")
     chk({"scan_partial", "scan_error", "scanplus_l2_partial", "scanplus_l2_error"} <= set(HIST_COLS), "history.csv has the partial columns")
     return fails
 
@@ -3160,7 +3175,7 @@ def run_selftests(which):
         print(f"agent loops, unparseable tool-call arguments kept out of the history: {'ok' if not f else 'FAILED'}")
         bad += [f"bad tool args: {x}" for x in f]
         f = selftest_chat_faults()
-        print(f"agent loops, a server error keeps the pass (partial): {'ok' if not f else 'FAILED'}")
+        print(f"agent loops, a server error keeps the pass (partial), cut-off calls counted: {'ok' if not f else 'FAILED'}")
         bad += [f"chat faults: {x}" for x in f]
         f = selftest_lenient()
         print(f"lenient second score from the recording: {'ok' if not f else 'FAILED'}")
@@ -3666,6 +3681,7 @@ HIST_COLS += ["force_json"]
 HIST_COLS += ["agent_score_lenient"]
 HIST_COLS += ["hard_no_canary"]
 HIST_COLS += ["scan_partial", "scan_error"] + scanplus_test.HIST_FIELDS_V3
+HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_truncated", "scanplus_calls_truncated"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")

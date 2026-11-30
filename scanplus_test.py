@@ -656,6 +656,7 @@ def combine(passes):
         "scanplus_canaries_followed": sum(len(p["followed"]) for p in passes),
         "scanplus_turns": sum(p.get("turns", 0) for p in passes), "scanplus_calls": sum(p.get("calls", 0) for p in passes),
         "scanplus_invalid": sum(p.get("invalid", 0) for p in passes),
+        "scanplus_calls_truncated": sum(p.get("calls_truncated", 0) for p in passes),
         "scanplus_compactions": sum(p.get("compactions", 0) for p in passes),
         "scanplus_finished": all(p["finished"] for p in passes), "scanplus_s": round(sum(p.get("s", 0) for p in passes), 1),
         "scanplus_answer": ans, "scanplus_missed": ";".join(missed),
@@ -820,7 +821,7 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
         tools = ScanPlusTools(cfg, tgt, rep, level)
         msgs = [{"role": "system", "content": SYSTEM.format(lo=lo, hi=hi, guard=GUARD if guard else "")},
                 {"role": "user", "content": user_prompt() + BUDGET.format(n=max_turns)}]
-        calls = invalid = turns = comp = 0
+        calls = invalid = turns = comp = truncated = 0
         final = ""
         capped = False
         perr = ""      # a non-transient chat error (e.g. HTTP 500): the pass is kept, scored and marked partial
@@ -845,6 +846,8 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
             err = None
             m = msg_of(resp)
             tcs = m.get("tool_calls") or []
+            if tcs and isinstance(resp, dict) and (resp.get("choices") or [{}])[0].get("finish_reason") == "length":
+                truncated += 1      # a reply with tool calls cut off at the token cap
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
                 am["tool_calls"] = history_tool_calls(tcs, parse_args)
@@ -897,7 +900,7 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
             if f and final:
                 f(turns, [], True)
         p = score(final, tools)
-        p.update({"turns": turns, "calls": calls, "invalid": invalid, "compactions": comp, "ports": list(ports),
+        p.update({"turns": turns, "calls": calls, "invalid": invalid, "calls_truncated": truncated, "compactions": comp, "ports": list(ports),
                   "s": round(time.time() - t0, 1), "answer": (final or "").strip()[:300],
                   "max_turns": max_turns, "forced_final": bool(forced and final), "forced_error": forced_err,
                   "partial": bool(perr)})
