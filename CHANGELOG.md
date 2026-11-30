@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+## 0.5.0 - 2026-11-30
+
 ### Added
 - **Force end** from the Live monitor (every module): while `results/live/<recording id>.kill` names the running module, the request in flight is abandoned (the server cancels the generation) and the module ends with status `force-ended by user`, `<module>_force_ended` in the row and no score; the next module runs.
 - **End test** from the Live monitor (multi-turn modules: agent, hard, scan, scanplus, juiceshop): while `results/live/<recording id>.endtest` names the running module, its next request is sent as that module's forced final (no tools, its forced-final text and cap; each later scanplus level too), the reply is scored as usual and the row gets `<module>_ended_by_user` and `<module>_ended_at`. For the one-shot modules (gen, prefill, tools, sast, sqli, xss) End test stops the test now: every remaining request is answered empty without the model, the result is scored over the finished cases only (no lenient score for an ended tools/sast/sqli/xss), and the row gets `<module>_ended_by_user`, `<module>_ended_at` (finished cases) and `<module>_cases_planned`.
