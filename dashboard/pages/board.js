@@ -53,7 +53,7 @@
             h('span', { class: 'sub' }, (e.settings || 'settings not recorded') + (e.config_fp ? '  [' + e.config_fp.slice(0, 7) + ']' : '') + (st.unit === 'run' ? '  ' + String(e.time || '').replace('T', ' ') : '')),
             e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null),
           h('td', {}, h('div', { class: 'lb-score' }, h('b', {}, p1(e.score)), h('div', { class: 'pm-track', role: 'img', 'aria-label': p1(e.score) }, f))),
-          h('td', { class: 'num' }, String(e.n), e.single && st.unit !== 'run' ? h('span', { class: 'badge warn', title: 'a single run: no idea of its spread' }, 'SINGLE RUN') : null),
+          h('td', { class: 'num' }, h('span', { class: 'lb-n' }, String(e.n)), e.single && st.unit !== 'run' ? h('span', { class: 'badge warn', title: 'a single run: no idea of its spread' }, 'SINGLE RUN') : null),
           h('td', { class: 'num' }, e.n > 1 && !isCase ? p1(e.min) + ' - ' + p1(e.max) : ''),
           h('td', { class: 'num opt o-time' }, s.seconds ? fmtDur(s.seconds.mean) : ''), h('td', { class: 'num opt o-turns' }, s.turns ? String(Math.round(s.turns.mean)) : ''),
           h('td', { class: 'num opt o-tokens' }, s.gen_tokens ? kfmt(s.gen_tokens.mean) : ''), h('td', { class: 'num opt o-tokens' }, s.prompt_tokens ? kfmt(s.prompt_tokens.mean) : '')); });

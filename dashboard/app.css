@@ -323,7 +323,7 @@ svg.pm-profile .pp-range { fill: var(--ground); opacity: .85; }
 .pc-case { font-size: 12px; color: var(--soft); }
 .pc-head { font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
 .pc-dom { margin: 8px 0 1px; font: 600 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-.pc-name { text-align: left; text-decoration: none; color: var(--soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-name { text-align: left; text-decoration: none; color: var(--soft); min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
 button.pc-name:hover { color: var(--bright); }
 .pc-val { text-align: right; color: var(--bright); font-weight: 600; }
 .pc-n { font-size: 11px; color: var(--dim); white-space: nowrap; }
@@ -347,7 +347,8 @@ table.sbtable tr.sb-total td { border-bottom: 2px solid var(--border-2); }
 .sb-num { text-align: right; color: var(--soft); }
 .sb-mark { color: var(--accent); font-size: 11px; }
 td.sb-best .sb-num { color: var(--bright); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
-.sb-stats { display: grid; grid-template-columns: 46px 36px 46px 56px; gap: 0 6px; margin-left: 22px; }
+.sb-stats { display: grid; grid-template-columns: 96px 118px; gap: 0 6px; margin-left: 22px; }
+.sb-lab { color: var(--dim); font-size: 11px; }
 .sb-stats .pc-stat { display: none; text-align: left; } .show-time .sb-stats .s-time, .show-turns .sb-stats .s-turns, .show-tokens .sb-stats .s-tokens { display: block; }
 /* ---- Leaderboard */
 table.board td.rank { font: 700 15px var(--mono); color: var(--bright); text-align: right; }
@@ -355,4 +356,5 @@ table.board td.rank .tie { font: 400 10px var(--mono); color: var(--dim); displa
 table.board tr.first td { background: var(--inset); }
 table.board .lb-score { display: grid; grid-template-columns: 52px 150px; gap: 0 10px; align-items: center; font-family: var(--mono); }
 table.board .lb-score b { text-align: right; color: var(--bright); }
+table.board td .badge { margin-left: 8px; }
 table.board .opt { display: none; } .lb-time table.board .o-time, .lb-turns table.board .o-turns, .lb-tokens table.board .o-tokens { display: table-cell; }

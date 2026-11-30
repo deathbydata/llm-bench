@@ -27,7 +27,7 @@
   }
   // the five domains as one compact profile (inline SVG): label, bar, value; a domain without a score is drawn as an empty dashed track
   function profile(c, domains) {
-    const W = 330, RH = 22, L = 132, BW = 132, H = domains.length * RH + 4;
+    const W = 330, RH = 22, L = 156, BW = 120, H = domains.length * RH + 4;
     const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'pm-profile', role: 'img', 'aria-label': 'domain profile: ' + domains.map((d) => d.label + ' ' + (c.domains[d.id] ? p1(c.domains[d.id].mean) : 'not run')).join(', ') });
     domains.forEach((d, i) => {
       const a = c.domains[d.id], y = i * RH + 4;
@@ -73,12 +73,12 @@
         h('button', { class: 'btn', type: 'button', on: { click: () => refilter({ models: [], ctx: '', from: '', to: '', tests: [] }) } }, 'Clear filters')));
     }
 
-    function statCells(s, tag) {      // four reserved columns; hidden (not removed) when their statistic is off
-      const a = s || {};
-      return [h(tag || 'span', { class: 'pc-stat s-time', title: a.seconds ? 'mean time over ' + a.seconds.n + ' run(s)' + (a.seconds.n > 1 ? ', ' + fmtDur(a.seconds.min) + ' to ' + fmtDur(a.seconds.max) : '') : 'not recorded' }, a.seconds ? fmtDur(a.seconds.mean) : ''),
-        h(tag || 'span', { class: 'pc-stat s-turns', title: a.turns ? 'mean requests over ' + a.turns.n + ' run(s)' : 'not recorded' }, a.turns ? p0(a.turns.mean) : ''),
-        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.gen_tokens ? 'generated tokens, mean over ' + a.gen_tokens.n + ' run(s)' : 'not recorded' }, a.gen_tokens ? kfmt(a.gen_tokens.mean) : ''),
-        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.prompt_tokens ? 'prompt tokens processed (summed over the requests), mean over ' + a.prompt_tokens.n + ' run(s)' : 'not recorded' }, a.prompt_tokens ? kfmt(a.prompt_tokens.mean) : '')];
+    function statCells(s, tag, lab) {      // four reserved columns; hidden (not removed) when their statistic is off
+      const a = s || {}, lv = (on, name, v) => (on ? [h('span', { class: 'sb-lab' }, name + ' '), v] : v || '');   // lab: a visible label before the value (side by side)
+      return [h(tag || 'span', { class: 'pc-stat s-time', title: a.seconds ? 'mean time over ' + a.seconds.n + ' run(s)' + (a.seconds.n > 1 ? ', ' + fmtDur(a.seconds.min) + ' to ' + fmtDur(a.seconds.max) : '') : 'not recorded' }, lv(lab && a.seconds, 'time', fmtDur(a.seconds && a.seconds.mean))),
+        h(tag || 'span', { class: 'pc-stat s-turns', title: a.turns ? 'mean requests over ' + a.turns.n + ' run(s)' : 'not recorded' }, lv(lab && a.turns, 'turns', p0(a.turns && a.turns.mean))),
+        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.gen_tokens ? 'generated tokens, mean over ' + a.gen_tokens.n + ' run(s)' : 'not recorded' }, lv(lab && a.gen_tokens, 'gen tok', kfmt(a.gen_tokens && a.gen_tokens.mean))),
+        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.prompt_tokens ? 'prompt tokens processed (summed over the requests), mean over ' + a.prompt_tokens.n + ' run(s)' : 'not recorded' }, lv(lab && a.prompt_tokens, 'processed', kfmt(a.prompt_tokens && a.prompt_tokens.mean)))];
     }
     function drill(c, m) {
       const key = c.key + '|' + m; let e = cases.get(key);
@@ -117,7 +117,7 @@
         if (!mine.length) continue;
         mods.appendChild(h('div', { class: 'pc-dom' }, d.label));
         for (const m of mine) { const a = c.modules[m], key = c.key + '|' + m, open = st.open.includes(key);
-          mods.appendChild(h('div', { class: 'pc-row' }, h('button', { class: 'pc-name link', type: 'button', 'aria-expanded': open ? 'true' : 'false', title: 'show the individual cases of ' + m,
+          mods.appendChild(h('div', { class: 'pc-row' }, h('button', { class: 'pc-name link', type: 'button', 'aria-expanded': open ? 'true' : 'false', title: labels[m] || m,
             on: { click: () => { set({ open: open ? st.open.filter((k) => k !== key) : st.open.concat([key]) }); paint(); } } }, (open ? '[-] ' : '[+] ') + (labels[m] || m),
             a.mixed ? h('span', { class: 'badge warn', title: 'its runs used ' + a.versions.length + ' different versions of this test (module fingerprints differ): the mean mixes them' }, 'MIXED VERSIONS') : null),
             meter(a), h('span', { class: 'pc-val' }, p1(a.mean)), h('span', { class: 'pc-n' }, spread(a)), statCells(a.stats)));
@@ -136,7 +136,7 @@
         const vals = cs.map((c) => get(c)), have = vals.filter(Boolean).map((a) => a.mean), best = have.length > 1 && new Set(have).size > 1 ? Math.max(...have) : null;
         return h('tr', { class: 'sb-' + kind }, h('th', { scope: 'row' }, label), vals.map((a) => (a ? h('td', { class: a.mean === best ? 'sb-best' : '', title: a.mean === best ? 'highest of the compared configurations' : '' },
           h('div', { class: 'sb-cell' }, h('span', { class: 'sb-mark', 'aria-hidden': a.mean === best ? 'false' : 'true' }, a.mean === best ? '▲' : ''), h('span', { class: 'sb-num' }, p1(a.mean)), meter(a), h('span', { class: 'pc-n' }, spread(a))),
-          kind === 'mod' ? h('div', { class: 'sb-stats' }, statCells(a.stats)) : null) : h('td', { class: 'dim' }, 'not run'))));
+          kind === 'mod' ? h('div', { class: 'sb-stats' }, statCells(a.stats, null, true)) : null) : h('td', { class: 'dim' }, 'not run'))));
       });
       const speed = [['Gen tok/s', (c) => c.speed.gen_tps], ['Prefill tok/s', (c) => c.speed.prefill_tps], ['Run time', (c) => c.run_s]].filter(([, g]) => cs.some((c) => g(c))).map(([label, g]) =>
         h('tr', { class: 'sb-speed' }, h('th', { scope: 'row' }, label), cs.map((c) => { const a = g(c); return h('td', {}, a ? (label === 'Run time' ? fmtDur(a.mean) : p1(a.mean)) + '   ' : '', a ? h('span', { class: 'pc-n' }, 'n=' + a.n) : ''); })));
