@@ -116,6 +116,12 @@ SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in 
 SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
 FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)
 FORCE_JSON_SETS = ("sast", "sqli", "xss")
+FINAL_REASK = 0          # a model entry's "final_reask" (0..FINAL_REASK_MAX), set per model by run_one(): http() re-asks a forced final
+FINAL_REASK_MAX = 2      # (tools off, at a test's turn cap) whose reply holds no JSON object, up to this many times; 0 = never
+FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
+                      "Reply now with only the final JSON answer in the required format, using what you have already found.")
+FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
+FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
@@ -219,6 +225,16 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     forced = False
     if path == "/v1/chat/completions":
         body, forced = _signals(body)   # hold wait, or an end test's forced final (recording only); else body unchanged
+    t0 = time.time()
+    r = _http_send(method, path, body, timeout)
+    if forced:
+        return _endtest_reply(r)
+    if FINAL_REASK > 0 and method == "POST" and path == "/v1/chat/completions" and body is not None:
+        return _final_reask(r, body, timeout, t0)     # a model entry's "final_reask": a forced final without an answer is asked again
+    return r
+
+def _http_send(method, path, body, timeout):
+    """http()'s sending loop: the request in a worker thread, the key and kill polls, the retries.  Returns the response."""
     attempt = rattempt = 0
     while True:
         box = {}
@@ -238,7 +254,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             _abandon(box)
             raise
         if "e" not in box:
-            return _endtest_reply(box["r"]) if forced else box["r"]
+            return box["r"]
         e = box["e"]
         if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) and attempt < HTTP_RETRIES:
             attempt += 1
@@ -261,6 +277,80 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
         except Exception:
             pass
         raise e
+
+def check_final_reask(v):
+    """A model entry's "final_reask" value: absent/None = 0, else an integer 0..FINAL_REASK_MAX; ValueError otherwise."""
+    if v is None:
+        return 0
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= FINAL_REASK_MAX:
+        raise ValueError(f"final_reask must be an integer from 0 to {FINAL_REASK_MAX}")
+    return v
+
+def _final_prompts():
+    """The forced-final user texts of the modules that send one at their turn cap (hard, scan, scanplus)."""
+    out = []
+    for get in (lambda: scenario_hard.HARD_FORCE, lambda: scan_test.SCAN_FORCE, lambda: scanplus_test.FORCE):
+        try:
+            out.append(get())
+        except Exception:
+            pass
+    return out
+
+def _final_content(r):
+    try:
+        c = r["choices"][0]["message"].get("content")
+        return c if isinstance(c, str) else ""
+    except Exception:
+        return ""
+
+def _final_answered(r):
+    """True when the reply's content holds a JSON object (extract_json); anything else is no final answer."""
+    try:
+        return isinstance(extract_json(_final_content(r)), dict)
+    except Exception:
+        return False
+
+def _final_reask(r, body, timeout, t0):
+    """http(), FINAL_REASK > 0, after a live chat reply r to body (sent at t0): when body is a module's forced final (no
+    tools, last message one of _final_prompts()) and r holds no JSON object, send the same body again with r's content as
+    an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the last reply,
+    which the test scores as its forced final.  Not after an end test.  With a recording each extra request and each reply
+    is recorded as its own request/response, with a final_reask event in front of each extra request."""
+    m = KEYS.module
+    try:
+        msgs = list(body.get("messages") or [])
+        last = msgs[-1] if msgs else None
+        if (body.get("tools") or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
+                or not isinstance(last.get("content"), str) or last["content"] not in _final_prompts()):
+            return r
+    except Exception:
+        return r
+    sig = isinstance(REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
+    first = rid = REC.last_id if sig else None
+    label = None
+    try:
+        for i in range(1, FINAL_REASK + 1):
+            if _final_answered(r):
+                break
+            msgs = msgs + [{"role": "assistant", "content": _final_content(r)}, {"role": "user", "content": FINAL_REASK_PROMPT}]
+            body = dict(body, messages=msgs)
+            n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
+            if sig:
+                label = label or _hold_label() or f"{m} final"
+                REC.response(rid, r, time.time() - t0)
+                FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
+            REC.ev("final_reask", module=m, n=n)
+            if sig:
+                REC.set_label(f"{label} re-ask {i}")
+                rid = REC._sig_inner.request(msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
+            t0 = time.time()
+            r = _http_send("POST", "/v1/chat/completions", body, timeout)
+        if sig and rid != first:
+            REC.response(rid, r, time.time() - t0)
+    except BaseException:
+        FINAL_REASK_DONE.discard(first)     # chat() records no response after an error; nothing to drop
+        raise
+    return r
 
 HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
@@ -482,6 +572,8 @@ def _sig_start():
     """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
     global REC
     SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={}, labels={})
+    FINAL_REASK_N.clear()
+    FINAL_REASK_DONE.clear()
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -566,6 +658,9 @@ class _SigRecorder(recorder.Recorder):
         return self._sig_inner.request(messages, tools, max_tokens)
 
     def response(self, rid, resp, wall):
+        if rid in FINAL_REASK_DONE:
+            FINAL_REASK_DONE.discard(rid)   # http() re-asked this forced final and recorded every reply itself (_final_reask)
+            return None
         h, HOLD["req"] = HOLD.get("req") or 0.0, 0.0
         if h > 0 and isinstance(wall, (int, float)):
             wall = max(0.0, wall - h)       # chat() timed the hold too; the release event has held_s
@@ -1062,7 +1157,8 @@ def profile_of(mcfg):
 
 def activate_profile(mcfg):
     """Make one model entry's effective settings the ones chat() sends; returns profile_of(mcfg)."""
-    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, FINAL_REASK
+    FINAL_REASK = check_final_reask(mcfg.get("final_reask"))     # not part of the profile: --no-profile leaves it on
     eff, prefix, used = profile_of(mcfg)
     TEMPERATURE = eff["temperature"]
     SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
@@ -1932,6 +2028,12 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["send_reasoning"] = True
     if FORCE_JSON:
         d["force_json"] = True
+    try:
+        reask = check_final_reask(mcfg.get("final_reask"))
+    except ValueError:
+        reask = 0       # an invalid value never runs (main() refuses it)
+    if reask:
+        d["final_reask"] = reask
     return _fp(d)
 
 def endpoint_host(endpoint):
@@ -3788,6 +3890,125 @@ def selftest_hold():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_final_reask():
+    """A model entry's "final_reask": http() re-asks a forced final (no tools, a module's forced-final text last) whose reply
+    holds no JSON object; 0 = unchanged; other requests never; recording, row count, config_fp and value check."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK
+    saved = (FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="reask-selftest-")
+    recs = []
+    try:
+        SAMPLING_EXTRA, FORK, KEYS.source, KEYS.module, REC = {"top_p": 0.9}, None, None, "hard", recorder.NullRecorder()
+        _hold_start(None)
+        sent, replies = [], []
+        def stub(method, path, body, timeout, box=None):
+            sent.append(json.loads(json.dumps(body)))
+            return {"choices": [{"message": {"role": "assistant", "content": replies.pop(0)}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
+        _http_once = stub
+        BAD = "<tool_call><function=read_log><parameter=host>web01</parameter></function></tool_call>"
+        GOOD = 'Final answer: {"attacker_ip": "203.0.113.77"}'
+        def ask(setting, rs, last=None, **kw):
+            global FINAL_REASK
+            FINAL_REASK = setting
+            del sent[:]
+            replies[:] = rs
+            FINAL_REASK_N.clear()
+            body = dict({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "task"},
+                                      {"role": "user", "content": last or scenario_hard.HARD_FORCE}], "max_tokens": 4000}, **kw)
+            return http("POST", "/v1/chat/completions", body)["choices"][0]["message"]["content"], body
+        # 1) setting 0: unchanged
+        got, body = ask(0, [BAD])
+        chk(got == BAD and len(sent) == 1 and not FINAL_REASK_N, f"setting 0: reply returned unchanged, one request: {len(sent)}")
+        # 2) setting 2: tool-call text, then JSON
+        got, body = ask(2, [BAD, GOOD, "never"])
+        extra = [{"role": "assistant", "content": BAD}, {"role": "user", "content": FINAL_REASK_PROMPT}]
+        chk(len(sent) == 2 and got == GOOD and FINAL_REASK_N == {"hard": 1}, f"setting 2: two requests, the JSON reply returned, count 1: {len(sent)} {FINAL_REASK_N}")
+        chk(len(sent) == 2 and sent[1]["messages"] == sent[0]["messages"] + extra and len(body["messages"]) == 3
+            and {k: v for k, v in sent[1].items() if k != "messages"} == {k: v for k, v in sent[0].items() if k != "messages"}
+            and sent[0]["top_p"] == 0.9 and "tools" not in sent[1], "setting 2: the re-ask is the same body plus the two messages; the caller's list untouched")
+        # 3) the last reply is returned when none answers
+        got, body = ask(1, [BAD, "notes only", "never"])
+        chk(len(sent) == 2 and got == "notes only" and FINAL_REASK_N == {"hard": 1}, f"setting 1, both bad: two requests, the last returned: {len(sent)}")
+        got, body = ask(2, [BAD, "", "third"])
+        chk(len(sent) == 3 and got == "third" and FINAL_REASK_N == {"hard": 2} and sent[2]["messages"][-2:] == [{"role": "assistant", "content": ""}, extra[1]]
+            and len(sent[2]["messages"]) == 7, f"setting 2, all bad: three requests, the last returned: {len(sent)}")
+        # 4) never: another last message, tools present, an answer at once; the scan and scanplus texts do trigger
+        got, body = ask(2, [BAD], last="Continue.")
+        chk(len(sent) == 1 and got == BAD, "a no-tools request that is not a forced final is not re-asked")
+        got, body = ask(2, [BAD], tools=[{"type": "function", "function": {"name": "read_log"}}])
+        chk(len(sent) == 1, "a request with tools is not re-asked")
+        got, body = ask(2, [GOOD])
+        chk(len(sent) == 1 and got == GOOD and not FINAL_REASK_N, "a forced final with a JSON object is not re-asked")
+        for text in (scan_test.SCAN_FORCE, scanplus_test.FORCE):
+            got, body = ask(1, [BAD, GOOD], last=text, tools=[])
+            chk(len(sent) == 2 and got == GOOD, "the scan and scanplus forced-final texts are re-asked too")
+        # 5) a recording: both requests and both replies are events, one final_reask event; the row gets the module's count
+        REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(REC)
+        _hold_start(os.path.join(d, "live", "r1.hold"))
+        FINAL_REASK, SYSTEM_PREFIX, TEMPERATURE = 2, "", 0.0
+        del sent[:]
+        replies[:] = [BAD, GOOD]
+        msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}, {"role": "user", "content": scenario_hard.HARD_FORCE}]
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("hard", lambda: {"hard_final": msg_of(chat(msgs, 4000))["content"]})], row, status, {}, [])
+        with open(os.path.join(d, "live", "r1.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        rq, rs, fe = ([e for e in evs if e["ev"] == k] for k in ("request", "response", "final_reask"))
+        chk(row.get("hard_final") == GOOD and row.get("hard_final_reasks") == 1 and len(sent) == 2 and status.get("hard") == "ok",
+            f"recorded run: the test gets the JSON reply, row count 1: {row} {status}")
+        chk([e["id"] for e in rq] == [1, 2] and [(e["id"], e["content"]) for e in rs] == [(1, BAD), (2, GOOD)] and rq[1]["new_messages"] == extra
+            and rq[1]["label"].endswith("re-ask 1") and rq[1]["tools"] == [] and [(e["module"], e["n"]) for e in fe] == [("hard", 1)],
+            f"recorded run: request/response per prompt, one final_reask event: {[(e['ev'], e.get('id')) for e in evs]}")
+        chk(not FINAL_REASK_DONE and len(msgs) == 3, "recorded run: nothing left to drop")
+        # an end test's module is not re-asked
+        SIG["end"]["hard"], KEYS.module = 3, "hard"
+        del sent[:]
+        replies[:] = [BAD, GOOD]
+        chk(msg_of(http("POST", "/v1/chat/completions", {"messages": msgs, "max_tokens": 4000}))["content"] == BAD and len(sent) == 1,
+            "a module ended by the user is not re-asked")
+        SIG["end"].clear()
+        # 6) config_fp, the value check, where it is set
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
+        plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}
+        fp0 = config_fp(cfg, plain, 4096)
+        chk(config_fp(cfg, dict(plain, final_reask=0), 4096) == fp0 and config_fp(cfg, dict(plain, final_reask=None), 4096) == fp0,
+            "config_fp: unchanged with final_reask absent or 0")
+        chk(len({fp0, config_fp(cfg, dict(plain, final_reask=1), 4096), config_fp(cfg, dict(plain, final_reask=2), 4096)}) == 3,
+            "config_fp: differs with final_reask on, per value")
+        def bad(v):
+            try:
+                check_final_reask(v)
+            except ValueError:
+                return True
+            return False
+        chk(all(bad(v) for v in (3, -1, "1", True, 1.0, [1])) and [check_final_reask(v) for v in (None, 0, 1, 2)] == [0, 0, 1, 2],
+            "final_reask: only integers 0..2 pass")
+        activate_profile(dict(plain, final_reask=2))
+        on = (FINAL_REASK, run_settings(False, 1).get("final_reask"))
+        activate_profile(plain)
+        chk(on == (2, 2) and FINAL_REASK == 0 and "final_reask" not in run_settings(False, 1), "activate_profile sets it per model; a model without it runs with 0")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, KEYS.module, KEYS.source = saved
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_reasoning():
     """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
     import contextlib, io, shutil, tempfile
@@ -4558,6 +4779,9 @@ def run_selftests(which):
         f = selftest_hold()
         print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
         bad += [f"hold: {x}" for x in f]
+        f = selftest_final_reask()
+        print(f"final_reask (re-ask a forced final without an answer): {'ok' if not f else 'FAILED'}")
+        bad += [f"final_reask: {x}" for x in f]
         f = selftest_endtest()
         print(f"end test and force end (live/<id>.endtest, .kill): {'ok' if not f else 'FAILED'}")
         bad += [f"endtest: {x}" for x in f]
@@ -4610,9 +4834,12 @@ def announce_cancel():
 def run_settings(guard, rep):
     """run_start's 'settings': the run's flags that change a module's requests or scoring and are recorded nowhere else
     (a fork takes them from its parent: forkplay.prepare).  seed_offset is --seed-offset (the seed is SEED + it + repeat - 1)."""
-    return {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
-            "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
-            "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
+    st = {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
+          "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
+          "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
+    if FINAL_REASK:
+        st["final_reask"] = FINAL_REASK     # the model entry's value, for the record only (a fork reads its own model entry)
+    return st
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
@@ -4622,6 +4849,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING),
                 "force_json": bool(FORCE_JSON)})
+    if FINAL_REASK:
+        row["final_reask"] = FINAL_REASK
     remote = bool(mcfg.get("endpoint"))
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
@@ -4703,6 +4932,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
     for sname, fn in steps:
         t_mod = time.time()
         hsnap = _hold_snap()
+        reask0 = FINAL_REASK_N.get(sname, 0)
         KEYS.begin(sname)
         try:
             pl = plan(sname)
@@ -4713,6 +4943,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             R.module(sname)
             res = fn()
             _hold_adjust(sname, res, hsnap)
+            if FINAL_REASK_N.get(sname, 0) > reask0 and isinstance(res, dict):     # extra prompts sent by http() (final_reask)
+                res[f"{sname}_final_reasks"] = FINAL_REASK_N[sname] - reask0
             if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
                 res = _endtest_oneshot(sname, res, store)
             elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
@@ -5375,6 +5607,7 @@ def _main(a):
             sys.exit(f"unknown model '{n}'; config has: {', '.join(cfg['models'])}")
         try:        # a model's optional profile (ignored entirely with --no-profile)
             check_entry(cfg["models"][n])
+            check_final_reask(cfg["models"][n].get("final_reask"))
             if not NO_PROFILE:
                 check_sampling(cfg["models"][n].get("sampling") or {})
                 check_prefix(cfg["models"][n].get("system_prefix") or "")

@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- `final_reask` model setting (0..2, default 0): when a hard, scan or scanplus forced final (tools off, at the turn cap) comes back without a JSON object, the harness asks again up to that many times and scores the last reply. Test fingerprints unchanged; `config_fp` includes it only when set; rows record `final_reask` and `<module>_final_reasks`.
 - Docs page (README and guides, rendered or raw markdown), and README reorganised into a brief README plus guides in `docs/`.
 - Config editor page (CONTROL, after Queue): edit the models configuration on the PC that runs the dashboard. Entries are grouped by model file; server arguments are shown as flag/value rows beside the base arguments with an effective-command preview; save, rename, duplicate, delete and restore a backup, with a stale-file check.
 - Live monitor: the right-hand feed shows every test of the run: a header per test (progress, elapsed, status and headline), one-line pass/fail rows for one-shot tests (collapsed when finished), problem rows, and dim "waiting" headers for tests not yet started.
