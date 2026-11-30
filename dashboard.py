@@ -1272,7 +1272,9 @@ def gpu_sample(ttl=2.0):
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
-                 "--force-json", "--hard-no-canary"}
+                 "--force-json", "--hard-no-canary", "--fork-from", "--fork-rid", "--fork-system-file"}
+FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them only one --models and one --ctx
+FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file)
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
@@ -1598,6 +1600,8 @@ class Control:
         except SystemExit:
             lines = err.getvalue().strip().splitlines()
             raise ValueError(lines[-1] if lines else "cannot parse the arguments")
+        if any(a.split("=", 1)[0] in FORK_FLAGS for a in args):
+            self._check_fork_args(args, ns)
         models = {m["name"]: m for m in self.models()}
         names = list(models)
         for n in (ns.models.split(",") if ns.models else []):
@@ -1630,6 +1634,94 @@ class Control:
         bench_fit.check_sampling({"temperature": ns.temp, "top_p": ns.top_p, "top_k": ns.top_k, "min_p": ns.min_p,
                                   "repeat_penalty": ns.repeat_penalty})     # ValueError names the value and its range
         return ns
+
+    def _check_fork_args(self, args, ns):
+        """The fork flags, wherever args come from (a queue item, a hand-written launch): all three once each, a live recording
+        id, a request number, an existing .txt file directly inside <results>/forks/, and besides them one --models and one --ctx."""
+        flags = [a.split("=", 1)[0] for a in args if a.startswith("-")]
+        if any(flags.count(f) != 1 for f in FORK_FLAGS):
+            raise ValueError("--fork-from, --fork-rid and --fork-system-file go together, once each")
+        other = [f for f in flags if f not in FORK_FLAGS]
+        if any(f not in ("--models", "--ctx") for f in other) or len(other) != len(set(other)):
+            raise ValueError("a fork takes its settings from the parent recording: besides the fork flags only one --models and one --ctx are allowed")
+        if not isinstance(ns.fork_from, str) or not LIVE_ID_RE.fullmatch(ns.fork_from):
+            raise ValueError("--fork-from must be a live recording id")
+        raw = ""
+        for i, a in enumerate(args):
+            if a == "--fork-rid":
+                raw = args[i + 1] if i + 1 < len(args) else ""
+            elif a.startswith("--fork-rid="):
+                raw = a.split("=", 1)[1]
+        if not re.fullmatch(r"[0-9]{1,12}", raw):
+            raise ValueError("--fork-rid must be a request number (digits only)")
+        given = ns.fork_system_file or ""
+        rp = os.path.realpath(given)
+        if (os.path.normcase(os.path.dirname(rp)) != os.path.normcase(os.path.realpath(os.path.join(self.results, "forks")))
+                or not os.path.basename(given).endswith(".txt") or not os.path.basename(rp).endswith(".txt") or not os.path.isfile(rp)):
+            raise ValueError("--fork-system-file must be an existing .txt file directly inside <results>/forks/")
+        if not ns.models or "," in ns.models or (ns.ctx and "," in ns.ctx):
+            raise ValueError("a fork runs one model at one ctx: give exactly one --models name and at most one --ctx value")
+
+    def fork(self, body, results):
+        """POST /api/control/fork {recording, rid, system}: write the edited system prompt to <results>/forks/<fork id>.txt,
+        then launch bench_fit --fork-from (or, while the run queue blocks manual launches, add it to the front of the queue).
+        Returns (http code, json); ValueError -> 400, OSError -> 500."""
+        import secrets
+        if set(body) - {"recording", "rid", "system"}:
+            raise ValueError("unknown field (only recording, rid and system are accepted)")
+        fid, rid, text = body.get("recording"), body.get("rid"), body.get("system")
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or fid not in results.live_files():
+            return 404, {"error": "no such recording"}
+        if type(rid) is not int or rid < 0:
+            raise ValueError("rid must be an integer of at least 0")
+        if not isinstance(text, str) or not 1 <= len(text) <= FORK_MAX_SYSTEM or "\0" in text:
+            raise ValueError(f"system must be text of 1 to {FORK_MAX_SYSTEM} characters with no NUL")
+        evs = [e for e in (results.live_all(fid) or []) if isinstance(e, dict)]
+        if not any(e.get("ev") == "request" and type(e.get("id")) is int and e["id"] == rid for e in evs):
+            raise ValueError("no such request in this recording")
+        rs = next((e for e in evs if e.get("ev") == "run_start"), {})
+        model, ctx = rs.get("model"), rs.get("ctx")
+        if not isinstance(model, str) or model not in {m["name"] for m in self.models()}:
+            raise ValueError(f"the recording's model {model!r} is not in the models config")
+        if isinstance(ctx, bool) or not re.fullmatch(r"[0-9]{3,7}", str(ctx)) or int(ctx) < 512:
+            raise ValueError(f"the recording's ctx {ctx!r} is not usable")
+        fdir = os.path.join(self.results, "forks")
+        os.makedirs(fdir, exist_ok=True)
+        while True:
+            name = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.txt"
+            path = os.path.join(fdir, name)
+            if not os.path.exists(path):
+                break
+        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        args = ["--fork-from", fid, "--fork-rid", str(rid), "--fork-system-file", path, "--models", model, "--ctx", str(int(ctx))]
+
+        def drop():
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        try:
+            if self.queue_blocks():
+                iid = self.queue.add({"args": args, "note": f"fork of {fid} at request {rid}", "added_by": "user"}, front=True)["added"]
+                return 200, {"queued": True, "id": iid, "fork_file": name}
+            code, out = self.launch(args)
+        except BaseException:
+            drop()
+            raise
+        if code != 200:
+            drop()
+            return code, out
+        return 200, {"id": out["id"], "argv": out["argv"], "fork_file": name}
 
     def build_cmd(self, args):
         return [sys.executable, os.path.join(HERE, "bench_fit.py"), *args]
@@ -2364,7 +2456,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._session(path)
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
-                            "/api/control/end-test", "/api/control/force-end", *("/api/control/queue/" + op for op in QUEUE_OPS)):
+                            "/api/control/end-test", "/api/control/force-end", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -2418,6 +2510,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = results.end_test(body.get("recording"), body.get("module"), ".kill" if kill else ".endtest")
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
+                return self._json(out, code)
+            if path == "/api/control/fork":
+                try:
+                    code, out = ctl.fork(body, results)
+                except ValueError as e:
+                    code, out = 400, {"error": str(e)}
+                except OSError as e:
+                    code, out = 500, {"error": f"could not write the fork prompt file: {e}"}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -3590,6 +3690,168 @@ def selftest_hold(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_fork(ok):
+    """POST /api/control/fork: gating, checks, the prompt file under <results>/forks/, the argv, the queue; the fork flags in validate."""
+    import tempfile, urllib.request, urllib.error, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-fork-")
+    child = os.path.join(tmp, "qchild.py")
+    open(child, "w").write(QUEUE_CHILD)
+    cfgp = os.path.join(tmp, "models.json")
+    json.dump({"models": {"okm": {"ctx": [4096], "path": "okm"}, "other": {"ctx": [4096], "path": "o"}}}, open(cfgp, "w"))
+    qpath = os.path.join(tmp, "q", "run-queue.json")
+    os.makedirs(os.path.dirname(qpath))
+    res = os.path.join(tmp, "res")
+    live, forks = os.path.join(res, "live"), os.path.join(res, "forks")
+    os.makedirs(live)
+    now = time.time()
+    for name, model, ended in (("act", "okm", False), ("done", "okm", True), ("gone", "nomodel", False)):
+        evs = [{"ev": "run_start", "t": now - 5, "model": model, "ctx": 4096}, {"ev": "module_start", "t": now - 4, "module": "hard"},
+               {"ev": "request", "t": now - 3, "id": 0}, {"ev": "request", "t": now - 2, "id": 3}] + ([{"ev": "run_end", "t": now - 1, "status": "ok"}] if ended else [])
+        with open(os.path.join(live, name + ".jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in evs))
+    ctl, ro = Control(res, True, cfgp, queue_path=qpath), Control(res, False, cfgp)
+    ctl.build_cmd = lambda args: [sys.executable, child, *args]
+    ctl.port_busy = ro.port_busy = lambda port=BENCH_PORT: False
+    ctl._real_pre = lambda it: []
+    ctl.queue.pause()                       # the queue never starts what this test adds
+    spawned, orig = [], ctl._spawn
+    ctl._spawn = lambda cmd, text, kind: spawned.append(cmd) or orig(cmd, text, kind)
+    servers = [make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1")]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    b, bro, bl = (f"http://127.0.0.1:{s.server_address[1]}" for s in servers)
+    F = "/api/control/fork"
+
+    def req(base, path, body=None, token=None):
+        h = {"Content-Type": "application/json", **({"X-Bench-Token": token} if token else {})}
+        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=h, method="GET" if data is None else "POST"), timeout=30) as resp:
+                    return resp.status, json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def fk(**kw):
+        return req(b, F, dict({"recording": "act", "rid": 3, "system": "edited"}, **kw), ctl.token)
+
+    def tree():
+        return sorted(os.path.relpath(os.path.join(r, n), res) for r, ds, fs in os.walk(res) for n in ds + fs)
+
+    def wait(cond, secs=20):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            if cond():
+                return True
+            time.sleep(0.1)
+        return False
+
+    try:
+        before = tree()
+        g = (req(b, F, b"")[0], req(b, F, b"", "wrong")[0], req(bro, F, b"", ro.token)[0])
+        ok(g == (403, 403, 403), f"fork: without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(req(b, F)[0] in (404, 405), "fork: via GET is refused")
+        servers[2]._test_client = "192.168.0.50"
+        c = req(bl, F, b"", ctl.token)[0]
+        servers[2]._test_client = None
+        ok(c == 403, f"fork: from a locked LAN client -> 403 ({c})")
+        for fid in ("..", "a/b", "x.jsonl", "a\x00b", "a" * 300, "nope", 5, None, "act\n", "../live/act"):
+            c, r = fk(recording=fid)
+            ok(c == 404 and r == {"error": "no such recording"}, f"fork: recording {fid!r:.20} -> 404 ({c} {r})")
+        for rid in (1, 99, 2 ** 40):
+            c, r = fk(rid=rid)
+            ok(c == 400 and r == {"error": "no such request in this recording"}, f"fork: rid {rid} not in the recording -> 400 ({c} {r})")
+        for rid in (-1, "3", True, 3.0, None):
+            c, r = fk(rid=rid)
+            ok(c == 400 and "rid" in r["error"], f"fork: rid {rid!r} -> 400 ({c} {r})")
+        for st in ("", "x" * 20001, "a\x00b", 5, None):
+            c, r = fk(system=st)
+            ok(c == 400 and "system" in r["error"], f"fork: system {st!r:.20} -> 400 ({c} {r})")
+        c, r = fk(recording="gone", rid=0)
+        ok(c == 400 and "nomodel" in r["error"], f"fork: a model missing from the config -> 400 naming it ({c} {r})")
+        c, r = fk(extra=1)
+        ok(c == 400 and "unknown field" in r["error"], f"fork: an extra body field -> 400 ({c} {r})")
+        ok(tree() == before and not os.path.exists(forks) and not spawned, "fork: the refused requests created no file anywhere and started nothing")
+        # a good fork: one prompt file with the exact text, the child started with exactly the fork argv (plus the fixed additions)
+        text = "You are X.\nLine two é\r\nend  "
+        c, r = fk(system=text)
+        files = sorted(os.listdir(forks)) if os.path.isdir(forks) else []
+        ok(c == 200 and len(files) == 1 and r.get("fork_file") == files[0] and re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}\.txt", files[0]),
+           f"fork: 200 and exactly one file under <results>/forks/ ({c} {r} {files})")
+        ff = os.path.join(ctl.results, "forks", files[0] if files else "x.txt")
+        try:
+            got = open(ff, encoding="utf-8", newline="").read()
+        except OSError:
+            got = None
+        ok(got == text, f"fork: the file holds the exact text ({got!r})")
+        want = ["--fork-from", "act", "--fork-rid", "3", "--fork-system-file", ff, "--models", "okm", "--ctx", "4096"]
+        fixed = ["--viz", "on", "--color", "never", "--no-keys", "--rerun", "always", "--config", cfgp]
+        ok(r.get("argv") == want + fixed and spawned == [[sys.executable, child, *want, *fixed]] and isinstance(r.get("id"), str),
+           f"fork: the child is started with exactly the fork argv ({r.get('argv')} {spawned})")
+        ok(wait(lambda: not ctl.active()), "fork: the child finished")
+        # a 409 from the launch path removes the prompt file again
+        ctl.active = lambda: True
+        c, r = fk(system="busy")
+        del ctl.active
+        ok(c == 409 and sorted(os.listdir(forks)) == files and len(spawned) == 1, f"fork: a 409 from the launch path leaves no prompt file ({c} {r} {os.listdir(forks)})")
+        # while the queue holds the slot or has waiting items: the fork goes to the FRONT of the queue and nothing starts
+        first = ctl.queue.add({"args": ["--models", "okm"], "note": "first"})["added"]
+        ctl.queue_blocks = lambda: True
+        c, r = fk(recording="done", rid=0, system="queued text")
+        del ctl.queue_blocks
+        items = ctl.queue.state()["items"]
+        nf = sorted(set(os.listdir(forks)) - set(files))
+        wq = ["--fork-from", "done", "--fork-rid", "0", "--fork-system-file", os.path.join(ctl.results, "forks", nf[0] if nf else "x.txt"), "--models", "okm", "--ctx", "4096"]
+        ok(c == 200 and r.get("queued") is True and len(nf) == 1 and r.get("fork_file") == nf[0] and items[0]["id"] == r.get("id") and items[1]["id"] == first
+           and items[0]["args"] == wq and items[0].get("note") == "fork of done at request 0" and items[0].get("added_by") == "user" and len(spawned) == 1,
+           f"fork: with the queue busy the fork is queued first and nothing starts ({c} {r} {items[:2]})")
+        # validate: the fork flags are checked wherever args come from (a queue item, a hand-written launch)
+        ok(ctl.validate(want) is not None, "validate: the fork argv is accepted")
+        outside = os.path.join(tmp, "outside.txt")
+        for p in (outside, os.path.join(res, "up.txt"), os.path.join(forks, "p.md")):
+            open(p, "w").write("x")
+        link = os.path.join(forks, "link.txt")
+        try:
+            os.symlink(outside, link)
+        except (OSError, NotImplementedError):
+            link = None
+        rep = lambda i, v: want[:i] + [v] + want[i + 1:]
+        cases = [(want[2:], "go together"), (want[:2] + want[4:], "go together"), (want[:4] + want[6:], "go together"),
+                 (rep(5, outside), "directly inside"), (rep(5, os.path.join(forks, "..", "up.txt")), "directly inside"),
+                 (rep(5, os.path.join(forks, "p.md")), "directly inside"), (rep(5, os.path.join(forks, "nope.txt")), "directly inside"),
+                 (want + ["--tests", "hard"], "only one --models and one --ctx"), (want + ["--temp", "0.5"], "only one --models and one --ctx"),
+                 (rep(7, "okm,other"), "one model"), (want + ["--models", "other"], "only one --models and one --ctx"),
+                 (want[:6] + ["--ctx", "4096"], "one model"), (rep(3, "+3"), "digits"), (rep(1, "../act"), "live recording id"),
+                 (want + want[:2], "go together")]
+        if link:
+            cases.append((rep(5, link), "directly inside"))
+        for args, frag in cases:
+            try:
+                ctl.validate(args)
+                err = "accepted"
+            except ValueError as e:
+                err = str(e)
+            ok(frag in err, f"validate: fork args refused ({frag}): {args[-4:]} -> {err[:120]}")
+        if not link:
+            ok(True, "validate: a symlink could not be made on this platform (skipped)")
+        c, r = req(b, "/api/control/launch", {"args": rep(5, outside)}, ctl.token)
+        ok(c == 400 and "directly inside" in r["error"] and len(spawned) == 1, f"fork: a hand-written launch with an outside prompt file -> 400 ({c} {r})")
+    finally:
+        wait(lambda: not ctl.active())
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_lan(ok, tmp):
     """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
     loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
@@ -4384,6 +4646,7 @@ def selftest():
     selftest_control(ok)
     selftest_queue(ok)
     selftest_hold(ok)
+    selftest_fork(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
