@@ -323,7 +323,7 @@
       const full = h('pre', { class: 'clip sys-full' }, sy.text || ''); full.hidden = true;
       const expand = h('button', { class: 'link', type: 'button', on: { click: () => { full.hidden = !full.hidden; expand.textContent = full.hidden ? '[expand]' : '[collapse]'; } } }, '[expand]');
       const edit = h('button', { class: 'link', type: 'button', on: { click: () => { ed.hidden = !ed.hidden; } } }, '[edit]');
-      const ta = h('textarea', { class: 'sys-ta', rows: '8', spellcheck: 'false' }); ta.value = sy.text || '';
+      const ta = h('textarea', { class: 'sys-ta', rows: '8' }); ta.setAttribute('spellcheck', 'false'); ta.value = sy.text || '';
       const cnt = h('span', { class: 'rc-hint' }), msg = h('span', { class: 'rc-msg' });
       const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.n);
       const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');

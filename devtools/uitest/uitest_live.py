@@ -22,9 +22,10 @@ DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 
 
-def turn(rid, module, label, t, tool=False, dt=0.5):
-    ev = [{"t": t, "ev": "request", "id": rid, "module": module, "label": label, "n_messages": 2, "new_messages": [], "max_tokens": 512},
-          {"t": t + dt, "ev": "response", "id": rid, "content": "answer " + label, "prompt_tokens": 400 + rid, "gen_tokens": 30 + rid, "tg_tps": 20.0 + rid, "pp_tps": 300.0,
+def turn(rid, module, label, t, tool=False, dt=0.5, system=None):
+    nm = [{"role": "system", "content": system}] if system else []
+    ev = [{"t": t, "ev": "request", "id": rid, "module": module, "label": label, "n_messages": 2, "new_messages": nm, "max_tokens": 512},
+          {"t": t + dt, "ev": "response", "id": rid, "content": None if tool else "answer " + label, "prompt_tokens": 400 + rid, "gen_tokens": 30 + rid, "tg_tps": 20.0 + rid, "pp_tps": 300.0,
            "wall_s": 1.5, "finish_reason": "tool_calls" if tool else "stop", "tool_calls": [{"name": "read_file", "arguments": "{}"}] if tool else []}]
     if tool:
         ev.append({"t": t + 2 * dt, "ev": "tool_result", "id": rid, "result": "file contents", "flags": []})
@@ -44,7 +45,7 @@ def finished(res):
         ev.append({"t": t, "ev": "module_start", "module": mod, "total": n, "unit": "turns", "bounded": False}); t += 0.5
         for i in range(1, n + 1):
             rid += 1
-            ev += turn(rid, mod, f"{mod} q{i:02d}", t, tool=i % 3 == 0)
+            ev += turn(rid, mod, f"{mod} q{i:02d}", t, tool=i % 3 == 0, system="You are the alpha agent." if mod == "alpha" and i == 1 else None)
             t += 3.0 if rid == 6 else 1.6
             if mod == "alpha" and i == 5:
                 ev.append({"t": t, "ev": "problem", "kind": "no-tool-call", "module": mod, "label": f"{mod} q{i:02d}", "text": "the model answered without calling a tool"}); t += 0.5
@@ -131,6 +132,8 @@ def main():
         sl = ev("(() => { const s = document.querySelector('.pb-track'); return [s.getAttribute('role'), s.tabIndex, s.getAttribute('aria-valuemin'), s.getAttribute('aria-valuemax'), s.getAttribute('aria-valuenow'), s.getAttribute('aria-valuetext')]; })()")
         ok(sl[0] == "slider" and sl[1] == 0 and sl[2] == "0" and int(sl[3]) == nfin - 1 and int(sl[4]) == nfin - 1 and "turn 14 of 14" in sl[5], f"scrubber: slider role, one position per event, text value: {sl}")
         ok(state() == "ENDED" and pos().startswith("turn 14 of 14") and "into the run" in pos(), f"finished: opens as ENDED at the last turn: {state()} / {pos()}")
+        ok(ev("document.querySelectorAll('.sys-strip').length") == 14 and ev("[...document.querySelectorAll('.sys-strip .label')].filter((e) => e.textContent === 'SYSTEM v1').length") == 8
+           and ev("[...document.querySelectorAll('.sys-strip .label')].filter((e) => e.textContent === 'SYSTEM none').length") == 6, "finished: SYSTEM v1 strips (system message) and SYSTEM none strips (no system message), one per turn")
         ok(cards() == 14 and reqs().startswith("14"), f"finished: 14 cards and 14 requests at the end: {cards()} {reqs()}")
         ok(ev(Q("[data-act=live]") + ".disabled") is True and ev("document.querySelectorAll('.pb-past').length") == 0 and ev("document.querySelectorAll('.card.pb-cur').length") == 0, "finished: no past treatment at the end")
         end_el = elapsed(); end_hero = ev(Q(".hero") + ".innerText")
