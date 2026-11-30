@@ -103,3 +103,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,final-reask,check-fixes,core,fable,134358,25,ok,
 2026-12-01,cap,cap-core,core,opus,124283,44,ok,
 2026-12-01,perf,perf-cache,core,sonnet,92773,22,ok,
+2026-12-01,cap,cap-pages,page,sonnet,103168,46,ok,
