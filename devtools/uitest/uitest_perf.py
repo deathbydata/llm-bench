@@ -223,6 +223,30 @@ def main():
         ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.scard.focus')"), "leaderboard: an entry opens its scorecard")
         goto(base + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("Rank among comparable runs" in text() and " on tools" in text() and " of " in text(), "run detail shows the run's ranks")
+        # hosted-endpoint and approximate rows: badges everywhere, blank hardware fields, no "undefined" / "NaN"
+        mk = lambda t, model, fp, **kw: dict({"time": t, "model": model, "ctx": 8192, "repeat": 1, "seed": 1, "temperature": 0.0, "error": "", "config_fp": fp, "tests": "tools",
+                                              "module_status": {"tools": "ok"}, "module_fps": {"tools": "tools-v1"}, "tools_ok": 9, "tools_total": 10}, **kw)
+        rem = mk("2026-01-04T10:00:00", "remote-m", "rrrr5555rrrr", remote=True, endpoint_host="api.example.com", api_model="big-1", speed_estimated=True, load_s="", vram_mb="", ram_mb="",
+                 module_status={"tools": "ok", "prefill": "skipped: remote endpoint"}, hard_max_turns=12, hard_scoring_v=2)
+        apx = mk("2026-01-04T11:00:00", "approx-m", "pppp6666pppp", module_status={"tools": "ok", "hard": "ok"}, module_fps={"tools": "tools-v1", "hard": "hard-v1"}, hard_score=7,
+                 hard_approx=True, hard_approx_note="replayed from digest", hard_score_original=3, gen_tps=30.0)
+        json.dump({"meta": {}, "rows": [rem, apx]}, open(os.path.join(res, "20260104-100000.json"), "w"))
+        bad = lambda t: "undefined" in t or "NaN" in t
+        goto(base + "/#tab=runs", "document.querySelectorAll('#main table tbody tr').length >= 5")
+        t = text()
+        ok("REMOTE" in t and "APPROX" in t and "EST. SPEED" in t and not bad(t), "runs page: REMOTE, APPROX and EST. SPEED badges; no undefined/NaN")
+        goto(base + "/#tab=detail&run=20260104-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
+        t = text()
+        ok("REMOTE" in t and "Scoring details" in t and "Hard turn cap" in t and not bad(t), "detail (remote row): badge, scoring details, no undefined/NaN")
+        goto(base + "/#tab=detail&run=20260104-100000-1", "/Configuration/.test(document.querySelector('#main').innerText)")
+        t = text()
+        ok("APPROX" in t and "Original score" in t and "replayed from digest" in t and not bad(t), "detail (approx row): badge, note and original value")
+        goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length >= 6")
+        t = text()
+        ok("REMOTE" in t and "APPROX 1" in t and not bad(t), "model performance: REMOTE and APPROX badges, no undefined/NaN")
+        goto(base + "/#tab=board", "!!document.querySelector('table.board')")
+        t = text()
+        ok("REMOTE" in t and "APPROX 1" in t and not bad(t), "leaderboard: REMOTE and APPROX badges, no undefined/NaN")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
         print("screenshots:", *shots, sep="\n  ")

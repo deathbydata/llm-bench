@@ -208,7 +208,15 @@ KNOWN = {k[0]: k for k in _K}
 NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
               "profile", "system_prefix", "system_prefix_fp", "send_reasoning", "tests", "error", "config_fp", "scores", "reasoning", "ranks",
               "module_fps", "module_status", "tools_total", "id", "stamp", "file", "status", "modules",
-              "config", "ts"}
+              "config", "ts",
+              "remote", "endpoint_host", "api_model", "speed_estimated", "hard_approx", "hard_approx_note",
+              "scan_scoring_v", "hard_scoring_v", "scanplus_scoring_v", "hard_max_turns", "scanplus_max_turns", "scan_max_turns",
+              "hard_forced_final", "scan_forced_final", "scanplus_forced_finals", "hard_digests", "hard_digests_dropped",
+              "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit"}
+
+
+def _non_metric(k):
+    return k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original"))
 
 
 def metric_entry(key):
@@ -255,7 +263,7 @@ def infer_modules(row):
     if "tools_ok" in row: add("tools")
     if "agent_score" in row: add("agent")
     for k, v in row.items():
-        if k in NON_METRIC or "_" not in k:
+        if _non_metric(k) or "_" not in k:
             continue
         m = KNOWN[k][2] if k in KNOWN else k.split("_", 1)[0]
         if m in ("system", "run") or m in mods:
@@ -775,7 +783,7 @@ class Results:
         keys = set(KNOWN)
         for r in rows:
             for k, v in r.items():
-                if k in NON_METRIC or k in KNOWN:
+                if _non_metric(k) or k in KNOWN:
                     continue
                 if _num(v) is not None:
                     keys.add(k)
@@ -3040,6 +3048,12 @@ def selftest():
            and next(r for r in rows if r["status"] == "error")["scores"]["total"] is None, "every row has scores; an error row has no total; old rows are scored from inferred modules")
         ok([d["id"] for d in data["scoring"]["domains"]] == ["tool_use", "code_review", "investigation", "scanning", "injection"] and data["scoring"]["error"] == ""
            and not {"scores", "reasoning"} & set(reg), "/api/runs returns the weights in use; scores are not metrics")
+        newf = {"remote": True, "endpoint_host": "h", "api_model": "m", "speed_estimated": True, "hard_approx": True, "hard_approx_note": "n", "hard_score_original": 3,
+                "hard_scoring_v": 2, "scan_scoring_v": 2, "scanplus_scoring_v": 2, "hard_max_turns": 9, "scanplus_max_turns": 9, "scan_max_turns": 9, "hard_forced_final": 1,
+                "scan_forced_final": 1, "scanplus_forced_finals": 1, "hard_digests": 4, "hard_digests_dropped": 1, "scanplus_class_offlist": 1,
+                "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1}
+        regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
+        ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
         j = json.loads(body)
         ok(code == 200 and j["common"] == ["tools"] and j["scores"][oldr["id"]]["total"] == 90.0 and j["scores"][newr["id"]]["total"] == 100.0

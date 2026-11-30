@@ -1,7 +1,7 @@
 'use strict';
 /* page module: registers itself with the router in app.js (see Bench.register) */
 (function (B) {
-  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
+  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, rowBadges, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
 
   function renderTranscript(d) {
     const out = h('div', {});
@@ -47,7 +47,7 @@
   }
   function buildDetail(r, details) {
     const out = h('div', {});
-    out.appendChild(h('h2', {}, r.model + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r)));
+    out.appendChild(h('h2', {}, r.model + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r), ' ', ...rowBadges(r)));
     const del = h('button', { class: 'btn', type: 'button', disabled: true, title: 'loading...' }, 'Delete run'), delBox = h('span', {});
     B.ctl.info().then((i) => { const w = !i.ok ? 'control state unknown' : !i.j.control ? (i.j.reason || 'read-only: restart the dashboard with --control to delete runs') : ''; del.disabled = !!w; del.title = w || 'move this run to the trash (it can be restored from Runs > Show trash)'; }).catch(() => { /* stays disabled */ });
     del.addEventListener('click', () => delBox.replaceChildren(' Move this run to the trash? It can be restored from Runs > Show trash. ',
@@ -61,6 +61,10 @@
       ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
       ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
+    const SD = [['scan_scoring_v', 'Scan scoring version'], ['hard_scoring_v', 'Hard scoring version'], ['scanplus_scoring_v', 'Scan+ scoring version'], ['hard_max_turns', 'Hard turn cap'], ['scan_max_turns', 'Scan turn cap'], ['scanplus_max_turns', 'Scan+ turn cap'], ['hard_forced_final', 'Hard forced final answer'], ['scan_forced_final', 'Scan forced final answer'], ['scanplus_forced_finals', 'Scan+ forced final answers'], ['hard_digests', 'Hard digests'], ['hard_digests_dropped', 'Hard digests dropped'], ['scanplus_class_offlist', 'Scan+ classes off the list'], ['scan_banner_field_credit', 'Scan banner field credit'], ['scan_hidden_field_credit', 'Scan hidden field credit']];
+    const sdRows = SD.filter(([k]) => r[k] !== undefined && r[k] !== null && r[k] !== '').map(([k, l]) => [l, typeof r[k] === 'object' ? JSON.stringify(r[k]) : String(r[k])]);
+    if (r.hard_approx) { sdRows.push(['Approximate hard scores', r.hard_approx_note || 'yes']); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => sdRows.push(['Original ' + k.slice(5, -9), String(r[k])])); }
+    if (sdRows.length) { out.appendChild(h('h3', {}, 'Scoring details')); out.appendChild(kvList(sdRows)); }
     if (r.system_prefix) out.appendChild(h('details', {}, h('summary', {}, 'System prefix sent in front of every system prompt (' + String(r.system_prefix).length + ' chars)'), pre(String(r.system_prefix))));
     const sc = r.scores;
     if (sc && r.status === 'ok' && typeof sc.total === 'number') {
@@ -74,7 +78,7 @@
       out.appendChild(h('p', { class: 'note' }, 'Weighted by scoring.json (see Compare > Scoreboard for the weights). A total over few domains is not comparable with one over many. Speed is not part of any score.'));
     }
     // metrics by module
-    const shown = new Set(['scores', 'reasoning', 'ranks', 'send_reasoning', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'profile', 'system_prefix', 'system_prefix_fp', 'id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb']);
+    const shown = new Set(['scores', 'reasoning', 'ranks', 'send_reasoning', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'profile', 'system_prefix', 'system_prefix_fp', 'id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb', 'remote', 'endpoint_host', 'api_model', 'speed_estimated', 'hard_approx', 'hard_approx_note', 'scan_scoring_v', 'hard_scoring_v', 'scanplus_scoring_v', 'hard_max_turns', 'scanplus_max_turns', 'scan_max_turns', 'hard_forced_final', 'scan_forced_final', 'scanplus_forced_finals', 'hard_digests', 'hard_digests_dropped', 'scanplus_class_offlist', 'scan_banner_field_credit', 'scan_hidden_field_credit']);
     const numeric = S.metrics.filter((m) => num(r, m.key) !== undefined && m.module !== 'system');
     const byMod = new Map();
     for (const m of numeric) { if (!byMod.has(m.module)) byMod.set(m.module, []); byMod.get(m.module).push(m); shown.add(m.key); }

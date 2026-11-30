@@ -1,7 +1,7 @@
 'use strict';
 /* page module: registers itself with the router in app.js (see Bench.register) */
 (function (B) {
-  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
+  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, rowBadges, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
 
   function ratio(r, mod) {
     const tp = num(r, mod + '_tp'); if (tp === undefined) return null;
@@ -36,7 +36,7 @@
       sort: (r) => { const x = ratio(r, m); return x ? x.sort : undefined; },
       cell: (r) => { const x = ratio(r, m); return x ? [x.main, h('span', { class: 'sub' }, x.sub)] : ''; } })),
     { id: 'scan', label: 'Scan found', num: 1, sort: (r) => num(r, 'scan_found'), cell: (r) => num(r, 'scan_found') === undefined ? '' : num(r, 'scan_found') + '/' + (num(r, 'scan_total') || 7) },
-    { id: 'status', label: 'Status', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => r.status === 'ok' ? '' : [statusBadge(r), r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
+    { id: 'status', label: 'Status', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => [r.status === 'ok' ? null : statusBadge(r), ...rowBadges(r), r.status === 'ok' ? null : r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
   ];
 
   function filterRows() {

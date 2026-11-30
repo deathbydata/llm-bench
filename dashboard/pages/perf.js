@@ -101,7 +101,7 @@
     function card(c, domains, labels) {
       const picked = st.picked.includes(c.key), focus = B.perfFocus === c.key;
       const head = h('header', {}, h('label', { class: 'pc-pick', title: 'tick to compare side by side' }, h('input', { type: 'checkbox', checked: picked, 'aria-label': 'compare ' + c.model + ' at ' + c.ctx, on: { change: (e) => { set({ picked: e.target.checked ? st.picked.concat([c.key]) : st.picked.filter((k) => k !== c.key) }); paint(); } } }), 'compare'),
-        h('h3', {}, String(c.model), h('span', { class: 'pc-ctx' }, 'ctx ' + c.ctx)),
+        h('h3', {}, String(c.model), h('span', { class: 'pc-ctx' }, 'ctx ' + c.ctx), c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, c.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + c.approx_runs + ' run(s) are approximate' }, 'APPROX ' + c.approx_runs) : null),
         h('div', { class: 'pc-set' }, (c.settings || 'settings not recorded') + (c.config_fp ? '   [' + c.config_fp.slice(0, 7) + ']' : '   [older runs: grouped by model and context]')));
       if (!c.total) return h('article', { class: 'scard empty' + (focus ? ' focus' : ''), id: 'card-' + c.key }, head, h('div', { class: 'pc-none' }, c.n_ok ? 'No scored module in its ' + c.n_ok + ' finished run(s) (speed tests only).' : 'No finished run: ' + c.n_failed + ' failed or cancelled.'),
         c.speed.gen_tps ? h('footer', {}, 'gen ' + p1(c.speed.gen_tps.mean) + ' tok/s') : null);

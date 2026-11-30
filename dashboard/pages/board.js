@@ -49,7 +49,7 @@
       const rows = g.entries.map((e) => { const s = e.stats || {}; const f = h('div', { class: 'pm-fill' }); f.style.width = Math.max(0, Math.min(100, e.score / top * 100)).toFixed(1) + '%';
         return h('tr', { class: e.rank === 1 ? 'first' : '' }, h('td', { class: 'rank' }, String(e.rank), e.tied ? h('span', { class: 'tie' }, 'tie') : null),
           h('td', { class: 'wrap' }, h('button', { class: 'link', type: 'button', title: st.unit === 'run' ? 'open this run' : 'open its scorecard on the Model performance page',
-            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx),
+            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
             h('span', { class: 'sub' }, (e.settings || 'settings not recorded') + (e.config_fp ? '  [' + e.config_fp.slice(0, 7) + ']' : '') + (st.unit === 'run' ? '  ' + String(e.time || '').replace('T', ' ') : '')),
             e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null),
           h('td', {}, h('div', { class: 'lb-score' }, h('b', {}, p1(e.score)), h('div', { class: 'pm-track', role: 'img', 'aria-label': p1(e.score) }, f))),
