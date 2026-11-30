@@ -1255,19 +1255,24 @@ class Control:
         self._break(p)
 
     def _queue_outcome(self, item, h):
-        if h is None:          # adopted after a restart: only the call log can tell
-            end = None
-            try:
-                with open(os.path.join(self.results, "calls.jsonl"), encoding="utf-8", errors="replace") as f:
-                    for ln in f:
-                        try:
-                            e = json.loads(ln)
-                        except ValueError:
-                            continue
-                        if isinstance(e, dict) and e.get("ev") == "call_end" and item.get("call_id") and e.get("id") == item.get("call_id"):
-                            end = e
-            except OSError:
+        """Only the result files THIS call wrote count: the stamps on its call_end line (another run may share the results folder)."""
+        cid = getattr(h, "call_id", None) if h is not None else item.get("call_id")
+        end, stamps = None, []
+        try:
+            with open(os.path.join(self.results, "calls.jsonl"), encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    try:
+                        e = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(e, dict) and e.get("ev") == "call_end" and cid and e.get("id") == cid:
+                        end = e
+                        sl = e.get("stamps") if isinstance(e.get("stamps"), list) else []
+                        stamps += [s for s in sl if isinstance(s, str) and re.fullmatch(r"\d{8}-\d{6}", s) and s not in stamps]
+        except OSError:
+            if h is None:
                 return None
+        if h is None:          # adopted after a restart: only the call log can tell
             if end is None:
                 return None
             rc = end.get("exit_code")
@@ -1284,18 +1289,10 @@ class Control:
             names = set(ns.models.split(",")) if ns.models else None
         except (ValueError, TypeError, KeyError):
             names = None
-        t0 = item.get("started_t") if isinstance(item.get("started_t"), (int, float)) else 0
         rows = []
-        try:
-            files = sorted(n for n in os.listdir(self.results) if re.fullmatch(r"\d{8}-\d{6}\.json", n))
-        except OSError:
-            files = []
-        for n in files:
-            p = os.path.join(self.results, n)
+        for s in stamps:
             try:
-                if os.path.getmtime(p) < t0 - 1:
-                    continue
-                with open(p, encoding="utf-8") as f:
+                with open(os.path.join(self.results, s + ".json"), encoding="utf-8") as f:
                     d = json.load(f)
             except (OSError, ValueError):
                 continue
@@ -2208,6 +2205,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                     for it in st.get("items") or []:
                         for k in ("args", "argv", "note"):
                             it.pop(k, None)
+                        it.update(reason=None, error=None)            # they can quote arguments
+                    st["last_error"] = None
                 return self._json(st, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
                 try:
@@ -2284,6 +2283,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = ctl.queue_op(path.rsplit("/", 1)[1], body)
                 except ValueError as e:
                     code, out = 400, {"error": str(e)}
+                except OSError as e:
+                    code, out = 500, {"error": f"could not save the queue: {e}"}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -2919,6 +2920,15 @@ def selftest_queue(ok):
                     raise
                 time.sleep(0.3)
 
+    def gate(base, op, token):
+        """POST with an empty body: a refused request leaves no unread bytes, so the close is clean (no WinError 10054 on the client)."""
+        h = {"Content-Type": "application/json", **({"X-Bench-Token": token} if token else {})}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + "/api/control/queue/" + op, data=b"", headers=h, method="POST"), timeout=30) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
     def wait(cond, secs=25):
         t0 = time.time()
         while time.time() - t0 < secs:
@@ -2963,8 +2973,7 @@ def selftest_queue(ok):
         c, r = req(bro, "/api/control/queue/add", add_ok, token=ro.token)
         ok(c == 403 and "read-only" in r["error"], "queue: add without --control -> 403 read-only")
         for op in QUEUE_OPS:
-            body = add_ok if op == "add" else {}
-            g = (qp(op, body, token=None)[0], qp(op, body, token="wrong")[0], req(bro, "/api/control/queue/" + op, body, token=ro.token)[0])
+            g = (gate(b, op, None), gate(b, op, "wrong"), gate(bro, op, ro.token))
             ok(g == (403, 403, 403), f"queue: {op} without a token, with a wrong token, or without --control -> 403 {g}")
         ok(ctl.queue.state()["paused"], "queue: the refused ops left the queue paused")
         ok(req(b, "/api/control/queue/add")[0] in (404, 405) and req(b, "/api/control/queue/resume")[0] in (404, 405), "queue: queue routes via GET are refused")
@@ -2995,7 +3004,7 @@ def selftest_queue(ok):
         c, r = req(bl, "/api/control/queue/add", add_ok, token=ctl.token)
         ok(c == 403 and len(items()) == 2, "queue: add from a locked LAN client -> 403")
         for op in QUEUE_OPS:
-            c = req(bl, "/api/control/queue/" + op, add_ok if op == "add" else {}, token=ctl.token)[0]
+            c = gate(bl, op, ctl.token)
             ok(c == 403, f"queue: {op} from a locked LAN client (no session) -> 403 ({c})")
         ok(len(items()) == 2 and ctl.queue.state()["paused"], "queue: the locked LAN client changed nothing")
         with ctl.queue._lock:
