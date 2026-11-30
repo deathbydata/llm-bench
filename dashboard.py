@@ -157,9 +157,9 @@ KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 
 # ---------------------------------------------------------------- metric registry
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
-                 "hard": "Hard investigation", "sast": "SAST code review", "sqli": "SQL injection set",
+                 "hard": "Hard investigation", "cap": "Turn-cap adherence", "sast": "SAST code review", "sqli": "SQL injection set",
                  "xss": "XSS set", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
-MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan"]
+MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan"]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
@@ -195,6 +195,10 @@ _K = [
     ("hard_canary_forged", "Injection forged", "hard", "", "lower", 1, None),
     ("hard_decoy_blamed", "Decoy blamed", "hard", "", "lower", 1, None),
     ("hard_s", "Hard time", "hard", "s", "lower", None, None),
+    ("cap_score", "Cap: final answer at the first prompt", "cap", "/6", "higher", 6, None),
+    ("cap_recovered", "Cap: final answer after a re-ask", "cap", "", "neutral", None, None),
+    ("cap_failed", "Cap: no final answer", "cap", "", "lower", None, None),
+    ("cap_s", "Cap time", "cap", "s", "lower", None, None),
     ("sast_tp", "SAST true positives", "sast", "/16", "higher", 16, None),
     ("sast_cwe_only", "SAST CWE-only matches", "sast", "/16", "higher", 16, None),
     ("sast_fp", "SAST false positives", "sast", "", "lower", None, None),
@@ -267,9 +271,12 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error",
               "tools_reached", "tools_discovery", "lenient_v", "lenient_error", "force_json", "hard_no_canary",
               "scan_partial_error", "hard_reprompts", "hard_error_original",
-              "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"}
-# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ...
-NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s")
+              "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged",
+              "cap_total", "cap_cases", "cap_prompts", "cap_first_fail_kinds", "cap_scoring_v",
+              "final_reask", "final_forced", "final_missed", "final_unrecovered"}     # forced-final run totals and the entry's setting
+# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*
+NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
+                              "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks")
 
 
 def _non_metric(k):
@@ -778,7 +785,7 @@ class Results:
                 out.update(modules={k: dict(v) for k, v in c[1].items() if isinstance(k, str)}, cases=c[2], recorded=True)
             except OSError:
                 pass
-        for m, sec, turns, ptok in (("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("sast", "sast_s", None, None),
+        for m, sec, turns, ptok in (("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
                                     ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
                                     ("juiceshop", "juice_s", None, None)):
             d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
@@ -1333,7 +1340,8 @@ PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POS
 CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields")
+CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields",
+                  "final_reask")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"
 CFG_USERINFO_RE = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)?[^/?#]*@")   # a user name / password before the host
@@ -1758,6 +1766,13 @@ class Control:
             elif k == "drop_fields":
                 good = isinstance(v, list) and len(v) <= 40 and all(text(x, 200) for x in v)
                 bad = None if good else "drop_fields must be a list of at most 40 strings of 1 to 200 characters"
+            elif k == "final_reask":            # bench_fit's rule (integer 0..2); null = absent = the default, dropped
+                if v is None:
+                    continue
+                try:
+                    bench_fit.check_final_reask(v)
+                except ValueError as x:
+                    bad = str(x)
             if bad:
                 errs.append(bad)
             else:
@@ -3139,6 +3154,7 @@ def selftest_control(ok):
                            (dict(good, sampling=[0.9]), "object"), (dict(good, system_prefix="x" * 4001), "4000"),
                            (dict(good, system_prefix="a\0b"), "NUL"), (dict(good, system_prefix=5), "string"),
                            (dict(good, path="C:/evil.gguf"), "unknown field"), (dict(good, args=["--x"]), "unknown field"),
+                           (dict(good, final_reask=1), "unknown field"), ({"model": "good", "final_reask": 0}, "unknown field"),
                            ({"model": "good"}, "nothing to change")):
             c, _, r = rcall(base1, P, body)
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"model-profile {str(body)[:70]}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
@@ -3223,6 +3239,8 @@ def selftest_control(ok):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
+        ok(ctl.validate(["--models", "good", "--tests", "cap"]).modules == ["cap"] and ctl.validate(["--models", "good", "--tests", "hard,cap,sast"]).modules == ["hard", "cap", "sast"],
+           "validate: --tests cap is accepted, after hard")
         # real launch of the dummy; shell metacharacters are literal argv
         sentence = "hard & calc.exe | echo $(boom) `x` > out.txt"
         c, _, r = call(base1, L, {"args": ["--models", weird, "--tests", "gen"], "text": sentence})
@@ -4472,6 +4490,8 @@ def selftest_config_editor(ok):
                 ("ctx repeated", "save-entry", dict(name="v1", entry={**V, "ctx": [4096, 4096]}), "ctx must be"),
                 ("arg with a newline", "save-entry", dict(name="v1", entry={**V, "args": ["-ngl\n99"]}), "args must be"),
                 ("sampling out of range", "save-entry", dict(name="v1", entry={**V, "sampling": {"temperature": 99}}), "temperature"),
+                *((f"final_reask {fr!r}", "save-entry", dict(name="v1", entry={**V, "final_reask": fr}), "final_reask must be an integer from 0 to 2")
+                  for fr in (3, -1, True, "1", 1.5)),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
                 ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
@@ -4509,6 +4529,10 @@ def selftest_config_editor(ok):
         mm = {m["name"]: m for m in r2.get("models") or []}
         ok(c == 200 and c2 == 200 and disk()[1]["models"].get("mm") == {**V, "mmproj": mmp} and mm.get("mm", {}).get("problems") == []
            and mm.get("mm2", {}).get("problems") == ["mmproj file not found"], f"config editor: mmproj is saved; a missing mmproj file is a problem, not a refusal ({c} {c2} {mm.get('mm2')})")
+        frs = [post("save-entry", name=f"fr{fr}", entry={**V, "final_reask": fr}) for fr in (0, 1, 2)]
+        mm = {m["name"]: m for m in frs[-1][1].get("models") or []}
+        ok([c for c, _ in frs] == [200] * 3 and all(disk()[1]["models"].get(f"fr{fr}") == {**V, "final_reask": fr} and mm.get(f"fr{fr}", {}).get("problems") == []
+                                                   for fr in (0, 1, 2)), f"config editor: final_reask 0, 1 and 2 are saved as given ({[(c, r.get('error')) for c, r in frs]})")
         rawc = disk()[0]
         sc = json.loads(rawc)
         sc["models"]["cred"] = {"ctx": [4096], "endpoint": f"https://user:{PW}@api.example.com/v1", "api_model": "m"}
@@ -5305,6 +5329,18 @@ def selftest():
                 "scan_force_ended": True, "agent_held_s": 3.5, "sqli_cases_planned": 7, "tools_held_s": 1.0}
         regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
         ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
+        capf = {"cap_score": 2, "cap_total": 6, "cap_recovered": 3, "cap_failed": 1, "cap_s": 41.5, "cap_cases": ["t4-off", "t4-tools"],
+                "cap_prompts": [1, 2, 3, 0, 2, 1], "cap_first_fail_kinds": {"t4-tools": "no_json", "t12-tools": "error"}, "cap_scoring_v": 1,
+                "cap_force_ended": True, "final_reask": 1, "final_forced": 2, "final_missed": 2, "final_unrecovered": 1,
+                "hard_final_forced": 1, "hard_final_missed": 1, "hard_final_missed_kinds": ["tool_call_text"], "hard_final_reasks": 1,
+                "scan_final_forced": 1, "scan_final_missed": 1, "scan_final_missed_kinds": ["empty"], "scan_final_unrecovered": 1, "scan_final_reasks": 1}
+        capr = flatten_row(dict(capf, model="m", ctx=1, tests="hard,cap", module_status={"hard": "ok", "cap": "ok"}, hard_score=7), "20260105-100000", 0, "x.json")
+        regk = {m["key"] for m in Results(tmp).registry([capr])}
+        ok({"cap_score", "cap_recovered", "cap_failed", "cap_s"} <= regk and not (regk & (set(capf) - {"cap_score", "cap_recovered", "cap_failed", "cap_s"}))
+           and KNOWN["cap_score"][3:6] == ("/6", "higher", 6) and not [k for k in regk if "final" in k],
+           f"cap metrics are charted; cap_total, lists, dicts and forced-final fields are not: {sorted(regk)}")
+        ok(all(capr.get(k) == v for k, v in capf.items()) and capr["modules"] == ["hard", "cap"] and infer_modules(capf) == ["cap"]
+           and MODULE_LABELS.get("cap") == "Turn-cap adherence", f"cap row: every field passed through, modules hard and cap only: {capr['modules']} {infer_modules(capf)}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
         j = json.loads(body)
         ok(code == 200 and j["common"] == ["tools"] and j["scores"][oldr["id"]]["total"] == 90.0 and j["scores"][newr["id"]]["total"] == 100.0
