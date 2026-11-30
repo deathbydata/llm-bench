@@ -1205,6 +1205,10 @@ class Control:
              "key_set": bool(ke and os.environ.get(ke))}
         try:
             d["endpoint_host"], d["needs_consent"] = bench_fit.endpoint_host(ep), bench_fit.remote_needs_consent(ep)
+        except ValueError:      # urlsplit's message quotes the netloc, userinfo included: never pass it on
+            d["remote_error"] = '"endpoint" is not a valid URL'
+            return d
+        try:
             bench_fit.check_entry(m)
         except ValueError as e:
             msg = str(e)
@@ -1376,12 +1380,10 @@ class Control:
                     if self.port_busy(p):
                         return 409, {"error": f"port {p} is in use: a hosted-endpoint run with scan, scanplus or juiceshop needs "
                                               f"ports {BENCH_PORT} and {SCAN_PORT} free (another benchmark is running)"}
-            elif self.port_busy(BENCH_PORT):
-                # another benchmark runs outside this dashboard: two bench_fit processes started in the same second
-                # would share a result file name, so keep 2 s away from its start
-                t = self.last_call_start()
-                if t is not None and 0 <= time.time() - t < 2:
-                    time.sleep(2)
+            # two processes started in the same second would share a result file name, so keep 2 s away from the last start
+            t = self.last_call_start()
+            if t is not None and 0 <= time.time() - t < 2:
+                time.sleep(max(0.0, 2 - (time.time() - t)))
             final = list(args) + ["--viz", "on", "--color", "never", "--no-keys"]
             if ns.rerun is None:
                 final += ["--rerun", "always"]
@@ -1431,6 +1433,9 @@ class Control:
                 return 409, {"error": "a call is already running; stop it first", "active": self.cid}
             if self.port_busy():
                 return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
+            t = self.last_call_start()      # same 2 s spacing from the last start as launch
+            if t is not None and 0 <= time.time() - t < 2:
+                time.sleep(max(0.0, 2 - (time.time() - t)))
             args = ["--model", model, "--ctx", str(ctx), "--params", ",".join(params), "--seeds", str(seeds)]
             if self.bench_config:
                 args += ["--config", self.bench_config]
@@ -1998,6 +2003,9 @@ def make_handler(results, ctl, lan=False, auth=None):
                     else:
                         avail = self._login_available()
                         info.update({"token": "", "control": False, "reason": LOGIN_REASON if avail else REMOTE_REASON, "login_available": avail})
+                        for m in info.get("models") or []:
+                            for k in ("endpoint_host", "api_model", "key_env", "key_set", "remote_error"):
+                                m.pop(k, None)
                 return self._json(info, 200, head)
             if parts == ["api", "calls"]:
                 return self._json({"calls": ctl.calls()}, 200, head)
@@ -2490,7 +2498,8 @@ def selftest_remote_control(ok):
     cfgp = os.path.join(tmp, "models.json")
     pub = {"ctx": [4096], "endpoint": "https://api.example.com/v1/zz-path", "api_model": "m-pub", "api_key_env": KEY}
     json.dump({"models": {"loc": {"ctx": [4096], "path": "x"}, "pub": pub,
-                          "priv": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "m-priv"}}}, open(cfgp, "w"))
+                          "priv": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "m-priv"},
+                          "cred": {"ctx": [4096], "endpoint": "https://user:s3cret@api.example.com/v1", "api_model": "m-cred"}}}, open(cfgp, "w"))
     rc = Control(os.path.join(tmp, "res"), True, cfgp)
     os.makedirs(rc.results)
     rc.build_cmd = rc.build_tune_cmd = lambda args: [sys.executable, "-c", "import time; time.sleep(30)", *args]
@@ -2535,6 +2544,12 @@ def selftest_remote_control(ok):
            f"remote info: private endpoint needs no consent ({ms.get('priv')})")
         bad = Control.remote_fields({"endpoint": "ftp://api.example.com/zz-path", "api_model": "m"})
         ok("remote_error" in bad and "zz-path" not in json.dumps(bad), f"remote info: a bad entry carries remote_error without its URL ({bad})")
+        leak = Control.remote_fields({"endpoint": "https://user:s3cret@exa℀mple.com/v1", "api_model": "m"})
+        ok(leak.get("remote_error") == '"endpoint" is not a valid URL' and "s3cret" not in json.dumps(leak),
+           f"remote info: an endpoint urlsplit rejects gives the fixed error, no userinfo ({leak})")
+        ok(ms["cred"].get("endpoint_host") == "api.example.com", f"remote info: endpoint_host never carries userinfo ({ms.get('cred')})")
+        c, r = launch("--models", "cred", "--tests", "gen")
+        ok(c == 400 and not any("s3cret" in b for b in bodies), f"remote: no endpoint userinfo in info or a launch 400 ({c} {r})")
         c, r = launch("--models", "loc", "--tests", "gen", "--allow-remote")
         ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a local model ({c} {r})")
         c, r = launch("--models", "priv", "--tests", "gen", "--allow-remote")
@@ -2567,6 +2582,23 @@ def selftest_remote_control(ok):
         dt = time.time() - t0
         ok(c == 200 and dt >= 1.9, f"remote: waits 2 s after a call_start under 2 s old while 8090 is busy ({c}, {dt:.1f} s)")
         done()
+        busy.clear()
+
+        def started(age):
+            with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+                f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time() - age}) + "\n")
+            return time.time()
+        t0 = started(1.0)
+        c, r = launch("--models", "loc", "--tests", "gen")
+        dt = time.time() - t0
+        ok(c == 200 and 0.8 <= dt < 1.8, f"remote: any launch waits only the rest of 2 s after a call_start 1 s old, 8090 free ({c} {r}, {dt:.1f} s)")
+        done()
+        t0 = started(0.0)
+        c, r = call("/api/control/tune", {"model": "loc", "ctx": 4096})
+        dt = time.time() - t0
+        ok(c == 200 and dt >= 1.9, f"remote: tune waits 2 s after a fresh call_start ({c} {r}, {dt:.1f} s)")
+        done()
+        busy.add(BENCH_PORT)
         c, r = launch("--models", "priv", "--tests", "gen,scan")
         ok(c == 409 and "8090" in r["error"] and "18080" in r["error"], f"remote: remote-only with scan refused while 8090 is busy ({c} {r})")
         busy.clear(); busy.add(SCAN_PORT)
@@ -2739,7 +2771,8 @@ def selftest_auth(ok, tmp):
     os.rename(path + ".off", path)
     # ---- over HTTP
     cfgp = os.path.join(tmp, "auth-models.json")
-    json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
+    json.dump({"models": {"good": {"ctx": [4096], "path": "y"},
+                          "hosted": {"ctx": [4096], "endpoint": "https://api.example.com/v1", "api_model": "m-h", "api_key_env": "LLMB_AUTH_RKEY"}}}, open(cfgp, "w"))
     ctl, ro = Control(os.path.join(tmp, "auth-res"), True, cfgp), Control(os.path.join(tmp, "auth-res"), False, cfgp)
     for c in (ctl, ro):
         c.port_busy = lambda port=BENCH_PORT: False
@@ -2780,6 +2813,10 @@ def selftest_auth(ok, tmp):
         port = servers["lan"].server_address[1]
         c, info, _ = req("lan", "/api/control/info")
         ok(c == 200 and info["token"] == "" and info["control"] is False and info["login_available"] is True and info["reason"].startswith("login required"), "login: a remote device without a session sees control off, login available")
+        hm = {m["name"]: m for m in info["models"]}
+        ok(hm["hosted"].get("remote") is True and "needs_consent" in hm["hosted"]
+           and not any(k in m for m in info["models"] for k in ("endpoint_host", "api_model", "key_env", "key_set", "remote_error")),
+           f"login: a locked remote device sees no endpoint host, api model or key fields ({hm.get('hosted')})")
         ok(req("nopw", "/api/control/info")[1]["login_available"] is False and "only available on the machine" in req("nopw", "/api/control/info")[1]["reason"]
            and req("noctl", "/api/control/info")[1]["login_available"] is False, "login: no password file, or no --control -> login not available, read-only as before")
         ok(req("nopw", "/api/login", {"password": secret})[0] == 403 and req("noctl", "/api/login", {"password": secret})[0] == 403, "login: refused when remote control is not available")
@@ -2798,6 +2835,9 @@ def selftest_auth(ok, tmp):
         ck = f"{COOKIE}={sid}"
         c, info, _ = req("lan", "/api/control/info", cookie=ck)
         ok(c == 200 and info["token"] == ctl.token and info["control"] is True and info.get("remote_session") is True, "login: with the session, info gives the token and control")
+        hm = {m["name"]: m for m in info["models"]}["hosted"]
+        ok(hm.get("endpoint_host") == "api.example.com" and hm.get("api_model") == "m-h" and hm.get("key_env") == "LLMB_AUTH_RKEY" and "key_set" in hm,
+           f"login: with the session, info has the remote fields ({hm})")
         c, r, _ = req("lan", T, {"text": "run hard on good"}, token=ctl.token, cookie=ck, origin=f"http://192.168.0.111:{port}")
         ok(c == 200 and "--tests" in r["args"], "login: a control POST with session + token succeeds")
         c, r, _ = req("lan", "/api/control/model-profile", {"model": "good", "sampling": {"temperature": 0.5}}, token=ctl.token, cookie=ck)
