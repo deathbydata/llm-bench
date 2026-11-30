@@ -149,7 +149,7 @@
       if (sig === tsig) return; tsig = sig;
       const c = (d.start && d.start.cases) || {};
       const cell = (v, n) => h('td', { class: 'num', title: isNum(v) ? (v * 100).toFixed(1) + '%' : '' }, isNum(v) ? String(Math.round(v * n * 10) / 10) + '/' + n : '-');
-      tableWrap.replaceChildren(ts.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['#', 'Setting tried', 'Tools', 'SQLi', 'Agent', 'Score', 'Min - max', 'tok/s', 'Seconds', 'Status'].map((x) => h('th', {}, x)))),
+      tableWrap.replaceChildren(ts.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tune-trials' }, h('thead', {}, h('tr', {}, ['#', 'Setting tried', 'Tools', 'SQLi', 'Agent', 'Score', 'Min - max', 'tok/s', 'Seconds', 'Status'].map((x) => h('th', {}, x)))),
         h('tbody', {}, ts.map((t) => h('tr', { class: t.status === 'failed' ? 'err' : '', title: settingText(t.setting) }, h('td', { class: 'num' }, String(t.i)), h('td', {}, trialName(t)),
           cell(t.tools, c.tools), cell(t.sqli, c.sqli), cell(t.agent, c.agent), h('td', { class: 'num' }, h('b', {}, f3(t.score))),
           h('td', { class: 'num' }, t.runs > 1 && t.status === 'ok' ? f3(t.min) + ' - ' + f3(t.max) + ' (' + t.runs + ' seeds)' : t.status === 'ok' ? 'one run' : ''),

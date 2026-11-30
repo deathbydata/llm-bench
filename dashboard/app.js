@@ -391,7 +391,110 @@
       box.replaceChildren('control unlocked on this device ', h('button', { class: 'btn', type: 'button', title: 'log this device out', on: { click: async () => { try { await post('/api/logout', {}); } catch (e) { /* ignore */ } ctl.token = ''; after('locked'); } } }, 'Lock'));
     } else box.replaceChildren(state === 'readonly' ? 'read-only on this device' : '');
   }
+  // ------------------------------------------------------------------ shared table helper: resizable and reorderable columns
+  // Applied to every <table> under #main as it appears (pages rebuild their tables on every render, so the saved layout
+  // is re-applied each time).  Drag a column's right edge to resize it; drag a header sideways to move the column.
+  // A drag never sorts: the click that ends it is swallowed.  Keyboard, on a focusable header: Alt+Left / Alt+Right
+  // moves the column, Alt+Shift+Left / Right resizes it.  The layout is kept per table in localStorage under a stable
+  // table id and per-column keys (the header text), so a column added later does not scramble a saved layout.
+  // Tables whose columns are the data (class "dyn-cols": one column per run or configuration) and tables with a
+  // grouped header row are resizable only.
+  const TBL = 'tbl:';
+  function tableLayout(id) { try { const o = JSON.parse(localStorage.getItem(TBL + id) || 'null'); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } }
+  function enhanceTable(t) {
+    if (t.__cols || !t.tHead || !t.tHead.rows.length) return;
+    const hr = t.tHead.rows[t.tHead.rows.length - 1], n = hr.cells.length;
+    if (n < 2) return;
+    t.__cols = true;
+    const dyn = t.classList.contains('dyn-cols'), canMove = !dyn && t.tHead.rows.length === 1 && ![...hr.cells].some((c) => c.colSpan > 1);
+    const seen = new Map();
+    const keyOf = (th, i) => { if (dyn) return 'c' + i;
+      let k = ((th.firstChild && th.firstChild.nodeType === 3 ? th.firstChild.textContent : th.textContent) || '').replace(/[\u25B2\u25BC*]/g, '').trim().toLowerCase().slice(0, 60) || 'col' + i;
+      seen.set(k, (seen.get(k) || 0) + 1); return seen.get(k) > 1 ? k + '#' + seen.get(k) : k; };
+    const orig = [...hr.cells].map(keyOf);
+    let cur = orig.slice();
+    const id = S.tab + '|' + (t.className.replace(/\b(dyn-cols)\b/g, '').trim().split(/\s+/)[0] || 'table') + '|' + (dyn ? 'dyn' : orig[0]);
+    const rows = () => [hr].concat([...t.querySelectorAll('tbody > tr, tfoot > tr')].filter((r) => r.parentNode.parentNode === t && r.cells.length === n && ![...r.cells].some((c) => c.colSpan > 1)));
+    const tools = h('div', { class: 'tbl-tools' }, h('button', { class: 'link', type: 'button', title: 'forget the saved column order and widths of this table', on: { click: () => reset() } }, 'Reset columns'));
+    const host = t.parentNode && t.parentNode.classList && t.parentNode.classList.contains('tablewrap') ? t.parentNode : t;
+    function store(patch) { const o = Object.assign({ order: null, widths: {} }, tableLayout(id) || {}, patch); try { localStorage.setItem(TBL + id, JSON.stringify(o)); } catch (e) { /* ignore */ } showTools(); }
+    function showTools() { const o = tableLayout(id), on = !!(o && ((o.order && o.order.length) || Object.keys(o.widths || {}).length)); tools.hidden = !on;
+      if (on && !tools.parentNode && host.parentNode) host.parentNode.insertBefore(tools, host.nextSibling); }
+    function setOrder(order) {      // order: keys; unknown current keys keep their place after their original left neighbour
+      const want = order.filter((k, i) => cur.includes(k) && order.indexOf(k) === i);
+      for (const k of orig) if (!want.includes(k)) { const left = orig[orig.indexOf(k) - 1], at = left === undefined ? -1 : want.indexOf(left); want.splice(at + 1, 0, k); }
+      if (want.join('\u0001') === cur.join('\u0001')) return;
+      const perm = want.map((k) => cur.indexOf(k));
+      for (const r of rows()) { const cells = [...r.cells]; for (const i of perm) r.appendChild(cells[i]); }
+      cur = want;
+    }
+    function setWidth(key, px) {
+      const i = cur.indexOf(key); if (i < 0) return;
+      for (const r of rows()) { const c = r.cells[i]; if (!c) continue;
+        if (px) { c.style.width = c.style.minWidth = c.style.maxWidth = px + 'px'; c.classList.add('col-sized'); } else { c.style.width = c.style.minWidth = c.style.maxWidth = ''; c.classList.remove('col-sized'); } }
+    }
+    function reset() { for (const k of cur) setWidth(k, 0); setOrder(orig); try { localStorage.removeItem(TBL + id); } catch (e) { /* ignore */ } showTools(); }
+    const saved = tableLayout(id);
+    if (saved) { if (canMove && Array.isArray(saved.order)) setOrder(saved.order); for (const [k, px] of Object.entries(saved.widths || {})) if (px > 0) setWidth(k, px); }
+    showTools();
+    let swallow = false;
+    t.addEventListener('click', (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); swallow = false; } }, true);
+    const widths = () => Object.assign({}, (tableLayout(id) || {}).widths || {});
+    [...hr.cells].forEach((th) => {
+      const key = () => cur[[...hr.cells].indexOf(th)];
+      const grip = h('span', { class: 'col-grip', 'aria-hidden': 'true', title: 'drag to resize this column' });
+      th.appendChild(grip);
+      grip.addEventListener('click', (e) => e.stopPropagation());
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.button) return; e.preventDefault(); e.stopPropagation();
+        const x0 = e.clientX, w0 = th.getBoundingClientRect().width, k = key(), prev = widths()[k] || 0; let w = w0, moved = false;
+        grip.classList.add('on'); t.classList.add('col-dragging');
+        const move = (m) => { moved = true; w = Math.max(36, Math.round(w0 + m.clientX - x0)); setWidth(k, w); };
+        const stop = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', cancel); grip.classList.remove('on'); t.classList.remove('col-dragging'); };
+        const cancel = () => { stop(); if (t.isConnected) setWidth(k, prev); };
+        const up = () => { stop(); if (!t.isConnected) return;
+          if (moved) { if (w !== Math.round(w0)) { const ws = widths(); ws[k] = w; store({ widths: ws }); } swallow = true; setTimeout(() => { swallow = false; }, 0); } };
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', cancel);
+      });
+      if (canMove) th.addEventListener('pointerdown', (e) => {
+        if (e.button || e.target === grip || (e.target.closest && e.target.closest('input, select, textarea'))) return;
+        const x0 = e.clientX; let drag = false, target = null, after = false;
+        const clear = () => { for (const c of hr.cells) c.classList.remove('col-drop-l', 'col-drop-r', 'col-move'); };
+        const move = (m) => {
+          if (!drag && Math.abs(m.clientX - x0) < 8) return;
+          drag = true; clear(); th.classList.add('col-move');
+          target = [...hr.cells].find((c) => { const b = c.getBoundingClientRect(); return m.clientX >= b.left && m.clientX < b.right; }) || null;
+          if (target && target !== th) { const b = target.getBoundingClientRect(); after = m.clientX > b.left + b.width / 2; target.classList.add(after ? 'col-drop-r' : 'col-drop-l'); }
+        };
+        const stop = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', cancel); clear(); t.classList.remove('col-dragging'); };
+        const cancel = () => stop();
+        const up = () => { stop();
+          if (!drag || !t.isConnected) return;
+          swallow = true; setTimeout(() => { swallow = false; }, 0);
+          if (!target || target === th) return;
+          const k = key(), order = cur.filter((x) => x !== k), at = order.indexOf(cur[[...hr.cells].indexOf(target)]) + (after ? 1 : 0);
+          order.splice(at, 0, k); setOrder(order); store({ order: cur.slice() }); };
+        t.classList.add('col-dragging');
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', cancel);
+      });
+      th.addEventListener('keydown', (e) => {
+        if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+        e.preventDefault(); e.stopPropagation();
+        const k = key(), i = cur.indexOf(k), d = e.key === 'ArrowLeft' ? -1 : 1;
+        if (e.shiftKey) { const w = Math.max(36, Math.round(th.getBoundingClientRect().width) + d * 16); setWidth(k, w); const ws = widths(); ws[k] = w; store({ widths: ws }); }
+        else if (canMove && i + d >= 0 && i + d < cur.length) { const order = cur.slice(); order.splice(i, 1); order.splice(i + d, 0, k); setOrder(order); store({ order: cur.slice() }); th.focus(); }
+      });
+    });
+  }
+  function watchTables() {
+    const main = $('main'); if (!main || !window.MutationObserver) return;
+    let queued = false;
+    const run = () => { queued = false; for (const t of main.querySelectorAll('table')) { try { enhanceTable(t); } catch (e) { if (window.console) console.error(e); } } };
+    new MutationObserver(() => { if (!queued) { queued = true; (window.requestAnimationFrame || setTimeout)(run); } }).observe(main, { childList: true, subtree: true });
+    run();
+  }
   function start() {
+    watchTables();
     refreshLock(); setInterval(() => refreshLock(), 15000);
     window.addEventListener('hashchange', () => { readHash(); render(); });
     $('refresh').addEventListener('click', async () => { await load(); render(); });

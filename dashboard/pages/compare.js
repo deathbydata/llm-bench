@@ -217,7 +217,7 @@
     return h('div', {}, h('p', { class: 'note' }, (picked.length > 6 ? 'Showing the first 6 of the ' + picked.length + ' selected runs (the side-by-side table takes at most 6). ' : '') + 'The ' + runs.length + ' runs selected on the Runs page, side by side. Best value per row is starred (by the metric\'s direction; neutral metrics are not ranked). Differences are shown against run A. Blank = module not run.' +
       (bad.length ? ' ' + bad.length + ' of them ended in error or were cancelled and have no summary scores.' : '')),
       mm.length ? h('div', { class: 'near' }, 'Not strictly comparable: ' + mm.map((x) => x.module + ' was run with ' + x.n + ' different test versions').join('; ') + '.') : null,
-      h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, thead), h('tbody', {}, body))));
+      h('div', { class: 'tablewrap' }, h('table', { class: 'cmp-details dyn-cols' }, h('thead', {}, thead), h('tbody', {}, body))));
   }
 
   // ------------------------------------------------------------------ page

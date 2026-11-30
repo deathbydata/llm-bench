@@ -63,7 +63,7 @@
       if (last) svg.appendChild(sv('line', { class: 'leader s' + s.slot, x1: last.x + 6, x2: W - R + 4, y1: last.y, y2: T + 8 + k * 15 }));
     });
     const anyMixed = all.some((p) => p.mixed);
-    const table = h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Model', xLabel, yLabel + ' (mean)', 'Min - max', 'Runs', 'Mixed (differs in)'].map((x) => h('th', {}, x)))),
+    const table = h('div', { class: 'tablewrap' }, h('table', { class: 'cmp-trends' }, h('thead', {}, h('tr', {}, ['Model', xLabel, yLabel + ' (mean)', 'Min - max', 'Runs', 'Mixed (differs in)'].map((x) => h('th', {}, x)))),
       h('tbody', {}, series.flatMap((s) => s.points.map((p) => h('tr', {}, h('td', {}, h('span', { class: 'sw s' + s.slot }), s.model), h('td', { class: 'num' }, p.x), h('td', { class: 'num' }, p1(p.a.mean)),
         h('td', { class: 'num' }, p.a.n > 1 ? p1(p.a.min) + ' - ' + p1(p.a.max) : ''),
         h('td', { class: 'num' }, p.runs.map((r, i) => [i ? ', ' : '', h('button', { class: 'link', type: 'button', title: B.fmtTime(r.ts), on: { click: () => B.go('detail', { run: r.id }) } }, String(i + 1))])),
