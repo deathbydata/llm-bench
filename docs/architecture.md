@@ -199,7 +199,7 @@ Small dashboard items that land before the refactor starts, so the refactor move
 |---|---|---|
 | Speed fix | Stop re-scanning the recordings folder per row; cache derived answers. | merged 2026-12-01 |
 | Speed fix, follow-up | A recording that is still being written counts as a data change, so cached answers are thrown away between events during a run. Key the cache on what the answer actually reads (result files, scoring file, the names of recordings), not on the size of a growing recording. | merged 2026-12-01 |
-| Lazy loading | Long pages draw a first batch and add more on scroll; heavy sections build on first view. | queued |
+| Lazy loading | Long pages draw a first batch and add more on scroll; heavy sections build on first view. | merged 2026-12-01 |
 
 Not queued, with a trigger: a SQLite index built from the result and recording files (a derived copy that can be rebuilt at any time, never the source of truth). Worth doing when the runs list passes about 1 MB or queries across recordings get slow. At today's size the cost was folder scans, not the absence of a database.
 
