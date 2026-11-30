@@ -69,8 +69,8 @@
       if (ms !== msig) {
         msig = ms;
         const keep = selModel.value;
-        selModel.replaceChildren(...info.models.map((m) => h('option', { value: m.name }, m.name)));
-        if (info.models.some((m) => m.name === keep)) selModel.value = keep;
+        selModel.replaceChildren(...info.models.map((m) => h('option', m.remote ? { value: m.name, disabled: true } : { value: m.name }, m.name + (m.remote ? ' (hosted endpoint: cannot be tuned)' : ''))));
+        if (info.models.some((m) => m.name === keep && !m.remote)) selModel.value = keep; else { const f = info.models.find((m) => !m.remote); selModel.value = f ? f.name : ''; }
         if (selModel.value !== keep || !ctxIn.value) onModel();
       }
       if (!built && info.tune) {
