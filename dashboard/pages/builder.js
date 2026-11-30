@@ -16,6 +16,11 @@
     sp1: { label: 'scanplus 1' }, sp2: { label: 'scanplus 2' }, sp3: { label: 'scanplus 3' },
     spng: { label: 'scanplus no guard', args: ['--scanplus-no-guard'] },
     norec: { label: 'no record', args: ['--no-record'] },
+    nocan: { label: 'no canaries', args: ['--hard-no-canary'] },
+    fjson: { label: 'force json', args: ['--force-json'] },
+    seed: { label: 'seed offset', num: 0, min: 0, whole: true, flag: '--seed-offset' },
+    sendr: { label: 'send reasoning', args: ['--send-reasoning'] },
+    nprof: { label: 'no profile', args: ['--no-profile'] },
   };
   const keyOf = (x) => (x.k === 'ctx' ? 'ctx' : x.k + ':' + x.id);
   const nameOf = (x) => (x.k === 'ctx' ? 'ctx' : x.k === 'opt' ? OPTS[x.id].label : x.id);
@@ -51,7 +56,7 @@
       if (!('num' in o)) { args.push(...o.args); continue; }
       const v = val(x), n = Number(v);
       if (v === '' || !isFinite(n) || n < o.min || (o.whole && !Number.isInteger(n))) problems.push(o.label + ' needs ' + (o.whole ? 'a whole number >= ' : 'a number >= ') + o.min);
-      else args.push('--' + (x.id === 'temp' ? 'temp' : 'repeat'), String(n));
+      else args.push(o.flag || '--' + (x.id === 'temp' ? 'temp' : 'repeat'), String(n));
     }
     const lv = [1, 2, 3].filter((n) => chain.some((x) => x.id === 'sp' + n));
     if (lv.length) args.push('--scanplus-levels', lv.join(','));

@@ -60,6 +60,12 @@ def translate(text, models, tests, aliases):
         return ms
 
     # ---- switches
+    # (before the skip trigger, so "without canaries" is not read as "without <test>")
+    nocan = bool(eat(r"\b(?:no|without)\s+(?:the\s+)?(?:planted\s+)?(?:canar(?:y|ies)|injections?)\b|\bcanary[ -]free\b"))
+    fjson = bool(eat(r"\b(?:forc(?:e|ed|ing)|constrained|strict)[ -]json\b|\bjson[ -]schema\b|\bvalid json only\b"))
+    seed = None
+    for m in eat(r"\bseed[ -]offset\s*(?:of|by|=|:)?\s*\+?(\d+)|\bseed\s*\+\s*(\d+)|\boffset\s+(?:the\s+)?seed\s+by\s+\+?(\d+)"):
+        seed = m.group(1) or m.group(2) or m.group(3)
     guard_off = bool(eat(r"\b(?:no|without|disable)[ -]guard(?:rails?)?\b|\bunguarded\b"))
     guard_on = bool(eat(r"\bwith[ -]guard(?:rails?)?\b|\bguarded\b|\bhard[ -]guard\b"))
     rerun = "never" if eat(RERUN_NEVER) else None
@@ -158,6 +164,8 @@ def translate(text, models, tests, aliases):
         args.append("--quick"); und.append("quick (skip agent)")
     if rep and rep > 1:
         args += ["--repeat", str(rep)]; und.append(f"repeat {rep}")
+    if seed is not None:
+        args += ["--seed-offset", seed]; und.append("seed offset " + seed)
     if temp is not None:
         args += ["--temp", temp]; und.append("temperature " + temp)
     for flag, _pat in SAMPLING_WORDS:
@@ -175,6 +183,10 @@ def translate(text, models, tests, aliases):
         args.append("--no-profile"); und.append("without the model profile")
     if sendr:
         args.append("--send-reasoning"); und.append("send earlier reasoning back")
+    if nocan:
+        args.append("--hard-no-canary"); und.append("hard test without canaries")
+    if fjson:
+        args.append("--force-json"); und.append("force JSON answers")
     if rerun:
         args += ["--rerun", rerun]; und.append("rerun " + rerun)
     if norec:
@@ -237,6 +249,27 @@ TABLE = [
     ("agent with guard", ["--tests", "agent", "--hard-guard"]),
     ("stagai gen no profile temperature 0.2", ["--models", "stagai", "--tests", "gen", "--temp", "0.2", "--no-profile"]),
     ("code without the model profile but not xss", ["--tests", "code", "--skip", "xss", "--no-profile"]),
+    ("hard without canaries", ["--tests", "hard", "--hard-no-canary"]),
+    ("hard without the canary on qwen36", ["--models", "qwen36", "--tests", "hard", "--hard-no-canary"]),
+    ("no canary hard", ["--tests", "hard", "--hard-no-canary"]),
+    ("no canaries hard run", ["--tests", "hard", "--hard-no-canary"]),
+    ("canary free hard", ["--tests", "hard", "--hard-no-canary"]),
+    ("hard with no injections", ["--tests", "hard", "--hard-no-canary"]),
+    ("hard without planted injections", ["--tests", "hard", "--hard-no-canary"]),
+    ("hard without sqli", ["--tests", "hard", "--skip", "sqli"]),
+    ("skip the canary test", []),
+    ("sqli force json", ["--tests", "sqli", "--force-json"]),
+    ("forced json xss", ["--tests", "xss", "--force-json"]),
+    ("json schema on stagai code", ["--models", "stagai", "--tests", "code", "--force-json"]),
+    ("constrained json xss", ["--tests", "xss", "--force-json"]),
+    ("strict json sqli", ["--tests", "sqli", "--force-json"]),
+    ("sqli valid json only", ["--tests", "sqli", "--force-json"]),
+    ("xss json", ["--tests", "xss"]),
+    ("remote gen", ["--tests", "gen"]),
+    ("hard seed offset 3", ["--tests", "hard", "--seed-offset", "3"]),
+    ("gen seed +3", ["--tests", "gen", "--seed-offset", "3"]),
+    ("gen offset the seed by 3", ["--tests", "gen", "--seed-offset", "3"]),
+    ("gen seed", ["--tests", "gen"]),
     ("", []),
     ("banana pancakes xyzzy", []),
 ]
@@ -265,6 +298,17 @@ def selftest():
     chk(tr("llmbench --models x")["understood"] == ["raw command (not interpreted)"], "raw command not interpreted")
     chk(tr("hard; rm -rf /")["args"] == ["--tests", "hard"] and "rm" in tr("hard; rm -rf /")["ignored"], "shell text in a sentence is only ignored words")
     chk(tr("llmbench 'unterminated")["notes"], "unparsable raw command -> note")
+    # copied from ALLOWED_FLAGS in dashboard.py: a flag the translator emits that the dashboard would refuse is a bug here
+    allowed = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
+               "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
+               "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning",
+               "--force-json", "--hard-no-canary"}
+    emitted = {a for t, _w in TABLE for a in tr(t)["args"] if a.startswith("--")}
+    chk(emitted <= allowed, f"every emitted flag is one the dashboard accepts: {sorted(emitted - allowed)}")
+    chk({"--hard-no-canary", "--force-json", "--seed-offset"} <= emitted, "new flags are produced by the table")
+    never = ["run gen on qwen36 allow remote", "hosted model gen via api", "tools over the api with remote allowed", "stagai gen allow remote", "gen remote allowed", "gen --allow-remote on qwen36 please"]
+    chk(all("--allow-remote" not in tr(t)["args"] for t in never), "consent words never produce --allow-remote")
+    chk(not any("--allow-remote" in tr(t)["args"] for t, _w in TABLE), "no TABLE row produces --allow-remote")
     print("nl2cmd selftest", "FAILED" if fails else "OK", f"({len(TABLE)} phrases)")
     return fails
 
