@@ -517,8 +517,17 @@ chat = _profiled(chat)
 # whenever the list does not extend the previous request's (a new case), so nothing leaks between conversations.
 _REASONING = {"module": None, "n": 0, "first": None, "turns": {}}
 
+def _key_args(a):
+    """Tool-call arguments as the turn key holds them: unchanged when they parse as a JSON object, else "{}" (what
+    history_tool_calls puts in the history copy), so a turn with cut-off arguments still matches its own reasoning."""
+    try:
+        ok = isinstance(parse_args({"arguments": a}), dict)        # the same test history_tool_calls makes
+    except Exception:
+        ok = False
+    return a if ok else "{}"
+
 def _turn_key(m):
-    return json.dumps([m.get("content") or "", [[tc.get("id"), (tc.get("function") or {}).get("name"), (tc.get("function") or {}).get("arguments")]
+    return json.dumps([m.get("content") or "", [[tc.get("id"), (tc.get("function") or {}).get("name"), _key_args((tc.get("function") or {}).get("arguments"))]
                                                   for tc in m.get("tool_calls") or [] if isinstance(tc, dict)]], sort_keys=True, default=str)
 
 def _first_user(messages):
@@ -2571,6 +2580,18 @@ def selftest_reasoning():
         replies.append(rep("x"))
         chat(m5, 100, tools=TOOLS)
         chk(asst(sent[0]) == [("D", "")], "on: eliding an old tool result does not lose the reasoning of the turn before it")
+        m7 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        replies.append(rep("", "think 0", [tc("a1", "list_logs", '{"host": "web')]))      # arguments cut off at max_tokens
+        r7 = msg_of(chat(m7, 100, tools=TOOLS))
+        m7 += [{"role": "assistant", "content": "", "tool_calls": history_tool_calls(r7["tool_calls"])}, {"role": "tool", "tool_call_id": "a1", "content": "ERROR"}]
+        turn(m7, rep("", "think 1", [tc("a2")]))
+        del sent[:]
+        replies.append(rep("x"))
+        chat(m7, 100, tools=TOOLS)
+        chk(m7[2]["tool_calls"][0]["function"]["arguments"] == "{}" and asst(sent[0]) == [("think 0", ""), ("think 1", "")],
+            f"on: a turn whose arguments the history replaced with {{}} keeps its reasoning: {asst(sent[0])}")
+        chk(_turn_key({"content": "c", "tool_calls": [tc("a1", "x", '{"a": 1}')]}) == json.dumps(["c", [["a1", "x", '{"a": 1}']]], sort_keys=True),
+            "on: a turn with valid arguments keeps its exact key")
         SYSTEM_PREFIX = "PFX"
         m6 = [{"role": "user", "content": "no system message"}]
         turn(m6, rep("", "E", [tc("a1")]))
