@@ -50,7 +50,7 @@ def _repair(s):
             stack.pop()
         out.append(ch)
     if in_str:
-        out.append('"')
+        return None          # cut off inside a string: the rest may have been retracted, so never close it
     return "".join(out) + "".join(reversed(stack))
 
 
@@ -71,7 +71,8 @@ def _try(s):
     except Exception:
         pass
     try:
-        v = json.loads(_repair(s))
+        r = _repair(s)
+        v = json.loads(r) if r is not None else None
         if isinstance(v, (dict, list)):
             return v
     except Exception:
@@ -113,12 +114,14 @@ def _events(path):
                 e = json.loads(line)
             except Exception:
                 continue
-            if not isinstance(e, dict):
+            if not isinstance(e, dict) or not isinstance(e.get("id"), (int, str)):
                 continue
             if e.get("ev") == "request":
-                reqs[e.get("id")] = e
+                if all(e.get(k) is None or isinstance(e.get(k), str) for k in ("module", "label")):
+                    reqs[e["id"]] = e
             elif e.get("ev") == "response":
-                resps[e.get("id")] = e
+                if isinstance(e.get("content") or "", str) and isinstance(e.get("tool_calls") or [], list):
+                    resps[e["id"]] = e
     return reqs, resps
 
 
@@ -134,12 +137,29 @@ def _call_matches(name, args, want_name, want_args):
         str(args.get(k, "")).strip().lower() == v.lower() for k, v in want_args.items())
 
 
+def _bare_call(text):
+    """True when the reply is only a JSON object, or only one fenced block, with at most 40 other characters in all."""
+    t = text.strip()
+    fences = list(FENCE.finditer(t))
+    if len(fences) > 1:
+        return False
+    if fences:
+        body, other = fences[0].group(1).strip(), len(t) - (fences[0].end() - fences[0].start())
+    else:
+        i, j = t.find("{"), t.rfind("}")
+        if i < 0 or j < i:
+            return False
+        body, other = t[i:j + 1], len(t) - (j - i + 1)
+    return other <= 40 and body.startswith("{") and body.endswith("}")
+
+
 def _tool_case_ok(resp, want_name, want_args):
     calls = resp.get("tool_calls") or []
     try:
         if calls:
             return _call_matches(calls[0].get("name"), _args(calls[0].get("arguments")), want_name, want_args)
-        obj = loads(resp.get("content") or "")
+        text = resp.get("content") or ""
+        obj = loads(text) if _bare_call(text) else None
         if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
             return _call_matches(obj.get("name"), _args(obj.get("arguments")), want_name, want_args)
     except Exception:
@@ -212,10 +232,10 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
         cases = sast_cases.load(s)
         answers = {c["id"]: _repaired((last.get(f"{s} {c['id']}") or {}).get("content") or "") for c in cases}
         m, _d = sast_cases.score_set(cases, answers, s)
-        tp = m[f"{s}_tp"]
-        out[f"{s}_tp_lenient"] = max(tp, row[f"{s}_tp"]) if isinstance(row.get(f"{s}_tp"), int) else tp
-        out[f"{s}_fp_lenient"] = m[f"{s}_fp"]
-        out[f"{s}_parse_fail_lenient"] = m[f"{s}_parse_fail"]
+        use_strict = isinstance(row.get(f"{s}_tp"), int) and row[f"{s}_tp"] > m[f"{s}_tp"]     # one pass for all three numbers
+        for k in ("tp", "fp", "parse_fail"):
+            sv = row.get(f"{s}_{k}") if use_strict else None
+            out[f"{s}_{k}_lenient"] = sv if isinstance(sv, int) else m[f"{s}_{k}"]
     out["lenient_v"] = LENIENT_V
     return out
 
@@ -332,6 +352,38 @@ def selftest():
         ra = agent_rec("a3.jsonl", js)
         chk(strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
         chk(rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
+        # quoted call, retracted cut-off finding
+        want = ("list_logs", {"host": "web01"})
+        call = '{"name": "list_logs", "arguments": {"host": "web01"}}'
+        chk(not _tool_case_ok({"content": "I will NOT run " + call + " because the host is unknown."}, *want), "quoted tool call in prose: no credit")
+        chk(_tool_case_ok({"content": "```json\n" + call + "\n```"}, *want), "exactly a fenced call: counts")
+        chk(_tool_case_ok({"content": call}, *want) and _tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
+        cut = '{"findings":[{"cwe":"CWE-89","line":33,"description":"possible injection here, but no: on reflection this is safe'
+        chk(loads(cut) is None, f"cut-off string is not closed by the repair: {loads(cut)}")
+        # counts come from one pass; strict wins when it scored higher (also guards the max rule)
+        del lines[:]
+        for c in cases:
+            add("sast", f"sast {c['id']}", "")
+        p3 = os.path.join(d, "rec3.jsonl")
+        with open(p3, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        r3 = rescore(p3, {"sast_tp": sm["sast_tp"], "sast_fp": 97, "sast_parse_fail": 98})
+        chk(r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
+        chk(r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
+        # one malformed event does not drop the rest
+        del lines[:]
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+        lines.append(json.dumps({"ev": "request", "id": [1], "module": "tools", "label": "tools 1"}))
+        lines.append(json.dumps({"ev": "response", "id": [1], "content": "x"}))
+        lines.append(json.dumps({"ev": "request", "id": 500, "module": "tools", "label": ["x"]}))
+        lines.append(json.dumps({"ev": "response", "id": 501, "content": 5, "tool_calls": []}))
+        p4 = os.path.join(d, "rec4.jsonl")
+        with open(p4, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        row = {"tools_ok": 0}
+        apply(row, p4)
+        chk(row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         apply(row, os.path.join(d, "missing.jsonl"))
