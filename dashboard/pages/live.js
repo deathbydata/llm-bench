@@ -5,6 +5,7 @@
   const MAX_CARDS = 50;
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
+  const hhmmss = (s) => { s = Math.max(0, Math.round(s)); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':'); };
   const mmss = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
@@ -60,7 +61,7 @@
     t.el = h('div', {}, h('div', { class: 'nm' }, t.mark, ' ', t.nm, ' ', t.sp), t.cnt, t.track, t.sub);
     return t;
   }
-  function paintTile(t, x, active, now, MK) {
+  function paintTile(t, x, active, now, MK, rp) {
     const live = active && x.state === 'running', hasT = isNum(x.total) && x.total > 0;
     const frac = x.state === 'done' && x.bounded !== false ? 1 : hasT ? Math.min(1, x.n / x.total) : 0, cnt = tileCount(x);
     t.el.className = 'chip ' + x.state;
@@ -71,7 +72,7 @@
     t.track.setAttribute('aria-label', x.name + ': ' + cnt);
     t.fill.style.width = (frac * 100).toFixed(1) + '%';
     t.sub.textContent = x.state === 'done' ? (x.headline || 'ok') + (isNum(x.seconds) ? '  ' + x.seconds.toFixed(0) + ' s' : '')
-      : x.state === 'running' ? (live ? 'running  ' : 'stopped  ') + mmss((active ? now : x.tEnd) - x.t0)
+      : x.state === 'running' ? (live ? 'running  ' : rp ? 'at playhead  ' : 'stopped  ') + mmss((active ? now : x.tEnd) - x.t0)
       : x.state === 'queued' ? 'queued' : (x.status || x.state) + (isNum(x.seconds) ? '  ' + x.seconds.toFixed(0) + ' s' : '');
   }
 
@@ -102,9 +103,110 @@
     const picker = h('select', { 'aria-label': 'run file', on: { change: (e) => { S.lf = e.target.value; B.saveHash(); feed.id = ''; } } });
     const gGen = gauge('Generation'), gGpu = gauge('GPU');
     const hero = h('div', {}), pipe = h('div', {}), tiles = h('div', { class: 'tiles' }), stats = h('div', { class: 'stats nog' }, tiles, gGen.el, gGpu.el), conv = h('div', { class: 'col-main' }), side = h('div', { class: 'col-side' });
+    // ---- playhead and transport bar.  follow: P tracks the last event (LIVE, or ENDED on a finished recording); otherwise P is the
+    // index of the last event shown.  Every derived number on the page is computed from events[0..P].
+    let lastF = null, follow = true, P = -1, playing = false, speed = 1, marks = [], stops = [], reqN = 0, mkSig = '', credit = 0, tickT = 0, paintedP = -2, curEl = null, playTimer = 0, curId = null, dragging = false, raf = 0;
+    const nEv = () => (lastF ? lastF.events.length : 0), isRun = () => !!(lastF && lastF.file && lastF.file.active);
+    // marker kinds on the scrubber; a later unit adds 'prompt' events (system-prompt version changes) by emitting ev 'prompt'
+    function markers(evs) {
+      const out = []; let turn = 0;
+      evs.forEach((e, i) => {
+        if (e.ev === 'request') { turn++; out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
+        else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
+        else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
+        else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module, title: 'module ' + e.module + ' starts' });
+        else if (e.ev === 'prompt') out.push({ i, kind: 'prompt', title: 'system prompt: ' + (e.label || e.version || 'changed') });
+      });
+      return out;
+    }
+    const GL = { first: '|◀', prevturn: '◀◀', back: '◀', play: '▶', pause: '⏸', fwd: '▶', nextturn: '▶▶', live: '▶|' };
+    const ctl = (act, label, title, text) => h('button', { class: 'btn', type: 'button', 'data-act': act, 'aria-label': label, title, on: { click: () => ops[act]() } }, text);
+    const behind = h('span', { class: 'pb-behind' }), liveTxt = h('span', {}, GL.live);
+    const btns = {
+      first: ctl('first', 'First event', 'First event (Home)', GL.first), prevturn: ctl('prevturn', 'Previous turn', 'Previous turn (Shift+Left)', GL.prevturn),
+      back: ctl('back', 'Step back one event', 'Step back one event (Left)', GL.back), play: ctl('play', 'Play', 'Play (Space)', GL.play),
+      fwd: ctl('fwd', 'Step forward one event', 'Step forward one event (Right)', GL.fwd), nextturn: ctl('nextturn', 'Next turn', 'Next turn (Shift+Right)', GL.nextturn),
+      live: ctl('live', 'Go live', 'Go live (End or L)', [liveTxt, behind]) };
+    const speeds = [1, 2, 4, 8].map((s, i) => h('button', { class: 'btn', type: 'button', 'data-speed': String(s), 'aria-label': 'Speed ' + s + 'x', title: 'Speed ' + s + 'x (key ' + (i + 1) + ')', on: { click: () => setSpeed(s) } }, s + '×'));
+    const pbState = h('span', { class: 'badge pb-state' }), pbPos = h('span', { class: 'pb-pos' });
+    const fill = h('div', { class: 'pb-fill' }), thumb = h('div', { class: 'pb-thumb' });
+    const track = h('div', { class: 'pb-track', role: 'slider', tabindex: '0', 'aria-label': 'Playhead: position in the recording, one step per event', 'aria-valuemin': '0', 'aria-valuemax': '0', 'aria-valuenow': '0', 'aria-valuetext': '' }, fill, thumb);
+    const bar = h('div', { class: 'pbar', role: 'group', 'aria-label': 'Playback controls' },
+      h('div', { class: 'pb-row' }, pbState, h('span', { class: 'pb-btns' }, btns.first, btns.prevturn, btns.back, btns.play, btns.fwd, btns.nextturn, btns.live), h('span', { class: 'pb-seg', role: 'group', 'aria-label': 'Playback speed' }, speeds), pbPos), track);
+    function reindex(f) {
+      const k = f.id + ':' + f.events.length; if (k === mkSig) return; mkSig = k;
+      marks = markers(f.events); const n = f.events.length, rq = marks.filter((x) => x.kind === 'turn').map((x) => x.i);
+      reqN = rq.length; stops = rq.slice(1).map((i) => i - 1); if (n) stops.push(n - 1);
+      track.replaceChildren(fill, thumb, ...marks.map((x) => { const el = h('span', { class: 'pb-mark ' + x.kind, title: x.title }, x.label ? h('i', {}, x.label) : null); el.style.left = (n > 1 ? x.i / (n - 1) * 100 : 0).toFixed(3) + '%'; return el; }));
+    }
+    function paintBar(f, m) {
+      const n = f.events.length, end = n - 1, run = !!f.file.active, T = m.order.length, t0 = m.t0 || (f.events[0] || {}).t || 0, tp = P >= 0 ? f.events[P].t : t0;
+      const pos = n ? 'turn ' + T + ' of ' + reqN + ' · ' + hhmmss(tp - t0) + ' into the run' : 'no events yet';
+      pbState.className = 'badge pb-state ' + (follow ? (run ? 'live' : 'ok') : 'warn'); pbState.textContent = follow ? (run ? 'LIVE' : 'ENDED') : 'REPLAY';
+      pbPos.textContent = pos;
+      const bt = reqN - T, be = end - P;
+      behind.textContent = !follow && run ? (bt > 0 ? bt + ' turn' + (bt === 1 ? '' : 's') + ' behind' : be > 0 ? be + ' event' + (be === 1 ? '' : 's') + ' behind' : '') : '';
+      const pf = playing || (follow && run);
+      btns.play.textContent = pf ? GL.pause : GL.play;
+      btns.play.setAttribute('aria-label', pf ? 'Pause' : 'Play');
+      btns.play.title = pf ? 'Pause the view (the run itself keeps going) (Space)' : 'Play (Space)';
+      btns.first.disabled = btns.back.disabled = btns.prevturn.disabled = P <= 0;
+      btns.fwd.disabled = btns.nextturn.disabled = P >= end; btns.live.disabled = follow;
+      btns.live.title = run ? 'Go live (End or L)' : 'Go to the end (End or L)';
+      for (const b of speeds) { const on = Number(b.dataset.speed) === speed; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+      const pct = end > 0 ? Math.max(0, P) / end * 100 : 0;
+      fill.style.width = pct.toFixed(3) + '%'; thumb.style.left = pct.toFixed(3) + '%';
+      track.setAttribute('aria-valuemax', String(Math.max(0, end))); track.setAttribute('aria-valuenow', String(Math.max(0, P)));
+      track.setAttribute('aria-valuetext', pos + ' (' + pbState.textContent + ')');
+    }
+    const refresh = () => { if (lastF && lastF.file) paint(lastF); };
+    function stopPlay() { playing = false; clearInterval(playTimer); playTimer = 0; }
+    function seek(i) { const n = nEv(); if (!n) return; stopPlay(); P = Math.max(0, Math.min(n - 1, Math.round(i))); follow = P >= n - 1; refresh(); }
+    function setSpeed(s) { speed = s; refresh(); }
+    function playTick() {
+      const evs = lastF ? lastF.events : []; if (!playing) return;
+      const now = performance.now(); credit += (now - tickT) / 1000 * speed; tickT = now;
+      while (P < evs.length - 1) { const gap = Math.min(Math.max(0, (evs[P + 1].t || 0) - (evs[P].t || 0)), 3 * speed); if (gap > credit) break; credit -= gap; P++; }
+      if (P >= evs.length - 1) { stopPlay(); follow = true; }
+      refresh();
+    }
+    function toggle() {
+      const n = nEv(); if (!n) return;
+      if (playing) { stopPlay(); refresh(); return; }
+      if (follow && isRun()) { follow = false; P = n - 1; refresh(); return; }       // pause the view; the feed keeps fetching
+      if (P >= n - 1) { if (isRun()) { follow = true; refresh(); return; } P = 0; }
+      follow = false; playing = true; credit = 0; tickT = performance.now(); playTimer = setInterval(playTick, 100); refresh();
+    }
+    const ops = {
+      first: () => seek(0), back: () => seek(P - 1), fwd: () => seek(P + 1), play: toggle,
+      prevturn: () => { let k = 0; for (const s of stops) if (s < P) k = s; seek(k); },
+      nextturn: () => { const k = stops.find((s) => s > P); seek(k === undefined ? nEv() - 1 : k); },
+      live: () => { const n = nEv(); stopPlay(); follow = true; P = n - 1; refresh(); } };
+    const onKey = (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const tg = e.target, tag = (tg && tg.tagName) || '';
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (tg && tg.isContentEditable)) return;
+      const k = e.key; let fn = null;
+      if (k === ' ' || k === 'Spacebar') { if (tag === 'BUTTON') return; fn = ops.play; }
+      else if (k === 'ArrowLeft') fn = e.shiftKey ? ops.prevturn : ops.back;
+      else if (k === 'ArrowRight') fn = e.shiftKey ? ops.nextturn : ops.fwd;
+      else if (k === 'Home') fn = ops.first;
+      else if (k === 'End' || k === 'l' || k === 'L') fn = ops.live;
+      else if (k >= '1' && k <= '4') fn = () => setSpeed([1, 2, 4, 8][Number(k) - 1]);
+      if (!fn) return;
+      e.preventDefault(); fn();
+    };
+    document.addEventListener('keydown', onKey);
+    const idxAt = (e) => { const r = track.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * Math.max(0, nEv() - 1); };
+    track.addEventListener('pointerdown', (e) => { if (e.button) return; dragging = true; try { track.setPointerCapture(e.pointerId); } catch (x) { /* synthetic pointers */ } track.focus(); seek(idxAt(e)); e.preventDefault(); });
+    track.addEventListener('pointermove', (e) => { if (!dragging) return; const i = idxAt(e); cancelAnimationFrame(raf); raf = requestAnimationFrame(() => seek(i)); });
+    const endDrag = () => { dragging = false; };
+    track.addEventListener('pointerup', endDrag); track.addEventListener('pointercancel', endDrag);
+    B.onLeave(() => { document.removeEventListener('keydown', onKey); stopPlay(); cancelAnimationFrame(raf); });
+    root.appendChild(bar);
     root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', picker), h('span', { class: 'meta' }, 'polls every 2 s, following the newest active run unless you pick one')));
-    root.appendChild(hero); root.appendChild(pipe); root.appendChild(stats);
-    root.appendChild(h('div', { class: 'row' }, conv, side));
+    const body = h('div', { class: 'pb-body' }, hero, pipe, stats, h('div', { class: 'row' }, conv, side));
+    root.appendChild(body);
     let sig = '';
     const tiles_ = new Map();       // module name -> tile (see makeTile)
     if (!REDUCED) { const t = setInterval(() => { frame = FRAMES[(FRAMES.indexOf(frame) + 1) % 4]; for (const e of root.querySelectorAll('.spin')) e.textContent = frame; }, 125); B.onLeave(() => clearInterval(t)); }
@@ -112,6 +214,7 @@
     let cards = new Map(), cardsFor = null, emptyEl = null, painted = false, wasActive = null;
     feedId = () => feed.id;
     const feed = liveFeed(() => S.lf, (f, changed) => {
+      lastF = f;
       const ids = f.files.map((x) => x.id + (x.active ? '*' : '')).join(',');
       if (ids !== sig) {
         sig = ids; picker.textContent = '';
@@ -119,15 +222,15 @@
         picker.value = f.id;
       }
       if (f.err) { painted = false; hero.textContent = ''; hero.appendChild(emptyState('Could not read /api/live: ' + f.err)); return; }
-      if (!f.file) { painted = false; cards.clear(); cardsFor = null; for (const e of [hero, pipe, tiles, conv, side]) e.textContent = ''; stats.classList.add('nog'); tiles_.clear(); hero.appendChild(emptyState('No live recordings yet. Start a run with', 'run-bench.cmd --tests hard  (or preview with run-bench.cmd --demo-viz)')); return; }
+      if (!f.file) { painted = false; bar.hidden = true; stopPlay(); cards.clear(); cardsFor = null; for (const e of [hero, pipe, tiles, conv, side]) e.textContent = ''; stats.classList.add('nog'); tiles_.clear(); hero.appendChild(emptyState('No live recordings yet. Start a run with', 'run-bench.cmd --tests hard  (or preview with run-bench.cmd --demo-viz)')); return; }
       if (changed || f.file.active || !painted || wasActive !== f.file.active) { paint(f); painted = true; wasActive = f.file.active; }
     });
-    function paintGauges(f, m, lastR, inflight, now) {
+    function paintGauges(f, m, lastR, inflight, now, rp) {
       const a = f.activity || {}, g = f.gpu;
       const generating = inflight && isNum(a.n_gen) && a.n_gen > 0 && !a.released;
       const pending = lastR && lastR.resp && (lastR.resp.tool_calls || []).length > lastR.tools.length;
-      const state = inflight ? (generating ? 'GENERATING' : 'INGESTING') : pending ? 'TOOL' : 'IDLE';
-      const rate = generating ? (isNum(a.tg_3s) ? a.tg_3s : a.tg) : null;
+      const state = (rp ? 'REPLAY ' : '') + (inflight ? (generating ? 'GENERATING' : 'INGESTING') : pending ? 'TOOL' : 'IDLE');
+      const rate = generating ? (isNum(a.tg_3s) ? a.tg_3s : a.tg) : rp && m.last ? m.last.tg_tps : null;
       let fastest = 0; for (const r of m.reqs.values()) if (r.resp && isNum(r.resp.tg_tps)) fastest = Math.max(fastest, r.resp.tg_tps);
       const max = Math.max(30, 1.25 * Math.max(fastest, isNum(rate) ? rate : 0));
       const sec = inflight ? Math.max(0, now - lastR.req.t) : 0, mt = inflight && lastR.req.max_tokens, ng = generating ? a.n_gen : 0;
@@ -141,11 +244,16 @@
       else gGpu.set(0, '-', 'n/a', 'nvidia-smi gave no reading', 0, 'GPU: not available');
     }
     function paint(f) {
-      const m = derive(f.events), st = m.start || {}, active = f.file.active;
+      const n = f.events.length;
+      if (f.id !== curId) { curId = f.id; follow = true; stopPlay(); mkSig = ''; }
+      reindex(f);
+      if (follow || P > n - 1) { P = n - 1; follow = true; }
+      const m = derive(follow ? f.events : f.events.slice(0, P + 1)), st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
+      bar.hidden = false;
       const now = Date.now() / 1000, elapsed = (m.end ? m.t1 : active ? now : m.t1) - (m.t0 || m.t1);
       hero.textContent = '';
       hero.className = 'hero';
-      hero.appendChild(h('div', {}, h('div', { class: 'label' }, 'run ' + (st.stamp || f.id) + '  ' + (active ? '[>] LIVE' : m.end ? '[x] FINISHED (' + (m.end.status || '') + ')' : '[ ] STALE (no events for 2+ min)')),
+      hero.appendChild(h('div', {}, h('div', { class: 'label' }, 'run ' + (st.stamp || f.id) + '  ' + (!follow ? '[<] REPLAY' : active ? '[>] LIVE' : m.end ? '[x] FINISHED (' + (m.end.status || '') + ')' : '[ ] STALE (no events for 2+ min)')),
         h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
@@ -157,12 +265,13 @@
       const MK = { done: '[x]', running: '[>]', queued: '[ ]', error: '[!]', skipped: '[-]' };
       pipe.className = 'pipeline';
       const tl = [];
-      for (const x of m.mods.values()) { x.tEnd = m.t1; let t = tiles_.get(x.name); if (!t) tiles_.set(x.name, t = makeTile()); paintTile(t, x, active, now, MK); tl.push(t.el); }
+      for (const x of m.mods.values()) { x.tEnd = m.t1; let t = tiles_.get(x.name); if (!t) tiles_.set(x.name, t = makeTile()); paintTile(t, x, active, now, MK, !follow); tl.push(t.el); }
       if (!tl.length) tl.push(h('span', { class: 'dim' }, 'no module list recorded'));
       if (tl.length !== pipe.children.length || tl.some((e, i) => e !== pipe.children[i])) pipe.replaceChildren(...tl);
       // gauges (active runs only)
-      stats.classList.toggle('nog', !active);
+      stats.classList.toggle('nog', !active && follow);
       if (active) paintGauges(f, m, lastR, inflight, now);
+      else if (!follow) paintGauges({ activity: {}, gpu: null }, m, lastR, false, now, true);
       // numbers
       const l = m.last, ctx = st.ctx || 0, used = l && l.prompt_tokens || 0, pct = ctx ? Math.min(100, Math.round(used / ctx * 100)) : 0;
       tiles.textContent = '';
@@ -183,6 +292,13 @@
       cards = keep;
       if (!els.length) { if (!emptyEl) emptyEl = emptyState('Waiting for the first request...'); els.push(emptyEl); }
       if (els.length !== conv.children.length || els.some((e, i) => e !== conv.children[i])) conv.replaceChildren(...els);
+      const curC = !follow && lastId !== undefined ? cards.get(lastId) : null;
+      if (curEl && (!curC || curEl !== curC.el)) curEl.classList.remove('pb-cur');
+      curEl = curC ? curC.el : null;
+      if (curEl) { curEl.classList.add('pb-cur'); if (P !== paintedP) curEl.scrollIntoView({ block: 'nearest' }); }
+      paintedP = P;
+      body.classList.toggle('pb-past', !follow);
+      paintBar(f, m);
       // side
       side.textContent = '';
       const probs = m.problems.slice(-30).reverse();
