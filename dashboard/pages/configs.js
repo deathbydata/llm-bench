@@ -21,7 +21,8 @@
       body.replaceChildren(h('p', { class: 'note' }, 'Used by every run of the model unless a flag overrides a value or the run has --no-profile. An empty field removes the value: temperature then defaults to 0 and the other parameters are not sent. The system prefix is put in front of each test\'s own system prompt. A changed profile gives new runs a different config fingerprint.' + (why ? '  [' + why + ']' : '')),
         ...(info.models.length ? info.models.map((m) => {
           const d = draftOf(m), msg = h('span', { class: 'meta' });
-          const badge = h('span', { class: 'badge' }), sum = h('summary', {}, m.name, badge);
+          const badge = h('span', { class: 'badge' }), sum = h('summary', {}, m.name, ...B.rowBadges(m), badge);
+          const rinfo = m.remote ? h('div', { class: 'note' }, 'hosted endpoint ' + (m.endpoint_host || '?') + ', model ' + (m.api_model || '?') + (m.key_env ? ', key: ' + m.key_env + (m.key_set ? ' set' : ' not set') : '')) : null;
           const mark = (cur) => { const st = samplingText(cur.sampling), px = cur.system_prefix || ''; badge.textContent = st || px ? (st || 'no sampling') + (px ? ' + prefix ' + px.length + ' chars' : '') : 'no profile'; };
           mark(m);
           const ins = SAMPLING.map(([k, label, , min, max, step]) => h('label', {}, label + ' (' + min + '..' + max + ')',
@@ -39,7 +40,7 @@
               msg.textContent = 'saved ' + new Date().toLocaleTimeString(); mark(r.j);
             } catch (e) { msg.textContent = 'not saved: ' + (e && e.message || e); }
           });
-          const det = h('details', { open: opened.has(m.name) }, sum, h('div', { class: 'params' }, ins), h('div', { class: 'label' }, 'system prefix'), ta, h('div', { class: 'toolbar2' }, save, msg));
+          const det = h('details', { open: opened.has(m.name) }, sum, rinfo, h('div', { class: 'params' }, ins), h('div', { class: 'label' }, 'system prefix'), ta, h('div', { class: 'toolbar2' }, save, msg));
           det.addEventListener('toggle', () => { if (det.open) opened.add(m.name); else opened.delete(m.name); });
           return det;
         }) : [h('div', { class: 'dim' }, 'No models found in the models config.')]));

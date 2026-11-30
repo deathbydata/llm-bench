@@ -1,0 +1,181 @@
+'use strict';
+/* Queue page: benchmark runs started one at a time. Polls /api/queue every 2 s while visible; every action posts to /api/control/queue/*.
+   The add form and the settings are built once so typing survives a poll; the status and the tables are rebuilt when the queue changes. */
+(function (B) {
+  const { h, fmtTime, go, onLeave, ctl } = B;
+  const { cmdArgs, toCmd } = ctl;
+  const OUT = { ok: 'ok', failed: 'err', timed_out: 'warn', cancelled: 'cancelled', skipped: 'cancelled', interrupted: 'warn' };
+  const FINISHED = ['ok', 'failed', 'timed_out', 'cancelled', 'skipped', 'interrupted'];
+  const HIDDEN = 'hidden until unlocked';
+  const argText = (a) => toCmd(a || []).replace(/^llmbench ?/, '');
+  const val = (a, f) => { const i = (a || []).indexOf(f); if (i >= 0 && i + 1 < a.length) return a[i + 1]; const p = (a || []).find((x) => x.startsWith(f + '=')); return p ? p.slice(f.length + 1) : ''; };
+  function parts(a) {       // models, ctx, tests and the remaining flags of an argument list
+    if (!a) return null;
+    const rest = [];
+    for (let i = 0; i < a.length; i++) {
+      if (['--models', '--ctx', '--tests'].includes(a[i])) { i++; continue; }
+      if (/^--(models|ctx|tests)=/.test(a[i])) continue;
+      rest.push(a[i]);
+    }
+    return { models: val(a, '--models') || 'all', ctx: val(a, '--ctx') || '-', tests: val(a, '--tests') || 'all', flags: argText(rest) };
+  }
+  const when = (t) => (t ? fmtTime(new Date(t * 1000).toISOString().slice(0, 19)) : '-');
+  const dur = (s) => (typeof s === 'number' && s >= 0 ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : '-');
+  const num = (s) => { const n = parseFloat(s); return Number.isFinite(n) && String(s).trim() !== '' ? n : null; };
+
+  function view() {
+    let q = null, info = null, busy = false, lfNext = 0, lfId = '', cur = '', editId = null, tickEl = null, sig = '';
+    const status = h('div', { class: 'panel' }), running = h('div', { class: 'panel' }), waiting = h('div', { class: 'panel' }), finished = h('div', { class: 'panel' });
+    const msg = h('div', { class: 'note' });
+    const why = () => (info ? (info.control ? '' : (info.reason || 'read-only: restart with --control to launch runs')) : 'loading...');
+    const btn = (label, fn, cls, title) => { const b = h('button', { class: cls === 'link' ? 'link' : 'btn ' + (cls || ''), type: 'button', title: title || why(), on: { click: fn } }, label); b.disabled = !!why() || !!title; return b; };
+    async function post(path, body) {
+      const r = await ctl.api('/api/control/queue/' + path, body || {});
+      if (!r.ok) { msg.textContent = r.j.error || ('HTTP ' + r.status); return null; }
+      msg.textContent = ''; q = r.j; paint(true); return r.j;
+    }
+
+    // add form (built once)
+    const fArgs = h('input', { type: 'text', class: 'wide mono', placeholder: '--models qwen --tests hard   (same syntax as the Launch command box)', 'aria-label': 'arguments' });
+    const fNote = h('input', { type: 'text', class: 'wide', placeholder: 'note (optional)', 'aria-label': 'note' });
+    const fTime = h('input', { type: 'number', min: 1, step: 1, 'aria-label': 'time limit (minutes)' });
+    const fRam = h('input', { type: 'number', min: 0, step: 0.5, placeholder: 'default', 'aria-label': 'RAM override (GB)' });
+    const fFront = h('input', { type: 'checkbox', id: 'qfront' });
+    const fMsg = h('div', { class: 'note' });
+    const fAdd = h('button', { class: 'btn primary', type: 'button', on: { click: async () => {
+      fMsg.textContent = '';
+      const args = cmdArgs(fArgs.value);
+      if (!args.length) { fMsg.textContent = 'type the arguments first'; return; }
+      const body = { args, note: fNote.value.trim(), front: fFront.checked, added_by: 'user' };
+      if (num(fTime.value) !== null) body.time_limit_min = num(fTime.value);
+      if (num(fRam.value) !== null) body.min_free_ram_gb = num(fRam.value);
+      const r = await ctl.api('/api/control/queue/add', body);
+      if (!r.ok) { fMsg.textContent = r.j.error || ('HTTP ' + r.status); return; }
+      q = r.j; paint(true); fArgs.value = ''; fNote.value = ''; fMsg.textContent = 'added';
+    } } }, 'Add to queue');
+    const form = h('div', { class: 'panel' }, h('div', { class: 'label' }, 'add an item'), fArgs, fNote,
+      h('div', { class: 'toolbar2' }, h('label', {}, 'time limit (min) ', fTime), h('label', {}, 'RAM override (GB, optional) ', fRam),
+        h('label', { class: 'inline', for: 'qfront' }, fFront, ' add to front'), fAdd), fMsg);
+
+    // settings (collapsed, built once)
+    const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept']];
+    const sIn = new Map(SET.map(([k, l]) => [k, h('input', { type: 'number', step: 'any', 'aria-label': l })]));
+    const sSave = h('button', { class: 'btn', type: 'button', on: { click: async () => {
+      const body = {}; for (const [k] of SET) { const n = num(sIn.get(k).value); if (n !== null) body[k] = n; }
+      if (await post('settings', body)) fillSettings(true);
+    } } }, 'Save');
+    const settings = h('details', { class: 'panel' }, h('summary', {}, 'settings'), h('div', { class: 'params' }, SET.map(([k, l]) => h('label', {}, l, sIn.get(k)))), sSave);
+    function fillSettings(force) {
+      const s = q && q.settings || {};
+      for (const [k] of SET) { const el = sIn.get(k); if (s[k] !== undefined && (force || document.activeElement !== el)) el.value = s[k]; }
+      if (document.activeElement !== fTime && (!fTime.value || force)) fTime.value = s.default_time_limit_min !== undefined ? s.default_time_limit_min : '';
+    }
+    const roWrap = () => { sSave.disabled = fAdd.disabled = !!why(); sSave.title = fAdd.title = why(); };
+
+    function paintStatus() {
+      const items = q.items || [];
+      const nWait = items.filter((i) => i.state === 'waiting').length, nDone = items.filter((i) => FINISHED.includes(i.state)).length;
+      const state = q.broken ? 'BROKEN' : q.paused ? 'PAUSED' : 'RUNNING';
+      const badge = h('span', { class: 'badge ' + (q.broken ? 'err' : q.paused ? 'warn' : 'live') }, state);
+      const why2 = q.broken ? q.broken : q.paused ? (q.paused_reason || '') : '';
+      const wait = q.waiting_on ? 'waiting on: ' + (typeof q.waiting_on === 'string' ? q.waiting_on : JSON.stringify(q.waiting_on)) : '';
+      status.replaceChildren(h('div', { class: 'label' }, 'queue'),
+        h('div', { class: 'toolbar2' }, badge, h('span', {}, why2), h('span', { class: 'meta' }, wait),
+          h('span', { class: 'meta' }, nWait + ' waiting, ' + (q.current ? 1 : 0) + ' running, ' + nDone + ' finished' + (q.runner_alive === false ? ', runner not alive' : '')),
+          q.paused ? btn('Resume', () => post('resume')) : btn('Pause', () => post('pause')),
+          btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '', why() ? '' : (q.current ? '' : 'nothing is running')),
+          btn('Clear finished', () => post('clear-finished')),
+          q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null),
+        q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : null);
+    }
+
+    async function pollModule(item) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
+      try {
+        const files = (await B.getJSON('/api/live')).files, f = files.find((x) => x.call_id === item.call_id);
+        if (!f) return;
+        if (f.id !== lfId) { lfId = f.id; lfNext = 0; cur = ''; }
+        const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + lfNext);
+        for (const e of d.events || []) if (e.ev === 'module_start') cur = e.module;
+        if (d.events && d.events.length) lfNext = d.next;
+        const el = document.getElementById('qmod'); if (el) el.textContent = cur || '-';
+      } catch (e) { /* the live feed is optional */ }
+    }
+    function paintRunning() {
+      const it = q.current && (q.items || []).find((i) => i.id === q.current);
+      tickEl = null;
+      if (!it) { running.replaceChildren(h('div', { class: 'label' }, 'running'), h('div', { class: 'dim' }, 'nothing running')); return; }
+      const p = parts(it.args);
+      tickEl = h('b', {}, '');
+      tickEl._upd = () => { tickEl.textContent = it.started_t ? dur(Date.now() / 1000 - it.started_t) : '-'; };
+      tickEl._upd();
+      running.replaceChildren(h('div', { class: 'label' }, 'running'),
+        h('div', { class: 'chips' }, h('span', { class: 'badge live' }, it.state.toUpperCase()), p ? [h('span', { class: 'tag' }, 'models ' + p.models), h('span', { class: 'tag' }, 'ctx ' + p.ctx), h('span', { class: 'tag' }, 'tests ' + p.tests), p.flags ? h('span', { class: 'tag' }, p.flags) : null] : h('span', { class: 'dim' }, HIDDEN)),
+        it.note ? h('div', {}, it.note) : null,
+        h('div', { class: 'toolbar2' }, h('span', {}, 'added by ', h('b', {}, it.added_by || '-')), h('span', {}, 'started ', h('b', {}, when(it.started_t))), h('span', {}, 'elapsed ', tickEl),
+          h('span', {}, 'limit ', h('b', {}, it.time_limit_min ? it.time_limit_min + ' min' : '-')), h('span', {}, 'attempt ', h('b', {}, String(it.attempts || 1))),
+          h('span', {}, 'module ', h('b', { id: 'qmod' }, cur || '-')),
+          it.call_id ? h('button', { class: 'link', type: 'button', on: { click: () => go('live', lfId ? { lf: lfId } : {}) } }, 'open Live monitor') : null));
+      if (it.call_id) pollModule(it);
+    }
+
+    const th = (...x) => h('thead', {}, h('tr', {}, x.map((t) => h('th', {}, t))));
+    const argCell = (it) => { const p = parts(it.args); return p ? [p.models, p.ctx, p.tests, p.flags] : [HIDDEN, '', '', '']; };
+    function paintWaiting() {
+      const ws = (q.items || []).filter((i) => i.state === 'waiting');
+      const rows = ws.map((it, idx) => {
+        const p = parts(it.args), a = argCell(it);
+        if (editId === it.id) {
+          const eA = h('input', { type: 'text', class: 'wide mono', value: argText(it.args) }), eN = h('input', { type: 'text', value: it.note || '' });
+          const eT = h('input', { type: 'number', min: 1, value: it.time_limit_min || '' }), eR = h('input', { type: 'number', min: 0, step: 0.5, value: it.min_free_ram_gb == null ? '' : it.min_free_ram_gb });
+          return h('tr', {}, h('td', {}, String(idx + 1)), h('td', { colspan: 4 }, eA), h('td', {}, eN), h('td', {}, eT), h('td', {}, eR), h('td', {}, it.added_by || '-'),
+            h('td', {}, btn('Save', async () => {
+              const body = { id: it.id, args: cmdArgs(eA.value), note: eN.value.trim() };
+              if (num(eT.value) !== null) body.time_limit_min = num(eT.value);
+              if (num(eR.value) !== null) body.min_free_ram_gb = num(eR.value);
+              if (await post('edit', body)) { editId = null; paint(true); }
+            }, 'link'), ' ', btn('Cancel', () => { editId = null; paint(true); }, 'link', '')));
+        }
+        return h('tr', {}, h('td', {}, String(idx + 1)), h('td', {}, a[0]), h('td', {}, a[1]), h('td', {}, a[2]), h('td', { class: 'mono' }, a[3]),
+          h('td', {}, it.note || (p ? '' : HIDDEN)), h('td', {}, it.time_limit_min ? String(it.time_limit_min) : '-'), h('td', {}, it.min_free_ram_gb == null ? '-' : String(it.min_free_ram_gb)), h('td', {}, it.added_by || '-'),
+          h('td', { class: 'qact' }, btn('Up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), ' ', btn('Down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'), ' ',
+            btn('To top', () => post('move', { id: it.id, position: 0 }), 'link', idx ? '' : 'already first'), ' ', btn('Edit', () => { editId = it.id; paint(true); }, 'link', p ? '' : HIDDEN), ' ',
+            btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link'), ' ', btn('Remove', () => post('remove', { id: it.id }), 'link')));
+      });
+      waiting.replaceChildren(h('div', { class: 'label' }, 'waiting'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('#', 'Models', 'Ctx', 'Tests', 'Flags', 'Note', 'Limit (min)', 'RAM (GB)', 'Added by', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing waiting'));
+    }
+    function paintFinished() {
+      const fs = (q.items || []).filter((i) => FINISHED.includes(i.state)).sort((a, b) => (b.ended_t || b.added_t || 0) - (a.ended_t || a.added_t || 0));
+      const rows = fs.map((it) => {
+        const a = argCell(it);
+        return h('tr', {}, h('td', {}, h('span', { class: 'badge ' + (OUT[it.state] || '') }, it.state.toUpperCase())), h('td', {}, it.error || it.reason || ''), h('td', {}, a[0]), h('td', {}, a[1]), h('td', {}, a[2]),
+          h('td', {}, when(it.started_t)), h('td', {}, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
+          h('td', {}, it.argv ? h('code', { title: it.argv.join(' ') }, argText(it.argv)) : h('span', { class: 'dim' }, HIDDEN)),
+          h('td', {}, it.call_id ? h('button', { class: 'link', type: 'button', title: it.call_id, on: { click: () => go('live', { lf: it.call_id }) } }, 'open') : '-'),
+          h('td', {}, btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link')));
+      });
+      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Duration', 'Command', 'Run', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing finished yet'));
+    }
+    function paint(force) {
+      if (!q) return;
+      const s = JSON.stringify([q, info && info.control]);
+      if (!force && s === sig) return;
+      if (!force && editId) return;      // do not wipe an inline edit
+      sig = s; paintStatus(); paintRunning(); paintWaiting(); paintFinished(); fillSettings(false); roWrap();
+    }
+    async function tick() {
+      if (busy) return; busy = true;
+      try {
+        const i = await ctl.info(); if (i.ok) info = i.j;
+        const r = await ctl.api('/api/queue');
+        if (r.status === 404) { q = null; status.replaceChildren(h('div', { class: 'label' }, 'queue'), h('div', { class: 'dim' }, 'There is no queue on this dashboard.')); }
+        else if (r.ok) { q = r.j; paint(false); }
+        else msg.textContent = r.j.error || ('HTTP ' + r.status);
+      } catch (e) { msg.textContent = 'poll failed: ' + (e && e.message || e); }
+      busy = false;
+    }
+    const clock = setInterval(() => { if (tickEl && tickEl._upd) tickEl._upd(); }, 1000), timer = setInterval(tick, 2000);
+    tick(); onLeave(() => { clearInterval(timer); clearInterval(clock); });
+    return h('div', {}, status, msg, running, waiting, finished, form, settings);
+  }
+  B.register({ id: 'queue', order: 1.2, group: 'CONTROL', code: 'QU', label: 'Queue', view });
+})(window.Bench);

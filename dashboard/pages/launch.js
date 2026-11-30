@@ -26,6 +26,7 @@
     const understood = h('div', { class: 'chips' }), ignored = h('div', { class: 'note' }), notes = h('div', { class: 'note' });
     const msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
     const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run');
+    const queueBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to queue');
     const stop = h('button', { class: 'btn', type: 'button' }, 'Stop');
     const modelChips = h('div', { class: 'chips' }), testChips = h('div', { class: 'chips' });
     const con = h('pre', { class: 'console', 'aria-label': 'console output', tabindex: '0' });
@@ -63,13 +64,35 @@
     cmd.addEventListener('input', refreshButtons);
     skipBox.addEventListener('change', () => { cmd.value = toCmd(setRerun(cmdArgs(cmd.value), skipBox.checked)); refreshButtons(); });
     function addWord(w) { box.value = (box.value.trim() + ' ' + w).trim() + ' '; box.focus(); translateSoon(); }
-    function chip(name, title) { return h('button', { class: 'chipbtn', type: 'button', title, on: { click: () => addWord(name) } }, name); }
+    function chip(name, title, _w, tag) { return h('button', { class: 'chipbtn', type: 'button', title, on: { click: () => addWord(name) } }, name, tag ? h('span', { class: 'meta' }, ' ' + tag) : null); }
 
     // Parameters panel: a field writes or removes its flag in the command field (which stays what runs); the fields
     // are refilled from the command whenever it changes, so typing a flag by hand and using a field are the same thing.
     const pIn = new Map(B.SAMPLING.map(([, label, flag, min, max, step]) => [flag, h('input', { type: 'number', min, max, step, 'aria-label': label })]));
     const noProf = h('input', { type: 'checkbox', id: 'noprofile' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
+    const remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
+    const allowBox = h('input', { type: 'checkbox', id: 'allowremote' }), consentBox = h('div', { class: 'note' }, remoteNotice, h('label', { class: 'inline', for: 'allowremote' }, allowBox, ' I confirm: send to this hosted endpoint'));
+    consentBox.hidden = true; let lastModels = null, remoteBlock = '';
+    function selectedModels(args) {       // models the command names; none named means all models
+      const names = flagValue(args, '--models').split(',').filter(Boolean);
+      return info ? (names.length ? info.models.filter((x) => names.includes(x.name)) : info.models) : [];
+    }
+    function syncRemote() {
+      let args = cmdArgs(cmd.value); const key = flagValue(args, '--models');
+      if (lastModels !== null && key !== lastModels && args.includes('--allow-remote')) { args = setFlag(args, '--allow-remote', false); cmd.value = toCmd(args); }
+      lastModels = key;
+      const sel = selectedModels(args).filter((x) => x.remote), need = sel.filter((x) => x.needs_consent);
+      consentBox.hidden = !need.length; allowBox.checked = args.includes('--allow-remote');
+      remoteNotice.textContent = 'Prompts from the selected tests will be sent to ' + [...new Set(need.map((x) => x.endpoint_host))].join(', ') + ' and may cost money.';
+      const probs = [];
+      for (const x of sel) {
+        if (x.remote_error) probs.push(x.name + ': ' + x.remote_error);
+        if (x.key_env && !x.key_set) probs.push('API key variable ' + x.key_env + ' is not set in the dashboard\'s environment; the run would fail');
+      }
+      remoteProblems.textContent = probs.join('  |  '); remoteBlock = probs.join('; ');
+    }
+    allowBox.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--allow-remote', allowBox.checked)); refreshButtons(); });
     function setFlag(args, flag, value) {       // value '' removes the flag; a boolean value is a flag without an argument
       const bool = typeof value === 'boolean', a = [];
       for (let i = 0; i < args.length; i++) {
@@ -88,6 +111,7 @@
     function syncParams() {
       const args = cmdArgs(cmd.value), names = flagValue(args, '--models').split(',').filter(Boolean), off = args.includes('--no-profile');
       const m = info && names.length === 1 ? info.models.find((x) => x.name === names[0]) : null;
+      remoteNote.textContent = m && m.remote ? 'Hosted endpoint: top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. Context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.' : '';
       const prof = m && !off ? (m.sampling || {}) : {};
       for (const [key, , flag] of B.SAMPLING) {
         const el = pIn.get(flag), v = flagValue(args, flag);
@@ -110,17 +134,33 @@
     const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
     function refreshButtons() {
       syncParams();
-      const w = why(); run.disabled = !!w; reason.textContent = w;
+      syncRemote();
+      const w = why() || remoteBlock; run.disabled = !!w; reason.textContent = w;
+      queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock); if (queueBtn.disabled) queueBtn.title = why() || remoteBlock;
       stop.disabled = !(info && info.control && info.active);
       stop.style.display = info && info.active ? '' : 'none';
     }
     async function launch(args, text) {
       msg.textContent = '';
       const r = await api('/api/control/launch', { args, text: text || null });
-      if (!r.ok) { msg.textContent = (r.j.error || 'HTTP ' + r.status); return; }
+      if (!r.ok) {
+        msg.textContent = (r.j.error || 'HTTP ' + r.status);
+        if (r.j.queue) msg.appendChild(h('span', {}, ' ', h('button', { class: 'btn', type: 'button', on: { click: () => addToQueue(true) } }, 'Add to front of queue')));
+        return;
+      }
       cur = r.j.id; off = 0; con.textContent = ''; conTitle.textContent = 'console  ' + cur;
       msg.textContent = 'started ' + cur; tick();
     }
+    async function addToQueue(front) {      // queues the same argument list Run would send; the request text is the note
+      msg.textContent = '';
+      const body = { args: cmdArgs(cmd.value), front: !!front, added_by: 'user' };
+      if (box.value.trim()) body.note = box.value.trim();
+      const r = await api('/api/control/queue/add', body);
+      if (!r.ok) { msg.textContent = r.j.error || 'HTTP ' + r.status; return; }
+      const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
+      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open Queue page'));
+    }
+    queueBtn.addEventListener('click', () => addToQueue(false));
     run.addEventListener('click', () => launch(cmdArgs(cmd.value), box.value.trim() || null));
     stop.addEventListener('click', async () => { const r = await api('/api/control/stop', {}); msg.textContent = r.j.message || r.j.error || ''; });
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
@@ -149,10 +189,10 @@
         const i = await api('/api/control/info');
         if (i.ok) {
           info = i.j; ctl.token = info.token;
-          const ms = info.models.map((m) => m.name).join(',') + '|' + info.tests.join(',');
+          const ms = info.models.map((m) => m.name + (m.remote ? '@' + m.endpoint_host : '')).join(',') + '|' + info.tests.join(',');
           if (ms !== msig) {
             msig = ms;
-            modelChips.replaceChildren(...info.models.map((m) => chip(m.name, 'ctx ' + m.ctx.join(', '))));
+            modelChips.replaceChildren(...info.models.map((m) => (m.remote ? chip(m.name, 'remote · ' + m.endpoint_host + ' · assumed ctx ' + m.ctx.join(', '), null, 'remote · ' + m.endpoint_host) : chip(m.name, 'ctx ' + m.ctx.join(', ')))));
             testChips.replaceChildren(...info.tests.concat(Object.keys(info.aliases)).map((t) => chip(t, info.aliases[t] ? t + ' = ' + info.aliases[t].join(',') : t)));
           }
           if (info.active && info.active !== cur && !con.textContent) { cur = info.active; off = 0; conTitle.textContent = 'console  ' + cur; }
@@ -181,9 +221,10 @@
         h('div', { class: 'label' }, 'models'), modelChips, h('div', { class: 'label' }, 'tests'), testChips,
         h('div', { class: 'label' }, 'parameters (a field writes its flag into the command; empty = model profile, else default)'),
         h('div', { class: 'params' }, B.SAMPLING.map(([, label, flag]) => h('label', {}, label, pIn.get(flag))),
-          h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, profPrefix,
+          h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, remoteNote, profPrefix,
+        remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
-          run, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
+          run, queueBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
       h('div', { class: 'panel' }, conTitle, con),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'history'), filter, hist));
   }

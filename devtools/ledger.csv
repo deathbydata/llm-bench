@@ -31,3 +31,26 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,dashboard-improvements,readme-0.4,wrap-up,sonnet,56015,8,ok,facts given in the brief; README only
 2026-11-30,dashboard-improvements,devtools-checks,build-thin,sonnet,73234,22,ok,bracket checker skips regex literals; uitest_real sweep 13 pass on real results; selector map
 2026-11-30,leaderboard-one-list,leaderboard-one-list,build-thin,sonnet,83711,22,ok,"no planning round; main session read the diff, no separate check"
+2026-11-30,queue-remote,remote-launch-core,core,opus,98298,31,ok,"dashboard.py only, 24 new checks"
+2026-11-30,queue-remote,queue-core,core,opus,116622,10,ok,"new file runqueue.py, 133 checks"
+2026-11-30,queue-remote,remote-pages,page,sonnet,63681,13,ok,
+2026-11-30,queue-remote,remote-launch-check,check,opus,89599,15,ok,
+2026-11-30,queue-remote,queue-core-check,check,opus,91845,19,ok,
+2026-11-30,answer-tolerance,tools-discovery,core,opus,80815,23,ok,
+2026-11-30,queue-remote,remote-launch-fix,core,opus,80295,19,ok,3 check findings
+2026-11-30,queue-remote,queue-core-fix,core,opus,123224,47,ok,13 check findings
+2026-11-30,answer-tolerance,lenient-score,core,opus,102749,31,ok,two items; agent lenient score deferred to next unit
+2026-11-30,queue-remote,scanplus-failure-investigation,check,opus,97283,26,ok,
+2026-11-30,answer-tolerance,force-json,core,opus,94088,36,ok,two items again; split next time
+2026-11-30,answer-tolerance,hard-no-canary-1,core,opus,80438,13,redo,brief contradicted itself: asked for unchanged hard fingerprint while editing fingerprinted files; builder stopped correctly
+2026-11-30,answer-tolerance,scanplus-replay-script,core,opus,119637,16,ok,"scratchpad script, offline checks only"
+2026-11-30,queue-remote,queue-wiring,core,opus,132342,36,ok,59 new checks
+2026-11-30,answer-tolerance,hard-no-canary-2,core,opus,108050,36,ok,two files plus hash proof; over median
+2026-11-30,answer-tolerance,bad-tool-args,core,opus,99073,23,ok,
+2026-11-30,queue-remote,queue-pages,page,sonnet,82664,13,ok,
+2026-11-30,queue-remote,queue-wiring-check,check,opus,128219,37,ok,"2 faults, 2 uncaught breaks"
+2026-11-30,answer-tolerance,keep-on-server-error,core,opus,121161,21,ok,
+2026-11-30,queue-remote,queue-wiring-fix,core,opus,107225,41,ok,5 check findings; over budget: reruns of a 60-160 s self-test
+2026-11-30,answer-tolerance,branch-check,check,opus,149571,33,ok,"1 high, 3 medium, 4 low; two breaks not caught by self-tests"
+2026-11-30,queue-remote,scanplus-approx,page,sonnet,59094,12,ok,
+2026-11-30,queue-remote,readme-queue,docs,sonnet,54130,6,ok,

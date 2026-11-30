@@ -212,11 +212,14 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "remote", "endpoint_host", "api_model", "speed_estimated", "hard_approx", "hard_approx_note",
               "scan_scoring_v", "hard_scoring_v", "scanplus_scoring_v", "hard_max_turns", "scanplus_max_turns", "scan_max_turns",
               "hard_forced_final", "scan_forced_final", "scanplus_forced_finals", "hard_digests", "hard_digests_dropped",
-              "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit"}
+              "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit",
+              "scanplus_approx", "scanplus_approx_note", "scanplus_error_original", "scanplus_status_note", "scanplus_replayed_levels",
+              "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error"}
 
 
 def _non_metric(k):
-    return k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original"))
+    return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated")
+            or (k.startswith("scanplus_l") and k.rsplit("_", 1)[-1] in ("partial", "turns", "error", "final")))
 
 
 def metric_entry(key):
@@ -1162,14 +1165,37 @@ def gpu_sample(ttl=2.0):
 # ---------------------------------------------------------------- control (launch / stop / history)
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning"}
+                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote"}
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
+SCAN_PORT = 18080                # the scan test's target (scan / scanplus / juiceshop also start llama-server on 8090)
+PORT_MODULES = {"scan", "scanplus", "juiceshop"}
+
+
+QUEUE_BUSY = "the run queue is active; add this run to the queue instead"
+QUEUE_OPS = {"add": {"args", "note", "time_limit_min", "min_free_ram_gb", "front", "added_by"},
+             "edit": {"id", "args", "note", "time_limit_min", "min_free_ram_gb"}, "remove": {"id"}, "move": {"id", "position"},
+             "duplicate": {"id", "front", "added_by"}, "clear-finished": set(), "pause": set(), "resume": set(), "cancel": set(),
+             "settings": None, "reset": set()}         # None: the fields are checked by RunQueue.set_settings
+
+
+class QueueHandle:
+    """What the run queue keeps of a child this dashboard started for one of its items."""
+    def __init__(self, proc, call_id, argv):
+        import runqueue
+        self.proc, self.pid, self.call_id, self.argv = proc, proc.pid, call_id, argv
+        try:
+            self.proc_created = runqueue.process_created(proc.pid)
+        except Exception:
+            self.proc_created = None
+
+    def poll(self):
+        return self.proc.poll()
 
 
 class Control:
-    def __init__(self, results_dir, enabled=False, bench_config=None):
+    def __init__(self, results_dir, enabled=False, bench_config=None, queue_path=None):
         import secrets
         self.results, self.enabled = os.path.abspath(results_dir), enabled
         self.bench_config = bench_config
@@ -1178,20 +1204,190 @@ class Control:
         self.kinds = {}              # call id -> "bench" / "tune" for the calls this dashboard started
         self.grace = 15.0            # seconds between the stop request and the forced kill
         self.lock = threading.Lock()
+        self.queue, self._qproc, self._real_pre = None, None, None
+        if queue_path and enabled:
+            import runqueue
+            self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
+            self.queue = runqueue.RunQueue(queue_path, self._queue_spawn, validate=self.validate, busy=self.active, slot_lock=self.lock,
+                                           preconditions=lambda it: self._queue_pre(it), kill=lambda h: self._queue_kill(h),
+                                           outcome=lambda it, h: self._queue_outcome(it, h))
+            self.queue.start()
+
+    # -- run queue
+    def queue_blocks(self):
+        """True while the queue holds the process slot, or is not paused and has a waiting item (manual launches refuse)."""
+        q = self.queue
+        if q is None:
+            return False
+        if q.holds_slot():
+            return True
+        st = q.state()
+        return not st["paused"] and any(it.get("state") == "waiting" for it in st["items"])
+
+    def queue_summary(self):
+        if self.queue is None:
+            return {"available": False, "paused": True, "paused_reason": None, "broken": None, "running": None, "waiting": 0}
+        st = self.queue.state()
+        return {"available": True, "paused": st["paused"], "paused_reason": st["paused_reason"], "broken": st["broken"],
+                "running": st["current"], "waiting": sum(1 for it in st["items"] if it.get("state") == "waiting")}
+
+    def _queue_spawn(self, item):
+        """RunQueue's spawn: called with self.lock already held by the queue (never take it again here)."""
+        args = list(item["args"])
+        ns = self.validate(args)
+        err = self._port_error(ns)
+        if err:
+            raise RuntimeError(err)
+        final = self._final_args(args, ns, "off")
+        cid = self._spawn(self.build_cmd(final), item.get("note") or None, "bench")
+        self._qproc = self.proc
+        return QueueHandle(self.proc, cid, final)
+
+    def _queue_pre(self, item):
+        ns = self.validate(list(item["args"]))
+        if ns.remote_only and not (PORT_MODULES & set(ns.modules)):
+            return []          # hosted endpoints only and no scan module: no port, llama-server or RAM condition
+        return self._real_pre(item)
+
+    def _queue_kill(self, h):
+        p = getattr(h, "proc", None)
+        if p is None or p.poll() is not None:
+            return
+        if p is self.proc:
+            self.stopping = True
+        self._break(p)
+
+    def _queue_outcome(self, item, h):
+        """Only the result files THIS call wrote count: the stamps on its call_end line (another run may share the results folder)."""
+        cid = getattr(h, "call_id", None) if h is not None else item.get("call_id")
+        end, stamps = None, []
+        try:
+            with open(os.path.join(self.results, "calls.jsonl"), encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    try:
+                        e = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(e, dict) and e.get("ev") == "call_end" and cid and e.get("id") == cid:
+                        end = e
+                        sl = e.get("stamps") if isinstance(e.get("stamps"), list) else []
+                        stamps += [s for s in sl if isinstance(s, str) and re.fullmatch(r"\d{8}-\d{6}", s) and s not in stamps]
+        except OSError:
+            if h is None:
+                return None
+        if h is None:          # adopted after a restart: only the call log can tell
+            if end is None:
+                return None
+            rc = end.get("exit_code")
+            if end.get("status") == "cancelled":
+                rc = 130
+            elif not isinstance(rc, int):
+                rc = 0 if end.get("status") == "ok" else 1
+        else:
+            rc = h.poll()
+        if rc == 130:
+            return "cancelled", None, False
+        try:
+            ns = self.validate(list(item["args"]))
+            names = set(ns.models.split(",")) if ns.models else None
+        except (ValueError, TypeError, KeyError):
+            names = None
+        rows = []
+        for s in stamps:
+            try:
+                with open(os.path.join(self.results, s + ".json"), encoding="utf-8") as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                continue
+            rs = d.get("rows") if isinstance(d, dict) else d
+            rows += [r for r in (rs if isinstance(rs, list) else []) if isinstance(r, dict) and (names is None or r.get("model") in names)]
+        errs = [str(r["error"]) for r in rows if r.get("error")]
+        if rc == 0 and not errs:
+            return "ok", None, False
+        if errs:
+            return "failed", errs[0], errs[0].startswith(("server exited", "load timeout"))
+        if rows:
+            return "failed", f"exit {rc}", False
+        return "failed", f"no result file written (exit {rc})", True
+
+    def queue_op(self, op, body):
+        """One POST /api/control/queue/<op>.  Returns (http code, json); ValueError(message) -> 400."""
+        q = self.queue
+        if q is None:
+            return 409, {"error": "queue not available"}
+        allowed = QUEUE_OPS[op]
+        if allowed is not None and set(body) - allowed:
+            raise ValueError(f"unknown field: {', '.join(sorted(set(body) - allowed))} (accepted: {', '.join(sorted(allowed)) or 'none'})")
+        front, by = body.get("front", False), body.get("added_by", "user")
+        if not isinstance(front, bool):
+            raise ValueError("front must be true or false")
+        if by not in ("user", "agent"):
+            raise ValueError('added_by must be "user" or "agent"')
+        if op in ("edit", "remove", "move", "duplicate") and "id" not in body:
+            raise ValueError("id is required")
+        iid = body.get("id")
+        fields = {k: v for k, v in body.items() if k in ("args", "note", "time_limit_min", "min_free_ram_gb")}
+        if op == "add":
+            if "args" not in body:
+                raise ValueError("args is required")
+            return 200, q.add(dict(fields, added_by=by), front=front)
+        if op == "move":
+            if "position" not in body:
+                raise ValueError("position is required")
+            return 200, q.move(iid, body["position"])
+        run = {"edit": lambda: q.edit(iid, fields), "remove": lambda: q.remove(iid), "duplicate": lambda: q.duplicate(iid, front=front, added_by=by),
+               "clear-finished": q.clear_finished, "pause": q.pause, "resume": q.resume, "cancel": q.cancel_running,
+               "settings": lambda: q.set_settings(body), "reset": q.reset}
+        return 200, run[op]()
 
     # -- config / names
     def config_path(self):
         return self.bench_config or os.path.join(HERE, "models.json")
 
-    def models(self):
+    def entries(self):
+        """The raw model entries of the config ({} if not readable).  Never sent to a client as they are."""
         try:
             with open(self.config_path(), encoding="utf-8") as f:
-                return [{"name": n, "ctx": m.get("ctx", []), "args": m.get("args", []),
-                         "sampling": m["sampling"] if isinstance(m.get("sampling"), dict) else {},
-                         "system_prefix": m["system_prefix"] if isinstance(m.get("system_prefix"), str) else ""}
-                        for n, m in json.load(f)["models"].items()]
-        except (OSError, ValueError, KeyError, AttributeError):
-            return []
+                ms = json.load(f)["models"]
+            return {n: m for n, m in ms.items() if isinstance(m, dict)}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            return {}
+
+    @staticmethod
+    def remote_fields(m):
+        """What a client may see of a hosted-endpoint entry: the host only (never the URL), and the NAME of the key
+        variable with whether it is set here (never its value)."""
+        import bench_fit
+        ep = m.get("endpoint")
+        ke = m.get("api_key_env") if isinstance(m.get("api_key_env"), str) else ""
+        d = {"endpoint_host": "", "needs_consent": True, "api_model": str(m.get("api_model") or ""), "key_env": ke,
+             "key_set": bool(ke and os.environ.get(ke))}
+        try:
+            d["endpoint_host"], d["needs_consent"] = bench_fit.endpoint_host(ep), bench_fit.remote_needs_consent(ep)
+        except ValueError:      # urlsplit's message quotes the netloc, userinfo included: never pass it on
+            d["remote_error"] = '"endpoint" is not a valid URL'
+            return d
+        try:
+            bench_fit.check_entry(m)
+        except ValueError as e:
+            msg = str(e)
+            for s in {repr(ep), str(ep)}:
+                if s and s != "None":
+                    msg = msg.replace(s, "(the endpoint URL)")
+            d["remote_error"] = msg
+        return d
+
+    def models(self):
+        out = []
+        for n, m in self.entries().items():
+            d = {"name": n, "ctx": m.get("ctx", []), "args": m.get("args", []),
+                 "sampling": m["sampling"] if isinstance(m.get("sampling"), dict) else {},
+                 "system_prefix": m["system_prefix"] if isinstance(m.get("system_prefix"), str) else "",
+                 "remote": bool(m.get("endpoint"))}
+            if d["remote"]:
+                d.update(self.remote_fields(m))
+            out.append(d)
+        return out
 
     def set_profile(self, body):
         """Change ONLY "sampling" and/or "system_prefix" of an existing model entry in the models config.  A field absent
@@ -1233,11 +1429,29 @@ class Control:
                 return 500, {"error": f"could not write the models config: {e}"}
             return 200, {"model": name, **{k: entry.get(k, {} if k == "sampling" else "") for k in PROFILE_FIELDS}}
 
-    def port_busy(self):
+    def port_busy(self, port=BENCH_PORT):
         import socket
         with socket.socket() as s:
             s.settimeout(0.5)
-            return s.connect_ex(("127.0.0.1", BENCH_PORT)) == 0
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def last_call_start(self):
+        """Time of the last call_start line in calls.jsonl (None if there is none)."""
+        try:
+            with open(os.path.join(self.results, "calls.jsonl"), "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 65536))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return None
+        for ln in reversed(lines):
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("ev") == "call_start" and isinstance(e.get("t"), (int, float)):
+                return e["t"]
+        return None
 
     def active(self):
         return self.proc is not None and self.proc.poll() is None
@@ -1253,9 +1467,10 @@ class Control:
                 m["tune_trials"], m["reasoning"] = None, None
         return {"control": self.enabled, "token": self.token, "models": models, "tests": list(bench_fit.MODULES),
                 "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy(),
+                "port_busy_scan": self.port_busy(SCAN_PORT),
                 "active_kind": self.kinds.get(self.cid, "bench") if self.active() else None,
                 "tune": {"params": list(tune.PARAMS), "candidates": tune.CANDIDATES, "cases": tune.cases(), "seeds_max": tune.SEEDS_MAX,
-                         "min_gain": tune.MIN_GAIN}}
+                         "min_gain": tune.MIN_GAIN}, "queue": self.queue_summary()}
 
     def translate(self, text):
         import bench_fit, nl2cmd
@@ -1276,11 +1491,26 @@ class Control:
         except SystemExit:
             lines = err.getvalue().strip().splitlines()
             raise ValueError(lines[-1] if lines else "cannot parse the arguments")
-        names = [m["name"] for m in self.models()]
+        models = {m["name"]: m for m in self.models()}
+        names = list(models)
         for n in (ns.models.split(",") if ns.models else []):
             if n not in names:
                 raise ValueError(f"unknown model '{n}'; valid models: {', '.join(names) or '(none: config not readable)'}")
-        bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
+        mods = bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
+        sel = [models[n] for n in dict.fromkeys(ns.models.split(",") if ns.models else names)]   # no --models = every model
+        remote = [m for m in sel if m["remote"]]
+        for m in remote:
+            if m.get("remote_error"):
+                raise ValueError(f"model '{m['name']}': {m['remote_error']}")
+            if m["key_env"] and not m["key_set"]:
+                raise ValueError(f"model '{m['name']}': the API key variable {m['key_env']} is not set in the dashboard's environment")
+        public = [m["name"] for m in remote if m["needs_consent"]]
+        if ns.allow_remote and not public:
+            raise ValueError("--allow-remote is only for a hosted endpoint that needs consent; none of the selected models has one")
+        if public and not ns.allow_remote:
+            raw = self.entries()
+            raise ValueError(bench_fit.remote_notice([(n, raw.get(n) or {"endpoint": ""}) for n in public], mods) + "  Tick the confirmation to run it.")
+        ns.remote_only, ns.modules = bool(sel) and len(remote) == len(sel), list(mods)
         for c in (ns.ctx.split(",") if ns.ctx else []):
             if not c.strip().isdigit() or int(c) < 512:
                 raise ValueError("--ctx must be comma-separated integers of at least 512")
@@ -1299,16 +1529,40 @@ class Control:
     def launch(self, args, text=None):
         ns = self.validate(args)
         with self.lock:
+            if self.queue_blocks():
+                return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
                 return 409, {"error": "a call is already running; stop it first", "active": self.cid}
-            if self.port_busy():
-                return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
-            final = list(args) + ["--viz", "on", "--color", "never", "--no-keys"]
-            if ns.rerun is None:
-                final += ["--rerun", "always"]
-            if self.bench_config:
-                final += ["--config", self.bench_config]
+            err = self._port_error(ns)
+            if err:
+                return 409, {"error": err}
+            final = self._final_args(args, ns, "on")
             return 200, {"id": self._spawn(self.build_cmd(final), text, "bench"), "argv": final}
+
+    def _port_error(self, ns):
+        """The port rules of a bench call (the caller holds self.lock): an error message, or None."""
+        if not ns.remote_only:
+            if self.port_busy(BENCH_PORT):
+                return f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"
+        elif PORT_MODULES & set(ns.modules):
+            for p in (BENCH_PORT, SCAN_PORT):
+                if self.port_busy(p):
+                    return (f"port {p} is in use: a hosted-endpoint run with scan, scanplus or juiceshop needs "
+                            f"ports {BENCH_PORT} and {SCAN_PORT} free (another benchmark is running)")
+        return None
+
+    def _final_args(self, args, ns, viz):
+        """The same-second wait, then the bench_fit arguments as launched (the caller holds self.lock)."""
+        # two processes started in the same second would share a result file name, so keep 2 s away from the last start
+        t = self.last_call_start()
+        if t is not None and 0 <= time.time() - t < 2:
+            time.sleep(max(0.0, 2 - (time.time() - t)))
+        final = list(args) + ["--viz", viz, "--color", "never", "--no-keys"]
+        if ns.rerun is None:
+            final += ["--rerun", "always"]
+        if self.bench_config:
+            final += ["--config", self.bench_config]
+        return final
 
     def _spawn(self, cmd, text, kind):
         """Start the one child process of this dashboard (the caller holds self.lock and has checked active/port)."""
@@ -1337,6 +1591,9 @@ class Control:
         """Start tune.py for one model through the same process slot as launch (so Stop, the 409s and the console
         log work the same).  Returns (http code, json); ValueError(message) -> 400."""
         import tune
+        if isinstance(body, dict) and isinstance(body.get("model"), str) and \
+                (self.entries().get(body["model"]) or {}).get("endpoint"):
+            raise ValueError("tune cannot run against a hosted endpoint")
         extra = sorted(set(body) - {"model", "ctx", "params", "seeds"})
         if extra:
             raise ValueError(f"unknown field: {', '.join(extra)} (only model, ctx, params and seeds are accepted)")
@@ -1345,10 +1602,15 @@ class Control:
         names = {m["name"]: m for m in self.models()}
         model, ctx, params, seeds = tune.check_request(names, body.get("model"), body.get("ctx"), body.get("params", list(tune.PARAMS)), body.get("seeds", 3))
         with self.lock:
+            if self.queue_blocks():
+                return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
                 return 409, {"error": "a call is already running; stop it first", "active": self.cid}
             if self.port_busy():
                 return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
+            t = self.last_call_start()      # same 2 s spacing from the last start as launch
+            if t is not None and 0 <= time.time() - t < 2:
+                time.sleep(max(0.0, 2 - (time.time() - t)))
             args = ["--model", model, "--ctx", str(ctx), "--params", ",".join(params), "--seeds", str(seeds)]
             if self.bench_config:
                 args += ["--config", self.bench_config]
@@ -1371,7 +1633,18 @@ class Control:
         p = self.proc
         if p is None or p.poll() is not None:
             return {"stopped": False, "message": "no call is running"}
+        if self.queue is not None and p is self._qproc and self.queue.holds_slot():
+            try:            # the queue's running item: the queue records it cancelled and carries on
+                self.queue.cancel_running()
+                return {"stopped": True, "message": "queue item cancelled", "grace_s": self.grace, "queue": True}
+            except ValueError:
+                pass
         self.stopping = True
+        return {"stopped": True, "message": self._break(p), "grace_s": self.grace}
+
+    def _break(self, p):
+        """CTRL_BREAK to the child's own process group, then the forced tree kill after the grace period."""
+        import signal
         try:
             os.kill(p.pid, signal.CTRL_BREAK_EVENT)      # reaches the child's own process group only
             how = "CTRL_BREAK sent"
@@ -1379,7 +1652,7 @@ class Control:
             how = "CTRL_BREAK unavailable; terminated the process tree"
             self._kill_tree(p)
         threading.Thread(target=self._force, args=(p,), daemon=True).start()
-        return {"stopped": True, "message": how, "grace_s": self.grace}
+        return how
 
     def _force(self, p):
         try:
@@ -1400,12 +1673,16 @@ class Control:
             pass
 
     def shutdown(self):
+        if self.queue is not None:
+            self.queue.stop()        # the runner first, so no next item starts while the active call is stopped
         if self.active():
             self.stop()
             try:
                 self.proc.wait(self.grace + 5)
             except Exception:
                 self._kill_tree(self.proc)
+        if self.queue is not None:
+            self.queue.close()
 
     def open_calls(self):
         """Start times of calls that may still be running: no end record and started less than 24 h ago."""
@@ -1916,9 +2193,24 @@ def make_handler(results, ctl, lan=False, auth=None):
                     else:
                         avail = self._login_available()
                         info.update({"token": "", "control": False, "reason": LOGIN_REASON if avail else REMOTE_REASON, "login_available": avail})
+                        for m in info.get("models") or []:
+                            for k in ("endpoint_host", "api_model", "key_env", "key_set", "remote_error"):
+                                m.pop(k, None)
                 return self._json(info, 200, head)
             if parts == ["api", "calls"]:
                 return self._json({"calls": ctl.calls()}, 200, head)
+            if parts == ["api", "queue"]:
+                if ctl.queue is None:
+                    return self._json({"error": "queue not available"}, 404, head)
+                st = ctl.queue.state()
+                if not is_loopback_addr(self._client()) and not self._remote_ok():     # a locked remote device: no arguments or notes
+                    st.pop("path", None)
+                    for it in st.get("items") or []:
+                        for k in ("args", "argv", "note"):
+                            it.pop(k, None)
+                        it.update(reason=None, error=None)            # they can quote arguments
+                    st["last_error"] = None
+                return self._json(st, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
                 try:
                     d = ctl.output(parts[2], max(0, int(urllib.parse.parse_qs(parsed.query).get("from", ["0"])[0])))
@@ -1959,7 +2251,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path in ("/api/login", "/api/logout"):
                 return self._session(path)
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
-                            "/api/control/delete-runs", "/api/control/restore-runs"):
+                            "/api/control/delete-runs", "/api/control/restore-runs", *("/api/control/queue/" + op for op in QUEUE_OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -1989,6 +2281,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json(ctl.translate(body.get("text", "")))
             if path.endswith("/stop"):
                 return self._json(ctl.stop())
+            if path.startswith("/api/control/queue/"):
+                try:
+                    code, out = ctl.queue_op(path.rsplit("/", 1)[1], body)
+                except ValueError as e:
+                    code, out = 400, {"error": str(e)}
+                except OSError as e:
+                    code, out = 500, {"error": f"could not save the queue: {e}"}
+                return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
                 ids = body.get(key)
@@ -2123,9 +2423,9 @@ def selftest_control(ok):
     ctl = Control(os.path.join(tmp, "res"), True, cfgp)
     os.makedirs(ctl.results)
     ctl.build_cmd = ctl.build_tune_cmd = lambda args: [sys.executable, dummy, *args]
-    ctl.port_busy = lambda: False
+    ctl.port_busy = lambda port=BENCH_PORT: False
     ro = Control(tmp, False, cfgp)
-    ro.port_busy = lambda: False     # the self-test never touches the real port 8090 (not even a connect probe)
+    ro.port_busy = lambda port=BENCH_PORT: False     # the self-test never touches the real port 8090 (not even a connect probe)
     s1, s2 = make_server(tmp, 0, ctl=ctl), make_server(tmp, 0, ctl=ro)
     for s in (s1, s2):
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -2336,13 +2636,13 @@ def selftest_control(ok):
         ok(wait(lambda: not alive(gpid), 10) is not None, "grandchild is gone after stop")
         ok(wait(lambda: call(base1, "/api/calls")[2]["calls"][0]["status"] == "cancelled", 5) is not None, "history: status cancelled")
         # port busy
-        ctl.port_busy = lambda: True
+        ctl.port_busy = lambda port=BENCH_PORT: True
         c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
         ok(c == 409 and "8090" in r["error"], "launch while port 8090 is busy -> 409 naming the port")
         ok(call(base1, "/api/control/info")[2]["port_busy"] is True, "info reports port 8090 busy")
         c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096})
         ok(c == 409 and "8090" in r["error"], "tune while port 8090 is busy -> 409 naming the port")
-        ctl.port_busy = lambda: False
+        ctl.port_busy = lambda port=BENCH_PORT: False
         # tune through the same process slot: accepted, marked as a tune, blocks launch and a second tune, stopped by Stop
         os.remove(pidfile)
         c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096, "params": ["temperature", "prefix"], "seeds": 2})
@@ -2396,6 +2696,508 @@ def selftest_control(ok):
             s.shutdown(); s.server_close()
         os.environ.pop("DUMMY_PIDFILE", None); os.environ.pop("DUMMY_STUBBORN", None)
         shutil.rmtree(tmp, ignore_errors=True)
+    selftest_remote_control(ok)
+
+
+def selftest_remote_control(ok):
+    """Hosted-endpoint models in the control path: fake endpoints only (never contacted), a sleeping child, stubbed ports."""
+    import tempfile, urllib.request, urllib.error, shutil, bench_fit
+    KEY, MARK = "LLMB_SELFTEST_RKEY", "MARKER-k3y-q7Zp"
+    os.environ[KEY] = MARK
+    tmp = tempfile.mkdtemp(prefix="dash-rem-")
+    cfgp = os.path.join(tmp, "models.json")
+    pub = {"ctx": [4096], "endpoint": "https://api.example.com/v1/zz-path", "api_model": "m-pub", "api_key_env": KEY}
+    json.dump({"models": {"loc": {"ctx": [4096], "path": "x"}, "pub": pub,
+                          "priv": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "m-priv"},
+                          "cred": {"ctx": [4096], "endpoint": "https://user:s3cret@api.example.com/v1", "api_model": "m-cred"}}}, open(cfgp, "w"))
+    rc = Control(os.path.join(tmp, "res"), True, cfgp)
+    os.makedirs(rc.results)
+    rc.build_cmd = rc.build_tune_cmd = lambda args: [sys.executable, "-c", "import time; time.sleep(30)", *args]
+    busy = set()
+    rc.port_busy = lambda port=BENCH_PORT: port in busy
+    srv = make_server(tmp, 0, ctl=rc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base, bodies = f"http://127.0.0.1:{srv.server_address[1]}", []
+
+    def call(path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json", "X-Bench-Token": rc.token},
+                                     method="POST" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                code, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            code, raw = e.code, e.read()
+        bodies.append(raw.decode("utf-8", "replace"))
+        return code, json.loads(raw or b"null")
+
+    def launch(*args):
+        return call("/api/control/launch", {"args": list(args)})
+
+    def done():
+        if rc.active():
+            rc._kill_tree(rc.proc)
+        t0 = time.time()
+        while rc.active() and time.time() - t0 < 10:
+            time.sleep(0.1)
+
+    try:
+        c, inf = call("/api/control/info")
+        ms = {m["name"]: m for m in inf.get("models", [])}
+        ok(c == 200 and ms["loc"].get("remote") is False and "endpoint_host" not in ms["loc"] and inf.get("port_busy_scan") is False,
+           f"remote info: local model is remote=false, port_busy_scan present ({ms.get('loc')})")
+        ok({k: ms["pub"].get(k) for k in ("remote", "endpoint_host", "needs_consent", "api_model", "key_env", "key_set")}
+           == {"remote": True, "endpoint_host": "api.example.com", "needs_consent": True, "api_model": "m-pub", "key_env": KEY, "key_set": True}
+           and "remote_error" not in ms["pub"], f"remote info: public endpoint fields ({ms.get('pub')})")
+        ok({k: ms["priv"].get(k) for k in ("remote", "endpoint_host", "needs_consent", "key_env", "key_set")}
+           == {"remote": True, "endpoint_host": "127.0.0.1", "needs_consent": False, "key_env": "", "key_set": False},
+           f"remote info: private endpoint needs no consent ({ms.get('priv')})")
+        bad = Control.remote_fields({"endpoint": "ftp://api.example.com/zz-path", "api_model": "m"})
+        ok("remote_error" in bad and "zz-path" not in json.dumps(bad), f"remote info: a bad entry carries remote_error without its URL ({bad})")
+        leak = Control.remote_fields({"endpoint": "https://user:s3cret@exa℀mple.com/v1", "api_model": "m"})
+        ok(leak.get("remote_error") == '"endpoint" is not a valid URL' and "s3cret" not in json.dumps(leak),
+           f"remote info: an endpoint urlsplit rejects gives the fixed error, no userinfo ({leak})")
+        ok(ms["cred"].get("endpoint_host") == "api.example.com", f"remote info: endpoint_host never carries userinfo ({ms.get('cred')})")
+        c, r = launch("--models", "cred", "--tests", "gen")
+        ok(c == 400 and not any("s3cret" in b for b in bodies), f"remote: no endpoint userinfo in info or a launch 400 ({c} {r})")
+        c, r = launch("--models", "loc", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a local model ({c} {r})")
+        c, r = launch("--models", "priv", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a private endpoint ({c} {r})")
+        notice = bench_fit.remote_notice([("pub", pub)], ["gen"]) + "  Tick the confirmation to run it."
+        c, r = launch("--models", "pub", "--tests", "gen")
+        ok(c == 400 and r["error"] == notice, f"remote: public endpoint without the flag -> the notice ({c} {r})")
+        c, r = launch("--tests", "gen")
+        ok(c == 400 and r["error"].startswith("REMOTE ENDPOINT: pub:"), f"remote: no --models names every model, so the notice ({c} {r})")
+        c, r = launch("--models", "pub", "--tests", "gen", "--allow-remote")
+        ok(c == 200 and r["id"] and "--allow-remote" in r["argv"], f"remote: public endpoint with the flag accepted ({c} {r})")
+        c2, r2 = launch("--models", "priv", "--tests", "gen")
+        ok(c2 == 409 and "already running" in r2["error"], f"remote: second launch while one is active -> 409 ({c2} {r2})")
+        done()
+        c, r = launch("--models", "priv", "--tests", "gen")
+        ok(c == 200, f"remote: private endpoint needs no flag ({c} {r})")
+        done()
+        os.environ.pop(KEY)
+        c, r = launch("--models", "pub", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and KEY in r["error"] and MARK not in r["error"], f"remote: unset key variable -> 400 naming it ({c} {r})")
+        os.environ[KEY] = MARK
+        busy.add(BENCH_PORT)
+        c, r = launch("--models", "priv", "--tests", "gen")
+        ok(c == 200, f"remote: remote-only launch proceeds while 8090 is busy ({c} {r})")
+        done()
+        with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time()}) + "\n")
+        t0 = time.time()
+        c, r = launch("--models", "priv", "--tests", "gen")
+        dt = time.time() - t0
+        ok(c == 200 and dt >= 1.9, f"remote: waits 2 s after a call_start under 2 s old while 8090 is busy ({c}, {dt:.1f} s)")
+        done()
+        busy.clear()
+
+        def started(age):
+            with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+                f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time() - age}) + "\n")
+            return time.time()
+        t0 = started(1.0)
+        c, r = launch("--models", "loc", "--tests", "gen")
+        dt = time.time() - t0
+        ok(c == 200 and 0.8 <= dt < 1.8, f"remote: any launch waits only the rest of 2 s after a call_start 1 s old, 8090 free ({c} {r}, {dt:.1f} s)")
+        done()
+        t0 = started(0.0)
+        c, r = call("/api/control/tune", {"model": "loc", "ctx": 4096})
+        dt = time.time() - t0
+        ok(c == 200 and dt >= 1.9, f"remote: tune waits 2 s after a fresh call_start ({c} {r}, {dt:.1f} s)")
+        done()
+        busy.add(BENCH_PORT)
+        c, r = launch("--models", "priv", "--tests", "gen,scan")
+        ok(c == 409 and "8090" in r["error"] and "18080" in r["error"], f"remote: remote-only with scan refused while 8090 is busy ({c} {r})")
+        busy.clear(); busy.add(SCAN_PORT)
+        c, r = launch("--models", "priv", "--tests", "juiceshop")
+        ok(c == 409 and r["error"].startswith("port 18080"), f"remote: remote-only with juiceshop refused while 18080 is busy ({c} {r})")
+        busy.clear(); busy.add(BENCH_PORT)
+        c, r = launch("--models", "loc,priv", "--tests", "gen")
+        ok(c == 409 and "8090" in r["error"], f"remote: mixed local + remote launch still refused while 8090 is busy ({c} {r})")
+        busy.clear()
+        c, r = call("/api/control/tune", {"model": "pub", "ctx": 4096})
+        ok(c == 400 and r["error"] == "tune cannot run against a hosted endpoint" and not rc.active(), f"remote: tune refuses a hosted endpoint ({c} {r})")
+        for args in (["--models", "pub", "--tests", "gen", "--allow-remote=x"], ["--models", "pub", "--tests", "gen --allow-remote"],
+                     ["--models", "pub,--allow-remote", "--tests", "gen"], ["--models", "pub", "--tests", "gen", "--allow"],
+                     ["--models", "pub", "--tests", "gen", "--bogus"]):
+            c, r = launch(*args)
+            ok(c == 400 and not rc.active(), f"remote: injected {args[2:]} refused ({c} {r})")
+        ok(bodies and not any(MARK in b or "zz-path" in b or "127.0.0.1:9" in b for b in bodies),
+           f"remote: no key value or full endpoint URL in any of {len(bodies)} response bodies")
+    finally:
+        done()
+        srv.shutdown(); srv.server_close()
+        os.environ.pop(KEY, None)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+QUEUE_CHILD = r'''
+import json, os, signal, sys, time
+res, a = os.environ["LLMBENCH_RESULTS"], sys.argv[1:]
+m = a[a.index("--models") + 1] if "--models" in a else ""
+def log(ev, **kw):
+    with open(os.path.join(res, "calls.jsonl"), "a") as f:
+        f.write(json.dumps(dict(ev=ev, id=os.environ["LLMBENCH_CALL_ID"], t=time.time(), **kw)) + "\n")
+log("call_start", argv=a, source="dashboard", kind="bench")
+def end(code, err=None):
+    st = []
+    if err is not None:
+        st = [time.strftime("%Y%m%d-%H%M%S")]
+        with open(os.path.join(res, st[0] + ".json"), "w") as f:
+            json.dump({"meta": {}, "rows": [{"model": m, "ctx": 4096, "error": err}]}, f)
+    log("call_end", status="ok" if code == 0 else "error", exit_code=code, stamps=st)
+    sys.exit(code)
+def brk(*x):
+    log("call_end", status="cancelled", exit_code=130, stamps=[]); sys.exit(130)
+signal.signal(signal.SIGBREAK, brk)
+if m == "okm":
+    time.sleep(0.3); end(0, "")
+if m == "errm":
+    end(1, "boom")
+if m == "lfm":
+    end(1)
+while True:
+    time.sleep(0.1)
+'''
+
+
+def selftest_queue(ok):
+    """The run queue wired into the control path: route gating, validation, one child at a time, stop, outcome, restart.
+    A fake child stands in for bench_fit; ports and the real preconditions are stubbed; everything lives in a temp folder."""
+    import tempfile, urllib.request, urllib.error, shutil, types
+    tmp = tempfile.mkdtemp(prefix="dash-queue-")
+    child = os.path.join(tmp, "qchild.py")
+    open(child, "w").write(QUEUE_CHILD)
+    cfgp = os.path.join(tmp, "models.json")
+    cfg = {n: {"ctx": [4096], "path": n} for n in ("okm", "errm", "lfm", "slow")}
+    cfg["rem"] = {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "x"}
+    json.dump({"models": cfg}, open(cfgp, "w"))
+    qpath = os.path.join(tmp, "q", "run-queue.json")
+    os.makedirs(os.path.dirname(qpath))
+    pre_calls, spawned, made, servers = [], [], [], []
+
+    def mk(res, enabled=True, qp=qpath):
+        c = Control(os.path.join(tmp, res), enabled, cfgp, queue_path=qp)
+        made.append(c)
+        os.makedirs(c.results, exist_ok=True)
+        c.build_cmd = c.build_tune_cmd = lambda args: [sys.executable, child, *args]
+        c.port_busy = lambda port=BENCH_PORT: False
+        c._real_pre = lambda it: pre_calls.append(it["id"]) or []
+        c.grace = 3.0
+        orig = c._spawn
+        def sp(cmd, text, kind, c=c, orig=orig):
+            cid = orig(cmd, text, kind)
+            spawned.append((c, cid, c.proc, cmd))
+            return cid
+        c._spawn = sp
+        if c.queue is not None:
+            c.queue.tick_s = 0.05
+        return c
+
+    def serve(c, **kw):
+        s = make_server(tmp, 0, ctl=c, **kw)
+        servers.append(s)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s, f"http://127.0.0.1:{s.server_address[1]}"
+
+    def req(base, path, body=None, token=None, method=None):
+        h = {"Content-Type": "application/json"}
+        if token:
+            h["X-Bench-Token"] = token
+        data = None if body is None else json.dumps(body).encode()
+        for attempt in range(4):
+            try:
+                r = urllib.request.Request(base + path, data=data, headers=h, method=method or ("POST" if data is not None else "GET"))
+                with urllib.request.urlopen(r, timeout=30) as resp:
+                    return resp.status, json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def gate(base, op, token):
+        """POST with an empty body: a refused request leaves no unread bytes, so the close is clean (no WinError 10054 on the client)."""
+        h = {"Content-Type": "application/json", **({"X-Bench-Token": token} if token else {})}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + "/api/control/queue/" + op, data=b"", headers=h, method="POST"), timeout=30) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def wait(cond, secs=25):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            if cond():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def live():
+        return [p for _c, _i, p, _cmd in spawned if p.poll() is None]
+
+    ctl = mk("res")
+    ctl.queue.set_settings({"settle_s": 0, "load_retry_wait_s": 0})
+    ro, noq = mk("ro-res", False), mk("noq-res", True, None)
+    _s, b = serve(ctl)
+    _s, bro = serve(ro)
+    _s, bnq = serve(noq)
+    lan_srv, bl = serve(ctl, lan=True, _bind="127.0.0.1")
+
+    def qp(op, body=None, base=None, token=True):
+        return req(base or b, "/api/control/queue/" + op, {} if body is None else body, token=ctl.token if token is True else token)
+
+    def items():
+        return ctl.queue.state()["items"]
+
+    def st(iid):
+        return next((it for it in items() if it["id"] == iid), None)
+
+    def added(r):
+        return r["added"]["id"] if isinstance(r.get("added"), dict) else r.get("added")
+
+    G = ["--tests", "gen"]
+    try:
+        inf = req(b, "/api/control/info")[1]["queue"]
+        ok(inf == {"available": True, "paused": True, "paused_reason": None, "broken": None, "running": None, "waiting": 0},
+           f"queue: info shows an available queue that starts paused {inf}")
+        ok(req(bnq, "/api/control/info")[1]["queue"]["available"] is False and ro.queue is None and noq.queue is None,
+           "queue: no queue without a path or without --control")
+        # gating
+        add_ok = {"args": ["--models", "okm", *G], "note": "secret note a"}
+        ok(qp("add", add_ok, token=None)[0] == 403 and qp("add", add_ok, token="wrong")[0] == 403, "queue: add without or with a wrong token -> 403")
+        c, r = req(bro, "/api/control/queue/add", add_ok, token=ro.token)
+        ok(c == 403 and "read-only" in r["error"], "queue: add without --control -> 403 read-only")
+        for op in QUEUE_OPS:
+            g = (gate(b, op, None), gate(b, op, "wrong"), gate(bro, op, ro.token))
+            ok(g == (403, 403, 403), f"queue: {op} without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(ctl.queue.state()["paused"], "queue: the refused ops left the queue paused")
+        ok(req(b, "/api/control/queue/add")[0] in (404, 405) and req(b, "/api/control/queue/resume")[0] in (404, 405), "queue: queue routes via GET are refused")
+        c, r = req(bnq, "/api/control/queue/add", add_ok, token=noq.token)
+        ok(c == 409 and r["error"] == "queue not available" and req(bnq, "/api/queue")[0] == 404, "queue: without a queue the routes answer 409 / 404 'queue not available'")
+        ok(items() == [], "queue: nothing was added by the refused requests")
+        # validation
+        for name, body in (("unknown flag", {"args": ["--bogus", *G]}), ("unknown model", {"args": ["--models", "nope", *G]}),
+                           ("--allow-remote on a local model", {"args": ["--models", "okm", "--allow-remote", *G]}),
+                           ("extra body field", {"args": ["--models", "okm", *G], "x": 1}),
+                           ("smuggled --config", {"args": ["--tests", "gen", "--config", "x"]}),
+                           ("args not a list", {"args": "--tests gen --config x"}), ("args missing", {"note": "n"}),
+                           ("front not a bool", {"args": ["--models", "okm", *G], "front": "yes"}),
+                           ("added_by unknown", {"args": ["--models", "okm", *G], "added_by": "root"})):
+            c, r = qp("add", body)
+            ok(c == 400 and r and r.get("error"), f"queue: add with {name} -> 400 ({r and r.get('error')})")
+        ok(items() == [], "queue: nothing was added by the invalid requests")
+        # add, paused: nothing spawns
+        c, r = qp("add", add_ok)
+        a = added(r)
+        c2, r2 = qp("add", {"args": ["--models", "okm", *G], "note": "b", "added_by": "agent"})
+        bb = added(r2)
+        ok(c == 200 and c2 == 200 and [i["id"] for i in r2["items"]] == [a, bb] and st(bb)["added_by"] == "agent", "queue: add returns the new state in order")
+        time.sleep(1.0)
+        ok(spawned == [] and all(i["state"] == "waiting" for i in items()), "queue: a paused queue spawns nothing")
+        # locked LAN client
+        lan_srv._test_client = "192.168.0.50"
+        c, r = req(bl, "/api/control/queue/add", add_ok, token=ctl.token)
+        ok(c == 403 and len(items()) == 2, "queue: add from a locked LAN client -> 403")
+        for op in QUEUE_OPS:
+            c = gate(bl, op, ctl.token)
+            ok(c == 403, f"queue: {op} from a locked LAN client (no session) -> 403 ({c})")
+        ok(len(items()) == 2 and ctl.queue.state()["paused"], "queue: the locked LAN client changed nothing")
+        with ctl.queue._lock:
+            for i in ctl.queue._data["items"]:
+                i["reason"], i["error"] = "secret reason", "secret error"
+            ctl.queue.last_error = "secret last error"
+        c, r = req(bl, "/api/queue")
+        ok(c == 200 and len(r["items"]) == 2 and not any(k in i for i in r["items"] for k in ("args", "argv", "note")) and "secret note" not in json.dumps(r),
+           "queue: GET /api/queue strips args, argv and note for a locked LAN client")
+        ok(all(i.get("reason") is None and i.get("error") is None for i in r["items"]) and r.get("last_error") is None and "secret" not in json.dumps(r),
+           "queue: GET /api/queue blanks reason, error and last_error for a locked LAN client")
+        lan_srv._test_client = None
+        c, r = req(b, "/api/queue")
+        ok(c == 200 and r["items"][0]["args"] == add_ok["args"] and r["items"][0]["note"] == "secret note a", "queue: GET /api/queue on the machine has the arguments")
+        ok(r["items"][0]["reason"] == "secret reason" and r["last_error"] == "secret last error", "queue: GET /api/queue on the machine has reason and last_error")
+        with ctl.queue._lock:
+            for i in ctl.queue._data["items"]:
+                i["reason"], i["error"] = None, None
+            ctl.queue.last_error = None
+        # a save that raises -> 500, not a dropped connection
+        def _no_save(d):
+            raise OSError("disk full")
+        ctl.queue._save = _no_save
+        try:
+            c, r = qp("add", add_ok)
+        except Exception as e:
+            c, r = None, repr(e)
+        finally:
+            del ctl.queue._save
+        ok(c == 500 and isinstance(r, dict) and r.get("error", "").startswith("could not save the queue: ") and len(items()) == 2,
+           f"queue: a queue op whose save raises OSError -> 500 'could not save the queue' ({c} {r})")
+        # a manual call holds the slot: the queue waits
+        c, r = req(b, "/api/control/launch", {"args": ["--models", "slow", *G]}, token=ctl.token)
+        ok(c == 200 and len(spawned) == 1, "queue: a manual launch while the queue is paused is allowed")
+        ok(qp("resume")[0] == 200, "queue: resume")
+        time.sleep(1.2)
+        ok(len(spawned) == 1 and st(a)["state"] == "waiting", "queue: a queue item does not start while a manual call runs")
+        c, r = req(b, "/api/control/launch", {"args": ["--models", "okm", *G]}, token=ctl.token)
+        c2, r2 = req(b, "/api/control/tune", {"model": "okm", "ctx": 4096}, token=ctl.token)
+        ok(c == 409 and r.get("queue") is True and r["error"] == QUEUE_BUSY and c2 == 409 and r2.get("queue") is True,
+           f"queue: manual launch and tune -> 409 queue:true while the queue has waiting items ({r} {r2})")
+        c, r = req(b, "/api/control/stop", {}, token=ctl.token)
+        ok(r.get("stopped") and not r.get("queue"), "queue: stop of the manual call is a plain stop")
+        ok(wait(lambda: st(bb)["state"] == "ok"), "queue: both items ran after the manual call ended")
+        A, B = st(a), st(bb)
+        ok(A["state"] == "ok" and A["ended_t"] <= B["started_t"] and len(spawned) == 3 and spawned[1][1] == A["call_id"] and spawned[2][1] == B["call_id"],
+           "queue: items ran one at a time, in order")
+        want = ["--models", "okm", *G, "--viz", "off", "--color", "never", "--no-keys", "--rerun", "always", "--config", cfgp]
+        ok(A["argv"] == want and spawned[1][3][2:] == want, f"queue: the stored argv is the item's args plus the fixed additions only {A['argv']}")
+        ok(a in pre_calls, "queue: a local-model item goes through the real preconditions")
+        ok(ctl._queue_pre({"id": "x", "args": ["--models", "rem", *G]}) == [] and "x" not in pre_calls
+           and ctl._queue_pre({"id": "y", "args": ["--models", "rem", "--tests", "scan"]}) == [] and "y" in pre_calls,
+           "queue: a hosted-only item without scan modules skips the port/llama-server/RAM conditions; with scan it does not")
+        # stop cancels the running item; the next one runs
+        qp("clear-finished")
+        cc = added(qp("add", {"args": ["--models", "slow", *G], "note": "c"})[1])
+        dd = added(qp("add", {"args": ["--models", "okm", *G], "note": "d"})[1])
+        ok(wait(lambda: st(cc)["state"] == "running"), "queue: slow item running")
+        ok(req(b, "/api/control/info")[1]["queue"]["running"] == cc, "queue: info names the running item")
+        c, r = req(b, "/api/control/launch", {"args": ["--models", "okm", *G]}, token=ctl.token)
+        ok(c == 409 and r.get("queue") is True, "queue: manual launch -> 409 queue:true while the queue holds the slot")
+        c, r = req(b, "/api/control/stop", {}, token=ctl.token)
+        ok(c == 200 and r.get("queue") is True, f"queue: stop on the queue's item goes through the queue {r}")
+        ok(wait(lambda: st(dd)["state"] == "ok") and st(cc)["state"] == "cancelled", f"queue: stopped item cancelled, the next one ran ({st(cc)['state']})")
+        # outcome through the queue: a row error; a load failure retried once
+        qp("clear-finished")
+        ee = added(qp("add", {"args": ["--models", "errm", *G]})[1])
+        ff = added(qp("add", {"args": ["--models", "lfm", *G]})[1])
+        ok(wait(lambda: st(ff)["state"] == "failed", 40), "queue: error items finished")
+        E, F = st(ee), st(ff)
+        ok(E["state"] == "failed" and E["error"] == "boom" and E["attempts"] == 1, f"queue: a row error -> failed with that error, not retried {E['error']} {E['attempts']}")
+        ok(F["attempts"] == 2 and F["error"] == "no result file written (exit 1)", f"queue: a load failure is retried once ({F['attempts']} {F['error']})")
+        # race: a manual launch and a resume from two threads never give two live children
+        for rnd in range(2):
+            qp("clear-finished"); qp("pause")
+            rr = added(qp("add", {"args": ["--models", "slow", *G]})[1])
+            th = [threading.Thread(target=lambda: qp("resume")),
+                  threading.Thread(target=lambda: req(b, "/api/control/launch", {"args": ["--models", "slow", *G]}, token=ctl.token))]
+            for t in th:
+                t.start()
+            for t in th:
+                t.join(30)
+            wait(lambda: live(), 10)        # a start may first wait out the 2 s spacing from the previous call
+            time.sleep(1.5)
+            ok(len(live()) == 1, f"queue: race round {rnd}: exactly one live child ({len(live())})")
+            qp("pause")
+            if ctl.queue.holds_slot():
+                qp("cancel")
+            else:
+                req(b, "/api/control/stop", {}, token=ctl.token)
+            ok(wait(lambda: not live()), f"queue: race round {rnd}: child stopped")
+            if st(rr)["state"] == "waiting":
+                qp("remove", {"id": rr})
+        # second Control on the same queue file
+        d2 = mk("d2-res")
+        time.sleep(0.5)
+        ok(d2.queue.state()["broken"] and d2.queue_summary()["broken"] and d2.proc is None, f"queue: a second Control on the same file is broken {d2.queue_summary()}")
+        try:
+            d2.queue_op("resume", {}); ok(False, "queue: resume on a broken queue is refused")
+        except ValueError:
+            ok(True, "queue: resume on a broken queue is refused")
+        d2.shutdown()
+        # restart with a running item: not started again, paused
+        zz = added(qp("add", {"args": ["--models", "okm", *G], "note": "z"})[1])
+        ctl.shutdown()
+        d = json.load(open(qpath, encoding="utf-8"))
+        for it in d["items"]:
+            if it["id"] == zz:
+                it.update(state="running", pid=999999, proc_created=1.0, call_id="20260101-000000-abcd", started_t=time.time(), argv=it["args"])
+        d["settings"]["paused"] = False
+        json.dump(d, open(qpath, "w", encoding="utf-8"))
+        n0 = len(spawned)
+        c3 = mk("c3-res")
+        time.sleep(1.2)
+        z = next(i for i in c3.queue.state()["items"] if i["id"] == zz)
+        ok(len(spawned) == n0 and c3.proc is None and z["state"] not in ("starting", "running") and c3.queue.state()["paused"],
+           f"queue: after a restart a running item is not started again and the queue is paused ({z['state']}, paused {c3.queue.state()['paused']})")
+        c3.shutdown()
+        # corrupt queue file: the dashboard stays up, broken, resume refused
+        cp = os.path.join(tmp, "q4", "run-queue.json")
+        os.makedirs(os.path.dirname(cp))
+        open(cp, "w").write("{not json")
+        c4 = mk("c4-res", qp=cp)
+        _s, b4 = serve(c4)
+        c, r = req(b4, "/api/control/info")
+        ok(c == 200 and r["queue"]["broken"] and r["queue"]["paused"], f"queue: a corrupt file leaves the dashboard up with the queue broken {r['queue']}")
+        c, r = req(b4, "/api/control/queue/resume", {}, token=c4.token)
+        ok(c == 400 and c4.proc is None, f"queue: resume on a corrupt queue -> 400 ({r})")
+        # a hand-written queue file whose waiting items have bad args: loaded, resumed, the items end skipped, nothing spawned
+        hp = os.path.join(tmp, "q5", "run-queue.json")
+        os.makedirs(os.path.dirname(hp))
+        c5 = mk("c5-res", qp=hp)
+        h1 = added(c5.queue_op("add", {"args": ["--models", "okm", *G]})[1])
+        h2 = added(c5.queue_op("add", {"args": ["--models", "okm", *G]})[1])
+        c5.shutdown()
+        d = json.load(open(hp, encoding="utf-8"))
+        for i in d["items"]:
+            i["args"] = ["--tests", "gen", "--config", "x"] if i["id"] == h1 else ["--bogus", *G]
+        json.dump(d, open(hp, "w", encoding="utf-8"))
+        n0 = len(spawned)
+        c6 = mk("c6-res", qp=hp)
+        c6.queue.set_settings({"settle_s": 0, "load_retry_wait_s": 0})
+        c6.queue_op("resume", {})
+        sk = lambda: {i["id"]: i["state"] for i in c6.queue.state()["items"]}
+        ok(wait(lambda: sk() == {h1: "skipped", h2: "skipped"}) and len(spawned) == n0 and c6.proc is None,
+           f"queue: a hand-written file with --config or an unknown flag in args: items skipped, nothing spawned {sk()}")
+        c6.shutdown()
+        # outcome mapping, called directly: only the result files named in this call's call_end line count
+        oc = Control(os.path.join(tmp, "oc-res"), False, cfgp)
+        os.makedirs(oc.results)
+        CID = "20260101-000000-beef"
+        H = lambda rc, cid=CID: types.SimpleNamespace(poll=lambda: rc, call_id=cid)
+        it = {"args": ["--models", "okm", *G], "started_t": time.time() - 5, "call_id": CID}
+
+        def call_end(cid, *stamps, **kw):
+            with open(os.path.join(oc.results, "calls.jsonl"), "a") as f:
+                f.write(json.dumps(dict({"ev": "call_end", "id": cid, "exit_code": 1, "status": "error", "stamps": list(stamps)}, **kw)) + "\n")
+
+        def rows(stamp, *errs, cid):
+            json.dump({"meta": {}, "rows": [{"model": "okm", "error": e} for e in errs] + [{"model": "other", "error": "not this call"}]},
+                      open(os.path.join(oc.results, stamp + ".json"), "w"))
+            call_end(cid, stamp)
+        ok(oc._queue_outcome(it, H(130)) == ("cancelled", None, False), "queue outcome: exit 130 -> cancelled")
+        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: exit 0, no call_end -> ok")
+        ok(oc._queue_outcome(it, H(2)) == ("failed", "no result file written (exit 2)", True), "queue outcome: no call_end and exit 2 -> load failure")
+        rows("20260101-000009", "server exited with code 1", cid="another-call")
+        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: another call's same-model 'server exited' row does not change an exit-0 item")
+        ok(oc._queue_outcome({"args": G, "call_id": CID}, H(0)) == ("ok", None, False), "queue outcome: an item without --models ignores other calls' rows")
+        call_end("c-ns", exit_code=2)
+        ok(oc._queue_outcome(it, H(2, "c-ns")) == ("failed", "no result file written (exit 2)", True), "queue outcome: a call_end without stamps and exit 2 -> load failure")
+        rows("20260101-000001", "", cid="c-clean")
+        ok(oc._queue_outcome(it, H(0, "c-clean")) == ("ok", None, False), "queue outcome: exit 0 and clean rows of this call -> ok (other models' rows ignored)")
+        ok(oc._queue_outcome(it, H(3, "c-clean")) == ("failed", "exit 3", False), "queue outcome: clean rows, exit 3 -> failed 'exit 3'")
+        rows("20260101-000002", "model file missing", cid="c-mfm")
+        ok(oc._queue_outcome(it, H(1, "c-mfm")) == ("failed", "model file missing", False), "queue outcome: 'model file missing' is never a load failure")
+        rows("20260101-000003", "server exited with code 1", cid="c-se")
+        ok(oc._queue_outcome(it, H(1, "c-se")) == ("failed", "server exited with code 1", True), "queue outcome: 'server exited' -> load failure")
+        rows("20260101-000004", "load timeout", cid="c-lt")
+        ok(oc._queue_outcome(it, H(1, "c-lt")) == ("failed", "load timeout", True), "queue outcome: the item's own 'load timeout' row -> load failure (retried)")
+        ok(oc._queue_outcome(it, None) is None, "queue outcome: adopted item without a call_end -> None")
+        call_end(CID, exit_code=130, status="cancelled")
+        ok(oc._queue_outcome(it, None) == ("cancelled", None, False), "queue outcome: adopted item uses its call_end line")
+    finally:
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in made:
+            c.shutdown()
+        for p in live():
+            Control._kill_tree(p)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def selftest_lan(ok, tmp):
@@ -2420,7 +3222,7 @@ def selftest_lan(ok, tmp):
     cfgp = os.path.join(tmp, "lan-models.json")
     json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
     ctl = Control(os.path.join(tmp, "lan-res"), True, cfgp)
-    ctl.port_busy = lambda: False
+    ctl.port_busy = lambda port=BENCH_PORT: False
     ctl.build_cmd = ctl.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the lan self-test must never spawn"))
     lan_srv, plain = make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1"), make_server(tmp, 0, ctl=ctl)
     for s in (lan_srv, plain):
@@ -2545,10 +3347,11 @@ def selftest_auth(ok, tmp):
     os.rename(path + ".off", path)
     # ---- over HTTP
     cfgp = os.path.join(tmp, "auth-models.json")
-    json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
+    json.dump({"models": {"good": {"ctx": [4096], "path": "y"},
+                          "hosted": {"ctx": [4096], "endpoint": "https://api.example.com/v1", "api_model": "m-h", "api_key_env": "LLMB_AUTH_RKEY"}}}, open(cfgp, "w"))
     ctl, ro = Control(os.path.join(tmp, "auth-res"), True, cfgp), Control(os.path.join(tmp, "auth-res"), False, cfgp)
     for c in (ctl, ro):
-        c.port_busy = lambda: False
+        c.port_busy = lambda port=BENCH_PORT: False
         c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the auth self-test must never spawn"))
     au = Auth(path, clock=lambda: now[0], sleep=slept.append, log=said.append)
     servers = {"lan": make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au), "plain": make_server(tmp, 0, ctl=ctl),
@@ -2586,6 +3389,10 @@ def selftest_auth(ok, tmp):
         port = servers["lan"].server_address[1]
         c, info, _ = req("lan", "/api/control/info")
         ok(c == 200 and info["token"] == "" and info["control"] is False and info["login_available"] is True and info["reason"].startswith("login required"), "login: a remote device without a session sees control off, login available")
+        hm = {m["name"]: m for m in info["models"]}
+        ok(hm["hosted"].get("remote") is True and "needs_consent" in hm["hosted"]
+           and not any(k in m for m in info["models"] for k in ("endpoint_host", "api_model", "key_env", "key_set", "remote_error")),
+           f"login: a locked remote device sees no endpoint host, api model or key fields ({hm.get('hosted')})")
         ok(req("nopw", "/api/control/info")[1]["login_available"] is False and "only available on the machine" in req("nopw", "/api/control/info")[1]["reason"]
            and req("noctl", "/api/control/info")[1]["login_available"] is False, "login: no password file, or no --control -> login not available, read-only as before")
         ok(req("nopw", "/api/login", {"password": secret})[0] == 403 and req("noctl", "/api/login", {"password": secret})[0] == 403, "login: refused when remote control is not available")
@@ -2604,6 +3411,9 @@ def selftest_auth(ok, tmp):
         ck = f"{COOKIE}={sid}"
         c, info, _ = req("lan", "/api/control/info", cookie=ck)
         ok(c == 200 and info["token"] == ctl.token and info["control"] is True and info.get("remote_session") is True, "login: with the session, info gives the token and control")
+        hm = {m["name"]: m for m in info["models"]}["hosted"]
+        ok(hm.get("endpoint_host") == "api.example.com" and hm.get("api_model") == "m-h" and hm.get("key_env") == "LLMB_AUTH_RKEY" and "key_set" in hm,
+           f"login: with the session, info has the remote fields ({hm})")
         c, r, _ = req("lan", T, {"text": "run hard on good"}, token=ctl.token, cookie=ck, origin=f"http://192.168.0.111:{port}")
         ok(c == 200 and "--tests" in r["args"], "login: a control POST with session + token succeeds")
         c, r, _ = req("lan", "/api/control/model-profile", {"model": "good", "sampling": {"temperature": 0.5}}, token=ctl.token, cookie=ck)
@@ -2689,7 +3499,7 @@ def selftest_trash(ok, tmp0):
         json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
         ctl, ro = Control(tmp, True, cfgp), Control(tmp, False, cfgp)
         for c in (ctl, ro):
-            c.port_busy = lambda: False
+            c.port_busy = lambda port=BENCH_PORT: False
             c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the trash self-test must never spawn"))
         apath = os.path.join(tmp0, "trash-auth.json")
         save_auth("trash test password", apath)
@@ -2887,7 +3697,7 @@ def selftest_fill(ok):
            and any(not all(c["ok"] for c in v["checks"]) for v in sc.values()), f"fill: answered code cases without a score event get a provisional outcome from the test's own scoring ({len(sc)})")
         ok(R.live_fill("nope") is None, "fill: unknown recording -> None")
         srv = make_server(tmp, 0)
-        srv.ctl.port_busy = lambda: False
+        srv.ctl.port_busy = lambda port=BENCH_PORT: False
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             def get(path):
@@ -2981,7 +3791,7 @@ def selftest():
         ok(True, "reserved port refused")
 
     srv = make_server(tmp, 0)
-    srv.ctl.port_busy = lambda: False     # no connect probe of the real port 8090 from the self-test
+    srv.ctl.port_busy = lambda port=BENCH_PORT: False     # no connect probe of the real port 8090 from the self-test
     port = srv.server_address[1]
     ok(srv.server_address[0] == "127.0.0.1", "server bound to 127.0.0.1")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -3052,7 +3862,10 @@ def selftest():
         newf = {"remote": True, "endpoint_host": "h", "api_model": "m", "speed_estimated": True, "hard_approx": True, "hard_approx_note": "n", "hard_score_original": 3,
                 "hard_scoring_v": 2, "scan_scoring_v": 2, "scanplus_scoring_v": 2, "hard_max_turns": 9, "scanplus_max_turns": 9, "scan_max_turns": 9, "hard_forced_final": 1,
                 "scan_forced_final": 1, "scanplus_forced_finals": 1, "hard_digests": 4, "hard_digests_dropped": 1, "scanplus_class_offlist": 1,
-                "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1}
+                "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1,
+                "scanplus_approx": True, "scanplus_approx_note": "n", "scanplus_error_original": "e", "scanplus_status_note": "s", "scanplus_replayed_levels": "1,2",
+                "scanplus_l1_partial": True, "scanplus_l2_forced_final": True, "scanplus_l3_turns": 4, "scanplus_l1_error": "e", "scan_partial": True, "scan_error": "e",
+                "agent_calls_truncated": 1, "hard_calls_truncated": 1, "scan_calls_truncated": 1, "scanplus_calls_truncated": 1}
         regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
         ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
@@ -3174,6 +3987,7 @@ def selftest():
         srv.shutdown(); srv.server_close()
 
     selftest_control(ok)
+    selftest_queue(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
@@ -3222,7 +4036,8 @@ def main(argv=None):
         print("password hash removed: remote devices are read-only" if clear_auth() else "no password was set")
         return 0
     try:
-        ctl = Control(a.results, a.control, os.path.abspath(a.bench_config) if a.bench_config else None)
+        ctl = Control(a.results, a.control, os.path.abspath(a.bench_config) if a.bench_config else None,
+                      queue_path=os.path.join(HERE, ".run-queue.json") if a.control else None)
         srv = make_server(a.results, a.port, a.host, ctl, lan=a.lan, auth=Auth() if a.lan else None)
     except ValueError as e:
         print("error:", e, file=sys.stderr); return 2

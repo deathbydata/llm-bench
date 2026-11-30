@@ -306,7 +306,7 @@ def aggregate(rows, cfg, stats=None):
                     "speed": {"gen_tps": agg([x["speed"]["gen_tps"] for _r, x in sc]), "prefill_tps": agg([x["speed"]["prefill_tps"] for _r, x in sc])},
                     "run_s": agg([r.get("run_s") for r in good]),
                     "remote": any(r.get("remote") for r in rs),
-                    "approx_runs": sum(1 for r in good if r.get("hard_approx"))})
+                    "approx_runs": sum(1 for r in good if r.get("hard_approx") or r.get("scanplus_approx"))})
     out.sort(key=lambda c: (str(c["model"]), _num(c["ctx"]) or 0, c["config_fp"]))
     return out
 
@@ -448,7 +448,7 @@ def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=Non
         entries.append({"key": key, "config": config_key(rs[0]), "model": rs[0].get("model"), "ctx": rs[0].get("ctx"), "settings": setting_label(rs[0]),
                         "config_fp": rs[0].get("config_fp") or "", "score": a["mean"], "min": a["min"], "max": a["max"], "n": a["n"], "single": a["n"] == 1,
                         "mixed": len(vers) > 1, "runs": [r.get("id") for r in rs], "time": rs[0].get("time"), "stats": st, "_ver": ver,
-                        "remote": any(r.get("remote") for r in rs), "approx_runs": sum(1 for r in rs if r.get("hard_approx"))})
+                        "remote": any(r.get("remote") for r in rs), "approx_runs": sum(1 for r in rs if r.get("hard_approx") or r.get("scanplus_approx"))})
     groups = {}
     for e in entries:
         groups.setdefault(e["_ver"], []).append(e)
@@ -866,8 +866,9 @@ def selftest():
     rem = dict(base, remote=True, endpoint_host="api.example", api_model="x", speed_estimated=True, gen_tps=None, load_s="", vram_mb="", ram_mb="",
                module_status={"tools": "ok", "prefill": "skipped: remote"}, model="R")
     apx = dict(base, model="A", module_status=ok("tools", "hard"), hard_score=7, hard_approx=True, hard_approx_note="n", hard_score_original=3)
-    ag = {c["model"]: c for c in aggregate([dict(base), rem, apx], cfg)}
-    chk(ag["R"]["remote"] is True and ag["M"]["remote"] is False and ag["A"]["approx_runs"] == 1 and ag["M"]["approx_runs"] == 0 and ag["R"]["approx_runs"] == 0,
+    apx2 = dict(base, model="B", module_status=ok("tools"), scanplus_approx=True)
+    ag = {c["model"]: c for c in aggregate([dict(base), rem, apx, apx2], cfg)}
+    chk(ag["R"]["remote"] is True and ag["M"]["remote"] is False and ag["A"]["approx_runs"] == 1 and ag["M"]["approx_runs"] == 0 and ag["R"]["approx_runs"] == 0 and ag["B"]["approx_runs"] == 1,
         f"aggregate flags remote and approx_runs: {[(k, v['remote'], v['approx_runs']) for k, v in ag.items()]}")
     chk(ag["M"]["total"]["mean"] == 80.0 and ag["R"]["total"]["mean"] == 80.0, "remote rows with blank hardware fields score as before")
     lbe = {e["model"]: e for g in leaderboard([dict(base), rem, apx], cfg)["groups"] for e in g["entries"]}
