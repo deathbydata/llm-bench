@@ -3,7 +3,14 @@
    Master-detail: a grouped list of entries and an editor for the selected one. Every change goes through /api/control/config/*, each call carrying
    the etag of the file as last loaded. The editor is built once per selection so typing keeps focus; derive() refreshes only the computed parts. */
 (function (B) {
-  const { h, onLeave, ctl } = B;
+  const { onLeave, ctl } = B;
+  function h(tag, props, ...kids) {      // B.h, but data-* attributes (which B.h refuses) are set here
+    const p = {}, dd = {};
+    for (const k in (props || {})) (k.startsWith('data-') ? dd : p)[k] = props[k];
+    const n = B.h(tag, p, ...kids);
+    for (const k in dd) n.setAttribute(k, String(dd[k]));
+    return n;
+  }
   const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/;
   const NEG = /^-(\d+\.?\d*|\.\d+)$/;
   const CTX_MIN = 512, CTX_MAX = 2000000, QUICK = [8192, 16384, 32768, 65536];
@@ -286,7 +293,7 @@
       const addRow = h('div', { class: 'ce-addrow' }, addFlag, addVal, h('button', { class: 'btn', type: 'button', on: { click: doAdd } }, 'Add argument'));
       const preview = h('div', { class: 'ce-preview mono', 'data-role': 'preview' });
       const secArgs = sec('Server arguments', h('div', { class: 'ce-hint' }, 'Passed to llama-server after the base arguments, so a flag here replaces the same flag in the base.'),
-        h('div', { class: 'ce-args' }, h('div', {}, h('div', { class: 'toolbar2' }, h('span', { class: 'ce-sub' }, 'This entry'), modeBtn), rowsBox, addRow, addErr, rawIn, h('div', { class: 'ce-hint', hidden: true }), argErr), baseBox),
+        h('div', { class: 'ce-args' }, h('div', {}, h('div', { class: 'toolbar2' }, h('span', { class: 'ce-sub' }, 'This entry'), modeBtn), rowsBox, addRow, addErr, rawIn, argErr), baseBox),
         h('div', { class: 'ce-sub' }, 'Effective command'), preview, h('div', { class: 'ce-hint' }, 'The benchmark adds the model, the context size and the port itself.'));
       // sampling
       const sampIn = {}, secSamp = sec('Sampling profile', h('div', { class: 'ce-hint' }, 'Optional. Leave a field empty to use the server default. A profile makes results comparable only with runs that used the same one.'),
