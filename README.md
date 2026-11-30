@@ -147,6 +147,19 @@ Set the key in the environment before the run (PowerShell), then pass `--allow-r
 - Output: rows and history.csv get `remote`, `endpoint_host`, `api_model` and `speed_estimated`. `--list-models` shows
   `remote <host> model <api_model>`.
 
+#### From the dashboard
+- The Launch page can start runs against hosted-endpoint models. The model list shows the endpoint's host and whether
+  the API key variable is set in the dashboard's environment. The key itself and the full URL are never shown, and a
+  locked remote device sees neither the host nor the variable name.
+- A public endpoint needs a ticked confirmation on the Launch page for every launch (it adds `--allow-remote`); it is
+  never ticked by default. Localhost and private addresses need none.
+- If the key variable is not set, Run is disabled and says which variable.
+- For a hosted endpoint, top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. The context
+  size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.
+- A run that uses only hosted endpoints can start while another benchmark holds port 8090, unless it includes scan,
+  scanplus or juiceshop, which need ports 8090 and 18080 free.
+- Tune cannot run against a hosted endpoint; the Tune page lists such models as disabled.
+
 ### Send earlier reasoning back (`--send-reasoning`)
 The multi-turn tests (agent, hard, the scan modules) rebuild each assistant turn from its content and tool calls and
 drop the model's reasoning, so the server never sees earlier reasoning. With `--send-reasoning` the harness keeps each
@@ -485,7 +498,7 @@ understood, which words it ignored and notes (e.g. ambiguous model names; it als
 top-k, min-p and repeat penalty and a "run without model profile" box: a field writes or removes its flag in the
 command, and the fields follow a hand-edited command; when the command names exactly one model with a profile, its
 values are the placeholders and its system prefix is shown read-only. Nothing runs until you press Run. One call at
-a time; Stop sends CTRL_BREAK (the run cancels like Ctrl+C and saves finished rows), and after 15 s the process tree is
+a time (for several runs in a row, use the run queue below); Stop sends CTRL_BREAK (the run cancels like Ctrl+C and saves finished rows), and after 15 s the process tree is
 killed by PID parentage. Console output is tailed on the page; History lists every call, including ones made from the
 terminal (`results/calls.jsonl`, written by `bench_fit.py` itself; console text in `results/calls/<id>.log`).
 `--bench-config FILE` chooses the models config the launched runs use (not settable from the browser).
@@ -493,6 +506,37 @@ Safety checks: loopback bind and Host check; a random startup token (only from `
 `X-Bench-Token`; JSON content type; a matching Origin if one is sent; no CORS headers; arguments are checked against
 an allow-list of flags and by bench_fit's own parser, model/test names must exist, sampling values must be in range; the child is started from an argv
 list (never a shell) with `--viz on --color never --no-keys`; refused while another call or port 8090 is busy.
+
+## Run queue (CONTROL > Queue)
+Needs `run-dashboard.cmd --control`. Benchmark runs can be queued; the dashboard starts them one at a time. A queue
+item is a bench_fit argument list (the same flags the Launch page accepts), a note, a time limit in minutes (default
+90, 1 to 1440) and an optional free-RAM override.
+- The page shows the running item (models, context, tests, flags, elapsed time, current module), the waiting items in
+  order, and the finished items with their outcome: ok, failed, timed out, cancelled, skipped, interrupted.
+- Waiting items can be edited, moved up, down or to the top, duplicated and removed. The running item can be
+  cancelled (the queue carries on). The whole queue can be paused (the current item finishes, nothing new starts) and
+  resumed. Finished items can be cleared.
+- Before each start the runner waits until ports 8090 and 18080 are free, no llama-server is using port 8090 (a server
+  of your own on another port is ignored), and free RAM is at least the threshold (default 13 GB). It retries every
+  15 seconds for 5 minutes, then marks the item skipped with the reasons and goes on. If the check itself cannot run,
+  the queue pauses and says why. It never stops a process it did not start.
+- There is a 45 second settle gap between items. An item over its time limit is stopped and recorded as timed out. A
+  model that fails to load is retried once after 90 seconds. Every item runs with `--rerun always` and `--viz off`
+  unless it says otherwise, and the full command is stored with the result.
+- Settings (on the page): free RAM threshold, settle gap, wait times, default time limit, and how many finished items
+  to keep (default 200).
+- The queue is stored in `.run-queue.json` next to the scripts (not tracked by git). It starts paused the first time.
+  After a dashboard restart, waiting items are kept, an item that was running is never started again (it is recorded
+  as interrupted, or watched until it ends if its process is still alive), and the queue comes back paused. A damaged
+  queue file starts nothing: the page shows the problem and a "Reset queue" button.
+- Launch page: "Add to queue" queues the command instead of running it. While the queue is active "Run" is refused
+  and the page offers "Add to front of queue".
+- From another device the queue is read-only until unlocked with the password, and argument lists and notes are
+  hidden until then.
+- API: `GET /api/queue`; `POST /api/control/queue/add|edit|remove|move|duplicate|clear-finished|pause|resume|cancel|settings|reset`
+  with the same token and unlock rules as the other control actions. `add` takes `args`, `note`, `time_limit_min`,
+  `min_free_ram_gb`, `front` and `added_by` ("user" or "agent").
+- Not in the queue yet: tune runs, runs at a set clock time, parallel runs.
 
 ## Developing
 The build process is in `CLAUDE.md` and `.claude/skills/lean-build/SKILL.md`. `devtools/select_tests.py <changed files>` picks the
