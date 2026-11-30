@@ -22,7 +22,7 @@ Between builds, write a short state file (what is live, what is built and waitin
 
 A brief has six parts and nothing else. If a part would be long, the unit is too big: split it.
 
-1. **Setup.** One line: "First read `.claude/agents/<role>.md` and follow it. Aim to finish in under N tool calls." Working directory. While the tree is uncommitted (see CLAUDE.md): "edit in place, no branch, no commit". Once it is committed: the worktree, the base commit to confirm, the branch to create, the commit trailer.
+1. **Setup.** One line: "First read `.claude/agents/<role>.md` and follow it. Aim to finish in under N tool calls." The worktree (`c:\Users\slide\dev\llm-bench-wt\<unit>`, made by the main session with `git worktree add -b unit/<name> <path> develop`), the head commit to confirm, the commit trailer, and "never push, never switch branch, no stash, never touch the live checkout".
 2. **The change.** What to build, with each file and the line range to read. Name the existing pattern to copy and where it is.
 3. **Do not.** No whole large files (name them), no README, no screenshots, no full self-tests, no browser checks, no tidying, and the files another unit or session is changing right now.
 4. **Tests.** The exact command from the selector. Each new behaviour gets a self-test check seen failing first. The lock rule: wait and retry if held, never remove a lock you did not make.
