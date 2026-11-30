@@ -3157,8 +3157,24 @@ def selftest_chat_faults():
                 fails.append(f"{case}: {type(e).__name__}: {e}")
                 continue
             nf = sum(1 for s in sent if s[0] == lv and s[2])
-            chk(out.get(pre + "partial") is True and "HTTP 500" in str(out.get(pre + "error")),
-                f"{case}: partial with the error text ({out.get(pre + 'partial')}, {out.get(pre + 'error')})")
+            ek = pre + ("partial_error" if loop == "scan" else "error")     # a kept scan pass is not a scan_error
+            chk(out.get(pre + "partial") is True and "HTTP 500" in str(out.get(ek)) and "scan_error" not in out,
+                f"{case}: partial with the error text ({out.get(pre + 'partial')}, {out.get(ek)}, scan_error {out.get('scan_error')})")
+            tk = "scan_turns" if loop == "scan" else "scanplus_l2_turns"
+            chk(out.get(tk) == at - 1, f"{case}: {tk} {out.get(tk)}, want the {at - 1} completed turns")
+            if loop == "scan" and at == 5 and not forced_too:     # module status, by the code path run_modules uses
+                global KEYS, REC
+                import contextlib, io
+                saved_kr = (KEYS, REC)
+                try:
+                    KEYS, REC = Keys(lambda: None, say=lambda s: None), recorder.NullRecorder()
+                    for res, want in ((out, "ok"), ({"scan_found": 1, "scan_error": "refusing non-loopback target"}, "error: refusing")):
+                        st = {"scan": "not run"}
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            run_modules([("scan", lambda res=res: dict(res))], {}, st, {}, [])
+                        chk(st["scan"].startswith(want), f"{case}: module status {st['scan']!r}, want {want!r}")
+                finally:
+                    KEYS, REC = saved_kr
             chk(nf == (1 if at > 1 else 0), f"{case}: {nf} forced-final requests")
             ans = out.get("scan_answer", "") if loop == "scan" else out.get("scanplus_answer", "").split("L2: ")[-1].split(" | ")[0]
             want = at > 1 and not forced_too
@@ -3199,7 +3215,7 @@ def selftest_chat_faults():
             except Exception as e:
                 fails.append(f"{loop} truncated calls: {type(e).__name__}: {e}")
         chk(k in HIST_COLS, f"history.csv has {k}")
-    chk({"scan_partial", "scan_error", "scanplus_l2_partial", "scanplus_l2_error"} <= set(HIST_COLS), "history.csv has the partial columns")
+    chk({"scan_partial", "scan_partial_error", "scanplus_l2_partial", "scanplus_l2_error"} <= set(HIST_COLS), "history.csv has the partial columns")
     return fails
 
 def run_selftests(which):
@@ -3742,7 +3758,7 @@ HIST_COLS += ["tools_lenient"] + [f"{s}_{k}_lenient" for s in ("sast", "sqli", "
 HIST_COLS += ["force_json"]
 HIST_COLS += ["agent_score_lenient"]
 HIST_COLS += ["hard_no_canary"]
-HIST_COLS += ["scan_partial", "scan_error"] + scanplus_test.HIST_FIELDS_V3
+HIST_COLS += ["scan_partial", "scan_partial_error"] + scanplus_test.HIST_FIELDS_V3
 HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_truncated", "scanplus_calls_truncated"]
 
 def append_history(row):

@@ -430,11 +430,11 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
             if final and rep:
                 rep.scan_turn(turns, [], True)
         row = score(final, tools)
-        row.update({"scan_max_turns": max_turns, "scan_forced_final": bool(forced and final), "scan_turns": turns, "scan_calls": calls, "scan_invalid": invalid, "scan_calls_truncated": truncated,
+        row.update({"scan_max_turns": max_turns, "scan_forced_final": bool(forced and final), "scan_turns": turns - 1 if perr else turns, "scan_calls": calls, "scan_invalid": invalid, "scan_calls_truncated": truncated,
                     "scan_s": round(time.time() - t0, 1), "scan_answer": (final or "").strip()[:300],
                     "scan_finished": bool(final), "scan_partial": bool(perr)})
-        if perr:
-            row["scan_error"] = perr
+        if perr:    # kept and scored: a finished (partial) run, so not scan_error, which marks the module as an error
+            row["scan_partial_error"] = perr
         if rep:
             rep.scan_result(row)
         return row

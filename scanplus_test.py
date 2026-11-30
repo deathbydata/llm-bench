@@ -900,7 +900,7 @@ def _one_pass(cfg, ctx, level, chat, msg_of, parse_args, max_turns, rep, guard):
             if f and final:
                 f(turns, [], True)
         p = score(final, tools)
-        p.update({"turns": turns, "calls": calls, "invalid": invalid, "calls_truncated": truncated, "compactions": comp, "ports": list(ports),
+        p.update({"turns": turns - 1 if perr else turns, "calls": calls, "invalid": invalid, "calls_truncated": truncated, "compactions": comp, "ports": list(ports),
                   "s": round(time.time() - t0, 1), "answer": (final or "").strip()[:300],
                   "max_turns": max_turns, "forced_final": bool(forced and final), "forced_error": forced_err,
                   "partial": bool(perr)})
