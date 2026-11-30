@@ -75,7 +75,10 @@ button.btn:disabled { opacity: .45; cursor: default; }
 button.btn.primary { background: #16201D; color: var(--bright); border-color: var(--accent); }
 nav button:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible, th:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* ---- tables */
-.tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+.tablewrap { overflow-x: auto; max-width: 100%; scrollbar-gutter: stable; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+/* Runs: a bounded box so the horizontal scrollbar is always on screen (not at the bottom of a very tall table); sticky header works inside it */
+.tablewrap.runs-wrap { overflow: auto; max-height: calc(100vh - 150px); min-height: 160px; }
+.tablewrap.runs-wrap th { min-width: 7em; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { padding: 5px 9px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
 td.num, th.num, td.mono { font-family: var(--mono); font-size: 13px; }
