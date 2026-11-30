@@ -8,7 +8,7 @@ page (start / stop one benchmark call, see the README) and the model-profile edi
 only thing the dashboard itself writes is a model's "sampling" / "system_prefix" in the models config, the launched
 call writes the results.
 """
-import argparse, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
+import argparse, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -380,11 +380,34 @@ KNOWN_MODULE_SET = set(MODULE_ORDER)
 class Memo:
     """A small thread-safe cache of computed answers (bytes), bounded; the oldest entry goes first."""
     def __init__(self, size=16):
-        self.size, self._d, self._lock = size, {}, threading.Lock()
+        self.size, self._d, self._lock, self._busy = size, {}, threading.Lock(), {}
 
     def get(self, key):
         with self._lock:
             return self._d.get(key)
+
+    def claim(self, key, wait=60):
+        """(body, owner).  A cached body: (body, False).  Nobody computing this key: (None, True), the caller computes and then
+        calls release(key).  Someone else computing it: wait for them (at most `wait` s) and take their answer; if they failed
+        (nothing cached) the next waiter becomes the owner.  After a timeout: (None, False), compute without owning."""
+        end = time.time() + wait
+        while True:
+            with self._lock:
+                v = self._d.get(key)
+                if v is not None:
+                    return v, False
+                ev = self._busy.get(key)
+                if ev is None:
+                    self._busy[key] = threading.Event()
+                    return None, True
+            if not ev.wait(max(0.0, end - time.time())) and time.time() >= end:
+                return None, False
+
+    def release(self, key):
+        with self._lock:
+            ev = self._busy.pop(key, None)
+        if ev:
+            ev.set()
 
     def put(self, key, value):
         with self._lock:
@@ -418,27 +441,62 @@ class Results:
             pass
         return names
 
-    def sig(self):
-        """A cheap signature of everything a derived answer reads: every file of the results folder and of live/ (name,
-        mtime, size) and scoring.json.  It changes when a run is added, deleted, restored, re-scored or recorded further."""
-        out = []
-        for d in (self.folder, os.path.join(self.folder, "live")):
+    def live_refs(self):
+        """The recording ids (live/<id>.jsonl) that result rows name in live_file: the only recordings a derived answer reads
+        (run_start_of, run_stats, _cases_of and live_events all look a recording up through a row's live_file)."""
+        refs = set()
+        for name, path in self._listing().items():
+            if not name.endswith(".json") or not STAMP_RE.match(name[:-5]):
+                continue
             try:
-                with os.scandir(d) as it:
-                    for e in it:
-                        if e.is_file(follow_symlinks=False):
-                            st = e.stat(follow_symlinks=False)
-                            out.append((e.path, st.st_mtime_ns, st.st_size))
+                st = os.stat(path)
             except OSError:
-                pass
+                continue
+            with self._lock:
+                c = self._cache.get(path)
+                if c and c[0] == (st.st_mtime_ns, st.st_size):
+                    data = c[1]
+                else:
+                    try:
+                        with open(path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                    except (OSError, ValueError):
+                        data = None
+                    self._cache[path] = ((st.st_mtime_ns, st.st_size), data)
+            for row in (data.get("rows") if isinstance(data, dict) and isinstance(data.get("rows"), list) else []):
+                lf = row.get("live_file") if isinstance(row, dict) else None
+                if isinstance(lf, str) and lf.endswith(".jsonl"):
+                    refs.add(os.path.basename(lf)[:-6])
+        return refs
+
+    def sig(self):
+        """A cheap signature of everything a derived answer reads, as a hex digest: every file of the results folder (name,
+        mtime, size), scoring.json, and each recording a result row points to (live/<id>.jsonl: name, mtime, size, or absent).
+        Recordings no row names (a run in progress) are not read by any cached route, so they do not change it.  It changes
+        when a run is added, deleted, restored, re-scored, or a recording a row uses changes or appears."""
+        out = []
+        try:
+            with os.scandir(self.folder) as it:
+                for e in it:
+                    if e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        out.append((e.path, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
         try:
             import scores
             st = os.stat(self.scoring_file or scores.SCORING_FILE)
             out.append(("scoring", st.st_mtime_ns, st.st_size))
         except OSError:
             pass
-        out.sort()
-        return hash(tuple(out))
+        for fid in self.live_refs():
+            try:
+                st = os.stat(os.path.join(self.folder, "live", fid + ".jsonl"), follow_symlinks=False)
+                out.append(("live:" + fid, st.st_mtime_ns, st.st_size))
+            except (OSError, ValueError):
+                out.append(("live:" + fid, None, None))
+        out.sort(key=repr)
+        return hashlib.sha1(repr(out).encode("utf-8", "replace")).hexdigest()
 
     def snapshot(self):
         """Return (rows, index) where index maps row id -> dict(kind -> path)."""
@@ -2622,17 +2680,22 @@ def make_handler(results, ctl, lan=False, auth=None):
         def _json(self, obj, code=200, head=False, extra=None):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             memo = self.__dict__.pop("_memo", None)
-            if memo and code == 200:
-                memo[0].put(memo[1], body)
+            if memo:
+                try:
+                    if code == 200:
+                        memo[0].put(memo[1], body)
+                finally:
+                    memo[0].release(memo[1])
             self._send(code, body, "application/json; charset=utf-8", head, extra)
 
         def _cached(self, name, key, head):
             """Answer from the derived-results cache (True), or arm _json to store the answer it is about to send (False).
             The signature is read before computing, so a change during the computation just leaves a stale-keyed entry."""
             full = (name, key, results.sig())
-            body = results.memo.get(full)
+            body, owner = results.memo.claim(full)
             if body is None:
-                self._memo = (results.memo, full)
+                if owner:
+                    self._memo = (results.memo, full)
                 return False
             self._send(200, body, "application/json; charset=utf-8", head)
             return True
@@ -2896,11 +2959,23 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json(d, 200, head)
             return self._json({"error": "not found"}, 404, head)
 
+        def _memo_abandon(self):
+            """An answer that was claimed but never sent (a raised error): let a waiting request compute it instead."""
+            memo = self.__dict__.pop("_memo", None)
+            if memo:
+                memo[0].release(memo[1])
+
         def do_GET(self):
-            self._handle(False)
+            try:
+                self._handle(False)
+            finally:
+                self._memo_abandon()
 
         def do_HEAD(self):
-            self._handle(True)
+            try:
+                self._handle(True)
+            finally:
+                self._memo_abandon()
 
         def _deny(self):
             self._json({"error": "read-only"}, 405)
@@ -5174,6 +5249,65 @@ def selftest_cache(ok, tmp0):
         ok(c == 200 and d["removed"] and runs() == 2 and raw("/api/runs") != before and len(json.loads(raw("/api/configs")[1])["configs"]) == 2, "cache: a deleted run leaves every derived answer")
         c, r = raw("/api/control/restore-runs", {"trash_ids": d["trash_ids"]})
         ok(c == 200 and runs() == 3 and len(json.loads(raw("/api/configs")[1])["configs"]) == 3, "cache: a restored run is back in every derived answer")
+        # recordings: only those a result row names are read by a cached route, so a growing unreferenced one changes nothing
+        os.makedirs(os.path.join(tmp, "live"), exist_ok=True)
+        lp = lambda n: os.path.join(tmp, "live", n + ".jsonl")
+        def append(n, ev):
+            with open(lp(n), "a", encoding="utf-8") as f:
+                f.write(json.dumps(ev) + "\n")
+        append("busy1", {"ev": "run_start", "t": 0})
+        put("20260104-100000", [row("2026-01-04T10:00:00", "m4", 4096, live_file="live/ref1.jsonl")])
+        time.sleep(0.05)
+        warm = {r: raw(r) for r in routes}
+        ok(all(c == 200 for c, _b in warm.values()) and all(raw(r) == warm[r] for r in routes), "cache: warm again after adding a run that names a recording")
+        for i in range(3):
+            append("busy1", {"ev": "request", "id": i, "module": "tools", "label": f"tools {i + 1}"})
+        append("busy2", {"ev": "run_start", "t": 0})
+        ok(all(raw(r) == warm[r] for r in routes), "cache: appending to a recording no row names, and adding another, change no cached route")
+        os.remove(lp("busy2"))
+        ok(all(raw(r) == warm[r] for r in routes), "cache: removing a recording no row names changes no cached route")
+        ok(json.loads(raw("/api/configs")[1])["recorded"] == 0, "cache: the named recording does not exist yet")
+        append("ref1", {"ev": "run_start", "t": 0})
+        ok(raw("/api/runs") != warm["/api/runs"] and raw("/api/configs") != warm["/api/configs"] and json.loads(raw("/api/configs")[1])["recorded"] == 1,
+           "cache: a recording a row names appearing changes the answers")
+        w2 = {r: raw(r) for r in routes}
+        append("ref1", {"ev": "request", "id": 1, "module": "tools", "label": "tools 1"})
+        append("ref1", {"ev": "response", "id": 1, "gen_tokens": 7, "prompt_tokens": 3, "wall_s": 1.5})
+        append("ref1", {"ev": "module_end", "module": "tools", "seconds": 12.5})
+        ok(raw("/api/runs") != w2["/api/runs"] and raw("/api/configs") != w2["/api/configs"], "cache: appending to a recording a row names changes the answers that read it")
+        w3 = raw("/api/runs")
+        os.remove(lp("ref1"))
+        ok(raw("/api/runs") != w3 and json.loads(raw("/api/configs")[1])["recorded"] == 0, "cache: a named recording removed changes the answers")
+        S = Results(tmp)
+        s1 = S.sig()
+        ok(len(s1) == 40 and all(ch in "0123456789abcdef" for ch in s1) and S.sig() == s1, "cache: the signature is a stable sha1 hex digest")
+        # one compute for two simultaneous cold requests; a failing owner hands over to the waiter
+        mm, calls = Memo(4), []
+        def work(fail=False):
+            body, own = mm.claim("k")
+            if body is None:
+                try:
+                    calls.append(1)
+                    time.sleep(0.3)
+                    if fail:
+                        raise RuntimeError("boom")
+                    mm.put("k", b"answer")
+                except RuntimeError:
+                    pass
+                finally:
+                    if own:
+                        mm.release("k")
+        ts = [threading.Thread(target=work) for _ in range(2)]
+        [t.start() for t in ts]
+        [t.join(10) for t in ts]
+        ok(len(calls) == 1 and mm.get("k") == b"answer", "cache: two simultaneous cold requests for one key compute once")
+        mm, calls = Memo(4), []
+        ts = [threading.Thread(target=work, args=(True,)), threading.Thread(target=work)]
+        ts[0].start()
+        time.sleep(0.1)
+        ts[1].start()
+        [t.join(10) for t in ts]
+        ok(len(calls) == 2 and mm.get("k") == b"answer" and not mm._busy, "cache: a failing owner does not deadlock the waiter, which computes itself")
         R = Results(tmp)
         sp = os.path.join(tmp0, "scoring-cache.json")
         R.scoring_file = sp

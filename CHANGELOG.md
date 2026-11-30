@@ -28,7 +28,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Fixed
 
-- Dashboard: slow Model performance, Leaderboard and Launch data are cached
+- Dashboard: slow Model performance, Leaderboard and Launch data are cached, including while a run is recording
 
 ## 0.5.0 - 2026-11-30
 
