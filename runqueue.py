@@ -5,9 +5,14 @@ Standalone: every outside effect is injected, so the dashboard (a later unit) wi
 Public interface
 ----------------
 RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None, poll=None,
-         outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None, kill_pid=None, tick_s=1.0)
+         outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None, kill_pid=None, tick_s=1.0,
+         mono=time.monotonic)
 
-  path               the JSON store (the dashboard uses a git-ignored `.run-queue.json` at the repo root).
+  path               the JSON store (the dashboard uses a git-ignored `.run-queue.json` at the repo root).  A file
+                     over 5 MB, or one that does not parse (deep nesting included), loads as broken.
+                     Lock file: `path + ".lock"` is held with an exclusive OS lock (msvcrt / fcntl) for the object's
+                     life, until close().  If another object or process holds it, the queue is broken ("another
+                     dashboard is using this queue file"), paused, and never spawns or writes the file.
   spawn(item)        -> handle.  Starts the item's run; called inside `with slot_lock:`.  The runner reads the optional
                      handle attributes pid, call_id, argv (or args) and proc_created.  The item passed is a copy whose
                      `args` are exactly as stored; the runner adds nothing.
@@ -15,12 +20,19 @@ RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions
   busy()             -> bool: another call (a manual launch) holds the process slot.  Re-checked inside slot_lock.
   slot_lock          the lock manual launches also take; a manual launch must refuse while `holds_slot()` is true.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
-                     `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM).
+                     `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM;
+                     it raises when the process query fails or times out).  A precondition function that raises is a
+                     check error, not an unmet condition: the queue pauses itself, puts the reason in
+                     state()["paused_reason"] (cleared by resume()), and the item stays waiting.
   kill(handle)       kills the process tree of the runner's own child (default: taskkill /T /F on handle.pid).
   poll(handle)       -> None while running, else the exit code (default: handle.poll()).
   outcome(item, handle) -> (state, error, load_failure) once the child ended; state is one of FINISHED.  For an item
                      adopted after a restart it is called with handle None and may return None ("cannot tell").
-  clock(), sleep(s)  all time goes through these, so tests run on a fake clock.
+  clock(), sleep(s)  all time goes through these (and mono), so tests run on a fake clock.  clock() is wall time and is
+                     used only for stored timestamps (added_t, started_t, ended_t).
+  mono()             monotonic time for durations: the time limit, the settle gap, the precondition wait and the
+                     load-retry wait.  After a restart there is no monotonic history, so an adopted item's time limit
+                     is worked out once, at adoption, from its started_t by wall clock.
   pid_alive(pid, created), proc_created(pid), kill_pid(pid)
                      process identity checks and the pid-tree kill used only for an adopted item (defaults: ctypes
                      OpenProcess + GetProcessTimes, taskkill).
@@ -30,7 +42,9 @@ Operations (thread-safe; each returns the queue state dict or raises ValueError;
   added_by="user"), clear_finished(), pause(), resume(), cancel_running(), set_settings(req), reset().
   req fields for add: args (required), note, time_limit_min, min_free_ram_gb, added_by; edit: the same without added_by.
   move `to`: "top", "bottom", "up", "down" or an index among the waiting items.  edit/remove/move: waiting items only.
+  cancel_running() during the wait before a load-failure retry records that item cancelled.
 Runner: start() / stop() run tick() on a background thread every tick_s; tick() does one non-blocking step.
+  close() stops the runner and releases the lock file; the object is then broken and writes nothing more.
   holds_slot() is true while an item of the queue is starting or running (adopted ones included).
 """
 import copy
@@ -61,6 +75,8 @@ PRECHECK_RETRY_S = 15
 BENCH_PORT = 8090
 BLOCK_PORTS = (8090, 18080)
 VERSION = 1
+MAX_FILE_BYTES = 5 * 2 ** 20
+LOCK_HELD = "another dashboard is using this queue file"
 
 
 def _num(v, lo, hi, name, integer=False):
@@ -118,6 +134,10 @@ def _check_stored(it, i):
     _num(att, 0, 1000, f"item {i} attempts", integer=True)
     if it.get("pid") is not None:
         _num(it["pid"], 0, 2 ** 32, f"item {i} pid", integer=True)
+    for k in ("added_t", "started_t", "ended_t", "proc_created"):
+        v = it.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != v):
+            raise ValueError(f"item {i} {k} must be a number or null")
     out = {k: it.get(k) for k in ITEM_KEYS}
     out.update(note=note, attempts=att)
     return out
@@ -275,10 +295,11 @@ def real_preconditions(item):
         except OSError as e:
             reasons.append(f"could not check port {p}: {e}")
     try:
-        for pid, _ in llama_servers_on_port(BENCH_PORT):
-            reasons.append(f"a llama-server (pid {pid}) is set to port {BENCH_PORT}")
-    except Exception as e:
-        reasons.append(f"could not check for llama-server processes: {e}")
+        servers = llama_servers_on_port(BENCH_PORT)
+    except Exception as e:                 # a check error, not an unmet condition: the queue pauses itself
+        raise OSError(f"could not check for llama-server processes: {e}") from e
+    for pid, _ in servers:
+        reasons.append(f"a llama-server (pid {pid}) is set to port {BENCH_PORT}")
     need = item.get("min_free_ram_gb")
     need = SETTINGS_DEFAULT["min_free_ram_gb"] if need is None else need
     try:
@@ -294,8 +315,9 @@ def real_preconditions(item):
 class RunQueue:
     def __init__(self, path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None,
                  poll=None, outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None,
-                 kill_pid=None, tick_s=1.0):
+                 kill_pid=None, tick_s=1.0, mono=time.monotonic):
         self.path = os.path.abspath(path)
+        self._mono = mono
         self._spawn = spawn
         self._validate = validate or (lambda args: None)
         self._busy = busy or (lambda: False)
@@ -315,11 +337,57 @@ class RunQueue:
         self._seq = 0
         self.broken = None
         self.last_error = None
+        self.paused_reason = None
+        self._dirty = False
+        self._lockf = None
         self._clear_run()
         self._not_before = 0.0
         self._retry_id = None
         self._wait = None
-        self._data = self._load()
+        why = self._take_lock()
+        if why:
+            self.broken = why
+            self._data = self._fresh()
+        else:
+            self._data = self._load()
+
+    def _take_lock(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            f = open(self.path + ".lock", "a+b")
+        except OSError as e:
+            return f"cannot open the queue lock file: {e}"
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return LOCK_HELD
+        self._lockf = f
+        return None
+
+    def close(self):
+        """Stop the runner and release the lock file; the object is broken afterwards and writes nothing more."""
+        self.stop()
+        with self._lock:
+            f, self._lockf = self._lockf, None
+            if f is None:
+                return
+            if not self.broken:
+                self.broken = "this queue object was closed"
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        f.close()
 
     def _clear_run(self):
         self._cur, self._handle, self._adopted, self._deadline = None, None, False, None
@@ -332,15 +400,18 @@ class RunQueue:
     def _load(self):
         try:
             with open(self.path, "rb") as f:
-                raw = f.read()
+                raw = f.read(MAX_FILE_BYTES + 1)
         except FileNotFoundError:
             return self._fresh()
         except OSError as e:
             self.broken = f"cannot read the queue file: {e}"
             return self._fresh()
+        if len(raw) > MAX_FILE_BYTES:
+            self.broken = "the queue file is larger than 5 MB"
+            return self._fresh()
         try:
             data = _parse(raw)
-        except ValueError as e:
+        except Exception as e:                 # RecursionError from deep nesting included
             self.broken = f"the queue file is corrupt or of the wrong shape: {e}"
             self._keep_aside(raw)
             return self._fresh()
@@ -353,6 +424,10 @@ class RunQueue:
             if self._cur is None and it["state"] == "running" and self._alive(it.get("pid"), it.get("proc_created")):
                 self._cur, self._adopted = it["id"], True
                 it["reason"] = "adopted after a restart: waiting for its process to end"
+                left = it["time_limit_min"] * 60          # no monotonic history: take the limit from started_t once
+                if it.get("started_t") is not None:
+                    left = it["started_t"] + left - now
+                self._deadline = self._mono() + left
             else:
                 it.update(state="interrupted", ended_t=now, reason=f"the queue restarted while this item was {it['state']}")
         if changed:
@@ -380,6 +455,8 @@ class RunQueue:
             self.last_error = f"could not keep the broken file aside: {e}"
 
     def _save(self, data):
+        if self._lockf is None:
+            raise OSError("the queue lock file is not held; not writing")
         folder = os.path.dirname(self.path)
         os.makedirs(folder, exist_ok=True)
         self._seq += 1
@@ -413,6 +490,7 @@ class RunQueue:
             data["items"] = [it for it in data["items"] if it["id"] not in drop]
         self._save(data)
         self._data = data
+        self._dirty = False
 
     # -------------------------------------------------- operations
     def state(self):
@@ -421,7 +499,7 @@ class RunQueue:
             return {"path": self.path, "broken": self.broken, "paused": bool(d["settings"]["paused"] or self.broken),
                     "settings": dict(d["settings"]), "items": copy.deepcopy(d["items"]), "current": self._cur,
                     "adopted": self._adopted, "holds_slot": self._cur is not None, "waiting_on": copy.deepcopy(self._wait),
-                    "not_before": self._not_before, "last_error": self.last_error,
+                    "not_before": self._not_before, "last_error": self.last_error, "paused_reason": self.paused_reason,
                     "runner_alive": bool(self._thread and self._thread.is_alive())}
 
     list = state
@@ -541,29 +619,52 @@ class RunQueue:
             if self.broken:
                 return self.state()
             self._wait = None
-            return self._edit(lambda d: d["settings"].update(paused=True))
+            st = self._edit(lambda d: d["settings"].update(paused=True))
+            self.paused_reason = st["paused_reason"] = None
+            return st
 
     def resume(self):
-        return self._edit(lambda d: d["settings"].update(paused=False))
+        with self._lock:
+            st = self._edit(lambda d: d["settings"].update(paused=False))
+            self.paused_reason = st["paused_reason"] = None
+            return st
 
     def set_settings(self, req):
         s = check_settings(req)
-        return self._edit(lambda d: d["settings"].update(s))
+        with self._lock:
+            st = self._edit(lambda d: d["settings"].update(s))
+            if s.get("paused") is False:
+                self.paused_reason = st["paused_reason"] = None
+            return st
 
     def reset(self):
         """The only way out of a broken file: write a new empty, paused queue (the bad file was kept aside on load)."""
         with self._lock:
+            if self._lockf is None:
+                raise ValueError(f"{self.broken or 'the queue lock file is not held'}; the queue file is left alone")
+            if os.path.isdir(self.path):
+                raise ValueError(f"the queue path {self.path} is a folder, not a file; move it away first")
             if self._cur is not None:
                 raise ValueError("an item of the queue is running; cancel it first")
             d = self._fresh()
             self._save(d)
             self._data, self.broken, self._wait, self._retry_id, self._not_before = d, None, None, None, 0.0
+            self.paused_reason, self._dirty = None, False
             return self.state()
 
     def cancel_running(self):
         with self._lock:
             if self._cur is None:
-                raise ValueError("no queue item is running")
+                rid = self._retry_id
+                w = _find(self._data, rid) if rid is not None else None
+                if w is None or w["state"] != "waiting":
+                    raise ValueError("no queue item is running")
+                d = copy.deepcopy(self._data)        # waiting to retry after a load failure: cancel it there
+                _find(d, rid).update(state="cancelled", reason="cancelled by request while waiting to retry",
+                                     ended_t=self._clock())
+                self._commit(d)
+                self._retry_id = None
+                return self.state()
             self._cancel = True
             h, adopted = self._handle, self._adopted
             it = copy.deepcopy(_find(self._data, self._cur)) or {}
@@ -578,9 +679,9 @@ class RunQueue:
     # -------------------------------------------------- runner
     def start(self):
         with self._lock:
+            self._stop_ev.clear()                 # a runner left over from a timed-out stop() carries on
             if self._thread and self._thread.is_alive():
                 return
-            self._stop_ev.clear()
             self._thread = threading.Thread(target=self._loop, name="runqueue", daemon=True)
             self._thread.start()
 
@@ -592,7 +693,12 @@ class RunQueue:
             t.join(timeout)
 
     def _loop(self):
-        while not self._stop_ev.is_set():
+        while True:
+            with self._lock:                      # decided under the lock start() takes: exactly one runner
+                if self._stop_ev.is_set():
+                    if self._thread is threading.current_thread():
+                        self._thread = None
+                    return
             self.tick()
             self._sleep(self.tick_s)
 
@@ -601,6 +707,12 @@ class RunQueue:
         if not self._tick_lock.acquire(blocking=False):
             return False
         try:
+            if self._dirty and self._lockf is not None:      # an earlier save failed: try it again
+                with self._lock:
+                    try:
+                        self._commit(self._data)
+                    except OSError as e:
+                        self.last_error = f"could not save the queue (will retry): {e}"
             if self._cur is not None:
                 self._watch()
             else:
@@ -654,8 +766,18 @@ class RunQueue:
             if self._retry_id == iid:
                 self._retry_id = None
 
+    def _self_pause(self, msg):
+        with self._lock:
+            self._wait, self.paused_reason = None, msg
+            d = copy.deepcopy(self._data)
+            d["settings"]["paused"] = True
+            try:
+                self._commit(d)
+            except OSError as e:
+                self._data, self._dirty, self.last_error = d, True, f"could not save the pause: {e}"
+
     def _maybe_start(self):
-        now = self._clock()
+        now = self._mono()
         with self._lock:
             why = self._gate(now)
             if why:
@@ -680,14 +802,15 @@ class RunQueue:
         try:
             _check_args_shape(it["args"])
             self._validate(list(it["args"]))
-        except ValueError as e:
+        except Exception as e:
             self._finish_skip(it["id"], f"arguments no longer valid: {e}")
             return
         probe = dict(it, min_free_ram_gb=s["min_free_ram_gb"] if it.get("min_free_ram_gb") is None else it["min_free_ram_gb"])
         try:
             reasons = [str(r) for r in (self._pre(probe) or [])]
-        except Exception as e:
-            reasons = [f"precondition check raised: {e}"]
+        except Exception as e:                    # a check error, not an unmet condition: pause, skip nothing
+            self._self_pause(f"paused: the precondition check failed: {e}")
+            return
         if reasons:
             with self._lock:
                 w = self._wait if self._wait and self._wait["id"] == it["id"] else {"id": it["id"], "since": now}
@@ -706,11 +829,11 @@ class RunQueue:
             with self._lock:
                 self._wait = None
                 cur = _find(self._data, it["id"])
-                if self._gate(self._clock()) or cur is None or cur["state"] != "waiting" or cur["args"] != it["args"]:
+                if self._gate(self._mono()) or cur is None or cur["state"] != "waiting" or cur["args"] != it["args"]:
                     return
                 d = copy.deepcopy(self._data)
                 x = _find(d, it["id"])
-                x.update(state="starting", attempts=(x.get("attempts") or 0) + 1, started_t=now, ended_t=None, pid=None,
+                x.update(state="starting", attempts=(x.get("attempts") or 0) + 1, started_t=self._clock(), ended_t=None, pid=None,
                          proc_created=None, argv=None, call_id=None, reason=None)
                 self._commit(d)                       # saved as starting before spawn: a crash cannot start it twice
                 self._clear_run()
@@ -718,6 +841,7 @@ class RunQueue:
                 if self._retry_id == x["id"]:
                     self._retry_id = None
                 item = copy.deepcopy(x)
+            m0 = self._mono()                         # the time limit counts from the spawn
             try:
                 h = self._spawn(item)
             except Exception as e:
@@ -737,7 +861,7 @@ class RunQueue:
             if x is not None:
                 x.update(state="running", pid=pid, proc_created=created, call_id=getattr(h, "call_id", None),
                          argv=[str(a) for a in argv] if isinstance(argv, (list, tuple)) else argv)
-            self._handle, self._deadline = h, now + item["time_limit_min"] * 60
+            self._handle, self._deadline = h, m0 + item["time_limit_min"] * 60
             cancel = self._cancel
             try:
                 self._commit(d)
@@ -747,7 +871,7 @@ class RunQueue:
             self._kill(h)
 
     def _watch(self):
-        now = self._clock()
+        now = self._mono()
         with self._lock:
             it = copy.deepcopy(_find(self._data, self._cur))
         if it is None:
@@ -755,10 +879,19 @@ class RunQueue:
                 self._clear_run()
             return
         if self._adopted:
-            if self._alive(it.get("pid"), it.get("proc_created")):
+            alive = self._alive(it.get("pid"), it.get("proc_created"))
+            if alive and not self._killed and self._deadline is not None and now >= self._deadline:
+                self._timed_out = True
+                self._kill_pid(it["pid"])             # verified alive just above; a raise is retried next tick
+                self._killed = True
+                alive = self._alive(it.get("pid"), it.get("proc_created"))
+            if alive:
                 return
             if self._cancel:
                 return self._end(("cancelled", "cancelled by request (adopted process)", False))
+            if self._timed_out:
+                return self._end(("timed_out", f"time limit of {it['time_limit_min']} min reached; killed (adopted process)",
+                                  False))
             r = self._safe_outcome(it, None)
             if r is None or r[2] or r[0] == "failed" and r[1] and r[1].startswith("outcome check raised"):
                 r = ("interrupted", "its process ended while the queue was restarting; outcome unknown", False)
@@ -766,11 +899,14 @@ class RunQueue:
         h = self._handle
         if h is None:
             return
-        rc = self._poll(h)
-        if rc is None and not self._killed and self._deadline is not None and now >= self._deadline:
-            self._timed_out = self._killed = True
-            self._kill(h)
+        if not self._killed and self._deadline is not None and now >= self._deadline:   # before polling
+            self._timed_out = True
+            self._kill(h)                             # a raise leaves _killed False: retried next tick
+            self._killed = True
+        try:
             rc = self._poll(h)
+        except Exception as e:                        # cannot tell: treat it as still running
+            self.last_error, rc = f"poll raised: {e}", None
         if rc is None:
             return
         if self._cancel:
@@ -786,7 +922,7 @@ class RunQueue:
 
     def _end(self, r, retry=False):
         state, err, _ = r
-        now = self._clock()
+        now, mnow = self._clock(), self._mono()
         with self._lock:
             s = self._data["settings"]
             d = copy.deepcopy(self._data)
@@ -799,13 +935,17 @@ class RunQueue:
                     _insert(d["items"], it, front=True)
                 else:
                     it.update(state=state, error=err, ended_t=now)
-            self._commit(d)                           # on a save error the item stays current and is retried next tick
+            try:
+                self._commit(d)
+            except OSError as e:                      # free the slot in memory anyway; tick() retries the save
+                self._data, self._dirty = d, True
+                self.last_error = f"could not save the ended item (will retry): {e}"
             iid = self._cur
             self._clear_run()
             if retry:
-                self._retry_id, self._not_before = iid, now + s["load_retry_wait_s"]
+                self._retry_id, self._not_before = iid, mnow + s["load_retry_wait_s"]
             else:
-                self._not_before = now + s["settle_s"]
+                self._not_before = mnow + s["settle_s"]
 
 
 # ---------------------------------------------------------------- self-test
@@ -848,9 +988,13 @@ def selftest():
             s.result = lambda item, h: ("ok", None, False)
             s.kw = kw
             envs.append(s)
+            s.open()
+
+        def open(s):
             s.q = RunQueue(s.path, s.spawn, **dict(dict(
                 busy=lambda: s.busy_v, preconditions=s.pre, kill=s.kill, outcome=lambda i, h: s.result(i, h),
-                validate=s.val, clock=lambda: s.t[0], sleep=lambda x: None, kill_pid=s.kpid), **kw))
+                validate=s.val, clock=lambda: s.t[0], mono=lambda: s.t[0], sleep=lambda x: None, kill_pid=s.kpid),
+                **s.kw))
 
         def val(s, args):
             if s.reject or "--bad" in args:
@@ -934,11 +1078,14 @@ def selftest():
                          ("unknown id", lambda: e.q.remove("nope"))]:
             chk(raises(fn), f"refused: {name}")
         chk(len(e.q.state()["items"]) == 2, "refused requests change nothing")
+        e.q.close()
         r = Env("basic").q
         it = next(i for i in r.state()["items"] if i["id"] == b)
         chk(it["added_by"] == "agent" and it["time_limit_min"] == 5 and it["min_free_ram_gb"] == 20 and it["state"] == "waiting"
             and r.state()["items"][0]["time_limit_min"] == 90 and r.state()["items"][0]["note"] == "first",
             "items survive a reload with their fields")
+        r.close()
+        e.open()
 
         # 2. one at a time, saved as starting before spawn, exact args, settle gap
         e.q.resume()
@@ -1102,41 +1249,52 @@ def selftest():
             good = f.read()
         wrong_item = json.loads(good)
         wrong_item["items"][0]["state"] = "bogus"
+        bad_time = json.loads(good)
+        bad_time["items"][0]["started_t"] = "yesterday"
+        deep = b'{"version": 1, "settings": {}, "items": ' + b"[" * 100000 + b"]" * 100000 + b"}"
         for name, raw in [("corrupt", b"{not json at all"), ("truncated", good[:len(good) // 2]),
                           ("wrong-shape", b'{"version": 1, "settings": {}, "items": "x"}'), ("list", b"[]"),
-                          ("bad-item", json.dumps(wrong_item).encode())]:
+                          ("bad-item", json.dumps(wrong_item).encode()), ("bad-time", json.dumps(bad_time).encode()),
+                          ("deep", deep)]:
             sub = "bad-" + name
             os.makedirs(os.path.join(root, sub))
             path = os.path.join(root, sub, "q.json")
             with open(path, "wb") as f:
                 f.write(raw)
-            bq = Env(sub)
+            try:
+                bq = Env(sub)
+            except Exception as ex2:
+                chk(False, f"{name}: loading raised {ex2!r:.100}")
+                continue
             st = bq.q.state()
             chk(st["broken"] and st["paused"], f"{name}: loads as broken and paused")
             chk(raises(bq.q.resume) and raises(lambda: bq.q.add({"args": []})) and raises(lambda: bq.q.set_settings({"paused": False})),
                 f"{name}: resume, add and settings are refused")
             bq.adv(1000)
             bq.q.pause()
-            Env(sub)
+            old = bq
+            bq.q.close()
+            bq = Env(sub)
             copies = [n for n in os.listdir(os.path.join(root, sub)) if n.startswith("q.json.corrupt-")]
             with open(path, "rb") as f:
                 same = f.read() == raw
             with open(os.path.join(root, sub, copies[0]) if copies else path, "rb") as f:
                 kept = f.read() == raw
-            chk(not bq.spawned and same and len(copies) == 1 and kept, f"{name}: nothing started, file kept, copied aside once")
+            chk(not old.spawned and same and len(copies) == 1 and kept, f"{name}: nothing started, file kept, copied aside once")
             bq.q.reset()
             with open(path, "rb") as f:
                 fresh = _parse(f.read())
             chk(not bq.q.state()["broken"] and bq.q.state()["paused"] and fresh["items"] == [], f"{name}: reset makes a new empty paused file")
 
         # 12. restart: items saved starting/running are never started again
-        def saved(sub, state, pid=None, created=None):
+        def saved(sub, state, pid=None, created=None, started=1.0):
             r = Env(sub)
             iid = r.add("r")
             r.add("next")
+            r.q.close()
             with open(r.path, encoding="utf-8") as f:
                 dd = json.load(f)
-            dd["items"][0].update(state=state, pid=pid, proc_created=created, attempts=1, started_t=1.0)
+            dd["items"][0].update(state=state, pid=pid, proc_created=created, attempts=1, started_t=started)
             dd["settings"]["paused"] = False
             with open(r.path, "w", encoding="utf-8") as f:
                 json.dump(dd, f)
@@ -1210,7 +1368,8 @@ def selftest():
         finally:
             os.fsync = real_fsync
         with open(aw.path, "rb") as f:
-            chk(f.read() == before and os.listdir(os.path.dirname(aw.path)) == ["q.json"] and len(aw.q.state()["items"]) == 1,
+            chk(f.read() == before and sorted(os.listdir(os.path.dirname(aw.path))) == ["q.json", "q.json.lock"]
+                and len(aw.q.state()["items"]) == 1,
                 "an interrupted write leaves the old file whole and no partial file")
         aw.q.resume()
         os.fsync = boom
@@ -1219,7 +1378,8 @@ def selftest():
         finally:
             os.fsync = real_fsync
         chk(not aw.spawned and aw.st(ai)["state"] == "waiting" and not aw.q.holds_slot()
-            and os.listdir(os.path.dirname(aw.path)) == ["q.json"], "if 'starting' cannot be saved, nothing is spawned")
+            and sorted(os.listdir(os.path.dirname(aw.path))) == ["q.json", "q.json.lock"],
+            "if 'starting' cannot be saved, nothing is spawned")
         aw.adv(1)
         chk(len(aw.spawned) == 1, "it starts once the save works")
 
@@ -1279,7 +1439,7 @@ def selftest():
         while time.time() < end and any(i["state"] not in FINISHED for i in tq.state()["items"]):
             time.sleep(0.02)
         stop.set()
-        tq.stop()
+        getattr(tq, "close", tq.stop)()
         for x in th:
             x.join(5)
         chk(not bad and nsp[0] == 6 and all(i["state"] == "ok" for i in tq.state()["items"]),
@@ -1302,12 +1462,252 @@ def selftest():
         me = process_created(os.getpid())
         chk(me and pid_alive(os.getpid(), me) and not pid_alive(os.getpid(), me + 1), "pid_alive checks pid and creation time")
 
+        # 16. fixes from the independent check; each block records its own failure so one cannot hide the rest
+        def t_lock():
+            l1 = Env("lock")
+            a1 = l1.add("m1")
+            with open(l1.path, "rb") as f:
+                before = f.read()
+            l2 = Env("lock")
+            st2 = l2.q.state()
+            l2.adv(100)
+            refused = raises(l2.q.resume) and raises(l2.q.reset) and raises(lambda: l2.q.add({"args": []}))
+            with open(l1.path, "rb") as f:
+                after = f.read()
+            chk(st2["broken"] and "another dashboard" in st2["broken"] and st2["paused"] and not l2.spawned and refused
+                and after == before, f"lock: a second object on the same file is broken and never writes: {st2['broken']}")
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import runqueue; "
+                    "print(runqueue.RunQueue(sys.argv[2], lambda i: None).broken)")
+            out = subprocess.run([sys.executable, "-c", code, os.path.dirname(os.path.abspath(__file__)), l1.path],
+                                 capture_output=True, text=True, timeout=60)
+            chk("another dashboard" in out.stdout, f"lock: another process is refused: {out.stdout.strip()} {out.stderr[-200:]}")
+            l1.q.close()
+            l2.q.close()
+            l3 = Env("lock")
+            chk(not l3.q.state()["broken"] and [i["id"] for i in l3.q.state()["items"]] == [a1],
+                "lock: after close() the next object takes the file")
+
+        def t_spawn_fail():
+            sf = Env("spawnfail")
+            sf.q.set_settings({"paused": False, "settle_s": 0})
+            j = sf.add("m1")
+
+            def failing(item):
+                os.fsync = boom
+                raise RuntimeError("spawn failed")
+            sf.q._spawn = failing
+            try:
+                sf.adv(0)
+            finally:
+                os.fsync = real_fsync
+            mem = sf.st(j)["state"] == "failed" and not sf.q.holds_slot()
+            sf.adv(1)
+            with open(sf.path, encoding="utf-8") as f:
+                disk = {i["id"]: i["state"] for i in json.load(f)["items"]}.get(j)
+            chk(mem and disk == "failed", f"spawn_fail_save: slot freed in memory, save retried later ({mem} {disk})")
+
+        def t_kill_retry():
+            kf = Env("killfail")
+            kf.q.set_settings({"paused": False})
+            j = kf.add("m1", time_limit_min=1)
+            kf.adv(0)
+            n = [0]
+
+            def flaky(h):
+                n[0] += 1
+                if n[0] == 1:
+                    raise OSError("taskkill failed")
+                kf.kill(h)
+            kf.q._kill = flaky
+            kf.adv(61)
+            first = kf.st(j)["state"] == "running" and not kf.kills
+            kf.adv(1)
+            chk(first and kf.kills == [kf.spawned[0]] and kf.st(j)["state"] == "timed_out",
+                "kill_retry: a kill that fails at the time limit is retried on the next tick")
+
+        def t_poll_raises():
+            pr = Env("pollraise")
+            pr.q.set_settings({"paused": False})
+            j = pr.add("m1", time_limit_min=1)
+            pr.adv(0)
+
+            def bad_poll(h):
+                raise OSError("poll failed")
+            pr.q._poll = bad_poll
+            pr.adv(61)
+            first = pr.kills == [pr.spawned[0]] and pr.st(j)["state"] == "running"
+            pr.q._poll = lambda h: h.poll()
+            pr.adv(1)
+            chk(first and pr.st(j)["state"] == "timed_out", "poll_raises: a raising poll still gets the time limit")
+
+        def t_validate_raises():
+            vr = Env("valraise")
+            vr.q.set_settings({"paused": False})
+            j = vr.add("m1")
+
+            def crash(args):
+                raise RuntimeError("validator crashed")
+            vr.q._validate = crash
+            vr.adv(0)
+            chk(vr.st(j)["state"] == "skipped" and "validator crashed" in (vr.st(j)["reason"] or "") and not vr.spawned,
+                "validate_raises: any exception from validate skips the item with the message")
+
+        def t_oversize():
+            os.makedirs(os.path.join(root, "big"))
+            with open(os.path.join(root, "big", "q.json"), "wb") as f:
+                f.write(b" " * (5 * 2 ** 20 + 1))
+            ov = Env("big")
+            st = ov.q.state()
+            ov.adv(10)
+            chk(st["broken"] and "5 MB" in st["broken"] and st["paused"] and not ov.spawned, f"oversize: a file over 5 MB is broken: {st['broken']}")
+
+        def t_restart_runner():
+            gate = threading.Event()
+
+            def slp(x):
+                gate.wait()
+                time.sleep(0.002)
+            os.makedirs(os.path.join(root, "restart"))
+            rq = RunQueue(os.path.join(root, "restart", "q.json"), lambda i: None, preconditions=lambda i: [], sleep=slp, tick_s=0)
+            try:
+                rq.start()
+                time.sleep(0.05)
+                rq.stop(timeout=0.05)
+                rq.start()
+                gate.set()
+                time.sleep(0.2)
+                n = sum(1 for x in threading.enumerate() if x.name == "runqueue" and x.is_alive())
+                chk(rq.state()["runner_alive"] and n == 1, f"restart_runner: start() after a timed-out stop() leaves one runner ({n})")
+            finally:
+                gate.set()
+                getattr(rq, "close", rq.stop)()
+
+        def t_mono():
+            m = [5000.0]
+            mo = Env("mono", mono=lambda: m[0])
+            mo.q.set_settings({"paused": False})
+            j = mo.add("m1", time_limit_min=1)
+            mo.add("m2")
+            mo.adv(0)
+            mo.adv(3600)
+            no_kill = not mo.kills and mo.st(j)["state"] == "running"
+            m[0] += 61
+            mo.adv(0)
+            chk(no_kill and mo.st(j)["state"] == "timed_out", "mono_limit: the time limit runs on mono, not wall-clock jumps")
+            mo.adv(1000)
+            gap = len(mo.spawned) == 1
+            m[0] += 45
+            mo.adv(0)
+            chk(gap and len(mo.spawned) == 2, "mono_settle: the settle gap runs on mono")
+
+        def t_adopted_limit():
+            p5 = child()
+            iid = saved("rs-limit", "running", p5.pid, process_created(p5.pid), started=1000.0 - 90 * 60 + 10)
+            r = Env("rs-limit")
+            r.q.resume()
+            r.adv(5)
+            early = not r.pid_kills and r.st(iid)["state"] == "running"
+            r.adv(6)
+            chk(early and r.pid_kills == [p5.pid] and r.st(iid)["state"] == "timed_out",
+                "adopted_limit: an adopted item gets its time limit from started_t")
+
+        def t_start_at_spawn():
+            ls = Env("late")
+            ls.q.set_settings({"paused": False})
+            j = ls.add("m1", time_limit_min=1)
+
+            def slow_pre(item):
+                ls.t[0] += 50
+                return []
+            ls.q._pre = slow_pre
+            ls.adv(0)
+            ls.adv(55)
+            ok = ls.st(j)["started_t"] == 1050 and not ls.kills
+            ls.adv(6)
+            chk(ok and ls.kills, "start_at_spawn: started_t and the deadline are set at spawn, after the preconditions")
+
+        def t_cancel_retry():
+            cr = Env("retry-cancel")
+            cr.q.set_settings({"paused": False, "settle_s": 0})
+            k = cr.add("m1")
+            cr.result = lambda item, h: ("failed", "error: failed to load model", True)
+            cr.adv(0)
+            cr.spawned[0].rc = 1
+            cr.adv(1)
+            try:
+                cr.q.cancel_running()
+                ok = True
+            except ValueError:
+                ok = False
+            cr.adv(200)
+            chk(ok and cr.st(k)["state"] == "cancelled" and len(cr.spawned) == 1,
+                "cancel_retry: cancel during the load-retry wait cancels the item")
+
+        def t_check_error():
+            pe = Env("pre-error")
+            pe.q.set_settings({"paused": False, "settle_s": 0})
+            j = pe.add("m1")
+
+            def pre_boom(item):
+                raise OSError("process query timed out")
+            pe.q._pre = pre_boom
+            pe.adv(0)
+            st = pe.q.state()
+            chk(st["paused"] and "timed out" in (st.get("paused_reason") or "") and pe.st(j)["state"] == "waiting"
+                and not pe.spawned, "check_error: a raising precondition pauses the queue with paused_reason")
+            pe.adv(1000)
+            chk(pe.st(j)["state"] == "waiting" and not pe.spawned, "check_error: the item is never skipped for it")
+            pe.q._pre = pe.pre
+            pe.q.resume()
+            pe.adv(0)
+            chk(pe.q.state().get("paused_reason", "x") is None and len(pe.spawned) == 1,
+                "check_error: resume clears paused_reason and the item starts")
+            g = globals()
+            orig = {k: g[k] for k in ("port_listening", "llama_servers_on_port", "free_ram_gb")}
+
+            def q_fail(port=BENCH_PORT):
+                raise subprocess.TimeoutExpired("powershell", 60)
+            g.update(port_listening=lambda p: False, llama_servers_on_port=q_fail, free_ram_gb=lambda: 100.0)
+            try:
+                real_preconditions({"min_free_ram_gb": 1})
+                rp = False
+            except Exception:
+                rp = True
+            finally:
+                g.update(orig)
+            chk(rp, "check_error: real_preconditions raises when the process query fails")
+
+        def t_reset_dir():
+            os.makedirs(os.path.join(root, "dirpath", "q.json"))
+            dq = Env("dirpath")
+            try:
+                dq.q.reset()
+                msg = ""
+            except ValueError as ex2:
+                msg = str(ex2)
+            except Exception as ex2:
+                msg = "wrong: " + repr(ex2)
+            chk("folder" in msg, f"reset_dir: reset on a folder path is a clear ValueError: {msg[:120]}")
+
+        for fn in (t_lock, t_spawn_fail, t_kill_retry, t_poll_raises, t_validate_raises, t_oversize, t_restart_runner,
+                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_check_error, t_reset_dir):
+            try:
+                fn()
+            except Exception as ex2:
+                os.fsync = real_fsync
+                chk(False, f"{fn.__name__} raised {ex2!r:.150}")
+
         for x in envs:
             chk(not x.bad, f"invariants held: {x.bad[:3]}")
     except Exception as ex:
         import traceback
         fails.append(f"raised: {ex!r} {traceback.format_exc()[-600:]}")
     finally:
+        for x in envs:
+            try:
+                x.q.close()
+            except Exception:
+                pass
         for c in children:
             try:
                 c.kill()
