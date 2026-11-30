@@ -13,3 +13,16 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,harness-scan-hard,fix-scanplus-offlist,fix-core,opus,73904,22,ok,"off-list spray counted as false positives, A-number category, exact path; 4 new checks"
 2026-11-30,harness-scan-hard,research-ctf-suites,research,sonnet,59657,18,ok,web comparison of CTF suites; recommends InterCode-CTF file-only subset
 2026-11-30,harness-scan-hard,fix-history-compaction,fix-core,opus,88227,32,ok,"append_history never shrinks, header-only file, stage-2 cut of short results, selftest-hard runs hard loop; hard fingerprint changed"
+2026-11-30,harness-scan-hard,replay-hard-final-script,build-core,opus,112034,30,ok,"one-off script in scratch, not the repo; dry-runs and 35 selfchecks pass; real replays run after the queue"
+2026-11-30,dashboard-improvements,inspector-scorecards-leaderboard,build-wide,fable,634674,0,failed,"same resumed builder; cut off by the usage limit during stage c (table columns); stages a and b delivered and committed in 9f31431; tokens are its last known context, tool calls not reported"
+2026-11-30,remote-endpoint,core-all-in-one,build-core,opus,0,0,failed,"stopped by the account usage limit before any change; tokens not reported in the notice; brief had eight items, now split into two sequential core units"
+2026-11-30,dashboard-improvements,about-changelog,build-thin,sonnet,62458,16,ok,six-part brief in a worktree; self-test check seen failing first; no browser run
+2026-11-30,dashboard-improvements,table-columns,build-thin,sonnet,80801,17,ok,inherited untested helper; wrote the browser test; 21 checks pass; only a CSS line changed
+2026-11-30,remote-endpoint,core-1-request-path,build-core,opus,79823,24,ok,"set_remote, remote request adaptation in http/_http_once, retries, key secrecy; 15 checks; commit d5e474f on unit/remote-endpoint"
+2026-11-30,dashboard-improvements,check-table-columns,check-diff,opus,79924,18,ok,"read-only; six questions; found 3 edge-case faults and 3 cosmetic, none in normal mouse use"
+2026-11-30,dashboard-improvements,scorecard-polish,fix-thin,sonnet,97645,25,ok,"stopped once because the brief missed two helper imports, then resumed; 4 checks seen failing first; tool calls are both runs (7+18)"
+2026-11-30,remote-endpoint,core-2-run-flow,build-core,opus,116328,44,ok,"endpoint entries run end to end, --allow-remote guard, config_fp branch, row fields; 34 checks; commit d0eaa42"
+2026-11-30,remote-endpoint,docs-readme-example,docs,sonnet,53233,5,ok,"README section, models.example.json entry, CHANGELOG line; commit 7fb018b"
+2026-11-30,remote-endpoint,independent-check,check-full,opus,108422,21,ok,"1 high (key leak via header ValueError), 1 medium (config_fp ignores ctx), 3 low; both breaks caught"
+2026-11-30,remote-endpoint,fix-check-findings,fix-core,opus,72436,23,ok,"key with control chars rejected, scrubbed errors, ctx and scheme in remote config_fp, estimate, trailing-dot host; commit 39a46d5"
+2026-11-30,remote-endpoint,tune-rescan-guards,fix-thin,sonnet,56618,19,ok,"tune refuses remote entries, rescan skips them; checks added after the fix, not seen failing first; commit 52b1a2b"

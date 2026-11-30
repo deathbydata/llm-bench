@@ -19,6 +19,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ### Fixed
 - Writing history.csv no longer drops columns: columns the running version does not know are kept at the end, and a header-only file is handled.
 - `--selftest-hard` now runs the hard-loop checks (turn budget, compaction, forced final answer), which only the full `--selftest` ran before.
+- Hosted endpoints: an API key with stray whitespace or control characters (for example a trailing newline from a .env file) is rejected with a message naming its environment variable, and no error text can carry the key.
+- `tune` refuses a remote endpoint model with a one-line error, and `--rescan` no longer lists remote endpoint entries as "file missing".
 
 ### In progress
 - Model performance page (one scorecard per configuration) and Leaderboard page.
