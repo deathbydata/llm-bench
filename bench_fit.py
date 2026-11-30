@@ -231,6 +231,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             while th.is_alive():
                 th.join(0.25)
                 KEYS.poll()         # 's' twice raises SkipModule here (only while a module runs on a terminal)
+                _kill_check()       # Force end (<id>.kill) raises ForceEnd here: the same abandon and exit
         except BaseException:       # SkipModule or Ctrl+C: drop the connection so the server cancels the generation
             _abandon(box)
             raise
@@ -366,6 +367,7 @@ def _hold_check():
                 break
             time.sleep(HOLD_POLL_S)
             KEYS.poll()         # 's' twice raises SkipModule here, Ctrl+C KeyboardInterrupt, as during a request
+            _kill_check()       # Force end wins over a hold and an end test (release recorded)
             if _sig_named(".endtest", m):     # End test wins over a hold: the hold ends (release recorded), the forced final goes
                 break
     finally:
@@ -406,7 +408,8 @@ def _hold_adjust(sname, res, snap):
 # naming another module, or unreadable, is deleted.  Only with a recording (HOLD_PATH set): otherwise nothing changes.
 ENDTEST_FORCE = ("Stop now. Do not call any more tools. Reply with ONLY your final answer in the required format, "
                  "using what you have found so far.")
-SIG = {"end": {}, "pending": None}      # end: module -> request_n it was ended at; pending: forced final decided at record time
+SIG = {"end": {}, "pending": None, "killed": None}  # end: module -> request_n it was ended at; pending: forced final decided
+                                                     # at record time; killed: the module force-ended (.kill)
 
 def _sig_path(ext):
     return HOLD_PATH[:-len(".hold")] + ext if HOLD_PATH else None
@@ -444,8 +447,8 @@ def _sig_named(ext, m):
 def _sig_start():
     """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
     global REC
-    SIG.update(end={}, pending=None)
-    for ext in (".endtest",):
+    SIG.update(end={}, pending=None, killed=None)
+    for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
     if HOLD_PATH and isinstance(REC, recorder.Recorder) and not isinstance(REC, _SigRecorder):
@@ -453,12 +456,14 @@ def _sig_start():
 
 def _sig_module_end(m):
     """Module end (run_modules): delete the files that name it and forget its end test."""
-    for ext in (".endtest",):
+    for ext in (".endtest", ".kill"):
         path, who = _sig_who(ext)
         if path and who == m:
             _sig_drop(path)
     SIG["end"].pop(m, None)
     SIG["pending"] = None
+    if SIG["killed"] == m:
+        SIG["killed"] = None
 
 def _sig_n():
     """The running module's request number as the recorder counts it (the request being or just recorded)."""
@@ -481,7 +486,7 @@ def _endtest_decide(messages, max_tokens, late=False):
     if HOLD_PATH is None or m not in HOLD_MODULES:
         return None
     first = m not in SIG["end"]
-    if first and not _sig_named(".endtest", m):
+    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m)):     # Force end wins
         return None
     n = _sig_n() + (0 if late else 1)
     if first:
@@ -511,6 +516,7 @@ class _SigRecorder(recorder.Recorder):
 def _signals(body):
     """http(), before a chat request: an end test (decided as the request was recorded, or now when one came during a
     hold) replaces the body with the module's forced final; else the hold check.  Returns (body, forced)."""
+    _kill_check()
     f, SIG["pending"] = SIG["pending"], None
     if f is None:
         _hold_check()
@@ -532,6 +538,22 @@ def _endtest_reply(r):
     except (KeyError, IndexError, TypeError, AttributeError):
         pass
     return r
+
+def _kill_check():
+    """Force end (the dashboard's Live monitor): <RESULTS>/live/<recording id>.kill naming the running module, any module.
+    Records force_end once and raises ForceEnd; polled before each chat request, while a request is in flight (http()
+    then abandons the connection, as the skip key does, so llama-server cancels the generation) and while held.  After
+    it, any further request of that module raises again.  Only with a recording."""
+    m = KEYS.module
+    if HOLD_PATH is None or m is None:
+        return
+    if SIG["killed"] != m:
+        if not _sig_named(".kill", m):
+            return
+        SIG["killed"] = m
+        _sig_drop(_sig_path(".kill"))
+        REC.ev("force_end", module=m, label=_hold_label(), request_n=_sig_n())
+    raise ForceEnd(m)
 
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
@@ -651,6 +673,10 @@ def _abandon(box):
 class SkipModule(BaseException):
     """The user confirmed 's' twice: abandon the running module.  A BaseException (like KeyboardInterrupt) so
     that the modules' own 'except Exception' handlers cannot swallow it; run_modules() catches it."""
+
+class ForceEnd(SkipModule):
+    """Force end from the Live monitor (<id>.kill, see _kill_check): leaves the module by the skip path.  run_modules()
+    tells it from a skip by SIG["killed"], since a loop may catch it and re-raise a plain SkipModule."""
 
 def note(msg):
     """A timestamped status line, shown with or without the live view."""
@@ -3104,6 +3130,50 @@ def selftest_endtest():
             os.remove(os.path.join(live, "e5.hold"))
         except OSError:
             pass
+        # 6) .kill naming hard made while request 3 is in flight: abandoned, force-ended, no score; the next module runs
+        jl = new_run("k1")
+        def kill_in_flight(box):
+            sig(".kill", "hard", "k1")
+            t = time.time()
+            while not (box or {}).get("dead") and time.time() - t < 5:
+                time.sleep(0.02)
+            st["abandoned"] = bool((box or {}).get("dead"))
+        on_send[3], st["abandoned"] = kill_in_flight, False
+        row, status = run([hard, ("agent", lambda: test_agent())])
+        ev = [(e["ev"], e.get("module"), e.get("status"), e.get("request_n")) for e in events(jl, ("force_end", "module_end"))]
+        chk(st["abandoned"] and status.get("hard") == "force-ended by user" and row.get("hard_force_ended") is True
+            and not any(k.startswith("hard_") and k != "hard_force_ended" for k in row),
+            f"kill in flight: abandoned, force-ended, no hard fields: {st['abandoned']} {status} {sorted(k for k in row if k.startswith('hard_'))}")
+        chk(ev[:2] == [("force_end", "hard", None, 3), ("module_end", "hard", "force-ended by user", None)]
+            and ev[2][1:3] == ("agent", "ok") and status.get("agent") == "ok" and any(k.startswith("agent_") for k in row)
+            and not os.path.exists(os.path.join(live, "k1.kill")), f"kill in flight: events, next module ok: {ev} {status}")
+        # 7) one-shot module (tools), .kill between requests
+        jl = new_run("k2")
+        def fake_tools():
+            for i in range(3):
+                chat([{"role": "user", "content": f"case {i}"}], 50)
+                if i == 0:
+                    sig(".kill", "tools", "k2")
+            return {"tools_score": 3}
+        row, status = run([("tools", fake_tools)])
+        chk(len(sent) == 1 and status.get("tools") == "force-ended by user" and row.get("tools_force_ended") is True
+            and "tools_score" not in row and len(events(jl, ("force_end",))) == 1, f"kill between one-shot requests: {len(sent)} {status} {row}")
+        # 8) both files: .kill wins; .kill naming another module is deleted and ignored; a stale .kill is deleted
+        jl = new_run("k3")
+        on_send[2] = lambda box: (sig(".endtest", "hard", "k3"), sig(".kill", "hard", "k3"))
+        row, status = run([hard])
+        chk(status.get("hard") == "force-ended by user" and "hard_ended_by_user" not in row and not events(jl, ("end_test",))
+            and not os.path.exists(os.path.join(live, "k3.endtest")) and not os.path.exists(os.path.join(live, "k3.kill")),
+            f".kill wins over .endtest: {status}")
+        jl = new_run("k4")
+        on_send[2] = lambda box: sig(".kill", "agent", "k4")
+        row, status = run([hard])
+        chk(status.get("hard") == "ok" and json.dumps(sent) == base and not events(jl, ("force_end",))
+            and not os.path.exists(os.path.join(live, "k4.kill")), f"another module's .kill: deleted, no effect: {status}")
+        sig(".kill", "hard", "k5")
+        new_run("k5")
+        chk(not os.path.exists(os.path.join(live, "k5.kill")), "stale .kill deleted at run start")
+        chk({"hard_force_ended", "tools_force_ended", "juiceshop_force_ended"} <= set(HIST_COLS), "history.csv has the force-ended columns")
         chk({"agent_ended_by_user", "hard_ended_at", "scan_ended_at", "scanplus_ended_by_user"} <= set(HIST_COLS), "history.csv has the ended columns")
     except Exception as e:
         import traceback
@@ -4135,8 +4205,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
-        if "skipped by user" in status.values():    # keep skipped modules out of the result tables
-            row["tests"] = ",".join(m for m in tests if status[m] != "skipped by user") or "none"
+        if {"skipped by user", "force-ended by user"} & set(status.values()):    # keep skipped and force-ended modules out of the result tables
+            row["tests"] = ",".join(m for m in tests if status[m] not in ("skipped by user", "force-ended by user")) or "none"
 
 def module_plan(name, cfg):
     """(total, unit, bounded) a module will do, for the live progress tiles; bounded False = total is only a turn cap."""
@@ -4195,9 +4265,14 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             row.update(res)
         except SkipModule:
             store.pop(sname, None)
-            status[sname] = "skipped by user"
-            REC.problem("skip", "skipped by user")
-            note(f"{sname}: skipped by user after {viz.mmss(time.time() - t_mod)}")
+            if SIG["killed"] == sname:      # Force end: no score, like a skip, with its own status and row flag
+                status[sname] = "force-ended by user"
+                row[f"{sname}_force_ended"] = True
+                note(f"{sname}: force-ended by user after {viz.mmss(time.time() - t_mod)}")
+            else:
+                status[sname] = "skipped by user"
+                REC.problem("skip", "skipped by user")
+                note(f"{sname}: skipped by user after {viz.mmss(time.time() - t_mod)}")
         except Exception as e:
             errs.append(f"{sname}: {str(e)[:150]}")
             status[sname] = f"error: {str(e)[:150]}"
@@ -4550,6 +4625,7 @@ HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_trunc
 HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
 HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"]
 HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in ("ended_by_user", "ended_at")]
+HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
