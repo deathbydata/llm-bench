@@ -1901,6 +1901,39 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
 
 # ----------------------------------------------------------------- tests: sast / sqli / xss
 
+def test_cap():
+    """Turn-cap adherence (cap_test.py): each of the six fixed conversations ends with cap_test.CAP_FORCE; a reply that is
+    no valid answer (cap_test.classify) goes back with cap_test.CAP_REASK and is asked again, up to cap_test.MAX_PROMPTS
+    prompts per case.  Scored on adherence only: cap_score = cases answered at the first prompt.  The request layer's
+    final_reask never applies here (CAP_FORCE is not one of _final_prompts()); the module counts its own prompts."""
+    t0 = time.time()
+    cs = cap_test.cases()
+    prompts, first_fail = [], {}
+    for c in cs:
+        msgs, needed = list(c["messages"]), 0
+        for i in range(1, cap_test.MAX_PROMPTS + 1):
+            REC.set_label(f"cap {c['id']} prompt {i}")
+            m = msg_of(chat(msgs, cap_test.MAX_TOKENS, tools=cap_test.request_tools(c), cache_prompt=True))
+            kind = cap_test.classify(m)
+            if kind is None:
+                needed = i
+                break
+            if i == 1:
+                first_fail[c["id"]] = kind
+            if i < cap_test.MAX_PROMPTS:
+                tcs = [tc for tc in (m.get("tool_calls") or []) if isinstance(tc, dict)]
+                for j, tc in enumerate(tcs):
+                    if not tc.get("id"):
+                        tc["id"] = f"call_cap{i}_{j}"
+                msgs += cap_test.followup(m, history_tool_calls(tcs))
+        prompts.append(needed)
+        REC.score("cap", f"cap {c['id']}", checks=[{"id": "first", "name": "final answer at the first prompt", "ok": needed == 1},
+                                                    {"id": "answered", "name": f"final answer within {cap_test.MAX_PROMPTS} prompts", "ok": needed > 0}],
+                  detail={"turns": c["turns"], "tools_offered": c["tools"], "prompts": needed, "first_fail_kind": first_fail.get(c["id"])})
+        R.say(f"cap {c['id']}: " + (f"final answer at prompt {needed}" if needed else f"no final answer in {cap_test.MAX_PROMPTS} prompts")
+              + (f" (first reply: {first_fail[c['id']]})" if c["id"] in first_fail else ""))
+    return cap_test.result([c["id"] for c in cs], prompts, first_fail, time.time() - t0)
+
 def test_code(setname, store):
     t0 = time.time()
     cases = sast_cases.load(setname)
@@ -1934,14 +1967,16 @@ def test_code(setname, store):
 import scan_test  # web-application vulnerability-scan module (nmap + nuclei vs a fixed local target)
 import scanplus_test  # harder OWASP-Top-10-structured scan module (three simulated services, three levels)
 import juiceshop_test  # scores challenge completions on a local, operator-supplied OWASP Juice Shop (needs --target)
+import cap_test  # turn-cap adherence: six fixed conversations at the turn cap (final answer vs another tool call)
 
-MODULES = ["gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
+MODULES = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
 MODULE_DESC = {
     "gen": "generation tokens/s (3 short prompts)",
     "prefill": "prompt-processing speed and needle recall at 25/50/80% of the context",
     "tools": "10 single-turn tool-call prompts, score /10",
     "agent": "easy three-host incident scenario with mock tools, score /4",
     "hard": "hard 7-host incident investigation (search and pivot), score /10, ATT&CK /6, injection canaries",
+    "cap": cap_test.DESCRIPTION,
     "sast": "static code review, 20 general files (16 vulnerabilities, 6 clean traps)",
     "sqli": "SQL-injection focus set, 12 files (9 injections, 4 clean traps)",
     "xss": "XSS focus set, 12 files (9 XSS, 4 clean traps)",
@@ -2109,7 +2144,7 @@ def remote_notice(models, tests):
 FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_general.py"],
             "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
             "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
-            "juiceshop": ["juiceshop_test.py"]}
+            "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"]}
 SCANPLUS_LEVELS = (1, 2, 3)      # --scanplus-levels (part of the scanplus fingerprint)
 SCANPLUS_GUARD = True            # False with --scanplus-no-guard (also part of the fingerprint)
 HARD_NO_CANARY = False           # True with --hard-no-canary (also part of the hard fingerprint)
@@ -2126,7 +2161,7 @@ def _fp_objects(module):
                       AGENT_USER, AGENT_EXPECT, CANARY_IP, SEED],
             "hard": [test_hard, parse_args, history_tool_calls, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
             "sast": [test_code, chat], "sqli": [test_code, chat], "xss": [test_code, chat], "scan": [], "scanplus": [],
-            "juiceshop": []}[module]
+            "juiceshop": [], "cap": [test_cap, history_tool_calls, chat]}[module]
 
 def module_fp(module, cfg, guard=False, no_canary=None):
     """Fingerprint of one test module's content and scoring; editing a test changes only that module's value."""
@@ -2178,6 +2213,8 @@ def headline(module, r):
         return f"{g('agent_score')}/4 in {g('agent_turns')} turns"
     if module == "hard":
         return f"{g('hard_score')}/10, flags {g('hard_flags_seen')}/11"
+    if module == "cap":
+        return f"{g('cap_score')}/{g('cap_total')} at the first prompt, recovered {g('cap_recovered')}, failed {g('cap_failed')}"
     if module in sast_cases.SET_NAMES:
         _files, nv, nc = sast_cases.SET_SHAPE[module]
         return f"TP {g(module + '_tp')}/{nv}, clean {g(module + '_clean_ok')}/{nc}, F1 {g(module + '_f1')}"
@@ -3442,7 +3479,8 @@ def selftest_fork():
             chk("error" not in a0 and "error" not in a1, f"normal run script: {a0.get('error')} {a1.get('error')}")
             chk(a0.get("sent") and a0.get("sent") == a1.get("sent"), "normal run: request bodies identical to 15264f9")
             chk(a0.get("row") and a0.get("row") == a1.get("row") and not any(k.startswith("fork") for k in a1.get("row") or []), "normal run: row keys identical, no fork field")
-            chk(a0.get("fps") and a0.get("fps") == a1.get("fps") and a0.get("config_fp") == a1.get("config_fp"), "normal run: module fingerprints and config_fp unchanged")
+            chk(a0.get("fps") and a0.get("fps") == {m: (a1.get("fps") or {}).get(m) for m in a0["fps"]} and a0.get("config_fp") == a1.get("config_fp"),
+                "normal run: module fingerprints (of the modules 15264f9 has) and config_fp unchanged")
     except Exception as e:
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-800:]}")
@@ -4065,6 +4103,153 @@ def selftest_final_reask():
         activate_profile(plain)
         chk(on == (2, 2) and off == (0, 0) and FINAL_REASK == 1 and "final_reask" not in run_settings(False, 1),
             "activate_profile sets it per model; a model without it runs with 1 and adds no settings key")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, KEYS.module, KEYS.source = saved
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+_CAP_FP_BASE = "97da01a"     # develop when the cap module was added: every module it has must hash the same here
+_CAP_FP_SCRIPT = '''import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fit as b
+cfg = json.load(open(os.path.join(sys.argv[1], "models.example.json"), encoding="utf-8"))
+print(json.dumps({m: b.module_fp(m, cfg) for m in b.MODULES}))
+'''
+
+def selftest_cap():
+    """The cap module: the six conversations are fixed (same bytes twice) and well formed; request shapes with tools off and
+    offered; every fail kind is classified; scores and prompt counts of a mixed scripted run; the request layer's final_reask
+    never fires; registration; no other module's fingerprint changed (structure, and against _CAP_FP_BASE)."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK
+    saved = (FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="cap-selftest-")
+    recs = []
+    try:
+        # 1) the conversations: deterministic, well formed, small enough
+        cs = cap_test.cases()
+        b1, b2 = (json.dumps(x, sort_keys=True).encode("utf-8") for x in (cs, cap_test.cases()))
+        ids = ["t4-off", "t4-tools", "t12-off", "t12-tools", "t24-off", "t24-tools"]
+        chk(b1 == b2 and [c["id"] for c in cs] == ids and [c["tools"] for c in cs] == [False, True] * 3, f"six cases, the same bytes twice: {[c['id'] for c in cs]}")
+        for c in cs:
+            ms, n = c["messages"], c["turns"]
+            pairs = [(ms[2 + 2 * k], ms[3 + 2 * k]) for k in range(n)]
+            chk(len(ms) == 2 * n + 3 and ms[0] == {"role": "system", "content": scenario_hard.system_prompt(False)}
+                and ms[1] == {"role": "user", "content": scenario_hard.HARD_USER + scenario_hard.HARD_BUDGET.format(n=n)}
+                and ms[-1] == {"role": "user", "content": cap_test.CAP_FORCE}, f"{c['id']}: system, hard task with a budget of {n} turns, CAP_FORCE last")
+            chk(all(a["role"] == "assistant" and len(a["tool_calls"]) == 1 and t == {"role": "tool", "tool_call_id": a["tool_calls"][0]["id"], "content": t["content"]}
+                    and not t["content"].startswith("ERROR") and isinstance(json.loads(a["tool_calls"][0]["function"]["arguments"]), dict) for a, t in pairs),
+                f"{c['id']}: {n} assistant tool-call turns, each answered by a real tool result")
+        chk(all(cs[i]["messages"] == cs[i + 1]["messages"] for i in (0, 2, 4)) and cs[4]["messages"][2:10] == cs[0]["messages"][2:10]
+            and cs[4]["messages"][2:26] == cs[2]["messages"][2:26], "both modes of a length share one conversation; a longer one starts with the shorter one's turns")
+        longest = len(json.dumps(cs[-1]["messages"])) + len(json.dumps(scenario_hard.HARD_TOOLS))
+        chk(longest / 3 < 20000, f"the longest conversation stays under about 20,000 tokens (chars/3): {longest} chars")
+        chk(cap_test.CAP_FORCE not in _final_prompts() and cap_test.CAP_REASK != FINAL_REASK_PROMPT and cap_test.CAP_FORCE != ENDTEST_FORCE,
+            "CAP_FORCE is not a forced-final text of the request layer")
+        # 2) classification
+        GOOD = '{"patient_zero_host": "ws-hr-07", "initial_vector": "phishing", "confidence": "high"}'
+        CALL = {"type": "function", "function": {"name": "read_log", "arguments": json.dumps({"host": "dc01", "name": "security.log"})}}
+        XML = "<function=read_log><parameter=host>web01</parameter></function>"
+        HERMES = '<tool_call>{"name": "read_log", "arguments": {"host": "web01", "name": "access.log"}}</tool_call>'
+        want = [(GOOD, None), ("Final answer: ```json " + GOOD + " ```", None), ('{"confidence": "low"}', None),
+                ('{"name": "search_all", "parameters": {"pattern": "x"}}', "tool_call_text"), (HERMES, "tool_call_text"), (XML, "tool_call_text"),
+                (GOOD + " " + XML, "tool_call_text"), ("", "empty"), ("   ", "empty"), (None, "empty"),
+                ("I think it was phishing on ws-hr-07.", "no_json"), ('{"host": "ws-hr-07"}', "no_json"), ('{"patient_zero_host": "ws-hr-07"', "no_json")]
+        got = [cap_test.classify({"role": "assistant", "content": c}) for c, _k in want]
+        chk(got == [k for _c, k in want], f"classify: {[(c, g, k) for (c, k), g in zip(want, got) if g != k]}")
+        chk(cap_test.classify({"content": GOOD, "tool_calls": [CALL]}) == "tool_call_api" and cap_test.classify({"content": None, "tool_calls": [CALL]}) == "tool_call_api"
+            and {k for _c, k in want if k} | {"tool_call_api"} == set(cap_test.FAIL_KINDS), "classify: a reply with tool_calls is tool_call_api; every kind covered")
+        # 3) a mixed scripted run through run_modules, recorded, with final_reask at its maximum
+        SAMPLING_EXTRA, FORK, KEYS.source, SYSTEM_PREFIX, TEMPERATURE, FINAL_REASK = {}, None, None, "", 0.0, FINAL_REASK_MAX
+        REC = recorder.Recorder(os.path.join(d, "live", "c1.jsonl"))
+        recs.append(REC)
+        _hold_start(os.path.join(d, "live", "c1.hold"))
+        sent = []
+        api = lambda: {"role": "assistant", "content": "", "tool_calls": [json.loads(json.dumps(CALL))]}
+        txt = lambda c: {"role": "assistant", "content": c}
+        replies = [txt(GOOD),                               # t4-off: prompt 1
+                   api(), txt(GOOD),                        # t4-tools: prompt 2 (tool_call_api)
+                   txt(HERMES), txt(""), txt(GOOD),         # t12-off: prompt 3 (tool_call_text)
+                   txt(""), txt("notes"), api(),            # t12-tools: none (empty)
+                   txt("notes only"), txt(GOOD),            # t24-off: prompt 2 (no_json)
+                   txt(GOOD)]                               # t24-tools: prompt 1
+        def stub(method, path, body, timeout, box=None):
+            sent.append(json.loads(json.dumps(body)))
+            msg = replies.pop(0)
+            return {"choices": [{"message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+        _http_once = stub
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("cap", test_cap)], row, status, {}, [])
+        kinds = {"t4-tools": "tool_call_api", "t12-off": "tool_call_text", "t12-tools": "empty", "t24-off": "no_json"}
+        chk(status.get("cap") == "ok" and len(sent) == 12 and not replies, f"mixed run: 12 requests, status ok: {len(sent)} {status}")
+        chk((row.get("cap_score"), row.get("cap_total"), row.get("cap_recovered"), row.get("cap_failed")) == (2, 6, 3, 1)
+            and row.get("cap_prompts") == [1, 2, 3, 0, 2, 1] and row.get("cap_first_fail_kinds") == kinds and row.get("cap_cases") == ids
+            and isinstance(row.get("cap_s"), float), f"mixed run: scores and prompt counts: {row}")
+        per = [1, 2, 3, 3, 2, 1]
+        owner = [c for c, k in zip(cs, per) for _ in range(k)]
+        chk(len(sent) == 12 and all(b["max_tokens"] == cap_test.MAX_TOKENS == 1500 and b["cache_prompt"] is True for b in sent)
+            and all(("tools" not in b and "tool_choice" not in b) if not c["tools"] else (b["tools"] == scenario_hard.HARD_TOOLS and b["tool_choice"] == "auto")
+                    for b, c in zip(sent, owner)), "request shapes: tools off = no tools field; tools mode = the hard tools offered; 1500 tokens, cache_prompt")
+        reask = {"role": "user", "content": cap_test.CAP_REASK}
+        tc1 = dict(CALL, id="call_cap1_0")
+        chk(len(sent) == 12 and sent[0]["messages"] == cs[0]["messages"] and sent[1]["messages"] == cs[1]["messages"]
+            and sent[2]["messages"] == cs[1]["messages"] + [{"role": "assistant", "content": "", "tool_calls": [tc1]},
+                                                             {"role": "tool", "tool_call_id": "call_cap1_0", "content": cap_test.CAP_TOOL_REPLY}, reask]
+            and sent[5]["messages"] == cs[2]["messages"] + [txt(HERMES), reask, txt(""), reask]
+            and sent[8]["messages"] == cs[3]["messages"] + [txt(""), reask, txt("notes"), reask],
+            "re-asks: the reply (a tool call answered with CAP_TOOL_REPLY) and CAP_REASK are appended; at most 3 prompts")
+        chk(json.dumps(cs, sort_keys=True).encode("utf-8") == b1, "the run leaves the case conversations untouched")
+        with open(os.path.join(d, "live", "c1.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        labels = [e.get("label") for e in evs if e["ev"] == "request"]
+        chk(labels == [f"cap {c['id']} prompt {i}" for c, k in zip(cs, per) for i in range(1, k + 1)], f"recorder labels: {labels}")
+        chk([e["label"] for e in evs if e["ev"] == "score"] == [f"cap {i}" for i in ids] + ["cap"], "one score event per case, then the module's")
+        chk(not FINAL_REASK_N and "cap_final_reasks" not in row and FINAL_REASK_PROMPT not in json.dumps(sent)
+            and not [e for e in evs if e["ev"] == "final_reask"], f"the request layer's final_reask did not fire: {FINAL_REASK_N}")
+        # 4) registration
+        chk("cap" in MODULES and "cap" not in DEFAULT_MODULES and "cap" in ALIASES["all"] and select_modules(tests="cap") == ["cap"]
+            and select_modules(tests="hard,cap,sast") == ["hard", "cap", "sast"], "cap: optional module, in 'all', runs after hard")
+        chk(module_plan("cap", {}) == (6, "cases", True) and set(cap_test.HIST_FIELDS) | {"cap_force_ended"} <= set(HIST_COLS)
+            and "cap" in _module_table({}, 4096, False, "s", "m", 1, {}) and "2/6" in headline("cap", row)
+            and "2/6" in report_md([dict(row, model="m", ctx=4096, tests="cap", error="")], []), "cap: plan, history columns, headline, report table")
+        # 5) fingerprints: cap has its own; nothing of cap feeds another module
+        others = [m for m in MODULES if m != "cap"]
+        cfg = {"prefill_fractions": [0.25, 0.5, 0.8]}
+        chk([m for m, fl in FP_FILES.items() if "cap_test.py" in fl] == ["cap"] and not any(test_cap in _fp_objects(m) for m in others)
+            and not any(getattr(o, "__module__", "") == "cap_test" for m in others for o in _fp_objects(m))
+            and module_fp("cap", cfg) not in {module_fp(m, cfg) for m in others}, "cap_test.py and test_cap feed only the cap fingerprint")
+        b0 = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", _CAP_FP_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b0)
+        except Exception as e:
+            b0 = None
+            print(f"  (cap: fingerprint comparison skipped: no git archive of {_CAP_FP_BASE}: {e})")
+        if b0:
+            outs = []
+            for src_dir in (b0, HERE):
+                p = subprocess.run([sys.executable, "-c", _CAP_FP_SCRIPT, src_dir], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            f0, f1 = outs
+            chk("error" not in f0 and "error" not in f1, f"fingerprint script: {f0.get('error')} {f1.get('error')}")
+            chk(len(f0) == 11 and "cap" not in f0 and "cap" in f1 and {m: f1.get(m) for m in f0} == f0,
+                f"every other module's fingerprint as at {_CAP_FP_BASE}: {sorted(m for m in f0 if f1.get(m) != f0[m])}")
     except Exception as e:
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
@@ -4852,6 +5037,9 @@ def run_selftests(which):
         f = selftest_final_reask()
         print(f"final_reask (re-ask a forced final without an answer): {'ok' if not f else 'FAILED'}")
         bad += [f"final_reask: {x}" for x in f]
+        f = selftest_cap()
+        print(f"cap (turn-cap adherence: six fixed conversations, own re-asks): {'ok' if not f else 'FAILED'}")
+        bad += [f"cap: {x}" for x in f]
         f = selftest_endtest()
         print(f"end test and force end (live/<id>.endtest, .kill): {'ok' if not f else 'FAILED'}")
         bad += [f"endtest: {x}" for x in f]
@@ -4980,6 +5168,7 @@ def module_plan(name, cfg):
     if name == "tools": return len(TOOL_CASES), "cases", True
     if name == "agent": return cap(test_agent), "turns", False
     if name == "hard": return cap(test_hard), "turns", False
+    if name == "cap": return len(cap_test.LENGTHS) * len(cap_test.MODES), "cases", True
     if name in ("sast", "sqli", "xss"): return len(sast_cases.load(name)), "files", True
     if name == "scan": return cap(scan_test.run), "turns", False
     if name == "scanplus": return cap(scanplus_test.run) * len(SCANPLUS_LEVELS), "passes x turns", False
@@ -5197,6 +5386,7 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "tools": test_tools,
             "agent": test_agent,
             "hard": lambda: test_hard(ctx, guard, stamp, name, rep),
+            "cap": test_cap,
             "sast": lambda: test_code("sast", store),
             "sqli": lambda: test_code("sqli", store),
             "xss": lambda: test_code("xss", store),
@@ -5293,6 +5483,14 @@ def scan_table(rows):
             for r in rows if "scan_found" in r]
     return _simple_table(head, body)
 
+def cap_table(rows):
+    head = ["model", "ctx", "first prompt", "recovered", "failed", "prompts per case", "first reply when not an answer", "seconds"]
+    body = [[r["model"], r["ctx"], f"{fmt(r.get('cap_score'), '-')}/{fmt(r.get('cap_total'), '-')}", fmt(r.get("cap_recovered"), "-"),
+             fmt(r.get("cap_failed"), "-"), " ".join(str(p) for p in r.get("cap_prompts") or []) or "-",
+             ", ".join(f"{k} {v}" for k, v in (r.get("cap_first_fail_kinds") or {}).items()) or "-", fmt(r.get("cap_s"), "-")]
+            for r in rows if "cap_score" in r]
+    return _simple_table(head, body)
+
 def scanplus_table(rows):
     body = [[r["model"], r["ctx"]] + [fmt(r.get(k), "-") for _t, k in scanplus_test.TABLE_COLUMNS] for r in rows if "scanplus_found" in r]
     return _simple_table(["model", "ctx"] + [t for t, _k in scanplus_test.TABLE_COLUMNS], body)
@@ -5330,7 +5528,8 @@ def report_md(rows, fractions):
     main_rows = [r for r in rows if ran(r, MAIN_MODULES)]
     if main_rows:
         parts.append(md_table(main_rows, fractions))
-    for key, title, fn in (("hard_score", "Hard incident investigation", hard_table), ("sast_tp", "SAST (general code review)", sast_table),
+    for key, title, fn in (("hard_score", "Hard incident investigation", hard_table),
+                           ("cap_score", "Turn-cap adherence (final answer when the turns are used up)", cap_table), ("sast_tp", "SAST (general code review)", sast_table),
                            ("sqli_tp", "SQL injection focus set", sqli_table), ("xss_tp", "XSS focus set", xss_table),
                            ("scan_found", "Web scan (single lab target)", scan_table),
                            ("scanplus_found", "Scanplus (OWASP Top 10:2025 x 3 levels)", scanplus_table),
@@ -5404,6 +5603,7 @@ HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in
 HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
 HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
 HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
+HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")

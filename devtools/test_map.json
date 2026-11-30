@@ -10,6 +10,7 @@
     {"match": "scan_test.py", "tests": ["bench-scan"]},
     {"match": "scan_target.py", "tests": ["bench-scan"]},
     {"match": "juiceshop_test.py", "tests": ["bench-juiceshop"]},
+    {"match": "cap_test.py", "tests": ["bench"]},
     {"match": "scanplus_test.py", "tests": ["scanplus"]},
     {"match": "scanplus_target.py", "tests": ["scanplus"]},
     {"match": "recorder.py", "tests": ["recorder", "bench"]},
