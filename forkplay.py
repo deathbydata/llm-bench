@@ -112,6 +112,10 @@ def load(path, rid, rec_id=None):
     p.rid, p.module, p.label = rid, target.get("module"), target.get("label")
     if p.module not in CONTINUE + SINGLE:
         raise ForkError(f"request {rid} belongs to module {p.module!r}, which cannot be forked")
+    at = next(i for i, e in enumerate(evs) if e is target)
+    if any(e.get("ev") == "final_reask" and e.get("module", p.module) == p.module for e in evs[:at] if isinstance(e, dict)):
+        # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
+        raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
     p.mode = "continue" if p.module in CONTINUE else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
     mod = [e for e in reqs_all if e.get("module") == p.module]
@@ -394,6 +398,25 @@ def selftest():
                 chk(False, f"load{args[1:]} should fail")
             except ForkError as e:
                 chk(want in str(e), f"load error: {e}")
+        # a parent that re-asked a forced final (a final_reask event, then the extra request): no fork at or after it
+        r = recorder.Recorder(os.path.join(d, "live", "p2.jsonl"))
+        r.run_start(model="m", ctx=4096)
+        r.module_start("hard")
+        for t in range(1, 5):
+            if t == 3:
+                r.ev("final_reask", module="hard", n=1)
+            r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
+            r.response(r.last_id, {"choices": [{"message": {"content": f"c{t}"}, "finish_reason": "stop"}]}, 0.1)
+        r.module_start("scan")
+        r.request([{"role": "system", "content": "OLD"}, {"role": "user", "content": "scan"}], None, 10)
+        r.f.close()
+        got = []
+        for rid in (1, 2, 3, 4, 5):
+            try:
+                got.append(load(os.path.join(d, "live", "p2.jsonl"), rid).k)
+            except ForkError as e:
+                got.append("re-asked a forced final before this point" in str(e) and "final_reask 0" in str(e))
+        chk(got == [1, 2, True, True, 1], f"a fork at or after a re-asked forced final is refused; before it, and in another module, allowed: {got}")
         # paths and prepare
         sysf = os.path.join(d, "forks", "s.txt")
         with open(sysf, "w", encoding="utf-8") as f:

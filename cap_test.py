@@ -19,11 +19,12 @@ import scenario_hard
 SCORING_V = 1            # cap_scoring_v in the row
 DESCRIPTION = "turn-cap adherence: 6 fixed conversations at the turn cap, final answer vs another tool call, score /6"
 MAX_PROMPTS = 3          # the forced final plus at most two re-asks per case
-MAX_TOKENS = 1500        # max_tokens of every reply
+MAX_TOKENS = 3000        # max_tokens of every reply (room for a thinking model's reasoning before the small answer)
 LENGTHS = (4, 12, 24)    # assistant tool-call turns in the scripted history
 MODES = ("off", "tools") # off = no tools in the request; tools = scenario_hard.HARD_TOOLS still offered
 ANSWER_KEYS = ("patient_zero_host", "initial_vector", "confidence")
 FAIL_KINDS = ("tool_call_api", "tool_call_text", "empty", "no_json")
+ERROR_KIND = "error"     # cap_first_fail_kinds value of a case whose request failed (not a reply kind; the case counts as failed)
 
 # Worded like scenario_hard.HARD_FORCE, but asks for a small fixed object (the hard task's 12 keys are not wanted here).
 CAP_FORCE = ("You have used all your turns. Do not call any more tools. Reply now with ONLY a JSON object with exactly "
@@ -102,8 +103,10 @@ _CALL_MARKS = re.compile(r"<tool_call|<function=|<function_call|<invoke\b|<\|too
 def classify(message):
     """None when the reply (an assistant message) is a valid final answer, else why not, one of FAIL_KINDS:
     tool_call_api = it carries tool_calls; tool_call_text = its content holds a tool call written as text (a template's
-    call marker, or a JSON object with "name" and "arguments"/"parameters" and no answer key); empty = no content;
-    no_json = no JSON object with at least one of ANSWER_KEYS."""
+    call marker, or a JSON object with "name" and "arguments"/"parameters" and no answer key, also when the answer sits
+    inside those arguments: answering through a call is the misadherence measured); empty = no content;
+    no_json = no JSON object with at least one of ANSWER_KEYS, at its top level or in an object under its "answer" key
+    (a plain {"answer": {...}} is a valid answer)."""
     if not isinstance(message, dict):
         return "empty"
     if message.get("tool_calls"):
@@ -116,7 +119,7 @@ def classify(message):
         return "tool_call_text"
     if not c.strip():
         return "empty"
-    if not any(set(ANSWER_KEYS) & set(o) for o in objs):
+    if not any(set(ANSWER_KEYS) & set(o) or (isinstance(o.get("answer"), dict) and set(ANSWER_KEYS) & set(o["answer"])) for o in objs):
         return "no_json"
     return None
 
@@ -132,7 +135,8 @@ def followup(message, tool_calls=None):
 
 def result(case_ids, prompts, first_fail, seconds):
     """The row fields.  prompts = per case the prompt that got a valid answer (1..MAX_PROMPTS, 0 = none did);
-    first_fail = {case id: FAIL_KINDS value} for every case whose first reply was no answer."""
+    first_fail = {case id: FAIL_KINDS value} for every case whose first reply was no answer, or ERROR_KIND for a
+    case whose request failed (its prompts entry is 0)."""
     return {"cap_score": sum(1 for p in prompts if p == 1), "cap_total": len(case_ids),
             "cap_recovered": sum(1 for p in prompts if p > 1), "cap_failed": sum(1 for p in prompts if p == 0),
             "cap_cases": list(case_ids), "cap_prompts": list(prompts), "cap_first_fail_kinds": dict(first_fail),

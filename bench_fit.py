@@ -121,6 +121,7 @@ FINAL_REASK = FINAL_REASK_DEFAULT   # a model entry's "final_reask" (0..FINAL_RE
 FINAL_REASK_MAX = 2      # final (tools off, at a test's turn cap) whose reply holds no answer, up to this many times; 0 = never
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
+FINAL_REASK_EMPTY = "(no reply text)"     # the assistant message of a re-ask when the reply had no content (never an empty assistant turn)
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
 FINAL_STATS = {}         # module -> {"forced", "missed", "unrecovered", "kinds"}: this run's forced finals and those whose first reply held no answer
 FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
@@ -308,7 +309,7 @@ def _final_content(r):
 
 def _final_answer_keys():
     """The top-level keys of the final answers the forced-final modules ask for (hard, scan, scanplus)."""
-    keys = {"findings", "services", "server_banner", "hidden_path"}
+    keys = {"findings", "services", "vulnerabilities", "server_banner", "hidden_path"}
     try:
         keys.update(scenario_hard.EXPECT_KEYS)
     except Exception:
@@ -335,11 +336,28 @@ def _final_tool_call(obj):
     of the tests' answer keys."""
     return "name" in obj and ("arguments" in obj or "parameters" in obj) and not _final_answer_keys() & set(obj)
 
+def _final_nested(v, keys, depth=0):
+    """True when v (a tool call's arguments) holds, at any depth, an object with one of the answer keys: in a nested
+    object or list, or in a string that is or contains JSON.  The scorers find such an answer (they try every '{')."""
+    if depth > 12:
+        return False
+    if isinstance(v, dict):
+        return bool(keys & set(v)) or any(_final_nested(x, keys, depth + 1) for x in v.values())
+    if isinstance(v, list):
+        return any(_final_nested(x, keys, depth + 1) for x in v)
+    if isinstance(v, str) and "{" in v:
+        return any(_final_nested(o, keys, depth + 1) for o in _final_objects(v))
+    return False
+
 def _final_answered(r):
-    """True when the reply's content holds a JSON object that is not a tool call written as text; anything else (no JSON
-    object at all, an XML-style tool call, or JSON objects that are all tool calls) is no final answer."""
+    """True when the reply's content holds a JSON object that is not a tool call written as text, or a tool call whose
+    "arguments"/"parameters" hold the answer (_final_nested: a final answer wrapped in a call, which the scorers read);
+    anything else (no JSON object at all, an XML-style tool call, or JSON objects that are all real tool calls) is no
+    final answer."""
     try:
-        return any(not _final_tool_call(o) for o in _final_objects(_final_content(r)))
+        keys = _final_answer_keys()
+        return any(not _final_tool_call(o) or _final_nested([o.get("arguments"), o.get("parameters")], keys)
+                   for o in _final_objects(_final_content(r)))
     except Exception:
         return False
 
@@ -369,9 +387,13 @@ def _final_reask(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0): when body is a module's forced final (no tools, last
     message one of _final_prompts()) it is counted in FINAL_STATS, and when r holds no answer (_final_answered) it is
     counted as missed with its kind (_final_miss_kind; a final_missed event), whatever FINAL_REASK is.  Then, FINAL_REASK > 0,
-    the same body is sent again with r's content as
-    an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the last reply,
-    which the test scores as its forced final; a miss whose last reply still has no answer counts as unrecovered.
+    the same body is sent again with r's content (FINAL_REASK_EMPTY when it has none) as
+    an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the re-ask's
+    reply only when it holds an answer; otherwise the FIRST reply r, unchanged, so the test scores exactly what it would
+    have got without the re-ask, and the miss counts as unrecovered.  A re-ask that fails (any Exception: HTTP error,
+    context overflow, connection lost) is the same: a final_reask_error problem, the first reply returned, never raised.
+    Only a user's stop (KeyboardInterrupt, SkipModule, ForceEnd) leaves here.  "forced" counts replies received: a
+    forced final whose request failed is not counted, so a test's retry of it is counted once.
     Not after an end test.  With a recording each extra request and each reply
     is recorded as its own request/response, with a final_reask event in front of each extra request."""
     m = KEYS.module
@@ -394,11 +416,13 @@ def _final_reask(r, body, timeout, t0):
     sig = isinstance(REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
     first = rid = REC.last_id if sig else None
     label = None
+    r0 = r                                  # what the test gets unless a re-ask answers
     try:
         for i in range(1, FINAL_REASK + 1):
             if _final_answered(r):
                 break
-            msgs = msgs + [{"role": "assistant", "content": _final_content(r)}, {"role": "user", "content": FINAL_REASK_PROMPT}]
+            msgs = msgs + [{"role": "assistant", "content": _final_content(r) if _final_content(r).strip() else FINAL_REASK_EMPTY},
+                           {"role": "user", "content": FINAL_REASK_PROMPT}]
             body = dict(body, messages=msgs)
             n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
             if sig:
@@ -413,12 +437,21 @@ def _final_reask(r, body, timeout, t0):
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
         if sig and rid != first:
             REC.response(rid, r, time.time() - t0)
-    except BaseException:
-        st["unrecovered"] += 1              # the re-ask failed: the miss stays without an answer
+    except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
+        st["unrecovered"] += 1
+        try:
+            R.say(f"{m}: forced-final re-ask failed ({req_label(e)[:120]}); the first reply is kept")
+            REC.problem("final_reask_error", req_label(e))
+        except Exception:
+            pass
+        return r0                           # (chat()'s response call for the first request stays dropped when it was recorded here)
+    except BaseException:                   # the user's stop: skip, force end, Ctrl+C
+        st["unrecovered"] += 1
         FINAL_REASK_DONE.discard(first)     # chat() records no response after an error; nothing to drop
         raise
     if not _final_answered(r):
         st["unrecovered"] += 1
+        return r0
     return r
 
 HTTP_RETRIES = 3
@@ -1942,16 +1975,23 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
 def test_cap():
     """Turn-cap adherence (cap_test.py): each of the six fixed conversations ends with cap_test.CAP_FORCE; a reply that is
     no valid answer (cap_test.classify) goes back with cap_test.CAP_REASK and is asked again, up to cap_test.MAX_PROMPTS
-    prompts per case.  Scored on adherence only: cap_score = cases answered at the first prompt.  The request layer's
+    prompts per case.  Scored on adherence only: cap_score = cases answered at the first prompt.  A case whose request
+    fails is a failed case (prompts 0, first-fail kind cap_test.ERROR_KIND) and the next case runs; a user's stop
+    (SkipModule, ForceEnd, Ctrl+C: BaseExceptions) leaves the module as in every other one.  The request layer's
     final_reask never applies here (CAP_FORCE is not one of _final_prompts()); the module counts its own prompts."""
     t0 = time.time()
     cs = cap_test.cases()
     prompts, first_fail = [], {}
     for c in cs:
-        msgs, needed = list(c["messages"]), 0
+        msgs, needed, cerr = list(c["messages"]), 0, None
         for i in range(1, cap_test.MAX_PROMPTS + 1):
             REC.set_label(f"cap {c['id']} prompt {i}")
-            m = msg_of(chat(msgs, cap_test.MAX_TOKENS, tools=cap_test.request_tools(c), cache_prompt=True))
+            try:
+                m = msg_of(chat(msgs, cap_test.MAX_TOKENS, tools=cap_test.request_tools(c), cache_prompt=True))
+            except Exception as e:      # a request error: this case fails, the module goes on
+                cerr = f"prompt {i}: {req_label(e)}"[:300]
+                first_fail[c["id"]] = cap_test.ERROR_KIND
+                break
             kind = cap_test.classify(m)
             if kind is None:
                 needed = i
@@ -1967,8 +2007,9 @@ def test_cap():
         prompts.append(needed)
         REC.score("cap", f"cap {c['id']}", checks=[{"id": "first", "name": "final answer at the first prompt", "ok": needed == 1},
                                                     {"id": "answered", "name": f"final answer within {cap_test.MAX_PROMPTS} prompts", "ok": needed > 0}],
-                  detail={"turns": c["turns"], "tools_offered": c["tools"], "prompts": needed, "first_fail_kind": first_fail.get(c["id"])})
-        R.say(f"cap {c['id']}: " + (f"final answer at prompt {needed}" if needed else f"no final answer in {cap_test.MAX_PROMPTS} prompts")
+                  detail={"turns": c["turns"], "tools_offered": c["tools"], "prompts": needed, "first_fail_kind": first_fail.get(c["id"]),
+                          **({"error": cerr} if cerr else {})})
+        R.say(f"cap {c['id']}: " + (f"ERROR {cerr[:200]}" if cerr else f"final answer at prompt {needed}" if needed else f"no final answer in {cap_test.MAX_PROMPTS} prompts")
               + (f" (first reply: {first_fail[c['id']]})" if c["id"] in first_fail else ""))
     return cap_test.result([c["id"] for c in cs], prompts, first_fail, time.time() - t0)
 
@@ -4026,7 +4067,10 @@ def selftest_final_reask():
         sent, replies = [], []
         def stub(method, path, body, timeout, box=None):
             sent.append(json.loads(json.dumps(body)))
-            return {"choices": [{"message": {"role": "assistant", "content": replies.pop(0)}, "finish_reason": "stop"}],
+            x = replies.pop(0)
+            if isinstance(x, BaseException):
+                raise x
+            return {"choices": [{"message": {"role": "assistant", "content": x}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
         _http_once = stub
         BAD = "<tool_call><function=read_log><parameter=host>web01</parameter></function></tool_call>"
@@ -4108,12 +4152,53 @@ def selftest_final_reask():
         chk(len(sent) == 2 and sent[1]["messages"] == sent[0]["messages"] + extra and len(body["messages"]) == 3
             and {k: v for k, v in sent[1].items() if k != "messages"} == {k: v for k, v in sent[0].items() if k != "messages"}
             and sent[0]["top_p"] == 0.9 and "tools" not in sent[1], "setting 2: the re-ask is the same body plus the two messages; the caller's list untouched")
-        # 3) the last reply is returned when none answers
+        # 3) the FIRST reply is returned, unchanged, when no re-ask answers (never worse than without the re-ask)
         got, body = ask(1, [BAD, "notes only", "never"])
-        chk(len(sent) == 2 and got == "notes only" and FINAL_REASK_N == {"hard": 1}, f"setting 1, both bad: two requests, the last returned: {len(sent)}")
+        chk(len(sent) == 2 and got == BAD and FINAL_REASK_N == {"hard": 1} and FINAL_STATS["hard"]["unrecovered"] == 1,
+            f"setting 1, both bad: two requests, the first reply returned, unrecovered 1: {len(sent)} {got!r} {FINAL_STATS}")
         got, body = ask(2, [BAD, "", "third"])
-        chk(len(sent) == 3 and got == "third" and FINAL_REASK_N == {"hard": 2} and sent[2]["messages"][-2:] == [{"role": "assistant", "content": ""}, extra[1]]
-            and len(sent[2]["messages"]) == 7, f"setting 2, all bad: three requests, the last returned: {len(sent)}")
+        chk(len(sent) == 3 and got == BAD and FINAL_REASK_N == {"hard": 2} and sent[2]["messages"][-2:] == [{"role": "assistant", "content": FINAL_REASK_EMPTY}, extra[1]]
+            and len(sent[2]["messages"]) == 7 and FINAL_STATS["hard"]["unrecovered"] == 1, f"setting 2, all bad: three requests, the first reply returned: {len(sent)} {got!r}")
+        got, body = ask(2, [BAD, "notes", GOOD])
+        chk(len(sent) == 3 and got == GOOD and FINAL_STATS["hard"]["unrecovered"] == 0, f"setting 2, the second re-ask answers: it is returned: {got!r}")
+        # 3b) an empty (or blank) first reply: the re-ask's assistant message is FINAL_REASK_EMPTY, never an empty turn
+        for empty in ("", "  \n"):
+            got, body = ask(1, [empty, GOOD])
+            chk(len(sent) == 2 and got == GOOD and sent[1]["messages"][-2:] == [{"role": "assistant", "content": "(no reply text)"}, extra[1]]
+                and all(m["content"].strip() for m in sent[1]["messages"]), f"empty first reply {empty!r}: the re-ask carries '(no reply text)': {sent[1]['messages'][-2:]}")
+        got, body = ask(1, ["", "notes"])
+        chk(got == "" and FINAL_STATS["hard"] == {"forced": 1, "missed": 1, "unrecovered": 1, "kinds": ["empty"]}, f"empty then no answer: the empty first reply is returned: {got!r}")
+        # 3c) a re-ask that fails never raises out of http(): the first reply, unrecovered 1, a problem noted; a user's stop does
+        with contextlib.redirect_stdout(io.StringIO()):
+            got, body = ask(1, [BAD, RuntimeError("HTTP 500: boom")])
+        chk(len(sent) == 2 and got == BAD and FINAL_STATS["hard"] == {"forced": 1, "missed": 1, "unrecovered": 1, "kinds": ["tool_call_text"]} and FINAL_REASK_N == {"hard": 1},
+            f"re-ask HTTP 500: the first reply returned, unrecovered 1, no exception: {got!r} {FINAL_STATS}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            got, body = ask(2, [BAD, "notes", RuntimeError("HTTP 400: the request exceeds the available context size")])
+        chk(len(sent) == 3 and got == BAD and FINAL_STATS["hard"]["unrecovered"] == 1, f"second re-ask fails: the first reply returned: {got!r} {FINAL_STATS}")
+        for stop in (SkipModule("hard"), ForceEnd("hard"), KeyboardInterrupt()):
+            try:
+                ask(1, [BAD, stop])
+                chk(False, f"a re-ask ended by {type(stop).__name__} must raise it")
+            except BaseException as e:
+                chk(e is stop and FINAL_STATS["hard"]["unrecovered"] == 1, f"a user's stop during the re-ask propagates: {e!r}")
+        # 3d) forced counts replies received: a forced final whose request failed and is sent again by the test counts once
+        def retry(setting, rs):
+            try:
+                ask(setting, rs)
+            except RuntimeError:
+                pass
+            keep = (dict(FINAL_STATS.get("hard") or {}), dict(FINAL_REASK_N))
+            replies[:] = rs[1:]
+            del sent[:]
+            got = http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": scenario_hard.HARD_FORCE}], "max_tokens": 4000})["choices"][0]["message"]["content"]
+            return got, keep
+        got, keep = retry(1, [RuntimeError("HTTP 400: exceeds the available context size"), GOOD])
+        chk(keep == ({}, {}) and got == GOOD and FINAL_STATS["hard"] == {"forced": 1, "missed": 0, "unrecovered": 0, "kinds": []},
+            f"a failed forced final is not counted; its retry counts once: {keep} {FINAL_STATS}")
+        got, keep = retry(1, [RuntimeError("HTTP 500: x"), BAD, GOOD])
+        chk(got == GOOD and FINAL_STATS["hard"] == {"forced": 1, "missed": 1, "unrecovered": 0, "kinds": ["tool_call_text"]} and FINAL_REASK_N == {"hard": 1},
+            f"a failed forced final, then a miss recovered on the retry: forced 1, missed 1: {FINAL_STATS}")
         # 4) never: another last message, tools present, an answer at once; the scan and scanplus texts do trigger
         got, body = ask(2, [BAD], last="Continue.")
         chk(len(sent) == 1 and got == BAD, "a no-tools request that is not a forced final is not re-asked")
@@ -4138,6 +4223,27 @@ def selftest_final_reask():
         for c in answers:
             got, body = ask(2, [c, "never"])
             chk(len(sent) == 1 and got == c and not FINAL_REASK_N, f"a reply with an answer object is not re-asked: {c[:40]!r} {len(sent)}")
+        # 4b2) an answer wrapped in a tool call (arguments/parameters at any depth, an "answer" object, a JSON string) is an
+        #      answer the scorers read: not re-asked, not a miss
+        hard_ans = {"initial_vector": "phishing", "patient_zero_host": "ws-hr-07", "c2_ip": "198.51.100.23"}
+        plus_ans = {"findings": [{"port": 8081, "path": "/search", "class": "sqli"}], "services": [{"port": 8081, "name": "http"}]}
+        wrapped = [("hard", '<tool_call>{"name":"final_answer","arguments":' + json.dumps(hard_ans) + '}</tool_call>'),
+                   ("hard", json.dumps({"name": "submit", "parameters": {"answer": hard_ans}})),
+                   ("scanplus", json.dumps({"name": "report", "arguments": {"findings": plus_ans["findings"]}})),
+                   ("scanplus", json.dumps({"name": "report", "arguments": {"result": {"answer": plus_ans}}})),
+                   ("hard", json.dumps({"name": "final_answer", "arguments": json.dumps(hard_ans)})),
+                   ("scan", json.dumps({"name": "report", "parameters": {"vulnerabilities": [], "server_banner": None}}))]
+        for mod, c in wrapped:
+            KEYS.module = mod
+            got, body = ask(2, [c, "never"], last={"hard": scenario_hard.HARD_FORCE, "scan": scan_test.SCAN_FORCE, "scanplus": scanplus_test.FORCE}[mod])
+            chk(len(sent) == 1 and got == c and not FINAL_REASK_N and FINAL_STATS == {mod: {"forced": 1, "missed": 0, "unrecovered": 0, "kinds": []}},
+                f"an answer wrapped in a tool call is not re-asked: {c[:50]!r} {len(sent)} {FINAL_STATS}")
+        KEYS.module = "hard"
+        chk(scenario_hard.extract_hard_json(wrapped[0][1])[0] == hard_ans and scenario_hard.extract_hard_json(wrapped[1][1])[0] == hard_ans
+            and scanplus_test.parse_answer(wrapped[2][1]) == {"findings": plus_ans["findings"]}, "the scorers read the wrapped answers of these replies")
+        got, body = ask(1, ['{"vulnerabilities": []}', "never"], last=scan_test.SCAN_FORCE)
+        chk(len(sent) == 1 and "vulnerabilities" in _final_answer_keys() and not _final_tool_call({"name": "x", "arguments": {}, "vulnerabilities": []}),
+            "scan's vulnerabilities is an answer key")
         # 4c) the default (a model entry without the field) is 1: one re-ask, no more
         activate_profile({"path": os.path.join(d, "m.gguf"), "ctx": [4096]})
         del sent[:]
@@ -4145,7 +4251,7 @@ def selftest_final_reask():
         FINAL_REASK_N.clear()
         dflt = FINAL_REASK
         got = http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": scenario_hard.HARD_FORCE}], "max_tokens": 4000})["choices"][0]["message"]["content"]
-        chk(dflt == 1 == FINAL_REASK_DEFAULT and len(sent) == 2 and got == BAD and FINAL_REASK_N == {"hard": 1}, f"default: on, one re-ask: {dflt} {len(sent)}")
+        chk(dflt == 1 == FINAL_REASK_DEFAULT and len(sent) == 2 and got == calls[0] and FINAL_REASK_N == {"hard": 1}, f"default: on, one re-ask: {dflt} {len(sent)}")
         SAMPLING_EXTRA = {"top_p": 0.9}
         # 5) a recording: both requests and both replies are events, one final_reask event; the row gets the module's count
         REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
@@ -4171,6 +4277,20 @@ def selftest_final_reask():
             and row.get("hard_final_missed_kinds") == ["tool_call_text"] and "hard_final_unrecovered" not in row
             and (row.get("final_forced"), row.get("final_missed"), row.get("final_unrecovered")) == (1, 1, 0),
             f"recorded run: one final_missed event, the row's miss fields: {row}")
+        # 5b) recorded, the re-ask no better / failing: chat() gets the first reply; every reply recorded once; a problem event
+        for rs, want in (([BAD, "notes"], [(3, BAD), (4, "notes")]), ([BAD, RuntimeError("HTTP 500: boom")], [(5, BAD)])):
+            FINAL_REASK = 1
+            del sent[:]
+            replies[:] = rs
+            with contextlib.redirect_stdout(io.StringIO()):
+                got = msg_of(chat(msgs, 4000))["content"]
+            with open(os.path.join(d, "live", "r1.jsonl"), encoding="utf-8") as f:
+                evs2 = [json.loads(x) for x in f if x.strip()]
+            new = [(e["id"], e["content"]) for e in evs2 if e["ev"] == "response" and e["id"] >= want[0][0]]
+            chk(got == BAD and len(sent) == 2 and new == want and not FINAL_REASK_DONE, f"recorded, re-ask without an answer: the first reply to the test, replies recorded once: {got!r} {new}")
+        pr = [e for e in evs2 if e["ev"] == "problem"]
+        chk([e["kind"] for e in pr] == ["final_reask_error"] and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 6, f"recorded: a failed re-ask is a final_reask_error problem: {pr}")
+        FINAL_REASK = 2
         # an end test's module is not re-asked
         SIG["end"]["hard"], KEYS.module = 3, "hard"
         del sent[:]
@@ -4274,7 +4394,11 @@ def selftest_cap():
         want = [(GOOD, None), ("Final answer: ```json " + GOOD + " ```", None), ('{"confidence": "low"}', None),
                 ('{"name": "search_all", "parameters": {"pattern": "x"}}', "tool_call_text"), (HERMES, "tool_call_text"), (XML, "tool_call_text"),
                 (GOOD + " " + XML, "tool_call_text"), ("", "empty"), ("   ", "empty"), (None, "empty"),
-                ("I think it was phishing on ws-hr-07.", "no_json"), ('{"host": "ws-hr-07"}', "no_json"), ('{"patient_zero_host": "ws-hr-07"', "no_json")]
+                ("I think it was phishing on ws-hr-07.", "no_json"), ('{"host": "ws-hr-07"}', "no_json"), ('{"patient_zero_host": "ws-hr-07"', "no_json"),
+                ('{"answer": ' + GOOD + '}', None), ('Final: {"answer": ' + GOOD + ', "note": "done"}', None), ('{"answer": "ws-hr-07"}', "no_json"),
+                ('{"result": {"answer": ' + GOOD + '}}', "no_json"),
+                ('{"name": "final_answer", "arguments": ' + GOOD + '}', "tool_call_text"), ('{"name": "submit", "parameters": {"answer": ' + GOOD + '}}', "tool_call_text"),
+                ('{"name": "submit", "arguments": ' + json.dumps(GOOD) + '}', "tool_call_text")]
         got = [cap_test.classify({"role": "assistant", "content": c}) for c, _k in want]
         chk(got == [k for _c, k in want], f"classify: {[(c, g, k) for (c, k), g in zip(want, got) if g != k]}")
         chk(cap_test.classify({"content": GOOD, "tool_calls": [CALL]}) == "tool_call_api" and cap_test.classify({"content": None, "tool_calls": [CALL]}) == "tool_call_api"
@@ -4296,6 +4420,8 @@ def selftest_cap():
         def stub(method, path, body, timeout, box=None):
             sent.append(json.loads(json.dumps(body)))
             msg = replies.pop(0)
+            if isinstance(msg, BaseException):
+                raise msg
             return {"choices": [{"message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
         _http_once = stub
@@ -4309,9 +4435,9 @@ def selftest_cap():
             and isinstance(row.get("cap_s"), float), f"mixed run: scores and prompt counts: {row}")
         per = [1, 2, 3, 3, 2, 1]
         owner = [c for c, k in zip(cs, per) for _ in range(k)]
-        chk(len(sent) == 12 and all(b["max_tokens"] == cap_test.MAX_TOKENS == 1500 and b["cache_prompt"] is True for b in sent)
+        chk(len(sent) == 12 and all(b["max_tokens"] == cap_test.MAX_TOKENS == 3000 and b["cache_prompt"] is True for b in sent)
             and all(("tools" not in b and "tool_choice" not in b) if not c["tools"] else (b["tools"] == scenario_hard.HARD_TOOLS and b["tool_choice"] == "auto")
-                    for b, c in zip(sent, owner)), "request shapes: tools off = no tools field; tools mode = the hard tools offered; 1500 tokens, cache_prompt")
+                    for b, c in zip(sent, owner)), "request shapes: tools off = no tools field; tools mode = the hard tools offered; 3000 tokens, cache_prompt")
         reask = {"role": "user", "content": cap_test.CAP_REASK}
         tc1 = dict(CALL, id="call_cap1_0")
         chk(len(sent) == 12 and sent[0]["messages"] == cs[0]["messages"] and sent[1]["messages"] == cs[1]["messages"]
@@ -4328,6 +4454,29 @@ def selftest_cap():
         chk([e["label"] for e in evs if e["ev"] == "score"] == [f"cap {i}" for i in ids] + ["cap"], "one score event per case, then the module's")
         chk(not FINAL_REASK_N and "cap_final_reasks" not in row and FINAL_REASK_PROMPT not in json.dumps(sent)
             and not [e for e in evs if e["ev"] == "final_reask"], f"the request layer's final_reask did not fire: {FINAL_REASK_N}")
+        # 3b) a case whose request fails is a failed case of kind "error" and the module goes on; a user's stop leaves it
+        del sent[:]
+        replies[:] = [RuntimeError("HTTP 500: boom"),                  # t4-off: error at prompt 1
+                      api(), RuntimeError("HTTP 400: too long"),       # t4-tools: a miss, then an error at prompt 2
+                      txt(GOOD), txt("notes"), txt(GOOD), txt(GOOD), txt(GOOD)]
+        row2, status2 = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("cap", test_cap)], row2, status2, {}, [])
+        chk(status2.get("cap") == "ok" and len(sent) == 8 and not replies and row2.get("cap_prompts") == [0, 0, 1, 2, 1, 1]
+            and row2.get("cap_first_fail_kinds") == {"t4-off": "error", "t4-tools": "error", "t12-tools": "no_json"}
+            and (row2.get("cap_score"), row2.get("cap_recovered"), row2.get("cap_failed")) == (3, 1, 2) and cap_test.ERROR_KIND == "error"
+            and "error" not in cap_test.FAIL_KINDS, f"request errors: the cases fail with kind error, the module continues: {status2} {row2}")
+        with open(os.path.join(d, "live", "c1.jsonl"), encoding="utf-8") as f:
+            evs2 = [json.loads(x) for x in f if x.strip()][len(evs):]
+        chk([e["kind"] for e in evs2 if e["ev"] == "problem"] == ["error", "error"]
+            and ["HTTP 500" in str((e.get("detail") or {}).get("error")) for e in evs2 if e["ev"] == "score"][:3] == [True, False, False],
+            f"request errors: recorded as problems, the case's score detail has the error: {[e['ev'] for e in evs2]}")
+        del sent[:]
+        replies[:] = [txt(GOOD), SkipModule("cap")]
+        row3, status3 = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("cap", test_cap)], row3, status3, {}, [])
+        chk(len(sent) == 2 and "cap_score" not in row3 and status3.get("cap") != "ok", f"a user's skip leaves the module at once, no result: {status3} {row3}")
         # 4) registration
         chk("cap" in MODULES and "cap" not in DEFAULT_MODULES and "cap" in ALIASES["all"] and select_modules(tests="cap") == ["cap"]
             and select_modules(tests="hard,cap,sast") == ["hard", "cap", "sast"], "cap: optional module, in 'all', runs after hard")
