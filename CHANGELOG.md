@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+## 0.5.0 - 2026-11-30
+
 ### Added
 - Lenient second score, computed after each run from its recording: a tool call written as JSON in the reply text, a final answer written as a Python dict, or code-review JSON with mismatched closing brackets is repaired and scored again (`tools_lenient`, `<set>_tp_lenient`, `<set>_fp_lenient`, `<set>_parse_fail_lenient`, `lenient_v`). The strict scores and every fingerprint are unchanged; a fault here only sets `lenient_error`.
 - `--force-json` (default off): sast, sqli and xss requests carry `response_format` with the findings JSON schema, so llama-server constrains the reply to that shape. A separate variant: it changes `config_fp` and sets `force_json` in the row; module fingerprints and requests without the flag are unchanged.
