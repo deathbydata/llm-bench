@@ -61,3 +61,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,queue-remote,queue-uitest,test,sonnet,132651,44,ok,33 min: retries around Edge resets under benchmark load; 1 page fault fixed
 2026-11-30,queue-remote,queue-polish,page,sonnet,88919,17,ok,"9 review items, 50 checks"
 2026-11-30,answer-tolerance,hard-replay-send-reasoning,core,opus,116859,30,ok,scratchpad replay script extension
+2026-11-30,new-flags,flags-control,core,opus,66788,16,ok,lean build
+2026-11-30,new-flags,flags-pages,page,sonnet,54714,7,ok,lean build
