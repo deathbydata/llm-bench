@@ -66,3 +66,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,new-flags,queue-runlink,page,sonnet,63268,13,ok,"lean build; page-only, no restart needed"
 2026-11-30,hold-fork,hold,core,opus,108039,27,ok,
 2026-11-30,live-edit,hold-routes,core,opus,76444,18,ok,"34 checks; on branch, not in 0.5.0"
+2026-11-30,hold-fork,fork,core,opus,155782,28,ok,large unit: new forkplay.py plus hooks
+2026-11-30,hold-fork,endtest-forceend,core,opus,151604,34,ok,two items
+2026-11-30,hold-fork,endtest-oneshot,core,opus,117083,37,ok,over median; found a flaky kill-in-flight self-test
