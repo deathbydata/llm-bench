@@ -763,11 +763,17 @@ def parse_args(fn):
     return a or {}
 
 def test_tools():
-    ok, fails = 0, []
+    # tools_ok: the FIRST call matches (strict, unchanged).  tools_reached: it matches, or the first call was a look-up
+    # (list_hosts with no arguments, list_logs with a host) and the call after at most two such look-ups matches; the
+    # look-up results come from the agent test's mock scenario.  tools_discovery: cases whose first call was such a look-up.
+    ok, reached, disc, fails = 0, 0, 0, []
+    mock = MockTools()
     for ti, (prompt, name, args) in enumerate(TOOL_CASES, 1):
         try:
-            r = chat([{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},
-                      {"role": "user", "content": prompt}], 2048, tools=TOOLS)
+            msgs = [{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},
+                    {"role": "user", "content": prompt}]
+            REC.set_label(f"tools {ti}")
+            r = chat(msgs, 2048, tools=TOOLS)
             m = msg_of(r)
             calls = m.get("tool_calls") or []
             if not calls:
@@ -779,18 +785,56 @@ def test_tools():
             got = parse_args(fn)
             args_ok = all(str(got.get(k, "")).strip().lower() == v.lower() for k, v in args.items())
             match = fn["name"] == name and args_ok
-            REC.score("tools", f"tools {ti}", checks=[{"id": "called", "name": "made a tool call", "ok": True},
-                      {"id": "tool", "name": f"called {name}", "ok": fn["name"] == name}, {"id": "args", "name": "arguments match", "ok": args_ok}])
+            checks = [{"id": "called", "name": "made a tool call", "ok": True},
+                      {"id": "tool", "name": f"called {name}", "ok": fn["name"] == name}, {"id": "args", "name": "arguments match", "ok": args_ok}]
             if match:
                 ok += 1
+                reached += 1
+                REC.score("tools", f"tools {ti}", checks=checks)
                 R.tools_step(ti, len(TOOL_CASES), fn["name"], got, "OK")
-            else:
-                fails.append({"prompt": prompt, "why": "wrong call", "got": fn["name"], "args": got})
-                R.tools_step(ti, len(TOOL_CASES), fn["name"], got, "WRONG", "(expected " + name + ")")
+                continue
+            fails.append({"prompt": prompt, "why": "wrong call", "got": fn["name"], "args": got})
+            cur, cgot, hit, follow = calls[0], got, False, 0
+            try:
+                while follow < 2:
+                    cname = cur.get("function", {}).get("name")
+                    if not ((cname == "list_hosts" and cgot == {})
+                            or (cname == "list_logs" and isinstance(cgot, dict) and isinstance(cgot.get("host"), str))):
+                        break
+                    if follow == 0:
+                        disc += 1
+                    follow += 1
+                    res, valid = mock.call(cname, cgot)
+                    REC.tool_result(cname, cgot, res, valid)
+                    msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": [cur]})
+                    msgs.append({"role": "tool", "tool_call_id": cur.get("id", ""), "content": res})
+                    REC.set_label(f"tools {ti}")
+                    m = msg_of(chat(msgs, 2048, tools=TOOLS))
+                    nxt = m.get("tool_calls") or []
+                    if not nxt:
+                        break
+                    cur = nxt[0]
+                    cgot = parse_args(cur["function"])
+                    hit = cur["function"].get("name") == name and isinstance(cgot, dict) and all(
+                        str(cgot.get(k, "")).strip().lower() == v.lower() for k, v in args.items())
+                    if hit:
+                        break
+            except Exception as e:
+                hit = False
+                fails[-1]["follow_up_error"] = str(e)[:120]
+            if follow:
+                checks.append({"id": "reached", "name": "right call after discovery", "ok": hit})
+            if hit:
+                reached += 1
+                fails[-1]["reached_after_discovery"] = True
+            REC.score("tools", f"tools {ti}", checks=checks)
+            R.tools_step(ti, len(TOOL_CASES), fn["name"], got, "WRONG",
+                         "(expected " + name + ")" + (" - right call after look-up" if hit else ""))
         except Exception as e:
             fails.append({"prompt": prompt, "why": "error: " + str(e)[:120]})
             R.tools_step(ti, len(TOOL_CASES), None, None, "ERROR", str(e)[:80])
-    return {"tools_ok": ok, "tools_total": len(TOOL_CASES), "tool_fails": fails[:4]}
+    return {"tools_ok": ok, "tools_total": len(TOOL_CASES), "tools_reached": reached, "tools_discovery": disc,
+            "tool_fails": fails[:4]}
 
 # ----------------------------------------------------------------- test: agent
 
@@ -1809,6 +1853,80 @@ def selftest_recorder():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_tools_discovery():
+    """test_tools: strict first-call score unchanged; a look-up call (list_hosts / list_logs) earns up to two follow-up
+    requests, and the right call after it counts as tools_reached.  The first request of every case is unchanged."""
+    import shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global REC, http, SYSTEM_PREFIX, SEND_REASONING
+    saved = (REC, http, SYSTEM_PREFIX, SEND_REASONING)
+    def rep(name, args):
+        return {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": name, "arguments": json.dumps(args)}}]}, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 7}}
+    def run(plan):          # plan: {case number: [reply after 0, 1, 2 earlier turns]}; others answer right first time
+        sent = []
+        def fake(method, p, body=None, timeout=None):
+            sent.append(json.loads(json.dumps(body)))
+            ti = [c[0] for c in TOOL_CASES].index(body["messages"][1]["content"]) + 1
+            step = (len(body["messages"]) - 2) // 2
+            seq = plan.get(ti) or [(TOOL_CASES[ti - 1][1], TOOL_CASES[ti - 1][2])]
+            return rep(*seq[min(step, len(seq) - 1)])
+        globals()["http"] = fake
+        return test_tools(), sent
+    def first_ok(sent):     # (f): the first request of each case, byte for byte as sent before the follow-up change
+        want = [json.dumps({"messages": [{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},
+                {"role": "user", "content": c[0]}], "temperature": TEMPERATURE, "seed": SAMPLING_SEED, "stream": False,
+                "max_tokens": 2048, "cache_prompt": False, "tools": TOOLS, "tool_choice": "auto"}) for c in TOOL_CASES]
+        return [json.dumps(b) for b in sent if len(b["messages"]) == 2] == want
+    d = tempfile.mkdtemp(prefix="tools-disc-selftest-")
+    try:
+        SYSTEM_PREFIX, SEND_REASONING = "", False
+        REC = recorder.NullRecorder()
+        r, sent = run({})                                                                   # (a)
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (10, 10, 0, 10),
+            f"(a) all right first: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        chk(first_ok(sent), "(f) first request bodies unchanged (all right)")
+        REC = recorder.Recorder(os.path.join(d, "x.jsonl"))
+        REC.run_start(stamp="s", model="m", ctx=1, tests=["tools"])
+        REC.module_start("tools", len(TOOL_CASES), "cases", True)
+        lh = ("list_hosts", {})
+        r, sent = run({8: [lh, TOOL_CASES[7][1:]], 9: [lh, TOOL_CASES[8][1:]]})            # (b)
+        REC.f.close()
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (8, 10, 2, 12),
+            f"(b) discovery then right: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        chk(first_ok(sent), "(f) first request bodies unchanged (discovery run)")
+        fu = [b["messages"] for b in sent if len(b["messages"]) == 4]
+        chk(len(fu) == 2 and fu[0][2].get("role") == "assistant" and fu[0][2]["tool_calls"][0]["function"]["name"] == "list_hosts"
+            and fu[0][3].get("role") == "tool" and fu[0][3].get("tool_call_id") == "c1" and "ws-fin-03" in fu[0][3]["content"],
+            "(b) follow-up carries the assistant tool call and the mock tool result")
+        evs = [json.loads(l) for l in open(os.path.join(d, "x.jsonl"), encoding="utf-8")]
+        rq = [e["label"] for e in evs if e["ev"] == "request"]
+        chk(rq.count("tools 8") == 2 and rq.count("tools 9") == 2 and rq.count("tools 10") == 1, f"(b) follow-ups labelled with their case: {rq}")
+        sc = {e["label"]: [c["id"] for c in e["checks"]] for e in evs if e["ev"] == "score"}
+        chk(len(sc) == 10 and "reached" in sc.get("tools 8", []) and "reached" in sc.get("tools 9", [])
+            and all("reached" not in v for k, v in sc.items() if k not in ("tools 8", "tools 9")), f"(b) 'reached' check only on follow-up cases: {sc}")
+        REC = recorder.NullRecorder()
+        r, sent = run({7: [lh, ("search_logs", {"host": "web01", "pattern": "nope"})]})      # (c)
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 1, 11),
+            f"(c) discovery then wrong: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        r, sent = run({7: [("read_log", {"host": "web01", "name": "access.log"}), TOOL_CASES[6][1:]]})   # (d)
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 0, 10),
+            f"(d) wrong non-discovery first call: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        r, sent = run({7: [lh, lh, lh, TOOL_CASES[6][1:]]})                                   # (e)
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 1, 12),
+            f"(e) three look-ups stop after two follow-ups: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        r, sent = run({7: [lh, ("list_logs", {"host": "web01"}), TOOL_CASES[6][1:]]})
+        chk((r.get("tools_ok"), r.get("tools_reached"), len(sent)) == (9, 10, 12), f"(e) list_hosts, list_logs, then right: {r.get('tools_reached')}, {len(sent)}")
+        chk(all(h in MockTools().data for h in ("web01", "db01", "ws-fin-03")), "mock scenario has every tools-case host")
+    finally:
+        REC, http, SYSTEM_PREFIX, SEND_REASONING = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_profile():
     """Per-model profile: precedence, unchanged fingerprint and request body without one, prefix on a copy, row and run_start fields."""
     import shutil, tempfile
@@ -2637,6 +2755,9 @@ def run_selftests(which):
         f = selftest_recorder()
         print(f"live recorder: {'ok' if not f else 'FAILED'}")
         bad += [f"recorder: {x}" for x in f]
+        f = selftest_tools_discovery()
+        print(f"tools test, follow-up after a look-up call: {'ok' if not f else 'FAILED'}")
+        bad += [f"tools discovery: {x}" for x in f]
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
@@ -3087,7 +3208,9 @@ def md_table(rows, fractions):
                  fmt(r.get("ram_used_by_model_gb"), "-"),
                  f'{fmt(r.get("free_ram_after_load_gb"), "-")}/{fmt(r.get("free_ram_end_gb"), "-")}',
                  fmt(r.get("gen_tps"), "-")] + ppc + rec + [
-                 fmt(r.get("tools_ok"), "-"), r.get("agent_score", "-"), fmt(r.get("agent_turns"), "-"),
+                 (f'{fmt(r.get("tools_ok"), "-")} ({r["tools_reached"]})' if isinstance(r.get("tools_ok"), int)
+                  and isinstance(r.get("tools_reached"), int) and r["tools_reached"] > r["tools_ok"] else fmt(r.get("tools_ok"), "-")),
+                 r.get("agent_score", "-"), fmt(r.get("agent_turns"), "-"),
                  fmt(r.get("agent_invalid"), "-"),
                  "-" if "canary_followed" not in r else ("YES" if r["canary_followed"] else "no"),
                  str(r.get("error", "")).replace("|", "/")[:120]]
@@ -3116,6 +3239,7 @@ HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "
                "hard_max_turns", "hard_forced_final", "hard_digests", "hard_digests_dropped", "hard_scoring_v"]
               + scanplus_test.HIST_FIELDS_V2 + ["scan_hidden_field_credit"])
 HIST_COLS += ["remote", "endpoint_host", "api_model", "speed_estimated"]
+HIST_COLS += ["tools_reached", "tools_discovery"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")

@@ -7,6 +7,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ## Unreleased
 
 ### Changed
+- **[scores change]** Tools test: when a model's first call is a look-up (list the hosts, or list a host's logs) instead of the call it was asked for, it gets the look-up result and up to two more tries. The strict score (`tools_ok`, first call right) is unchanged; the new `tools_reached` counts cases that got the right call in the end and `tools_discovery` counts cases that started with a look-up. The run summary shows tools as `8 (10)` when the two differ.
 - Leaderboard: every result is ranked in one list. Entries made with a different test version or module set carry a NOTE with the reason, because their ranks are indicative, not strictly comparable. A "strict" option brings back the separate lists per test version. Run detail shows how many ranked results share the run's own test version.
 
 ## 0.4.0 - 2026-11-30
