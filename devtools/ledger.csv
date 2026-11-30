@@ -88,3 +88,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,live-edit,opt-profiles-copy,config,sonnet,44897,1,ok,
 2026-12-01,config-editor,config-editor-core,core,opus,127935,48,ok,50 checks
 2026-12-01,runs-view,runs-view,page,sonnet,84421,26,ok,lean; columns browser test never completed cleanly
+2026-12-01,config-editor,config-editor-page,page,sonnet,127128,23,ok,
+2026-12-01,config-editor,config-editor-check,check,opus,105191,25,ok,
