@@ -5,7 +5,7 @@
 (function () {
   // ------------------------------------------------------------------ DOM helpers
   const SAFE_ATTRS = new Set(['class', 'id', 'type', 'title', 'colspan', 'for', 'name', 'aria-label',
-    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'step', 'rows', 'maxlength', 'placeholder', 'scope', 'autocomplete']);
+    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'step', 'rows', 'maxlength', 'placeholder', 'scope', 'autocomplete', 'size']);
   function add(node, kids) {
     for (const k of kids) {
       if (k === null || k === undefined || k === false) continue;
@@ -23,6 +23,7 @@
       else if (key === 'on') { for (const ev in v) n.addEventListener(ev, v[ev]); }
       else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') n[key] = v;
       else if (SAFE_ATTRS.has(key)) n.setAttribute(key, String(v));
+      else if (key === 'href' && String(v).startsWith('#')) n.setAttribute(key, String(v)); // in-page links only
       else throw new Error('attribute not allowed: ' + key);
     }
     add(n, kids);

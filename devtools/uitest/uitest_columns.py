@@ -91,7 +91,7 @@ def main():
     res = os.path.join(tmp, "res")
     os.makedirs(res)
     synthetic(res)
-    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda: False
+    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"

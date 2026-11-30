@@ -96,7 +96,7 @@ def main():
             f.write(json.dumps(dict({"t": 1, "ev": "run_start", "v": 1, "model": "alpha", "ctx": 4096, "stamp": "s", "tests": ["gen"], "seed": 42}, **st)) + "\n")
             f.write(json.dumps({"t": 2, "ev": "run_end", "status": "ok"}) + "\n")
     ro, ctl = dashboard.Control(res, False, cfgp), dashboard.Control(res, True, cfgp)
-    ctl.port_busy = ro.port_busy = lambda: False
+    ctl.port_busy = ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     ctl.launch = lambda *a, **k: (_ for _ in ()).throw(ValueError("launch is disabled in this UI test"))
     s_ro, s_ctl = dashboard.make_server(res, 0, ctl=ro), dashboard.make_server(res, 0, ctl=ctl)
     for s in (s_ro, s_ctl):
@@ -138,12 +138,12 @@ def main():
 
         SET = ("(el, v) => { el.focus(); el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); el.blur(); }")
         # ---------------- Launch page (read-only server)
-        t = goto(b_ro + "/#tab=launch", "document.querySelectorAll('.params input[type=number]').length === 5 && document.querySelectorAll('.chipbtn').length > 0")
+        t = goto(b_ro + "/#tab=launch", "document.querySelectorAll('.params input[type=number]').length === 7 && document.querySelectorAll('.chipbtn').length > 0")
         ok("Rendering failed" not in t and "PARAMETERS" in t.upper(), "launch: page renders with the Parameters panel")
-        ok(ev("document.querySelectorAll('.params input[type=number]').length") == 5 and ev("!!document.querySelector('#noprofile')"), "launch: five number inputs and the checkbox")
+        ok(ev("document.querySelectorAll('.params input[type=number]').length") == 7 and ev("!!document.querySelector('#noprofile')"), "launch: five sampling inputs plus repeat and seed offset and the checkbox")
         cmdq = "document.querySelector('input.mono.wide')"
-        ph = "[...document.querySelectorAll('.params input[type=number]')].map((e) => e.placeholder)"
-        vals = "[...document.querySelectorAll('.params input[type=number]')].map((e) => e.value)"
+        ph = "[...document.querySelectorAll('.params input[type=number]')].slice(0, 5).map((e) => e.placeholder)"
+        vals = "[...document.querySelectorAll('.params input[type=number]')].slice(0, 5).map((e) => e.value)"
         ok(ev(ph) == ["per model"] * 5, f"launch: no single model -> placeholders 'per model': {ev(ph)}")
         ev(f"({SET})({cmdq}, 'llmbench --models alpha --tests gen')")
         ok(ev(ph) == ["profile: 0.7", "profile: 0.8", "not sent", "not sent", "not sent"], f"launch: one profiled model -> profile placeholders: {ev(ph)}")
@@ -179,9 +179,8 @@ def main():
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-2", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("temperature 0" in t and "none (or --no-profile)" in t and "Rendering failed" not in t, "detail: an unprofiled new run renders")
         t = goto(b_ro + "/#tab=compare&sel=20260101-100000-0,20260101-100000-1,20260101-100000-2", "document.querySelectorAll('table tr').length > 5")
-        row = ev("[...document.querySelectorAll('tbody tr')].filter((r) => /^(Other sampling|Model profile|System prefix|Temperature)/.test(r.cells[0].textContent)).map((r) => [...r.cells].map((c) => c.textContent))")
-        ok(["Other sampling", "", "top-p 0.8, top-k 20", ""] in row and ["Model profile", "", "applied", "none"] in row
-           and ["System prefix", "", "yes (20 chars) [0123456789ab]", "no"] in row and "Rendering failed" not in t, f"compare: sampling / profile / prefix rows, old run blank: {row}")
+        ok("settings not recorded" in t and "temp 0.7, top-p 0.8, top-k 20, profile on + prefix" in t and "temp 0, no profile" in t and "Rendering failed" not in t,
+           "compare: the group headers carry sampling, profile and prefix; the old run says settings not recorded")
         t = goto(b_ro + "/#tab=live&lf=20260101-100000_alpha_4096", "!!document.querySelector('.hero .meta')", settle=2.5)
         meta = ev("document.querySelector('.hero .meta').textContent")
         ok("temp 0.7, top-p 0.8, top-k 20" in meta and "system prefix yes (10 chars)" in meta and "[model profile]" in meta and "seed 42" in meta, f"live: header shows sampling and prefix: {meta}")
@@ -239,6 +238,7 @@ def main():
         time.sleep(0.3)
         n0 = ev(NR)
         ok(n0 == 60 and ev(FOOT).startswith("Showing 60 of 163"), f"runs lazy: the first batch is 60 of 163 rows ({n0}; {ev(FOOT)!r})")
+        ws.call("Page.bringToFront")      # IntersectionObserver callbacks need rendered frames; a background headless page may not produce them
         got = False
         for _ in range(40):      # scroll again each round: a background re-render (control info) can replace the table
             ev("document.querySelector('.runs-wrap').scrollTop = document.querySelector('.runs-wrap').scrollHeight")
