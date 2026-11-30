@@ -191,7 +191,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
     if REMOTE is not None and path == "/tokenize":
-        return {"tokens": [0] * (len((body or {}).get("content") or "") // 4)}     # remote: estimate, no request
+        return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     attempt = rattempt = 0
     while True:
         box = {}
@@ -303,6 +303,13 @@ def _http_once(method, path, body, timeout, box=None):
                 raise _remote_error(r, text, u.hostname, key)
             raise RuntimeError(f"HTTP {r.status}: {text[:300]}")
         return json.loads(text)
+    except Exception as e:
+        if key and key in str(e):       # defence in depth: no exception text leaves here with the key in it
+            msg = str(getattr(e, "reason", e)).replace(key, "***")
+            if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+                raise urllib.error.URLError(msg) from None      # still a connect/send failure, still retried
+            raise RuntimeError(f"{type(e).__name__}: {msg}") from None
+        raise
     finally:
         conn.close()
 
@@ -322,6 +329,8 @@ def _remote_request(body):
         key = os.environ.get(rc["api_key_env"]) or ""
         if not key.strip():
             raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} is missing or empty")
+        if key != key.strip() or not key.isascii() or not key.isprintable():    # else http.client puts the key in its ValueError
+            raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} value has whitespace or control characters")
     drop = set(REMOTE_DROP) | set(rc["drop_fields"])
     b = {"model": rc["api_model"]}
     b.update((k, v) for k, v in (body or {}).items() if k not in drop and k != "model")
@@ -1344,7 +1353,7 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     seed = SAMPLING_SEED if seed is None else seed
     if mcfg.get("endpoint"):    # remote: what the request depends on; never a file signature, the key or its env var
         u = urllib.parse.urlsplit(str(mcfg["endpoint"]).rstrip("/"))
-        d = {"endpoint": [(u.hostname or "").lower(), u.port, u.path], "api_model": str(mcfg.get("api_model")),
+        d = {"endpoint": [u.scheme.lower(), (u.hostname or "").lower(), u.port, u.path], "ctx": ctx, "api_model": str(mcfg.get("api_model")),
              "max_tokens_field": mcfg.get("max_tokens_field") or "max_tokens", "drop_fields": sorted(mcfg.get("drop_fields") or []),
              "temperature": temperature, "seed": seed if temperature > 0 else None}
     else:
@@ -1367,7 +1376,9 @@ def endpoint_host(endpoint):
 def remote_needs_consent(endpoint):
     """False for localhost, loopback, RFC1918 and link-local addresses; True otherwise.  No DNS: any other host name is public."""
     import ipaddress
-    host = endpoint_host(endpoint).rstrip(".")
+    host = endpoint_host(endpoint)
+    if host.endswith("."):      # "localhost." / "127.0.0.1.": not the plain loopback name, so ask
+        return True
     if host == "localhost":
         return False
     try:
@@ -2018,14 +2029,47 @@ def selftest_remote():
             except Exception as e:
                 err = e
             chk(err is not None and env in str(err) and len(seen) == n0, f"remote: env var {'missing' if v is None else 'empty'}: raises before any request: {err!r}")
+        # a key with a trailing newline or an embedded CR: raises before any request, no part of the key in the error
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        for v in (key + "\n", key[:10] + "\r" + key[10:]):
+            os.environ[env] = v
+            n0 = len(seen)
+            try:
+                chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            text = f"{err!r} {err} {req_label(err) if err else ''}"
+            chk(err is not None and env in str(err) and len(seen) == n0 and not any(fr in text for fr in frags),
+                f"remote: key with control characters raises before any request, key not shown: {text.replace(key, '<KEY>')!r}")
         os.environ[env] = key
+        # an exception inside the connection call whose text holds the key comes out scrubbed
+        class BadConn:
+            def __init__(self, *a, **k):
+                self.sock = None
+            def connect(self):
+                raise ValueError(f"boom Bearer {key}")
+            def close(self):
+                pass
+        class BadHC:
+            HTTPConnection = HTTPSConnection = BadConn
+        saved_hc = globals()["http_client"]
+        globals()["http_client"] = BadHC
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        finally:
+            globals()["http_client"] = saved_hc
+        text = f"{err!r} {err} {req_label(err) if err else ''}"
+        chk(err is not None and "***" in str(err) and not any(fr in text for fr in frags),
+            f"remote: exception text from the connection call is scrubbed: {text.replace(key, '<KEY>')!r}")
         # token count: no request
         n0 = len(seen)
         try:
             nt = n_tokens("x" * 41)
         except Exception as e:
             nt = e
-        chk(nt == 10 and len(seen) == n0, f"remote: n_tokens = len//4 without a request: {nt!r}")
+        chk(nt == int(41 / 3.5) + 1 and len(seen) == n0, f"remote: n_tokens = int(len/3.5)+1 without a request: {nt!r}")
         src = inspect.getsource(chat)
         chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {"), "chat() source unchanged")
     except Exception as e:
@@ -2104,7 +2148,8 @@ def selftest_remote_run():
         os.environ[env] = key
         # consent: loopback / RFC1918 / link-local / localhost need none; any other IP or any host name does (no DNS)
         for h, want in (("127.0.0.1", False), ("localhost", False), ("10.1.2.3", False), ("172.16.0.1", False), ("172.31.255.254", False),
-                        ("192.168.1.10", False), ("169.254.0.5", False), ("[::1]", False), ("172.32.0.1", True), ("api.example.com", True), ("8.8.8.8", True)):
+                        ("192.168.1.10", False), ("169.254.0.5", False), ("[::1]", False), ("172.32.0.1", True), ("api.example.com", True), ("8.8.8.8", True),
+                        ("localhost.", True), ("127.0.0.1.", True)):
             try:
                 got = remote_needs_consent(f"https://{h}/v1")
             except Exception as e:
@@ -2139,6 +2184,8 @@ def selftest_remote_run():
             fr = config_fp(lcfg, rm, 4096, 0.0, 42)
             chk(fr == config_fp(lcfg, dict(rm, api_key_env="OTHER_ENV"), 4096, 0.0, 42) and fr != config_fp(lcfg, dict(rm, api_model="m2"), 4096, 0.0, 42)
                 and fr != config_fp(lcfg, dict(rm, endpoint=f"http://127.0.0.1:{port}/v2"), 4096, 0.0, 42), "run flow: remote config_fp: endpoint and api_model count, key env var does not")
+            chk(fr != config_fp(lcfg, rm, 32768, 0.0, 42), "run flow: remote config_fp differs between ctx 4096 and 32768")
+            chk(fr != config_fp(lcfg, dict(rm, endpoint=f"https://127.0.0.1:{port}/v1x"), 4096, 0.0, 42), "run flow: remote config_fp differs between http and https")
         except Exception as e:
             chk(False, f"run flow: remote config_fp raised {e!r}")
         cfg = dict(lcfg, models={"rm": rm, "pub": {"endpoint": "https://api.example.com/v1", "api_model": "m-pub", "api_key_env": env, "ctx": [4096]},
@@ -2190,11 +2237,20 @@ def selftest_remote_run():
         r3 = run_one(cfg, "rm", rm, 4096, "st", ["bogus"], 1)
         chk(REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {REMOTE!r} {r3.get('error')!r}")
         chk({m: module_fp(m, lcfg) for m in fmods} == mf0, "run flow: module fingerprints unchanged by a remote run")
-        # no written file holds the key
+        # a key with a trailing newline: the run fails before any request and no file gets any part of the key
+        g["RECORD"], n1 = saved["RECORD"], len(seen)
+        os.environ[env] = key + "\n"
+        code, out = run_main(common + ["--models", "rm"])
+        os.environ[env] = key
+        chk(len(seen) == n1, f"run flow: key with a newline: no request sent: {len(seen) - n1}")
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        chk(not any(fr in out for fr in frags), "run flow: key with a newline: no part of the key on the console")
+        # no written file holds the key (or, after the newline run, any part of it)
         for root, _ds, fs in os.walk(d):
             for fn in fs:
                 with open(os.path.join(root, fn), "rb") as f:
-                    chk(key.encode() not in f.read(), f"run flow: key found in {fn}")
+                    data = f.read()
+                chk(key.encode() not in data and not any(fr.encode() in data for fr in frags), f"run flow: key found in {fn}")
     except Exception as e:
         fails.append(f"run flow raised: {str(e).replace(key, '<KEY>')!r}")
     finally:
