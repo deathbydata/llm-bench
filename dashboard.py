@@ -214,7 +214,9 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "hard_forced_final", "scan_forced_final", "scanplus_forced_finals", "hard_digests", "hard_digests_dropped",
               "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit",
               "scanplus_approx", "scanplus_approx_note", "scanplus_error_original", "scanplus_status_note", "scanplus_replayed_levels",
-              "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error"}
+              "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error",
+              "tools_reached", "tools_discovery", "lenient_v", "lenient_error", "force_json", "hard_no_canary",
+              "scan_partial_error", "hard_reprompts", "hard_error_original"}
 
 
 def _non_metric(k):
@@ -1165,7 +1167,8 @@ def gpu_sample(ttl=2.0):
 # ---------------------------------------------------------------- control (launch / stop / history)
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote"}
+                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
+                 "--force-json", "--hard-no-canary"}
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
@@ -1497,6 +1500,8 @@ class Control:
             if n not in names:
                 raise ValueError(f"unknown model '{n}'; valid models: {', '.join(names) or '(none: config not readable)'}")
         mods = bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
+        if ns.hard_no_canary and "hard" not in mods:
+            raise ValueError("--hard-no-canary needs the hard test in --tests")
         sel = [models[n] for n in dict.fromkeys(ns.models.split(",") if ns.models else names)]   # no --models = every model
         remote = [m for m in sel if m["remote"]]
         for m in remote:
@@ -2601,7 +2606,9 @@ def selftest_control(ok):
                            (["hard"], "unrecognized"), (["--rescan"], "not allowed"), (["--rescan", "--dry-run"], "not allowed"),
                            (["--temp", "2.5"], "temperature"), (["--top-p", "1.5"], "top_p"), (["--top-k", "1001"], "top_k"),
                            (["--top-k", "1.5"], "invalid"), (["--min-p", "2"], "min_p"), (["--repeat-penalty", "3.5"], "repeat_penalty"),
-                           (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument")):
+                           (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument"),
+                           (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"),
+                           (["--tests", "gen", "--hard-no-canary"], "--hard-no-canary needs the hard test in --tests")):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
@@ -2681,9 +2688,9 @@ def selftest_control(ok):
         # dashboard exit stops the child
         os.environ.pop("DUMMY_STUBBORN")
         os.remove(pidfile)
-        c, _, r = call(base1, L, {"args": ["--tests", "gen", "--temp", "0.7", "--top-p", "0.9", "--top-k", "40", "--min-p", "0.05",
-                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning"]})
-        ok(c == 200, f"launch with sampling flags, --no-profile and --send-reasoning accepted ({r})")
+        c, _, r = call(base1, L, {"args": ["--tests", "gen,hard", "--temp", "0.7", "--top-p", "0.9", "--top-k", "40", "--min-p", "0.05",
+                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning", "--force-json", "--hard-no-canary"]})
+        ok(c == 200, f"launch with sampling flags, --no-profile, --send-reasoning, --force-json and --hard-no-canary accepted ({r})")
         ok(wait(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile) > 0), "third child started")
         gpid = int(open(pidfile).read())
         ctl.shutdown()
@@ -2990,9 +2997,16 @@ def selftest_queue(ok):
                            ("smuggled --config", {"args": ["--tests", "gen", "--config", "x"]}),
                            ("args not a list", {"args": "--tests gen --config x"}), ("args missing", {"note": "n"}),
                            ("front not a bool", {"args": ["--models", "okm", *G], "front": "yes"}),
-                           ("added_by unknown", {"args": ["--models", "okm", *G], "added_by": "root"})):
+                           ("added_by unknown", {"args": ["--models", "okm", *G], "added_by": "root"}),
+                           ("--hard-no-canary without hard", {"args": ["--models", "okm", "--hard-no-canary", *G]}),
+                           ("--force-json=1", {"args": ["--models", "okm", "--force-json=1", *G]}),
+                           ("--hard-no-canary=x", {"args": ["--models", "okm", "--tests", "hard", "--hard-no-canary=x"]})):
             c, r = qp("add", body)
             ok(c == 400 and r and r.get("error"), f"queue: add with {name} -> 400 ({r and r.get('error')})")
+        c, r = qp("add", {"args": ["--models", "okm", "--tests", "gen,hard", "--force-json", "--hard-no-canary"]})
+        ok(c == 200, f"queue: add with --force-json and --hard-no-canary accepted ({r and r.get('error')})")
+        if c == 200:
+            qp("remove", {"id": added(r)})
         ok(items() == [], "queue: nothing was added by the invalid requests")
         # add, paused: nothing spawns
         c, r = qp("add", add_ok)
@@ -3865,7 +3879,9 @@ def selftest():
                 "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1,
                 "scanplus_approx": True, "scanplus_approx_note": "n", "scanplus_error_original": "e", "scanplus_status_note": "s", "scanplus_replayed_levels": "1,2",
                 "scanplus_l1_partial": True, "scanplus_l2_forced_final": True, "scanplus_l3_turns": 4, "scanplus_l1_error": "e", "scan_partial": True, "scan_error": "e",
-                "agent_calls_truncated": 1, "hard_calls_truncated": 1, "scan_calls_truncated": 1, "scanplus_calls_truncated": 1}
+                "agent_calls_truncated": 1, "hard_calls_truncated": 1, "scan_calls_truncated": 1, "scanplus_calls_truncated": 1,
+                "tools_reached": 9, "tools_discovery": 1, "lenient_v": 1, "lenient_error": "e", "force_json": True, "hard_no_canary": True,
+                "scan_partial_error": "e", "hard_reprompts": 2, "hard_error_original": "e"}
         regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
         ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
