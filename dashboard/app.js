@@ -147,6 +147,17 @@
     return null;
   }
 
+  function rowBadges(r) {
+    const out = [];
+    if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
+    if (r.hard_approx) {
+      const orig = Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).map((k) => 'original ' + k.slice(5, -9) + ': ' + r[k]);
+      out.push(h('span', { class: 'badge', title: [r.hard_approx_note || 'approximate hard scores'].concat(orig).join(String.fromCharCode(10)) }, 'APPROX'));
+    }
+    if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
+    return out;
+  }
+
   // ------------------------------------------------------------------ loading
   async function load() {
     try {
@@ -504,6 +515,6 @@
     load().then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); });
   }
   window.Bench = { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
+    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
