@@ -299,6 +299,11 @@ loopback only). Left navigation (collapsible): OBSERVE = Live monitor (follows t
 Request inspector (prompt, response, and why a request scored the way it did), Runs; EVALUATE = Compare, Over time,
 Configurations. One file per page in `dashboard/pages/` registers itself with the router in `dashboard/app.js`.
 
+Request inspector details: for the code modules the submitted file is shown in full with line numbers in the centre
+column. Recordings made before 2026-11-30 15:16 lack the prompts of all but the first case per module; the dashboard
+rebuilds them from the test definition when the test version still matches, marked "reconstructed from the test
+definition". During a live run outcome marks are shown as provisional until the module's real scores arrive.
+
 ### Activity gauges (Live monitor)
 For an active run the Live page shows two gauges: Generation (live tok/s from the matching server log's
 `tg_3s`, scale 0 to max(30, 1.25 x the fastest request so far), a state word INGESTING PROMPT / GENERATING /
@@ -385,10 +390,61 @@ on the Runs page pre-filters it; state survives a refresh):
   only up to 4 failures); agent from `agent_answer` (cut at 300 characters); hard from `hard_missed`; code sets from
   the row's missed / false-positive lists; scan from `scan_missing`; scanplus from `scanplus_detail`; juiceshop lists
   only solved challenges. A run without per-case data says so.
-- Details: the side-by-side table for up to 6 runs ticked on the Runs page, with the summary scores as its first group.
+- Details: the side-by-side table for the first 6 runs ticked on the Runs page (the Runs selection holds up to 200), with the summary scores as its first group.
 Error and cancelled runs are excluded from every score and counted in a note; modules run with different test
 versions (`module_fps`) are flagged as not strictly comparable. The Runs list and the run detail page show the total
 with its coverage. API: scores come with `/api/runs`; `GET /api/scores?ids=..&common=1`, `GET /api/cases?module=..&ids=..`.
+
+## Model performance (EVALUATE > Model performance)
+The Runs page has a "Time" column next to Total %: a run's total elapsed time.
+
+One scorecard per configuration. A configuration is model + context + configuration fingerprint (the same grouping the
+Compare Scoreboard uses); runs older than the fingerprint group by model + context.
+- A scorecard shows the total score with its coverage ("4 of 5 domains"), a profile of the five domains, and each
+  module under its domain with the number of runs and the min to max range. Failed and cancelled runs are left out and
+  counted in a note. A module whose runs used different test versions is flagged.
+- Optional statistics, each switchable and remembered: time, turns, and tokens per module. Tokens are two numbers:
+  generated, and processed (prompt tokens summed over the module's requests; multi-turn tests re-send the
+  conversation, so this is not conversation length). They come from the live recording, so a run without a recording
+  shows a blank.
+- A module expands to its individual cases with the pass rate across the runs.
+- Tick scorecards to see them side by side; the best value in a row is marked with a triangle. "Open in Compare" sends
+  their runs to the Compare page, replacing any selection made on the Runs page.
+- Each Compare Scoreboard row links to its scorecard.
+
+## Leaderboard (EVALUATE > Leaderboard)
+- Rank by total, a domain, a module, a single case's pass rate, or a speed (generation or prefill tok/s; speed is never
+  part of a score).
+- It ranks configurations by mean score, or single runs. Equal scores share a rank (1, 1, 3); inside a tie the shorter
+  time comes first when a time is recorded.
+- Only comparable results share a list: the same modules in the same test versions (module fingerprints). Other
+  versions are ranked in their own groups, labelled.
+- Optional columns: time to test (TTT), turns, tokens. The run count is beside every entry and single-run entries are
+  marked.
+- Below the main list: who leads each module, and each case of the chosen module.
+- Run detail shows a run's ranks (for example "3rd of 14 on tools"). Ranks are computed on request and never stored.
+
+## Table columns
+- On every table: drag a column header's right edge to resize it; drag a header onto another to move the column.
+  Keyboard, on a focused header: Alt+Left / Alt+Right moves it, Alt+Shift+Left / Right resizes it.
+- Each table remembers its own layout in the browser (localStorage). A "Reset columns" link appears under a table once
+  it has a saved layout.
+- Tables with one column per run or configuration (Compare Details, the Tests grid, side-by-side scorecards) can be
+  resized but not reordered.
+- Where a header's text depends on a selection (Leaderboard score column, Compare Trends), switching the selection puts
+  a moved column back and loses its width.
+
+## About and Changelog
+The sidebar footer has an About button showing the version; the dialog shows version, commit and branch. CONTROL >
+Changelog renders `CHANGELOG.md`. The commit shown is read when the dashboard starts.
+
+## Badges on runs
+- REMOTE: the run used a hosted endpoint (hover shows host and API model).
+- EST. SPEED: its tok/s is an estimate from wall time.
+- APPROX: its hard score was replaced by a replayed final answer; hover and run detail show the note and the original
+  values.
+- Run detail has a "Scoring details" block: scoring versions, turn caps, forced final answers, digests, off-list
+  credits and field credits, when the run recorded them.
 
 ## Delete runs (Runs page; needs `--control`)
 A run is one row of a `results/<stamp>.json` file (one file holds every model / context / repeat of one call). What
@@ -437,3 +493,9 @@ Safety checks: loopback bind and Host check; a random startup token (only from `
 `X-Bench-Token`; JSON content type; a matching Origin if one is sent; no CORS headers; arguments are checked against
 an allow-list of flags and by bench_fit's own parser, model/test names must exist, sampling values must be in range; the child is started from an argv
 list (never a shell) with `--viz on --color never --no-keys`; refused while another call or port 8090 is busy.
+
+## Developing
+The build process is in `CLAUDE.md` and `.claude/skills/lean-build/SKILL.md`. `devtools/select_tests.py <changed files>` picks the
+self-tests, `devtools/ledger.py` records build cost, and `devtools/uitest/` holds headless-Edge page tests.
+Branches: `main` is released, `develop` is integration, `unit/<name>` holds one unit. Changes are listed in
+`CHANGELOG.md` and the version is in `VERSION`.
