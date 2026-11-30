@@ -38,4 +38,15 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,queue-remote,queue-core-check,check,opus,91845,19,ok,
 2026-11-30,answer-tolerance,tools-discovery,core,opus,80815,23,ok,
 2026-11-30,queue-remote,remote-launch-fix,core,opus,80295,19,ok,3 check findings
-2026-11-30,queue-remote,queue-core-fix,core,opus,0,0,ok,13 check findings; finish notice not yet received
+2026-11-30,queue-remote,queue-core-fix,core,opus,123224,47,ok,13 check findings
+2026-11-30,answer-tolerance,lenient-score,core,opus,102749,31,ok,two items; agent lenient score deferred to next unit
+2026-11-30,queue-remote,scanplus-failure-investigation,check,opus,97283,26,ok,
+2026-11-30,answer-tolerance,force-json,core,opus,94088,36,ok,two items again; split next time
+2026-11-30,answer-tolerance,hard-no-canary-1,core,opus,80438,13,redo,brief contradicted itself: asked for unchanged hard fingerprint while editing fingerprinted files; builder stopped correctly
+2026-11-30,answer-tolerance,scanplus-replay-script,core,opus,119637,16,ok,"scratchpad script, offline checks only"
+2026-11-30,queue-remote,queue-wiring,core,opus,132342,36,ok,59 new checks
+2026-11-30,answer-tolerance,hard-no-canary-2,core,opus,108050,36,ok,two files plus hash proof; over median
+2026-11-30,answer-tolerance,bad-tool-args,core,opus,99073,23,ok,
+2026-11-30,queue-remote,queue-pages,page,sonnet,82664,13,ok,
+2026-11-30,queue-remote,queue-wiring-check,check,opus,128219,37,ok,"2 faults, 2 uncaught breaks"
+2026-11-30,answer-tolerance,keep-on-server-error,core,opus,121161,21,ok,
