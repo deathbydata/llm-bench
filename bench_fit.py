@@ -114,6 +114,8 @@ NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and
 SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty; http() adds them to chat requests (empty = unsent)
 SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
 SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
+FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)
+FORCE_JSON_SETS = ("sast", "sqli", "xss")
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
@@ -182,6 +184,17 @@ def port_in_use():
 
 # ----------------------------------------------------------------- HTTP helpers
 
+def findings_schema(setname):
+    """JSON schema of the answer sast_cases.build_prompt asks for: {"findings":[{cwe, line, description (+source for sqli,
+    +type for xss)}]}.  Values are not constrained (any CWE string, any type string), so a model can still be wrong."""
+    item = {"cwe": {"type": "string"}, "line": {"type": "integer"}, "description": {"type": "string"}}
+    if setname == "sqli":
+        item["source"] = {"type": "string"}
+    elif setname == "xss":
+        item["type"] = {"type": "string"}
+    return {"type": "object", "required": ["findings"],
+            "properties": {"findings": {"type": "array", "items": {"type": "object", "properties": item, "required": list(item)}}}}
+
 def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     """One request, run in a daemon worker thread while the main thread waits in 0.25 s joins, so Ctrl+C
     (KeyboardInterrupt) is handled at once instead of after the (up to 30 min) socket timeout.
@@ -190,6 +203,9 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
     if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
+    if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
+        body = dict(body, response_format={"type": "json_schema",
+                                           "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
     if REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     attempt = rattempt = 0
@@ -1411,6 +1427,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["system_prefix"] = prefix
     if SEND_REASONING:
         d["send_reasoning"] = True
+    if FORCE_JSON:
+        d["force_json"] = True
     return _fp(d)
 
 def endpoint_host(endpoint):
@@ -2428,7 +2446,7 @@ def selftest_reasoning():
     def chk(c, m):
         if not c:
             fails.append(m)
-    global SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once
+    global SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once, FORCE_JSON
     saved = (SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once, KEYS.module)
     d = tempfile.mkdtemp(prefix="reasoning-selftest-")
     try:
@@ -2558,6 +2576,52 @@ def selftest_reasoning():
         chk(row["send_reasoning"] is False and row["config_fp"] == old and "send_reasoning" in HIST_COLS, "without the flag: send_reasoning false, earlier fingerprint")
         a = build_parser().parse_args(["--send-reasoning"])
         chk(a.send_reasoning is True and build_parser().parse_args([]).send_reasoning is False, "--send-reasoning is off by default")
+        # ---- --force-json: response_format only on sast/sqli/xss requests, and only with the flag
+        cap, plain = [], {"messages": [{"role": "user", "content": "x"}], "max_tokens": 8}
+        _http_once = lambda method, path, body, timeout, box=None: cap.append(json.loads(json.dumps(body))) or {"choices": [{"message": {"content": "{}"}}]}
+        def bodies():
+            out = {}
+            for m in ("gen", "tools", "agent", "hard", "scan", "sast", "sqli", "xss"):
+                KEYS.module, cap[:] = m, []
+                http("POST", "/v1/chat/completions", dict(plain))
+                out[m] = cap[0]
+            return out
+        allm = ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")
+        FORCE_JSON = False
+        b_off, fj_off, mfj_off = bodies(), config_fp(cfg, mc, 4096), {m: module_fp(m, cfg) for m in allm}
+        chk(all(b == plain for b in b_off.values()) and fj_off == old, f"--force-json off: no response_format anywhere, config_fp as before: {b_off['sast']}")
+        def valid(v, s):         # the subset of JSON schema findings_schema uses
+            t = s.get("type")
+            if t == "object":
+                return isinstance(v, dict) and all(k in v for k in s.get("required", [])) and all(valid(v[k], p) for k, p in s.get("properties", {}).items() if k in v)
+            if t == "array":
+                return isinstance(v, list) and all(valid(x, s["items"]) for x in v)
+            return isinstance(v, str) if t == "string" else (isinstance(v, int) and not isinstance(v, bool)) if t == "integer" else False
+        try:
+            FORCE_JSON = True
+            b_on, fj_on, mfj_on = bodies(), config_fp(cfg, mc, 4096), {m: module_fp(m, cfg) for m in allm}
+            for s in ("sast", "sqli", "xss"):
+                rf = b_on[s].get("response_format") or {}
+                sch = (rf.get("json_schema") or {}).get("schema")
+                chk(rf.get("type") == "json_schema" and sch == findings_schema(s) and dict(b_on[s], response_format=None) == dict(plain, response_format=None),
+                    f"--force-json on: {s} request carries the findings schema, nothing else changed: {rf}")
+                cases = sast_cases.load(s)
+                refs = [json.loads(v) for v in sast_cases.reference_answers(cases, s).values()]
+                chk(refs and all(valid(r, sch) for r in refs) and valid({"findings": []}, sch), f"{s} schema accepts the reference answers and an empty list")
+                chk(not valid({"findings": [{"cwe": 89}]}, sch) and not valid({}, sch), f"{s} schema validator rejects a wrong shape")
+                item = sch["properties"]["findings"]["items"]["properties"]
+                pr = sast_cases.build_prompt(cases[0], s)
+                chk(all(f'"{k}":' in pr for k in item) and "enum" not in json.dumps(sch), f"{s} schema fields are the prompt's, values unconstrained: {sorted(item)}")
+            chk(all(b_on[m] == plain for m in ("gen", "tools", "agent", "hard", "scan")), "--force-json on: gen/tools/agent/hard/scan requests unchanged")
+            chk(fj_on != fj_off and mfj_on == mfj_off, "--force-json: config_fp differs, module fingerprints do not")
+            with contextlib.redirect_stdout(io.StringIO()):
+                row = run_one(cfg, "m", mc, 4096, "20260101-000002", ["gen"], 1)
+            ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+            chk(row.get("force_json") is True and row["config_fp"] == fj_on and ev.get("force_json") is True and "force_json" in HIST_COLS,
+                "row and run_start record force_json")
+        finally:
+            FORCE_JSON = False
+        chk(build_parser().parse_args(["--force-json"]).force_json is True and build_parser().parse_args([]).force_json is False, "--force-json is off by default")
     except Exception as e:
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
@@ -2849,7 +2913,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": SAMPLING_SEED,
            "temperature": TEMPERATURE, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
-    row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING)})
+    row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING),
+                "force_json": bool(FORCE_JSON)})
     remote = bool(mcfg.get("endpoint"))
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
@@ -2871,7 +2936,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
     try:
         if remote:
             return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
@@ -3292,6 +3357,7 @@ HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "
 HIST_COLS += ["remote", "endpoint_host", "api_model", "speed_estimated"]
 HIST_COLS += ["tools_reached", "tools_discovery"]
 HIST_COLS += ["tools_lenient"] + [f"{s}_{k}_lenient" for s in ("sast", "sqli", "xss") for k in ("tp", "fp", "parse_fail")] + ["lenient_v", "lenient_error"]
+HIST_COLS += ["force_json"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -3406,6 +3472,9 @@ def build_parser():
                     help="multi-turn tests: send each earlier assistant turn's reasoning_content back to the server (default off: "
                          "requests as before). Has an effect only if the model's chat template renders earlier reasoning, e.g. one "
                          "started with --chat-template-kwargs {\"preserve_thinking\":true}; kept reasoning grows the prompt every turn")
+    ap.add_argument("--force-json", action="store_true",
+                    help="sast/sqli/xss: send response_format with the findings JSON schema so llama-server constrains the reply "
+                         "(a separate variant: changes config_fp; default off: requests as before)")
     ap.add_argument("--no-profile", action="store_true",
                     help="ignore the models' \"sampling\" and \"system_prefix\" config fields for this run (flags above still apply)")
     ap.add_argument("--allow-remote", action="store_true",
@@ -3503,7 +3572,7 @@ def _main(a):
         print("warning: --hard-guard has no effect because the 'hard' module is not selected", flush=True)
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
-    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING
+    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
     global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
@@ -3528,6 +3597,7 @@ def _main(a):
     CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
     NO_PROFILE = a.no_profile
     SEND_REASONING = bool(a.send_reasoning)
+    FORCE_JSON = bool(a.force_json)
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
