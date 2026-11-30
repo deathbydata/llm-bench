@@ -92,3 +92,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,config-editor,config-editor-check,check,opus,105191,25,ok,
 2026-12-01,config-editor,config-editor-fixes,fix,opus,97809,24,ok,
 2026-12-01,config-editor,config-editor-page-fix,page,sonnet,70267,15,ok,
+2026-12-01,docs,docs-guides,docs,sonnet,118346,19,ok,
+2026-12-01,docs,docs-page,page,sonnet,107094,33,ok,
+2026-12-01,docs,docs-check,check,sonnet,98456,24,ok,
