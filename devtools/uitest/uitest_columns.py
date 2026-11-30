@@ -235,6 +235,51 @@ def main():
     drag(r1[0] + r1[2] / 2, r1[1] + r1[3] / 2, r2[0] + r2[2] * 0.8, r2[1] + r2[3] / 2)
     ok(dh() == ["metric", "run A", "run B"], f"6 dyn-cols table does not reorder ({dh()})")
     ev("localStorage.clear()")
+    # 10. drag-abort, same-width resize, duplicate stored keys, rebuild mid-drag, no text selection
+    ev("localStorage.clear()")
+    goto(RUNS, loaded)
+    PD = lambda target, typ, x, y: f"{target}.dispatchEvent(new PointerEvent('{typ}', {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}, button: 0, pointerId: 1}}))"
+    TH = lambda i: f"{HEAD}[{i}]"
+    a = th_box(2); ax = a[0] + a[2] / 2; ay = a[1] + a[3] / 2
+    h0 = heads(); sort0 = sortmark()
+    ev(PD(TH(2), "pointerdown", ax, ay)); ev(PD("document", "pointermove", ax + 30, ay)); ev(PD("document", "pointermove", ax + 60, ay))
+    ev(PD("document", "pointercancel", ax + 60, ay))
+    t4 = th_box(4); click(t4[0] + 10, t4[1] + t4[3] / 2)
+    ok(heads() == h0 and sortmark() != sort0 and sortmark() != "" and not keys(), f"10.1 pointercancel aborts a header drag: later click sorts, order same, nothing saved ({sortmark()!r}, {keys()})")
+    ev("localStorage.clear()"); goto(RUNS, loaded)
+    sort0 = sortmark(); g4 = grip_box(4); gx = g4[0] + 4; gy = g4[1] + g4[3] / 2
+    ev("(() => { const t = document.querySelector('#main table'); window.__sw = []; })()")
+    r = ev(f"""(() => {{ const hd = {HEAD}[4], gr = hd.querySelector('.col-grip'); const f = (t, typ, x) => t.dispatchEvent(new PointerEvent(typ, {{bubbles: true, cancelable: true, clientX: x, clientY: {gy}, button: 0, pointerId: 1}}));
+      f(gr, 'pointerdown', {gx}); f(document, 'pointermove', {gx + 40}); f(document, 'pointermove', {gx}); f(document, 'pointerup', {gx});
+      hd.dispatchEvent(new MouseEvent('click', {{bubbles: true, cancelable: true}})); return true; }})()""")
+    time.sleep(0.4)
+    ok(sortmark() == sort0 and not keys(), f"10.2 grip drag back to its start width is swallowed (sort {sort0!r} -> {sortmark()!r}) and saves nothing ({keys()})")
+    goto(RUNS, loaded)
+    ev("localStorage.clear()")
+    g = grip_box(3); drag(g[0] + 4, g[1] + g[3] / 2, g[0] + 50, g[1] + g[3] / 2)
+    key = keys()[0]; goto(RUNS, loaded)
+    h0 = heads()
+    dup = [h0[1], h0[1]] + h0[2:] + [h0[0]]
+    ev("localStorage.setItem(%s, %s)" % (json.dumps(key), json.dumps(json.dumps({"order": [x.lower() for x in dup], "widths": {}}))))
+    goto(RUNS, loaded)
+    hh = heads(); w3 = widths()
+    g = grip_box(2); drag(g[0] + 4, g[1] + g[3] / 2, g[0] + 60, g[1] + g[3] / 2)
+    w4 = widths(); chg = [i for i in range(len(w3)) if abs(w3[i] - w4[i]) > 3]
+    ok(sorted(hh) == sorted(h0) and len(hh) == n and ev("(() => { const t = document.querySelector('#main table'); return [...t.tBodies[0].rows].every((r) => r.cells.length === t.tHead.rows[0].cells.length); })()")
+       and chg == [2], f"10.3 duplicate stored key: each header once, body in step, resize hits the dragged column (changed {chg})")
+    ev("localStorage.clear()"); goto(RUNS, loaded); ev("window.__errs = []")
+    a, b = th_box(2), th_box(5); ax = a[0] + a[2] / 2; ay = a[1] + a[3] / 2
+    ev(PD(TH(2), "pointerdown", ax, ay)); ev(PD("document", "pointermove", ax + 30, ay)); ev(PD("document", "pointermove", b[0] + b[2] * 0.8, ay))
+    ev("location.hash = '#tab=board'"); until("document.querySelectorAll('#main table .col-grip').length >= 2"); time.sleep(0.4)
+    ev("location.hash = '#tab=runs'"); until(loaded); time.sleep(0.4)
+    ev(PD("document", "pointerup", b[0] + b[2] * 0.8, ay)); time.sleep(0.3)
+    ok(not keys() and not ev("window.__errs.length"), f"10.4 table rebuilt mid-drag: release saves nothing and throws nothing ({keys()}, {ev('window.__errs')})")
+    ev("localStorage.clear()"); goto(RUNS, loaded); a = th_box(2); ax = a[0] + a[2] / 2; ay = a[1] + a[3] / 2
+    us = lambda: ev(f"getComputedStyle(document.querySelector('#main table')).userSelect")
+    ev(PD(TH(2), "pointerdown", ax, ay)); ev(PD("document", "pointermove", ax + 30, ay)); during = us()
+    ev(PD("document", "pointerup", ax + 30, ay)); after = us()
+    ok(during == "none" and after != "none", f"10.5 header drag has user-select none, released afterwards ({during!r} -> {after!r})")
+    ev("localStorage.clear()")
     # 9. every page, no uncaught exception
     ids = ev("[...document.querySelectorAll('.navitem')].map((b) => b.title)")
     ev("window.__errs = []")

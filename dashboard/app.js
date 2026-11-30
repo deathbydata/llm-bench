@@ -399,7 +399,7 @@
     function showTools() { const o = tableLayout(id), on = !!(o && ((o.order && o.order.length) || Object.keys(o.widths || {}).length)); tools.hidden = !on;
       if (on && !tools.parentNode && host.parentNode) host.parentNode.insertBefore(tools, host.nextSibling); }
     function setOrder(order) {      // order: keys; unknown current keys keep their place after their original left neighbour
-      const want = order.filter((k) => cur.includes(k));
+      const want = order.filter((k, i) => cur.includes(k) && order.indexOf(k) === i);
       for (const k of orig) if (!want.includes(k)) { const left = orig[orig.indexOf(k) - 1], at = left === undefined ? -1 : want.indexOf(left); want.splice(at + 1, 0, k); }
       if (want.join('\u0001') === cur.join('\u0001')) return;
       const perm = want.map((k) => cur.indexOf(k));
@@ -425,12 +425,14 @@
       grip.addEventListener('click', (e) => e.stopPropagation());
       grip.addEventListener('pointerdown', (e) => {
         if (e.button) return; e.preventDefault(); e.stopPropagation();
-        const x0 = e.clientX, w0 = th.getBoundingClientRect().width, k = key(); let w = w0;
-        grip.classList.add('on');
-        const move = (m) => { w = Math.max(36, Math.round(w0 + m.clientX - x0)); setWidth(k, w); };
-        const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); grip.classList.remove('on');
-          if (w !== w0) { const ws = widths(); ws[k] = w; store({ widths: ws }); swallow = true; setTimeout(() => { swallow = false; }, 0); } };
-        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+        const x0 = e.clientX, w0 = th.getBoundingClientRect().width, k = key(), prev = widths()[k] || 0; let w = w0, moved = false;
+        grip.classList.add('on'); t.classList.add('col-dragging');
+        const move = (m) => { moved = true; w = Math.max(36, Math.round(w0 + m.clientX - x0)); setWidth(k, w); };
+        const stop = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', cancel); grip.classList.remove('on'); t.classList.remove('col-dragging'); };
+        const cancel = () => { stop(); if (t.isConnected) setWidth(k, prev); };
+        const up = () => { stop(); if (!t.isConnected) return;
+          if (moved) { if (w !== Math.round(w0)) { const ws = widths(); ws[k] = w; store({ widths: ws }); } swallow = true; setTimeout(() => { swallow = false; }, 0); } };
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', cancel);
       });
       if (canMove) th.addEventListener('pointerdown', (e) => {
         if (e.button || e.target === grip || (e.target.closest && e.target.closest('input, select, textarea'))) return;
@@ -442,13 +444,16 @@
           target = [...hr.cells].find((c) => { const b = c.getBoundingClientRect(); return m.clientX >= b.left && m.clientX < b.right; }) || null;
           if (target && target !== th) { const b = target.getBoundingClientRect(); after = m.clientX > b.left + b.width / 2; target.classList.add(after ? 'col-drop-r' : 'col-drop-l'); }
         };
-        const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); clear();
-          if (!drag) return;
+        const stop = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', cancel); clear(); t.classList.remove('col-dragging'); };
+        const cancel = () => stop();
+        const up = () => { stop();
+          if (!drag || !t.isConnected) return;
           swallow = true; setTimeout(() => { swallow = false; }, 0);
           if (!target || target === th) return;
           const k = key(), order = cur.filter((x) => x !== k), at = order.indexOf(cur[[...hr.cells].indexOf(target)]) + (after ? 1 : 0);
           order.splice(at, 0, k); setOrder(order); store({ order: cur.slice() }); };
-        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+        t.classList.add('col-dragging');
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', cancel);
       });
       th.addEventListener('keydown', (e) => {
         if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
