@@ -124,7 +124,8 @@ def load(path, rid, rec_id=None):
             if isinstance(m, dict) and m.get("role") == "system":
                 p.parent_system = m.get("content") or ""
     replay = range(p.k - 1) if p.mode == "continue" else [i for i in range(len(mod)) if i != p.k - 1]
-    p.reqs = [{"id": e.get("id"), "n_messages": e.get("n_messages"), "resp": None} for e in mod]
+    skipped = {e.get("rid") for e in evs if e.get("ev") == "skipped"}     # one-shot requests the parent's end test skipped
+    p.reqs = [{"id": e.get("id"), "n_messages": e.get("n_messages"), "resp": None, "skipped": e.get("id") in skipped} for e in mod]
     for i in replay:
         ev = resps.get(mod[i].get("id"))
         if ev is None:
@@ -162,6 +163,13 @@ class Player:
             return None, why
         self.replayed += 1
         return copy.deepcopy(want["resp"]), why
+
+    def peek(self):
+        """The plan entry of the parent's request that the next request replays, or None when it goes live (as next() decides)."""
+        n, p = self.n + 1, self.plan
+        if self.all_live or (p.mode == "continue" and n >= p.k) or (p.mode == "single" and n == p.k) or n > len(p.reqs):
+            return None
+        return p.reqs[n - 1] if p.reqs[n - 1]["resp"] is not None else None
 
 
 class ForkRecorder(recorder.Recorder):
@@ -201,6 +209,10 @@ class Fork:
             rec.problem("fork_diverged", why)
         self.pending = resp is not None
         return out, resp
+
+    def replays_next(self, module):
+        """The parent's plan entry that module's next chat request replays, or None when it goes live (route() then agrees)."""
+        return self.player.peek() if module == self.plan.module else None
 
     def row_fields(self):
         d = {"fork": True, "fork_of": self.plan.rec_id, "fork_rid": self.plan.rid, "fork_request_n": self.plan.k,

@@ -207,13 +207,13 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
-    if SIG["skip"] is not None and path == "/v1/chat/completions":
-        return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
     if FORK is not None and body is not None and path == "/v1/chat/completions":
         body, replay = FORK.route(body, REC)    # a fork: edited system message; a replayed reply skips the server and the hold
         if replay is not None:
             SIG["pending"] = None               # a replayed request is never ended
             return replay
+    if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
+        return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
     if REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     forced = False
@@ -514,6 +514,14 @@ class _SigRecorder(recorder.Recorder):
 
     def request(self, messages, tools=None, max_tokens=None):
         m = KEYS.module
+        rp = FORK.replays_next(getattr(self, "module", None)) if FORK is not None else None
+        if rp is not None:      # a fork's replayed request: no end test decided or recorded here; the first live request decides
+            SIG["pending"] = SIG["skip"] = None
+            if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # its case counts as finished exactly as the parent's did
+                label = self.next_label or f"{m} {_sig_n() + 1}"
+                cases = SIG["cases"].setdefault(m, {})
+                cases[label] = cases.get(label, True) and not rp.get("skipped")
+            return self._sig_inner.request(messages, tools, max_tokens)
         if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
             label = self.next_label or f"{m} {_sig_n() + 1}"
             skip = _endtest_skip(m, label)
@@ -2951,7 +2959,7 @@ def selftest_fork():
         def events(rid):
             with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
                 return [json.loads(x) for x in f if x.strip()]
-        def run(rid, module, fork=None):
+        def run(rid, module, fork=None, endtest=False):
             global REC, FORK
             REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
             if fork is not None:
@@ -2959,6 +2967,10 @@ def selftest_fork():
                 REC = FORK.wrap(REC)
             REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(SEND_REASONING),
                           force_json=False, **({"fork": fork.meta} if fork else {}))
+            if endtest:     # what run_one does with a recording, then a .endtest there from the first request on
+                _hold_start(os.path.join(live, rid + ".hold"))
+                with open(os.path.join(live, rid + ".endtest"), "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": steps[module]()[0][0]}) + "\n")
             del sent[:]
             row, st, errs = {}, {}, []
             try:
@@ -2968,13 +2980,15 @@ def selftest_fork():
                 REC.run_end("ok")
                 REC.f.close()
                 REC, FORK = recorder.NullRecorder(), None
+                if endtest:
+                    _hold_start(None)
             if fork is not None:
                 row.update(fork.row_fields())
             return row, st, events(rid), list(sent)
         reqs = lambda ev: [e for e in ev if e["ev"] == "request"]
-        def fork_of(parent, n, child, module, system=EDITED):
+        def fork_of(parent, n, child, module, system=EDITED, endtest=False):
             rid = reqs(events(parent))[n - 1]["id"]
-            return run(child, module, forkplay.Fork(forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent), system))
+            return run(child, module, forkplay.Fork(forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent), system), endtest)
         def tool_results(ev, ids):
             return [(e["name"], e["arguments"], e["result"]) for e in ev if e["ev"] == "tool_result" and e["id"] in ids]
         # 1) hard, continue, fork at request 4
@@ -3040,6 +3054,26 @@ def selftest_fork():
         row, st, fev, fsent = fork_of("pdiv", 4, "fdiv", "hard")
         pr = [e for e in fev if e["ev"] == "problem" and e["kind"] == "fork_diverged"]
         chk(len(pr) == 1 and row.get("fork_diverged") is True and st.get("hard") == "ok", f"divergence: one problem, row flag, run completes: {pr} {st}")
+        # 7b) an end test there from the fork's start (hard, fork at 3): decided at request 3, the first live one; replayed 1-2 keep the loop's shape
+        _r, _s, phev, _p = run("phe", "hard")
+        row, st, fev, fsent = fork_of("phe", 3, "fhe", "hard", endtest=True)
+        pq, fq = reqs(phev), reqs(fev)
+        ee = [e for e in fev if e["ev"] == "end_test"]
+        chk(len(fq) == 3 and all(fq[i]["tools"] and fq[i]["tools"] == pq[i]["tools"] and fq[i]["max_tokens"] == pq[i]["max_tokens"] for i in range(2)),
+            f"fork end test: recorded requests 1-2 keep the loop's tools and max_tokens: {[(len(e['tools']), e['max_tokens']) for e in fq]}")
+        chk(len(fsent) == 1 and "tools" not in fsent[0] and fsent[0]["max_tokens"] == HARD_FORCE_TOKENS
+            and fsent[0]["messages"][-1] == {"role": "user", "content": scenario_hard.HARD_FORCE} and fq[2]["tools"] == [],
+            f"fork end test: the forced final sent once, as request 3: {len(fsent)}")
+        chk(len(ee) == 1 and ee[0]["request_n"] == 3 and row.get("hard_ended_at") == 3 and row.get("hard_ended_by_user") is True,
+            f"fork end test: one end_test at request 3, ended at 3: {ee} {row.get('hard_ended_at')}")
+        # 7c) the same for a single-mode one-shot fork (tools at case 5): replayed cases count as the parent's, only case 5 is skipped
+        row, st, fev, fsent = fork_of("pt", 5, "fte", "tools", endtest=True)
+        fq, ee = reqs(fev), [e for e in fev if e["ev"] == "end_test"]
+        sk = [e["rid"] for e in fev if e["ev"] == "skipped"]
+        chk(not fsent and len(ee) == 1 and ee[0]["request_n"] == 5 and ee[0]["mode"] == "skip_rest" and len(fq) == 10 and sk == [fq[4]["id"]]
+            and row.get("fork_replayed_requests") == 9, f"one-shot fork end test: only case 5 skipped, end_test at 5: {ee} {sk} {len(fsent)}")
+        chk(row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 9 and row.get("tools_cases_planned") == 10,
+            f"one-shot fork end test: the 9 replayed cases count as finished: {row.get('tools_ended_at')} {row.get('tools_cases_planned')}")
         # 8) CLI: a clipped reply is refused before any request; the argument checks
         with open(os.path.join(live, "pclip.jsonl"), "w", encoding="utf-8") as f:
             for e in ev:
