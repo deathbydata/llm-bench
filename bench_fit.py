@@ -806,8 +806,9 @@ def history_tool_calls(tcs):
 
 def test_tools():
     # tools_ok: the FIRST call matches (strict, unchanged).  tools_reached: it matches, or the first call was a look-up
-    # (list_hosts with no arguments, list_logs with a host) and the call after at most two such look-ups matches; the
-    # look-up results come from the agent test's mock scenario.  tools_discovery: cases whose first call was such a look-up.
+    # made before the expected call (list_hosts with no arguments when list_hosts is not expected; list_logs on the
+    # expected host before read_log / search_logs) and the call after at most two such look-ups matches; the look-up
+    # results come from the agent test's mock scenario.  tools_discovery: cases whose first call was such a look-up.
     ok, reached, disc, fails = 0, 0, 0, []
     mock = MockTools()
     for ti, (prompt, name, args) in enumerate(TOOL_CASES, 1):
@@ -836,13 +837,19 @@ def test_tools():
                 R.tools_step(ti, len(TOOL_CASES), fn["name"], got, "OK")
                 continue
             fails.append({"prompt": prompt, "why": "wrong call", "got": fn["name"], "args": got})
-            cur, cgot, hit, follow = calls[0], got, False, 0
+            cur, cgot, hit, follow, prev = calls[0], got, False, 0, None
             try:
                 while follow < 2:
                     cname = cur.get("function", {}).get("name")
-                    if not ((cname == "list_hosts" and cgot == {})
-                            or (cname == "list_logs" and isinstance(cgot, dict) and isinstance(cgot.get("host"), str))):
+                    # a follow-up only for a look-up a careful operator makes BEFORE the expected call: list_hosts (when
+                    # list_hosts is not itself expected), or list_logs on the expected host before read_log / search_logs
+                    if not ((cname == "list_hosts" and cgot == {} and name != "list_hosts")
+                            or (cname == "list_logs" and name in ("read_log", "search_logs") and isinstance(cgot, dict)
+                                and str(cgot.get("host", "")).strip().lower() == args["host"].lower())):
                         break
+                    if (cname, cgot) == prev:   # the same look-up twice in a row ends the case
+                        break
+                    prev = (cname, cgot)
                     if follow == 0:
                         disc += 1
                     follow += 1
@@ -1973,10 +1980,24 @@ def selftest_tools_discovery():
         chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 0, 10),
             f"(d) wrong non-discovery first call: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
         r, sent = run({7: [lh, lh, lh, TOOL_CASES[6][1:]]})                                   # (e)
-        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 1, 12),
-            f"(e) three look-ups stop after two follow-ups: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
+        chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 1, 11),
+            f"(e) a repeated list_hosts ends the case: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
         r, sent = run({7: [lh, ("list_logs", {"host": "web01"}), TOOL_CASES[6][1:]]})
         chk((r.get("tools_ok"), r.get("tools_reached"), len(sent)) == (9, 10, 12), f"(e) list_hosts, list_logs, then right: {r.get('tools_reached')}, {len(sent)}")
+        # (g) only a look-up made BEFORE the expected call earns a follow-up: guessing sprays no longer count as reached
+        for case, seq, want, what in (
+                (1, [("list_logs", {"host": "zzz"}), lh], (9, 9, 0, 10), "case 1: list_logs zzz, then list_hosts"),
+                (2, [("list_logs", {"host": "db01"}), ("list_logs", {"host": "web01"})], (9, 9, 0, 10), "case 2: list_logs db01, then web01"),
+                (3, [lh, ("list_logs", {"host": "web01"}), ("list_logs", {"host": "db01"})], (9, 9, 1, 11), "case 3: list_hosts, web01, db01"),
+                (4, [("list_logs", {"host": "web01"}), TOOL_CASES[3][1:]], (9, 9, 0, 10), "case 4: list_logs on the wrong host, then right"),
+                (4, [lh, ("list_logs", {"host": "db01"}), TOOL_CASES[3][1:]], (9, 10, 1, 12), "case 4: list_hosts, list_logs db01, right read_log")):
+            r, sent = run({case: seq})
+            got = (r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent))
+            chk(got == want, f"(g) {what}: {got}, want {want}")
+        fu = [b["messages"] for b in sent if len(b["messages"]) == 6]
+        chk(len(fu) == 1 and fu[0][4].get("role") == "assistant" and fu[0][4]["tool_calls"][0]["function"]["name"] == "list_logs"
+            and "db01" in fu[0][4]["tool_calls"][0]["function"]["arguments"] and fu[0][2]["tool_calls"][0]["function"]["name"] == "list_hosts",
+            "(g) the second follow-up's history carries the call the model just made, not the first again")
         chk(all(h in MockTools().data for h in ("web01", "db01", "ws-fin-03")), "mock scenario has every tools-case host")
     finally:
         REC, http, SYSTEM_PREFIX, SEND_REASONING = saved
