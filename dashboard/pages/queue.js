@@ -86,7 +86,7 @@
           btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '', why() ? '' : (q.current ? '' : 'nothing is running')),
           btn('Clear finished', () => post('clear-finished')),
           q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null),
-        q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : null);
+        q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : '');
     }
 
     async function pollModule(item) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
