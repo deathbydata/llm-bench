@@ -212,11 +212,14 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "remote", "endpoint_host", "api_model", "speed_estimated", "hard_approx", "hard_approx_note",
               "scan_scoring_v", "hard_scoring_v", "scanplus_scoring_v", "hard_max_turns", "scanplus_max_turns", "scan_max_turns",
               "hard_forced_final", "scan_forced_final", "scanplus_forced_finals", "hard_digests", "hard_digests_dropped",
-              "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit"}
+              "scanplus_class_offlist", "scan_banner_field_credit", "scan_hidden_field_credit",
+              "scanplus_approx", "scanplus_approx_note", "scanplus_error_original", "scanplus_status_note", "scanplus_replayed_levels",
+              "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error"}
 
 
 def _non_metric(k):
-    return k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original"))
+    return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated")
+            or (k.startswith("scanplus_l") and k.rsplit("_", 1)[-1] in ("partial", "turns", "error", "final")))
 
 
 def metric_entry(key):
@@ -3859,7 +3862,10 @@ def selftest():
         newf = {"remote": True, "endpoint_host": "h", "api_model": "m", "speed_estimated": True, "hard_approx": True, "hard_approx_note": "n", "hard_score_original": 3,
                 "hard_scoring_v": 2, "scan_scoring_v": 2, "scanplus_scoring_v": 2, "hard_max_turns": 9, "scanplus_max_turns": 9, "scan_max_turns": 9, "hard_forced_final": 1,
                 "scan_forced_final": 1, "scanplus_forced_finals": 1, "hard_digests": 4, "hard_digests_dropped": 1, "scanplus_class_offlist": 1,
-                "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1}
+                "scan_banner_field_credit": 1, "scan_hidden_field_credit": 1,
+                "scanplus_approx": True, "scanplus_approx_note": "n", "scanplus_error_original": "e", "scanplus_status_note": "s", "scanplus_replayed_levels": "1,2",
+                "scanplus_l1_partial": True, "scanplus_l2_forced_final": True, "scanplus_l3_turns": 4, "scanplus_l1_error": "e", "scan_partial": True, "scan_error": "e",
+                "agent_calls_truncated": 1, "hard_calls_truncated": 1, "scan_calls_truncated": 1, "scanplus_calls_truncated": 1}
         regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
         ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")

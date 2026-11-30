@@ -150,10 +150,16 @@
   function rowBadges(r) {
     const out = [];
     if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
-    if (r.hard_approx) {
-      const orig = Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).map((k) => 'original ' + k.slice(5, -9) + ': ' + r[k]);
-      out.push(h('span', { class: 'badge', title: [r.hard_approx_note || 'approximate hard scores'].concat(orig).join(String.fromCharCode(10)) }, 'APPROX'));
+    if (r.hard_approx || r.scanplus_approx) {
+      const nl = String.fromCharCode(10), tl = [];
+      if (r.hard_approx) { tl.push(r.hard_approx_note || 'approximate hard scores'); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(5, -9) + ': ' + r[k])); }
+      if (r.scanplus_approx) { tl.push(r.scanplus_approx_note || 'approximate scan+ results'); if (r.scanplus_replayed_levels) tl.push('replayed levels: ' + r.scanplus_replayed_levels); Object.keys(r).filter((k) => /^scanplus_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(9, -9) + ': ' + r[k])); }
+      out.push(h('span', { class: 'badge', title: tl.join(nl) }, 'APPROX'));
     }
+    const part = [];
+    if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
+    [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
+    if (part.length) out.push(h('span', { class: 'badge', title: 'partial result: ' + part.join(String.fromCharCode(10)) }, 'PARTIAL'));
     if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
     return out;
   }
