@@ -119,6 +119,7 @@ FORCE_JSON_SETS = ("sast", "sqli", "xss")
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
+FORK = None              # --fork-from: a forkplay.Fork; chat requests replayed from the parent recording or sent live
 CALLS_ON = True          # append to results/calls.jsonl (see call_log); the selftests switch it off
 RUN_STAMPS = []          # stamps of the result files this call writes
 
@@ -206,8 +207,18 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
+    if FORK is not None and body is not None and path == "/v1/chat/completions":
+        body, replay = FORK.route(body, REC)    # a fork: edited system message; a replayed reply skips the server and the hold
+        if replay is not None:
+            SIG["pending"] = None               # a replayed request is never ended
+            return replay
+    if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
+        return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
     if REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
+    forced = False
+    if path == "/v1/chat/completions":
+        body, forced = _signals(body)   # hold wait, or an end test's forced final (recording only); else body unchanged
     attempt = rattempt = 0
     while True:
         box = {}
@@ -222,11 +233,12 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             while th.is_alive():
                 th.join(0.25)
                 KEYS.poll()         # 's' twice raises SkipModule here (only while a module runs on a terminal)
+                _kill_check()       # Force end (<id>.kill) raises ForceEnd here: the same abandon and exit
         except BaseException:       # SkipModule or Ctrl+C: drop the connection so the server cancels the generation
             _abandon(box)
             raise
         if "e" not in box:
-            return box["r"]
+            return _endtest_reply(box["r"]) if forced else box["r"]
         e = box["e"]
         if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) and attempt < HTTP_RETRIES:
             attempt += 1
@@ -285,6 +297,452 @@ def _remote_wait(seconds):
         KEYS.poll()
 
 REMOTE_SLEEP = _remote_wait
+
+# Hold between requests: the dashboard creates <RESULTS>/live/<recording id>.hold to pause a run before its next chat
+# request and deletes it to release the run.  Only the multi-turn modules wait, and the request body never changes.
+HOLD_MAX_S = None                  # None = a hold never ends by itself (the user's rule); a number = seconds, then auto release (self-test only)
+HOLD_POLL_S = 0.5                  # seconds between looks at the hold file while held
+HOLD_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
+HOLD_SECS = {"agent": ("agent_s",), "hard": ("hard_s",), "scan": ("scan_s",), "scanplus": ("scanplus_s", "scan_s"),
+             "juiceshop": ("juice_s", "scan_s")}     # a module's own seconds fields, held time taken out of them
+HOLD_PATH = None                   # the current recording's hold file; None = no recording, never held
+HOLD = {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
+
+def _hold_start(path):
+    """Start of a run: set the hold file (None = no recording, no hold), zero the counters, delete a stale file."""
+    global HOLD_PATH, HOLD
+    HOLD_PATH, HOLD = path, {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    _sig_start()                    # this recording's .endtest file: stale one deleted, recorder wrapped
+
+def _hold_end():
+    """End of a run: no more holds.  HOLD keeps its totals for the caller's run_s."""
+    global HOLD_PATH
+    HOLD_PATH = None
+
+def _hold_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_ctime_ns)
+    except OSError:
+        return None
+
+def _hold_label():
+    """The recorder's current label: a pending set_label, else the label of the request just recorded."""
+    lab = getattr(REC, "next_label", None) if isinstance(REC, recorder.Recorder) else None
+    if lab or not isinstance(REC, recorder.Recorder):
+        return lab
+    try:
+        with open(REC.path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - (1 << 20)))
+            for line in reversed(f.read().splitlines()):
+                if b'"ev": "request"' in line:
+                    return json.loads(line).get("label")
+    except Exception:
+        pass
+    return None
+
+def _hold_check():
+    """Before a chat request: wait while the hold file exists (multi-turn modules only), polling the keys as a
+    request in flight does.  After HOLD_MAX_S the run goes on and the same file is ignored until it is re-made."""
+    m, path = KEYS.module, HOLD_PATH
+    if path is None or m not in HOLD_MODULES:
+        return
+    n = HOLD["n"][m] = HOLD["n"].get(m, 0) + 1
+    sig = _hold_sig(path)
+    if sig is None or sig != HOLD["stuck"]:
+        HOLD["stuck"] = None
+    if sig is None or HOLD["stuck"] is not None:
+        return
+    label = _hold_label()
+    REC.ev("hold", module=m, label=label, request_n=n)
+    t0, auto = time.time(), False
+    try:
+        while os.path.exists(path):
+            if HOLD_MAX_S is not None and time.time() - t0 >= HOLD_MAX_S:
+                auto, HOLD["stuck"] = True, sig
+                break
+            time.sleep(HOLD_POLL_S)
+            KEYS.poll()         # 's' twice raises SkipModule here, Ctrl+C KeyboardInterrupt, as during a request
+            _kill_check()       # Force end wins over a hold and an end test (release recorded)
+            if _sig_named(".endtest", m):     # End test wins over a hold: the hold ends (release recorded), the forced final goes
+                break
+    finally:
+        sec = time.time() - t0
+        HOLD["held"][m] = HOLD["held"].get(m, 0.0) + sec
+        HOLD["total"] += sec
+        HOLD["req"] = HOLD.get("req", 0.0) + sec
+        p = (label or "").split()
+        if m == "scanplus" and len(p) > 1 and p[0] == "scanplus" and p[1][1:].isdigit():
+            HOLD["parts"][int(p[1][1:])] = HOLD["parts"].get(int(p[1][1:]), 0.0) + sec
+        REC.ev("release", module=m, label=label, request_n=n, held_s=round(sec, 1), auto=auto)
+
+def _hold_snap():
+    return dict(HOLD["held"]), dict(HOLD["parts"])
+
+def _hold_since(sname, snap):
+    return HOLD["held"].get(sname, 0.0) - snap[0].get(sname, 0.0)
+
+def _hold_adjust(sname, res, snap):
+    """A held module: set <module>_held_s and take the held seconds out of its own seconds fields (never below 0)."""
+    held = _hold_since(sname, snap)
+    if held <= 0 or not isinstance(res, dict):
+        return
+    res[f"{sname}_held_s"] = round(held, 1)
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    for k in HOLD_SECS.get(sname, ()):
+        if num(res.get(k)):
+            res[k] = round(max(0.0, res[k] - held), 1)
+    if sname == "scanplus":
+        for lv, sec in HOLD["parts"].items():
+            dl, k = sec - snap[1].get(lv, 0.0), f"scanplus_l{lv}_s"
+            if dl > 0 and num(res.get(k)):
+                res[k] = round(max(0.0, res[k] - dl), 1)
+
+# End test (the dashboard's Live monitor): <RESULTS>/live/<recording id>.endtest asks the running multi-turn module for its
+# final answer now.  The request the loop was about to send becomes that module's forced final (its messages plus the
+# module's forced-final text, no tools, the forced-final cap) and a reply with tool calls anyway has them stripped, so the
+# loop ends and is scored as usual.  The file holds {"t", "by", "module"} and acts only while that module runs; a file
+# naming another module is deleted; an unreadable, empty or half-written one is left and read again at the next check.
+# Only with a recording (HOLD_PATH set): otherwise nothing changes.
+ENDTEST_FORCE = ("Stop now. Do not call any more tools. Reply with ONLY your final answer in the required format, "
+                 "using what you have found so far.")
+SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n it was ended at; pending: forced final decided
+       "skip": None, "skipped": set(), "cases": {}, "checks": {}, "labels": {}}  # at record time; killed: the module force-ended (.kill)
+# labels: module -> the labels of its end_test events (scanplus: one per level), for _endtest_counts.
+# One-shot modules (End test, mode skip_rest): from the end on, each request is recorded but answered at once with an empty
+# reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
+# module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
+# run_modules then rewrites the module's result over the finished cases only (_endtest_oneshot).
+ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss")
+
+def _sig_path(ext):
+    return HOLD_PATH[:-len(".hold")] + ext if HOLD_PATH else None
+
+def _sig_drop(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+def _sig_parse(path):
+    """(found, dict) of a signal file, as the harness and signal_for() read it: (False, None) when missing; (True, None)
+    when unreadable, empty, half-written or not a JSON object; else (True, the dict).  Never deletes, never raises."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.loads(f.readline())
+    except FileNotFoundError:
+        return False, None
+    except Exception:
+        return True, None
+    return True, (d if isinstance(d, dict) else None)
+
+def _sig_who(ext):
+    """(path, module the file names) of <id><ext>; (None, None) with no recording or no file; module '' = unreadable."""
+    path = _sig_path(ext)
+    if path is None or not os.path.exists(path):
+        return None, None
+    found, d = _sig_parse(path)
+    if not found:
+        return None, None
+    return path, (str(d.get("module") or "") if d is not None else "")
+
+def _sig_named(ext, m):
+    """True when <id><ext> names module m.  A file that parses and names another module is deleted; one that is
+    unreadable, empty or half-written (or names no module) is left in place and read again at the next check."""
+    path, who = _sig_who(ext)
+    if path is None or not who:
+        return False
+    if not m or who != m:
+        _sig_drop(path)
+        return False
+    return True
+
+def signal_for(results_dir, recording_id, kind):
+    """The parsed signal file <results_dir>/live/<recording_id>.<kind> (kind 'hold', 'endtest' or 'kill'), read by the
+    harness's own parsing (_sig_parse): None when missing or unreadable; for 'hold' an existing file gives its dict or {}.
+    Never deletes, never raises; a recording id with a path separator (or a drive colon) gives None."""
+    try:
+        rid = str(recording_id)
+        if kind not in ("hold", "endtest", "kill") or not rid or any(c in rid for c in "/\\:") or rid in (".", ".."):
+            return None
+        found, d = _sig_parse(os.path.join(results_dir, "live", f"{rid}.{kind}"))
+        if not found:
+            return None
+        return {} if d is None and kind == "hold" else d
+    except Exception:
+        return None
+
+def _sig_start():
+    """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
+    global REC
+    SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={}, labels={})
+    for ext in (".endtest", ".kill"):
+        if _sig_path(ext):
+            _sig_drop(_sig_path(ext))
+    if HOLD_PATH and isinstance(REC, recorder.Recorder) and not isinstance(REC, _SigRecorder):
+        REC = _SigRecorder(REC)
+
+def _sig_module_end(m):
+    """Module end (run_modules): delete the files that name it and forget its end test."""
+    for ext in (".endtest", ".kill"):
+        path, who = _sig_who(ext)
+        if path and who == m:
+            _sig_drop(path)
+    SIG["end"].pop(m, None)
+    SIG["cases"].pop(m, None)
+    SIG["labels"].pop(m, None)
+    SIG.update(pending=None, skip=None, skipped=set(), checks={})
+    if SIG["killed"] == m:
+        SIG["killed"] = None
+
+def _sig_n():
+    """The running module's request number as the recorder counts it (the request being or just recorded)."""
+    return (getattr(REC, "n", None) or {}).get(getattr(REC, "module", None) or "?", 0)
+
+def _endtest_force(m, max_tokens):
+    """(forced-final user text, max_tokens) of module m, as its own loop sends one at the turn cap."""
+    if m == "hard":
+        return scenario_hard.HARD_FORCE, HARD_FORCE_TOKENS
+    if m == "scan":
+        return scan_test.SCAN_FORCE, 3000           # what scan_test.run's forced final passes
+    if m == "scanplus":
+        return scanplus_test.FORCE, scanplus_test.FORCE_MAX_TOKENS
+    return ENDTEST_FORCE, max_tokens                # agent, juiceshop: no forced-final text of their own; the loop's cap
+
+def _endtest_decide(messages, max_tokens, late=False):
+    """The forced final ({text, max_tokens, messages}) when an end test applies to this request, else None.  Decided as
+    the recorder logs the request (so the record is the request really sent), or late, in http() after a hold."""
+    m = KEYS.module
+    if HOLD_PATH is None or m not in HOLD_MODULES:
+        return None
+    first = m not in SIG["end"]
+    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m)):     # Force end wins
+        return None
+    n = _sig_n() + (0 if late else 1)
+    if first:
+        SIG["end"][m] = n
+    if first or (m == "scanplus" and len(messages) <= 2):       # scanplus: also each later level's first request
+        label = _hold_label() if late else (getattr(REC, "next_label", None) or (f"{m} turn {n}" if m in ("hard", "agent") else f"{m} {n}"))
+        REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}))
+        SIG["labels"].setdefault(m, []).append(label)
+    text, cap = _endtest_force(m, max_tokens)
+    return {"text": text, "max_tokens": cap, "messages": list(messages) + [{"role": "user", "content": text}]}
+
+class _SigRecorder(recorder.Recorder):
+    """The run's recorder (same state, shared __dict__, as forkplay.ForkRecorder; wraps it too) that decides an end test
+    as the request is logged, so the request recorded is the forced final really sent."""
+    def __init__(self, inner):
+        self.__dict__ = inner.__dict__
+        self._sig_inner = inner
+
+    def request(self, messages, tools=None, max_tokens=None):
+        HOLD["req"] = 0.0           # held seconds of this request (_hold_check), taken out of its response wall
+        m = KEYS.module
+        rp = FORK.replays_next(getattr(self, "module", None)) if FORK is not None else None
+        if rp is not None:      # a fork's replayed request: no end test decided or recorded here; the first live request decides
+            SIG["pending"] = SIG["skip"] = None
+            if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # its case counts as finished exactly as the parent's did
+                label = self.next_label or f"{m} {_sig_n() + 1}"
+                cases = SIG["cases"].setdefault(m, {})
+                cases[label] = cases.get(label, True) and not rp.get("skipped")
+            return self._sig_inner.request(messages, tools, max_tokens)
+        if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
+            label = self.next_label or f"{m} {_sig_n() + 1}"
+            skip = _endtest_skip(m, label)
+            rid = self._sig_inner.request(messages, tools, max_tokens)
+            cases = SIG["cases"].setdefault(m, {})
+            cases[label] = cases.get(label, True) and not skip
+            SIG["skip"] = rid if skip else None
+            return rid
+        f = SIG["pending"] = _endtest_decide(messages, max_tokens)
+        if f is not None:
+            messages, tools, max_tokens = f["messages"], None, f["max_tokens"]
+        return self._sig_inner.request(messages, tools, max_tokens)
+
+    def response(self, rid, resp, wall):
+        h, HOLD["req"] = HOLD.get("req") or 0.0, 0.0
+        if h > 0 and isinstance(wall, (int, float)):
+            wall = max(0.0, wall - h)       # chat() timed the hold too; the release event has held_s
+        out = self._sig_inner.response(rid, resp, wall)
+        if rid in SIG["skipped"]:
+            SIG["skipped"].discard(rid)
+            self.ev("skipped", rid=rid)
+        return out
+
+    def score(self, module, label, checks=None, detail=None):
+        if module in ENDTEST_ONESHOT and label != module:
+            SIG["checks"][label] = checks
+        return self._sig_inner.score(module, label, checks=checks, detail=detail)
+
+def _endtest_skip(m, label):
+    """True when one-shot module m's request (label) is answered without the model: the module was ended earlier, or a
+    .endtest naming it is there now (then end_test is recorded once).  Force end wins, as for the multi-turn modules."""
+    if m in SIG["end"]:
+        return True
+    if SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m):
+        return False
+    n = SIG["end"][m] = _sig_n() + 1
+    REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest")
+    return True
+
+def _skip_reply():
+    """http(): the empty reply of a one-shot request skipped after an end test (no model, zero usage and speeds)."""
+    _kill_check()
+    rid, SIG["skip"] = SIG["skip"], None
+    SIG["skipped"].add(rid)
+    return {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "timings": {"prompt_n": 0, "prompt_ms": 0.0, "prompt_per_second": 0.0,
+                        "predicted_n": 0, "predicted_ms": 0.0, "predicted_per_second": 0.0}}
+
+def _endtest_oneshot(m, res, store):
+    """run_modules, after an ended one-shot module returns: its result over the finished cases only (every request of the
+    case answered by the model), marked ended_by_user / ended_at (finished cases) / cases_planned.  No finished case: no
+    score fields."""
+    cases = SIG["cases"].get(m) or {}
+    done = [lab for lab, ok in cases.items() if ok]
+    res = dict(res)
+    if m == "gen":
+        if not done:        # skipped prompts have no speed, so gen_tps_all already holds the finished prompts only
+            res.pop("gen_tps", None)
+            res.pop("gen_tps_all", None)
+    elif m == "prefill":
+        if done:            # one request per depth, in order: the finished depths come first
+            res["prefill"] = list(res.get("prefill") or [])[:len(done)]
+        else:
+            res.pop("prefill", None)
+    elif m == "tools":
+        all_fails = res.get("tool_fails") or []
+        for k in ("tools_ok", "tools_total", "tools_reached", "tools_discovery", "tool_fails"):
+            res.pop(k, None)
+        if done:
+            ok = reached = disc = 0
+            for lab in done:
+                ch = {c.get("id"): c.get("ok") for c in (SIG["checks"].get(lab) or [])}
+                match = bool(ch.get("called") and ch.get("tool") and ch.get("args"))
+                ok, reached, disc = ok + match, reached + bool(match or ch.get("reached")), disc + ("reached" in ch)
+            prompts = {TOOL_CASES[int(lab.split()[-1]) - 1][0] for lab in done}
+            fails = [f for f in all_fails if f.get("prompt") in prompts]
+            res.update(tools_ok=ok, tools_total=len(done), tools_reached=reached, tools_discovery=disc, tool_fails=fails)
+    else:                   # sast, sqli, xss: score_set again over the finished cases and their answers
+        st = store.get(m) or {}
+        secs = res.get(f"{m}_s")
+        for k in [k for k in res if k.startswith(m + "_")]:
+            res.pop(k)
+        ids = {lab[len(m) + 1:] for lab in done}
+        cs = [c for c in sast_cases.load(m) if str(c["id"]) in ids]
+        if cs:
+            got = st.get("cases") or {}
+            mm, det = sast_cases.score_set(cs, {c["id"]: (got.get(c["id"]) or {}).get("raw_answer") or "" for c in cs}, m)
+            res.update(mm)
+            st["metrics"] = dict(mm, **{f"{m}_s": secs})
+            st["cases"] = {c["id"]: dict(got.get(c["id"]) or {}, **det[c["id"]]) for c in cs}
+            st["errors"] = {k: v for k, v in (st.get("errors") or {}).items() if k in st["cases"]}
+        else:
+            store.pop(m, None)
+        if secs is not None:
+            res[f"{m}_s"] = secs
+    res.update({f"{m}_ended_by_user": True, f"{m}_ended_at": len(done), f"{m}_cases_planned": len(cases)})
+    return res
+
+def _endtest_counts(sname, res, at, labels):
+    """run_modules, after End test ended multi-turn module sname at request `at` (labels: its end_test labels): the request
+    sent as the forced final went through the loop as a turn with an own final answer.  Count it as the module's own forced
+    final at the turn cap does: not a turn, <module>_forced_final set (hard, scan: when it answered; scanplus: per level)."""
+    num = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    if sname == "hard":
+        t, mx = res.get("hard_turns"), res.get("hard_max_turns") or 0
+        if num(t) and t > 0 and not res.get("hard_forced_final") and (res.get("hard_finished") or at <= mx or t < mx):
+            res["hard_turns"], res["hard_forced_final"] = t - 1, bool(res.get("hard_finished"))
+    elif sname == "scan":
+        t, mx = res.get("scan_turns"), res.get("scan_max_turns") or 0
+        if num(t) and t > 0 and not res.get("scan_partial") and at <= mx:     # at > mx: the end came at its own forced final
+            res["scan_turns"], res["scan_forced_final"] = t - 1, bool(res.get("scan_finished"))
+    elif sname == "scanplus":
+        mx = res.get("scanplus_max_turns") or 0
+        for lab in labels:          # 'scanplus L<n> turn <k>' (run_scanplus); k > mx: that level's own forced final
+            p = str(lab).split()
+            if len(p) != 4 or p[0] != "scanplus" or p[2] != "turn" or not p[1][1:].isdigit() or not p[3].isdigit():
+                continue
+            lv, k = int(p[1][1:]), int(p[3])
+            t = res.get(f"scanplus_l{lv}_turns")
+            if num(t) and t > 0 and k <= mx and not res.get(f"scanplus_l{lv}_partial"):
+                res[f"scanplus_l{lv}_turns"], res[f"scanplus_l{lv}_forced_final"] = t - 1, True
+        lvs = [n for n in range(1, 10) if num(res.get(f"scanplus_l{n}_turns"))]
+        if lvs and "scanplus_turns" in res:
+            res["scanplus_turns"] = sum(res[f"scanplus_l{n}_turns"] for n in lvs)
+        if lvs and "scanplus_forced_finals" in res:
+            res["scanplus_forced_finals"] = sum(1 for n in lvs if res.get(f"scanplus_l{n}_forced_final"))
+    return res
+
+def _hard_file_force_ended(t_mod):
+    """run_modules, after a force-ended hard module: its per-run file (<stamp>_<model>_<ctx>_hard[_r<n>].json, written by
+    test_hard's skip path during this module, so "skipped": true) gets "force_ended": true, written back atomically."""
+    try:
+        fs = [f for f in glob.glob(os.path.join(RESULTS, "*_hard.json")) + glob.glob(os.path.join(RESULTS, "*_hard_r*.json"))
+              if os.path.getmtime(f) >= t_mod - 0.1]
+        if not fs:
+            return
+        path = max(fs, key=os.path.getmtime)
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict) or not d.get("skipped") or "turns" not in d:
+            return
+        d["force_ended"] = True
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+def _signals(body):
+    """http(), before a chat request: an end test (decided as the request was recorded, or now when one came during a
+    hold) replaces the body with the module's forced final; else the hold check.  Returns (body, forced)."""
+    _kill_check()
+    f, SIG["pending"] = SIG["pending"], None
+    if f is None:
+        _hold_check()
+        f = _endtest_decide(body.get("messages") or [], body.get("max_tokens"), late=True)
+    if f is None:
+        return body, False
+    b = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
+    b.update(messages=list(body.get("messages") or []) + [{"role": "user", "content": f["text"]}], max_tokens=f["max_tokens"])
+    return b, True
+
+def _endtest_reply(r):
+    """A forced final's reply with any tool calls stripped (content kept), so the loop takes it as its final answer."""
+    try:
+        ch = r["choices"][0]
+        if ch["message"].get("tool_calls"):
+            ch["message"].pop("tool_calls")
+            if ch.get("finish_reason") == "tool_calls":
+                ch["finish_reason"] = "stop"
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return r
+
+def _kill_check():
+    """Force end (the dashboard's Live monitor): <RESULTS>/live/<recording id>.kill naming the running module, any module.
+    Records force_end once and raises ForceEnd; polled before each chat request, while a request is in flight (http()
+    then abandons the connection, as the skip key does, so llama-server cancels the generation) and while held.  After
+    it, any further request of that module raises again.  Only with a recording."""
+    m = KEYS.module
+    if HOLD_PATH is None or m is None:
+        return
+    if SIG["killed"] != m:
+        if not _sig_named(".kill", m):
+            return
+        SIG["killed"] = m
+        _sig_drop(_sig_path(".kill"))
+        REC.ev("force_end", module=m, label=_hold_label(), request_n=_sig_n())
+    raise ForceEnd(m)
 
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
@@ -404,6 +862,10 @@ def _abandon(box):
 class SkipModule(BaseException):
     """The user confirmed 's' twice: abandon the running module.  A BaseException (like KeyboardInterrupt) so
     that the modules' own 'except Exception' handlers cannot swallow it; run_modules() catches it."""
+
+class ForceEnd(SkipModule):
+    """Force end from the Live monitor (<id>.kill, see _kill_check): leaves the module by the skip path.  run_modules()
+    tells it from a skip by SIG["killed"], since a loop may catch it and re-raise a plain SkipModule."""
 
 def note(msg):
     """A timestamped status line, shown with or without the live view."""
@@ -2505,6 +2967,827 @@ def selftest_remote_run():
         tmp.cleanup()
     return [f.replace(key, "<KEY>") for f in fails]
 
+_FORK_NORMAL_SCRIPT = r'''
+import contextlib, io, json, os, sys
+D, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent = []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+b._http_once, b.RESULTS, b.KEYS.source = stub, T, None
+b.REC = b.recorder.Recorder(os.path.join(T, "live", "n.jsonl"))
+row, st, errs = {}, {}, []
+with contextlib.redirect_stdout(io.StringIO()):
+    b.run_modules([("hard", lambda: b.test_hard(16384, False, "s", "m", 1, max_turns=4)), ("tools", b.test_tools)], row, st, {}, errs)
+b.REC.f.close()
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+mc = cfg["models"][next(iter(cfg["models"]))]
+print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
+'''
+
+_FORK_SETTINGS_SCRIPT = r"""
+import contextlib, io, json, os, sys
+D, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent = []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+def fake(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
+    b.run_modules([("hard", lambda: b.test_hard(16384, guard, stamp, name, rep, max_turns=4)), ("tools", b.test_tools)], row, status, {}, [])
+    return row
+b._http_once, b._run_one, b.RESULTS, b.RECORD, b.KEYS.source = stub, fake, T, True, None
+b.SAMPLING_SEED = b.SEED + 1        # as main() sets it for repeat 2
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+name = next(iter(cfg["models"]))
+mc = cfg["models"][name]
+with contextlib.redirect_stdout(io.StringIO()):
+    row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 2, True)
+rs = json.loads(open(os.path.join(T, row["live_file"]), encoding="utf-8").readline())
+rs.pop("t", None)
+print(json.dumps({"sent": sent, "row": {k: v for k, v in row.items() if k != "time"}, "run_start": rs}, default=str))
+"""
+
+def selftest_fork():
+    """--fork-from: a fork replays the parent's recorded replies before the fork point (continue) or around it (single),
+    sends the rest live with the edited system message, records it, guards divergence; CLI checks; a normal run unchanged."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile, forkplay
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="fork-selftest-")
+    live, EDITED = os.path.join(d, "live"), "EDITED system prompt"
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING, FORK, KEYS.source = 0.0, {}, "", 42, d, False, None, None
+        os.makedirs(os.path.join(d, "forks"))
+        sysf = os.path.join(d, "forks", "s.txt")
+        with open(sysf, "w", encoding="utf-8") as f:
+            f.write(EDITED)
+        sent, wrong = [], set()
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+            user = next((m["content"] for m in body["messages"] if m.get("role") == "user"), "")
+            tc = lambda i, name, args: {"id": i, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            if KEYS.module == "tools":
+                case = next(c for c in TOOL_CASES if c[0] == user)
+                msg = {"content": "", "tool_calls": [tc("x1", "search_logs", {"host": "db01", "pattern": "x"}) if user in wrong else tc("x1", case[1], case[2])]}
+            elif KEYS.module == "agent":
+                msg = {"content": "", "tool_calls": [tc(f"a{t}", "list_hosts", {})]} if t <= 3 else {"content": "Final: nothing found."}
+            elif KEYS.module == "hard" and body.get("tools"):
+                msg = {"content": f"Note {t}", "tool_calls": [tc(f"t{t}", "read_log", {"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})]}
+            elif KEYS.module == "hard":
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                msg = {"content": '{"findings": []}'}
+            if SEND_REASONING:
+                msg["reasoning_content"] = f"thinking {t}"
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                    "timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
+        _http_once = stub
+        steps = {"hard": lambda: [("hard", lambda: test_hard(16384, False, "s", "m", 1, max_turns=5))], "agent": lambda: [("agent", lambda: test_agent(max_turns=6))],
+                 "hardg": lambda: [("hard", lambda: test_hard(16384, True, "s", "m", 1, max_turns=5))],
+                 "tools": lambda: [("tools", test_tools)], "sqli": lambda: [("sqli", lambda: test_code("sqli", {}))]}
+        def events(rid):
+            with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
+                return [json.loads(x) for x in f if x.strip()]
+        def run(rid, module, fork=None, endtest=False):
+            global REC, FORK
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            if fork is not None:
+                FORK = fork
+                REC = FORK.wrap(REC)
+            REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(SEND_REASONING),
+                          force_json=False, **({"fork": fork.meta} if fork else {}))
+            if endtest:     # what run_one does with a recording, then a .endtest there from the first request on
+                _hold_start(os.path.join(live, rid + ".hold"))
+                with open(os.path.join(live, rid + ".endtest"), "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": steps[module]()[0][0]}) + "\n")
+            del sent[:]
+            row, st, errs = {}, {}, []
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run_modules(steps[module](), row, st, {}, errs)
+            finally:
+                REC.run_end("ok")
+                REC.f.close()
+                REC, FORK = recorder.NullRecorder(), None
+                if endtest:
+                    _hold_start(None)
+            if fork is not None:
+                row.update(fork.row_fields())
+            return row, st, events(rid), list(sent)
+        reqs = lambda ev: [e for e in ev if e["ev"] == "request"]
+        def fork_of(parent, n, child, module, system=EDITED, endtest=False, check=False):
+            rid = reqs(events(parent))[n - 1]["id"]
+            plan = forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent)
+            return run(child, module, forkplay.Fork(plan, system, **({"check_system": True} if check else {})), endtest)
+        def tool_results(ev, ids):
+            return [(e["name"], e["arguments"], e["result"]) for e in ev if e["ev"] == "tool_result" and e["id"] in ids]
+        # 1) hard, continue, fork at request 4
+        prow, pst, pev, psent = run("ph", "hard")
+        row, st, fev, fsent = fork_of("ph", 4, "fh", "hard")
+        preq, freq = reqs(pev), reqs(fev)
+        chk(pst.get("hard") == "ok" and len(psent) >= 6, f"hard parent ran: {pst} {len(psent)}")
+        chk(len(fsent) == len(psent) - 3 and fsent and fsent[0]["messages"][1:] == psent[3]["messages"][1:],
+            f"hard fork: requests 1-3 never reach the server, request 4 is the parent's request 4: {len(fsent)} vs {len(psent)}")
+        chk(all(b["messages"][0] == {"role": "system", "content": EDITED} for b in fsent), "hard fork: every live body has the edited system message")
+        sm = [m for e in freq for m in e["new_messages"] if m.get("role") == "system"]
+        chk(sm and all(m["content"] == EDITED for m in sm) and len(freq) == len(preq), f"hard fork: every recorded request shows the edited system message: {len(sm)}")
+        tp, tf = tool_results(pev, {e["id"] for e in preq[:3]}), tool_results(fev, {e["id"] for e in freq[:3]})
+        chk(tp and tp == tf, f"hard fork: tool calls of turns 1-3 equal the parent's: {len(tp)} {len(tf)}")
+        rp = [(i, e["rid"]) for i, e in enumerate(fev) if e["ev"] == "replayed"]
+        chk([r for _i, r in rp] == [e["id"] for e in freq[:3]] and all(fev[i - 1]["ev"] == "response" and fev[i - 1]["id"] == r for i, r in rp),
+            f"hard fork: a replayed event follows replies 1-3 only: {rp}")
+        chk(row.get("fork") is True and row.get("fork_of") == "ph" and row.get("fork_rid") == preq[3]["id"] and row.get("fork_request_n") == 4
+            and row.get("fork_module") == "hard" and row.get("fork_mode") == "continue" and row.get("fork_replayed_requests") == 3
+            and row.get("fork_system_sha256") == forkplay.sha256(EDITED) and "fork_diverged" not in row, f"hard fork: row fields: {row}")
+        chk(st.get("hard") == "ok" and row.get("hard_score") is not None and row.get("hard_score") == prow.get("hard_score"),
+            f"hard fork: normal score {row.get('hard_score')} {prow.get('hard_score')}")
+        fm = fev[0].get("fork") or {}
+        chk(fev[0]["ev"] == "run_start" and fm.get("request_n") == 4 and fm.get("live_from_request") == 4
+            and fm.get("parent_system_sha256") == forkplay.sha256(psent[0]["messages"][0]["content"]), f"hard fork: run_start carries the fork metadata: {fm}")
+        chk(all(k in HIST_COLS for k in row if k.startswith("fork")) and "fork_diverged" in HIST_COLS, "fork fields in HIST_COLS")
+        src = inspect.getsource(run_one)
+        chk("FORK.wrap(REC)" in src and '"fork": FORK.meta' in src and "FORK.row_fields()" in src, "run_one wraps the recorder, records fork metadata and row fields")
+        # 2) the same with --send-reasoning: live request 4 carries turns 1-3's reasoning exactly as the parent's did
+        SEND_REASONING = True
+        _p2, _s2, _e2, psent2 = run("phr", "hard")
+        _r2, _st2, _fe2, fsent2 = fork_of("phr", 4, "fhr", "hard")
+        SEND_REASONING = False
+        chk(fsent2 and fsent2[0]["messages"][1:] == psent2[3]["messages"][1:] and sum("reasoning_content" in m for m in fsent2[0]["messages"]) == 3,
+            "send-reasoning fork: live request 4 carries the reasoning of turns 1-3 as the parent's request 4")
+        # 3) agent, continue, fork at request 2
+        prow, pst, pev, psent = run("pa", "agent")
+        row, st, fev, fsent = fork_of("pa", 2, "fa", "agent")
+        chk(len(psent) >= 3 and len(fsent) == len(psent) - 1 and fsent[0]["messages"][1:] == psent[1]["messages"][1:] and row.get("fork_replayed_requests") == 1
+            and st.get("agent") == "ok" and row.get("agent_score") == prow.get("agent_score"), f"agent fork at 2: {len(fsent)}/{len(psent)} {row.get('fork_replayed_requests')}")
+        # 4) tools, single, fork at case 5: only case 5 is live
+        prow, pst, pev, psent = run("pt", "tools")
+        wrong.add(TOOL_CASES[4][0])
+        row, st, fev, fsent = fork_of("pt", 5, "ft", "tools")
+        wrong.clear()
+        chk(prow.get("tools_ok") == 10 and len(fsent) == 1 and fsent[0]["messages"][-1]["content"] == TOOL_CASES[4][0] and row.get("tools_ok") == 9
+            and row.get("fork_mode") == "single" and row.get("fork_replayed_requests") == len(psent) - 1, f"tools fork at case 5: {prow.get('tools_ok')} {row.get('tools_ok')} {len(fsent)}")
+        # 5) sqli, single, fork at request 2
+        prow, pst, pev, psent = run("pq", "sqli")
+        row, st, fev, fsent = fork_of("pq", 2, "fq", "sqli")
+        chk(len(psent) > 2 and len(fsent) == 1 and fsent[0]["messages"][1:] == psent[1]["messages"][1:] and fsent[0]["messages"][0]["content"] == EDITED
+            and row.get("fork_replayed_requests") == len(psent) - 1 and st.get("sqli") == "ok", f"sqli fork at 2: {len(fsent)}/{len(psent)}")
+        # 6) fork at request 1: nothing replayed, still a fork
+        row, st, fev, fsent = fork_of("ph", 1, "fh1", "hard")
+        chk(row.get("fork") is True and row.get("fork_replayed_requests") == 0 and len(fsent) == len(reqs(events("ph"))) and not any(e["ev"] == "replayed" for e in fev),
+            f"fork at 1: everything live: {row.get('fork_replayed_requests')} {len(fsent)}")
+        # 7) divergence: the parent's request 2 claims one message more
+        ev = events("ph")
+        r2 = reqs(ev)[1]["id"]
+        with open(os.path.join(live, "pdiv.jsonl"), "w", encoding="utf-8") as f:
+            for e in ev:
+                f.write(json.dumps(dict(e, n_messages=e["n_messages"] + 1) if e["ev"] == "request" and e["id"] == r2 else e) + "\n")
+        row, st, fev, fsent = fork_of("pdiv", 4, "fdiv", "hard")
+        pr = [e for e in fev if e["ev"] == "problem" and e["kind"] == "fork_diverged"]
+        chk(len(pr) == 1 and row.get("fork_diverged") is True and st.get("hard") == "ok", f"divergence: one problem, row flag, run completes: {pr} {st}")
+        # 7b) an end test there from the fork's start (hard, fork at 3): decided at request 3, the first live one; replayed 1-2 keep the loop's shape
+        _r, _s, phev, _p = run("phe", "hard")
+        row, st, fev, fsent = fork_of("phe", 3, "fhe", "hard", endtest=True)
+        pq, fq = reqs(phev), reqs(fev)
+        ee = [e for e in fev if e["ev"] == "end_test"]
+        chk(len(fq) == 3 and all(fq[i]["tools"] and fq[i]["tools"] == pq[i]["tools"] and fq[i]["max_tokens"] == pq[i]["max_tokens"] for i in range(2)),
+            f"fork end test: recorded requests 1-2 keep the loop's tools and max_tokens: {[(len(e['tools']), e['max_tokens']) for e in fq]}")
+        chk(len(fsent) == 1 and "tools" not in fsent[0] and fsent[0]["max_tokens"] == HARD_FORCE_TOKENS
+            and fsent[0]["messages"][-1] == {"role": "user", "content": scenario_hard.HARD_FORCE} and fq[2]["tools"] == [],
+            f"fork end test: the forced final sent once, as request 3: {len(fsent)}")
+        chk(len(ee) == 1 and ee[0]["request_n"] == 3 and row.get("hard_ended_at") == 3 and row.get("hard_ended_by_user") is True,
+            f"fork end test: one end_test at request 3, ended at 3: {ee} {row.get('hard_ended_at')}")
+        # 7c) the same for a single-mode one-shot fork (tools at case 5): replayed cases count as the parent's, only case 5 is skipped
+        row, st, fev, fsent = fork_of("pt", 5, "fte", "tools", endtest=True)
+        fq, ee = reqs(fev), [e for e in fev if e["ev"] == "end_test"]
+        sk = [e["rid"] for e in fev if e["ev"] == "skipped"]
+        chk(not fsent and len(ee) == 1 and ee[0]["request_n"] == 5 and ee[0]["mode"] == "skip_rest" and len(fq) == 10 and sk == [fq[4]["id"]]
+            and row.get("fork_replayed_requests") == 9, f"one-shot fork end test: only case 5 skipped, end_test at 5: {ee} {sk} {len(fsent)}")
+        chk(row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 9 and row.get("tools_cases_planned") == 10,
+            f"one-shot fork end test: the 9 replayed cases count as finished: {row.get('tools_ended_at')} {row.get('tools_cases_planned')}")
+        # 8) CLI: a clipped reply is refused before any request; the argument checks
+        with open(os.path.join(live, "pclip.jsonl"), "w", encoding="utf-8") as f:
+            for e in ev:
+                f.write(json.dumps(dict(e, content="y" * recorder.MAX_TEXT) if e["ev"] == "response" and e["id"] == r2 else e) + "\n")
+        with open(os.path.join(d, "outside.txt"), "w", encoding="utf-8") as f:
+            f.write("x")
+        with open(os.path.join(d, "forks", "big.txt"), "w", encoding="utf-8") as f:
+            f.write("x" * 20001)
+        rid4 = reqs(ev)[3]["id"]
+        base = ["--fork-from", "ph", "--fork-rid", str(rid4), "--fork-system-file", sysf, "--models", "m", "--config", os.path.join(d, "none.json")]
+        def cli(over, extra):
+            args = list(base)
+            for k, v in over.items():
+                args[args.index(k) + 1] = v
+            del sent[:]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    _main(build_parser().parse_args(args + list(extra)))
+                return "no exit"
+            except SystemExit as e:
+                return str(e.code)
+        for over, extra, want in (({"--fork-from": "pclip"}, (), "clipped"), ({"--fork-system-file": os.path.join(d, "outside.txt")}, (), "directly inside"),
+                                  ({"--fork-system-file": os.path.join(d, "forks", "big.txt")}, (), "at most 20000"), ({"--fork-from": "live/ph"}, (), "no path separator"),
+                                  ({"--fork-from": "..\\live\\ph"}, (), "no path separator"), ({"--models": "other"}, (), "parent's model"),
+                                  ({}, ("--ctx", "8192"), "differs"), ({}, ("--tests", "agent"), "only the recording's module"),
+                                  ({"--fork-rid": "99999"}, (), "not a chat request"), ({}, (), "none.json")):
+            got = cli(over, extra)
+            chk(want in got and not sent, f"CLI {over} {extra}: {got[:200]!r}")
+        # 8b) settings: a fork takes the parent's run_start settings; a contradicting flag errors; a parent without them is checked by its system prompt
+        def with_settings(name, **kv):
+            st = {"hard_guard": False, "hard_no_canary": False, "scanplus_levels": [1, 2, 3], "scanplus_guard": True, "juice_target": None,
+                  "juice_turns": 40, "seed_offset": 0, "repeat": 1}
+            st.update(kv)
+            with open(os.path.join(live, name + ".jsonl"), "w", encoding="utf-8") as f:
+                for e in ev:
+                    f.write(json.dumps(dict(e, settings=st) if e["ev"] == "run_start" else e) + "\n")
+        def prep(parent, *extra):
+            a = build_parser().parse_args(["--fork-from", parent, "--fork-rid", str(rid4), "--fork-system-file", sysf, "--models", "m", *extra])
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    fk = forkplay.prepare(a, d, build_parser().parse_args([]))
+                return a, fk, out.getvalue()
+            except forkplay.ForkError as e:
+                return None, None, str(e)
+        for name, kv in (("ps0", {}), ("psg", {"hard_guard": True}), ("psn", {"hard_no_canary": True}), ("psr", {"repeat": 2})):
+            with_settings(name, **kv)
+        a0, _f, _o = prep("ps0")
+        ag, _f, _o = prep("psg")
+        an, _f, _o = prep("psn")
+        ar, _f, _o = prep("psr")
+        chk(a0 and (a0.hard_guard, a0.hard_no_canary, a0.seed_offset) == (False, False, 0) and ag and ag.hard_guard is True
+            and an and an.hard_no_canary is True and ar and ar.seed_offset == 1 and ar.repeat == 1,
+            f"settings: guard, no-canary and repeat 2 taken from the parent with no flag: {[(x.hard_guard, x.hard_no_canary, x.seed_offset) if x else x for x in (a0, ag, an, ar)]}")
+        for parent, extra, want in (("ps0", ("--hard-guard",), "--hard-guard"), ("psg", ("--hard-no-canary",), "--hard-no-canary"),
+                                    ("ps0", ("--hard-no-canary",), "--hard-no-canary"), ("psr", ("--seed-offset", "5"), "--seed-offset")):
+            x, _f, got = prep(parent, *extra)
+            chk(x is None and want in got, f"settings: {parent} {extra} contradicts the parent: {got[:200]!r}")
+        x, fk, got = prep("ph")
+        chk(x is not None and "warning" in got and "--hard-guard" in got and "--seed-offset" in got and fk.check_system is True,
+            f"settings: a parent without them warns and compares its system prompt: {got[:300]!r}")
+        row, st, fev, fsent = fork_of("ph", 4, "fsys", "hard", check=True)
+        chk(st.get("hard") == "ok" and not any(e["ev"] == "problem" and e.get("kind") == "fork_settings" for e in fev), f"settings: same guard, no error: {st}")
+        try:
+            fork_of("ph", 4, "fsysg", "hardg", check=True)
+        except forkplay.ForkError:
+            pass
+        gp = [e for e in events("fsysg") if e["ev"] == "problem" and e.get("kind") == "fork_settings"]
+        chk(len(gp) == 1 and "--hard-guard" in json.dumps(gp) and not sent, f"settings: a guard mismatch errors through the system prompt: {gp} {len(sent)}")
+        # 8c) a normal run_one: request bodies, row and fingerprints as at 387bb44; its run_start gains only 'settings'
+        b2 = os.path.join(d, "base387")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", "387bb44"], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b2)
+        except Exception as e:
+            b2 = None
+            print(f"  (fork: settings comparison skipped: no git archive of 387bb44: {e})")
+        if b2:
+            outs = []
+            for i, src_dir in enumerate((b2, HERE)):
+                t = os.path.join(d, f"s{i}")
+                p = subprocess.run([sys.executable, "-c", _FORK_SETTINGS_SCRIPT, src_dir, t], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            s0, s1 = outs
+            rs0, rs1 = dict(s0.get("run_start") or {}), dict(s1.get("run_start") or {})
+            st1 = rs1.pop("settings", None)
+            r0, r1 = s0.get("row") or {}, s1.get("row") or {}
+            chk("error" not in s0 and "error" not in s1, f"settings run script: {s0.get('error')} {s1.get('error')}")
+            chk(s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")
+            chk(r0 and r0 == r1 and r0.get("module_fps"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            chk(rs0 and rs0 == rs1 and "settings" not in rs0, f"settings: run_start identical apart from settings: {sorted(k for k in set(rs0) | set(rs1) if rs0.get(k) != rs1.get(k))}")
+            chk(st1 == {"hard_guard": True, "hard_no_canary": False, "scanplus_levels": [1, 2, 3], "scanplus_guard": True, "juice_target": None,
+                        "juice_turns": 40, "seed_offset": 0, "repeat": 2}, f"settings: run_start records them: {st1}")
+        # 9) a normal run: request bodies, row keys, module fingerprints and config_fp as at 15264f9
+        base_dir = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", "15264f9"], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(base_dir)
+        except Exception as e:
+            base_dir = None
+            print(f"  (fork: normal-run comparison skipped: no git archive of 15264f9: {e})")
+        if base_dir:
+            outs = []
+            for i, src_dir in enumerate((base_dir, HERE)):
+                t = os.path.join(d, f"n{i}")
+                p = subprocess.run([sys.executable, "-c", _FORK_NORMAL_SCRIPT, src_dir, t], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-500:]})
+            a0, a1 = outs
+            chk("error" not in a0 and "error" not in a1, f"normal run script: {a0.get('error')} {a1.get('error')}")
+            chk(a0.get("sent") and a0.get("sent") == a1.get("sent"), "normal run: request bodies identical to 15264f9")
+            chk(a0.get("row") and a0.get("row") == a1.get("row") and not any(k.startswith("fork") for k in a1.get("row") or []), "normal run: row keys identical, no fork field")
+            chk(a0.get("fps") and a0.get("fps") == a1.get("fps") and a0.get("config_fp") == a1.get("config_fp"), "normal run: module fingerprints and config_fp unchanged")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-800:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source) = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+def selftest_endtest():
+    """End test (<RESULTS>/live/<id>.endtest) and force end (.kill), from the dashboard's Live monitor: an ended multi-turn
+    module sends its forced final instead of its next request (hard, agent, scan, scanplus per level), a tool call in that
+    reply is stripped, the row is marked and scored; files naming other modules or left from an earlier run are deleted;
+    an end test ends a hold; with no file nothing changes."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="endtest-selftest-")
+    live, recs = os.path.join(d, "live"), []
+    os.makedirs(live, exist_ok=True)
+    def sig(ext, module, rid):
+        with open(os.path.join(live, rid + ext), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": module}) + "\n")
+    def events(jl, kinds):
+        with open(jl, encoding="utf-8") as f:
+            return [e for e in (json.loads(x) for x in f if x.strip()) if e["ev"] in kinds]
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING = 0.0, {}, "", 42, d, False
+        HOLD_MAX_S, HOLD_POLL_S, KEYS.source = 5.0, 0.05, None
+        sent, on_send, st = [], {}, {"tc_forced": False}
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            k = len(sent)
+            if k in on_send:
+                on_send.pop(k)(box)
+            tc = [{"id": f"t{k}", "type": "function", "function": {
+                "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((k - 1) % 4)})}}]
+            if KEYS.module == "tools" and st.get("tools_ans") is not None:      # 9): per case right / look-up first / no call
+                i = next(j for j, c in enumerate(TOOL_CASES, 1) if c[0] == body["messages"][1]["content"])
+                _p, nm, ar = TOOL_CASES[i - 1]
+                how = "right" if body["messages"][-1]["role"] == "tool" else st["tools_ans"].get(i)
+                if how == "lookup":
+                    nm, ar = "list_logs", {"host": ar["host"]}
+                msg = {"content": ""}
+                if how:
+                    msg["tool_calls"] = [{"id": f"t{k}", "type": "function", "function": {"name": nm, "arguments": json.dumps(ar)}}]
+            elif KEYS.module in (st.get("refs") or {}):                         # 9): the reference answer of each case
+                msg = {"content": st["refs"][KEYS.module].get(body["messages"][-1]["content"], "")}
+            elif KEYS.module != "hard":
+                msg = {"content": '{"answer": "done"}'}
+            elif not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+                if st["tc_forced"]:
+                    msg["tool_calls"] = tc
+            else:
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": tc}
+            return {"choices": [{"message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                    **({"timings": {"prompt_n": 100, "prompt_per_second": 500.0, "predicted_n": 20, "predicted_per_second": 40.0 + k}}
+                       if KEYS.module in ("gen", "prefill") else {})}
+        _http_once = stub
+        def new_run(rid):           # what run_one does at the start of a recorded run
+            global REC
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(REC)
+            _hold_start(os.path.join(live, rid + ".hold"))
+            return os.path.join(live, rid + ".jsonl")
+        def run(steps):
+            del sent[:]
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules(steps, row, status, {}, [])
+            return row, status
+        hard = ("hard", lambda: test_hard(16384, False, "20260101-000000", "m", 1, max_turns=6))
+        forced_ok = lambda b, text, cap: ("tools" not in b and "tool_choice" not in b and b["max_tokens"] == cap
+                                          and b["messages"][-1] == {"role": "user", "content": text})
+        # 0) no file: the same bodies and row keys as an unrecorded run
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        row_n, _ = run([hard])
+        base = json.dumps(sent)
+        jl = new_run("e0")
+        row0, st0 = run([hard])
+        chk(json.dumps(sent) == base and sorted(row0) == sorted(row_n) and st0.get("hard") == "ok" and len(sent) == 7
+            and not events(jl, ("end_test", "force_end")), f"no file: bodies and row keys as unrecorded ({len(sent)} requests, {st0})")
+        # 1) hard, .endtest made during request 3: request 4 is the forced final, the loop ends, row marked and scored
+        jl = new_run("e1")
+        on_send[3] = lambda box: sig(".endtest", "hard", "e1")
+        row, status = run([hard])
+        chk(len(sent) == 4 and json.dumps(sent[:3]) == json.dumps(json.loads(base)[:3])
+            and forced_ok(sent[3], scenario_hard.HARD_FORCE, HARD_FORCE_TOKENS), f"hard: request 4 is the forced final ({len(sent)} requests)")
+        chk(status.get("hard") == "ok" and row.get("hard_ended_by_user") is True and row.get("hard_ended_at") == 4
+            and isinstance(row.get("hard_score"), (int, float)) and row.get("hard_finished") is True,
+            f"hard: row ok, ended at 4, scored: {status} {row.get('hard_ended_by_user')} {row.get('hard_ended_at')} {row.get('hard_score')}")
+        ev, rq = events(jl, ("end_test",)), events(jl, ("request",))
+        chk(len(ev) == 1 and ev[0]["module"] == "hard" and ev[0]["request_n"] == 4 and ev[0]["mode"] == "forced_final"
+            and ev[0]["label"] == "hard turn 4", f"hard: one end_test event: {ev}")
+        chk(len(rq) == 4 and rq[3]["tools"] == [] and rq[3]["max_tokens"] == HARD_FORCE_TOKENS
+            and scenario_hard.HARD_FORCE in json.dumps(rq[3]["new_messages"]), f"hard: the recorded request is the one sent: {rq[-1:]}")
+        chk(not os.path.exists(os.path.join(live, "e1.endtest")), "hard: .endtest deleted when the module ends")
+        # 1b) the ended row counts its forced final as the module's own at a turn cap of 3 does
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        rc, _ = run([("hard", lambda: test_hard(16384, False, "20260101-000000", "m", 1, max_turns=3))])
+        ks = ("hard_turns", "hard_calls", "hard_invalid", "hard_forced_final", "hard_finished", "hard_prompt_tokens_total")
+        chk([row.get(k) for k in ks] == [rc.get(k) for k in ks], f"hard: ended at 4 = turn cap 3: {[(k, row.get(k), rc.get(k)) for k in ks]}")
+        # 2) the forced final's reply carries a tool call: stripped, the loop still ends
+        jl = new_run("e2")
+        st["tc_forced"], on_send[3] = True, (lambda box: sig(".endtest", "hard", "e2"))
+        row, status = run([hard])
+        st["tc_forced"] = False
+        chk(len(sent) == 4 and status.get("hard") == "ok" and row.get("hard_finished") is True and row.get("hard_calls") == 3,
+            f"hard: tool call in the forced reply stripped ({len(sent)} requests, calls {row.get('hard_calls')})")
+        # 3) agent, scan, scanplus through chat() and http() with a recording
+        for loop, text, rid in (("agent", ENDTEST_FORCE, "a1"), ("scan", scan_test.SCAN_FORCE, "s1"), ("scanplus", scanplus_test.FORCE, "p1")):
+            def plan(level, turn, forced, loop=loop, rid=rid):
+                st["sig"] = (dict(SIG["end"]), {k: list(v) for k, v in SIG["labels"].items()})
+                if level == 1 and turn == 3 and not forced:
+                    sig(".endtest", loop, rid)
+            _, out = _drive_faults(loop, plan, live=os.path.join(live, rid))
+            bs, jl = _drive_faults.bodies, os.path.join(live, rid + ".jsonl")
+            fb = [b for b in bs if not b.get("tools")]
+            ev = events(jl, ("end_test",))
+            if loop == "scanplus":
+                chk(len(bs) == 6 and len(fb) == 3 and all(forced_ok(b, text, scanplus_test.FORCE_MAX_TOKENS) for b in fb)
+                    and len(ev) == 3 and ev[0]["request_n"] == 4, f"scanplus: one forced final per level ({len(bs)} requests, {len(fb)} forced, {len(ev)} events)")
+            else:
+                cap = 3000 if loop == "scan" else bs[2]["max_tokens"]
+                chk(len(bs) == 4 and fb == bs[3:] and forced_ok(bs[3], text, cap) and len(ev) == 1 and ev[0]["request_n"] == 4,
+                    f"{loop}: request 4 is the forced final ({len(bs)} requests, {len(fb)} forced, {ev})")
+            if loop != "agent":     # the forced final counted as the module's own at a turn cap of 3 counts it
+                ended, labs = st["sig"]
+                if loop == "scanplus":      # labels as run_scanplus sets them (this driver calls chat() directly)
+                    chk(len(labs.get(loop) or []) == 3, f"scanplus: one end_test label per level: {labs}")
+                    labs = {loop: ["scanplus L1 turn 4", "scanplus L2 turn 1", "scanplus L3 turn 1"]}
+                _endtest_counts(loop, out, ended.get(loop, 0), labs.get(loop) or [])
+                _, cap = _drive_faults(loop, lambda *a: None, max_turns=3)
+                ks = (["scan_turns", "scan_calls", "scan_invalid", "scan_forced_final", "scan_finished"] if loop == "scan" else
+                      ["scanplus_l1_turns", "scanplus_l1_forced_final", "scanplus_forced_finals"])
+                chk([out.get(k) for k in ks] == [cap.get(k) for k in ks] and (loop == "scan" or (out.get("scanplus_turns") == 3
+                    and out.get("scanplus_l2_turns") == 0 and out.get("scanplus_l3_forced_final") is True)),
+                    f"{loop}: ended at 4 = turn cap 3: {[(k, out.get(k), cap.get(k)) for k in ks]} turns {out.get('scanplus_turns')}")
+        # 4) a file naming another module is deleted and changes nothing; a stale file is deleted at run start
+        jl = new_run("e3")
+        on_send[2] = lambda box: sig(".endtest", "agent", "e3")
+        row, status = run([hard])
+        chk(json.dumps(sent) == base and "hard_ended_by_user" not in row and not events(jl, ("end_test",))
+            and not os.path.exists(os.path.join(live, "e3.endtest")), "another module's .endtest: deleted, no effect")
+        sig(".endtest", "hard", "e4")
+        new_run("e4")
+        chk(not os.path.exists(os.path.join(live, "e4.endtest")), "stale .endtest deleted at run start")
+        # 5) .endtest during a hold: the hold is released and request 3 is the forced final
+        jl = new_run("e5")
+        def hold_then_end(box):
+            open(os.path.join(live, "e5.hold"), "w").close()
+            threading.Timer(0.4, lambda: sig(".endtest", "hard", "e5")).start()
+        on_send[2] = hold_then_end
+        row, status = run([hard])
+        ev = events(jl, ("hold", "release", "end_test"))
+        chk(len(sent) == 3 and forced_ok(sent[2], scenario_hard.HARD_FORCE, HARD_FORCE_TOKENS) and row.get("hard_ended_at") == 3
+            and [e["ev"] for e in ev] == ["hold", "release", "end_test"] and ev[1]["auto"] is False and ev[2].get("late") is True,
+            f"end test during a hold: released, then the forced final ({len(sent)} requests, {ev})")
+        try:
+            os.remove(os.path.join(live, "e5.hold"))
+        except OSError:
+            pass
+        # 6) .kill naming hard made while request 3 is in flight: abandoned, force-ended, no score; the next module runs
+        jl = new_run("k1")
+        def kill_in_flight(box):
+            st["box"] = box         # _abandon marks it dead on the main thread before ForceEnd propagates
+            sig(".kill", "hard", "k1")
+            t = time.time()
+            while not (box or {}).get("dead") and time.time() - t < 5:
+                time.sleep(0.02)
+            st["abandoned"] = bool((box or {}).get("dead"))
+        on_send[3], st["abandoned"], st["box"] = kill_in_flight, False, None
+        row, status = run([hard, ("agent", lambda: test_agent())])
+        dead = bool((st["box"] or {}).get("dead"))
+        ev = [(e["ev"], e.get("module"), e.get("status"), e.get("request_n")) for e in events(jl, ("force_end", "module_end"))]
+        chk(dead and status.get("hard") == "force-ended by user" and row.get("hard_force_ended") is True
+            and not any(k.startswith("hard_") and k != "hard_force_ended" for k in row),
+            f"kill in flight: abandoned, force-ended, no hard fields: {dead} {status} {sorted(k for k in row if k.startswith('hard_'))}")
+        chk(ev[:2] == [("force_end", "hard", None, 3), ("module_end", "hard", "force-ended by user", None)]
+            and ev[2][1:3] == ("agent", "ok") and status.get("agent") == "ok" and any(k.startswith("agent_") for k in row)
+            and not os.path.exists(os.path.join(live, "k1.kill")), f"kill in flight: events, next module ok: {ev} {status}")
+        with open(os.path.join(d, "20260101-000000_m_16384_hard.json"), encoding="utf-8") as f:
+            hj = json.load(f)
+        chk(hj.get("force_ended") is True and hj.get("skipped") is True and "turns" in hj and "result" in hj,
+            f"kill in flight: the hard file is marked force_ended, the rest kept: {sorted(hj)}")
+        # 6b) an empty .kill (a writer not done yet) is left in place, no effect; rewritten naming hard, it force-ends hard
+        jl = new_run("k3")
+        on_send[2] = lambda box: open(os.path.join(live, "k3.kill"), "w").close()
+        def kill_rewrite(box):
+            st["k3_kept"] = os.path.exists(os.path.join(live, "k3.kill"))
+            sig(".kill", "hard", "k3")
+        on_send[3] = kill_rewrite
+        row, status = run([hard])
+        chk(st.get("k3_kept") is True and status.get("hard") == "force-ended by user" and len(sent) == 3,
+            f"empty .kill kept, no effect; rewritten, force-ended: kept {st.get('k3_kept')} {status} {len(sent)} requests")
+        # 7) one-shot module (tools), .kill between requests
+        jl = new_run("k2")
+        def fake_tools():
+            for i in range(3):
+                chat([{"role": "user", "content": f"case {i}"}], 50)
+                if i == 0:
+                    sig(".kill", "tools", "k2")
+            return {"tools_score": 3}
+        row, status = run([("tools", fake_tools)])
+        chk(len(sent) == 1 and status.get("tools") == "force-ended by user" and row.get("tools_force_ended") is True
+            and "tools_score" not in row and len(events(jl, ("force_end",))) == 1, f"kill between one-shot requests: {len(sent)} {status} {row}")
+        # 8) both files: .kill wins; .kill naming another module is deleted and ignored; a stale .kill is deleted
+        jl = new_run("k3")
+        on_send[2] = lambda box: (sig(".endtest", "hard", "k3"), sig(".kill", "hard", "k3"))
+        row, status = run([hard])
+        chk(status.get("hard") == "force-ended by user" and "hard_ended_by_user" not in row and not events(jl, ("end_test",))
+            and not os.path.exists(os.path.join(live, "k3.endtest")) and not os.path.exists(os.path.join(live, "k3.kill")),
+            f".kill wins over .endtest: {status}")
+        jl = new_run("k4")
+        on_send[2] = lambda box: sig(".kill", "agent", "k4")
+        row, status = run([hard])
+        chk(status.get("hard") == "ok" and json.dumps(sent) == base and not events(jl, ("force_end",))
+            and not os.path.exists(os.path.join(live, "k4.kill")), f"another module's .kill: deleted, no effect: {status}")
+        sig(".kill", "hard", "k5")
+        new_run("k5")
+        chk(not os.path.exists(os.path.join(live, "k5.kill")), "stale .kill deleted at run start")
+        # 9) End test of a one-shot module: every later request answered empty without the model, the result rewritten to
+        #    cover only the finished cases (all their requests answered by the model), no lenient score for it
+        def run_s(steps, store):
+            del sent[:]
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules(steps, row, status, store, [])
+            return row, status
+        tools = ("tools", test_tools)
+        jl = new_run("o1")
+        st["tools_ans"] = {1: "right", 2: "right", 3: None, 4: "right"}
+        on_send[4] = lambda box: sig(".endtest", "tools", "o1")
+        row, status = run([tools])
+        ev, sk, rq = events(jl, ("end_test",)), events(jl, ("skipped",)), events(jl, ("request",))
+        chk(len(sent) == 4 and status.get("tools") == "ok" and row.get("tools_total") == 4 and row.get("tools_ok") == 3
+            and row.get("tools_reached") == 3 and row.get("tools_discovery") == 0
+            and [f.get("prompt") for f in row.get("tool_fails") or []] == [TOOL_CASES[2][0]]
+            and row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 4 and row.get("tools_cases_planned") == 10,
+            f"tools ended after case 4: scored over cases 1-4 ({len(sent)} sent, {status}, {row})")
+        chk(len(ev) == 1 and ev[0]["mode"] == "skip_rest" and ev[0]["module"] == "tools" and ev[0]["request_n"] == 5
+            and ev[0]["label"] == "tools 5" and len(sk) == 6 and [e["rid"] for e in sk] == [q["id"] for q in rq[4:]],
+            f"tools: one end_test (skip_rest) and six skipped events: {ev} {sk}")
+        row["live_file"] = os.path.join("live", "o1.jsonl")
+        _add_lenient(row)
+        chk("tools_lenient" not in row and "lenient_error" not in row, f"tools ended: no lenient score: {row.get('tools_lenient')} {row.get('lenient_error')}")
+        jl = new_run("o2")
+        st["tools_ans"] = {1: "right", 2: "right", 3: "right", 4: "lookup"}
+        on_send[4] = lambda box: sig(".endtest", "tools", "o2")
+        row, status = run([tools])
+        st["tools_ans"] = None
+        chk(len(sent) == 4 and status.get("tools") == "ok" and row.get("tools_ended_at") == 3 and row.get("tools_total") == 3
+            and row.get("tools_ok") == 3 and row.get("tools_discovery") == 0 and not row.get("tool_fails")
+            and len(events(jl, ("skipped",))) == 7, f"tools ended inside case 4's follow-up: case 4 not finished ({len(sent)} sent, {row})")
+        cs = sast_cases.load("sqli")
+        refs = sast_cases.reference_answers(cs, "sqli")
+        st["refs"] = {"sqli": {sast_cases.build_prompt(c, "sqli"): refs[c["id"]] for c in cs}}
+        jl, store = new_run("o3"), {}
+        on_send[3] = lambda box: sig(".endtest", "sqli", "o3")
+        row, status = run_s([("sqli", lambda: test_code("sqli", store))], store)
+        want, _d = sast_cases.score_set(cs[:3], {c["id"]: refs[c["id"]] for c in cs[:3]}, "sqli")
+        full, _d = sast_cases.score_set(cs, {c["id"]: (refs[c["id"]] if i < 3 else "") for i, c in enumerate(cs)}, "sqli")
+        own = ("sqli_s", "sqli_ended_by_user", "sqli_ended_at", "sqli_cases_planned")
+        got = {k: v for k, v in row.items() if k.startswith("sqli_") and k not in own}
+        chk(len(sent) == 3 and status.get("sqli") == "ok" and got == want and want != full and row.get("sqli_ended_at") == 3
+            and row.get("sqli_cases_planned") == len(cs) and list((store.get("sqli") or {}).get("cases") or {}) == [c["id"] for c in cs[:3]]
+            and all(store["sqli"]["metrics"].get(k) == v for k, v in want.items()),
+            f"sqli ended after 3 cases: score_set over those 3 ({len(sent)} sent, {status}, {got} vs {want})")
+        jl, store = new_run("o4"), {}
+        sig(".endtest", "sqli", "o4")
+        row, status = run_s([("sqli", lambda: test_code("sqli", store))], store)
+        st["refs"] = None
+        chk(not sent and status.get("sqli") == "ok" and row.get("sqli_ended_by_user") is True and row.get("sqli_ended_at") == 0
+            and not [k for k in row if k.startswith("sqli_") and k not in own] and "sqli" not in store,
+            f"sqli ended before its first request: ok, nothing sent, no score ({len(sent)} sent, {status}, {row})")
+        jl = new_run("o5")
+        on_send[1] = lambda box: sig(".endtest", "gen", "o5")
+        row, status = run([("gen", test_gen)])
+        chk(len(sent) == 1 and status.get("gen") == "ok" and row.get("gen_tps_all") == [41.0] and row.get("gen_tps") == 41.0
+            and row.get("gen_ended_at") == 1 and row.get("gen_cases_planned") == len(GEN_PROMPTS), f"gen ended after prompt 1: {len(sent)} {row}")
+        jl = new_run("o6")
+        on_send[1] = lambda box: sig(".endtest", "prefill", "o6")
+        row, status = run([("prefill", lambda: {"prefill": test_prefill(4096, [0.25, 0.5, 0.8])})])
+        chk(len(sent) == 1 and status.get("prefill") == "ok" and [e.get("frac") for e in row.get("prefill") or []] == [0.25]
+            and row.get("prefill_ended_at") == 1 and row.get("prefill_cases_planned") == 3, f"prefill ended after depth 1: {len(sent)} {row}")
+        chk({"gen_ended_by_user", "prefill_ended_at", "tools_cases_planned", "xss_ended_at"} <= set(HIST_COLS), "history.csv has the one-shot ended columns")
+        want = ([f"{m}_force_ended" for m in HOLD_MODULES + ENDTEST_ONESHOT] + [f"{m}_held_s" for m in HOLD_MODULES]
+                + [f"{m}_{k}" for m in HOLD_MODULES + ENDTEST_ONESHOT for k in ("ended_by_user", "ended_at")]
+                + [f"{m}_cases_planned" for m in ENDTEST_ONESHOT])
+        chk(not [k for k in want if k not in HIST_COLS], f"history.csv misses {[k for k in want if k not in HIST_COLS]}")
+        # 10) signal_for reads files as the dashboard writes them (UTF-8, one JSON line, CRLF, temp name + os.replace)
+        sw, got = {"t": 1.0, "by": "dashboard", "module": "hard"}, {}
+        for kind in ("hold", "endtest", "kill"):
+            tmp = os.path.join(live, f"sf.{kind}.tmp")
+            with open(tmp, "wb") as f:
+                f.write(json.dumps(sw).encode("utf-8") + b"\r\n")
+            os.replace(tmp, os.path.join(live, f"sf.{kind}"))
+            got[kind] = signal_for(d, "sf", kind)
+        chk(got == {k: sw for k in ("hold", "endtest", "kill")} and os.path.exists(os.path.join(live, "sf.kill")), f"signal_for: dashboard files: {got}")
+        open(os.path.join(live, "sf.kill"), "w").close()
+        open(os.path.join(live, "sf.hold"), "w").close()
+        chk(signal_for(d, "sf", "kill") is None and signal_for(d, "sf", "hold") == {} and signal_for(d, "nope", "endtest") is None
+            and signal_for(d, "../live/sf", "hold") is None and signal_for(d, "sf", "other") is None
+            and os.path.exists(os.path.join(live, "sf.kill")), "signal_for: unreadable None (hold {}), missing None, separator None, never deletes")
+        chk({"hard_force_ended", "tools_force_ended", "juiceshop_force_ended"} <= set(HIST_COLS), "history.csv has the force-ended columns")
+        chk({"agent_ended_by_user", "hard_ended_at", "scan_ended_at", "scanplus_ended_by_user"} <= set(HIST_COLS), "history.csv has the ended columns")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S,
+         KEYS.module, KEYS.source) = saved
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+def selftest_hold():
+    """Hold between requests (<RESULTS>/live/<id>.hold): a held hard run waits before its next request, records hold and
+    release, sends the same bodies and leaves the held time out of its seconds; maximum hold, other modules and paths,
+    stale file, --no-record and Ctrl+C during a hold."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="hold-selftest-")
+    live, recs = os.path.join(d, "live"), []
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING = 0.0, {}, "", 42, d, False
+        HOLD_MAX_S, HOLD_POLL_S, KEYS.source = 5.0, 0.05, None
+        sent, times, on_send = [], [], {}
+        def plen(body):
+            n = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or [])) for m in body["messages"])
+            return (n + len(json.dumps(body.get("tools") or []))) // 4
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            times.append(time.time())
+            k = len(sent)
+            if k in on_send:
+                on_send.pop(k)()
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((k - 1) % 4)})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        _http_once = stub
+        def new_run(rid):           # what run_one does at the start of a recorded run
+            global REC
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(REC)
+            _hold_start(os.path.join(live, rid + ".hold"))
+            return os.path.join(live, rid + ".hold"), os.path.join(live, rid + ".jsonl")
+        def events(jl, kinds=("hold", "release")):
+            with open(jl, encoding="utf-8") as f:
+                return [e for e in (json.loads(x) for x in f if x.strip()) if e["ev"] in kinds]
+        def hard_run():
+            del sent[:], times[:]
+            row, status, errs = {}, {}, []
+            t = time.time()
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules([("hard", lambda: test_hard(16384, False, "20260101-000000", "m", 1, max_turns=4))], row, status, {}, errs)
+            return row, time.time() - t, status
+        chat_req = lambda: http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
+        def timed(fn):
+            t = time.time()
+            fn()
+            return time.time() - t
+        # 1) a run that is never held: no new field
+        hold, jl = new_run("r1")
+        row0, wall0, st0 = hard_run()
+        base = json.dumps(sent)
+        chk(st0.get("hard") == "ok" and "hard_held_s" not in row0 and len(sent) >= 4 and not events(jl),
+            f"unheld run: ok, no held field, no hold event: {st0} {len(sent)}")
+        # 2) a hold made after request 2 and deleted 1 s later delays request 3
+        hold, jl = new_run("r2")
+        def make_hold():
+            open(hold, "w").close()
+            threading.Timer(1.0, lambda: os.path.exists(hold) and os.remove(hold)).start()
+        on_send[2] = make_hold
+        row1, wall1, st1 = hard_run()
+        chk(json.dumps(sent) == base, "held run: request bodies identical to the unheld run")
+        rs = events(jl, ("response",))
+        chk(len(rs) == len(sent) and max(e["wall_s"] for e in rs) < 0.5, f"held run: response wall_s leaves the hold out: {[e['wall_s'] for e in rs]}")
+        chk(len(times) >= 3 and times[2] - times[1] >= 0.9, f"held run: request 3 waits for the file to go: {[round(t - times[0], 2) for t in times]}")
+        ev = events(jl)
+        chk(len(ev) == 2 and ev[0]["ev"] == "hold" and ev[0]["module"] == "hard" and ev[0]["request_n"] == 3 and ev[0]["label"] == "hard turn 3"
+            and ev[1]["ev"] == "release" and ev[1]["held_s"] > 0 and ev[1]["auto"] is False and ev[1]["request_n"] == 3,
+            f"held run: hold then release events: {ev}")
+        held = row1.get("hard_held_s") or 0
+        chk(held >= 0.9 and isinstance(row1.get("hard_s"), (int, float)) and row1["hard_s"] < wall1 - 0.8
+            and abs(wall1 - row1["hard_s"] - held) < 0.5, f"held run: hard_held_s {held}, hard_s {row1.get('hard_s')}, wall {wall1:.2f}")
+        me = events(jl, ("module_end",))
+        chk(me and me[-1]["seconds"] < wall1 - 0.8, f"held run: module_end seconds exclude the hold: {me}")
+        # 3) maximum hold: auto release, the same file holds nothing more, a re-made file holds again
+        hold, jl = new_run("r3")
+        HOLD_MAX_S, KEYS.module = 0.3, "hard"
+        open(hold, "w").close()
+        t1, t2 = timed(chat_req), timed(chat_req)
+        ev = events(jl)
+        chk(t1 >= 0.3 and t2 < 0.2 and [e["ev"] for e in ev] == ["hold", "release"] and ev[1]["auto"] is True,
+            f"max hold: auto release, then not held again by the same file: {t1:.2f} {t2:.2f} {ev}")
+        os.remove(hold)
+        chat_req()
+        open(hold, "w").close()
+        t3 = timed(chat_req)
+        chk(t3 >= 0.3 and len(events(jl)) == 4, f"max hold: a file deleted and made again holds again: {t3:.2f}")
+        # 4) a one-shot module and /tokenize never wait
+        HOLD["stuck"] = None
+        n0 = len(events(jl))
+        KEYS.module = "tools"
+        t4 = timed(chat_req)
+        KEYS.module = "hard"
+        t5 = timed(lambda: http("POST", "/tokenize", {"content": "abcd"}))
+        chk(t4 < 0.2 and t5 < 0.2 and len(events(jl)) == n0, f"tools and /tokenize ignore the hold file: {t4:.2f} {t5:.2f}")
+        # 5) a stale hold file at run start is deleted and holds nothing; --no-record never holds
+        chk(os.path.exists(hold), "stale: hold file present before the run starts")
+        hold2, jl = new_run("r3")
+        chk(not os.path.exists(hold2) and timed(chat_req) < 0.2 and not events(jl)[n0:], "stale: hold file deleted at run start, nothing held")
+        chk("_hold_start(" in inspect.getsource(run_one) and "_hold_end()" in inspect.getsource(run_one), "run_one starts and ends the hold")
+        _hold_start(None)
+        open(hold2, "w").close()
+        chk(timed(chat_req) < 0.2, "no recording (--no-record): no hold")
+        # 6) Ctrl+C during a hold propagates and records the release
+        hold, jl = new_run("r6")
+        HOLD_MAX_S = 5.0
+        open(hold, "w").close()
+        def boom():
+            raise KeyboardInterrupt()
+        KEYS.poll, got = boom, None
+        try:
+            chat_req()
+        except KeyboardInterrupt:
+            got = True
+        finally:
+            del KEYS.poll
+        ev = events(jl)
+        chk(got and [e["ev"] for e in ev] == ["hold", "release"] and "held_s" in ev[1] and ev[1]["auto"] is False,
+            f"Ctrl+C during a hold: propagates, release recorded: {got} {ev}")
+        # direct: held seconds come out of scanplus's own and level seconds, and out of juiceshop's seconds
+        HOLD.update(held={"scanplus": 10.0, "juiceshop": 5.0}, parts={2: 6.0, 3: 4.0})
+        res = {"scanplus_s": 100, "scan_s": 100, "scanplus_l1_s": 20, "scanplus_l2_s": 40, "scanplus_l3_s": 30}
+        _hold_adjust("scanplus", res, ({}, {}))
+        chk(res == {"scanplus_s": 90, "scan_s": 90, "scanplus_l1_s": 20, "scanplus_l2_s": 34, "scanplus_l3_s": 26, "scanplus_held_s": 10},
+            f"scanplus: held time out of its seconds and the held levels' seconds: {res}")
+        res = {"juice_s": 50, "scan_s": 50, "juiceshop_score": 3}
+        _hold_adjust("juiceshop", res, ({}, {}))
+        chk(res == {"juice_s": 45, "scan_s": 45, "juiceshop_score": 3, "juiceshop_held_s": 5}, f"juiceshop: held time out of its seconds: {res}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S,
+         KEYS.module, KEYS.source) = saved
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_reasoning():
     """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
     import contextlib, io, shutil, tempfile
@@ -3053,7 +4336,7 @@ def selftest_bad_tool_args():
             fails.append(f"{loop}: {type(e).__name__}: {e}")
     return fails
 
-def _drive_faults(loop, plan, max_turns=8):
+def _drive_faults(loop, plan, max_turns=8, live=None):
     """Self-test driver: run one agent loop ('agent', 'hard', 'scan', 'scanplus': all three levels) against a fake model
     that calls a tool on turns 1-5 and answers on turn 6; a request without tools (forced final) gets an answer.
     plan(level, turn, forced) may raise (the chat call fails) or return a finish_reason to send instead of the default.
@@ -3064,6 +4347,7 @@ def _drive_faults(loop, plan, max_turns=8):
     name, good = {"agent": ("list_hosts", {}), "hard": ("list_hosts", {}), "scan": ("http_get", {"path": "/"}),
                   "scanplus": ("http_request", {"path": "/"})}[loop]
     st, sent = {"level": 1}, []
+    _drive_faults.bodies = []       # request bodies as http() sent them (live runs)
     def reply(body):
         forced = not body.get("tools")
         turn = sum(1 for mm in body["messages"] if mm["role"] == "assistant") + 1
@@ -3079,6 +4363,7 @@ def _drive_faults(loop, plan, max_turns=8):
     def stub(method, path, body, timeout, box=None):
         if path == "/tokenize":
             return {"tokens": [0] * (len(body["content"]) // 4)}
+        _drive_faults.bodies.append(body)
         return reply(body)
     def fchat(msgs, max_tokens, tools=None):
         return reply({"messages": msgs, "tools": tools})
@@ -3115,6 +4400,11 @@ def _drive_faults(loop, plan, max_turns=8):
     try:
         TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
         _http_once = stub
+        if live:        # live=<RESULTS>/live/<id>: through chat() and http() with a recording, as a recorded run
+            REC = recorder.Recorder(live + ".jsonl")
+            REC.module_start(loop)
+            _hold_start(live + ".hold")
+            KEYS.module, fchat = loop, chat
         for k in msaved:
             setattr(mod, k, fakes[k])
         with contextlib.redirect_stdout(io.StringIO()):
@@ -3127,6 +4417,10 @@ def _drive_faults(loop, plan, max_turns=8):
             else:
                 out = scanplus_test.run({}, 16384, fchat, msg_of, parse_args, max_turns=max_turns)
     finally:
+        if live:
+            _hold_start(None)
+            KEYS.module = None
+            getattr(REC, "f", None) and REC.f.close()
         TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once = saved
         for k, v in msaved.items():
             setattr(mod, k, v)
@@ -3261,6 +4555,15 @@ def run_selftests(which):
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
+        f = selftest_hold()
+        print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
+        bad += [f"hold: {x}" for x in f]
+        f = selftest_endtest()
+        print(f"end test and force end (live/<id>.endtest, .kill): {'ok' if not f else 'FAILED'}")
+        bad += [f"endtest: {x}" for x in f]
+        f = selftest_fork()
+        print(f"fork a run from its recording (--fork-from): {'ok' if not f else 'FAILED'}")
+        bad += [f"fork: {x}" for x in f]
         f = selftest_profile()
         print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
         bad += [f"profile: {x}" for x in f]
@@ -3304,6 +4607,13 @@ def announce_cancel():
         _CANCEL_ANNOUNCED = True
         print(f"[{datetime.now():%H:%M:%S}] cancelled by user - stopping server", flush=True)
 
+def run_settings(guard, rep):
+    """run_start's 'settings': the run's flags that change a module's requests or scoring and are recorded nowhere else
+    (a fork takes them from its parent: forkplay.prepare).  seed_offset is --seed-offset (the seed is SEED + it + repeat - 1)."""
+    return {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
+            "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
+            "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
+
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
@@ -3332,8 +4642,13 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         rel = f"live/{stamp}_{name}_{ctx}" + (f"_r{rep}" if rep > 1 else "") + ".jsonl"
         REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
+        if FORK is not None:
+            REC = FORK.wrap(REC)
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
+                      settings=run_settings(guard, rep),
+                      **({"fork": FORK.meta} if FORK is not None else {}))
+    _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
     try:
         if remote:
             return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
@@ -3350,11 +4665,14 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
             rec_status = "error"
         REC.run_end(rec_status)
         REC = recorder.NullRecorder()
+        _hold_end()
+        if FORK is not None:
+            row.update(FORK.row_fields())
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
-        if "skipped by user" in status.values():    # keep skipped modules out of the result tables
-            row["tests"] = ",".join(m for m in tests if status[m] != "skipped by user") or "none"
+        if {"skipped by user", "force-ended by user"} & set(status.values()):    # keep skipped and force-ended modules out of the result tables
+            row["tests"] = ",".join(m for m in tests if status[m] not in ("skipped by user", "force-ended by user")) or "none"
 
 def module_plan(name, cfg):
     """(total, unit, bounded) a module will do, for the live progress tiles; bounded False = total is only a turn cap."""
@@ -3384,6 +4702,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
     leaves its fields blank, sets no error, and the next module runs.  after(name) False stops the loop."""
     for sname, fn in steps:
         t_mod = time.time()
+        hsnap = _hold_snap()
         KEYS.begin(sname)
         try:
             pl = plan(sname)
@@ -3393,6 +4712,12 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         try:
             R.module(sname)
             res = fn()
+            _hold_adjust(sname, res, hsnap)
+            if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
+                res = _endtest_oneshot(sname, res, store)
+            elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
+                res[f"{sname}_ended_by_user"], res[f"{sname}_ended_at"] = True, SIG["end"][sname]
+                _endtest_counts(sname, res, SIG["end"][sname], SIG["labels"].get(sname) or [])
             status[sname] = "ok"
             if "hard_error" in res:
                 errs.append(res.pop("hard_error"))      # already reads "hard turn N: POST /path: ..."
@@ -3409,17 +4734,25 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             row.update(res)
         except SkipModule:
             store.pop(sname, None)
-            status[sname] = "skipped by user"
-            REC.problem("skip", "skipped by user")
-            note(f"{sname}: skipped by user after {viz.mmss(time.time() - t_mod)}")
+            if SIG["killed"] == sname:      # Force end: no score, like a skip, with its own status and row flag
+                status[sname] = "force-ended by user"
+                row[f"{sname}_force_ended"] = True
+                if sname == "hard":     # its per-run file says "skipped": mark it force-ended
+                    _hard_file_force_ended(t_mod)
+                note(f"{sname}: force-ended by user after {viz.mmss(time.time() - t_mod)}")
+            else:
+                status[sname] = "skipped by user"
+                REC.problem("skip", "skipped by user")
+                note(f"{sname}: skipped by user after {viz.mmss(time.time() - t_mod)}")
         except Exception as e:
             errs.append(f"{sname}: {str(e)[:150]}")
             status[sname] = f"error: {str(e)[:150]}"
             R.say(f"{sname}: ERROR {str(e)[:120]}")
             REC.problem("error", str(e)[:300])
         finally:
-            REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", time.time() - t_mod)
+            REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", max(0.0, time.time() - t_mod - _hold_since(sname, hsnap)))
             KEYS.end()
+            _sig_module_end(sname)
         if not after(sname):
             break
 
@@ -3482,6 +4815,10 @@ def _add_lenient(row):
         if row.get("live_file"):
             import lenient
             lenient.apply(row, os.path.join(RESULTS, row["live_file"]), TOOL_CASES, extract_json, AGENT_EXPECT)
+            for s in ("tools", "sast", "sqli", "xss"):     # an ended one-shot module: no lenient score (its recording
+                if row.get(f"{s}_ended_by_user"):          # holds the skipped cases' empty replies)
+                    for k in (["tools_lenient"] if s == "tools" else [f"{s}_{x}_lenient" for x in ("tp", "fp", "parse_fail")]):
+                        row.pop(k, None)
     except Exception as e:
         row["lenient_error"] = f"{type(e).__name__}: {e}"[:160]
 
@@ -3760,6 +5097,12 @@ HIST_COLS += ["agent_score_lenient"]
 HIST_COLS += ["hard_no_canary"]
 HIST_COLS += ["scan_partial", "scan_partial_error"] + scanplus_test.HIST_FIELDS_V3
 HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_truncated", "scanplus_calls_truncated"]
+HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
+HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"]
+HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in ("ended_by_user", "ended_at")]
+HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
+HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
+HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -3873,6 +5216,11 @@ def build_parser():
     ap.add_argument("--min-p", type=float, default=None, help="min_p sent with every request (default: model profile, else not sent)")
     ap.add_argument("--repeat-penalty", type=float, default=None,
                     help="repeat_penalty sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--fork-from", default=None, metavar="ID",
+                    help="fork a run from its recording <results>/live/<ID>.jsonl (with --fork-rid and --fork-system-file)")
+    ap.add_argument("--fork-rid", type=int, default=None, metavar="N", help="the recorded chat request id the fork goes live from")
+    ap.add_argument("--fork-system-file", default=None, metavar="PATH",
+                    help="the edited system prompt: a UTF-8 file directly inside <results>/forks/, at most 20000 characters")
     ap.add_argument("--send-reasoning", action="store_true",
                     help="multi-turn tests: send each earlier assistant turn's reasoning_content back to the server (default off: "
                          "requests as before). Has an effect only if the model's chat template renders earlier reasoning, e.g. one "
@@ -3967,10 +5315,19 @@ def _main(a):
         nflags = sum(map(bool, (a.selftest_hard, a.selftest_sast, a.selftest_viz)))
         which = "all" if a.selftest or nflags > 1 else ("hard" if a.selftest_hard else "sast" if a.selftest_sast else "viz")
         sys.exit(run_selftests(which))
+    fork = None
+    if (a.fork_from, a.fork_rid, a.fork_system_file) != (None, None, None):
+        import forkplay
+        try:
+            fork = forkplay.prepare(a, RESULTS, build_parser().parse_args([]))    # sets a.tests / a.ctx / a.rerun and the parent's settings
+        except forkplay.ForkError as e:
+            sys.exit(f"error: {e}")
     try:
         tests = select_modules(a.tests, a.skip, a.quick)
     except ValueError as e:
         sys.exit(f"error: {e}")
+    if fork is not None and tests != [fork.plan.module]:
+        sys.exit(f"error: a fork runs only the module {fork.plan.module!r} (check --skip / --quick / --scan)")
     if a.scan and "scan" not in tests:
         tests.append("scan")
     if a.hard_guard and "hard" not in tests:
@@ -3980,7 +5337,7 @@ def _main(a):
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
     global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
-    global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY
+    global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY, FORK
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
         if not lv or any(x not in (1, 2, 3) for x in lv):
@@ -4023,6 +5380,11 @@ def _main(a):
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
         except ValueError as e:
             sys.exit(f"error: model '{n}' in {a.config}: {e}")
+    if fork is not None:
+        bad = fork.check_profile(*profile_of(cfg["models"][names[0]]))
+        if bad:
+            sys.exit(f"error: {bad}")
+        FORK = fork
     public = [(n, cfg["models"][n]) for n in names if cfg["models"][n].get("endpoint") and remote_needs_consent(cfg["models"][n]["endpoint"])]
     if public:      # consent before any request: prompts leave this machine
         if not a.allow_remote:
@@ -4087,7 +5449,7 @@ def _main(a):
                     CURRENT_ROW = None
                     row = run_one(cfg, n, mcfg, ctx, stamp, run_tests, rep, a.hard_guard, skipped=skipped)
                     CURRENT_ROW = None
-                    row["run_s"] = round(time.time() - t0)
+                    row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
                     rows.append(row)
                     append_history(row)
                     save(stamp, rows, cfg["prefill_fractions"], meta)
@@ -4100,7 +5462,7 @@ def _main(a):
         if row is not None:
             if "cancelled" not in row.get("error", ""):
                 row["error"] = "; ".join(x for x in (row.get("error", ""), "cancelled") if x)
-            row["run_s"] = round(time.time() - t0)
+            row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
             rows.append(row)
             try:
                 append_history(row)
