@@ -50,3 +50,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,queue-remote,queue-pages,page,sonnet,82664,13,ok,
 2026-11-30,queue-remote,queue-wiring-check,check,opus,128219,37,ok,"2 faults, 2 uncaught breaks"
 2026-11-30,answer-tolerance,keep-on-server-error,core,opus,121161,21,ok,
+2026-11-30,queue-remote,queue-wiring-fix,core,opus,107225,41,ok,5 check findings; over budget: reruns of a 60-160 s self-test

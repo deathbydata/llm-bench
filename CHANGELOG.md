@@ -6,7 +6,12 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+### Added
+- **Run queue** (Queue page, `runqueue.py`): benchmark runs can be queued and are started one at a time by the dashboard. The page shows the running, waiting and finished items and lets you add, edit, reorder, duplicate and remove items, cancel the running one, and pause or resume the queue. Before each start the runner waits for ports 8090 and 18080 to be free, for no other llama-server on 8090, and for enough free RAM; it leaves a settle gap between runs, enforces a time limit per item and retries a failed model load once. The queue is kept in `.run-queue.json`, survives a dashboard restart without starting anything twice, and starts paused. The Launch page has "Add to queue"; "Run now" is refused while the queue is active and offers "Add to front of queue". Routes: `GET /api/queue` and `POST /api/control/queue/*`, under the same token and unlock rules as the other control actions.
+- **Hosted-endpoint models can be launched from the dashboard.** The model list shows each one's host and whether its API key variable is set (never the key or the full URL, and not at all to a locked remote device). A public endpoint needs a ticked confirmation on the Launch page for every launch; Tune lists such models as disabled. A run that uses only hosted endpoints may start while another benchmark holds port 8090, except for scan, scanplus and juiceshop.
+
 ### Changed
+- Two launches are never started within the same two seconds, so their result files cannot share a name.
 - Leaderboard: every result is ranked in one list. Entries made with a different test version or module set carry a NOTE with the reason, because their ranks are indicative, not strictly comparable. A "strict" option brings back the separate lists per test version. Run detail shows how many ranked results share the run's own test version.
 
 ## 0.4.0 - 2026-11-30
