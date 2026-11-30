@@ -54,12 +54,14 @@ def lazy_fixture(res):
         r.update(kw)
         return r
     rows = [row("lz%02d" % i, ["tools"], tools_ok=i % 11, tools_total=10, tool_fails=[]) for i in range(N_LZ)]
-    rows.append(row("lzbig", ["tools", "sqli"], tools_ok=9, tools_total=10, tool_fails=[], sqli_tp=N_CASES - 10, sqli_clean_ok=4))      # no row lists: the case file is then the source of the per-case data
+    rows.append(row("lzbig", ["tools", "sqli"], tools_ok=9, tools_total=10, tool_fails=[], live_file="live/20260301-000000_lzbig_4096.jsonl", sqli_tp=N_CASES - 10, sqli_clean_ok=4))      # no row lists: the case file is then the source of the per-case data
+    rows.append(row("lzbig", ["tools", "hard"], repeat=2, hard_score=7, hard_approx=True, hard_approx_note="NOTE replayed from a digest", hard_answer="REPLAYED-ANSWER", hard_answer_original="ORIG-ANSWER"))     # no recording
+    rows.append(row("lzbig", ["tools", "hard"], repeat=3, hard_score=2, live_file="live/20260301-000000_gone_4096.jsonl"))     # a recording that was deleted
     stem = "20260301-000000_lzbig_4096"
     cases = {"q%03d" % i: {"file": "f%d.py" % i, "lang": "python", "variant": "1 inj", "raw_answer": "", "findings": [], "parsed": True,
                            "score": {"tp": 0 if i > N_CASES - 10 else 1, "missed": 1 if i > N_CASES - 10 else 0, "n_findings": 0, "unmatched": 0}} for i in range(1, N_CASES + 1)}
     json.dump({"model": "lzbig", "ctx": 4096, "sets": {"sqli": {"metrics": {}, "errors": {}, "cases": cases}}}, open(os.path.join(res, stem + "_sast.json"), "w"))
-    json.dump({"turns": [{"turn": i, "prompt_tokens": 100 + i, "gen_tokens": 10, "calls": [], "content": "turn %d text" % i} for i in range(1, N_TURNS + 1)], "final": "done", "error": "", "result": {}},
+    json.dump({"turns": [{"turn": i, "prompt_tokens": 100 + i, "gen_tokens": 10, "calls": [], "content": "turn %d text" % i} for i in range(1, N_TURNS + 1)], "final": "ORIG-FINAL", "error": "", "result": {}},
               open(os.path.join(res, stem + "_hard.json"), "w"))
     ev, rid = [{"t": 1, "ev": "run_start", "v": 1, "model": "lzbig", "ctx": 4096}], 0
     for mod in ("tools", "sqli"):
@@ -381,6 +383,25 @@ def main():
         goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=inspect&lf=" + LF, "document.querySelectorAll('.reqitem').length > 0")
         ev(SHOWALL()); time.sleep(0.5)
         ok(nreq() == N_REQ, f"lazy inspector: away and back, {nreq()} requests after Show all, not duplicated")
+        # run detail: Open in Live monitor, and a replayed hard answer
+        BTN = "document.querySelector('#open-live')"
+        goto(base + "/#tab=detail&run=" + RID, f"!!{BTN} && !{BTN}.disabled")
+        click(BTN)
+        ok(until("/tab=live/.test(location.hash) && location.hash.includes('lf=20260301-000000_lzbig_4096')"), f"detail: Open in Live monitor lands on the Live tab with the recording ({ev('location.hash')})")
+        ok(until("document.querySelector('#main').innerText.includes('20260301-000000_lzbig_4096') || (document.querySelector('select[aria-label=\"run file\"]') || {}).value === '20260301-000000_lzbig_4096'"), "detail: the Live monitor shows that recording selected")
+        for rid_ in ("20260301-000000-71", "20260301-000000-72"):
+            goto(base + "/#tab=detail&run=" + rid_, f"!!{BTN} && {BTN}.title !== 'checking the recording...'")
+            ok(ev(f"{BTN}.disabled") and ev(f"{BTN}.title") == "No recording for this run", f"detail: {rid_} has the button disabled with the title")
+        goto(base + "/#tab=detail&run=20260301-000000-71", "/Transcript, turn by turn/.test(document.querySelector('#main').innerText)")
+        ev(f"{SEC('Transcript')}.querySelector(':scope > summary').click()"); until(f"{SEC('Transcript')}.querySelectorAll('details.turn').length > 0")
+        ok(until("/REPLAYED-ANSWER/.test(document.querySelector('#main').innerText)"), "detail: replayed hard row shows the replayed answer")
+        t = text()
+        ok("replayed" in t and "NOTE replayed from a digest" in t and "Original ending (not scored)" in t, "detail: replayed label, note and original-ending label")
+        ok(ev("(() => { const h3 = [...document.querySelectorAll('h3')].find((x) => x.textContent.startsWith('Final answer')); return !!h3 && h3.nextElementSibling.textContent === 'REPLAYED-ANSWER'; })()"), "detail: the Final answer block holds the replayed text")
+        ok(ev("(() => { const h3 = [...document.querySelectorAll('h3')].find((x) => x.textContent.startsWith('Original ending')); return !!h3 && h3.nextElementSibling.textContent === 'ORIG-FINAL'; })()"), "detail: the original final answer sits under the Original ending label")
+        goto(base + "/#tab=detail&run=" + RID, "/Transcript, turn by turn/.test(document.querySelector('#main').innerText)")
+        ev(f"{SEC('Transcript')}.querySelector(':scope > summary').click()"); until("/ORIG-FINAL/.test(document.querySelector('#main').innerText)")
+        ok("Original ending" not in text() and "REPLAYED" not in text() and ev("(() => { const h3 = [...document.querySelectorAll('h3')].find((x) => x.textContent === 'Final answer'); return !!h3 && h3.nextElementSibling.textContent === 'ORIG-FINAL'; })()"), "detail: a normal hard row is unchanged")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
         print("screenshots:", *shots, sep="\n  ")
