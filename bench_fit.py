@@ -190,7 +190,9 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
     if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
-    attempt = 0
+    if REMOTE is not None and path == "/tokenize":
+        return {"tokens": [0] * (len((body or {}).get("content") or "") // 4)}     # remote: estimate, no request
+    attempt = rattempt = 0
     while True:
         box = {}
         def work():
@@ -217,6 +219,15 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {attempt}/{HTTP_RETRIES})")
             time.sleep(HTTP_BACKOFF[min(attempt, len(HTTP_BACKOFF)) - 1])
             continue
+        if isinstance(e, RemoteHTTPError) and (e.status == 429 or e.status >= 500) and rattempt < REMOTE_RETRIES:
+            rattempt += 1
+            HTTP_STATS["retries"] += 1
+            wait = min(REMOTE_WAIT_CAP, e.retry_after if e.retry_after is not None else 2.0 ** rattempt)
+            R.say(f"{method} {path}: HTTP {e.status} from the remote endpoint; retry {rattempt}/{REMOTE_RETRIES} in {wait:g} s")
+            REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {rattempt}/{REMOTE_RETRIES})")
+            REMOTE_SLEEP(wait)
+            continue
+        attempt += rattempt
         try:
             e.bench_req = f"{method} {path}" + (f" (after {attempt} retries)" if attempt else "")
         except Exception:
@@ -227,6 +238,38 @@ HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
 HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
+# Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).
+# While set, http() sends chat requests to <endpoint>/chat/completions (see _remote_request) and answers /tokenize locally.
+REMOTE = None
+REMOTE_DROP = ("cache_prompt", "top_k", "min_p", "repeat_penalty")     # llama-server-only body fields
+REMOTE_RETRIES = 5                 # retries of HTTP 429 / 5xx from the remote endpoint
+REMOTE_WAIT_CAP = 60.0             # seconds: longest single wait (Retry-After or backoff)
+
+def set_remote(cfg):
+    """Set the remote target, or clear it with None.  cfg keys: endpoint ("https://host/v1", required), api_model
+    (required), api_key_env (name of the env var holding the key; absent = no Authorization header),
+    max_tokens_field (default "max_tokens"), drop_fields (extra body fields to remove).  Only the env var NAME is
+    stored: the key is read at each request and never kept, logged or put into an error."""
+    global REMOTE
+    if cfg is None:
+        REMOTE = None
+        return
+    ep = str(cfg["endpoint"]).rstrip("/")
+    u = urllib.parse.urlsplit(ep)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError(f"remote endpoint must be an http(s) URL: {ep!r}")
+    REMOTE = {"endpoint": ep, "api_model": str(cfg["api_model"]), "api_key_env": cfg.get("api_key_env") or None,
+              "max_tokens_field": cfg.get("max_tokens_field") or "max_tokens", "drop_fields": tuple(cfg.get("drop_fields") or ())}
+
+def _remote_wait(seconds):
+    """Sleep between remote retries in short slices so the skip key keeps working.  Replaced in the self-test."""
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(min(0.25, max(0.0, end - time.time())))
+        KEYS.poll()
+
+REMOTE_SLEEP = _remote_wait
+
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
     return f"{getattr(e, 'bench_req', None) or type(e).__name__}: {e}"
@@ -235,9 +278,14 @@ def _http_once(method, path, body, timeout, box=None):
     """One request over http.client (not urllib), so that the main thread holds the connection object and can
     close it (_abandon).  Errors keep their earlier shape: URLError for connect/send failures, RuntimeError
     "HTTP <code>: <body>" for an error status."""
+    remote = REMOTE is not None and path == "/v1/chat/completions"
+    headers, key = {"Content-Type": "application/json", "Connection": "close"}, None
+    if remote:
+        u, path, headers, body, key = _remote_request(body)     # raises before any request when the key is missing
+    else:
+        u = urllib.parse.urlsplit(BASE)
     data = json.dumps(body).encode() if body is not None else None
-    u = urllib.parse.urlsplit(BASE)
-    conn = http_client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+    conn = (http_client.HTTPSConnection if u.scheme == "https" else http_client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
     if box is not None:
         box["conn"] = conn
     try:
@@ -245,16 +293,64 @@ def _http_once(method, path, body, timeout, box=None):
             conn.connect()
             if box is not None and box.get("dead"):
                 raise OSError("request abandoned")
-            conn.request(method, path, body=data, headers={"Content-Type": "application/json", "Connection": "close"})
+            conn.request(method, path, body=data, headers=headers)
         except OSError as e:
             raise urllib.error.URLError(e)      # the server never received the request
         r = conn.getresponse()
         text = r.read().decode("utf-8", "replace")
         if r.status >= 400:
+            if remote:
+                raise _remote_error(r, text, u.hostname, key)
             raise RuntimeError(f"HTTP {r.status}: {text[:300]}")
         return json.loads(text)
     finally:
         conn.close()
+
+class RemoteHTTPError(RuntimeError):
+    """An error status from the remote endpoint: "HTTP <code> from <host>: ...", with .status and .retry_after (s or None)."""
+    def __init__(self, msg, status, retry_after=None):
+        super().__init__(msg)
+        self.status, self.retry_after = status, retry_after
+
+def _remote_request(body):
+    """(url parts, path, headers, body) of a chat request to REMOTE, plus the key (only for scrubbing error text).
+    Raises RuntimeError naming the env var when it is missing or empty; the key itself goes into the header only."""
+    rc = REMOTE
+    u = urllib.parse.urlsplit(rc["endpoint"])
+    key = None
+    if rc["api_key_env"]:
+        key = os.environ.get(rc["api_key_env"]) or ""
+        if not key.strip():
+            raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} is missing or empty")
+    drop = set(REMOTE_DROP) | set(rc["drop_fields"])
+    b = {"model": rc["api_model"]}
+    b.update((k, v) for k, v in (body or {}).items() if k not in drop and k != "model")
+    if rc["max_tokens_field"] != "max_tokens" and "max_tokens" in b:
+        b[rc["max_tokens_field"]] = b.pop("max_tokens")
+    headers = {"Content-Type": "application/json", "Connection": "close"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    return u, u.path.rstrip("/") + "/chat/completions", headers, b, key
+
+def _remote_error(r, text, host, key):
+    """RemoteHTTPError for an error status; the response text is never shown for 401/403 and the key is scrubbed from the rest."""
+    if r.status in (401, 403):
+        env = REMOTE["api_key_env"]
+        why = f"the key in env var {env} was refused" if env else "no API key is configured (api_key_env unset)"
+        return RemoteHTTPError(f"HTTP {r.status} from {host}: {why}", r.status)
+    wait = None
+    ra = r.getheader("Retry-After")
+    if ra:
+        try:
+            wait = max(0.0, float(ra))
+        except ValueError:
+            try:
+                import email.utils
+                wait = max(0.0, email.utils.parsedate_to_datetime(ra).timestamp() - time.time())
+            except (TypeError, ValueError, IndexError):
+                wait = None
+    shown = (text.replace(key, "***") if key else text)[:300]      # scrub before cutting, so no key prefix survives
+    return RemoteHTTPError(f"HTTP {r.status} from {host}: {shown}", r.status, wait)
 
 def _abandon(box):
     """Close an in-flight request's connection from the main thread: shutdown() takes effect at once even
@@ -1775,6 +1871,134 @@ def selftest_profile():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_remote():
+    """Remote endpoint, request path: URL, bearer header, body rewrite, 429/5xx retry, 401 text, missing key, local token
+    count, and the local request unchanged.  A stub server on an ephemeral 127.0.0.1 port; BASE points at it too, so a
+    request that wrongly goes local is seen instead of reaching a real llama-server.  The key is a fake."""
+    import http.server
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC
+    saved = (BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC, REMOTE)
+    env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-91f3"
+    saved_env = os.environ.get(env)
+    seen, queue, slept, probs = [], [], [], []
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, raw))
+            status, hdrs, out = queue.pop(0) if queue else (200, {}, ok)
+            data = json.dumps(out).encode() if not isinstance(out, str) else out.encode()
+            self.send_response(status)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    class Rec(recorder.NullRecorder):
+        def problem(self, kind, text=""):
+            probs.append(f"{kind} {text}"); return 0
+    try:
+        BASE = f"http://127.0.0.1:{port}"
+        TEMPERATURE, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC = 0.0, "", 42, False, Rec()
+        REMOTE_SLEEP = slept.append
+        msgs = [{"role": "user", "content": "hi"}]
+        # no remote target: the local request, byte for byte
+        SAMPLING_EXTRA = {}
+        set_remote(None)
+        chat(msgs, 50)
+        want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+        chk(seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
+            and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
+        # remote target
+        SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+        set_remote({"endpoint": f"http://127.0.0.1:{port}/api/v9/", "api_model": "m-test", "api_key_env": env,
+                    "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]})
+        os.environ[env] = key
+        n0 = len(seen)
+        resp = chat(msgs, 50)
+        last = seen[-1] if len(seen) > n0 else ("", {}, b"{}")
+        b = json.loads(last[2] or b"{}")
+        chk(last[0] == "/api/v9/chat/completions", f"remote: request goes to <endpoint>/chat/completions: {last[0]!r}")
+        chk(last[1].get("authorization") == "Bearer " + key, "remote: bearer header from the env var")
+        chk(b.get("model") == "m-test", f"remote: body model = api_model: {b.get('model')!r}")
+        chk(not ({"cache_prompt", "top_k", "min_p", "repeat_penalty", "seed"} & set(b)) and b.get("top_p") == 0.9,
+            f"remote: llama-only fields and drop_fields removed: {sorted(b)}")
+        chk(b.get("max_completion_tokens") == 50 and "max_tokens" not in b, f"remote: max_tokens renamed: {sorted(b)}")
+        chk(resp == ok, "remote: reply returned")
+        # 429 then 200
+        n0, slept[:] = len(seen), []
+        queue[:] = [(429, {"Retry-After": "7"}, {"error": "slow down " + key})]
+        try:
+            resp = chat(msgs, 50)
+        except Exception as e:
+            resp = e
+        chk(resp == ok and len(seen) - n0 == 2 and slept == [7.0], f"remote: 429 then 200 succeeds after one retry: {resp!r} {slept}")
+        chk(not any(key in p for p in probs), "remote: retry log lines do not contain the key")
+        # 5xx: five retries, then the error
+        n0, slept[:] = len(seen), []
+        queue[:] = [(503, {}, {"error": "down"})] * 6
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        chk(err is not None and len(seen) - n0 == 6 and len(slept) == 5 and max(slept or [0]) <= REMOTE_WAIT_CAP,
+            f"remote: 503 retried 5 times then raises: {err!r} {slept}")
+        queue[:] = []
+        # 401: names the env var and the host, never the key
+        queue[:] = [(401, {}, {"error": "invalid key " + key})]
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        text = f"{err} {req_label(err) if err else ''} {getattr(err, 'bench_req', '')}"
+        chk(err is not None and env in str(err) and "127.0.0.1" in str(err) and key not in text,
+            f"remote: 401 names the env var and host, not the key: {str(err).replace(key, '<KEY>')!r}")
+        queue[:] = []
+        # missing / empty env var: raises before any request
+        for v in (None, ""):
+            if v is None:
+                os.environ.pop(env, None)
+            else:
+                os.environ[env] = v
+            n0 = len(seen)
+            try:
+                chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            chk(err is not None and env in str(err) and len(seen) == n0, f"remote: env var {'missing' if v is None else 'empty'}: raises before any request: {err!r}")
+        os.environ[env] = key
+        # token count: no request
+        n0 = len(seen)
+        try:
+            nt = n_tokens("x" * 41)
+        except Exception as e:
+            nt = e
+        chk(nt == 10 and len(seen) == n0, f"remote: n_tokens = len//4 without a request: {nt!r}")
+        src = inspect.getsource(chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {"), "chat() source unchanged")
+    except Exception as e:
+        fails.append(f"raised: {str(e).replace(key, '<KEY>')!r}")
+    finally:
+        BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC, saved_remote = saved
+        set_remote(None)
+        globals()["REMOTE"] = saved_remote
+        if saved_env is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = saved_env
+        srv.shutdown()
+        srv.server_close()
+    return [f.replace(key, "<KEY>") for f in fails]
+
 def selftest_reasoning():
     """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
     import contextlib, io, shutil, tempfile
@@ -2151,6 +2375,9 @@ def run_selftests(which):
         f = selftest_profile()
         print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
         bad += [f"profile: {x}" for x in f]
+        f = selftest_remote()
+        print(f"remote endpoint: request path: {'ok' if not f else 'FAILED'}")
+        bad += [f"remote: {x}" for x in f]
         import rescan
         f = rescan.selftest()
         print(f"rescan: {'ok' if not f else 'FAILED'}")
