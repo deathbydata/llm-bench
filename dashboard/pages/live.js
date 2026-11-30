@@ -206,6 +206,46 @@
     track.addEventListener('pointerup', endDrag); track.addEventListener('pointercancel', endDrag);
     B.onLeave(() => { document.removeEventListener('keydown', onKey); stopPlay(); cancelAnimationFrame(raf); });
     root.appendChild(bar);
+    // ---- run controls (BETA): act on the real run, not on the view
+    const rcInfo = { v: null, t: 0, busy: false }, rcMsg = h('span', { class: 'rc-msg' }), rcHint = h('span', { class: 'rc-hint' }), rcHeld = h('span', { class: 'badge warn rc-held' }, 'HELD');
+    let rcF = null, rcBusy = false;
+    async function rcPost(path, body, ask) {
+      if (rcBusy || (ask && !confirm(ask))) return;
+      rcBusy = true; rcMsg.textContent = '';
+      try {
+        if (!B.ctl.token) await B.ctl.info();
+        const r = await B.ctl.api(path, body);
+        if (!r.ok) rcMsg.textContent = (r.j && r.j.error) || ('request failed (' + r.status + ')');
+      } catch (e) { rcMsg.textContent = 'request failed: ' + e.message; }
+      rcBusy = false; if (rcF) paintRun(rcF);
+    }
+    const rcBtn = (label, title, cls, fn) => h('button', { class: 'btn ' + cls, type: 'button', title, on: { click: fn } }, label);
+    const rcHold = rcBtn('Hold run', 'Pause the run before its next request', '', () => {
+      if (rcF && rcF.held) return rcPost('/api/control/release', { recording: rcF.id });
+      return rcPost('/api/control/hold', { recording: rcF.id }, 'Hold the run? It pauses before its next request and stays held until you release it. The queue item\'s time limit keeps counting.');
+    });
+    const rcEnd = rcBtn('End test', 'End the current test now and score its answer', '', () => rcPost('/api/control/end-test', { recording: rcF.id, module: rcCur(rcF) }, 'End the ' + rcCur(rcF) + ' test now and score its answer?'));
+    const rcForce = rcBtn('Force end', 'Stop the current test now without scoring it', 'danger', () => rcPost('/api/control/force-end', { recording: rcF.id, module: rcCur(rcF) }, 'Force-end the ' + rcCur(rcF) + ' test? It stops now and is not scored.'));
+    const rcStrip = h('div', { class: 'rc-strip', role: 'group', 'aria-label': 'Run controls' }, h('span', { class: 'rc-label' }, 'RUN CONTROLS'), h('span', { class: 'badge rc-beta' }, 'BETA'), rcHeld, rcHold, rcEnd, rcForce, rcHint, rcMsg);
+    rcStrip.hidden = true;
+    root.appendChild(rcStrip);
+    function rcCur(f) {
+      let cur = null;
+      for (const e of f.events) { if (e.ev === 'module_start') cur = e.module; else if (e.ev === 'module_end' && e.module === cur) cur = null; }
+      return cur;
+    }
+    function paintRun(f) {
+      rcF = f; const live = !!(f.file && f.file.active); rcStrip.hidden = !live; if (!live) return;
+      const now = Date.now();
+      if (!rcInfo.busy && now - rcInfo.t > 5000) { rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (rcF === f) paintRun(f); }); }
+      const ok = !!(rcInfo.v && rcInfo.v.control), cur = rcCur(f), held = !!f.held;
+      rcHeld.hidden = !held; rcHold.textContent = held ? 'Release' : 'Hold run';
+      rcHold.title = held ? 'Let the held run continue' : 'Pause the run before its next request';
+      rcEnd.textContent = f.ending ? 'ending ' + f.ending + '…' : 'End test';
+      rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
+      rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
+      rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !cur ? 'no test is running right now' : '';
+    }
     root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', picker), h('span', { class: 'meta' }, 'polls every 2 s, following the newest active run unless you pick one')));
     const body = h('div', { class: 'pb-body' }, hero, pipe, stats, h('div', { class: 'row' }, conv, side));
     root.appendChild(body);
@@ -300,7 +340,7 @@
       if (curEl) { curEl.classList.add('pb-cur'); if (P !== paintedP) curEl.scrollIntoView({ block: 'nearest' }); }
       paintedP = P;
       body.classList.toggle('pb-past', !follow);
-      paintBar(f, m);
+      paintBar(f, m); paintRun(f);
       // side
       side.textContent = '';
       const probs = m.problems.slice(-30).reverse();

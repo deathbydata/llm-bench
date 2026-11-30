@@ -401,3 +401,12 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .pb-body { border-top: 3px solid transparent; }
 .pb-body.pb-past { border-top-color: var(--warn); }
 .card.pb-cur { outline: 1px solid var(--warn); outline-offset: 1px; scroll-margin-top: 150px; }
+
+/* run controls strip on the Live page (beta) */
+.rc-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border: 1px dashed var(--warn, #c90); border-radius: 6px; }
+.rc-strip[hidden] { display: none; }
+.rc-label { font-weight: 600; letter-spacing: .06em; font-size: .8em; }
+.rc-beta { font-size: .7em; }
+.rc-hint, .rc-msg { font-size: .85em; opacity: .85; }
+.rc-msg { color: var(--bad, #c33); }
+.btn.danger { border-color: var(--bad, #c33); color: var(--bad, #c33); margin-left: 12px; }
