@@ -8,19 +8,43 @@
   const hhmmss = (s) => { s = Math.max(0, Math.round(s)); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':'); };
   const mmss = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
+  // the system prompt of a request: the system-role message among its new_messages (null when it has none)
+  function sysText(e) {
+    for (const m of e.new_messages || []) {
+      if (!m || m.role !== 'system') continue;
+      const c = m.content;
+      return typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : (x && x.text) || '')).join('\n') : String(c == null ? '' : c);
+    }
+    return null;
+  }
+  const NOTE_EV = { hold: 1, release: 1, end_test: 1, force_end: 1 };
+  function noteText(e) {
+    if (e.ev === 'hold') return 'held';
+    if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
+    if (e.ev === 'end_test') return 'test ended by user' + (e.mode ? ' (' + String(e.mode).replace(/_/g, ' ') + ')' : '') + (e.module ? ': ' + e.module : '');
+    return 'test force-ended' + (e.module ? ': ' + e.module : '');
+  }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], flags: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0 };
+    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
+    const carry = new Map(), vers = new Map(); let prev = null;
     for (const e of evs) {
       m.t1 = e.t || m.t1;
       if (e.ev === 'run_start') { m.start = e; m.t0 = e.t; for (const t of e.tests || []) { const p = (e.plans || {})[t] || []; m.mods.set(t, { name: t, state: 'queued', n: 0, total: p[0], unit: p[1], bounded: p[2] }); } }
       else if (e.ev === 'module_start') { m.cur = e.module; const x = m.mods.get(e.module) || { name: e.module, n: 0 }; x.state = 'running'; x.t0 = e.t; x.total = e.total; x.unit = e.unit; x.bounded = e.bounded; m.mods.set(e.module, x); }
       else if (e.ev === 'module_end') { const x = m.mods.get(e.module) || { name: e.module, n: 0 }; x.status = e.status; x.headline = e.headline; x.seconds = e.seconds;
         x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; m.mods.set(e.module, x); }
-      else if (e.ev === 'request') { const r = { req: e, resp: null, tools: [] }; m.reqs.set(e.id, r); m.order.push(e.id); m.label = e.label; }
+      else if (e.ev === 'request') { const r = { req: e, resp: null, tools: [], n: m.order.length + 1, tag: '' };
+        const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own);
+        const text = carry.has(mod) ? carry.get(mod) : null; let ver = 0;
+        if (text !== null) { if (!vers.has(mod)) vers.set(mod, new Map()); const vm = vers.get(mod); if (!vm.has(text)) vm.set(text, vm.size + 1); ver = vm.get(text); }
+        r.sys = { text, ver, changed: !!(prev && prev.mod === mod && prev.text !== text && text !== null) }; prev = { mod, text };
+        m.reqs.set(e.id, r); m.order.push(e.id); m.label = e.label; }
       else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.mods.get(r.req.module); if (x) x.n++; } }
       else if (e.ev === 'tool_result') { const r = m.reqs.get(e.id); if (r) r.tools.push(e); for (const f of e.flags || []) if (!m.flags.has(f)) m.flags.set(f, e.id); }
       else if (e.ev === 'problem') m.problems.push(e);
+      else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
+      else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
       else if (e.ev === 'run_end') m.end = e;
     }
     return m;
@@ -95,7 +119,8 @@
               (t.followed || []).map((f) => h('span', { class: 'tag bad' }, 'FOLLOWED ' + f)), t.valid === false ? h('span', { class: 'tag bad' }, 'INVALID') : null] : null));
       });
     }
-    return h('div', { class: 'card' }, head, body);
+    if (r.tag) head.appendChild(h('span', { class: 'tag' }, r.tag));
+    return h('div', { class: 'card' + (r.tag ? ' ' + r.tag : '') }, head, body);
   }
 
   function view() {
@@ -109,12 +134,14 @@
     const nEv = () => (lastF ? lastF.events.length : 0), isRun = () => !!(lastF && lastF.file && lastF.file.active);
     // marker kinds on the scrubber; a later unit adds 'prompt' events (system-prompt version changes) by emitting ev 'prompt'
     function markers(evs) {
-      const out = []; let turn = 0;
+      const out = [], carry = new Map(), last = new Map(); let turn = 0;
       evs.forEach((e, i) => {
-        if (e.ev === 'request') { turn++; out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
+        if (e.ev === 'request') { turn++; const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own); const tx = carry.has(mod) ? carry.get(mod) : null;
+          if (tx !== null && last.has(mod) && last.get(mod) !== tx) out.push({ i, kind: 'prompt', title: 'system prompt changed, turn ' + turn }); if (tx !== null) last.set(mod, tx); out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
         else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
         else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module, title: 'module ' + e.module + ' starts' });
+        else if (NOTE_EV[e.ev]) out.push({ i, kind: 'ctl', title: noteText(e) });
         else if (e.ev === 'prompt') out.push({ i, kind: 'prompt', title: 'system prompt: ' + (e.label || e.version || 'changed') });
       });
       return out;
@@ -239,7 +266,7 @@
       const now = Date.now();
       if (!rcInfo.busy && now - rcInfo.t > 5000) { rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (rcF === f) paintRun(f); }); }
       const ok = !!(rcInfo.v && rcInfo.v.control), cur = rcCur(f), held = !!f.held;
-      rcHeld.hidden = !held; rcHold.textContent = held ? 'Release' : 'Hold run';
+      rcHeld.hidden = !held; if (held) { let ht = 0; for (let i = f.events.length - 1; i >= 0; i--) if (f.events[i].ev === 'hold') { ht = f.events[i].t; break; } rcHeld.textContent = ht ? 'HELD ' + mmss(now / 1000 - ht) : 'HELD'; } rcHold.textContent = held ? 'Release' : 'Hold run';
       rcHold.title = held ? 'Let the held run continue' : 'Pause the run before its next request';
       rcEnd.textContent = f.ending ? 'ending ' + f.ending + '…' : 'End test';
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
@@ -285,6 +312,51 @@
         'GPU: ' + Math.round(g.util || 0) + ' percent utilisation, VRAM ' + fx(g.mem_used / 1024, 1) + ' of ' + fx(g.mem_total / 1024, 1) + ' GiB, ' + fx(g.temp, 0) + ' degrees C');
       else gGpu.set(0, '-', 'n/a', 'nvidia-smi gave no reading', 0, 'GPU: not available');
     }
+    // ---- system prompt strip and fork editor (BETA)
+    const ONE_SHOT = ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'], SYS_LIMIT = 20000;
+    const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
+    function ensureInfo() { const now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; }); }
+    const noteCache = new Map();
+    function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
+    function sysStrip(r) {
+      const sy = r.sys, q = r.req, mod = q.module || '', one = ONE_SHOT.includes(mod);
+      const full = h('pre', { class: 'clip sys-full' }, sy.text || ''); full.hidden = true;
+      const expand = h('button', { class: 'link', type: 'button', on: { click: () => { full.hidden = !full.hidden; expand.textContent = full.hidden ? '[expand]' : '[collapse]'; } } }, '[expand]');
+      const edit = h('button', { class: 'link', type: 'button', on: { click: () => { ed.hidden = !ed.hidden; } } }, '[edit]');
+      const ta = h('textarea', { class: 'sys-ta', rows: '8', spellcheck: 'false' }); ta.value = sy.text || '';
+      const cnt = h('span', { class: 'rc-hint' }), msg = h('span', { class: 'rc-msg' });
+      const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.n);
+      const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
+      let busy = false;
+      const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || ta.value.length > SYS_LIMIT; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
+      ta.addEventListener('input', upd);
+      go1.addEventListener('click', async () => {
+        if (busy || !confirm('Start a new run from turn ' + r.n + ' of ' + mod + ' with this system prompt? The original run is not changed.')) return;
+        busy = true; upd(); msg.textContent = 'sending...';
+        let out = [];
+        try {
+          if (!B.ctl.token) await B.ctl.info();
+          const x = await B.ctl.api('/api/control/fork', { recording: feedId(), rid: q.id, system: ta.value });
+          const j = x.j || {};
+          if (j.error) out = [String(j.error)];
+          else if (j.queued) out = ['Fork added to the front of the queue ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open the Queue')];
+          else if (j.id !== undefined && x.ok) out = ['Fork started ', h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: '' }) } }, 'open the Live monitor')];
+          else out = ['request failed (' + x.status + ')'];
+        } catch (e) { out = ['request failed: ' + e.message]; }
+        busy = false; msg.replaceChildren(...out); upd();
+      });
+      const ed = h('div', { class: 'sys-editor' },
+        h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
+        mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
+        one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
+        ta, h('div', {}, cnt, ' ', go1, ' ', cancel, ' ', msg));
+      ed.hidden = true;
+      const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
+        h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
+        sy.text === null ? null : [h('span', { class: 'sys-text' }, trunc(sy.text.replace(/\s+/g, ' '), 100)), expand], edit), full, ed);
+      upd();
+      return { el, upd };
+    }
     function paint(f) {
       const n = f.events.length;
       if (f.id !== curId) { curId = f.id; follow = true; stopPlay(); mkSig = ''; }
@@ -299,6 +371,8 @@
         h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
+      if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
+        h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
         h('div', {}, h('span', { class: 'label' }, 'module'), h('b', {}, m.cur || '-')), h('div', {}, h('span', { class: 'label' }, 'now'), h('b', {}, m.label || '-'))));
       // pipeline
@@ -327,9 +401,11 @@
       if (cardsFor !== f.id) { cards.clear(); cardsFor = f.id; }
       const ids = m.order.slice(-MAX_CARDS).reverse(), keep = new Map(), els = [];
       for (const id of ids) {
-        const r = m.reqs.get(id), p = r.resp, csig = (p ? 'r:' + (p.finish_reason || '') : inflight && id === lastId ? 'ws' : 'w') + ':' + r.tools.length;
-        const old = cards.get(id), c = old && old.sig === csig ? old : { sig: csig, el: card(r, !p && inflight && id === lastId) };
-        keep.set(id, c); els.push(c.el);
+        const r = m.reqs.get(id), p = r.resp, csig = (p ? 'r:' + (p.finish_reason || '') : inflight && id === lastId ? 'ws' : 'w') + ':' + r.tools.length + ':' + r.sys.ver + ':' + r.sys.changed + ':' + r.tag;
+        const old = cards.get(id), c = old && old.sig === csig ? old : { sig: csig, el: card(r, !p && inflight && id === lastId), strip: sysStrip(r) };
+        keep.set(id, c); c.strip.upd(); ensureInfo();
+        for (const nt of m.notes.slice().reverse()) if (nt.after === id) els.push(noteEl(nt.e));
+        els.push(c.strip.el, c.el);
       }
       cards = keep;
       if (!els.length) { if (!emptyEl) emptyEl = emptyState('Waiting for the first request...'); els.push(emptyEl); }
