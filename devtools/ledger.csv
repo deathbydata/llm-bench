@@ -84,3 +84,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,live-edit,run-control-fixes,fix,opus,95333,36,ok,5 check findings
 2026-12-01,runs-columns,runs-columns,page,sonnet,82617,25,ok,scanplus column; column fault not reproduced - user confirms it works after reload
 2026-12-01,live-edit,live-fix,fix,sonnet,60796,12,ok,spellcheck attribute broke paint()
+2026-12-01,live-edit,live-feed-progress,page,sonnet,89444,28,ok,
+2026-12-01,live-edit,opt-profiles-copy,config,sonnet,44897,1,ok,
