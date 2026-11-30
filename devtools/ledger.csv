@@ -101,3 +101,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,final-reask,miss-tracking,core,fable,112136,44,ok,
 2026-12-01,final-reask,independent-check,check,fable,141797,27,ok,"1 high, 4 medium found; merge after fixes"
 2026-12-01,final-reask,check-fixes,core,fable,134358,25,ok,
+2026-12-01,cap,cap-core,core,opus,124283,44,ok,
+2026-12-01,perf,perf-cache,core,sonnet,92773,22,ok,
