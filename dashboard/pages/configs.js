@@ -50,7 +50,7 @@
     return root;
   }
 
-  function viewConfigs() { return h('div', {}, profileEditor(), viewResults()); }
+  function viewConfigs() { return h('div', {}, h('p', { class: 'note' }, h('a', { href: '#tab=configedit' }, 'Open the config editor')), profileEditor(), viewResults()); }
   function viewResults() {
     if (!S.rows.length) return emptyState('No benchmark results yet. Run', 'run-bench.cmd');
     const cfgs = configs(S.split).filter((c) => c.ok.length);

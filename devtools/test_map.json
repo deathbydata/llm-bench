@@ -26,6 +26,7 @@
     {"match": "dashboard/pages/board.js", "tests": ["syntax", "ui-perf"]},
     {"match": "dashboard/pages/live.js", "tests": ["syntax", "ui-live"]},
     {"match": "dashboard/pages/queue.js", "tests": ["syntax", "ui-queue"]},
+    {"match": "dashboard/pages/configedit.js", "tests": ["syntax", "ui-config"]},
     {"match": "dashboard/pages/launch.js", "tests": ["syntax", "ui-queue"]},
     {"match": "dashboard/**/*.js", "tests": ["syntax"]},
     {"match": "dashboard/**/*.css", "tests": ["syntax"]},
@@ -52,10 +53,11 @@
     "ui-columns": {"cmd": ["devtools/uitest/uitest_columns.py"], "timeout_s": 400},
     "ui-live": {"cmd": ["devtools/uitest/uitest_live.py"], "timeout_s": 400},
     "ui-perf": {"cmd": ["devtools/uitest/uitest_perf.py"], "timeout_s": 400},
+    "ui-config": {"cmd": ["devtools/uitest/uitest_config.py"], "timeout_s": 400},
     "ui-queue": {"cmd": ["devtools/uitest/uitest_queue.py"], "timeout_s": 400},
     "ui-real": {"cmd": ["devtools/uitest/uitest_real.py"], "timeout_s": 400},
     "syntax": {"cmd": ["devtools/select_tests.py", "--check-syntax"], "timeout_s": 60, "builtin": true}
   },
   "wide": ["models.example.json", "run-*.cmd"],
-  "never_auto": ["scanplus", "bench-scan", "ui-columns", "ui-perf", "ui-live", "ui-queue", "ui-real"]
+  "never_auto": ["scanplus", "bench-scan", "ui-columns", "ui-perf", "ui-live", "ui-queue", "ui-config", "ui-real"]
 }
