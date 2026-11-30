@@ -6,6 +6,9 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+### Changed
+- Leaderboard: every result is ranked in one list. Entries made with a different test version or module set carry a NOTE with the reason, because their ranks are indicative, not strictly comparable. A "strict" option brings back the separate lists per test version. Run detail shows how many ranked results share the run's own test version.
+
 ## 0.4.0 - 2026-11-30
 
 ### Added

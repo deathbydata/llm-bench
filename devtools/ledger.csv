@@ -30,3 +30,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,dashboard-improvements,v2-fields,build-thin,sonnet,93350,48,ok,"eight files across server, scores and four pages: too wide for one thin unit; browser test flakes cost reruns"
 2026-11-30,dashboard-improvements,readme-0.4,wrap-up,sonnet,56015,8,ok,facts given in the brief; README only
 2026-11-30,dashboard-improvements,devtools-checks,build-thin,sonnet,73234,22,ok,bracket checker skips regex literals; uitest_real sweep 13 pass on real results; selector map
+2026-11-30,leaderboard-one-list,leaderboard-one-list,build-thin,sonnet,83711,22,ok,"no planning round; main session read the diff, no separate check"
