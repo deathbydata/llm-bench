@@ -3,6 +3,7 @@
 Ideas that are agreed in principle but not started. Each entry says what it is, why, the intended design, and what it depends on. When work starts, the entry moves to "In progress" in `CHANGELOG.md` and is removed here when it ships.
 
 ## Decouple the benchmark engine from the web application (noted 2026-12-01, not started; plan first)
+nPlan: `docs/architecture.md` (proposed by the dashboard session on 2026-12-01; a direction for the user to approve, not approved work).
 
 **Goal.** The benchmark engine (`bench_fit.py`, the test modules, `tune.py`) and the dashboard (`dashboard.py`, `dashboard/`) become two parts with a stated contract between them, so that either can change, be tested, or be replaced without the other. No design or date has been set: the first step is a written plan, agreed before any code moves.
 
