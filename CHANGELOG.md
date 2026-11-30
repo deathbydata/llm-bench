@@ -10,6 +10,15 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Runs page: "Time" column (total elapsed time of a run) next to Total %.
 - Request inspector: code modules show the submitted file in full with line numbers; prompts missing from older recordings are rebuilt from the test definition where the test version still matches; outcome marks fill in during a live run.
 
+### Changed
+- Scan scoring: backup-file findings that share the /backup-admin-x9 path with robots.txt (or mention backups, a password or a configuration file) credit the backup key again; "Admin login" credits the admin panel; "X-XSS-Protection" credits missing headers rather than XSS; the real path in the answer's `hidden_path` field now earns robots_hidden_path (row field `scan_hidden_field_credit`). **[scores change]**
+- Scanplus scoring: a finding with an off-list class needs the exact planted path and an A-number OWASP category (A01, A1, A01:2025) for credit, and one that credits nothing counts as a false positive, so junk findings, digit tricks like "CVSS 5.1" and made-up sub-paths no longer score. **[scores change]**
+- Hard-scenario compaction also cuts tool results too short to digest down to the bare marker when it needs the room. **[scores change]**
+
+### Fixed
+- Writing history.csv no longer drops columns: columns the running version does not know are kept at the end, and a header-only file is handled.
+- `--selftest-hard` now runs the hard-loop checks (turn budget, compaction, forced final answer), which only the full `--selftest` ran before.
+
 ### In progress
 - Model performance page (one scorecard per configuration) and Leaderboard page.
 - Resizable and reorderable columns on all tables.

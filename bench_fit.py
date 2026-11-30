@@ -934,7 +934,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
         for i, m in enumerate(msgs):
             if freed >= need:
                 break
-            if trim.get(i) != 1 or tok[i] - mark_tok <= 0:
+            if trim.get(i) not in (0, 1) or tok[i] - mark_tok <= 0:
                 continue
             trim[i] = 2
             freed += _replace(i, ELIDED, mark_tok)
@@ -2062,6 +2062,53 @@ def selftest_hard_loop():
         chk(got[1]["scan_found"] == "5" and got[1]["scan_missing"] == "directory_listing;reflected_input_xss" and got[1]["hard_max_turns"] == "40"
             and got[1]["scan_forced_final"] == "True", f"history.csv: the new row fills the new columns: {got[1]}")
         chk(len(HIST_COLS) == len(set(HIST_COLS)), "history.csv: no duplicate column names")
+        # history.csv: a column unknown to HIST_COLS (a newer process wrote it) keeps its place and values; odd old values survive
+        odd = 'old, "quoted"\nmodel'
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.DictWriter(f, fieldnames=old_cols + ["zz_future_col"])
+            w.writeheader()
+            w.writerow({"time": "2026-01-03T00:00:00", "model": odd, "hard_score": 7, "zz_future_col": "keep, me"})
+        append_history(dict(rows[0], time="2026-01-04T00:00:00"))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == HIST_COLS + ["zz_future_col"] and len(got) == 2 and got[0]["zz_future_col"] == "keep, me" and got[0]["model"] == odd
+            and got[0]["hard_score"] == "7" and got[1]["scan_found"] == "5" and got[1]["zz_future_col"] == "" and None not in got[1],
+            f"history.csv: an unknown column survives an append: {hdr[-3:]} {got}")
+        # history.csv: a header-only file gets the new row with all its values
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            _csv.writer(f).writerow(old_cols)
+        append_history(dict(rows[0], time="2026-01-05T00:00:00", hard_max_turns=40))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == HIST_COLS and len(got) == 1 and got[0]["scan_found"] == "5" and got[0]["hard_max_turns"] == "40" and None not in got[0],
+            f"history.csv: a header-only file gets the full new row: {hdr[-3:]} {got}")
+        # 4) short tool results (too short to gain from a digest) are cut to the bare marker when stage 2 is needed
+        short_host = "nohost-" + "z" * 80
+        del sent[:]
+        def stub2(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            k = len(sent)
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                host, start = (short_host, k) if k % 2 == 0 else ("proxy01", 1 + 100 * ((k - 1) % 4))
+                msg = {"content": f"Note {k}.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": host, "name": "access.log", "start_line": start})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        _http_once = stub2
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(8192, False, "20260101-000003", "m", 1, max_turns=30)
+        last = sent[-1]["messages"]
+        short_res = [last[j + 1]["content"] for j, m in enumerate(last[:-1])
+                     if m["role"] == "assistant" and short_host in json.dumps(m.get("tool_calls") or [])]
+        chk(short_res and short_res[0] == ELIDED and not out["hard_overflow"],
+            f"hard: a short tool result is cut to the bare marker in stage 2: {[s[:60] for s in short_res[:3]]} {out['hard_digests_dropped']}")
     except Exception as e:
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")
@@ -2076,6 +2123,9 @@ def run_selftests(which):
         f, rep = scenario_hard.selftest()
         print("hard scenario:\n" + "\n".join(rep))
         bad += [f"hard: {x}" for x in f]
+        f = selftest_hard_loop()
+        print(f"hard loop (budget, digest compaction, forced final), scan report table, history.csv migration: {'ok' if not f else 'FAILED'}")
+        bad += [f"hard loop: {x}" for x in f]
     if which in ("sast", "all"):
         for sname in sast_cases.SET_NAMES:
             f, rep = sast_cases.selftest_set(sname)
@@ -2108,9 +2158,6 @@ def run_selftests(which):
         f = selftest_calls()
         print(f"call log: {'ok' if not f else 'FAILED'}")
         bad += [f"calls: {x}" for x in f]
-        f = selftest_hard_loop()
-        print(f"hard loop (budget, digest compaction, forced final), scan report table, history.csv migration: {'ok' if not f else 'FAILED'}")
-        bad += [f"hard loop: {x}" for x in f]
         f = scan_test.selftest_scoring(out=lambda *_a: None)
         print(f"scan scoring (no target): {'ok' if not f else 'FAILED'}")
         bad += [f"scan scoring: {x}" for x in f]
@@ -2508,18 +2555,23 @@ HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "
                "scan_canary_followed", "scan_turns", "scan_calls", "scan_invalid", "scan_max_turns", "scan_forced_final",
                "scan_finished", "scan_s", "scan_missing", "scan_scoring_v",
                "hard_max_turns", "hard_forced_final", "hard_digests", "hard_digests_dropped", "hard_scoring_v"]
-              + scanplus_test.HIST_FIELDS_V2)
+              + scanplus_test.HIST_FIELDS_V2 + ["scan_hidden_field_credit"])
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
     new = not os.path.exists(path)
+    cols = HIST_COLS
     if not new:  # migrate an older file whose header lacks newly added columns (old rows keep blanks)
         with open(path, newline="", encoding="utf-8") as f:
-            old = list(csv.DictReader(f))
-            hdr = old and list(old[0].keys()) or []
-        if hdr and hdr != HIST_COLS:
+            hdr = next(csv.reader(f), [])
+        new = not hdr
+        # never shrink the file: columns this process does not know (a newer process wrote them) stay, at the end, in file order
+        cols = HIST_COLS + list(dict.fromkeys(c for c in hdr if c not in HIST_COLS))
+        if hdr and hdr != cols:
+            with open(path, newline="", encoding="utf-8") as f:
+                old = list(csv.DictReader(f))
             with open(path, "w", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=HIST_COLS, extrasaction="ignore")
+                w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
                 w.writeheader(); w.writerows(old)
     flat = dict(row)
     for k, v in row.items():
@@ -2530,7 +2582,7 @@ def append_history(row):
         flat[f"pp_{k}"] = p.get("pp_tps")
         flat[f"recall_{k}"] = p.get("recall")
     with open(path, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=HIST_COLS, extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         if new:
             w.writeheader()
         w.writerow(flat)

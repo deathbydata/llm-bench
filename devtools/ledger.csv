@@ -8,3 +8,8 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,method-setup,selector-and-ledger,build-thin,sonnet,67880,6,ok,first unit on the six-part brief; four new files in devtools; both self-tests pass
 2026-11-30,harness-scan-hard,scoring-fixes-1to5,build-core,opus,251296,98,ok,"predates the method: five items in one unit (forced final in hard and scanplus, hard digests, scanplus off-list credit, scan matcher, scan report columns); scratch copy then live swap 15:24:55; independent check still owed"
 2026-11-30,harness-scan-hard,diagnose-zero-scores,research,opus,139574,45,ok,"read-only transcript diagnosis of stagai hard, scan, scanplus zeros that led to the five changes"
+2026-11-30,harness-scan-hard,independent-check-1to5,check-full,opus,131245,40,ok,"found 1 medium-high (scanplus off-list spray), 2 medium (history.csv column loss, scan matcher regressions), 5 low; both deliberate breaks caught; three fix units launched"
+2026-11-30,harness-scan-hard,fix-scan-matcher,fix-core,opus,68760,23,ok,"backup/robots tie, admin login, X-XSS-Protection, hidden_path field credit; 9 new checks seen failing first"
+2026-11-30,harness-scan-hard,fix-scanplus-offlist,fix-core,opus,73904,22,ok,"off-list spray counted as false positives, A-number category, exact path; 4 new checks"
+2026-11-30,harness-scan-hard,research-ctf-suites,research,sonnet,59657,18,ok,web comparison of CTF suites; recommends InterCode-CTF file-only subset
+2026-11-30,harness-scan-hard,fix-history-compaction,fix-core,opus,88227,32,ok,"append_history never shrinks, header-only file, stage-2 cut of short results, selftest-hard runs hard loop; hard fingerprint changed"
