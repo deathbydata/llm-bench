@@ -91,13 +91,31 @@ def test_argv(name, cmap, paths):
 
 
 # ---------------------------------------------------------------- syntax (bracket) check
+def _regex_allowed(text, i, last):
+    """True if a '/' at text[i] starts a JS regex literal rather than a division."""
+    if last == "" or last in "(,=:[!&|?{};":
+        return True
+    if last.isalnum() or last == "_":
+        k = i
+        while k > 0 and text[k - 1] in " \t\r\n":
+            k -= 1
+        e = k
+        while k > 0 and (text[k - 1].isalnum() or text[k - 1] in "_$"):
+            k -= 1
+        return text[k:e] in ("return", "typeof")
+    return False
+
+
 def check_brackets(text, ext):
     """Return None if (), [], {} balance, else (line, message). Bracket check, not a parser."""
     pairs = {")": "(", "]": "[", "}": "{"}
     js, css, html = ext in (".js", ".mjs"), ext == ".css", ext in (".html", ".htm")
     stack, i, n, line = [], 0, len(text), 1
+    last = ""  # last significant char seen (comments and whitespace excluded)
     while i < n:
         c = text[i]
+        if c not in " \t\r\n" and not text.startswith("/*", i) and not (js and text.startswith("//", i)) and not (js and c == "/"):
+            last = c
         if c == "\n":
             line += 1; i += 1; continue
         if html and text.startswith("<!--", i):
@@ -134,6 +152,26 @@ def check_brackets(text, ext):
                     line += 1
                 j += 1
             i = j + 1; continue
+        if js and c == "/" and _regex_allowed(text, i, last):
+            j, in_cls = i + 1, False
+            while j < n and text[j] != "\n":
+                d = text[j]
+                if d == "\\":
+                    j += 2; continue
+                if d == "[":
+                    in_cls = True
+                elif d == "]":
+                    in_cls = False
+                elif d == "/" and not in_cls:
+                    break
+                j += 1
+            if j < n and text[j] == "/":
+                j += 1
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    j += 1
+                last = "/"; i = j; continue
+        if js and c == "/":
+            last = "/"
         if c in "([{":
             stack.append((c, line))
         elif c in pairs:
@@ -301,7 +339,7 @@ def selftest():
     # rules
     names, notes = select(["dashboard/pages/runs.js"], cmap)
     check("** nested", names == ["syntax"] and not notes)
-    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["syntax"])
+    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-columns", "syntax"])
     check("sast_data glob", select(["sast_data_xss.py"], cmap)[0] == ["bench-sast"])
     names, _ = select(["recorder.py", "bench_fit.py", "scores.py"], cmap)
     check("dedupe + map order", names == ["bench", "dashboard", "scores", "recorder"] or
@@ -323,6 +361,12 @@ def selftest():
     r = check_brackets(bad, ".js")
     check("brackets bad", r is not None and r[0] in (2, 3))
     r = check_brackets("a {\n color: red;\n}}\n", ".css")
+    check('regex brackets quotes', check_brackets('var r = /[}\\])\'"]+}/g; f(r);\n', ".js") is None)
+    check('regex class slash', check_brackets('x = /[/}]/.test(s) ? 1 : 2;\n', ".js") is None)
+    check('division', check_brackets('var q = a / b / c; g(q);\n', ".js") is None)
+    check('regex then comment', check_brackets("s.replace(/a}/g, ''); // } )\nf();\n", ".js") is None)
+    check('template slash', check_brackets('var t = `a/b}${x}/c`; f(t);\n', ".js") is None)
+    check('return regex', check_brackets('function f(){ return /\\)/.test(a); }\n', ".js") is None)
     check("css extra closer", r is not None and r[0] == 3)
     check("css url comment", check_brackets("/* ( */ a{background:url(http://x/y)}", ".css") is None)
     with tempfile.TemporaryDirectory() as d:
