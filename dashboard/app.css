@@ -368,3 +368,6 @@ th.col-drop-l { box-shadow: inset 3px 0 0 var(--accent); } th.col-drop-r { box-s
 .col-sized { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl-tools { text-align: right; margin: 2px 0 8px; font: 11px var(--mono); }
 .tbl-tools[hidden] { display: none; }
+table.queue td, table.queue th { vertical-align: top; }
+table.queue td.qact { white-space: nowrap; }
+table.queue td.qact button:disabled { opacity: .4; cursor: default; }

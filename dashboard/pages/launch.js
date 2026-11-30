@@ -26,6 +26,7 @@
     const understood = h('div', { class: 'chips' }), ignored = h('div', { class: 'note' }), notes = h('div', { class: 'note' });
     const msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
     const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run');
+    const queueBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to queue');
     const stop = h('button', { class: 'btn', type: 'button' }, 'Stop');
     const modelChips = h('div', { class: 'chips' }), testChips = h('div', { class: 'chips' });
     const con = h('pre', { class: 'console', 'aria-label': 'console output', tabindex: '0' });
@@ -135,16 +136,31 @@
       syncParams();
       syncRemote();
       const w = why() || remoteBlock; run.disabled = !!w; reason.textContent = w;
+      queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock); if (queueBtn.disabled) queueBtn.title = why() || remoteBlock;
       stop.disabled = !(info && info.control && info.active);
       stop.style.display = info && info.active ? '' : 'none';
     }
     async function launch(args, text) {
       msg.textContent = '';
       const r = await api('/api/control/launch', { args, text: text || null });
-      if (!r.ok) { msg.textContent = (r.j.error || 'HTTP ' + r.status); return; }
+      if (!r.ok) {
+        msg.textContent = (r.j.error || 'HTTP ' + r.status);
+        if (r.j.queue) msg.appendChild(h('span', {}, ' ', h('button', { class: 'btn', type: 'button', on: { click: () => addToQueue(true) } }, 'Add to front of queue')));
+        return;
+      }
       cur = r.j.id; off = 0; con.textContent = ''; conTitle.textContent = 'console  ' + cur;
       msg.textContent = 'started ' + cur; tick();
     }
+    async function addToQueue(front) {      // queues the same argument list Run would send; the request text is the note
+      msg.textContent = '';
+      const body = { args: cmdArgs(cmd.value), front: !!front, added_by: 'user' };
+      if (box.value.trim()) body.note = box.value.trim();
+      const r = await api('/api/control/queue/add', body);
+      if (!r.ok) { msg.textContent = r.j.error || 'HTTP ' + r.status; return; }
+      const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
+      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open Queue page'));
+    }
+    queueBtn.addEventListener('click', () => addToQueue(false));
     run.addEventListener('click', () => launch(cmdArgs(cmd.value), box.value.trim() || null));
     stop.addEventListener('click', async () => { const r = await api('/api/control/stop', {}); msg.textContent = r.j.message || r.j.error || ''; });
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
@@ -208,7 +224,7 @@
           h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, remoteNote, profPrefix,
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
-          run, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
+          run, queueBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
       h('div', { class: 'panel' }, conTitle, con),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'history'), filter, hist));
   }
