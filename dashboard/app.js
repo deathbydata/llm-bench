@@ -325,11 +325,33 @@
         items.map((p) => h('button', { class: 'navitem', type: 'button', title: p.label, 'aria-label': p.label, 'aria-current': cur === p.id ? 'page' : false, on: { click: () => go(p.id) } },
           h('span', { class: 'navcode', 'aria-hidden': 'true' }, p.code), h('span', { class: 'navtext' }, p.label)))));
     }
+    nav.appendChild(h('div', { class: 'navfoot' }, h('button', { id: 'aboutbtn', class: 'navitem', type: 'button', title: 'About', 'aria-label': 'About', on: { click: openAbout } },
+      h('span', { class: 'navcode', 'aria-hidden': 'true' }, '?'), h('span', { class: 'navtext' }, ABOUT ? 'About v' + ABOUT.version : 'About'))));
     applyNav();
+  }
+  let ABOUT = null, aboutAsked = false;
+  function loadAbout() {
+    if (aboutAsked) return; aboutAsked = true;
+    fetch('/api/about', { cache: 'no-store' }).then((r) => r.json()).then((j) => { ABOUT = j; const b = $('aboutbtn'); if (b) b.querySelector('.navtext').textContent = 'About v' + j.version; }).catch(() => { aboutAsked = false; });
+  }
+  function openAbout() {
+    const opener = $('aboutbtn');
+    const a = ABOUT || {};
+    const dlg = h('dialog', { class: 'aboutdlg', 'aria-label': 'About llm-bench' },
+      h('div', { class: 'label' }, 'about'),
+      h('h2', { class: 'aboutname' }, a.name || 'llm-bench', a.version ? ' v' + a.version : ''),
+      h('div', { class: 'aboutmeta' }, 'commit ' + (a.commit || 'unknown') + ' on ' + (a.branch || 'unknown')),
+      h('p', {}, 'Local benchmark harness for GGUF models on llama.cpp, with a dashboard for running, comparing and inspecting results.'),
+      h('div', { class: 'aboutbtns' },
+        h('button', { class: 'navitem', type: 'button', on: { click: () => { dlg.close(); go('changelog'); } } }, 'View changelog'),
+        h('button', { class: 'navitem', type: 'button', on: { click: () => dlg.close() } }, 'Close')));
+    dlg.addEventListener('close', () => { dlg.remove(); const b = $('aboutbtn') || opener; if (b) b.focus(); });
+    document.body.appendChild(dlg);
+    if (dlg.showModal) dlg.showModal(); else dlg.open = true;
   }
   function render() {
     for (const f of leave.splice(0)) { try { f(); } catch (e) { /* ignore */ } }
-    buildNav();
+    buildNav(); loadAbout();
     const p = pages.get(S.tab) || pages.get('live');
     const main = $('main'); main.textContent = '';
     $('crumb').textContent = ((p.group || (p.parent && pages.get(p.parent).group) || '').toLowerCase() + ' / ' + p.label).replace(/^ \/ /, '');
