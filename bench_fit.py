@@ -1927,6 +1927,42 @@ def selftest_tools_discovery():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_lenient():
+    """_add_lenient: adds the lenient fields from the recording, sets only lenient_error on a fault, and changes no
+    module fingerprint (agent, sast, sqli, xss)."""
+    import shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global RESULTS
+    saved, d = RESULTS, tempfile.mkdtemp(prefix="bench_lenient_")
+    cfg = {}
+    mods = ("agent", "sast", "sqli", "xss")
+    try:
+        before = {m: module_fp(m, cfg) for m in mods}
+        RESULTS = d
+        os.makedirs(os.path.join(d, "live"))
+        with open(os.path.join(d, "live", "r.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ev": "request", "id": 1, "module": "tools", "label": "tools 2"}) + "\n")
+            f.write(json.dumps({"ev": "response", "id": 1, "content": '{"name": "list_logs", "arguments": {"host": "web01"}}', "tool_calls": []}) + "\n")
+        row = {"live_file": "live/r.jsonl", "tools_ok": 0}
+        _add_lenient(row)
+        chk(row.get("tools_lenient") == 1 and row.get("lenient_v") == 1 and "lenient_error" not in row, f"lenient fields added: {row}")
+        row = {"live_file": "live/missing.jsonl", "tools_ok": 3}
+        _add_lenient(row)
+        chk(set(row) == {"live_file", "tools_ok", "lenient_error"} and row["tools_ok"] == 3, f"fault: only lenient_error set: {row}")
+        row = {"tools_ok": 3}
+        _add_lenient(row)
+        chk(row == {"tools_ok": 3}, "no recording: row untouched")
+        chk({m: module_fp(m, cfg) for m in mods} == before and not any("lenient.py" in v for v in FP_FILES.values()),
+            "agent/sast/sqli/xss fingerprints unchanged; lenient.py is in no FP_FILES list")
+        chk({"tools_lenient", "sast_tp_lenient", "xss_parse_fail_lenient", "lenient_v", "lenient_error"} <= set(HIST_COLS), "history.csv has the lenient columns")
+    finally:
+        RESULTS = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_profile():
     """Per-model profile: precedence, unchanged fingerprint and request body without one, prefix on a copy, row and run_start fields."""
     import shutil, tempfile
@@ -2758,6 +2794,9 @@ def run_selftests(which):
         f = selftest_tools_discovery()
         print(f"tools test, follow-up after a look-up call: {'ok' if not f else 'FAILED'}")
         bad += [f"tools discovery: {x}" for x in f]
+        f = selftest_lenient()
+        print(f"lenient second score from the recording: {'ok' if not f else 'FAILED'}")
+        bad += [f"lenient: {x}" for x in f]
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
@@ -2974,6 +3013,16 @@ def run_juiceshop(cfg, ctx, stamp, name, run=None):
         R.say(f"juiceshop: final board not written ({str(e)[:80]})")
     return res
 
+def _add_lenient(row):
+    """Lenient second score from the run's recording (lenient.py).  Never loses or alters a run: on any fault only
+    row["lenient_error"] is set."""
+    try:
+        if row.get("live_file"):
+            import lenient
+            lenient.apply(row, os.path.join(RESULTS, row["live_file"]), TOOL_CASES)
+    except Exception as e:
+        row["lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+
 def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
     if not os.path.isfile(mcfg["path"]):
         row["error"] = "model file missing"
@@ -3038,6 +3087,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         R.server_fail(row["error"])
     finally:
         stop_server(proc, log)
+    _add_lenient(row)
     return row
 
 def _module_table(cfg, ctx, guard, stamp, name, rep, store):
@@ -3104,6 +3154,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
         R.server_fail(row["error"])
     finally:
         set_remote(None)
+    _add_lenient(row)
     return row
 
 # ----------------------------------------------------------------- reporting
@@ -3240,6 +3291,7 @@ HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "
               + scanplus_test.HIST_FIELDS_V2 + ["scan_hidden_field_credit"])
 HIST_COLS += ["remote", "endpoint_host", "api_model", "speed_estimated"]
 HIST_COLS += ["tools_reached", "tools_discovery"]
+HIST_COLS += ["tools_lenient"] + [f"{s}_{k}_lenient" for s in ("sast", "sqli", "xss") for k in ("tp", "fp", "parse_fail")] + ["lenient_v", "lenient_error"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
