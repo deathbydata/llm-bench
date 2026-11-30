@@ -163,7 +163,7 @@ def main():
         # ---------------- Queue page
         ok(goto(base + "/#tab=queue", "!!document.querySelector('input[aria-label=\"arguments\"]') && /PAUSED|RUNNING/.test(document.querySelector('#main').innerText)"), "queue: page renders")
         t = text()
-        ok("PAUSED" in t and "nothing waiting" in t and "nothing running" in t and "nothing finished yet" in t, f"queue: empty queue shows PAUSED: {t[:120]!r}")
+        ok("PAUSED" in t and "Nothing queued. Add an item below or use Add to queue on the Launch page." in t and "nothing waiting" in t and "nothing running" in t and "nothing finished yet" in t, f"queue: empty queue shows PAUSED: {t[:120]!r}")
         ok(not re.search(r"null|undefined|NaN", t), f"queue: no stray null/undefined/NaN text on the empty page: {re.findall(r'.{0,20}(?:null|undefined|NaN).{0,10}', t)}")
         A, N, T = 'input[aria-label="arguments"]', 'input[aria-label="note"]', 'input[aria-label="time limit (minutes)"]'
 
@@ -215,7 +215,9 @@ def main():
         setv(CMD, "--models okm --ctx 4096 --tests tools"); time.sleep(0.8)
         print("INFO info while settling:", {k: v for k, v in get("/api/control/info").items() if k in ("active", "port_busy", "queue")}, "| run disabled:", ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Run').disabled"))
         ev("(() => { const b = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Run'); if (!b.disabled) b.click(); })()")
-        ok(until("!!" + BTN("Add to front of queue")), f"launch: with the queue active Run shows the refusal and a front button: {launch_notes()[-250:]!r}")
+        ok(until("!!" + BTN("Add to front of queue")), f"launch: the front button is always shown next to Add to queue: {launch_notes()[-250:]!r}")
+        ok(until("/the run queue is active/.test(document.querySelector('#main').innerText)") and ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Run').disabled"),
+           f"launch: with queued items Run is disabled with the hint 'the run queue is active': {text()[-300:]!r}")
         click(BTN("Add to front of queue")); time.sleep(0.8)
         ws_ = [i for i in items() if i["state"] == "waiting"]
         ok(len(ws_) == 3 and "okm" in ws_[0]["args"] and ws_[0].get("note") in (None, ""), f"launch: Add to front of queue puts the item first: {[(i.get('note'), i['args']) for i in ws_]}")
@@ -229,11 +231,14 @@ def main():
         fin = ev("[...document.querySelectorAll('table.queue tbody tr')].map((r) => r.cells[0].innerText.trim())")
         ok(sorted(fin) == ["CANCELLED", "OK", "OK", "OK"] and ev("!!document.querySelector('.badge.ok')"), f"queue: Finished has three ok and one cancelled badge: {fin}")
         # (d) the Finished 'open' link
-        until("!!" + BTN("open", "document.querySelector('table.queue')")); click(BTN("open", "document.querySelector('table.queue')")); time.sleep(1.5)
         cid = [i for i in items() if i["state"] == "ok"][0].get("call_id")
         print("INFO (d): link goes to", ev("location.hash"), "| call_id", cid, "| live files:", [f.get("id") for f in get("/api/live").get("files", [])],
               "| picker:", ev("[...document.querySelectorAll('select[aria-label=\"run file\"] option')].map((o) => o.value + '|' + o.textContent)"), "| page:", text()[:300].replace("\n", " / "))
         goto(base + "/#tab=queue", "!!document.querySelector('table.queue')")
+        ok(ev("[...document.querySelectorAll('table.queue tbody tr button')].filter((b) => b.textContent === 'open').every((b) => b.disabled === (b.title === 'no recording for this run'))"), "queue: the open button is disabled with its title when no recording matches")
+        ok("cancelled by request" in text(), "queue: a cancelled item without a reason says 'cancelled by request'")
+        th_ = ev("document.querySelector('table.queue thead').innerText").lower()
+        ok("ended" in th_ and "attempts" in th_ and "IDLE" in text(), f"queue: Finished table has Ended and Attempts columns and the idle queue says IDLE: {th_!r}")
         click(BTN("Pause"))
         ok(until("/PAUSED/.test(document.querySelector('#main').innerText)") and get("/api/queue")["paused"], "queue: Pause shows PAUSED")
         click(BTN("Clear finished"))
@@ -241,6 +246,24 @@ def main():
         ev("document.querySelector('details').open = true")
         setv("document.querySelector('input[aria-label=\"settle (s)\"]')", "7"); click(BTN("Save", "document.querySelector('details')")); time.sleep(0.8)
         ok(get("/api/queue")["settings"]["settle_s"] == 7, f"queue: Settings save changes settle_s: {get('/api/queue')['settings']}")
+        # held item: status sentence, next tag, Cancel disabled, then skipped badge; all while nothing runs
+        post("/api/control/queue/settings", {"settle_s": 0, "precheck_wait_s": 600, "keep_finished": 50})
+        ctl._real_pre = lambda it: ["held by uitest"]
+        post("/api/control/queue/add", {"args": ["--models", "okm", "--ctx", "4096", "--tests", "tools"], "note": "held1", "added_by": "user"})
+        post("/api/control/queue/resume", {})
+        goto(base + "/#tab=queue", "/WAITING/.test(document.querySelector('#main').innerText)")
+        t = text()
+        ok("is held: held by uitest" in t and "Retrying every 15 s; skipped after 600 s" in t and "Next item (okm at 4096)" in t and "{" not in t.split("finished")[0],
+           f"queue: held item shows the WAITING sentence: {[l for l in t.splitlines() if 'held' in l][:2]} | {get('/api/queue').get('waiting_on')}")
+        ok(ev("!!document.querySelector('table.queue tbody tr .tag') && document.querySelector('table.queue tbody tr .tag').textContent === 'next'"), "queue: first waiting row is marked next")
+        ok(ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Cancel running item').disabled"), "queue: Cancel is disabled when nothing is running and no load retry waits")
+        post("/api/control/queue/settings", {"precheck_wait_s": 1})
+        ok(until("!!document.querySelector('.badge.skipped')", 30) and "SKIPPED" in text(), f"queue: a held item that times out gets the skipped badge: {[i['state'] for i in items()]}")
+        ok(ev("document.querySelector('.qcap') ? document.querySelector('.qcap').textContent : ''") == "showing the last 50; older items are dropped", "queue: Finished caption names keep_finished")
+        ok(ev("[...document.querySelectorAll('.clamp2')].every((e) => e.title === e.textContent)") and ev("document.querySelectorAll('.clamp2').length") > 0, "queue: reason text is clamped with the full text in title")
+        post("/api/control/queue/pause", {})
+        click(BTN("Clear finished")); until("document.querySelector('#main').innerText.includes('nothing finished yet')")
+        ok("cancelled by request" not in text(), "queue: cleared")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:
