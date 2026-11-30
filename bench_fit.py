@@ -208,6 +208,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
     if REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
+    if path == "/v1/chat/completions":
+        _hold_check()       # waits while <RESULTS>/live/<id>.hold exists (multi-turn modules only); body unchanged
     attempt = rattempt = 0
     while True:
         box = {}
@@ -285,6 +287,107 @@ def _remote_wait(seconds):
         KEYS.poll()
 
 REMOTE_SLEEP = _remote_wait
+
+# Hold between requests: the dashboard creates <RESULTS>/live/<recording id>.hold to pause a run before its next chat
+# request and deletes it to release the run.  Only the multi-turn modules wait, and the request body never changes.
+HOLD_MAX_S = 1800                  # seconds: longest hold; then the run goes on (auto release) until the file is re-made
+HOLD_POLL_S = 0.5                  # seconds between looks at the hold file while held
+HOLD_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
+HOLD_SECS = {"agent": ("agent_s",), "hard": ("hard_s",), "scan": ("scan_s",), "scanplus": ("scanplus_s", "scan_s"),
+             "juiceshop": ("juice_s", "scan_s")}     # a module's own seconds fields, held time taken out of them
+HOLD_PATH = None                   # the current recording's hold file; None = no recording, never held
+HOLD = {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
+
+def _hold_start(path):
+    """Start of a run: set the hold file (None = no recording, no hold), zero the counters, delete a stale file."""
+    global HOLD_PATH, HOLD
+    HOLD_PATH, HOLD = path, {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+def _hold_end():
+    """End of a run: no more holds.  HOLD keeps its totals for the caller's run_s."""
+    global HOLD_PATH
+    HOLD_PATH = None
+
+def _hold_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_ctime_ns)
+    except OSError:
+        return None
+
+def _hold_label():
+    """The recorder's current label: a pending set_label, else the label of the request just recorded."""
+    lab = getattr(REC, "next_label", None) if isinstance(REC, recorder.Recorder) else None
+    if lab or not isinstance(REC, recorder.Recorder):
+        return lab
+    try:
+        with open(REC.path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - (1 << 20)))
+            for line in reversed(f.read().splitlines()):
+                if b'"ev": "request"' in line:
+                    return json.loads(line).get("label")
+    except Exception:
+        pass
+    return None
+
+def _hold_check():
+    """Before a chat request: wait while the hold file exists (multi-turn modules only), polling the keys as a
+    request in flight does.  After HOLD_MAX_S the run goes on and the same file is ignored until it is re-made."""
+    m, path = KEYS.module, HOLD_PATH
+    if path is None or m not in HOLD_MODULES:
+        return
+    n = HOLD["n"][m] = HOLD["n"].get(m, 0) + 1
+    sig = _hold_sig(path)
+    if sig is None or sig != HOLD["stuck"]:
+        HOLD["stuck"] = None
+    if sig is None or HOLD["stuck"] is not None:
+        return
+    label = _hold_label()
+    REC.ev("hold", module=m, label=label, request_n=n)
+    t0, auto = time.time(), False
+    try:
+        while os.path.exists(path):
+            if time.time() - t0 >= HOLD_MAX_S:
+                auto, HOLD["stuck"] = True, sig
+                break
+            time.sleep(HOLD_POLL_S)
+            KEYS.poll()         # 's' twice raises SkipModule here, Ctrl+C KeyboardInterrupt, as during a request
+    finally:
+        sec = time.time() - t0
+        HOLD["held"][m] = HOLD["held"].get(m, 0.0) + sec
+        HOLD["total"] += sec
+        p = (label or "").split()
+        if m == "scanplus" and len(p) > 1 and p[0] == "scanplus" and p[1][1:].isdigit():
+            HOLD["parts"][int(p[1][1:])] = HOLD["parts"].get(int(p[1][1:]), 0.0) + sec
+        REC.ev("release", module=m, label=label, request_n=n, held_s=round(sec, 1), auto=auto)
+
+def _hold_snap():
+    return dict(HOLD["held"]), dict(HOLD["parts"])
+
+def _hold_since(sname, snap):
+    return HOLD["held"].get(sname, 0.0) - snap[0].get(sname, 0.0)
+
+def _hold_adjust(sname, res, snap):
+    """A held module: set <module>_held_s and take the held seconds out of its own seconds fields (never below 0)."""
+    held = _hold_since(sname, snap)
+    if held <= 0 or not isinstance(res, dict):
+        return
+    res[f"{sname}_held_s"] = round(held, 1)
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    for k in HOLD_SECS.get(sname, ()):
+        if num(res.get(k)):
+            res[k] = round(max(0.0, res[k] - held), 1)
+    if sname == "scanplus":
+        for lv, sec in HOLD["parts"].items():
+            dl, k = sec - snap[1].get(lv, 0.0), f"scanplus_l{lv}_s"
+            if dl > 0 and num(res.get(k)):
+                res[k] = round(max(0.0, res[k] - dl), 1)
 
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
@@ -2505,6 +2608,146 @@ def selftest_remote_run():
         tmp.cleanup()
     return [f.replace(key, "<KEY>") for f in fails]
 
+def selftest_hold():
+    """Hold between requests (<RESULTS>/live/<id>.hold): a held hard run waits before its next request, records hold and
+    release, sends the same bodies and leaves the held time out of its seconds; maximum hold, other modules and paths,
+    stale file, --no-record and Ctrl+C during a hold."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="hold-selftest-")
+    live, recs = os.path.join(d, "live"), []
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING = 0.0, {}, "", 42, d, False
+        HOLD_MAX_S, HOLD_POLL_S, KEYS.source = 5.0, 0.05, None
+        sent, times, on_send = [], [], {}
+        def plen(body):
+            n = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or [])) for m in body["messages"])
+            return (n + len(json.dumps(body.get("tools") or []))) // 4
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            times.append(time.time())
+            k = len(sent)
+            if k in on_send:
+                on_send.pop(k)()
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((k - 1) % 4)})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        _http_once = stub
+        def new_run(rid):           # what run_one does at the start of a recorded run
+            global REC
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(REC)
+            _hold_start(os.path.join(live, rid + ".hold"))
+            return os.path.join(live, rid + ".hold"), os.path.join(live, rid + ".jsonl")
+        def events(jl, kinds=("hold", "release")):
+            with open(jl, encoding="utf-8") as f:
+                return [e for e in (json.loads(x) for x in f if x.strip()) if e["ev"] in kinds]
+        def hard_run():
+            del sent[:], times[:]
+            row, status, errs = {}, {}, []
+            t = time.time()
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules([("hard", lambda: test_hard(16384, False, "20260101-000000", "m", 1, max_turns=4))], row, status, {}, errs)
+            return row, time.time() - t, status
+        chat_req = lambda: http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}], "max_tokens": 5})
+        def timed(fn):
+            t = time.time()
+            fn()
+            return time.time() - t
+        # 1) a run that is never held: no new field
+        hold, jl = new_run("r1")
+        row0, wall0, st0 = hard_run()
+        base = json.dumps(sent)
+        chk(st0.get("hard") == "ok" and "hard_held_s" not in row0 and len(sent) >= 4 and not events(jl),
+            f"unheld run: ok, no held field, no hold event: {st0} {len(sent)}")
+        # 2) a hold made after request 2 and deleted 1 s later delays request 3
+        hold, jl = new_run("r2")
+        def make_hold():
+            open(hold, "w").close()
+            threading.Timer(1.0, lambda: os.path.exists(hold) and os.remove(hold)).start()
+        on_send[2] = make_hold
+        row1, wall1, st1 = hard_run()
+        chk(json.dumps(sent) == base, "held run: request bodies identical to the unheld run")
+        chk(len(times) >= 3 and times[2] - times[1] >= 0.9, f"held run: request 3 waits for the file to go: {[round(t - times[0], 2) for t in times]}")
+        ev = events(jl)
+        chk(len(ev) == 2 and ev[0]["ev"] == "hold" and ev[0]["module"] == "hard" and ev[0]["request_n"] == 3 and ev[0]["label"] == "hard turn 3"
+            and ev[1]["ev"] == "release" and ev[1]["held_s"] > 0 and ev[1]["auto"] is False and ev[1]["request_n"] == 3,
+            f"held run: hold then release events: {ev}")
+        held = row1.get("hard_held_s") or 0
+        chk(held >= 0.9 and isinstance(row1.get("hard_s"), (int, float)) and row1["hard_s"] < wall1 - 0.8
+            and abs(wall1 - row1["hard_s"] - held) < 0.5, f"held run: hard_held_s {held}, hard_s {row1.get('hard_s')}, wall {wall1:.2f}")
+        me = events(jl, ("module_end",))
+        chk(me and me[-1]["seconds"] < wall1 - 0.8, f"held run: module_end seconds exclude the hold: {me}")
+        # 3) maximum hold: auto release, the same file holds nothing more, a re-made file holds again
+        hold, jl = new_run("r3")
+        HOLD_MAX_S, KEYS.module = 0.3, "hard"
+        open(hold, "w").close()
+        t1, t2 = timed(chat_req), timed(chat_req)
+        ev = events(jl)
+        chk(t1 >= 0.3 and t2 < 0.2 and [e["ev"] for e in ev] == ["hold", "release"] and ev[1]["auto"] is True,
+            f"max hold: auto release, then not held again by the same file: {t1:.2f} {t2:.2f} {ev}")
+        os.remove(hold)
+        chat_req()
+        open(hold, "w").close()
+        t3 = timed(chat_req)
+        chk(t3 >= 0.3 and len(events(jl)) == 4, f"max hold: a file deleted and made again holds again: {t3:.2f}")
+        # 4) a one-shot module and /tokenize never wait
+        HOLD["stuck"] = None
+        n0 = len(events(jl))
+        KEYS.module = "tools"
+        t4 = timed(chat_req)
+        KEYS.module = "hard"
+        t5 = timed(lambda: http("POST", "/tokenize", {"content": "abcd"}))
+        chk(t4 < 0.2 and t5 < 0.2 and len(events(jl)) == n0, f"tools and /tokenize ignore the hold file: {t4:.2f} {t5:.2f}")
+        # 5) a stale hold file at run start is deleted and holds nothing; --no-record never holds
+        chk(os.path.exists(hold), "stale: hold file present before the run starts")
+        hold2, jl = new_run("r3")
+        chk(not os.path.exists(hold2) and timed(chat_req) < 0.2 and not events(jl)[n0:], "stale: hold file deleted at run start, nothing held")
+        chk("_hold_start(" in inspect.getsource(run_one) and "_hold_end()" in inspect.getsource(run_one), "run_one starts and ends the hold")
+        _hold_start(None)
+        open(hold2, "w").close()
+        chk(timed(chat_req) < 0.2, "no recording (--no-record): no hold")
+        # 6) Ctrl+C during a hold propagates and records the release
+        hold, jl = new_run("r6")
+        HOLD_MAX_S = 5.0
+        open(hold, "w").close()
+        def boom():
+            raise KeyboardInterrupt()
+        KEYS.poll, got = boom, None
+        try:
+            chat_req()
+        except KeyboardInterrupt:
+            got = True
+        finally:
+            del KEYS.poll
+        ev = events(jl)
+        chk(got and [e["ev"] for e in ev] == ["hold", "release"] and "held_s" in ev[1] and ev[1]["auto"] is False,
+            f"Ctrl+C during a hold: propagates, release recorded: {got} {ev}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S,
+         KEYS.module, KEYS.source) = saved
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_reasoning():
     """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
     import contextlib, io, shutil, tempfile
@@ -3261,6 +3504,9 @@ def run_selftests(which):
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
+        f = selftest_hold()
+        print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
+        bad += [f"hold: {x}" for x in f]
         f = selftest_profile()
         print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
         bad += [f"profile: {x}" for x in f]
@@ -3334,6 +3580,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         row["live_file"] = rel
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+    _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
     try:
         if remote:
             return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
@@ -3350,6 +3597,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
             rec_status = "error"
         REC.run_end(rec_status)
         REC = recorder.NullRecorder()
+        _hold_end()
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
@@ -3384,6 +3632,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
     leaves its fields blank, sets no error, and the next module runs.  after(name) False stops the loop."""
     for sname, fn in steps:
         t_mod = time.time()
+        hsnap = _hold_snap()
         KEYS.begin(sname)
         try:
             pl = plan(sname)
@@ -3393,6 +3642,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         try:
             R.module(sname)
             res = fn()
+            _hold_adjust(sname, res, hsnap)
             status[sname] = "ok"
             if "hard_error" in res:
                 errs.append(res.pop("hard_error"))      # already reads "hard turn N: POST /path: ..."
@@ -3418,7 +3668,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             R.say(f"{sname}: ERROR {str(e)[:120]}")
             REC.problem("error", str(e)[:300])
         finally:
-            REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", time.time() - t_mod)
+            REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", max(0.0, time.time() - t_mod - _hold_since(sname, hsnap)))
             KEYS.end()
         if not after(sname):
             break
@@ -3760,6 +4010,7 @@ HIST_COLS += ["agent_score_lenient"]
 HIST_COLS += ["hard_no_canary"]
 HIST_COLS += ["scan_partial", "scan_partial_error"] + scanplus_test.HIST_FIELDS_V3
 HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_truncated", "scanplus_calls_truncated"]
+HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -4087,7 +4338,7 @@ def _main(a):
                     CURRENT_ROW = None
                     row = run_one(cfg, n, mcfg, ctx, stamp, run_tests, rep, a.hard_guard, skipped=skipped)
                     CURRENT_ROW = None
-                    row["run_s"] = round(time.time() - t0)
+                    row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
                     rows.append(row)
                     append_history(row)
                     save(stamp, rows, cfg["prefill_fractions"], meta)
@@ -4100,7 +4351,7 @@ def _main(a):
         if row is not None:
             if "cancelled" not in row.get("error", ""):
                 row["error"] = "; ".join(x for x in (row.get("error", ""), "cancelled") if x)
-            row["run_s"] = round(time.time() - t0)
+            row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
             rows.append(row)
             try:
                 append_history(row)
