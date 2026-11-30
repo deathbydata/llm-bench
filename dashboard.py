@@ -42,6 +42,54 @@ def about_info():
             return ""
     return {"name": "llm-bench", "version": _read("VERSION", 200).strip(), "commit": _GIT_INFO["commit"],
             "branch": _GIT_INFO["branch"], "changelog": _read("CHANGELOG.md", 200000)}
+DOC_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.md$")
+DOC_MAX_BYTES = 512 * 1024
+
+
+def docs_allowed(root=None):
+    """The documents /api/docs may serve: README.md, then docs/*.md by name (plain names, regular files, at most 512 KB).  Built fresh on each call."""
+    root = root or HERE
+    found = []
+    try:
+        names = sorted(os.listdir(os.path.join(root, "docs")))
+    except OSError:
+        names = []
+    cand = [("README", "README.md", os.path.join(root, "README.md"))]
+    cand += [(n[:-3], "docs/" + n, os.path.join(root, "docs", n)) for n in names if DOC_NAME_RE.match(n)]
+    for name, rel, full in cand:
+        try:
+            if os.path.isfile(full) and not os.path.islink(full) and os.path.getsize(full) <= DOC_MAX_BYTES:
+                found.append((name, rel, full))
+        except OSError:
+            pass
+    return found
+
+
+def doc_read(entry):
+    """(title, text) of one allowed document entry."""
+    name, _rel, full = entry
+    try:
+        with open(full, encoding="utf-8", errors="replace") as f:
+            text = f.read(DOC_MAX_BYTES + 1)
+    except OSError:
+        text = ""
+    title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ") and ln[2:].strip()), name)
+    return title, text
+
+
+def docs_list(root=None):
+    return {"docs": [{"name": n, "title": doc_read((n, r, f))[0], "file": r} for n, r, f in docs_allowed(root)]}
+
+
+def docs_one(name, root=None):
+    """The document called `name`, found by exact string match in the allowed list, or None.  No path is ever built from `name`."""
+    for ent in docs_allowed(root):
+        if ent[0] == name:
+            title, text = doc_read(ent)
+            return {"name": ent[0], "file": ent[1], "title": title, "text": text}
+    return None
+
+
 DEFAULT_RESULTS = os.path.join(HERE, "results")
 DEFAULT_PORT = 8765
 FORBIDDEN_PORTS = {8080, 8090, 18080} | set(range(18180, 18190))
@@ -2592,6 +2640,11 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._send(200, body, ct, head)
             if path == "/api/about":
                 return self._json(about_info(), 200, head)
+            if path == "/api/docs":
+                return self._json(docs_list(), 200, head)
+            if path.startswith("/api/docs/"):
+                d = docs_one(path[len("/api/docs/"):])
+                return self._json(d, 200, head) if d else self._json({"error": "not found"}, 404, head)
             if path == "/api/runs":
                 import scores
                 rows, _ = results.snapshot()
@@ -5171,6 +5224,30 @@ def selftest():
         ok(c_ab == 200 and h_ab.get("Content-Type", "").startswith("application/json")
            and all(k in d_ab for k in ("name", "version", "commit", "branch", "changelog"))
            and isinstance(d_ab.get("version"), str) and d_ab["version"], "/api/about 200 JSON with version")
+        c_dl, _h, b_dl = get("/api/docs")
+        try:
+            d_dl = json.loads(b_dl)
+        except ValueError:
+            d_dl = {}
+        ok(c_dl == 200 and d_dl.get("docs") and d_dl["docs"][0]["name"] == "README" and d_dl["docs"][0]["file"] == "README.md", "/api/docs 200, README first")
+        c_d1, _h, b_d1 = get("/api/docs/README")
+        try:
+            d_d1 = json.loads(b_d1)
+        except ValueError:
+            d_d1 = {}
+        ok(c_d1 == 200 and isinstance(d_d1.get("text"), str) and d_d1["text"] and d_d1.get("title"), "/api/docs/README 200 with text")
+        for bad_doc in ("nope", "..%2fmodels.json", "../models.json", "docs/x", "a" * 300, "README.md", ""):
+            ok(get("/api/docs/" + bad_doc)[0] == 404, f"/api/docs/{bad_doc[:20]} is 404")
+        dtmp = os.path.join(tmp, "docroot"); os.makedirs(os.path.join(dtmp, "docs"))
+        for fn, txt in (("README.md", "# Top\n"), ("docs/good-one.md", "intro\n# Good\n"), ("docs/Bad.md", "x"), ("docs/_b.md", "x"), ("docs/a b.md", "x"), ("docs/notes.txt", "x")):
+            with open(os.path.join(dtmp, fn), "w") as f:
+                f.write(txt)
+        with open(os.path.join(dtmp, "docs", "big.md"), "w") as f:
+            f.write("x" * (DOC_MAX_BYTES + 1))
+        os.makedirs(os.path.join(dtmp, "docs", "sub.md"))
+        ok([d["name"] for d in docs_list(dtmp)["docs"]] == ["README", "good-one"], f"docs list skips bad names, oversize and directories: {docs_list(dtmp)}")
+        ok(docs_one("good-one", dtmp)["title"] == "Good" and docs_one("big", dtmp) is None and docs_one("Bad", dtmp) is None, "docs_one: title from first heading; unlisted files are None")
+        ok(docs_list(os.path.join(dtmp, "docs"))["docs"] == [], "docs list without README or docs folder is empty")
         ok(hdr.get("Content-Security-Policy") == "default-src 'self'", "CSP header")
         ok(hdr.get("X-Content-Type-Options") == "nosniff", "nosniff header")
         data = json.loads(body)
