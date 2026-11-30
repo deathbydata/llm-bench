@@ -107,4 +107,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,perf,cache-live,core,sonnet,80605,23,ok,
 2026-12-01,lazy,lazy-pages,page,sonnet,169366,94,ok,not merged yet; check unit follows
 2026-12-01,lazy,lazy-check,check,sonnet,168339,98,ok,found Launch+Configurations page bug
-2026-12-01,detail,detail-live,page,sonnet,0,0,ok,counts not reported
+2026-12-01,detail,detail-live,page,sonnet,86287,22,ok,
