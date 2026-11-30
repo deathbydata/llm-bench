@@ -3,9 +3,11 @@
 (function (B) {
   const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, rowBadges, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
 
-  function renderTranscript(d) {
+  function renderTranscript(d, r) {
+    const approx = !!(r && r.hard_approx);
     const out = h('div', {});
     if (d.error) out.appendChild(h('p', {}, h('span', { class: 'badge err' }, 'error'), ' ', d.error));
+    if (approx) out.appendChild(h('p', { class: 'note' }, 'The turns below, including the last one, are the original recording. The original ending is not scored; the replayed final answer is shown at the end.'));
     const turnsBox = h('div', {}); out.appendChild(turnsBox);
     const turnNode = (t) => {
       const calls = t.calls || [];
@@ -17,6 +19,14 @@
           h('div', { class: 'meta' }, 'arguments'), pre(valText(c.arguments ?? '')), h('div', { class: 'meta' }, 'result'), pre(trunc(valText(c.result ?? ''), 6000)))));
     };
     B.lazyRows(turnsBox, d.turns || [], turnNode, { batch: 40 });      // long transcripts draw in batches
+    if (approx) {
+      out.appendChild(h('h3', {}, 'Final answer ', h('span', { class: 'badge warn' }, 'replayed')));
+      out.appendChild(pre(r.hard_answer ? valText(r.hard_answer) : '(none)'));
+      if (r.hard_approx_note) out.appendChild(h('p', { class: 'note' }, String(r.hard_approx_note)));
+      out.appendChild(h('h3', {}, 'Original ending (not scored)'));
+      out.appendChild(pre(d.final ? valText(d.final) : '(none)'));
+      return out;
+    }
     out.appendChild(h('h3', {}, 'Final answer'));
     out.appendChild(pre(d.final ? valText(d.final) : '(none)'));
     return out;
@@ -58,6 +68,10 @@
       h('button', { class: 'btn', type: 'button', on: { click: () => delBox.replaceChildren() } }, 'Cancel')));
     out.appendChild(h('p', {}, h('button', { class: 'btn', type: 'button', on: { click: () => { S.sel = S.sel.includes(r.id) ? S.sel : S.sel.concat([r.id]).slice(-6); update(); } } }, 'Add to comparison'), ' ', del, delBox, ' ',
       h('span', { class: 'meta' }, 'id ' + r.id + ' - file ' + r.file)));
+    const lfId = typeof r.live_file === 'string' && r.live_file.endsWith('.jsonl') ? r.live_file.split('/').pop().slice(0, -6) : '';
+    const liveBtn = h('button', { class: 'btn', type: 'button', id: 'open-live', disabled: true, title: lfId ? 'checking the recording...' : 'No recording for this run', on: { click: () => go('live', { lf: lfId }) } }, 'Open in Live monitor');
+    out.querySelector('p').insertBefore(liveBtn, del); out.querySelector('p').insertBefore(document.createTextNode(' '), del);
+    if (lfId) getJSON('/api/live').then((j) => { const ok = (j.files || []).some((x) => x.id === lfId); liveBtn.disabled = !ok; liveBtn.title = ok ? 'open the recording of this run in the Live monitor' : 'No recording for this run'; }).catch(() => { liveBtn.title = 'No recording for this run'; });
     if (r.error) out.appendChild(h('div', {}, h('h3', {}, 'Error'), pre(String(r.error))));
     out.appendChild(h('h3', {}, 'Configuration'));
     out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Sampling', B.samplingText(r) || '(not recorded)'], ['Seed', r.seed ?? ''],
@@ -162,7 +176,7 @@
     const enc = encodeURIComponent(r.id);
     if (details.includes('hard-board') || details.includes('hard-transcript')) out.appendChild(h('h2', {}, 'Hard investigation'));
     if (details.includes('hard-board')) out.appendChild(lazy('Final board', async () => { const d = await getJSON('/api/detail/' + enc + '/hard-board'); return pre(d.text, 'board'); }, true));
-    if (details.includes('hard-transcript')) out.appendChild(lazy('Transcript, turn by turn', async () => renderTranscript(await getJSON('/api/detail/' + enc + '/hard-transcript')), false));
+    if (details.includes('hard-transcript')) out.appendChild(lazy('Transcript, turn by turn', async () => renderTranscript(await getJSON('/api/detail/' + enc + '/hard-transcript'), r), false));
     if (!details.includes('hard-board') && !details.includes('hard-transcript') && modsOf(r).includes('hard')) out.appendChild(h('p', { class: 'note' }, 'No hard board or transcript files for this run.'));
     if (details.includes('code-cases')) { out.appendChild(h('h2', {}, 'Code review cases')); out.appendChild(lazy('Per-case results (sast / sqli / xss)', async () => renderCases(await getJSON('/api/detail/' + enc + '/code-cases')), true)); }
     out.appendChild(h('h2', {}, 'Files'));
