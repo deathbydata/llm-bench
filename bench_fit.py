@@ -122,6 +122,7 @@ FINAL_REASK_MAX = 2      # final (tools off, at a test's turn cap) whose reply h
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
+FINAL_STATS = {}         # module -> {"forced", "missed", "unrecovered", "kinds"}: this run's forced finals and those whose first reply held no answer
 FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
@@ -230,8 +231,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     r = _http_send(method, path, body, timeout)
     if forced:
         return _endtest_reply(r)
-    if FINAL_REASK > 0 and method == "POST" and path == "/v1/chat/completions" and body is not None:
-        return _final_reask(r, body, timeout, t0)     # a model entry's "final_reask": a forced final without an answer is asked again
+    if method == "POST" and path == "/v1/chat/completions" and body is not None:
+        return _final_reask(r, body, timeout, t0)     # a forced final without an answer is counted and, with "final_reask" > 0, asked again
     return r
 
 def _http_send(method, path, body, timeout):
@@ -342,11 +343,36 @@ def _final_answered(r):
     except Exception:
         return False
 
+def _final_miss_kind(r):
+    """Why a forced final's reply r holds no answer, in the cap module's kinds (cap_test.classify, called, not copied):
+    tool_call_api, tool_call_text, empty or no_json."""
+    try:
+        kind = cap_test.classify(r["choices"][0]["message"])
+    except Exception:
+        kind = "empty"
+    try:    # classify knows only cap's answer keys: a reply it passes is here a tool call written as text, or no JSON
+        return kind or ("tool_call_text" if _final_objects(_final_content(r)) else "no_json")
+    except Exception:
+        return "no_json"
+
+def _final_snap(module):
+    st = FINAL_STATS.get(module) or {}
+    return (st.get("forced", 0), st.get("missed", 0), st.get("unrecovered", 0), len(st.get("kinds") or []))
+
+def _final_delta(module, snap):
+    """What the module's forced finals added to FINAL_STATS since _final_snap(module): forced, missed, unrecovered, kinds."""
+    st = FINAL_STATS.get(module) or {}
+    return {"forced": st.get("forced", 0) - snap[0], "missed": st.get("missed", 0) - snap[1],
+            "unrecovered": st.get("unrecovered", 0) - snap[2], "kinds": list((st.get("kinds") or [])[snap[3]:])}
+
 def _final_reask(r, body, timeout, t0):
-    """http(), FINAL_REASK > 0, after a live chat reply r to body (sent at t0): when body is a module's forced final (no
-    tools, last message one of _final_prompts()) and r holds no answer (_final_answered), send the same body again with r's content as
+    """http(), after a live chat reply r to body (sent at t0): when body is a module's forced final (no tools, last
+    message one of _final_prompts()) it is counted in FINAL_STATS, and when r holds no answer (_final_answered) it is
+    counted as missed with its kind (_final_miss_kind; a final_missed event), whatever FINAL_REASK is.  Then, FINAL_REASK > 0,
+    the same body is sent again with r's content as
     an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the last reply,
-    which the test scores as its forced final.  Not after an end test.  With a recording each extra request and each reply
+    which the test scores as its forced final; a miss whose last reply still has no answer counts as unrecovered.
+    Not after an end test.  With a recording each extra request and each reply
     is recorded as its own request/response, with a final_reask event in front of each extra request."""
     m = KEYS.module
     try:
@@ -357,6 +383,14 @@ def _final_reask(r, body, timeout, t0):
             return r
     except Exception:
         return r
+    st = FINAL_STATS.setdefault(m, {"forced": 0, "missed": 0, "unrecovered": 0, "kinds": []})
+    st["forced"] += 1
+    if _final_answered(r):
+        return r
+    kind = _final_miss_kind(r)
+    st["missed"] += 1
+    st["kinds"].append(kind)
+    REC.ev("final_missed", module=m, kind=kind)
     sig = isinstance(REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
     first = rid = REC.last_id if sig else None
     label = None
@@ -380,8 +414,11 @@ def _final_reask(r, body, timeout, t0):
         if sig and rid != first:
             REC.response(rid, r, time.time() - t0)
     except BaseException:
+        st["unrecovered"] += 1              # the re-ask failed: the miss stays without an answer
         FINAL_REASK_DONE.discard(first)     # chat() records no response after an error; nothing to drop
         raise
+    if not _final_answered(r):
+        st["unrecovered"] += 1
     return r
 
 HTTP_RETRIES = 3
@@ -605,6 +642,7 @@ def _sig_start():
     global REC
     SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={}, labels={})
     FINAL_REASK_N.clear()
+    FINAL_STATS.clear()
     FINAL_REASK_DONE.clear()
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
@@ -2449,7 +2487,7 @@ def selftest_rerun():
                 run_modules([("gen", skipping), ("sqli", code),
                              ("tools", lambda: order.append("tools") or {"tools_ok": 7})], r2, st2, store2, errs2)
             chk(order == ["gen", "sqli", "tools"], f"the next module must run after a skip: {order}")
-            chk(r2 == {"tools_ok": 7}, f"skipped modules leave their fields blank: {r2}")
+            chk(r2 == {"tools_ok": 7, "final_forced": 0, "final_missed": 0, "final_unrecovered": 0}, f"skipped modules leave their fields blank: {r2}")
             chk(st2 == {"gen": "skipped by user", "sqli": "skipped by user", "tools": "ok"} and not errs2 and not store2,
                 f"skip status/no error/no stored cases: {st2} {errs2} {store2}")
             chk(re.search(r"gen: skipped by user after \d\d:\d\d", out2.getvalue()), f"skip line: {out2.getvalue()!r}")
@@ -3455,6 +3493,10 @@ def selftest_fork():
             chk("error" not in s0 and "error" not in s1, f"settings run script: {s0.get('error')} {s1.get('error')}")
             chk(s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")
             reask1 = r1.pop("final_reask", None)     # the one row field added since: the effective final_reask (default 1, no settings key)
+            totals1 = [r1.pop(k, None) for k in ("final_forced", "final_missed", "final_unrecovered")]     # and the forced-final run totals
+            chk(totals1[1:] == [0, 0] and isinstance(totals1[0], int), f"settings: the row gains the forced-final totals, none missed: {totals1}")
+            for k in [k for k in r1 if k.endswith("_final_forced")]:
+                r1.pop(k)                               # a module's count of forced finals sent (present only when it sent one)
             chk(r0 and r0 == r1 and r0.get("module_fps") and r0.get("config_fp"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
             chk(reask1 == FINAL_REASK_DEFAULT and "final_reask" not in (st1 or {}), f"settings: the row gains final_reask 1, run_start settings nothing: {reask1} {st1}")
             chk(rs0 and rs0 == rs1 and "settings" not in rs0, f"settings: run_start identical apart from settings: {sorted(k for k in set(rs0) | set(rs1) if rs0.get(k) != rs1.get(k))}")
@@ -3478,6 +3520,9 @@ def selftest_fork():
             a0, a1 = outs
             chk("error" not in a0 and "error" not in a1, f"normal run script: {a0.get('error')} {a1.get('error')}")
             chk(a0.get("sent") and a0.get("sent") == a1.get("sent"), "normal run: request bodies identical to 15264f9")
+            fin1 = [k for k in a1.get("row") or [] if k.startswith("final_") or k.endswith("_final_forced")]    # added since: the forced-final counts
+            a1["row"] = [k for k in a1.get("row") or [] if k not in fin1]
+            chk({"final_forced", "final_missed", "final_unrecovered"} <= set(fin1) and not [k for k in fin1 if "missed_" in k], f"normal run: the row gains the forced-final totals only: {fin1}")
             chk(a0.get("row") and a0.get("row") == a1.get("row") and not any(k.startswith("fork") for k in a1.get("row") or []), "normal run: row keys identical, no fork field")
             chk(a0.get("fps") and a0.get("fps") == {m: (a1.get("fps") or {}).get(m) for m in a0["fps"]} and a0.get("config_fp") == a1.get("config_fp"),
                 "normal run: module fingerprints (of the modules 15264f9 has) and config_fp unchanged")
@@ -3992,12 +4037,70 @@ def selftest_final_reask():
             del sent[:]
             replies[:] = rs
             FINAL_REASK_N.clear()
+            FINAL_STATS.clear()
             body = dict({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "task"},
                                       {"role": "user", "content": last or scenario_hard.HARD_FORCE}], "max_tokens": 4000}, **kw)
             return http("POST", "/v1/chat/completions", body)["choices"][0]["message"]["content"], body
         # 1) setting 0: unchanged
         got, body = ask(0, [BAD])
         chk(got == BAD and len(sent) == 1 and not FINAL_REASK_N, f"setting 0: reply returned unchanged, one request: {len(sent)}")
+        chk(FINAL_STATS == {"hard": {"forced": 1, "missed": 1, "unrecovered": 1, "kinds": ["tool_call_text"]}}, f"setting 0: the miss is counted, unrecovered: {FINAL_STATS}")
+        # 1b) the misses are tracked with every setting: kinds as in cap, recovered or not, nothing for a valid first reply
+        got, body = ask(1, [BAD, GOOD])
+        chk(FINAL_STATS == {"hard": {"forced": 1, "missed": 1, "unrecovered": 0, "kinds": ["tool_call_text"]}}, f"setting 1 recovered: missed 1, unrecovered 0: {FINAL_STATS}")
+        got, body = ask(1, [GOOD])
+        chk(FINAL_STATS == {"hard": {"forced": 1, "missed": 0, "unrecovered": 0, "kinds": []}}, f"a valid first reply: forced 1, missed 0: {FINAL_STATS}")
+        got, body = ask(0, [GOOD])
+        chk(FINAL_STATS["hard"]["forced"] == 1 and not FINAL_STATS["hard"]["missed"], f"setting 0, a valid reply: forced 1, missed 0: {FINAL_STATS}")
+        got, body = ask(0, [BAD], last="Continue.")
+        chk(not FINAL_STATS and len(sent) == 1, f"setting 0: a request that is no forced final is not counted: {FINAL_STATS}")
+        for rep, kind in (("", "empty"), ("notes only", "no_json"), ('{"name": "read_log", "arguments": {"host": "a"}}', "tool_call_text")):
+            got, body = ask(0, [rep])
+            chk(FINAL_STATS["hard"]["kinds"] == [kind], f"miss kind {kind}: {FINAL_STATS}")
+        chk(_final_miss_kind({"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [{"id": "c"}]}}]}) == "tool_call_api"
+            and _final_miss_kind({}) == "empty", "miss kind: tool_call_api for a reply with tool_calls, empty for no message")
+        # 1c) row fields through run_modules: per module and the run totals, with final_reask 0 and 1, across two modules
+        def fin(text, rs):
+            def fn():
+                KEYS.module = fn.mod
+                return {fn.mod + "_final": msg_of(http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": text}], "max_tokens": 4000}))["content"]}
+            return fn
+        def two(setting, rs, texts):
+            global FINAL_REASK
+            FINAL_REASK = setting
+            FINAL_REASK_N.clear()
+            FINAL_STATS.clear()
+            del sent[:]
+            replies[:] = rs
+            steps = []
+            for mod, text in zip(("hard", "scan"), texts):
+                f = fin(text, rs)
+                f.mod = mod
+                steps.append((mod, f))
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules(steps, row, status, {}, [])
+            KEYS.module = "hard"
+            return row
+        row = two(1, [BAD, GOOD, "", "notes"], (scenario_hard.HARD_FORCE, scan_test.SCAN_FORCE))
+        chk({k: v for k, v in row.items() if "final_" in k} == {
+            "hard_final_forced": 1, "hard_final_missed": 1, "hard_final_missed_kinds": ["tool_call_text"], "hard_final_reasks": 1,
+            "scan_final_forced": 1, "scan_final_missed": 1, "scan_final_missed_kinds": ["empty"], "scan_final_unrecovered": 1, "scan_final_reasks": 1,
+            "final_forced": 2, "final_missed": 2, "final_unrecovered": 1}, f"two modules, setting 1: fields and totals add up: {row}")
+        line = final_missed_line(dict(row, model="m", ctx=4096))
+        md = report_md([dict(row, model="m", ctx=4096, tests="hard,scan", error="")], [])
+        chk(line == "m ctx=4096: forced final ignored: hard 1 (tool_call_text), scan 1 (empty), re-asked 2, unrecovered 1" and line in md.split("\n"),
+            f"report: one line for the misses: {line!r}")
+        row = two(0, [BAD, GOOD], (scenario_hard.HARD_FORCE, scan_test.SCAN_FORCE))
+        chk({k: v for k, v in row.items() if "final_" in k} == {
+            "hard_final_forced": 1, "hard_final_missed": 1, "hard_final_missed_kinds": ["tool_call_text"], "hard_final_unrecovered": 1,
+            "scan_final_forced": 1, "final_forced": 2, "final_missed": 1, "final_unrecovered": 1} and len(sent) == 2,
+            f"two modules, setting 0: counted without a re-ask: {row}")
+        row = two(1, ["a", "b"], ("Continue.", "Go on."))
+        chk({k: v for k, v in row.items() if "final_" in k} == {"final_forced": 0, "final_missed": 0, "final_unrecovered": 0}
+            and "forced final ignored" not in report_md([dict(row, model="m", ctx=4096, tests="hard,scan", error="")], []),
+            f"no forced final: the three totals are 0, no other field, no report line: {row}")
+        chk({"final_reask", "final_forced", "final_missed", "final_unrecovered"} <= set(HIST_COLS), "history.csv has the forced-final columns")
         # 2) setting 2: tool-call text, then JSON
         got, body = ask(2, [BAD, GOOD, "never"])
         extra = [{"role": "assistant", "content": BAD}, {"role": "user", "content": FINAL_REASK_PROMPT}]
@@ -4064,6 +4167,10 @@ def selftest_final_reask():
             and rq[1]["label"].endswith("re-ask 1") and rq[1]["tools"] == [] and [(e["module"], e["n"]) for e in fe] == [("hard", 1)],
             f"recorded run: request/response per prompt, one final_reask event: {[(e['ev'], e.get('id')) for e in evs]}")
         chk(not FINAL_REASK_DONE and len(msgs) == 3, "recorded run: nothing left to drop")
+        chk([(e["module"], e["kind"]) for e in evs if e["ev"] == "final_missed"] == [("hard", "tool_call_text")] and row.get("hard_final_missed") == 1
+            and row.get("hard_final_missed_kinds") == ["tool_call_text"] and "hard_final_unrecovered" not in row
+            and (row.get("final_forced"), row.get("final_missed"), row.get("final_unrecovered")) == (1, 1, 0),
+            f"recorded run: one final_missed event, the row's miss fields: {row}")
         # an end test's module is not re-asked
         SIG["end"]["hard"], KEYS.module = 3, "hard"
         del sent[:]
@@ -5108,6 +5215,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING),
                 "force_json": bool(FORCE_JSON)})
     row["final_reask"] = FINAL_REASK      # the effective setting, 0 and the default included
+    row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
@@ -5187,10 +5295,13 @@ def plans_of(tests, cfg):
 def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=lambda sname: None):
     """Run the module functions in order, filling row/status/errs.  A module skipped by the user (SkipModule)
     leaves its fields blank, sets no error, and the next module runs.  after(name) False stops the loop."""
+    for k in ("forced", "missed", "unrecovered"):
+        row.setdefault(f"final_{k}", 0)     # run totals, always on the row
     for sname, fn in steps:
         t_mod = time.time()
         hsnap = _hold_snap()
         reask0 = FINAL_REASK_N.get(sname, 0)
+        fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
             pl = plan(sname)
@@ -5203,6 +5314,11 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             _hold_adjust(sname, res, hsnap)
             if FINAL_REASK_N.get(sname, 0) > reask0 and isinstance(res, dict):     # extra prompts sent by http() (final_reask)
                 res[f"{sname}_final_reasks"] = FINAL_REASK_N[sname] - reask0
+            fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
+            if isinstance(res, dict):
+                res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})
+                if fd["missed"] > 0:
+                    res[f"{sname}_final_missed_kinds"] = fd["kinds"]
             if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
                 res = _endtest_oneshot(sname, res, store)
             elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
@@ -5240,6 +5356,9 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             R.say(f"{sname}: ERROR {str(e)[:120]}")
             REC.problem("error", str(e)[:300])
         finally:
+            fd = _final_delta(sname, fsnap)     # the totals count a module that failed or was skipped too
+            for k in ("forced", "missed", "unrecovered"):
+                row[f"final_{k}"] = (row.get(f"final_{k}") or 0) + fd[k]
             REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", max(0.0, time.time() - t_mod - _hold_since(sname, hsnap)))
             KEYS.end()
             _sig_module_end(sname)
@@ -5522,6 +5641,15 @@ def xss_table(rows):
              r.get("xss_f1", "-"), r.get("xss_s", "-")] for r in rows if "xss_tp" in r]
     return _simple_table(head, body)
 
+def final_missed_line(r):
+    """One report line for a row with final_missed > 0: the forced finals whose first reply held no answer, per module
+    with their kinds, the re-asks sent and the misses still without an answer."""
+    mods = [k[:-len("_final_missed")] for k in r if k.endswith("_final_missed") and isinstance(r[k], int) and r[k] > 0]
+    per = ", ".join(f"{m} {r[m + '_final_missed']} ({', '.join(str(x) for x in r.get(m + '_final_missed_kinds') or [])})" for m in mods)
+    asked = sum(v for k, v in r.items() if k.endswith("_final_reasks") and isinstance(v, int))
+    return (f"{r.get('model')} ctx={r.get('ctx')}: forced final ignored: " + (per + ", " if per else f"{r.get('final_missed')}, ")
+            + f"re-asked {asked}, unrecovered {r.get('final_unrecovered') or 0}")
+
 def report_md(rows, fractions):
     """All result tables whose module ran in at least one row."""
     parts = []
@@ -5536,6 +5664,9 @@ def report_md(rows, fractions):
                            ("juice_solved", "Juice Shop (challenge completions)", juiceshop_table)):
         if any(key in r for r in rows):
             parts.append(f"### {title}\n\n" + fn(rows))
+    missed = [final_missed_line(r) for r in rows if (r.get("final_missed") or 0) > 0]
+    if missed:
+        parts.append("\n".join(missed))
     errs = [f"- {r['model']} ctx={r['ctx']}: {r['error']}" for r in rows if r.get("error")]
     if errs:
         parts.append("### Errors\n\n" + "\n".join(errs))
@@ -5604,6 +5735,7 @@ HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "
 HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
 HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
 HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
+HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
