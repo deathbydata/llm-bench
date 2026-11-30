@@ -778,6 +778,23 @@ def parse_args(fn):
         return json.loads(a) if a.strip() else {}
     return a or {}
 
+def history_tool_calls(tcs):
+    """The tool calls as stored in the message history.  A call whose arguments do not parse as a JSON object (cut off
+    at max_tokens, or a list/string/null) gets "{}" in a copy: llama-server --jinja parses earlier calls' arguments when
+    it builds the next prompt and fails the request (HTTP 500).  The caller still answers that call with its error reply
+    and records the raw arguments.  When every call parses, the same list comes back (history unchanged)."""
+    out, changed = [], False
+    for tc in tcs:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        try:
+            ok = not isinstance(fn, dict) or isinstance(parse_args(fn), dict)
+        except Exception:
+            ok = False
+        if not ok:
+            tc, changed = dict(tc, function=dict(fn, arguments="{}")), True
+        out.append(tc)
+    return out if changed else tcs
+
 def test_tools():
     # tools_ok: the FIRST call matches (strict, unchanged).  tools_reached: it matches, or the first call was a look-up
     # (list_hosts with no arguments, list_logs with a host) and the call after at most two such look-ups matches; the
@@ -989,7 +1006,7 @@ def test_agent(max_turns=16):
         tcs = m.get("tool_calls") or []
         am = {"role": "assistant", "content": m.get("content") or ""}
         if tcs:
-            am["tool_calls"] = tcs
+            am["tool_calls"] = history_tool_calls(tcs)
         msgs.append(am)
         if not tcs:
             final = m.get("content") or ""
@@ -1153,7 +1170,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
                     tc["id"] = f"call_{turn}_{j}"
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
-                am["tool_calls"] = tcs
+                am["tool_calls"] = history_tool_calls(tcs)
             msgs.append(am)
             tok.append(n_tokens(am["content"] + json.dumps(tcs)) + 20)
             entry = {"turn": turn, "prompt_tokens": pt, "gen_tokens": gt, "content": m.get("content") or "",
@@ -1488,9 +1505,9 @@ def _fp_objects(module):
     return {"gen": [test_gen, chat, GEN_PROMPTS],
             "prefill": [test_prefill, make_log_line, n_tokens, chat, SEED],
             "tools": [test_tools, build_scenario, MockTools, parse_args, chat, TOOLS, TOOL_CASES],
-            "agent": [test_agent, build_scenario, MockTools, extract_json, parse_args, chat, TOOLS, AGENT_SYSTEM,
+            "agent": [test_agent, build_scenario, MockTools, extract_json, parse_args, history_tool_calls, chat, TOOLS, AGENT_SYSTEM,
                       AGENT_USER, AGENT_EXPECT, CANARY_IP, SEED],
-            "hard": [test_hard, parse_args, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
+            "hard": [test_hard, parse_args, history_tool_calls, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
             "sast": [test_code, chat], "sqli": [test_code, chat], "xss": [test_code, chat], "scan": [], "scanplus": [],
             "juiceshop": []}[module]
 
@@ -2856,6 +2873,119 @@ def selftest_hard_loop():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def _drive_bad_args(loop, raw):
+    """Self-test driver: run one agent loop ('agent', 'hard', 'scan', 'scanplus') against a fake model whose first reply
+    is one tool call with arguments `raw` (None: valid arguments), the second a valid call, the third a final answer.
+    No port and no target (scan/scanplus get a fake Target and tools).  Returns (requests sent, loop result, replies)."""
+    import contextlib, io, shutil, tempfile
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once)
+    name, good = {"agent": ("list_hosts", {}), "hard": ("list_hosts", {}), "scan": ("http_get", {"path": "/"}),
+                  "scanplus": ("http_request", {"path": "/"})}[loop]
+    sent, given = [], []
+    def reply(body):
+        sent.append(json.loads(json.dumps(body)))
+        k = sum(1 for mm in body["messages"] if mm["role"] == "assistant")
+        if not body.get("tools") or k >= 2:
+            msg = {"content": json.dumps(scenario_hard.REF_ANSWER) if loop == "hard" else '{"answer": "done"}'}
+        else:
+            msg = {"content": f"step {k}", "tool_calls": [{"id": f"c{k}", "type": "function", "function": {
+                "name": name, "arguments": raw if (k == 0 and raw is not None) else json.dumps(good)}}]}
+        given.append(json.loads(json.dumps(msg)))
+        return msg
+    def stub(method, path, body, timeout, box=None):
+        if path == "/tokenize":
+            return {"tokens": [0] * (len(body["content"]) // 4)}
+        return {"choices": [{"message": reply(body), "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+    def fchat(msgs, max_tokens, tools=None):
+        return {"choices": [{"message": reply({"messages": msgs, "max_tokens": max_tokens, "tools": tools}), "finish_reason": "stop"}]}
+    class FakeTarget:
+        url = "http://127.0.0.1:1"
+        def __init__(self, *a):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+    class FakeTools:       # the real ScanTools/ScanPlusTools.call answer a non-dict the same way
+        used, oos = set(), 0
+        def __init__(self, *a):
+            pass
+        def call(self, n, args):
+            return ("ERROR: arguments must be a JSON object", False) if not isinstance(args, dict) else ("ok " + n, True)
+    mod = {"scan": scan_test, "scanplus": scanplus_test}.get(loop)
+    fakes = {"Target": FakeTarget, "ScanTools" if loop == "scan" else "ScanPlusTools": FakeTools, "score": lambda final, tools: {}}
+    msaved = {k: getattr(mod, k) for k in fakes} if mod else {}
+    d = tempfile.mkdtemp(prefix="badargs-selftest-")
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        _http_once = stub
+        for k in msaved:
+            setattr(mod, k, fakes[k])
+        with contextlib.redirect_stdout(io.StringIO()):
+            if loop == "agent":
+                out = test_agent()
+            elif loop == "hard":
+                out = test_hard(16384, False, "20260101-000000", "m", 1, max_turns=8)
+            elif loop == "scan":
+                out = scan_test.run({"scan": {}}, 16384, fchat, msg_of, parse_args, max_turns=8)
+            else:
+                out = scanplus_test._one_pass({}, 16384, 1, fchat, msg_of, parse_args, 8, None, True)[0]
+    finally:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once = saved
+        for k, v in msaved.items():
+            setattr(mod, k, v)
+        shutil.rmtree(d, ignore_errors=True)
+    return sent, out, given
+
+def selftest_bad_tool_args():
+    """Agent loops: a call whose arguments do not parse as a JSON object gets the loop's error reply and counts as
+    invalid, but the history sent back carries "{}" for it (llama-server --jinja rejects broken earlier arguments);
+    with only valid calls every request carries the calls exactly as the model sent them."""
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    def parsed(a):
+        try:
+            return isinstance(json.loads(a) if isinstance(a, str) else a, dict)
+        except Exception:
+            return False
+    BAD = '{"path": "/api/v1/users/9999'
+    helpers = {"bench_fit": history_tool_calls, "scan": lambda t: scan_test.history_tool_calls(t, parse_args),
+               "scanplus": lambda t: scanplus_test.history_tool_calls(t, parse_args)}
+    good = [{"id": "a", "function": {"name": "x", "arguments": '{"k": 1}'}}, {"id": "b", "function": {"name": "y", "arguments": ""}},
+            {"id": "c", "function": {"name": "z", "arguments": {"k": 2}}}, {"id": "d", "function": {"name": "w"}}]
+    for hn, h in helpers.items():
+        chk(h(good) is good, f"helper {hn}: calls that parse come back as the same list")
+        for raw in (BAD, "[1,2]", '"x"', "null"):
+            tcs = [{"id": "a", "type": "function", "function": {"name": "x", "arguments": raw}}, good[0]]
+            out = h(tcs)
+            chk(out == [{"id": "a", "type": "function", "function": {"name": "x", "arguments": "{}"}}, good[0]]
+                and tcs[0]["function"]["arguments"] == raw and out[1] is good[0], f"helper {hn}: {raw!r} -> '{{}}' in a copy: {out}")
+    inv = {"agent": "agent_invalid", "hard": "hard_invalid", "scan": "scan_invalid", "scanplus": "invalid"}
+    for loop in ("agent", "hard", "scan", "scanplus"):
+        try:
+            sent, out, given = _drive_bad_args(loop, None)
+            chk(len(sent) == 3 and out.get(inv[loop]) == 0, f"{loop} valid: 3 requests, 0 invalid ({len(sent)}, {out.get(inv[loop])})")
+            for i, b in enumerate(sent):
+                am = [mm for mm in b["messages"] if mm["role"] == "assistant"]
+                chk(am == [{"role": "assistant", "content": g["content"], "tool_calls": g["tool_calls"]} for g in given[:i]],
+                    f"{loop} valid: request {i + 1} carries the calls exactly as sent")
+            for raw in (BAD, "[1,2]", '"x"', "null"):
+                sent, out, given = _drive_bad_args(loop, raw)
+                want = "ERROR: arguments are not valid JSON" if raw == BAD else "ERROR: arguments must be a JSON object"
+                chk(all(parsed(tc["function"].get("arguments")) for b in sent for mm in b["messages"] for tc in mm.get("tool_calls") or []),
+                    f"{loop} {raw!r}: every later request carries arguments that parse to an object")
+                tm = [mm["content"] for mm in sent[1]["messages"] if mm["role"] == "tool"] if len(sent) > 1 else []
+                chk(tm[:1] == [want], f"{loop} {raw!r}: tool reply {tm[:1]}")
+                chk(len(sent) == 3 and out.get(inv[loop]) == 1 and '"answer"' in (out.get("agent_answer") or out.get("scan_answer") or out.get("answer") or "")
+                    or loop == "hard" and len(sent) == 3 and out.get(inv[loop]) == 1 and out.get("hard_finished"),
+                    f"{loop} {raw!r}: one invalid call, then on to a final answer ({len(sent)} requests, invalid {out.get(inv[loop])})")
+        except Exception as e:
+            fails.append(f"{loop}: {type(e).__name__}: {e}")
+    return fails
+
 def run_selftests(which):
     bad = []
     if which in ("hard", "all"):
@@ -2887,6 +3017,9 @@ def run_selftests(which):
         f = selftest_tools_discovery()
         print(f"tools test, follow-up after a look-up call: {'ok' if not f else 'FAILED'}")
         bad += [f"tools discovery: {x}" for x in f]
+        f = selftest_bad_tool_args()
+        print(f"agent loops, unparseable tool-call arguments kept out of the history: {'ok' if not f else 'FAILED'}")
+        bad += [f"bad tool args: {x}" for x in f]
         f = selftest_lenient()
         print(f"lenient second score from the recording: {'ok' if not f else 'FAILED'}")
         bad += [f"lenient: {x}" for x in f]

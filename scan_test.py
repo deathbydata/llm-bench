@@ -352,6 +352,22 @@ def score(final_text, tools):
 
 
 # ---------------------------------------------------------------- run
+def history_tool_calls(tcs, parse_args):
+    """bench_fit.history_tool_calls (this module cannot import bench_fit): a call whose arguments do not parse as a
+    JSON object gets "{}" in the history copy, so llama-server --jinja can build the next prompt; same list if all parse."""
+    out, changed = [], False
+    for tc in tcs:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        try:
+            ok = not isinstance(fn, dict) or isinstance(parse_args(fn), dict)
+        except Exception:
+            ok = False
+        if not ok:
+            tc, changed = dict(tc, function=dict(fn, arguments="{}")), True
+        out.append(tc)
+    return out if changed else tcs
+
+
 def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
     sc = cfg.get("scan", {})
     host = sc.get("target_host", "127.0.0.1")
@@ -373,7 +389,7 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
             tcs = m.get("tool_calls") or []
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
-                am["tool_calls"] = tcs
+                am["tool_calls"] = history_tool_calls(tcs, parse_args)
             msgs.append(am)
             if not tcs:
                 final = m.get("content") or ""
