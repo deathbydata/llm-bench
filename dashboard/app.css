@@ -344,3 +344,13 @@ table.board tr.first td { background: var(--inset); }
 table.board .lb-score { display: grid; grid-template-columns: 52px 150px; gap: 0 10px; align-items: center; font-family: var(--mono); }
 table.board .lb-score b { text-align: right; color: var(--bright); }
 table.board .opt { display: none; } .lb-time table.board .o-time, .lb-turns table.board .o-turns, .lb-tokens table.board .o-tokens { display: table-cell; }
+
+/* ---- shared table helper: column resize grip, drag-to-reorder feedback, the per-table reset link */
+th { position: sticky; }
+.col-grip { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; touch-action: none; }
+.col-grip:hover, .col-grip.on { background: var(--border-2); }
+th.col-move { opacity: .55; }
+th.col-drop-l { box-shadow: inset 3px 0 0 var(--accent); } th.col-drop-r { box-shadow: inset -3px 0 0 var(--accent); }
+.col-sized { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl-tools { text-align: right; margin: 2px 0 8px; font: 11px var(--mono); }
+.tbl-tools[hidden] { display: none; }

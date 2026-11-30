@@ -95,7 +95,7 @@
     const w = whyNot();
     return h('div', { class: 'panel trash' }, h('div', { class: 'label' }, 'trash (' + trash.length + ')'),
       h('p', { class: 'note' }, 'Deleted runs are moved to results/trash and stay there until you restore them. Nothing is erased from the browser: to empty the trash, delete the folder results/trash by hand. Tune files and call logs are not covered.'),
-      trash.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Deleted', 'Run time', 'Model', 'Ctx', 'Tests', 'Error', 'Files', ''].map((x) => h('th', {}, x)))),
+      trash.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'trashlist' }, h('thead', {}, h('tr', {}, ['Deleted', 'Run time', 'Model', 'Ctx', 'Tests', 'Error', 'Files', ''].map((x) => h('th', {}, x)))),
         h('tbody', {}, trash.map((t) => h('tr', {}, h('td', {}, fmtTime(t.deleted_at)), h('td', {}, fmtTime(t.time)), h('td', {}, String(t.model)), h('td', { class: 'num' }, String(t.ctx)),
           h('td', { class: 'wrap' }, String(t.tests || '')), h('td', { class: 'wrap' }, trunc(t.error || '', 70)), h('td', { class: 'num' }, String(t.files)),
           h('td', {}, h('button', { class: 'btn', type: 'button', disabled: !!w || busy, title: w || 'put this run back', on: { click: () => restoreRuns([t.trash_id]) } }, 'Restore')))))))
@@ -155,7 +155,7 @@
     const missing = ['hard', 'sast', 'sqli', 'xss', 'scan'].filter((m) => !S.rows.some((r) => modsOf(r).includes(m)));
     return h('div', {}, tb, tb2, confirm,
       S.note ? h('div', { class: 'note' }, S.note) : null, trashOpen ? trashPanel() : null,
-      rows.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, head), h('tbody', {}, body)))
+      rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'runs' }, h('thead', {}, head), h('tbody', {}, body)))
         : emptyState('No rows match the filters.'),
       h('p', { class: 'note' }, rows.length + ' of ' + S.rows.length + ' rows. Blank cells mean the module was not run.'),
       missing.length ? h('p', { class: 'note' }, 'No results yet for: ' + missing.map((m) => m + ' (' + hintFor(m) + ')').join('; ')) : null);

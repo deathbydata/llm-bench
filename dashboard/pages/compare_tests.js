@@ -56,7 +56,7 @@
     if (st.tsort === 'failed') rows.sort((a, b) => a.rate - b.rate || a.i - b.i);
     if (st.tsort === 'differ') rows.sort((a, b) => (b.differ ? 1 : 0) - (a.differ ? 1 : 0) || a.i - b.i);
     const sources = [...new Set(withData.map((r) => data(r).source).filter(Boolean))], extra = [...new Set(withData.map((r) => data(r).note).filter(Boolean))];
-    const grid = order.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'testgrid' }, h('thead', {}, h('tr', {}, h('th', {}, 'Case'), h('th', { class: 'num' }, 'Pass rate'), cols.map((col) => h('th', { class: 'wrap' }, col.head)))),
+    const grid = order.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'testgrid dyn-cols' }, h('thead', {}, h('tr', {}, h('th', {}, 'Case'), h('th', { class: 'num' }, 'Pass rate'), cols.map((col) => h('th', { class: 'wrap' }, col.head)))),
       h('tbody', {}, rows.map((row) => h('tr', {}, h('td', { class: 'wrap', title: row.id }, label.get(row.id)),
         h('td', { class: 'num', title: row.np + ' passed' + (row.pp ? ', ' + row.pp + ' partial' : '') + ' of ' + row.n + ' runs with data' }, row.n ? Math.round(row.rate * 100) + '%' : '', h('span', { class: 'sub' }, row.np + '/' + row.n + (row.pp ? ' (+' + row.pp + ' partial)' : ''))),
         row.cells.map((x) => h('td', { class: 'tc tc-' + x.kind, title: x.title }, h('button', { class: 'link', type: 'button', 'aria-label': x.title + ' - open run detail', on: { click: () => go('detail', { run: x.run.id }) } }, x.text))))))))
