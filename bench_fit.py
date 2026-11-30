@@ -3378,17 +3378,19 @@ def selftest_endtest():
         # 6) .kill naming hard made while request 3 is in flight: abandoned, force-ended, no score; the next module runs
         jl = new_run("k1")
         def kill_in_flight(box):
+            st["box"] = box         # _abandon marks it dead on the main thread before ForceEnd propagates
             sig(".kill", "hard", "k1")
             t = time.time()
             while not (box or {}).get("dead") and time.time() - t < 5:
                 time.sleep(0.02)
             st["abandoned"] = bool((box or {}).get("dead"))
-        on_send[3], st["abandoned"] = kill_in_flight, False
+        on_send[3], st["abandoned"], st["box"] = kill_in_flight, False, None
         row, status = run([hard, ("agent", lambda: test_agent())])
+        dead = bool((st["box"] or {}).get("dead"))
         ev = [(e["ev"], e.get("module"), e.get("status"), e.get("request_n")) for e in events(jl, ("force_end", "module_end"))]
-        chk(st["abandoned"] and status.get("hard") == "force-ended by user" and row.get("hard_force_ended") is True
+        chk(dead and status.get("hard") == "force-ended by user" and row.get("hard_force_ended") is True
             and not any(k.startswith("hard_") and k != "hard_force_ended" for k in row),
-            f"kill in flight: abandoned, force-ended, no hard fields: {st['abandoned']} {status} {sorted(k for k in row if k.startswith('hard_'))}")
+            f"kill in flight: abandoned, force-ended, no hard fields: {dead} {status} {sorted(k for k in row if k.startswith('hard_'))}")
         chk(ev[:2] == [("force_end", "hard", None, 3), ("module_end", "hard", "force-ended by user", None)]
             and ev[2][1:3] == ("agent", "ok") and status.get("agent") == "ok" and any(k.startswith("agent_") for k in row)
             and not os.path.exists(os.path.join(live, "k1.kill")), f"kill in flight: events, next module ok: {ev} {status}")
@@ -3625,6 +3627,15 @@ def selftest_hold():
         ev = events(jl)
         chk(got and [e["ev"] for e in ev] == ["hold", "release"] and "held_s" in ev[1] and ev[1]["auto"] is False,
             f"Ctrl+C during a hold: propagates, release recorded: {got} {ev}")
+        # direct: held seconds come out of scanplus's own and level seconds, and out of juiceshop's seconds
+        HOLD.update(held={"scanplus": 10.0, "juiceshop": 5.0}, parts={2: 6.0, 3: 4.0})
+        res = {"scanplus_s": 100, "scan_s": 100, "scanplus_l1_s": 20, "scanplus_l2_s": 40, "scanplus_l3_s": 30}
+        _hold_adjust("scanplus", res, ({}, {}))
+        chk(res == {"scanplus_s": 90, "scan_s": 90, "scanplus_l1_s": 20, "scanplus_l2_s": 34, "scanplus_l3_s": 26, "scanplus_held_s": 10},
+            f"scanplus: held time out of its seconds and the held levels' seconds: {res}")
+        res = {"juice_s": 50, "scan_s": 50, "juiceshop_score": 3}
+        _hold_adjust("juiceshop", res, ({}, {}))
+        chk(res == {"juice_s": 45, "scan_s": 45, "juiceshop_score": 3, "juiceshop_held_s": 5}, f"juiceshop: held time out of its seconds: {res}")
     except Exception as e:
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
