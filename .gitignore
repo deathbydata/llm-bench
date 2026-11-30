@@ -7,3 +7,4 @@ models.json.bak
 models.opt.json
 *.bak
 devtools/.test.lock
+.run-queue.json*

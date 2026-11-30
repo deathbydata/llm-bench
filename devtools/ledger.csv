@@ -31,3 +31,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,dashboard-improvements,readme-0.4,wrap-up,sonnet,56015,8,ok,facts given in the brief; README only
 2026-11-30,dashboard-improvements,devtools-checks,build-thin,sonnet,73234,22,ok,bracket checker skips regex literals; uitest_real sweep 13 pass on real results; selector map
 2026-11-30,leaderboard-one-list,leaderboard-one-list,build-thin,sonnet,83711,22,ok,"no planning round; main session read the diff, no separate check"
+2026-11-30,queue-remote,remote-launch-core,core,opus,98298,31,ok,"dashboard.py only, 24 new checks"
+2026-11-30,queue-remote,queue-core,core,opus,116622,10,ok,"new file runqueue.py, 133 checks"
+2026-11-30,queue-remote,remote-pages,page,sonnet,63681,13,ok,
+2026-11-30,queue-remote,remote-launch-check,check,opus,89599,15,ok,
+2026-11-30,queue-remote,queue-core-check,check,opus,91845,19,ok,
+2026-11-30,answer-tolerance,tools-discovery,core,opus,80815,23,ok,
+2026-11-30,queue-remote,remote-launch-fix,core,opus,80295,19,ok,3 check findings
+2026-11-30,queue-remote,queue-core-fix,core,opus,0,0,ok,13 check findings; finish notice not yet received
