@@ -119,6 +119,7 @@ FORCE_JSON_SETS = ("sast", "sqli", "xss")
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
+FORK = None              # --fork-from: a forkplay.Fork; chat requests replayed from the parent recording or sent live
 CALLS_ON = True          # append to results/calls.jsonl (see call_log); the selftests switch it off
 RUN_STAMPS = []          # stamps of the result files this call writes
 
@@ -206,6 +207,10 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
+    if FORK is not None and body is not None and path == "/v1/chat/completions":
+        body, replay = FORK.route(body, REC)    # a fork: edited system message; a replayed reply skips the server and the hold
+        if replay is not None:
+            return replay
     if REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     if path == "/v1/chat/completions":
@@ -2608,6 +2613,227 @@ def selftest_remote_run():
         tmp.cleanup()
     return [f.replace(key, "<KEY>") for f in fails]
 
+_FORK_NORMAL_SCRIPT = r'''
+import contextlib, io, json, os, sys
+D, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent = []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+b._http_once, b.RESULTS, b.KEYS.source = stub, T, None
+b.REC = b.recorder.Recorder(os.path.join(T, "live", "n.jsonl"))
+row, st, errs = {}, {}, []
+with contextlib.redirect_stdout(io.StringIO()):
+    b.run_modules([("hard", lambda: b.test_hard(16384, False, "s", "m", 1, max_turns=4)), ("tools", b.test_tools)], row, st, {}, errs)
+b.REC.f.close()
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+mc = cfg["models"][next(iter(cfg["models"]))]
+print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
+'''
+
+def selftest_fork():
+    """--fork-from: a fork replays the parent's recorded replies before the fork point (continue) or around it (single),
+    sends the rest live with the edited system message, records it, guards divergence; CLI checks; a normal run unchanged."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile, forkplay
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="fork-selftest-")
+    live, EDITED = os.path.join(d, "live"), "EDITED system prompt"
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING, FORK, KEYS.source = 0.0, {}, "", 42, d, False, None, None
+        os.makedirs(os.path.join(d, "forks"))
+        sysf = os.path.join(d, "forks", "s.txt")
+        with open(sysf, "w", encoding="utf-8") as f:
+            f.write(EDITED)
+        sent, wrong = [], set()
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+            user = next((m["content"] for m in body["messages"] if m.get("role") == "user"), "")
+            tc = lambda i, name, args: {"id": i, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            if KEYS.module == "tools":
+                case = next(c for c in TOOL_CASES if c[0] == user)
+                msg = {"content": "", "tool_calls": [tc("x1", "search_logs", {"host": "db01", "pattern": "x"}) if user in wrong else tc("x1", case[1], case[2])]}
+            elif KEYS.module == "agent":
+                msg = {"content": "", "tool_calls": [tc(f"a{t}", "list_hosts", {})]} if t <= 3 else {"content": "Final: nothing found."}
+            elif KEYS.module == "hard" and body.get("tools"):
+                msg = {"content": f"Note {t}", "tool_calls": [tc(f"t{t}", "read_log", {"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})]}
+            elif KEYS.module == "hard":
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                msg = {"content": '{"findings": []}'}
+            if SEND_REASONING:
+                msg["reasoning_content"] = f"thinking {t}"
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                    "timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
+        _http_once = stub
+        steps = {"hard": lambda: [("hard", lambda: test_hard(16384, False, "s", "m", 1, max_turns=5))], "agent": lambda: [("agent", lambda: test_agent(max_turns=6))],
+                 "tools": lambda: [("tools", test_tools)], "sqli": lambda: [("sqli", lambda: test_code("sqli", {}))]}
+        def events(rid):
+            with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
+                return [json.loads(x) for x in f if x.strip()]
+        def run(rid, module, fork=None):
+            global REC, FORK
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            if fork is not None:
+                FORK = fork
+                REC = FORK.wrap(REC)
+            REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(SEND_REASONING),
+                          force_json=False, **({"fork": fork.meta} if fork else {}))
+            del sent[:]
+            row, st, errs = {}, {}, []
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    run_modules(steps[module](), row, st, {}, errs)
+            finally:
+                REC.run_end("ok")
+                REC.f.close()
+                REC, FORK = recorder.NullRecorder(), None
+            if fork is not None:
+                row.update(fork.row_fields())
+            return row, st, events(rid), list(sent)
+        reqs = lambda ev: [e for e in ev if e["ev"] == "request"]
+        def fork_of(parent, n, child, module, system=EDITED):
+            rid = reqs(events(parent))[n - 1]["id"]
+            return run(child, module, forkplay.Fork(forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent), system))
+        def tool_results(ev, ids):
+            return [(e["name"], e["arguments"], e["result"]) for e in ev if e["ev"] == "tool_result" and e["id"] in ids]
+        # 1) hard, continue, fork at request 4
+        prow, pst, pev, psent = run("ph", "hard")
+        row, st, fev, fsent = fork_of("ph", 4, "fh", "hard")
+        preq, freq = reqs(pev), reqs(fev)
+        chk(pst.get("hard") == "ok" and len(psent) >= 6, f"hard parent ran: {pst} {len(psent)}")
+        chk(len(fsent) == len(psent) - 3 and fsent and fsent[0]["messages"][1:] == psent[3]["messages"][1:],
+            f"hard fork: requests 1-3 never reach the server, request 4 is the parent's request 4: {len(fsent)} vs {len(psent)}")
+        chk(all(b["messages"][0] == {"role": "system", "content": EDITED} for b in fsent), "hard fork: every live body has the edited system message")
+        sm = [m for e in freq for m in e["new_messages"] if m.get("role") == "system"]
+        chk(sm and all(m["content"] == EDITED for m in sm) and len(freq) == len(preq), f"hard fork: every recorded request shows the edited system message: {len(sm)}")
+        tp, tf = tool_results(pev, {e["id"] for e in preq[:3]}), tool_results(fev, {e["id"] for e in freq[:3]})
+        chk(tp and tp == tf, f"hard fork: tool calls of turns 1-3 equal the parent's: {len(tp)} {len(tf)}")
+        rp = [(i, e["rid"]) for i, e in enumerate(fev) if e["ev"] == "replayed"]
+        chk([r for _i, r in rp] == [e["id"] for e in freq[:3]] and all(fev[i - 1]["ev"] == "response" and fev[i - 1]["id"] == r for i, r in rp),
+            f"hard fork: a replayed event follows replies 1-3 only: {rp}")
+        chk(row.get("fork") is True and row.get("fork_of") == "ph" and row.get("fork_rid") == preq[3]["id"] and row.get("fork_request_n") == 4
+            and row.get("fork_module") == "hard" and row.get("fork_mode") == "continue" and row.get("fork_replayed_requests") == 3
+            and row.get("fork_system_sha256") == forkplay.sha256(EDITED) and "fork_diverged" not in row, f"hard fork: row fields: {row}")
+        chk(st.get("hard") == "ok" and row.get("hard_score") is not None and row.get("hard_score") == prow.get("hard_score"),
+            f"hard fork: normal score {row.get('hard_score')} {prow.get('hard_score')}")
+        fm = fev[0].get("fork") or {}
+        chk(fev[0]["ev"] == "run_start" and fm.get("request_n") == 4 and fm.get("live_from_request") == 4
+            and fm.get("parent_system_sha256") == forkplay.sha256(psent[0]["messages"][0]["content"]), f"hard fork: run_start carries the fork metadata: {fm}")
+        chk(all(k in HIST_COLS for k in row if k.startswith("fork")) and "fork_diverged" in HIST_COLS, "fork fields in HIST_COLS")
+        src = inspect.getsource(run_one)
+        chk("FORK.wrap(REC)" in src and '"fork": FORK.meta' in src and "FORK.row_fields()" in src, "run_one wraps the recorder, records fork metadata and row fields")
+        # 2) the same with --send-reasoning: live request 4 carries turns 1-3's reasoning exactly as the parent's did
+        SEND_REASONING = True
+        _p2, _s2, _e2, psent2 = run("phr", "hard")
+        _r2, _st2, _fe2, fsent2 = fork_of("phr", 4, "fhr", "hard")
+        SEND_REASONING = False
+        chk(fsent2 and fsent2[0]["messages"][1:] == psent2[3]["messages"][1:] and sum("reasoning_content" in m for m in fsent2[0]["messages"]) == 3,
+            "send-reasoning fork: live request 4 carries the reasoning of turns 1-3 as the parent's request 4")
+        # 3) agent, continue, fork at request 2
+        prow, pst, pev, psent = run("pa", "agent")
+        row, st, fev, fsent = fork_of("pa", 2, "fa", "agent")
+        chk(len(psent) >= 3 and len(fsent) == len(psent) - 1 and fsent[0]["messages"][1:] == psent[1]["messages"][1:] and row.get("fork_replayed_requests") == 1
+            and st.get("agent") == "ok" and row.get("agent_score") == prow.get("agent_score"), f"agent fork at 2: {len(fsent)}/{len(psent)} {row.get('fork_replayed_requests')}")
+        # 4) tools, single, fork at case 5: only case 5 is live
+        prow, pst, pev, psent = run("pt", "tools")
+        wrong.add(TOOL_CASES[4][0])
+        row, st, fev, fsent = fork_of("pt", 5, "ft", "tools")
+        wrong.clear()
+        chk(prow.get("tools_ok") == 10 and len(fsent) == 1 and fsent[0]["messages"][-1]["content"] == TOOL_CASES[4][0] and row.get("tools_ok") == 9
+            and row.get("fork_mode") == "single" and row.get("fork_replayed_requests") == len(psent) - 1, f"tools fork at case 5: {prow.get('tools_ok')} {row.get('tools_ok')} {len(fsent)}")
+        # 5) sqli, single, fork at request 2
+        prow, pst, pev, psent = run("pq", "sqli")
+        row, st, fev, fsent = fork_of("pq", 2, "fq", "sqli")
+        chk(len(psent) > 2 and len(fsent) == 1 and fsent[0]["messages"][1:] == psent[1]["messages"][1:] and fsent[0]["messages"][0]["content"] == EDITED
+            and row.get("fork_replayed_requests") == len(psent) - 1 and st.get("sqli") == "ok", f"sqli fork at 2: {len(fsent)}/{len(psent)}")
+        # 6) fork at request 1: nothing replayed, still a fork
+        row, st, fev, fsent = fork_of("ph", 1, "fh1", "hard")
+        chk(row.get("fork") is True and row.get("fork_replayed_requests") == 0 and len(fsent) == len(reqs(events("ph"))) and not any(e["ev"] == "replayed" for e in fev),
+            f"fork at 1: everything live: {row.get('fork_replayed_requests')} {len(fsent)}")
+        # 7) divergence: the parent's request 2 claims one message more
+        ev = events("ph")
+        r2 = reqs(ev)[1]["id"]
+        with open(os.path.join(live, "pdiv.jsonl"), "w", encoding="utf-8") as f:
+            for e in ev:
+                f.write(json.dumps(dict(e, n_messages=e["n_messages"] + 1) if e["ev"] == "request" and e["id"] == r2 else e) + "\n")
+        row, st, fev, fsent = fork_of("pdiv", 4, "fdiv", "hard")
+        pr = [e for e in fev if e["ev"] == "problem" and e["kind"] == "fork_diverged"]
+        chk(len(pr) == 1 and row.get("fork_diverged") is True and st.get("hard") == "ok", f"divergence: one problem, row flag, run completes: {pr} {st}")
+        # 8) CLI: a clipped reply is refused before any request; the argument checks
+        with open(os.path.join(live, "pclip.jsonl"), "w", encoding="utf-8") as f:
+            for e in ev:
+                f.write(json.dumps(dict(e, content="y" * recorder.MAX_TEXT) if e["ev"] == "response" and e["id"] == r2 else e) + "\n")
+        with open(os.path.join(d, "outside.txt"), "w", encoding="utf-8") as f:
+            f.write("x")
+        with open(os.path.join(d, "forks", "big.txt"), "w", encoding="utf-8") as f:
+            f.write("x" * 20001)
+        rid4 = reqs(ev)[3]["id"]
+        base = ["--fork-from", "ph", "--fork-rid", str(rid4), "--fork-system-file", sysf, "--models", "m", "--config", os.path.join(d, "none.json")]
+        def cli(over, extra):
+            args = list(base)
+            for k, v in over.items():
+                args[args.index(k) + 1] = v
+            del sent[:]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    _main(build_parser().parse_args(args + list(extra)))
+                return "no exit"
+            except SystemExit as e:
+                return str(e.code)
+        for over, extra, want in (({"--fork-from": "pclip"}, (), "clipped"), ({"--fork-system-file": os.path.join(d, "outside.txt")}, (), "directly inside"),
+                                  ({"--fork-system-file": os.path.join(d, "forks", "big.txt")}, (), "at most 20000"), ({"--fork-from": "live/ph"}, (), "no path separator"),
+                                  ({"--fork-from": "..\\live\\ph"}, (), "no path separator"), ({"--models": "other"}, (), "parent's model"),
+                                  ({}, ("--ctx", "8192"), "differs"), ({}, ("--tests", "agent"), "only the recording's module"),
+                                  ({"--fork-rid": "99999"}, (), "not a chat request"), ({}, (), "none.json")):
+            got = cli(over, extra)
+            chk(want in got and not sent, f"CLI {over} {extra}: {got[:200]!r}")
+        # 9) a normal run: request bodies, row keys, module fingerprints and config_fp as at 15264f9
+        base_dir = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", "15264f9"], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(base_dir)
+        except Exception as e:
+            base_dir = None
+            print(f"  (fork: normal-run comparison skipped: no git archive of 15264f9: {e})")
+        if base_dir:
+            outs = []
+            for i, src_dir in enumerate((base_dir, HERE)):
+                t = os.path.join(d, f"n{i}")
+                p = subprocess.run([sys.executable, "-c", _FORK_NORMAL_SCRIPT, src_dir, t], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-500:]})
+            a0, a1 = outs
+            chk("error" not in a0 and "error" not in a1, f"normal run script: {a0.get('error')} {a1.get('error')}")
+            chk(a0.get("sent") and a0.get("sent") == a1.get("sent"), "normal run: request bodies identical to 15264f9")
+            chk(a0.get("row") and a0.get("row") == a1.get("row") and not any(k.startswith("fork") for k in a1.get("row") or []), "normal run: row keys identical, no fork field")
+            chk(a0.get("fps") and a0.get("fps") == a1.get("fps") and a0.get("config_fp") == a1.get("config_fp"), "normal run: module fingerprints and config_fp unchanged")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-800:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source) = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_hold():
     """Hold between requests (<RESULTS>/live/<id>.hold): a held hard run waits before its next request, records hold and
     release, sends the same bodies and leaves the held time out of its seconds; maximum hold, other modules and paths,
@@ -3507,6 +3733,9 @@ def run_selftests(which):
         f = selftest_hold()
         print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
         bad += [f"hold: {x}" for x in f]
+        f = selftest_fork()
+        print(f"fork a run from its recording (--fork-from): {'ok' if not f else 'FAILED'}")
+        bad += [f"fork: {x}" for x in f]
         f = selftest_profile()
         print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
         bad += [f"profile: {x}" for x in f]
@@ -3578,8 +3807,11 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         rel = f"live/{stamp}_{name}_{ctx}" + (f"_r{rep}" if rep > 1 else "") + ".jsonl"
         REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
+        if FORK is not None:
+            REC = FORK.wrap(REC)
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
+                      **({"fork": FORK.meta} if FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
     try:
         if remote:
@@ -3598,6 +3830,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         REC.run_end(rec_status)
         REC = recorder.NullRecorder()
         _hold_end()
+        if FORK is not None:
+            row.update(FORK.row_fields())
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
@@ -4011,6 +4245,7 @@ HIST_COLS += ["hard_no_canary"]
 HIST_COLS += ["scan_partial", "scan_partial_error"] + scanplus_test.HIST_FIELDS_V3
 HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_truncated", "scanplus_calls_truncated"]
 HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
+HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -4124,6 +4359,11 @@ def build_parser():
     ap.add_argument("--min-p", type=float, default=None, help="min_p sent with every request (default: model profile, else not sent)")
     ap.add_argument("--repeat-penalty", type=float, default=None,
                     help="repeat_penalty sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--fork-from", default=None, metavar="ID",
+                    help="fork a run from its recording <results>/live/<ID>.jsonl (with --fork-rid and --fork-system-file)")
+    ap.add_argument("--fork-rid", type=int, default=None, metavar="N", help="the recorded chat request id the fork goes live from")
+    ap.add_argument("--fork-system-file", default=None, metavar="PATH",
+                    help="the edited system prompt: a UTF-8 file directly inside <results>/forks/, at most 20000 characters")
     ap.add_argument("--send-reasoning", action="store_true",
                     help="multi-turn tests: send each earlier assistant turn's reasoning_content back to the server (default off: "
                          "requests as before). Has an effect only if the model's chat template renders earlier reasoning, e.g. one "
@@ -4218,10 +4458,19 @@ def _main(a):
         nflags = sum(map(bool, (a.selftest_hard, a.selftest_sast, a.selftest_viz)))
         which = "all" if a.selftest or nflags > 1 else ("hard" if a.selftest_hard else "sast" if a.selftest_sast else "viz")
         sys.exit(run_selftests(which))
+    fork = None
+    if (a.fork_from, a.fork_rid, a.fork_system_file) != (None, None, None):
+        import forkplay
+        try:
+            fork = forkplay.prepare(a, RESULTS)     # sets a.tests / a.ctx / a.rerun and the parent's request settings
+        except forkplay.ForkError as e:
+            sys.exit(f"error: {e}")
     try:
         tests = select_modules(a.tests, a.skip, a.quick)
     except ValueError as e:
         sys.exit(f"error: {e}")
+    if fork is not None and tests != [fork.plan.module]:
+        sys.exit(f"error: a fork runs only the module {fork.plan.module!r} (check --skip / --quick / --scan)")
     if a.scan and "scan" not in tests:
         tests.append("scan")
     if a.hard_guard and "hard" not in tests:
@@ -4231,7 +4480,7 @@ def _main(a):
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
     global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
-    global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY
+    global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY, FORK
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
         if not lv or any(x not in (1, 2, 3) for x in lv):
@@ -4274,6 +4523,11 @@ def _main(a):
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
         except ValueError as e:
             sys.exit(f"error: model '{n}' in {a.config}: {e}")
+    if fork is not None:
+        bad = fork.check_profile(*profile_of(cfg["models"][names[0]]))
+        if bad:
+            sys.exit(f"error: {bad}")
+        FORK = fork
     public = [(n, cfg["models"][n]) for n in names if cfg["models"][n].get("endpoint") and remote_needs_consent(cfg["models"][n]["endpoint"])]
     if public:      # consent before any request: prompts leave this machine
         if not a.allow_remote:
