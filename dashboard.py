@@ -273,10 +273,12 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "scan_partial_error", "hard_reprompts", "hard_error_original",
               "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged",
               "cap_total", "cap_cases", "cap_prompts", "cap_first_fail_kinds", "cap_scoring_v",
-              "final_reask", "final_forced", "final_missed", "final_unrecovered"}     # forced-final run totals and the entry's setting
+              "final_reask", "final_forced", "final_missed", "final_unrecovered",     # forced-final run totals and the entry's setting
+              "continue", "continuations"}          # settings.json continuation: the run's setting and its total
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
-                              "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks")
+                              "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
+                              "_continuations")
 
 
 def _non_metric(k):
@@ -1464,6 +1466,27 @@ def _cfg_mask(ep):
 CFG_OPS = {"save-entry": ("etag", "name", "entry", "rename_from"), "duplicate": ("etag", "name", "new_name"),
            "delete-entry": ("etag", "name", "force"), "restore-backup": ("etag", "backup")}
 CFG_BACKUPS_KEEP, CFG_BACKUPS_LIST = 50, 30
+# global harness settings: settings.json beside the harness (GET /api/settings, POST /api/control/settings/save).  The harness
+# reads it at the start of every run (a missing file or a bad value means the default; it ignores unknown keys); the dashboard
+# is the only writer.  This table is the only place a setting is defined: add a row to add one.
+SETTINGS_SCHEMA = (
+    {"key": "continue", "type": "bool", "default": True, "label": "Continue cut-off replies",
+     "help": "When a reply is cut off at the token limit, ask the model to carry on. Applies to all tests.", "group": "Test behaviour"},
+    {"key": "continue_max", "type": "int", "default": 6, "min": 0, "max": 12, "label": "Most continuations per reply",
+     "help": "How many times one reply may be continued before it is taken as it is.", "group": "Test behaviour"},
+)
+SETTINGS_FILE = "settings.json"
+SETTINGS_MAX_BYTES = 64 * 1024
+SETTINGS_SAVE = "/api/control/settings/save"
+
+
+def _setting_error(row, v):
+    """None when v is a valid value for this schema row, else the reason.  Strict: a bool is not an int, no floats or strings."""
+    if row["type"] == "bool":
+        return None if isinstance(v, bool) else f"{row['key']} must be true or false"
+    if row["type"] == "int":
+        return None if type(v) is int and row["min"] <= v <= row["max"] else f"{row['key']} must be a whole number from {row['min']} to {row['max']}"
+    return f"{row['key']}: unknown setting type {row['type']!r}"
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
 SCAN_PORT = 18080                # the scan test's target (scan / scanplus / juiceshop also start llama-server on 8090)
@@ -1492,6 +1515,9 @@ class QueueHandle:
 
 
 class Control:
+    settings_path = os.path.join(HERE, SETTINGS_FILE)     # fixed; only the self-test points an instance elsewhere
+    _settings_lock = threading.Lock()
+
     def __init__(self, results_dir, enabled=False, bench_config=None, queue_path=None):
         import secrets
         self.results, self.enabled = os.path.abspath(results_dir), enabled
@@ -2006,6 +2032,109 @@ class Control:
             self._cfg_backup(raw)
             rescan.save_config(self.config_path(), new)
             return 200, self.config_view()
+
+    # -- global settings (settings.json): read by anyone the route admits, written from this machine only
+    def _settings_load(self):
+        """The file as it is now: {exists, etag, obj (the parsed object or None), problems, error (OSError text or None)}.  Never raises."""
+        import hashlib
+        p, st = self.settings_path, {"exists": False, "etag": "", "obj": None, "problems": [], "error": None}
+        name = os.path.basename(p)
+        try:
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                raw = f.read(SETTINGS_MAX_BYTES + 1)
+                h.update(raw)
+                for chunk in iter(lambda: f.read(1 << 16), b""):
+                    h.update(chunk)
+        except FileNotFoundError:
+            return st
+        except OSError as e:
+            st.update(exists=os.path.lexists(p), error=e.strerror or str(e))
+            st["problems"].append(f"{name} could not be read ({st['error']}): every setting uses its default")
+            return st
+        st.update(exists=True, etag=h.hexdigest())
+        if len(raw) > SETTINGS_MAX_BYTES:
+            st["problems"].append(f"{name} is larger than 64 KB: every setting uses its default")
+            return st
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError as e:
+            st["problems"].append(f"{name} is not valid JSON ({e}): every setting uses its default")
+            return st
+        except (RecursionError, MemoryError):
+            st["problems"].append(f"{name} is nested too deeply: every setting uses its default")
+            return st
+        if not isinstance(obj, dict):
+            st["problems"].append(f"{name} is not a JSON object: every setting uses its default")
+            return st
+        st["obj"] = obj
+        for row in SETTINGS_SCHEMA:
+            if row["key"] in obj:
+                err = _setting_error(row, obj[row["key"]])
+                if err:
+                    shown = json.dumps(obj[row["key"]])
+                    shown = shown if len(shown) <= 60 else shown[:57] + "..."
+                    st["problems"].append(f"stored {row['key']} {shown} is not valid ({err}): the default {json.dumps(row['default'])} is used")
+        return st
+
+    def settings_view(self, writable, st=None):
+        """The GET /api/settings answer (also the answer to a save)."""
+        st = st or self._settings_load()
+        obj = st["obj"] or {}
+        known = [row["key"] for row in SETTINGS_SCHEMA]
+        stored = {k: obj[k] for k in known if k in obj}
+        values = {row["key"]: stored[row["key"]] if row["key"] in stored and _setting_error(row, stored[row["key"]]) is None else row["default"]
+                  for row in SETTINGS_SCHEMA}
+        return {"schema": [dict(row) for row in SETTINGS_SCHEMA], "values": values, "stored": stored,
+                "unknown": [str(k) for k in obj if k not in known], "problems": list(st["problems"]), "exists": st["exists"],
+                "etag": st["etag"], "writable": bool(writable), "path": os.path.basename(self.settings_path)}
+
+    def settings_save(self, body):
+        """POST /api/control/settings/save {etag, values}: (http code, json); ValueError(message) -> 400; OSError -> 500 (the route).
+        Schema keys only, strict types; the etag must match the file as it is now ("" = no file).  Stored keys not in the body,
+        unknown keys included, keep their values.  A file that is not a readable JSON object is replaced (with its own etag)."""
+        extra = sorted(str(k) for k in set(body) - {"etag", "values"})
+        if extra:
+            raise ValueError(f"unknown field: {', '.join(extra)} (accepted: etag, values)")
+        etag, vals = body.get("etag"), body.get("values")
+        if not isinstance(etag, str):
+            raise ValueError("etag must be a string")
+        if not isinstance(vals, dict):
+            raise ValueError("values must be an object")
+        rows = {row["key"]: row for row in SETTINGS_SCHEMA}
+        unknown = sorted(str(k) for k in vals if k not in rows)
+        if unknown:
+            raise ValueError(f"unknown setting: {', '.join(unknown)}")
+        for k, v in vals.items():
+            err = _setting_error(rows[k], v)
+            if err:
+                raise ValueError(err)
+        p = self.settings_path
+        with self._settings_lock:
+            st = self._settings_load()
+            if st["error"]:
+                raise OSError(f"{os.path.basename(p)} could not be read ({st['error']})")
+            if not hmac.compare_digest(etag.encode("utf-8"), st["etag"].encode()):
+                return 409, {"error": "the settings file changed since you loaded it", "etag": st["etag"]}
+            new = dict(st["obj"] or {})
+            new.update(vals)
+            data = (json.dumps(new, indent=2) + "\n").encode("utf-8")
+            if len(data) > SETTINGS_MAX_BYTES:
+                raise ValueError("the settings would be larger than 64 KB")
+            tmp = f"{p}.tmp{os.getpid()}"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, p)
+            except BaseException:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            return 200, self.settings_view(True)
 
     def port_busy(self, port=BENCH_PORT):
         import socket
@@ -2907,6 +3036,13 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return self._json(ctl.config_view(), 200, head)
                 except (OSError, ValueError) as e:
                     return self._json({"error": f"could not read the models config: {e}"}, 500, head)
+            if parts == ["api", "settings"]:
+                if not ctl.enabled:
+                    return self._json({"error": "not found"}, 404, head)
+                local = is_loopback_addr(self._client())
+                if not local and not self._remote_ok():         # a locked remote device (--lan)
+                    return self._json({"error": LOGIN_REASON if self._login_available() else REMOTE_REASON}, 403, head)
+                return self._json(ctl.settings_view(local), 200, head)       # writable only on this machine
             if parts == ["api", "control", "info"]:
                 info = ctl.info()
                 info["config_editor"] = bool(ctl.enabled and is_loopback_addr(self._client()))
@@ -2988,7 +3124,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
                             "/api/control/end-test", "/api/control/force-end", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
-                            *("/api/control/config/" + op for op in CFG_OPS)):
+                            *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -2996,7 +3132,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             origin = self.headers.get("Origin")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             bad = ("client address not allowed (private network only)" if lan and not is_private_addr(self._client()) else
-                   CFG_LOCAL if path.startswith("/api/control/config/") and not is_loopback_addr(self._client()) else
+                   CFG_LOCAL if (path.startswith("/api/control/config/") or path == SETTINGS_SAVE) and not is_loopback_addr(self._client()) else
                    (LOGIN_REASON if self._login_available() else REMOTE_REASON) if not is_loopback_addr(self._client()) and not self._remote_ok() else
                    "bad host" if not self._host_ok() else
                    "content type must be application/json" if ctype != "application/json" else
@@ -3043,6 +3179,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = results.end_test(body.get("recording"), body.get("module"), ".kill" if kill else ".endtest")
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
+                return self._json(out, code)
+            if path == SETTINGS_SAVE:
+                try:
+                    code, out = ctl.settings_save(body)
+                except ValueError as e:
+                    code, out = 400, {"error": str(e)}
+                except OSError as e:
+                    code, out = 500, {"error": f"could not write {SETTINGS_FILE}: {e}"}
                 return self._json(out, code)
             if path.startswith("/api/control/config/"):
                 try:
@@ -4772,6 +4916,185 @@ def selftest_config_editor(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_settings(ok):
+    """Global settings: GET /api/settings and POST /api/control/settings/save.  Defaults without a file, exact writes, the
+    etag, strict types, unknown stored keys kept, broken files repaired by a save, the gating (a LAN client may read with a
+    session but never save), and a failed replace leaving the old file.  Temp settings file and auth file; never the real one."""
+    import tempfile, http.client, shutil, hashlib
+    tmp = tempfile.mkdtemp(prefix="dash-settings-")
+    sp, res, apath, secret = os.path.join(tmp, "settings.json"), os.path.join(tmp, "res"), os.path.join(tmp, "auth.json"), "correct horse battery"
+    save_auth(secret, apath)
+    au = Auth(apath, log=lambda s: None)
+    ctl, ro = Control(res, True), Control(res, False)
+    for c in (ctl, ro):
+        c.settings_path = sp
+    servers = [make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au)]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    R, W = "/api/settings", SETTINGS_SAVE
+    DEF = {row["key"]: row["default"] for row in SETTINGS_SCHEMA}
+
+    def req(i, path, body=None, token=None, cookie=None):
+        port = servers[i].server_address[1]
+        h = {"Host": f"192.168.0.111:{port}" if i == 2 else f"127.0.0.1:{port}"}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        for k, v in (("X-Bench-Token", token), ("Cookie", cookie)):
+            if v:
+                h[k] = v
+        for attempt in range(4):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                c.request("POST" if body is not None else "GET", path, body=None if body is None else json.dumps(body).encode(), headers=h)
+                r = c.getresponse()
+                raw = r.read()
+                c.close()
+                try:
+                    return r.status, json.loads(raw or b"null") or {}
+                except ValueError:
+                    return r.status, {}
+            except (ConnectionError, TimeoutError, http.client.HTTPException):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def disk():
+        try:
+            with open(sp, "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def put(raw):
+        with open(sp, "wb") as f:
+            f.write(raw)
+
+    def etag():
+        raw = disk()
+        return "" if raw is None else hashlib.sha256(raw).hexdigest()
+
+    def save(values, tag=None, **kw):
+        return req(0, W, {"etag": etag() if tag is None else tag, "values": values, **kw}, ctl.token)
+
+    def expect(obj):
+        return (json.dumps(obj, indent=2) + "\n").encode("utf-8")
+
+    def leftovers():
+        return sorted(n for n in os.listdir(tmp) if n.startswith("settings.json.tmp"))
+
+    try:
+        ok(Control.settings_path == os.path.join(HERE, "settings.json") and ctl.settings_path == sp, "settings: the fixed path is HERE/settings.json; the test uses a temp file")
+        ok(all(_non_metric(k) for k in ("continue", "continuations", "hard_continuations", "scan_continuations")) and not _non_metric("hard_score"),
+           "settings: continue, continuations and <module>_continuations are never score metrics")
+        # ---- no file: defaults
+        c, v = req(0, R)
+        ok(c == 200 and v.get("exists") is False and v.get("etag") == "" and v.get("values") == DEF and v.get("stored") == {} and v.get("unknown") == []
+           and v.get("problems") == [] and v.get("writable") is True and v.get("path") == "settings.json" and v.get("schema") == [dict(r) for r in SETTINGS_SCHEMA],
+           f"settings: GET without a file gives the defaults, exists false, etag '' ({c} {v})")
+        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
+           and v["schema"][0].get("default") is True and v["schema"][1].get("default") == 6, "settings: the schema rows as defined")
+        # ---- the first save creates the file exactly
+        c, v = save({"continue": False})
+        ok(c == 200 and disk() == expect({"continue": False}) and v.get("etag") == etag() and v.get("exists") is True
+           and v.get("values") == {"continue": False, "continue_max": 6} and v.get("stored") == {"continue": False} and leftovers() == [],
+           f"settings: a save writes exactly the expected JSON and answers like the GET ({c} {v})")
+        c, v = save({"continue_max": 6})
+        ok(c == 200 and disk() == expect({"continue": False, "continue_max": 6}), "settings: a key not sent keeps its value; a default value is still written")
+        # ---- stale etag
+        raw0 = disk()
+        c, v = save({"continue": True}, tag="")
+        c2, v2 = save({"continue": True}, tag="0" * 64)
+        ok(c == 409 and c2 == 409 and v.get("etag") == etag() and v2.get("etag") == etag() and disk() == raw0,
+           f"settings: a stale etag (or '' when the file exists) is 409 with the new etag and writes nothing ({c} {c2})")
+        # ---- bad bodies: 400, nothing written
+        bad = [({"continue": 1}, "continue must be true or false"), ({"continue": "true"}, "continue must be"), ({"continue": None}, "continue must be"),
+               ({"continue": 0.0}, "continue must be"), ({"continue_max": True}, "continue_max must be"), ({"continue_max": 6.0}, "continue_max must be"),
+               ({"continue_max": "6"}, "continue_max must be"), ({"continue_max": 13}, "from 0 to 12"), ({"continue_max": -1}, "from 0 to 12"),
+               ({"continue_max": [6]}, "continue_max must be"), ({"nope": 1}, "unknown setting: nope"), ({"path": "x.json"}, "unknown setting: path")]
+        got = [save(vals) for vals, _ in bad]
+        ok(all(c == 400 and want in (r.get("error") or "") for (c, r), (_, want) in zip(got, bad)) and disk() == raw0,
+           f"settings: each bad type, range or unknown key is 400 naming it, nothing written ({[(c, r.get('error')) for c, r in got]})")
+        got = [req(0, W, b, ctl.token) for b in ({"etag": etag(), "values": {}, "path": "x"}, {"etag": etag(), "values": []}, {"etag": None, "values": {}},
+                                                  {"values": {"continue": True}})]
+        ok([c for c, _ in got] == [400] * 4 and "unknown field: path" in (got[0][1].get("error") or "") and disk() == raw0,
+           f"settings: an extra body field, values not an object, or a missing etag is 400 ({[(c, r.get('error')) for c, r in got]})")
+        # ---- unknown and invalid stored keys
+        put(json.dumps({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 99}).encode("utf-8"))
+        c, v = req(0, R)
+        ok(c == 200 and v.get("values") == DEF and v.get("stored") == {"continue": "yes", "continue_max": 99} and v.get("unknown") == ["future", "x"]
+           and len(v.get("problems") or []) == 2 and "continue_max" in v["problems"][1] and v.get("etag") == etag(),
+           f"settings: invalid stored values are reported and use their defaults; unknown keys are listed ({v.get('problems')} {v.get('unknown')})")
+        c, v = save({"continue_max": 0})
+        ok(c == 200 and disk() == expect({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 0})
+           and v.get("values") == {"continue": True, "continue_max": 0} and len(v.get("problems") or []) == 1,
+           f"settings: unknown stored keys (and a stored value not sent) survive a save ({c} {disk()!r})")
+        # ---- a corrupt file, a JSON array, an oversize file: defaults + a problem, repaired by a save with their etag
+        for what, raw in (("corrupt", b'{"continue": false,'), ("JSON array", b"[1, 2]"), ("oversize", b'{"continue": false, "pad": "' + b"x" * 70000 + b'"}'),
+                          ("not UTF-8", b'{"continue": "\xff"}')):
+            put(raw)
+            c, v = req(0, R)
+            ok(c == 200 and v.get("values") == DEF and v.get("stored") == {} and v.get("unknown") == [] and len(v.get("problems") or []) == 1
+               and v.get("exists") is True and v.get("etag") == hashlib.sha256(raw).hexdigest(),
+               f"settings: a {what} file gives the defaults and one problem, never a 500 ({c} {v.get('problems')})")
+            c1, _ = save({"continue": False}, tag="")
+            c2, v2 = save({"continue": False})
+            ok(c1 == 409 and c2 == 200 and disk() == expect({"continue": False}) and v2.get("problems") == [],
+               f"settings: a {what} file is replaced by a save with its own etag ({c1} {c2})")
+        # ---- an unreadable path (a folder): problem on read, 500 on save, nothing changed
+        os.remove(sp)
+        os.mkdir(sp)
+        c, v = req(0, R)
+        c2, v2 = save({"continue": True}, tag="")
+        ok(c == 200 and v.get("values") == DEF and len(v.get("problems") or []) == 1 and c2 == 500 and os.path.isdir(sp) and leftovers() == [],
+           f"settings: an unreadable file gives the defaults and a problem; a save is a 500 that changes nothing ({c} {c2} {v2.get('error')})")
+        os.rmdir(sp)
+        # ---- the file appearing or disappearing since the page loaded
+        put(expect({"continue": False}))
+        tag = etag()
+        os.remove(sp)
+        c, v = save({"continue": True}, tag=tag)
+        ok(c == 409 and v.get("etag") == "" and disk() is None, f"settings: a file deleted since loading is 409 with etag '' ({c})")
+        put(expect({"continue": False}))
+        raw0 = disk()
+        c, v = save({"continue": True}, tag="")
+        ok(c == 409 and v.get("etag") == etag() and disk() == raw0, f"settings: a file created since loading is 409 ({c})")
+        # ---- a failing replace leaves the old file
+        real = os.replace
+
+        def failing(src, dst, *a, **kw):
+            if os.path.abspath(dst) == os.path.abspath(sp):
+                raise OSError("simulated replace failure")
+            return real(src, dst, *a, **kw)
+        os.replace = failing
+        try:
+            c, v = save({"continue": True})
+        finally:
+            os.replace = real
+        ok(c == 500 and "simulated replace failure" in (v.get("error") or "") and disk() == raw0 and leftovers() == [],
+           f"settings: a failing replace is a 500 and leaves the old file, no temp file ({c} {v.get('error')})")
+        # ---- gating: token, --control, LAN
+        g = [req(0, W, {"etag": etag(), "values": {"continue": True}})[0], req(0, W, {"etag": etag(), "values": {"continue": True}}, "wrong")[0],
+             req(1, W, {"etag": etag(), "values": {"continue": True}}, ro.token)[0]]
+        ok(g == [403, 403, 403] and req(1, R)[0] == 404 and req(0, W)[0] in (404, 405) and disk() == raw0,
+           f"settings: no token, a wrong token, or no --control -> 403; GET is 404 without --control; nothing written ({g})")
+        servers[2]._test_client = "192.168.0.50"
+        good, _, sid = au.login("192.168.0.50", secret)
+        ck = f"{COOKIE}={sid}"
+        c0, v0 = req(2, R)
+        c1, v1 = req(2, R, cookie=ck)
+        ok(good and c0 == 403 and v0.get("error") == LOGIN_REASON and c1 == 200 and v1.get("writable") is False and v1.get("values") == {"continue": False, "continue_max": 6},
+           f"settings: a locked LAN client cannot read; an unlocked one reads with writable false ({c0} {c1})")
+        lan = [req(2, W, {"etag": etag(), "values": {"continue": True}}, ctl.token, cookie) for cookie in (None, ck)]
+        ok(all(c == 403 and r.get("error") == CFG_LOCAL for c, r in lan) and disk() == raw0,
+           f"settings: a LAN client cannot save, session or not ({[(c, r.get('error')) for c, r in lan]})")
+    finally:
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_lan(ok, tmp):
     """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
     loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
@@ -5741,6 +6064,7 @@ def selftest():
     selftest_hold(ok)
     selftest_fork(ok)
     selftest_config_editor(ok)
+    selftest_settings(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
