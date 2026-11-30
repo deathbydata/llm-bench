@@ -7,6 +7,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ## Unreleased
 
 ### Added
+- A model entry can now give `endpoint` (an OpenAI-style API base URL) and `api_model` instead of `path`; the benchmark then sends its test requests to that API instead of starting llama-server. Hosts other than localhost or a private address need the new `--allow-remote` flag, which shows a notice that prompts will be sent there and may cost money. API keys come from an environment variable named in the entry and are never written to results or logs.
 - Runs page: "Time" column (total elapsed time of a run) next to Total %.
 - Request inspector: code modules show the submitted file in full with line numbers; prompts missing from older recordings are rebuilt from the test definition where the test version still matches; outcome marks fill in during a live run.
 

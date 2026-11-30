@@ -418,6 +418,9 @@ def main(argv=None):
         return 1
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
+    if isinstance((cfg.get("models") or {}).get(a.model), dict) and cfg["models"][a.model].get("endpoint"):
+        print(f"error: tune needs a local model; '{a.model}' is a remote endpoint", file=sys.stderr)
+        return 2
     try:
         name, ctx, params, seeds = check_request(cfg.get("models", {}), a.model, a.ctx, [p.strip() for p in a.params.split(",") if p.strip()], a.seeds)
         bf.check_sampling(cfg["models"][name].get("sampling") or {})
@@ -643,6 +646,14 @@ def selftest():
         chk(code == 0 and [x["status"] for x in evs if x["ev"] == "trial_end"][2] == "failed" and env["running"].returncode == 0, "an exception inside a test is a failed trial")
         chk(json.dumps(cfg) == text0, "the config object is never modified")
         chk(sorted(os.listdir(bf.RESULTS)) == ["tune"], "still nothing outside results/tune")
+        rpath = os.path.join(d, "remote.json")
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump({"models": {"hosted": {"endpoint": "http://example.invalid/v1", "api_model": "x", "ctx": [4096]}}}, f)
+        import contextlib, io
+        errbuf = io.StringIO()
+        with contextlib.redirect_stderr(errbuf):
+            rcode = main(["--model", "hosted", "--ctx", "4096", "--config", rpath])
+        chk(rcode == 2 and "tune needs a local model; 'hosted' is a remote endpoint" in errbuf.getvalue(), f"remote endpoint refused cleanly: {rcode} {errbuf.getvalue()!r}")
     except Exception as e:
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")

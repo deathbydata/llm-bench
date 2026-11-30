@@ -154,7 +154,7 @@ def rescan(config_path, dry_run=False, out=print, now=None):
         out(f"  + {name}: {e['path']}" + (f"  (mmproj: {os.path.basename(e['mmproj'])})" if e.get("mmproj") else ""))
     for p in downloading:
         out(f"  still downloading, skipped: {p}")
-    gone = [(n, m.get("path")) for n, m in models.items() if not os.path.isfile(str(m.get("path") or ""))]
+    gone = [(n, m.get("path")) for n, m in models.items() if not m.get("endpoint") and not os.path.isfile(str(m.get("path") or ""))]
     for n, p in gone:
         out(f"  configured but file missing (entry kept): {n}: {p}")
     if not new:
@@ -273,6 +273,11 @@ def selftest():
             and any('args ["--reasoning-budget", "1024"] (reasoning budget 1024: the most common value' in l for l in lines4),
             f"new entries carry only the majority --reasoning-budget, and the output names it: {lines4}")
         chk(rescan(os.path.join(d, "absent.json"), out=lines4.append) == 1, "missing config -> exit code 1")
+        rpath = os.path.join(d, "remote.json")
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump({"model_dirs": [root + "/nope"], "models": {"hosted": {"endpoint": "http://example.invalid/v1", "api_model": "x"}}}, f)
+        lines5 = []
+        chk(rescan(rpath, out=lines5.append) == 0 and not any("file missing" in l for l in lines5), f"remote endpoint entry is not 'file missing': {lines5}")
         chk(not [n for n in os.listdir(d) if n.endswith(".tmp")], "no temp file left behind")
         chk(slug("Qwen3.6-35B-A3B-UD-IQ4_XS") == "qwen3.6-35b-a3b-ud-iq4-xs" and QUANT_RE.sub("", "qwen3.6-35b-a3b-ud-iq4-xs") == "qwen3.6-35b-a3b"
             and QUANT_RE.sub("", "cyber-ornith-1.5-9b-obliterated.i1-q4-k-m") == "cyber-ornith-1.5-9b-obliterated"

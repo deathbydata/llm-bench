@@ -190,7 +190,9 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
     if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
-    attempt = 0
+    if REMOTE is not None and path == "/tokenize":
+        return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
+    attempt = rattempt = 0
     while True:
         box = {}
         def work():
@@ -217,6 +219,15 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {attempt}/{HTTP_RETRIES})")
             time.sleep(HTTP_BACKOFF[min(attempt, len(HTTP_BACKOFF)) - 1])
             continue
+        if isinstance(e, RemoteHTTPError) and (e.status == 429 or e.status >= 500) and rattempt < REMOTE_RETRIES:
+            rattempt += 1
+            HTTP_STATS["retries"] += 1
+            wait = min(REMOTE_WAIT_CAP, e.retry_after if e.retry_after is not None else 2.0 ** rattempt)
+            R.say(f"{method} {path}: HTTP {e.status} from the remote endpoint; retry {rattempt}/{REMOTE_RETRIES} in {wait:g} s")
+            REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {rattempt}/{REMOTE_RETRIES})")
+            REMOTE_SLEEP(wait)
+            continue
+        attempt += rattempt
         try:
             e.bench_req = f"{method} {path}" + (f" (after {attempt} retries)" if attempt else "")
         except Exception:
@@ -227,6 +238,38 @@ HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
 HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
+# Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).
+# While set, http() sends chat requests to <endpoint>/chat/completions (see _remote_request) and answers /tokenize locally.
+REMOTE = None
+REMOTE_DROP = ("cache_prompt", "top_k", "min_p", "repeat_penalty")     # llama-server-only body fields
+REMOTE_RETRIES = 5                 # retries of HTTP 429 / 5xx from the remote endpoint
+REMOTE_WAIT_CAP = 60.0             # seconds: longest single wait (Retry-After or backoff)
+
+def set_remote(cfg):
+    """Set the remote target, or clear it with None.  cfg keys: endpoint ("https://host/v1", required), api_model
+    (required), api_key_env (name of the env var holding the key; absent = no Authorization header),
+    max_tokens_field (default "max_tokens"), drop_fields (extra body fields to remove).  Only the env var NAME is
+    stored: the key is read at each request and never kept, logged or put into an error."""
+    global REMOTE
+    if cfg is None:
+        REMOTE = None
+        return
+    ep = str(cfg["endpoint"]).rstrip("/")
+    u = urllib.parse.urlsplit(ep)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError(f"remote endpoint must be an http(s) URL: {ep!r}")
+    REMOTE = {"endpoint": ep, "api_model": str(cfg["api_model"]), "api_key_env": cfg.get("api_key_env") or None,
+              "max_tokens_field": cfg.get("max_tokens_field") or "max_tokens", "drop_fields": tuple(cfg.get("drop_fields") or ())}
+
+def _remote_wait(seconds):
+    """Sleep between remote retries in short slices so the skip key keeps working.  Replaced in the self-test."""
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(min(0.25, max(0.0, end - time.time())))
+        KEYS.poll()
+
+REMOTE_SLEEP = _remote_wait
+
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
     return f"{getattr(e, 'bench_req', None) or type(e).__name__}: {e}"
@@ -235,9 +278,14 @@ def _http_once(method, path, body, timeout, box=None):
     """One request over http.client (not urllib), so that the main thread holds the connection object and can
     close it (_abandon).  Errors keep their earlier shape: URLError for connect/send failures, RuntimeError
     "HTTP <code>: <body>" for an error status."""
+    remote = REMOTE is not None and path == "/v1/chat/completions"
+    headers, key = {"Content-Type": "application/json", "Connection": "close"}, None
+    if remote:
+        u, path, headers, body, key = _remote_request(body)     # raises before any request when the key is missing
+    else:
+        u = urllib.parse.urlsplit(BASE)
     data = json.dumps(body).encode() if body is not None else None
-    u = urllib.parse.urlsplit(BASE)
-    conn = http_client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+    conn = (http_client.HTTPSConnection if u.scheme == "https" else http_client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
     if box is not None:
         box["conn"] = conn
     try:
@@ -245,16 +293,73 @@ def _http_once(method, path, body, timeout, box=None):
             conn.connect()
             if box is not None and box.get("dead"):
                 raise OSError("request abandoned")
-            conn.request(method, path, body=data, headers={"Content-Type": "application/json", "Connection": "close"})
+            conn.request(method, path, body=data, headers=headers)
         except OSError as e:
             raise urllib.error.URLError(e)      # the server never received the request
         r = conn.getresponse()
         text = r.read().decode("utf-8", "replace")
         if r.status >= 400:
+            if remote:
+                raise _remote_error(r, text, u.hostname, key)
             raise RuntimeError(f"HTTP {r.status}: {text[:300]}")
         return json.loads(text)
+    except Exception as e:
+        if key and key in str(e):       # defence in depth: no exception text leaves here with the key in it
+            msg = str(getattr(e, "reason", e)).replace(key, "***")
+            if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+                raise urllib.error.URLError(msg) from None      # still a connect/send failure, still retried
+            raise RuntimeError(f"{type(e).__name__}: {msg}") from None
+        raise
     finally:
         conn.close()
+
+class RemoteHTTPError(RuntimeError):
+    """An error status from the remote endpoint: "HTTP <code> from <host>: ...", with .status and .retry_after (s or None)."""
+    def __init__(self, msg, status, retry_after=None):
+        super().__init__(msg)
+        self.status, self.retry_after = status, retry_after
+
+def _remote_request(body):
+    """(url parts, path, headers, body) of a chat request to REMOTE, plus the key (only for scrubbing error text).
+    Raises RuntimeError naming the env var when it is missing or empty; the key itself goes into the header only."""
+    rc = REMOTE
+    u = urllib.parse.urlsplit(rc["endpoint"])
+    key = None
+    if rc["api_key_env"]:
+        key = os.environ.get(rc["api_key_env"]) or ""
+        if not key.strip():
+            raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} is missing or empty")
+        if key != key.strip() or not key.isascii() or not key.isprintable():    # else http.client puts the key in its ValueError
+            raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} value has whitespace or control characters")
+    drop = set(REMOTE_DROP) | set(rc["drop_fields"])
+    b = {"model": rc["api_model"]}
+    b.update((k, v) for k, v in (body or {}).items() if k not in drop and k != "model")
+    if rc["max_tokens_field"] != "max_tokens" and "max_tokens" in b:
+        b[rc["max_tokens_field"]] = b.pop("max_tokens")
+    headers = {"Content-Type": "application/json", "Connection": "close"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    return u, u.path.rstrip("/") + "/chat/completions", headers, b, key
+
+def _remote_error(r, text, host, key):
+    """RemoteHTTPError for an error status; the response text is never shown for 401/403 and the key is scrubbed from the rest."""
+    if r.status in (401, 403):
+        env = REMOTE["api_key_env"]
+        why = f"the key in env var {env} was refused" if env else "no API key is configured (api_key_env unset)"
+        return RemoteHTTPError(f"HTTP {r.status} from {host}: {why}", r.status)
+    wait = None
+    ra = r.getheader("Retry-After")
+    if ra:
+        try:
+            wait = max(0.0, float(ra))
+        except ValueError:
+            try:
+                import email.utils
+                wait = max(0.0, email.utils.parsedate_to_datetime(ra).timestamp() - time.time())
+            except (TypeError, ValueError, IndexError):
+                wait = None
+    shown = (text.replace(key, "***") if key else text)[:300]      # scrub before cutting, so no key prefix survives
+    return RemoteHTTPError(f"HTTP {r.status} from {host}: {shown}", r.status, wait)
 
 def _abandon(box):
     """Close an in-flight request's connection from the main thread: shutdown() takes effect at once even
@@ -1246,9 +1351,15 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     eff, prefix, _used = profile_of(mcfg)
     temperature = float(eff["temperature"] if temperature is None else temperature)
     seed = SAMPLING_SEED if seed is None else seed
-    d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
-         "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],
-         "temperature": temperature, "seed": seed if temperature > 0 else None}
+    if mcfg.get("endpoint"):    # remote: what the request depends on; never a file signature, the key or its env var
+        u = urllib.parse.urlsplit(str(mcfg["endpoint"]).rstrip("/"))
+        d = {"endpoint": [u.scheme.lower(), (u.hostname or "").lower(), u.port, u.path], "ctx": ctx, "api_model": str(mcfg.get("api_model")),
+             "max_tokens_field": mcfg.get("max_tokens_field") or "max_tokens", "drop_fields": sorted(mcfg.get("drop_fields") or []),
+             "temperature": temperature, "seed": seed if temperature > 0 else None}
+    else:
+        d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
+             "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],
+             "temperature": temperature, "seed": seed if temperature > 0 else None}
     extra = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
     if extra:
         d["sampling"] = extra
@@ -1257,6 +1368,43 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     if SEND_REASONING:
         d["send_reasoning"] = True
     return _fp(d)
+
+def endpoint_host(endpoint):
+    """Host name of an endpoint URL, lower case ('' if none)."""
+    return (urllib.parse.urlsplit(str(endpoint)).hostname or "").lower()
+
+def remote_needs_consent(endpoint):
+    """False for localhost, loopback, RFC1918 and link-local addresses; True otherwise.  No DNS: any other host name is public."""
+    import ipaddress
+    host = endpoint_host(endpoint)
+    if host.endswith("."):      # "localhost." / "127.0.0.1.": not the plain loopback name, so ask
+        return True
+    if host == "localhost":
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    nets = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "::1/128", "fe80::/10")
+    return not any(ip in ipaddress.ip_network(n) for n in nets)
+
+def check_entry(mcfg):
+    """A model entry needs either 'path' (a local GGUF) or 'endpoint' (a hosted OpenAI-style API, with 'api_model'), not both."""
+    has_p, has_e = bool(mcfg.get("path")), bool(mcfg.get("endpoint"))
+    if has_p == has_e:
+        raise ValueError("needs either \"path\" or \"endpoint\", not " + ("both" if has_p else "neither"))
+    if has_e:
+        u = urllib.parse.urlsplit(str(mcfg["endpoint"]))
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise ValueError(f"\"endpoint\" must be an http(s) URL: {mcfg['endpoint']!r}")
+        if not mcfg.get("api_model"):
+            raise ValueError("an \"endpoint\" entry needs \"api_model\"")
+
+def remote_notice(models, tests):
+    """Consent text for the selected endpoint models that need it: models = [(name, entry)]."""
+    who = "; ".join(f"{n}: host {endpoint_host(m['endpoint'])}, api_model {m.get('api_model')}" for n, m in models)
+    return (f"REMOTE ENDPOINT: {who}.  The test prompts of the selected tests ({','.join(tests)}) will be sent to "
+            "that host and may cost money.")
 
 # Files whose whole content defines a module (rendering code, viz.py, is deliberately not an input of anything).
 FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_general.py"],
@@ -1401,8 +1549,10 @@ def list_models(config_path, out=print):
         sm, px = mc.get("sampling"), mc.get("system_prefix")
         prof = (f"  sampling: {' '.join(f'{k}={v}' for k, v in sm.items())}" if isinstance(sm, dict) and sm else "") + \
                (f"  system prefix: {len(px)} chars" if isinstance(px, str) and px else "")
+        where = (f"  remote {endpoint_host(mc['endpoint'])} model {mc.get('api_model', '-')}" if mc.get("endpoint") else
+                 f"  file: {os.path.basename(path) or '-'}")
         out(f"  {n:{w}s}  ctx {','.join(str(c) for c in mc.get('ctx', [])) or '-'}  args: {' '.join(mc.get('args', [])) or '-'}"
-            f"  file: {os.path.basename(path) or '-'}" + prof + ("" if os.path.isfile(path) else "  MISSING"))
+            + where + prof + ("" if mc.get("endpoint") or os.path.isfile(path) else "  MISSING"))
     return True
 
 def selftest_rerun():
@@ -1774,6 +1924,348 @@ def selftest_profile():
         CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, SAMPLING_SEED, REC, RESULTS, RECORD, _http_once = saved
         shutil.rmtree(d, ignore_errors=True)
     return fails
+
+def selftest_remote():
+    """Remote endpoint, request path: URL, bearer header, body rewrite, 429/5xx retry, 401 text, missing key, local token
+    count, and the local request unchanged.  A stub server on an ephemeral 127.0.0.1 port; BASE points at it too, so a
+    request that wrongly goes local is seen instead of reaching a real llama-server.  The key is a fake."""
+    import http.server
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC
+    saved = (BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC, REMOTE)
+    env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-91f3"
+    saved_env = os.environ.get(env)
+    seen, queue, slept, probs = [], [], [], []
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, raw))
+            status, hdrs, out = queue.pop(0) if queue else (200, {}, ok)
+            data = json.dumps(out).encode() if not isinstance(out, str) else out.encode()
+            self.send_response(status)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    class Rec(recorder.NullRecorder):
+        def problem(self, kind, text=""):
+            probs.append(f"{kind} {text}"); return 0
+    try:
+        BASE = f"http://127.0.0.1:{port}"
+        TEMPERATURE, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC = 0.0, "", 42, False, Rec()
+        REMOTE_SLEEP = slept.append
+        msgs = [{"role": "user", "content": "hi"}]
+        # no remote target: the local request, byte for byte
+        SAMPLING_EXTRA = {}
+        set_remote(None)
+        chat(msgs, 50)
+        want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+        chk(seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
+            and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
+        # remote target
+        SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+        set_remote({"endpoint": f"http://127.0.0.1:{port}/api/v9/", "api_model": "m-test", "api_key_env": env,
+                    "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]})
+        os.environ[env] = key
+        n0 = len(seen)
+        resp = chat(msgs, 50)
+        last = seen[-1] if len(seen) > n0 else ("", {}, b"{}")
+        b = json.loads(last[2] or b"{}")
+        chk(last[0] == "/api/v9/chat/completions", f"remote: request goes to <endpoint>/chat/completions: {last[0]!r}")
+        chk(last[1].get("authorization") == "Bearer " + key, "remote: bearer header from the env var")
+        chk(b.get("model") == "m-test", f"remote: body model = api_model: {b.get('model')!r}")
+        chk(not ({"cache_prompt", "top_k", "min_p", "repeat_penalty", "seed"} & set(b)) and b.get("top_p") == 0.9,
+            f"remote: llama-only fields and drop_fields removed: {sorted(b)}")
+        chk(b.get("max_completion_tokens") == 50 and "max_tokens" not in b, f"remote: max_tokens renamed: {sorted(b)}")
+        chk(resp == ok, "remote: reply returned")
+        # 429 then 200
+        n0, slept[:] = len(seen), []
+        queue[:] = [(429, {"Retry-After": "7"}, {"error": "slow down " + key})]
+        try:
+            resp = chat(msgs, 50)
+        except Exception as e:
+            resp = e
+        chk(resp == ok and len(seen) - n0 == 2 and slept == [7.0], f"remote: 429 then 200 succeeds after one retry: {resp!r} {slept}")
+        chk(not any(key in p for p in probs), "remote: retry log lines do not contain the key")
+        # 5xx: five retries, then the error
+        n0, slept[:] = len(seen), []
+        queue[:] = [(503, {}, {"error": "down"})] * 6
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        chk(err is not None and len(seen) - n0 == 6 and len(slept) == 5 and max(slept or [0]) <= REMOTE_WAIT_CAP,
+            f"remote: 503 retried 5 times then raises: {err!r} {slept}")
+        queue[:] = []
+        # 401: names the env var and the host, never the key
+        queue[:] = [(401, {}, {"error": "invalid key " + key})]
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        text = f"{err} {req_label(err) if err else ''} {getattr(err, 'bench_req', '')}"
+        chk(err is not None and env in str(err) and "127.0.0.1" in str(err) and key not in text,
+            f"remote: 401 names the env var and host, not the key: {str(err).replace(key, '<KEY>')!r}")
+        queue[:] = []
+        # missing / empty env var: raises before any request
+        for v in (None, ""):
+            if v is None:
+                os.environ.pop(env, None)
+            else:
+                os.environ[env] = v
+            n0 = len(seen)
+            try:
+                chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            chk(err is not None and env in str(err) and len(seen) == n0, f"remote: env var {'missing' if v is None else 'empty'}: raises before any request: {err!r}")
+        # a key with a trailing newline or an embedded CR: raises before any request, no part of the key in the error
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        for v in (key + "\n", key[:10] + "\r" + key[10:]):
+            os.environ[env] = v
+            n0 = len(seen)
+            try:
+                chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            text = f"{err!r} {err} {req_label(err) if err else ''}"
+            chk(err is not None and env in str(err) and len(seen) == n0 and not any(fr in text for fr in frags),
+                f"remote: key with control characters raises before any request, key not shown: {text.replace(key, '<KEY>')!r}")
+        os.environ[env] = key
+        # an exception inside the connection call whose text holds the key comes out scrubbed
+        class BadConn:
+            def __init__(self, *a, **k):
+                self.sock = None
+            def connect(self):
+                raise ValueError(f"boom Bearer {key}")
+            def close(self):
+                pass
+        class BadHC:
+            HTTPConnection = HTTPSConnection = BadConn
+        saved_hc = globals()["http_client"]
+        globals()["http_client"] = BadHC
+        try:
+            chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        finally:
+            globals()["http_client"] = saved_hc
+        text = f"{err!r} {err} {req_label(err) if err else ''}"
+        chk(err is not None and "***" in str(err) and not any(fr in text for fr in frags),
+            f"remote: exception text from the connection call is scrubbed: {text.replace(key, '<KEY>')!r}")
+        # token count: no request
+        n0 = len(seen)
+        try:
+            nt = n_tokens("x" * 41)
+        except Exception as e:
+            nt = e
+        chk(nt == int(41 / 3.5) + 1 and len(seen) == n0, f"remote: n_tokens = int(len/3.5)+1 without a request: {nt!r}")
+        src = inspect.getsource(chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {"), "chat() source unchanged")
+    except Exception as e:
+        fails.append(f"raised: {str(e).replace(key, '<KEY>')!r}")
+    finally:
+        BASE, REMOTE_SLEEP, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, SEND_REASONING, REC, saved_remote = saved
+        set_remote(None)
+        globals()["REMOTE"] = saved_remote
+        if saved_env is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = saved_env
+        srv.shutdown()
+        srv.server_close()
+    return [f.replace(key, "<KEY>") for f in fails]
+
+def selftest_remote_run():
+    """Remote endpoint, run flow: an endpoint model through main() against a 127.0.0.1 stub (no llama-server, blank
+    hardware fields, remote row fields, estimated gen speed, no key in any written file), prefill skipped, the consent
+    guard (the public host is never contacted: run_one is replaced first), entry validation, --list-models, local
+    fingerprints unchanged, and the remote target cleared after an error.  The key is a fake."""
+    import contextlib, http.server, io, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    g = globals()
+    names = ("BASE", "RESULTS", "CALLS_ON", "RECORD", "R", "REC", "REMOTE", "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX",
+             "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
+             "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "CURRENT_ROW", "start_server", "wait_ready", "stop_server", "port_in_use",
+             "vram_used_mib", "free_ram_gb", "total_ram_gb", "run_one")
+    saved = {k: g[k] for k in names}
+    saved_misc = (KEYS.source, scan_test.POLL, sys.argv, list(RUN_STAMPS))
+    env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-run-7c2e"
+    saved_env = os.environ.get(env)
+    seen, hw = [], []
+    reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 20}}
+    class H(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.command, self.path, raw))
+            data = json.dumps(reply).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        do_GET = do_POST = _any
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    def spy(nm, ret=None):
+        def f(*a, **k):
+            hw.append(nm); return ret
+        return f
+    class Reached(Exception):
+        pass
+    def reached(*a, **k):
+        raise Reached()
+    def run_main(argv):
+        sys.argv = ["bench_fit.py"] + argv
+        buf, code = io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(buf):
+                main()
+        except SystemExit as e:
+            code = 0 if e.code is None else e.code
+        except Reached:
+            code = "reached"
+        return code, buf.getvalue()
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    try:
+        d = tmp.name
+        g["BASE"], g["RESULTS"], g["CALLS_ON"], g["R"], g["CLI_SAMPLING"], g["NO_PROFILE"] = f"http://127.0.0.1:{port}", os.path.join(d, "results"), True, viz.NullReporter(), {}, False
+        g["SEND_REASONING"], g["SAMPLING_EXTRA"], g["SYSTEM_PREFIX"] = False, {}, ""
+        for nm in ("start_server", "wait_ready", "stop_server", "port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb"):
+            g[nm] = spy(nm)
+        os.environ[env] = key
+        # consent: loopback / RFC1918 / link-local / localhost need none; any other IP or any host name does (no DNS)
+        for h, want in (("127.0.0.1", False), ("localhost", False), ("10.1.2.3", False), ("172.16.0.1", False), ("172.31.255.254", False),
+                        ("192.168.1.10", False), ("169.254.0.5", False), ("[::1]", False), ("172.32.0.1", True), ("api.example.com", True), ("8.8.8.8", True),
+                        ("localhost.", True), ("127.0.0.1.", True)):
+            try:
+                got = remote_needs_consent(f"https://{h}/v1")
+            except Exception as e:
+                got = e
+            chk(got is want, f"run flow: remote_needs_consent({h}) = {got!r}, want {want}")
+        # entry validation: path or endpoint, not both, not neither
+        for mc, want in (({"path": "x.gguf", "ctx": [1]}, True), ({"endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}, True),
+                         ({"path": "x.gguf", "endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}, False), ({"ctx": [1]}, False)):
+            try:
+                check_entry(mc); got = True
+            except ValueError:
+                got = False
+            except Exception as e:
+                got = e
+            chk(got is want, f"run flow: check_entry({sorted(mc)}) = {got!r}, want {want}")
+        # local fingerprints: config_fp of a path model = the dict hashed before this change; module_fps unchanged by a remote run
+        model, exe = os.path.join(d, "m.gguf"), os.path.join(d, "srv.exe")
+        for p in (model, exe):
+            with open(p, "wb") as f:
+                f.write(b"x" * 100)
+        lcfg = {"llama_server": exe, "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25]}
+        lm = {"path": model, "args": ["--x", "1"], "ctx": [4096]}
+        legacy = _fp({"model": _file_sig(model), "mmproj": _file_sig(None), "args": server_args(lcfg, lm, 4096),
+                      "server": (_file_sig(exe) or [None])[1:], "temperature": 0.0, "seed": None})
+        chk(config_fp(lcfg, lm, 4096, 0.0, 42) == legacy, "run flow: config_fp of a path model unchanged")
+        fmods = ("gen", "prefill", "tools", "agent", "hard")
+        mf0 = {m: module_fp(m, lcfg) for m in fmods}
+        # remote fingerprint: endpoint/api_model count, the key env var does not
+        rm = {"endpoint": f"http://127.0.0.1:{port}/v1x", "api_model": "m-run", "api_key_env": env, "ctx": [4096],
+              "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]}
+        try:
+            fr = config_fp(lcfg, rm, 4096, 0.0, 42)
+            chk(fr == config_fp(lcfg, dict(rm, api_key_env="OTHER_ENV"), 4096, 0.0, 42) and fr != config_fp(lcfg, dict(rm, api_model="m2"), 4096, 0.0, 42)
+                and fr != config_fp(lcfg, dict(rm, endpoint=f"http://127.0.0.1:{port}/v2"), 4096, 0.0, 42), "run flow: remote config_fp: endpoint and api_model count, key env var does not")
+            chk(fr != config_fp(lcfg, rm, 32768, 0.0, 42), "run flow: remote config_fp differs between ctx 4096 and 32768")
+            chk(fr != config_fp(lcfg, dict(rm, endpoint=f"https://127.0.0.1:{port}/v1x"), 4096, 0.0, 42), "run flow: remote config_fp differs between http and https")
+        except Exception as e:
+            chk(False, f"run flow: remote config_fp raised {e!r}")
+        cfg = dict(lcfg, models={"rm": rm, "pub": {"endpoint": "https://api.example.com/v1", "api_model": "m-pub", "api_key_env": env, "ctx": [4096]},
+                                 "both": dict(rm, path=model), "loc": lm})
+        cfgp = os.path.join(d, "models.json")
+        with open(cfgp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        lines = []
+        list_models(cfgp, out=lines.append)
+        lr = [l for l in lines if l.strip().startswith("rm ")]
+        chk(lr and f"remote 127.0.0.1 model m-run" in lr[0] and "MISSING" not in lr[0] and "file:" not in lr[0], f"run flow: --list-models remote line: {lr}")
+        common = ["--config", cfgp, "--tests", "gen,tools", "--rerun", "always", "--viz", "off", "--no-keys"]
+        # consent guard: run_one is replaced first, so a missing guard is seen without contacting the public host
+        g["run_one"], n0 = reached, len(seen)
+        code, out = run_main(common + ["--models", "pub"])
+        chk(isinstance(code, str) and code != "reached" and all(s in code for s in ("api.example.com", "m-pub", "gen,tools", "--allow-remote"))
+            and len(seen) == n0, f"run flow: public endpoint without --allow-remote exits before any request: {code!r}")
+        code, out = run_main(common + ["--models", "pub", "--allow-remote"])
+        chk(code == "reached" and out.count("may cost money") == 1, f"run flow: --allow-remote prints the notice once and continues: {code!r} {out[-300:]!r}")
+        code, out = run_main(common + ["--models", "both"])
+        chk(isinstance(code, str) and "both" in code and len(seen) == n0, f"run flow: entry with path and endpoint rejected: {code!r}")
+        g["run_one"] = saved["run_one"]
+        # the real run: gen,tools against the stub, through main()
+        code, out = run_main(common + ["--models", "rm"])
+        chk(code is None, f"run flow: remote run completes: {code!r} {out[-300:]!r}")
+        chk(not hw, f"run flow: no llama-server start / health / VRAM / RAM call: {hw}")
+        chk(seen[n0:] and all(m == "POST" and p == "/v1x/chat/completions" for m, p, _b in seen[n0:]),
+            f"run flow: every request went to <endpoint>/chat/completions: {sorted({(m, p) for m, p, _b in seen[n0:]})}")
+        chk(REMOTE is None, "run flow: remote target cleared after the run")
+        hist = os.path.join(g["RESULTS"], "history.csv")
+        rows = list(csv.DictReader(open(hist, newline="", encoding="utf-8"))) if os.path.isfile(hist) else []
+        h = rows[-1] if rows else {}
+        chk(h.get("remote") == "True" and h.get("endpoint_host") == "127.0.0.1" and h.get("api_model") == "m-run",
+            f"run flow: history row remote fields: {[h.get(k) for k in ('remote', 'endpoint_host', 'api_model')]}")
+        chk(h.get("speed_estimated") == "True" and h.get("gen_tps"), f"run flow: gen speed estimated: {h.get('gen_tps')!r} {h.get('speed_estimated')!r}")
+        blank = ("load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib", "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb")
+        chk(h and not any(h.get(k) for k in blank), f"run flow: hardware fields blank: {[(k, h.get(k)) for k in blank if h.get(k)]}")
+        js = [p for p in glob.glob(os.path.join(g["RESULTS"], "*.json"))]
+        jr = (json.load(open(js[0], encoding="utf-8")).get("rows") or [{}])[-1] if js else {}
+        chk(jr.get("module_status") == {"gen": "ok", "tools": "ok"} and jr.get("remote") is True and not jr.get("error"),
+            f"run flow: row JSON status and remote: {jr.get('module_status')} {jr.get('error')!r}")
+        chk(glob.glob(os.path.join(g["RESULTS"], "live", "*.jsonl")) and os.path.isfile(os.path.join(g["RESULTS"], "calls.jsonl")), "run flow: live recording and call log written")
+        # prefill needs llama-server timings: skipped with the reason, no request
+        g["RECORD"], n1 = False, len(seen)
+        r2 = run_one(cfg, "rm", rm, 4096, "st", ["prefill"], 1)
+        chk(r2.get("module_status", {}).get("prefill") == "skipped: needs llama-server timings" and len(seen) == n1,
+            f"run flow: prefill skipped with the reason: {r2.get('module_status')}")
+        # an error inside the run: the remote target is cleared
+        r3 = run_one(cfg, "rm", rm, 4096, "st", ["bogus"], 1)
+        chk(REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {REMOTE!r} {r3.get('error')!r}")
+        chk({m: module_fp(m, lcfg) for m in fmods} == mf0, "run flow: module fingerprints unchanged by a remote run")
+        # a key with a trailing newline: the run fails before any request and no file gets any part of the key
+        g["RECORD"], n1 = saved["RECORD"], len(seen)
+        os.environ[env] = key + "\n"
+        code, out = run_main(common + ["--models", "rm"])
+        os.environ[env] = key
+        chk(len(seen) == n1, f"run flow: key with a newline: no request sent: {len(seen) - n1}")
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        chk(not any(fr in out for fr in frags), "run flow: key with a newline: no part of the key on the console")
+        # no written file holds the key (or, after the newline run, any part of it)
+        for root, _ds, fs in os.walk(d):
+            for fn in fs:
+                with open(os.path.join(root, fn), "rb") as f:
+                    data = f.read()
+                chk(key.encode() not in data and not any(fr.encode() in data for fr in frags), f"run flow: key found in {fn}")
+    except Exception as e:
+        fails.append(f"run flow raised: {str(e).replace(key, '<KEY>')!r}")
+    finally:
+        for k, v in saved.items():
+            g[k] = v
+        KEYS.source, scan_test.POLL, sys.argv = saved_misc[:3]
+        RUN_STAMPS[:] = saved_misc[3]
+        if saved_env is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = saved_env
+        srv.shutdown()
+        srv.server_close()
+        tmp.cleanup()
+    return [f.replace(key, "<KEY>") for f in fails]
 
 def selftest_reasoning():
     """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
@@ -2151,6 +2643,12 @@ def run_selftests(which):
         f = selftest_profile()
         print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
         bad += [f"profile: {x}" for x in f]
+        f = selftest_remote()
+        print(f"remote endpoint: request path: {'ok' if not f else 'FAILED'}")
+        bad += [f"remote: {x}" for x in f]
+        f = selftest_remote_run()
+        print(f"remote endpoint: run flow: {'ok' if not f else 'FAILED'}")
+        bad += [f"remote run: {x}" for x in f]
         import rescan
         f = rescan.selftest()
         print(f"rescan: {'ok' if not f else 'FAILED'}")
@@ -2192,6 +2690,9 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
            "temperature": TEMPERATURE, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING)})
+    remote = bool(mcfg.get("endpoint"))
+    if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
+        row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
     if used or SAMPLING_EXTRA or prefix:
         note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
              ("" if used else " (flags only, no model profile)"))
@@ -2210,8 +2711,10 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), server_args=server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
     try:
+        if remote:
+            return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
         return _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
     except KeyboardInterrupt:
         rec_status = "cancelled"
@@ -2390,17 +2893,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         row["ram_used_by_model_gb"] = round(ram_base - row["free_ram_after_load_gb"], 1)
         R.server_ready(load_s, row["vram_model_mib"], row["free_ram_after_load_gb"])
         store = {}
-        table = {"gen": test_gen,
-                 "prefill": lambda: {"prefill": test_prefill(ctx, cfg["prefill_fractions"])},
-                 "tools": test_tools,
-                 "agent": test_agent,
-                 "hard": lambda: test_hard(ctx, guard, stamp, name, rep),
-                 "sast": lambda: test_code("sast", store),
-                 "sqli": lambda: test_code("sqli", store),
-                 "xss": lambda: test_code("xss", store),
-                 "scan": lambda: scan_test.run(cfg, ctx, chat, msg_of, parse_args, reporter=R),
-                 "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
-                 "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
+        table = _module_table(cfg, ctx, guard, stamp, name, rep, store)
         steps = [(m, table[m]) for m in tests]
         def after(sname):
             sample()
@@ -2424,6 +2917,72 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         R.server_fail(row["error"])
     finally:
         stop_server(proc, log)
+    return row
+
+def _module_table(cfg, ctx, guard, stamp, name, rep, store):
+    """Module name -> function that runs it and returns its row fields."""
+    return {"gen": test_gen,
+            "prefill": lambda: {"prefill": test_prefill(ctx, cfg["prefill_fractions"])},
+            "tools": test_tools,
+            "agent": test_agent,
+            "hard": lambda: test_hard(ctx, guard, stamp, name, rep),
+            "sast": lambda: test_code("sast", store),
+            "sqli": lambda: test_code("sqli", store),
+            "xss": lambda: test_code("xss", store),
+            "scan": lambda: scan_test.run(cfg, ctx, chat, msg_of, parse_args, reporter=R),
+            "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
+            "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
+
+REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint
+
+def remote_gen():
+    """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
+    wrapped to add an estimate: completion_tokens / wall time of the request (includes network and prompt time).
+    test_gen and chat are fingerprinted, so neither is edited; the wrapper is removed afterwards."""
+    g, orig, est = globals(), chat, []
+    def tchat(messages, max_tokens, tools=None, cache_prompt=False):
+        t0 = time.time()
+        r = orig(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
+        n, dt = ((r.get("usage") or {}).get("completion_tokens") if isinstance(r, dict) else None), time.time() - t0
+        if isinstance(r, dict) and not r.get("timings") and n and dt > 0:
+            r = dict(r, timings={"predicted_n": n, "predicted_per_second": n / dt})
+            est.append(1)
+        return r
+    g["chat"] = tchat
+    try:
+        res = test_gen()
+    finally:
+        g["chat"] = orig
+    if est:
+        res["speed_estimated"] = True
+    return res
+
+def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
+    """run_one for an entry with 'endpoint': no llama-server (no start, port check, /health, /props, VRAM/RAM/load
+    measurement); requests go to the endpoint while set_remote(mcfg) is in effect, cleared on every exit."""
+    errs, store = [], {}
+    try:
+        set_remote(mcfg)
+        table = dict(_module_table(cfg, ctx, guard, stamp, name, rep, store), gen=remote_gen)
+        for m in tests:
+            if m in REMOTE_SKIP:
+                status[m] = REMOTE_SKIP[m]
+                note(f"{m}: {REMOTE_SKIP[m]}")
+        steps = [(m, table[m]) for m in tests if m not in REMOTE_SKIP]
+        run_modules(steps, row, status, store, errs, plan=lambda n: module_plan(n, cfg))
+        if store:
+            with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
+                json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)
+        row["error"] = "; ".join(errs)
+    except KeyboardInterrupt:
+        announce_cancel()
+        row["error"] = "; ".join(errs + ["cancelled"])
+        raise
+    except Exception as e:
+        row["error"] = f"harness: {str(e)[:200]}"
+        R.server_fail(row["error"])
+    finally:
+        set_remote(None)
     return row
 
 # ----------------------------------------------------------------- reporting
@@ -2556,6 +3115,7 @@ HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "
                "scan_finished", "scan_s", "scan_missing", "scan_scoring_v",
                "hard_max_turns", "hard_forced_final", "hard_digests", "hard_digests_dropped", "hard_scoring_v"]
               + scanplus_test.HIST_FIELDS_V2 + ["scan_hidden_field_credit"])
+HIST_COLS += ["remote", "endpoint_host", "api_model", "speed_estimated"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -2672,6 +3232,9 @@ def build_parser():
                          "started with --chat-template-kwargs {\"preserve_thinking\":true}; kept reasoning grows the prompt every turn")
     ap.add_argument("--no-profile", action="store_true",
                     help="ignore the models' \"sampling\" and \"system_prefix\" config fields for this run (flags above still apply)")
+    ap.add_argument("--allow-remote", action="store_true",
+                    help="allow model entries with an \"endpoint\" whose host is not localhost, loopback, RFC1918 or link-local: "
+                         "the test prompts are sent to that host and may cost money (without it such a run exits before any request)")
     ap.add_argument("--rescan", action="store_true",
                     help="look for new *.gguf files under the config's \"model_dirs\" (default: the folders of the configured "
                          "models) and add them to the config with default args/ctx, then exit (see rescan.py)")
@@ -2800,11 +3363,17 @@ def _main(a):
         if n not in cfg["models"]:
             sys.exit(f"unknown model '{n}'; config has: {', '.join(cfg['models'])}")
         try:        # a model's optional profile (ignored entirely with --no-profile)
+            check_entry(cfg["models"][n])
             if not NO_PROFILE:
                 check_sampling(cfg["models"][n].get("sampling") or {})
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
         except ValueError as e:
             sys.exit(f"error: model '{n}' in {a.config}: {e}")
+    public = [(n, cfg["models"][n]) for n in names if cfg["models"][n].get("endpoint") and remote_needs_consent(cfg["models"][n]["endpoint"])]
+    if public:      # consent before any request: prompts leave this machine
+        if not a.allow_remote:
+            sys.exit("error: " + remote_notice(public, tests) + "  Pass --allow-remote to run it.")
+        print(remote_notice(public, tests), flush=True)
     os.makedirs(RESULTS, exist_ok=True)
     # Rerun prompt: every question is asked here, before the first model loads, so the run is unattended afterwards.
     rerun = a.rerun or ("ask" if sys.stdin and sys.stdin.isatty() and sys.stdout.isatty() else "always")
