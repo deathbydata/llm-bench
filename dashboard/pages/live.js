@@ -120,17 +120,19 @@
       return out;
     }
     const GL = { first: '|◀', prevturn: '◀◀', back: '◀', play: '▶', pause: '⏸', fwd: '▶', nextturn: '▶▶', live: '▶|' };
-    const ctl = (act, label, title, text) => h('button', { class: 'btn', type: 'button', 'data-act': act, 'aria-label': label, title, on: { click: () => ops[act]() } }, text);
+    const dat = (el, k, v) => { el.setAttribute('data-' + k, v); return el; };      // h() only allows a fixed attribute list
+    const ctl = (act, label, title, text) => dat(h('button', { class: 'btn', type: 'button', 'aria-label': label, title, on: { click: () => ops[act]() } }, text), 'act', act);
     const behind = h('span', { class: 'pb-behind' }), liveTxt = h('span', {}, GL.live);
     const btns = {
       first: ctl('first', 'First event', 'First event (Home)', GL.first), prevturn: ctl('prevturn', 'Previous turn', 'Previous turn (Shift+Left)', GL.prevturn),
       back: ctl('back', 'Step back one event', 'Step back one event (Left)', GL.back), play: ctl('play', 'Play', 'Play (Space)', GL.play),
       fwd: ctl('fwd', 'Step forward one event', 'Step forward one event (Right)', GL.fwd), nextturn: ctl('nextturn', 'Next turn', 'Next turn (Shift+Right)', GL.nextturn),
       live: ctl('live', 'Go live', 'Go live (End or L)', [liveTxt, behind]) };
-    const speeds = [1, 2, 4, 8].map((s, i) => h('button', { class: 'btn', type: 'button', 'data-speed': String(s), 'aria-label': 'Speed ' + s + 'x', title: 'Speed ' + s + 'x (key ' + (i + 1) + ')', on: { click: () => setSpeed(s) } }, s + '×'));
+    const speeds = [1, 2, 4, 8].map((s, i) => dat(h('button', { class: 'btn', type: 'button', 'aria-label': 'Speed ' + s + 'x', title: 'Speed ' + s + 'x (key ' + (i + 1) + ')', on: { click: () => setSpeed(s) } }, s + '×'), 'speed', String(s)));
     const pbState = h('span', { class: 'badge pb-state' }), pbPos = h('span', { class: 'pb-pos' });
     const fill = h('div', { class: 'pb-fill' }), thumb = h('div', { class: 'pb-thumb' });
-    const track = h('div', { class: 'pb-track', role: 'slider', tabindex: '0', 'aria-label': 'Playhead: position in the recording, one step per event', 'aria-valuemin': '0', 'aria-valuemax': '0', 'aria-valuenow': '0', 'aria-valuetext': '' }, fill, thumb);
+    const track = h('div', { class: 'pb-track', role: 'slider', tabindex: '0', 'aria-label': 'Playhead: position in the recording, one step per event' }, fill, thumb);
+    track.setAttribute('aria-valuemin', '0');
     const bar = h('div', { class: 'pbar', role: 'group', 'aria-label': 'Playback controls' },
       h('div', { class: 'pb-row' }, pbState, h('span', { class: 'pb-btns' }, btns.first, btns.prevturn, btns.back, btns.play, btns.fwd, btns.nextturn, btns.live), h('span', { class: 'pb-seg', role: 'group', 'aria-label': 'Playback speed' }, speeds), pbPos), track);
     function reindex(f) {
