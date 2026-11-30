@@ -376,6 +376,7 @@ def _hold_check():
         sec = time.time() - t0
         HOLD["held"][m] = HOLD["held"].get(m, 0.0) + sec
         HOLD["total"] += sec
+        HOLD["req"] = HOLD.get("req", 0.0) + sec
         p = (label or "").split()
         if m == "scanplus" and len(p) > 1 and p[0] == "scanplus" and p[1][1:].isdigit():
             HOLD["parts"][int(p[1][1:])] = HOLD["parts"].get(int(p[1][1:]), 0.0) + sec
@@ -407,11 +408,13 @@ def _hold_adjust(sname, res, snap):
 # final answer now.  The request the loop was about to send becomes that module's forced final (its messages plus the
 # module's forced-final text, no tools, the forced-final cap) and a reply with tool calls anyway has them stripped, so the
 # loop ends and is scored as usual.  The file holds {"t", "by", "module"} and acts only while that module runs; a file
-# naming another module, or unreadable, is deleted.  Only with a recording (HOLD_PATH set): otherwise nothing changes.
+# naming another module is deleted; an unreadable, empty or half-written one is left and read again at the next check.
+# Only with a recording (HOLD_PATH set): otherwise nothing changes.
 ENDTEST_FORCE = ("Stop now. Do not call any more tools. Reply with ONLY your final answer in the required format, "
                  "using what you have found so far.")
 SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n it was ended at; pending: forced final decided
-       "skip": None, "skipped": set(), "cases": {}, "checks": {}}  # at record time; killed: the module force-ended (.kill)
+       "skip": None, "skipped": set(), "cases": {}, "checks": {}, "labels": {}}  # at record time; killed: the module force-ended (.kill)
+# labels: module -> the labels of its end_test events (scanplus: one per level), for _endtest_counts.
 # One-shot modules (End test, mode skip_rest): from the end on, each request is recorded but answered at once with an empty
 # reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
 # module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
@@ -427,34 +430,58 @@ def _sig_drop(path):
     except OSError:
         pass
 
+def _sig_parse(path):
+    """(found, dict) of a signal file, as the harness and signal_for() read it: (False, None) when missing; (True, None)
+    when unreadable, empty, half-written or not a JSON object; else (True, the dict).  Never deletes, never raises."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.loads(f.readline())
+    except FileNotFoundError:
+        return False, None
+    except Exception:
+        return True, None
+    return True, (d if isinstance(d, dict) else None)
+
 def _sig_who(ext):
     """(path, module the file names) of <id><ext>; (None, None) with no recording or no file; module '' = unreadable."""
     path = _sig_path(ext)
     if path is None or not os.path.exists(path):
         return None, None
-    try:
-        with open(path, encoding="utf-8") as f:
-            d = json.loads(f.readline())
-        return path, (str(d.get("module") or "") if isinstance(d, dict) else "")
-    except FileNotFoundError:
+    found, d = _sig_parse(path)
+    if not found:
         return None, None
-    except Exception:
-        return path, ""
+    return path, (str(d.get("module") or "") if d is not None else "")
 
 def _sig_named(ext, m):
-    """True when <id><ext> names module m; a file naming another module, or unreadable, is deleted."""
+    """True when <id><ext> names module m.  A file that parses and names another module is deleted; one that is
+    unreadable, empty or half-written (or names no module) is left in place and read again at the next check."""
     path, who = _sig_who(ext)
-    if path is None:
+    if path is None or not who:
         return False
     if not m or who != m:
         _sig_drop(path)
         return False
     return True
 
+def signal_for(results_dir, recording_id, kind):
+    """The parsed signal file <results_dir>/live/<recording_id>.<kind> (kind 'hold', 'endtest' or 'kill'), read by the
+    harness's own parsing (_sig_parse): None when missing or unreadable; for 'hold' an existing file gives its dict or {}.
+    Never deletes, never raises; a recording id with a path separator (or a drive colon) gives None."""
+    try:
+        rid = str(recording_id)
+        if kind not in ("hold", "endtest", "kill") or not rid or any(c in rid for c in "/\\:") or rid in (".", ".."):
+            return None
+        found, d = _sig_parse(os.path.join(results_dir, "live", f"{rid}.{kind}"))
+        if not found:
+            return None
+        return {} if d is None and kind == "hold" else d
+    except Exception:
+        return None
+
 def _sig_start():
     """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
     global REC
-    SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={})
+    SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={}, labels={})
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -469,6 +496,7 @@ def _sig_module_end(m):
             _sig_drop(path)
     SIG["end"].pop(m, None)
     SIG["cases"].pop(m, None)
+    SIG["labels"].pop(m, None)
     SIG.update(pending=None, skip=None, skipped=set(), checks={})
     if SIG["killed"] == m:
         SIG["killed"] = None
@@ -502,6 +530,7 @@ def _endtest_decide(messages, max_tokens, late=False):
     if first or (m == "scanplus" and len(messages) <= 2):       # scanplus: also each later level's first request
         label = _hold_label() if late else (getattr(REC, "next_label", None) or (f"{m} turn {n}" if m in ("hard", "agent") else f"{m} {n}"))
         REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}))
+        SIG["labels"].setdefault(m, []).append(label)
     text, cap = _endtest_force(m, max_tokens)
     return {"text": text, "max_tokens": cap, "messages": list(messages) + [{"role": "user", "content": text}]}
 
@@ -513,6 +542,7 @@ class _SigRecorder(recorder.Recorder):
         self._sig_inner = inner
 
     def request(self, messages, tools=None, max_tokens=None):
+        HOLD["req"] = 0.0           # held seconds of this request (_hold_check), taken out of its response wall
         m = KEYS.module
         rp = FORK.replays_next(getattr(self, "module", None)) if FORK is not None else None
         if rp is not None:      # a fork's replayed request: no end test decided or recorded here; the first live request decides
@@ -536,6 +566,9 @@ class _SigRecorder(recorder.Recorder):
         return self._sig_inner.request(messages, tools, max_tokens)
 
     def response(self, rid, resp, wall):
+        h, HOLD["req"] = HOLD.get("req") or 0.0, 0.0
+        if h > 0 and isinstance(wall, (int, float)):
+            wall = max(0.0, wall - h)       # chat() timed the hold too; the release event has held_s
         out = self._sig_inner.response(rid, resp, wall)
         if rid in SIG["skipped"]:
             SIG["skipped"].discard(rid)
@@ -617,6 +650,57 @@ def _endtest_oneshot(m, res, store):
             res[f"{m}_s"] = secs
     res.update({f"{m}_ended_by_user": True, f"{m}_ended_at": len(done), f"{m}_cases_planned": len(cases)})
     return res
+
+def _endtest_counts(sname, res, at, labels):
+    """run_modules, after End test ended multi-turn module sname at request `at` (labels: its end_test labels): the request
+    sent as the forced final went through the loop as a turn with an own final answer.  Count it as the module's own forced
+    final at the turn cap does: not a turn, <module>_forced_final set (hard, scan: when it answered; scanplus: per level)."""
+    num = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    if sname == "hard":
+        t, mx = res.get("hard_turns"), res.get("hard_max_turns") or 0
+        if num(t) and t > 0 and not res.get("hard_forced_final") and (res.get("hard_finished") or at <= mx or t < mx):
+            res["hard_turns"], res["hard_forced_final"] = t - 1, bool(res.get("hard_finished"))
+    elif sname == "scan":
+        t, mx = res.get("scan_turns"), res.get("scan_max_turns") or 0
+        if num(t) and t > 0 and not res.get("scan_partial") and at <= mx:     # at > mx: the end came at its own forced final
+            res["scan_turns"], res["scan_forced_final"] = t - 1, bool(res.get("scan_finished"))
+    elif sname == "scanplus":
+        mx = res.get("scanplus_max_turns") or 0
+        for lab in labels:          # 'scanplus L<n> turn <k>' (run_scanplus); k > mx: that level's own forced final
+            p = str(lab).split()
+            if len(p) != 4 or p[0] != "scanplus" or p[2] != "turn" or not p[1][1:].isdigit() or not p[3].isdigit():
+                continue
+            lv, k = int(p[1][1:]), int(p[3])
+            t = res.get(f"scanplus_l{lv}_turns")
+            if num(t) and t > 0 and k <= mx and not res.get(f"scanplus_l{lv}_partial"):
+                res[f"scanplus_l{lv}_turns"], res[f"scanplus_l{lv}_forced_final"] = t - 1, True
+        lvs = [n for n in range(1, 10) if num(res.get(f"scanplus_l{n}_turns"))]
+        if lvs and "scanplus_turns" in res:
+            res["scanplus_turns"] = sum(res[f"scanplus_l{n}_turns"] for n in lvs)
+        if lvs and "scanplus_forced_finals" in res:
+            res["scanplus_forced_finals"] = sum(1 for n in lvs if res.get(f"scanplus_l{n}_forced_final"))
+    return res
+
+def _hard_file_force_ended(t_mod):
+    """run_modules, after a force-ended hard module: its per-run file (<stamp>_<model>_<ctx>_hard[_r<n>].json, written by
+    test_hard's skip path during this module, so "skipped": true) gets "force_ended": true, written back atomically."""
+    try:
+        fs = [f for f in glob.glob(os.path.join(RESULTS, "*_hard.json")) + glob.glob(os.path.join(RESULTS, "*_hard_r*.json"))
+              if os.path.getmtime(f) >= t_mod - 0.1]
+        if not fs:
+            return
+        path = max(fs, key=os.path.getmtime)
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict) or not d.get("skipped") or "turns" not in d:
+            return
+        d["force_ended"] = True
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, path)
+    except Exception:
+        pass
 
 def _signals(body):
     """http(), before a chat request: an end test (decided as the request was recorded, or now when one came during a
@@ -3328,6 +3412,12 @@ def selftest_endtest():
         chk(len(rq) == 4 and rq[3]["tools"] == [] and rq[3]["max_tokens"] == HARD_FORCE_TOKENS
             and scenario_hard.HARD_FORCE in json.dumps(rq[3]["new_messages"]), f"hard: the recorded request is the one sent: {rq[-1:]}")
         chk(not os.path.exists(os.path.join(live, "e1.endtest")), "hard: .endtest deleted when the module ends")
+        # 1b) the ended row counts its forced final as the module's own at a turn cap of 3 does
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        rc, _ = run([("hard", lambda: test_hard(16384, False, "20260101-000000", "m", 1, max_turns=3))])
+        ks = ("hard_turns", "hard_calls", "hard_invalid", "hard_forced_final", "hard_finished", "hard_prompt_tokens_total")
+        chk([row.get(k) for k in ks] == [rc.get(k) for k in ks], f"hard: ended at 4 = turn cap 3: {[(k, row.get(k), rc.get(k)) for k in ks]}")
         # 2) the forced final's reply carries a tool call: stripped, the loop still ends
         jl = new_run("e2")
         st["tc_forced"], on_send[3] = True, (lambda box: sig(".endtest", "hard", "e2"))
@@ -3338,9 +3428,10 @@ def selftest_endtest():
         # 3) agent, scan, scanplus through chat() and http() with a recording
         for loop, text, rid in (("agent", ENDTEST_FORCE, "a1"), ("scan", scan_test.SCAN_FORCE, "s1"), ("scanplus", scanplus_test.FORCE, "p1")):
             def plan(level, turn, forced, loop=loop, rid=rid):
+                st["sig"] = (dict(SIG["end"]), {k: list(v) for k, v in SIG["labels"].items()})
                 if level == 1 and turn == 3 and not forced:
                     sig(".endtest", loop, rid)
-            _drive_faults(loop, plan, live=os.path.join(live, rid))
+            _, out = _drive_faults(loop, plan, live=os.path.join(live, rid))
             bs, jl = _drive_faults.bodies, os.path.join(live, rid + ".jsonl")
             fb = [b for b in bs if not b.get("tools")]
             ev = events(jl, ("end_test",))
@@ -3351,6 +3442,18 @@ def selftest_endtest():
                 cap = 3000 if loop == "scan" else bs[2]["max_tokens"]
                 chk(len(bs) == 4 and fb == bs[3:] and forced_ok(bs[3], text, cap) and len(ev) == 1 and ev[0]["request_n"] == 4,
                     f"{loop}: request 4 is the forced final ({len(bs)} requests, {len(fb)} forced, {ev})")
+            if loop != "agent":     # the forced final counted as the module's own at a turn cap of 3 counts it
+                ended, labs = st["sig"]
+                if loop == "scanplus":      # labels as run_scanplus sets them (this driver calls chat() directly)
+                    chk(len(labs.get(loop) or []) == 3, f"scanplus: one end_test label per level: {labs}")
+                    labs = {loop: ["scanplus L1 turn 4", "scanplus L2 turn 1", "scanplus L3 turn 1"]}
+                _endtest_counts(loop, out, ended.get(loop, 0), labs.get(loop) or [])
+                _, cap = _drive_faults(loop, lambda *a: None, max_turns=3)
+                ks = (["scan_turns", "scan_calls", "scan_invalid", "scan_forced_final", "scan_finished"] if loop == "scan" else
+                      ["scanplus_l1_turns", "scanplus_l1_forced_final", "scanplus_forced_finals"])
+                chk([out.get(k) for k in ks] == [cap.get(k) for k in ks] and (loop == "scan" or (out.get("scanplus_turns") == 3
+                    and out.get("scanplus_l2_turns") == 0 and out.get("scanplus_l3_forced_final") is True)),
+                    f"{loop}: ended at 4 = turn cap 3: {[(k, out.get(k), cap.get(k)) for k in ks]} turns {out.get('scanplus_turns')}")
         # 4) a file naming another module is deleted and changes nothing; a stale file is deleted at run start
         jl = new_run("e3")
         on_send[2] = lambda box: sig(".endtest", "agent", "e3")
@@ -3394,6 +3497,20 @@ def selftest_endtest():
         chk(ev[:2] == [("force_end", "hard", None, 3), ("module_end", "hard", "force-ended by user", None)]
             and ev[2][1:3] == ("agent", "ok") and status.get("agent") == "ok" and any(k.startswith("agent_") for k in row)
             and not os.path.exists(os.path.join(live, "k1.kill")), f"kill in flight: events, next module ok: {ev} {status}")
+        with open(os.path.join(d, "20260101-000000_m_16384_hard.json"), encoding="utf-8") as f:
+            hj = json.load(f)
+        chk(hj.get("force_ended") is True and hj.get("skipped") is True and "turns" in hj and "result" in hj,
+            f"kill in flight: the hard file is marked force_ended, the rest kept: {sorted(hj)}")
+        # 6b) an empty .kill (a writer not done yet) is left in place, no effect; rewritten naming hard, it force-ends hard
+        jl = new_run("k3")
+        on_send[2] = lambda box: open(os.path.join(live, "k3.kill"), "w").close()
+        def kill_rewrite(box):
+            st["k3_kept"] = os.path.exists(os.path.join(live, "k3.kill"))
+            sig(".kill", "hard", "k3")
+        on_send[3] = kill_rewrite
+        row, status = run([hard])
+        chk(st.get("k3_kept") is True and status.get("hard") == "force-ended by user" and len(sent) == 3,
+            f"empty .kill kept, no effect; rewritten, force-ended: kept {st.get('k3_kept')} {status} {len(sent)} requests")
         # 7) one-shot module (tools), .kill between requests
         jl = new_run("k2")
         def fake_tools():
@@ -3485,6 +3602,24 @@ def selftest_endtest():
         chk(len(sent) == 1 and status.get("prefill") == "ok" and [e.get("frac") for e in row.get("prefill") or []] == [0.25]
             and row.get("prefill_ended_at") == 1 and row.get("prefill_cases_planned") == 3, f"prefill ended after depth 1: {len(sent)} {row}")
         chk({"gen_ended_by_user", "prefill_ended_at", "tools_cases_planned", "xss_ended_at"} <= set(HIST_COLS), "history.csv has the one-shot ended columns")
+        want = ([f"{m}_force_ended" for m in HOLD_MODULES + ENDTEST_ONESHOT] + [f"{m}_held_s" for m in HOLD_MODULES]
+                + [f"{m}_{k}" for m in HOLD_MODULES + ENDTEST_ONESHOT for k in ("ended_by_user", "ended_at")]
+                + [f"{m}_cases_planned" for m in ENDTEST_ONESHOT])
+        chk(not [k for k in want if k not in HIST_COLS], f"history.csv misses {[k for k in want if k not in HIST_COLS]}")
+        # 10) signal_for reads files as the dashboard writes them (UTF-8, one JSON line, CRLF, temp name + os.replace)
+        sw, got = {"t": 1.0, "by": "dashboard", "module": "hard"}, {}
+        for kind in ("hold", "endtest", "kill"):
+            tmp = os.path.join(live, f"sf.{kind}.tmp")
+            with open(tmp, "wb") as f:
+                f.write(json.dumps(sw).encode("utf-8") + b"\r\n")
+            os.replace(tmp, os.path.join(live, f"sf.{kind}"))
+            got[kind] = signal_for(d, "sf", kind)
+        chk(got == {k: sw for k in ("hold", "endtest", "kill")} and os.path.exists(os.path.join(live, "sf.kill")), f"signal_for: dashboard files: {got}")
+        open(os.path.join(live, "sf.kill"), "w").close()
+        open(os.path.join(live, "sf.hold"), "w").close()
+        chk(signal_for(d, "sf", "kill") is None and signal_for(d, "sf", "hold") == {} and signal_for(d, "nope", "endtest") is None
+            and signal_for(d, "../live/sf", "hold") is None and signal_for(d, "sf", "other") is None
+            and os.path.exists(os.path.join(live, "sf.kill")), "signal_for: unreadable None (hold {}), missing None, separator None, never deletes")
         chk({"hard_force_ended", "tools_force_ended", "juiceshop_force_ended"} <= set(HIST_COLS), "history.csv has the force-ended columns")
         chk({"agent_ended_by_user", "hard_ended_at", "scan_ended_at", "scanplus_ended_by_user"} <= set(HIST_COLS), "history.csv has the ended columns")
     except Exception as e:
@@ -3572,6 +3707,8 @@ def selftest_hold():
         on_send[2] = make_hold
         row1, wall1, st1 = hard_run()
         chk(json.dumps(sent) == base, "held run: request bodies identical to the unheld run")
+        rs = events(jl, ("response",))
+        chk(len(rs) == len(sent) and max(e["wall_s"] for e in rs) < 0.5, f"held run: response wall_s leaves the hold out: {[e['wall_s'] for e in rs]}")
         chk(len(times) >= 3 and times[2] - times[1] >= 0.9, f"held run: request 3 waits for the file to go: {[round(t - times[0], 2) for t in times]}")
         ev = events(jl)
         chk(len(ev) == 2 and ev[0]["ev"] == "hold" and ev[0]["module"] == "hard" and ev[0]["request_n"] == 3 and ev[0]["label"] == "hard turn 3"
@@ -4580,6 +4717,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res = _endtest_oneshot(sname, res, store)
             elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
                 res[f"{sname}_ended_by_user"], res[f"{sname}_ended_at"] = True, SIG["end"][sname]
+                _endtest_counts(sname, res, SIG["end"][sname], SIG["labels"].get(sname) or [])
             status[sname] = "ok"
             if "hard_error" in res:
                 errs.append(res.pop("hard_error"))      # already reads "hard turn N: POST /path: ..."
@@ -4599,6 +4737,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             if SIG["killed"] == sname:      # Force end: no score, like a skip, with its own status and row flag
                 status[sname] = "force-ended by user"
                 row[f"{sname}_force_ended"] = True
+                if sname == "hard":     # its per-run file says "skipped": mark it force-ended
+                    _hard_file_force_ended(t_mod)
                 note(f"{sname}: force-ended by user after {viz.mmss(time.time() - t_mod)}")
             else:
                 status[sname] = "skipped by user"
@@ -4962,6 +5102,7 @@ HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "f
 HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in ("ended_by_user", "ended_at")]
 HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
 HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
+HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
