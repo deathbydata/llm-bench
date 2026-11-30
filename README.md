@@ -39,7 +39,7 @@ Add `--control` to the dashboard command to launch and queue runs from the brows
 | [Run control](docs/run-control.md) | The run queue, hold / end test / force end, and forking a run with an edited system prompt. |
 | [Developing](docs/developing.md) | Where the build process, self-tests and branches live. |
 
-The dashboard also shows this README and the guides: press the "Docs" button at the bottom left.
+The dashboard also shows this README and the guides: press the "Docs" button in the sidebar footer.
 
 ## Developing and changes
 Contributors start with `CLAUDE.md` and [Developing](docs/developing.md). Every user-visible change is listed in `CHANGELOG.md`; the current version is in `VERSION`. If something here disagrees with the changelog, the changelog is newer and probably right.

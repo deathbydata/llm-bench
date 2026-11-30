@@ -78,7 +78,7 @@ Each model entry may carry its own recommended settings; both fields are optiona
 - The prefix costs context: the prefill and hard modules size their prompts without it, so keep it short.
 
 ## Config editor page
-CONTROL > Config editor edits the models configuration from the browser, so you do not have to open `models.json` in a text editor and count braces.
+CONTROL > Config editor edits the models configuration from the browser, so you do not have to open `models.json` in a text editor and count braces. It needs the dashboard started with `--control`: without it the page shows "Control is off" and the editor routes answer 404.
 
 - Entries are grouped by model file.
 - Server arguments are shown as flag/value rows beside the base arguments, with a preview of the effective command.

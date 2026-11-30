@@ -5,7 +5,7 @@ This guide covers the web dashboard: starting it, every page, the tables, deleti
 ## Start the dashboard
 `run-dashboard.cmd` serves the results dashboard on http://127.0.0.1:8765/ (`--port`, `--open`, `--results`, `--selftest`; loopback only). Without `--control` it is read-only. The controls (Launch, Queue, Tune, Config editor, delete runs) need `run-dashboard.cmd --control`.
 
-Left navigation (collapsible): OBSERVE = Live monitor (follows the newest active run, polls every 2 s), Request inspector (prompt, response, and why a request scored the way it did), Runs; EVALUATE = Compare, Over time, Configurations, Model performance, Leaderboard; CONTROL = Launch, Queue, Config editor, Tune, Query builder, Changelog. One file per page in `dashboard/pages/` registers itself with the router in `dashboard/app.js`.
+Left navigation (collapsible): OBSERVE = Live monitor (follows the newest active run, polls every 2 s), Request inspector (prompt, response, and why a request scored the way it did), Runs; EVALUATE = Model performance, Leaderboard, Compare, Over time, Configurations; CONTROL = Launch, Queue, Config editor, Tune, Query builder, Changelog. Docs and About sit in the footer below the three groups. One file per page in `dashboard/pages/` registers itself with the router in `dashboard/app.js`.
 
 ## Live recording
 Every run appends `results/live/<stamp>_<model>_<ctx>.jsonl` (JSON Lines, `"v": 1` on the first line; one event per line: run_start, module_start/end, request, response, tool_result, score, problem, run_end; flushed per line; see `recorder.py`). `--no-record` turns it off; `--demo-viz` writes a demo file (model `demo-model`).
@@ -61,7 +61,10 @@ One scorecard per configuration. A configuration is model + context + configurat
 ## About, Changelog and Docs
 - The sidebar footer has an About button showing the version; the dialog shows version, commit and branch. The commit shown is read when the dashboard starts.
 - CONTROL > Changelog renders `CHANGELOG.md`.
-- A "Docs" button at the bottom left of the dashboard shows the README and these guides. A Rendered / Raw markdown switch shows either the formatted page or the source text.
+- The Docs button in the sidebar footer, above About, opens the Docs page. A list on the left holds the README first, then each guide in `docs/` by file name, titled by its first heading; the bar above the text shows the file path.
+- Rendered / Raw switch the view between the formatted page and the source text; the choice is remembered in the browser. Copy appears in Raw view and copies the whole file.
+- Rendered documents with more than one `##` heading start with an "On this page" list that scrolls to each section.
+- Links to other guides open in the Docs page (with their `#anchor`), `#anchor` links scroll within the page, http(s) links open in a new tab, and any other link is shown as plain text.
 
 ## Delete runs (Runs page; needs `--control`)
 A run is one row of a `results/<stamp>.json` file (one file holds every model / context / repeat of one call). What belongs to it: that row, its live recording (`results/live/<stamp>_<model>_<ctx>[_rN].jsonl`), and the files named `<stamp>_<model>_<ctx>` (server `.log`, `_hard.json`, `_hard.txt`, `_sast.json`, `_scanplus.txt`, `_juiceshop.txt`), which every repeat of that model and context in the same call shares.
