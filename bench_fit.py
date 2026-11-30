@@ -1465,7 +1465,7 @@ def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring."""
     return {"gen": [test_gen, chat, GEN_PROMPTS],
             "prefill": [test_prefill, make_log_line, n_tokens, chat, SEED],
-            "tools": [test_tools, parse_args, chat, TOOLS, TOOL_CASES],
+            "tools": [test_tools, build_scenario, MockTools, parse_args, chat, TOOLS, TOOL_CASES],
             "agent": [test_agent, build_scenario, MockTools, extract_json, parse_args, chat, TOOLS, AGENT_SYSTEM,
                       AGENT_USER, AGENT_EXPECT, CANARY_IP, SEED],
             "hard": [test_hard, parse_args, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
