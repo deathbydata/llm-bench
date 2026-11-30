@@ -346,7 +346,6 @@ table.board .lb-score b { text-align: right; color: var(--bright); }
 table.board .opt { display: none; } .lb-time table.board .o-time, .lb-turns table.board .o-turns, .lb-tokens table.board .o-tokens { display: table-cell; }
 
 /* ---- shared table helper: column resize grip, drag-to-reorder feedback, the per-table reset link */
-th { position: sticky; }
 .col-grip { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; touch-action: none; }
 .col-grip:hover, .col-grip.on { background: var(--border-2); }
 th.col-move { opacity: .55; }
