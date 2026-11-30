@@ -75,3 +75,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,params-sync,allow-remote-fix,fix,sonnet,54095,8,ok,undo a brief error: consent flag must not come from the translator
 2026-11-30,hold-fork,fix-signal-findings,fix,opus,135820,25,ok,eight small points in one unit
 2026-11-30,hold-fork,readme,docs,sonnet,54923,5,ok,
+2026-12-01,hold-fork,merge,docs,haiku,50279,8,redo,stopped at the no-llama-server step; main session finished the merge
+2026-12-01,live-edit,live-beta-controls,page,sonnet,58447,15,ok,"beta, unchecked by user decision"

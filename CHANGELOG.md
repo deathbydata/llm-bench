@@ -6,6 +6,9 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+### Added (beta, not yet independently checked)
+- Live monitor: a playback bar (pause the view, step, scrub, replay at 1x to 8x, LIVE / REPLAY / ENDED) and a RUN CONTROLS strip with Hold run / Release, End test (ends the current test and scores what exists) and Force end (aborts the current test, not scored). Routes: `POST /api/control/hold`, `/release`, `/end-test`, `/force-end`.
+
 ## 0.5.0 - 2026-11-30
 
 ### Added
