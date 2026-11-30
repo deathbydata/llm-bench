@@ -125,6 +125,21 @@
         const el = document.getElementById('qmod'); if (el) el.textContent = cur || '-';
       } catch (e) { /* the live feed is optional */ }
     }
+    let resT = 0, calls = [], runRows = [];
+    async function loadResults() {          // calls and runs, at most every 10 s, only while Finished has items with a call_id
+      if (!(q.items || []).some((i) => i.call_id && FINISHED.includes(i.state)) || Date.now() - resT < 10000) return;
+      resT = Date.now();
+      try { calls = (await B.getJSON('/api/calls')).calls || []; } catch (e) { /* optional */ }
+      try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
+    }
+    function resultCell(it) {               // run detail links for the result files the item's call wrote
+      if (!it.call_id) return '-';
+      const c = calls.find((x) => x.id === it.call_id);
+      const stamps = (c && c.end && c.end.stamps) || [];
+      const rs = runRows.filter((r) => stamps.some((st) => String(r.id).startsWith(st) || String(r.file || '').includes(st)));
+      if (!rs.length) return h('span', { class: 'dim', title: it.state === 'cancelled' ? 'cancelled before a result was written' : 'no result file for this call' }, 'no result');
+      return rs.map((r) => h('button', { class: 'link', type: 'button', title: r.id, on: { click: () => go('detail', { run: r.id }) } }, rs.length === 1 ? 'run detail' : r.model + ' ' + r.ctx));
+    }
     function paintRunning() {
       const it = q.current && (q.items || []).find((i) => i.id === q.current);
       tickEl = null;
@@ -186,15 +201,15 @@
           h('td', {}, when(it.started_t)), h('td', {}, when(it.ended_t)), h('td', {}, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'), h('td', {}, it.attempts > 1 ? String(it.attempts) : ''),
           h('td', {}, it.note ? clamp(it.note) : ''),
           h('td', {}, it.argv ? h('code', { title: it.argv.join(' ') }, argText(it.argv)) : h('span', { class: 'dim' }, HIDDEN)),
-          h('td', {}, it.call_id ? open : '-'),
+          h('td', {}, it.call_id ? open : '-'), h('td', { class: 'qres' }, resultCell(it)),
           h('td', {}, btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link')));
       });
-      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Ended', 'Duration', 'Attempts', 'Note', 'Command', 'Run', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing finished yet'),
+      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Ended', 'Duration', 'Attempts', 'Note', 'Command', 'Run', 'Result', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing finished yet'),
         keep ? h('div', { class: 'dim qcap' }, 'showing the last ' + keep + '; older items are dropped') : '');
     }
     function paint(force) {
       if (!q) return;
-      const s = JSON.stringify([q, info && info.control, live.map((x) => x.id), Math.floor(nowS() / 5)]);
+      const s = JSON.stringify([q, info && info.control, live.map((x) => x.id), Math.floor(nowS() / 5), calls.length, runRows.length]);
       if (!force && s === sig) return;
       if (!force && editId) return;      // do not wipe an inline edit
       sig = s; paintStatus(); paintRunning(); paintWaiting(); paintFinished(); fillSettings(false); roWrap();
@@ -211,6 +226,7 @@
             liveT = Date.now();
             try { live = (await B.getJSON('/api/live')).files || []; } catch (e) { /* no recordings */ }
           }
+          await loadResults();
           paint(false);
         }
         else msg.textContent = r.j.error || ('HTTP ' + r.status);
