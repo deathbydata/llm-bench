@@ -232,7 +232,7 @@ def main():
                  hard_approx=True, hard_approx_note="replayed from digest", hard_score_original=3, gen_tps=30.0)
         json.dump({"meta": {}, "rows": [rem, apx]}, open(os.path.join(res, "20260104-100000.json"), "w"))
         bad = lambda t: "undefined" in t or "NaN" in t
-        goto(base + "/#tab=runs", "document.querySelectorAll('#main table tbody tr').length >= 5")
+        goto(base + "/#tab=runs", "/REMOTE/.test(document.querySelector('#main').innerText)")
         t = text()
         ok("REMOTE" in t and "APPROX" in t and "EST. SPEED" in t and not bad(t), "runs page: REMOTE, APPROX and EST. SPEED badges; no undefined/NaN")
         goto(base + "/#tab=detail&run=20260104-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
