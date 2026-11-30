@@ -18,7 +18,6 @@
     norec: { label: 'no record', args: ['--no-record'] },
     nocan: { label: 'no canaries', args: ['--hard-no-canary'] },
     fjson: { label: 'force json', args: ['--force-json'] },
-    remote: { label: 'allow remote', args: ['--allow-remote'] },
     seed: { label: 'seed offset', num: 0, min: 0, whole: true, flag: '--seed-offset' },
     sendr: { label: 'send reasoning', args: ['--send-reasoning'] },
     nprof: { label: 'no profile', args: ['--no-profile'] },

@@ -63,7 +63,6 @@ def translate(text, models, tests, aliases):
     # (before the skip trigger, so "without canaries" is not read as "without <test>")
     nocan = bool(eat(r"\b(?:no|without)\s+(?:the\s+)?(?:planted\s+)?(?:canar(?:y|ies)|injections?)\b|\bcanary[ -]free\b"))
     fjson = bool(eat(r"\b(?:forc(?:e|ed|ing)|constrained|strict)[ -]json\b|\bjson[ -]schema\b|\bvalid json only\b"))
-    remote = bool(eat(r"\ballow(?:ed|ing)?[ -]remote\b|\bremote(?:ly)?[ -]allowed\b|\bhosted\b|\b(?:via|over)\s+(?:the\s+)?api\b"))
     seed = None
     for m in eat(r"\bseed[ -]offset\s*(?:of|by|=|:)?\s*\+?(\d+)|\bseed\s*\+\s*(\d+)|\boffset\s+(?:the\s+)?seed\s+by\s+\+?(\d+)"):
         seed = m.group(1) or m.group(2) or m.group(3)
@@ -188,8 +187,6 @@ def translate(text, models, tests, aliases):
         args.append("--hard-no-canary"); und.append("hard test without canaries")
     if fjson:
         args.append("--force-json"); und.append("force JSON answers")
-    if remote:
-        args.append("--allow-remote"); und.append("hosted models allowed")
     if rerun:
         args += ["--rerun", rerun]; und.append("rerun " + rerun)
     if norec:
@@ -268,11 +265,6 @@ TABLE = [
     ("strict json sqli", ["--tests", "sqli", "--force-json"]),
     ("sqli valid json only", ["--tests", "sqli", "--force-json"]),
     ("xss json", ["--tests", "xss"]),
-    ("stagai gen allow remote", ["--models", "stagai", "--tests", "gen", "--allow-remote"]),
-    ("hosted stagai gen", ["--models", "stagai", "--tests", "gen", "--allow-remote"]),
-    ("gen remote allowed", ["--tests", "gen", "--allow-remote"]),
-    ("gen via api", ["--tests", "gen", "--allow-remote"]),
-    ("gen over the api", ["--tests", "gen", "--allow-remote"]),
     ("remote gen", ["--tests", "gen"]),
     ("hard seed offset 3", ["--tests", "hard", "--seed-offset", "3"]),
     ("gen seed +3", ["--tests", "gen", "--seed-offset", "3"]),
@@ -309,11 +301,14 @@ def selftest():
     # copied from ALLOWED_FLAGS in dashboard.py: a flag the translator emits that the dashboard would refuse is a bug here
     allowed = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-               "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
+               "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning",
                "--force-json", "--hard-no-canary"}
     emitted = {a for t, _w in TABLE for a in tr(t)["args"] if a.startswith("--")}
     chk(emitted <= allowed, f"every emitted flag is one the dashboard accepts: {sorted(emitted - allowed)}")
-    chk({"--hard-no-canary", "--force-json", "--allow-remote", "--seed-offset"} <= emitted, "new flags are produced by the table")
+    chk({"--hard-no-canary", "--force-json", "--seed-offset"} <= emitted, "new flags are produced by the table")
+    never = ["run gen on qwen36 allow remote", "hosted model gen via api", "tools over the api with remote allowed", "stagai gen allow remote", "gen remote allowed", "gen --allow-remote on qwen36 please"]
+    chk(all("--allow-remote" not in tr(t)["args"] for t in never), "consent words never produce --allow-remote")
+    chk(not any("--allow-remote" in tr(t)["args"] for t, _w in TABLE), "no TABLE row produces --allow-remote")
     print("nl2cmd selftest", "FAILED" if fails else "OK", f"({len(TABLE)} phrases)")
     return fails
 
