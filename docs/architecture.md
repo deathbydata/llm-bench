@@ -191,6 +191,18 @@ Each stage lands as one merge, leaves every command working, and has its own acc
 | 5 | Request hooks. Test modules as plug-ins with a registry. | harness session | fingerprint dump identical; a new dummy module added by one folder in a test |
 | 6 | Harness adapter interface. | harness session | built-in harness results identical to stage 5 |
 
+### Queued before stage 1
+
+Small dashboard items that land before the refactor starts, so the refactor moves finished code:
+
+| Item | What | State |
+|---|---|---|
+| Speed fix | Stop re-scanning the recordings folder per row; cache derived answers. | merged 2026-12-01 |
+| Speed fix, follow-up | A recording that is still being written counts as a data change, so cached answers are thrown away between events during a run. Key the cache on what the answer actually reads (result files, scoring file, the names of recordings), not on the size of a growing recording. | queued |
+| Lazy loading | Long pages draw a first batch and add more on scroll; heavy sections build on first view. | queued |
+
+Not queued, with a trigger: a SQLite index built from the result and recording files (a derived copy that can be rebuilt at any time, never the source of truth). Worth doing when the runs list passes about 1 MB or queries across recordings get slow. At today's size the cost was folder scans, not the absence of a database.
+
 Conditions for stage 4, from the harness side:
 
 - It lands in one merge with the queue empty or paused. Every run imports the engine fresh, so a half-moved engine breaks the next run.
