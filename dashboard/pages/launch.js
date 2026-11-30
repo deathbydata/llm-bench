@@ -71,6 +71,7 @@
     // are refilled from the command whenever it changes, so typing a flag by hand and using a field are the same thing.
     const pIn = new Map(B.SAMPLING.map(([, label, flag, min, max, step]) => [flag, h('input', { type: 'number', min, max, step, 'aria-label': label })]));
     const noProf = h('input', { type: 'checkbox', id: 'noprofile' });
+    const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
     const remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
     const allowBox = h('input', { type: 'checkbox', id: 'allowremote' }), consentBox = h('div', { class: 'note' }, remoteNotice, h('label', { class: 'inline', for: 'allowremote' }, allowBox, ' I confirm: send to this hosted endpoint'));
@@ -120,6 +121,10 @@
         el.placeholder = typeof prof[key] === 'number' ? 'profile: ' + prof[key] : !off && names.length !== 1 ? 'per model' : key === 'temperature' ? 'default 0' : 'not sent';
       }
       if (document.activeElement !== noProf) noProf.checked = off;
+      if (document.activeElement !== forceJson) forceJson.checked = args.includes('--force-json');
+      const tv = flagValue(args, '--tests'), noHard = tv !== '' && !tv.split(',').includes('hard');
+      if (noHard && args.includes('--hard-no-canary')) cmd.value = toCmd(setFlag(args, '--hard-no-canary', false));
+      hardNoCan.disabled = noHard; if (document.activeElement !== hardNoCan) hardNoCan.checked = !noHard && args.includes('--hard-no-canary');
       const st = m ? B.samplingText(m.sampling) : '', px = m && m.system_prefix || '';
       profNote.textContent = off ? 'Model profiles are ignored for this run (--no-profile): only the values set here are sent; temperature defaults to 0.'
         : names.length !== 1 ? 'An empty field uses each model\'s own profile (edit it on the Configurations page), else the default: temperature 0, the others not sent. Name exactly one model to see its profile here.'
@@ -130,6 +135,8 @@
       profPrefix.hidden = off || !px;
     }
     for (const [flag, el] of pIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
+    forceJson.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--force-json', forceJson.checked)); refreshButtons(); });
+    hardNoCan.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--hard-no-canary', hardNoCan.checked)); refreshButtons(); });
     noProf.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-profile', noProf.checked)); refreshButtons(); });
 
     const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
@@ -224,7 +231,12 @@
         h('div', { class: 'label' }, 'models'), modelChips, h('div', { class: 'label' }, 'tests'), testChips,
         h('div', { class: 'label' }, 'parameters (a field writes its flag into the command; empty = model profile, else default)'),
         h('div', { class: 'params' }, B.SAMPLING.map(([, label, flag]) => h('label', {}, label, pIn.get(flag))),
-          h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, remoteNote, profPrefix,
+          h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')),
+        h('div', { class: 'params' },
+          h('label', { class: 'inline', for: 'forcejson', title: 'sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration' }, forceJson, ' Force JSON answers (--force-json)'),
+          h('label', { class: 'inline', for: 'hardnocanary', title: 'needs the hard test' }, hardNoCan, ' Hard test without canaries (--hard-no-canary)')),
+        h('div', { class: 'hint' }, 'Force JSON: sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration. No canaries: needs the hard test.'),
+        profNote, remoteNote, profPrefix,
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
           run, queueBtn, frontBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
