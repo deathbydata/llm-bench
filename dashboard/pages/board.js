@@ -5,7 +5,7 @@
    Below the ranking: who leads each individual test (per module, and per case of the chosen module). */
 (function (B) {
   const { h, S, go, getJSON, onLeave, fmtDur, trunc } = B;
-  const DEF = { by: 'total', unit: 'config', time: false, turns: false, tokens: false };
+  const DEF = { by: 'total', unit: 'config', time: false, turns: false, tokens: false, strict: false };
   const st = Object.assign({}, DEF);
   try { const o = JSON.parse(localStorage.getItem('board') || '{}'); for (const k in DEF) if (typeof o[k] === typeof DEF[k]) st[k] = o[k]; } catch (e) { /* ignore */ }
   const save = () => { try { localStorage.setItem('board', JSON.stringify(st)); } catch (e) { /* ignore */ } };
@@ -21,7 +21,7 @@
     const kind = () => st.by.split(':')[0], module = () => (['m', 'c'].includes(kind()) ? st.by.split(':')[1] : '');
     function load() {
       const my = ++token;
-      getJSON('/api/leaderboard?by=' + encodeURIComponent(st.by) + '&unit=' + st.unit).then((d) => { if (my !== token) return; data = d; err = ''; paintBar(); paint(); })
+      getJSON('/api/leaderboard?by=' + encodeURIComponent(st.by) + '&unit=' + st.unit + (st.strict ? '&strict=1' : '')).then((d) => { if (my !== token) return; data = d; err = ''; paintBar(); paint(); })
         .catch((e) => { if (my !== token) return; if (st.by !== 'total') { set({ by: 'total' }); load(); return; } err = String(e && e.message || e); paint(); });
     }
     const rankBy = (by) => { set({ by }); paintBar(); load(); };
@@ -39,7 +39,9 @@
         h('label', {}, 'Rank', h('select', { 'aria-label': 'what is ranked', on: { change: (e) => { set({ unit: e.target.value }); load(); } } }, h('option', { value: 'config', selected: st.unit === 'config' }, 'configurations, by mean score'),
           h('option', { value: 'run', selected: st.unit === 'run' }, 'single runs'))),
         h('div', {}, h('div', { class: 'meta' }, 'Optional columns'), h('div', { class: 'row' }, opt('time', 'time to test', 'seconds the test took (the whole run for the total)'), opt('turns', 'turns', 'requests made'),
-          opt('tokens', 'tokens', 'generated tokens, and prompt tokens processed (summed over requests)')))));
+          opt('tokens', 'tokens', 'generated tokens, and prompt tokens processed (summed over requests)')),
+          h('label', { class: 'inline', title: 'off: one list ranks everything and marks entries from another test version; on: separate lists per test version' },
+            h('input', { type: 'checkbox', checked: st.strict, id: 'lb-strict', on: { change: (e) => { set({ strict: e.target.checked }); load(); } } }), 'strict: only rank results from the same test versions'))));
     }
     function table(g, speed) {
       const isCase = kind() === 'c';
@@ -51,7 +53,8 @@
           h('td', { class: 'wrap' }, h('button', { class: 'link', type: 'button', title: st.unit === 'run' ? 'open this run' : 'open its scorecard on the Model performance page',
             on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
             h('span', { class: 'sub' }, (e.settings || 'settings not recorded') + (e.config_fp ? '  [' + e.config_fp.slice(0, 7) + ']' : '') + (st.unit === 'run' ? '  ' + String(e.time || '').replace('T', ' ') : '')),
-            e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null),
+            e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null,
+            e.comparable === false ? h('span', { class: 'badge warn', title: e.note || 'not strictly comparable' }, 'NOTE') : null, e.comparable === false ? h('span', { class: 'sub note-text' }, e.note || '') : null),
           h('td', {}, h('div', { class: 'lb-score' }, h('b', {}, p1(e.score)), h('div', { class: 'pm-track', role: 'img', 'aria-label': p1(e.score) }, f))),
           h('td', { class: 'num' }, h('span', { class: 'lb-n' }, String(e.n)), e.single && st.unit !== 'run' ? h('span', { class: 'badge warn', title: 'a single run: no idea of its spread' }, 'SINGLE RUN') : null),
           h('td', { class: 'num' }, e.n > 1 && !isCase ? p1(e.min) + ' - ' + p1(e.max) : ''),
@@ -66,8 +69,10 @@
       const speed = kind() === 's', labels = data.modules || {}, kids = [];
       const n = data.groups.reduce((a, g) => a + g.entries.length, 0);
       kids.push(h('p', { class: 'note' }, n + (st.unit === 'run' ? ' runs' : ' configurations') + ' ranked' + (data.failed ? '; ' + data.failed + ' failed or cancelled run' + (data.failed === 1 ? ' is' : 's are') + ' unranked' : '') + '. ' +
-        (speed ? 'Speed is its own list and never part of a score rank. ' : 'Only comparable results share a list: the same modules in the same test versions (module fingerprints). ') +
+        (speed ? 'Speed is its own list and never part of a score rank. ' : (data.strict ? 'Strict: only comparable results share a list: the same modules in the same test versions (module fingerprints). ' : 'All results are ranked in one list. ')) +
         'Equal scores share a rank (1, 1, 3); inside a tie the shorter time comes first when a time is recorded. The run count is beside every entry: a single run says little.'));
+      const nc = data.strict ? 0 : (data.not_comparable || 0);
+      if (nc > 0) kids.push(h('p', { class: 'note', id: 'lb-nc' }, nc + ' of ' + n + ' entries use a different test version or module set (marked NOTE); their ranks are indicative, not strictly comparable.'));
       if (!data.groups.length) kids.push(B.emptyState('No finished run has a value for this.'));
       data.groups.forEach((g, i) => { kids.push(h('h3', {}, (data.groups.length > 1 ? (i === 0 ? 'Largest comparable group: ' : 'Other test version or module set: ') : '') + (speed ? 'all runs with this speed' : g.label) + '  (' + g.entries.length + ')')); kids.push(table(g, speed)); });
       // individual tests

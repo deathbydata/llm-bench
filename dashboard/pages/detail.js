@@ -73,8 +73,8 @@
         .concat([['Per module', Object.entries(sc.modules).map(([m, v]) => m + ' ' + B.pct1(v) + ' %').join(', ') || '(none)']])
         .concat(r.reasoning !== null && r.reasoning !== undefined ? [['Reasoning budget', String(r.reasoning)]] : [])
         .concat(r.ranks ? [['Rank among comparable runs', [r.ranks.total ? ['total', r.ranks.total] : null].concat(Object.entries(r.ranks.domains || {}).map(([d, v]) => [B.domLabel(d), v])).concat(Object.entries(r.ranks.modules || {}).map(([m, v]) => [m, v])).filter(Boolean)
-          .map(([n, v]) => B.ordinal(v.rank) + ' of ' + v.of + ' on ' + n).join(';  ') || '(none)']] : [])));
-      if (r.ranks) out.appendChild(h('p', { class: 'note' }, 'Ranks are computed when the page loads, among runs made with the same test version (module fingerprints); equal scores share a rank. See the Leaderboard for the lists.'));
+          .map(([n, v]) => B.ordinal(v.rank) + ' of ' + v.of + ' on ' + n + (typeof v.comparable_n === 'number' && v.comparable_n < v.of ? ' (' + v.comparable_n + ' on the same test version)' : '')).join(';  ') || '(none)']] : [])));
+      if (r.ranks) out.appendChild(h('p', { class: 'note' }, 'Ranks are computed when the page loads, among all runs with that result, noting how many share the same test version (module fingerprints); equal scores share a rank. See the Leaderboard for the lists.'));
       out.appendChild(h('p', { class: 'note' }, 'Weighted by scoring.json (see Compare > Scoreboard for the weights). A total over few domains is not comparable with one over many. Speed is not part of any score.'));
     }
     // metrics by module

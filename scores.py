@@ -329,43 +329,69 @@ def _version(row, modules):
     return tuple((m, str(fps.get(m) or "unversioned")) for m in sorted(modules))
 
 
-def run_ranks(rows, cfg):
-    """{run id: {"total": {...}, "domains": {id: {...}}, "modules": {m: {...}}}} with {"rank", "of", "score", "group"}:
-    the rank among all COMPARABLE results.  A module score is comparable with scores of the same test version (its
-    module fingerprint); a domain or total with results built from the same modules in the same versions.  Other
-    versions are ranked in their own group, named in "group".  Failed and cancelled runs are unranked."""
+def _vlabel(ver):
+    return ", ".join(f"{m} {fp[:7]}" for m, fp in ver)
+
+
+def _vnote(ver, ref):
+    """Short plain reason why a test version differs from the reference one."""
+    dm, rm = {m for m, _ in ver}, {m for m, _ in ref}
+    if dm != rm:
+        return "built from other modules: " + (", ".join(sorted(dm)) or "none")
+    rf = dict(ref)
+    return "different test version of " + ", ".join(m for m, fp in ver if rf.get(m) != fp)
+
+
+def run_ranks(rows, cfg, strict=False):
+    """{run id: {"total": {...}, "domains": {id: {...}}, "modules": {m: {...}}}} with {"rank", "of", "score", "group", "comparable_n"}.
+    Default: a run is ranked among ALL results for that module, domain or total ("of" counts them all); "comparable_n" is how
+    many of them share the run's own test version (module fingerprints; for a domain or total the same modules in the same
+    versions) and "group" names that version.  strict=True ranks only inside the run's own version ("of" == "comparable_n").
+    Failed and cancelled runs are unranked."""
     pools = {}
     for r in rows:
         if r.get("error") or r.get("id") is None:
             continue
         sc = score_row(r, cfg)
         for m, v in sc["modules"].items():
-            pools.setdefault(("modules", m, _version(r, [m])), []).append((r["id"], v))
+            pools.setdefault(("modules", m), []).append((r["id"], v, _version(r, [m])))
         for d, v in sc["domains"].items():
-            pools.setdefault(("domains", d, _version(r, sc["domain_modules"].get(d) or [])), []).append((r["id"], v))
+            pools.setdefault(("domains", d), []).append((r["id"], v, _version(r, sc["domain_modules"].get(d) or [])))
         if sc["total"] is not None:
             used = sorted({m for d in sc["domains"] for m in sc["domain_modules"].get(d) or []})
-            pools.setdefault(("total", "total", _version(r, used)), []).append((r["id"], sc["total"]))
+            pools.setdefault(("total", "total"), []).append((r["id"], sc["total"], _version(r, used)))
     out = {}
-    for (kind, name, ver), pairs in pools.items():
-        ranks = competition_ranks(pairs)
-        label = ", ".join(f"{m} {fp[:7]}" for m, fp in ver)
-        for rid, v in pairs:
-            e = {"rank": ranks[rid], "of": len(pairs), "score": v, "group": label}
-            o = out.setdefault(rid, {"total": None, "domains": {}, "modules": {}})
-            if kind == "total":
-                o["total"] = e
-            else:
-                o[kind][name] = e
+    for (kind, name), items in pools.items():
+        subs = {}
+        if strict:
+            for it in items:
+                subs.setdefault(it[2], []).append(it)
+        else:
+            subs[None] = items
+        for sub in subs.values():
+            ranks = competition_ranks([(rid, v) for rid, v, _ in sub])
+            same = {}
+            for _rid, _v, ver in items:
+                same[ver] = same.get(ver, 0) + 1
+            for rid, v, ver in sub:
+                e = {"rank": ranks[rid], "of": len(sub), "score": v, "group": _vlabel(ver), "comparable_n": same[ver]}
+                o = out.setdefault(rid, {"total": None, "domains": {}, "modules": {}})
+                if kind == "total":
+                    o["total"] = e
+                else:
+                    o[kind][name] = e
     return out
 
 
-def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=None):
+def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=None, strict=False):
     """Ranked entries for one measure.  by: "total" | "d:<domain>" | "m:<module>" | "c:<module>:<case id>" | "s:gen" | "s:pre".
     unit: "config" (a configuration's mean over its runs) or "run" (every single run).  Entries are ranked inside groups
     of comparable results (same modules in the same test versions; one group for a speed).  Equal scores share a rank;
     inside a tie the shorter time comes first when a time is recorded.  case_rates(config) -> {case id: {"pass", "n"}}
-    for the per-case measure.  Returns {"by", "unit", "groups": [{"label", "entries": [...]}], "higher_is_better": True}."""
+    for the per-case measure.  Returns {"by", "unit", "groups": [{"label", "entries": [...]}], "higher_is_better": True}.
+    strict=False (default): ONE group holding every entry, ranked together; the reference version is the largest comparable
+    group's, and an entry from another version has comparable=False and a "note"; the result adds "reference",
+    "not_comparable" and "strict".  strict=True: the groups described above."""
     kind, _, rest = by.partition(":")
     module = rest.split(":")[0] if kind in ("m", "c") else None
     good = [r for r in rows if not r.get("error")]
@@ -425,7 +451,26 @@ def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=Non
                         "remote": any(r.get("remote") for r in rs), "approx_runs": sum(1 for r in rs if r.get("hard_approx"))})
     groups = {}
     for e in entries:
-        groups.setdefault(e.pop("_ver"), []).append(e)
+        groups.setdefault(e["_ver"], []).append(e)
+    if not strict:
+        ref = max(groups, key=lambda v: len(groups[v])) if groups else ()
+        rlabel = _vlabel(ref) or ("all runs" if kind == "s" else "unversioned")
+        ranks = competition_ranks([(e["key"], e["score"]) for e in entries])
+        for e in entries:
+            ver = e.pop("_ver")
+            e["rank"] = ranks[e["key"]]
+            e["tied"] = sum(1 for x in entries if x["score"] == e["score"]) > 1
+            e["comparable"] = ver == ref
+            if ver != ref:
+                e["note"] = _vnote(ver, ref)
+        secs = lambda e: (e["stats"].get("seconds") or {}).get("mean")
+        entries.sort(key=lambda e: (e["rank"], secs(e) is None, secs(e) or 0, str(e["model"])))
+        grp = [{"label": rlabel, "modules": [m for m, _fp in ref], "entries": entries}] if entries else []
+        return {"by": by, "unit": unit, "groups": grp, "higher_is_better": True, "strict": False, "reference": rlabel,
+                "not_comparable": sum(1 for e in entries if not e["comparable"])}
+    for es in groups.values():
+        for e in es:
+            e.pop("_ver", None)
     out = []
     for ver, es in groups.items():
         ranks = competition_ranks([(e["key"], e["score"]) for e in es])
@@ -705,32 +750,48 @@ def selftest():
     mixed = aggregate([mk("m1", "M", "fm", 8), mk("m2", "M", "fm", 9, mfp={"tools": "t2"})], cfg)[0]
     chk(mixed["modules"]["tools"]["mixed"] is True and mixed["modules"]["tools"]["versions"] == ["t1", "t2"] and A["modules"]["tools"]["mixed"] is False, "aggregate: a module whose runs used different test versions is flagged")
     chk(competition_ranks([("a", 5), ("b", 9), ("c", 9), ("d", 1)]) == {"b": 1, "c": 1, "a": 3, "d": 4} and competition_ranks([]) == {}, "ranks: ties share a rank and the next one skips (1, 1, 3)")
-    rk = run_ranks(rows, cfg)
-    chk("a3" not in rk and "x1" not in rk and rk["a2"]["modules"]["tools"] == {"rank": 1, "of": 6, "score": 100.0, "group": "tools t1"} and rk["a1"]["modules"]["tools"]["rank"] == 5
+    rk = run_ranks(rows, cfg, strict=True)
+    chk("a3" not in rk and "x1" not in rk and rk["a2"]["modules"]["tools"] == {"rank": 1, "of": 6, "score": 100.0, "group": "tools t1", "comparable_n": 6} and rk["a1"]["modules"]["tools"]["rank"] == 5
         and rk["c1"]["modules"]["tools"]["rank"] == 5, f"run ranks: failed runs unranked; ties share a rank among comparable results: {rk['a1']['modules']['tools']}")
-    chk(rk["b1"]["modules"]["sqli"] == {"rank": 1, "of": 1, "score": 100.0, "group": "sqli s2"} and rk["a1"]["modules"]["sqli"]["of"] == 4 and rk["a2"]["modules"]["sqli"]["rank"] == 4,
+    chk(rk["b1"]["modules"]["sqli"] == {"rank": 1, "of": 1, "score": 100.0, "group": "sqli s2", "comparable_n": 1} and rk["a1"]["modules"]["sqli"]["of"] == 4 and rk["a2"]["modules"]["sqli"]["rank"] == 4,
         "run ranks: a result from another test version is ranked in its own, labelled group")
     chk(rk["c1"]["total"]["of"] == 1 and rk["a1"]["total"]["of"] == 4 and rk["b1"]["total"]["group"] == "sqli s2, tools t1" and rk["a1"]["domains"]["tool_use"]["of"] == 6,
         f"run ranks: totals and domains compare only results built from the same modules and versions: {rk['c1']['total']}")
-    lb = leaderboard(rows, cfg, "m:tools", "config", st)
+    lb = leaderboard(rows, cfg, "m:tools", "config", st, strict=True)
     es = lb["groups"][0]["entries"]
     chk(len(lb["groups"]) == 1 and [(e["model"], e["rank"]) for e in es] == [("E", 1), ("B", 1), ("D", 1), ("A", 4), ("C", 5)] and es[0]["tied"] and es[0]["stats"]["seconds"]["mean"] == 10.0,
         f"leaderboard: configurations by mean score; ties share a rank and the one with a recorded, shorter time comes first: {[(e['model'], e['rank']) for e in es]}")
     chk(next(e for e in es if e["model"] == "A")["n"] == 2 and next(e for e in es if e["model"] == "A")["single"] is False and es[0]["single"] is True and next(e for e in es if e["model"] == "A")["min"] == 80.0, "leaderboard: run count and range per entry; single-run entries are marked")
-    lb = leaderboard(rows, cfg, "m:sqli", "config")
+    lb = leaderboard(rows, cfg, "m:sqli", "config", strict=True)
     chk([g["label"] for g in lb["groups"]] == ["sqli s1", "sqli s2"] and [e["model"] for e in lb["groups"][1]["entries"]] == ["B"] and [e["rank"] for e in lb["groups"][0]["entries"]] == [1, 1, 3], f"leaderboard: other test versions form their own labelled group: {[g['label'] for g in lb['groups']]}")
-    lb = leaderboard(rows, cfg, "m:tools", "run")
+    lb = leaderboard(rows, cfg, "m:tools", "run", strict=True)
     chk(len(lb["groups"][0]["entries"]) == 6 and lb["groups"][0]["entries"][-1]["key"] in ("a1", "c1") and all(e["n"] == 1 for e in lb["groups"][0]["entries"]), "leaderboard: unit 'run' ranks every single run")
-    lb = leaderboard(rows, cfg, "total", "config")
+    lb = leaderboard(rows, cfg, "total", "config", strict=True)
     chk(sum(len(g["entries"]) for g in lb["groups"]) == 5 and lb["groups"][0]["label"] == "sqli s1, tools t1" and len(lb["groups"]) == 3, f"leaderboard total: grouped by the modules and versions behind the total: {[g['label'] for g in lb['groups']]}")
-    lb = leaderboard(rows, cfg, "d:tool_use", "config")
+    lb = leaderboard(rows, cfg, "d:tool_use", "config", strict=True)
     chk(len(lb["groups"]) == 1 and len(lb["groups"][0]["entries"]) == 5, "leaderboard by domain")
-    lb = leaderboard(rows, cfg, "s:gen", "config")
+    lb = leaderboard(rows, cfg, "s:gen", "config", strict=True)
     chk(len(lb["groups"]) == 1 and [e["model"] for e in lb["groups"][0]["entries"]] == ["A"] and lb["groups"][0]["label"] == "all runs", "leaderboard for a speed is its own choice and holds only runs with that speed")
     rates = lambda rs, module: {"q01": {"pass": sum(1 for r in rs if r["id"] in ("a1", "b1", "e1")), "n": len(rs)}} if module == "sqli" else {}
-    lb = leaderboard(rows, cfg, "c:sqli:q01", "config", None, rates)
+    lb = leaderboard(rows, cfg, "c:sqli:q01", "config", None, rates, strict=True)
     g0 = lb["groups"][0]["entries"]
     chk([(e["model"], e["score"], e["n"]) for e in g0] == [("E", 100.0, 1), ("A", 50.0, 2), ("C", 0.0, 1), ("D", 0.0, 1)] or [(e["model"], e["score"]) for e in g0][:2] == [("E", 100.0), ("A", 50.0)], f"leaderboard by a single case's pass rate: {[(e['model'], e['score'], e['n']) for e in g0]}")
+    # ---- one list with a note (default); strict=True is the grouped view checked above
+    lb = leaderboard(rows, cfg, "m:sqli", "config")
+    es = lb["groups"][0]["entries"]
+    chk(len(lb["groups"]) == 1 and lb["strict"] is False and lb["reference"] == "sqli s1" and lb["groups"][0]["label"] == "sqli s1" and len(es) == 4 and [e["rank"] for e in es] == [1, 1, 1, 4] and next(e for e in es if e["model"] == "B")["rank"] == 1,
+        f"leaderboard default: one group, ranks continue across former groups: {[(e['model'], e['rank']) for e in es]}")
+    chk([e["model"] for e in es if not e["comparable"]] == ["B"] and next(e for e in es if e["model"] == "B")["note"] == "different test version of sqli" and all("note" not in e for e in es if e["comparable"]) and lb["not_comparable"] == 1,
+        "leaderboard default: comparable false and a note only on the entry outside the reference group")
+    lb = leaderboard(rows, cfg, "total", "config")
+    es = lb["groups"][0]["entries"]
+    nt = {e["model"]: e.get("note") for e in es if not e["comparable"]}
+    chk(len(lb["groups"]) == 1 and len(es) == 5 and lb["reference"] == "sqli s1, tools t1" and lb["not_comparable"] == 2 and nt == {"B": "different test version of sqli", "C": "built from other modules: tools"}
+        and sorted(e["rank"] for e in es)[0] == 1, f"leaderboard default total: one list, notes for other versions and other module sets: {nt}")
+    rk = run_ranks(rows, cfg)
+    chk(rk["a1"]["total"]["of"] == 6 and rk["a1"]["total"]["comparable_n"] == 4 and rk["c1"]["total"]["of"] == 6 and rk["c1"]["total"]["comparable_n"] == 1 and rk["a1"]["modules"]["sqli"]["of"] == 5
+        and rk["a1"]["modules"]["sqli"]["comparable_n"] == 4 and rk["a1"]["modules"]["tools"]["of"] == 6 and rk["a1"]["modules"]["tools"]["comparable_n"] == 6 and rk["b1"]["modules"]["sqli"]["comparable_n"] == 1,
+        f"run ranks default: ranked among all results, comparable_n counts the same test version: {rk['a1']['total']}, {rk['c1']['total']}")
     # ---- scanplus breakdown
     planted, names = _scanplus_planted()
     chk(len(planted) == 30 and len(names) == 10 and names.get("A01") == "Broken Access Control", f"scanplus lab definition readable: {len(planted)} items, {len(names)} categories")
