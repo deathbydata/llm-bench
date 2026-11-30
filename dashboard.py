@@ -1285,7 +1285,21 @@ PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POS
 CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-CFG_ENTRY_KEYS = ("path", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields")
+CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields")
+CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
+CFG_NET = "network paths are not accepted"
+CFG_USERINFO_RE = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)?[^/?#]*@")   # a user name / password before the host
+CFG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def _cfg_unc(p):
+    """A network (UNC) path: \\\\host\\share or //host/share (either slash)."""
+    return isinstance(p, str) and len(p) > 1 and p[0] in "\\/" and p[1] in "\\/"
+
+
+def _cfg_mask(ep):
+    """The endpoint with any user name / password replaced by ***."""
+    return CFG_USERINFO_RE.sub(lambda m: (m.group(1) or "") + "***@", ep, count=1)
 CFG_OPS = {"save-entry": ("etag", "name", "entry", "rename_from"), "duplicate": ("etag", "name", "new_name"),
            "delete-entry": ("etag", "name", "force"), "restore-backup": ("etag", "backup")}
 CFG_BACKUPS_KEEP, CFG_BACKUPS_LIST = 50, 30
@@ -1569,11 +1583,15 @@ class Control:
     def _cfg_read(self):
         """(file bytes, parsed config); ValueError unless it is a JSON object with a "models" object; OSError passes."""
         with open(self.config_path(), "rb") as f:
-            raw = f.read()
+            raw = f.read(CFG_MAX_BYTES + 1)
+        if len(raw) > CFG_MAX_BYTES:
+            raise ValueError("models config not readable: larger than 5 MB")
         try:
             cfg = json.loads(raw.decode("utf-8"))
         except ValueError as e:
             raise ValueError(f"models config not readable: {e}")
+        except (RecursionError, MemoryError):
+            raise ValueError("models config not readable: nested too deeply")
         if not isinstance(cfg, dict) or not isinstance(cfg.get("models"), dict):
             raise ValueError('models config not readable: no "models" object')
         return raw, cfg
@@ -1582,10 +1600,12 @@ class Control:
         return os.path.join(os.path.dirname(os.path.abspath(self.config_path())), "models.backups")
 
     def _cfg_backup_re(self):
-        return re.compile(re.escape(os.path.basename(self.config_path())) + r"\.(\d{8}-\d{6})-([0-9a-f]{4})\.json")
+        """Only names this code writes: <config>.<UTC yyyymmdd-hhmmss>-<4 hex>.auto.json, ASCII digits only."""
+        return re.compile(re.escape(os.path.basename(self.config_path())) + r"\.([0-9]{8}-[0-9]{6})-([0-9a-f]{4})\.auto\.json", re.ASCII)
 
     def _cfg_backups(self):
         """[{name, t}] newest first.  Names sort in write order: the 4 hex digits count up within one second."""
+        import calendar
         d, rx, out = self._cfg_backup_dir(), self._cfg_backup_re(), []
         try:
             names = sorted((n for n in os.listdir(d) if rx.fullmatch(n) and os.path.isfile(os.path.join(d, n))), reverse=True)
@@ -1594,7 +1614,7 @@ class Control:
         for n in names:
             s = rx.fullmatch(n).group(1)
             try:                    # not strptime: its first use in a thread can fail
-                t = time.mktime((int(s[:4]), int(s[4:6]), int(s[6:8]), int(s[9:11]), int(s[11:13]), int(s[13:15]), 0, 0, -1))
+                t = float(calendar.timegm((int(s[:4]), int(s[4:6]), int(s[6:8]), int(s[9:11]), int(s[11:13]), int(s[13:15]))))
             except (ValueError, OverflowError):
                 t = None
             out.append({"name": n, "t": t})
@@ -1604,13 +1624,13 @@ class Control:
         """Copy the current file bytes into models.backups/ and keep the newest CFG_BACKUPS_KEEP."""
         d, rx = self._cfg_backup_dir(), self._cfg_backup_re()
         os.makedirs(d, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         base = os.path.basename(self.config_path())
         used = [int(m.group(2), 16) for m in map(rx.fullmatch, os.listdir(d)) if m and m.group(1) == stamp]
         seq = max(used) + 1 if used else 0
         if seq > 0xFFFF:
             raise OSError("too many backups in one second")
-        with open(os.path.join(d, f"{base}.{stamp}-{seq:04x}.json"), "xb") as f:
+        with open(os.path.join(d, f"{base}.{stamp}-{seq:04x}.auto.json"), "xb") as f:
             f.write(raw)
         for b in self._cfg_backups()[CFG_BACKUPS_KEEP:]:
             os.remove(os.path.join(d, b["name"]))
@@ -1645,6 +1665,9 @@ class Control:
         if not isinstance(e, dict):
             return None, ["entry must be an object"]
         errs, out = [], {}
+        if isinstance(e.get("endpoint"), str) and CFG_USERINFO_RE.match(e["endpoint"]):
+            errs.append(CFG_CRED)               # first, and the checks below never see the credentials
+            e = {**e, "endpoint": _cfg_mask(e["endpoint"])}
         extra = [str(k) for k in e if k not in CFG_ENTRY_KEYS]
         if extra:
             errs.append(f"unknown entry key: {', '.join(extra)} (allowed: {', '.join(CFG_ENTRY_KEYS)})")
@@ -1661,8 +1684,9 @@ class Control:
             if k not in CFG_ENTRY_KEYS:
                 continue
             bad = None
-            if k == "path":
-                bad = None if text(v, 500, True) else "path must be a string of 1 to 500 characters without NUL"
+            if k in ("path", "mmproj"):
+                bad = (f"{k} must be a string of 1 to 500 characters without NUL or line breaks" if not text(v, 500)
+                       else CFG_NET if _cfg_unc(v) else None)
             elif k == "ctx":
                 good = (isinstance(v, list) and 1 <= len(v) <= 12 and len(set(map(repr, v))) == len(v)
                         and all(isinstance(x, int) and not isinstance(x, bool) and 512 <= x <= 2_000_000 for x in v))
@@ -1701,9 +1725,22 @@ class Control:
                  "file_gb": None, "key_env_set": None, "problems": [], "used_by": use(n)}
             if isinstance(m, dict):
                 d["problems"] = self._cfg_entry_check(m)[1]
-                p = m.get("path")
-                if not d["remote"] and isinstance(p, str) and p and "\0" not in p:
+                if isinstance(m.get("endpoint"), str) and CFG_USERINFO_RE.match(m["endpoint"]):
+                    d["entry"] = {**m, "endpoint": _cfg_mask(m["endpoint"])}
+                    d["problems"].append("endpoint contains credentials: remove them")
+                for k in ("path", "mmproj"):
+                    p = m.get(k)
+                    if d["remote"] or not (isinstance(p, str) and p and "\0" not in p):
+                        continue
+                    if _cfg_unc(p):             # never touched: opening it would contact the host
+                        if "network path: not checked" not in d["problems"]:
+                            d["problems"].append("network path: not checked")
+                        continue
                     fp = os.path.join(here, p)
+                    if k == "mmproj":
+                        if not os.path.isfile(fp):
+                            d["problems"].append("mmproj file not found")
+                        continue
                     d["file_exists"] = os.path.isfile(fp)
                     if d["file_exists"]:
                         try:
@@ -1780,7 +1817,7 @@ class Control:
                 with open(p, "rb") as f:
                     try:
                         new = json.loads(f.read().decode("utf-8"))
-                    except ValueError:
+                    except (ValueError, RecursionError, MemoryError):
                         new = None
                 if not isinstance(new, dict) or not isinstance(new.get("models"), dict):
                     raise ValueError("that backup is not a models config")
@@ -4342,7 +4379,7 @@ def selftest_config_editor(ok):
         ok(c == 200 and changed(b0, **b0["models"], **{"new.m-1+x": nent}) and r.get("etag") == etag() and [m["name"] for m in r.get("models") or []][-1:] == ["new.m-1+x"],
            f"config editor: create appends the entry (empty sampling dropped) and changes nothing else ({c} {r.get('error')})")
         bk = bks()
-        ok(len(bk) == 1 and open(os.path.join(bdir, bk[0]), "rb").read() == r0 and re.fullmatch(r"models\.json\.\d{8}-\d{6}-[0-9a-f]{4}\.json", bk[0])
+        ok(len(bk) == 1 and open(os.path.join(bdir, bk[0]), "rb").read() == r0 and re.fullmatch(r"models\.json\.[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.auto\.json", bk[0])
            and [x["name"] for x in r.get("backups") or []] == bk, f"config editor: the write first backed up the file it replaced ({bk})")
         b1 = disk()[1]
         e2 = {"ctx": [4096], "path": gguf, "args": ["-ngl", "0"]}
@@ -4394,8 +4431,51 @@ def selftest_config_editor(ok):
         for bad in ("..", "../models.json", os.path.join(bdir, bks()[-1]), "x.json", "models.json.20260101-000000-zzzz.json", bks()[-1] + "/..", "models.json"):
             c, r = post("restore-backup", backup=bad)
             ok(c == 400 and "backup must be" in (r.get("error") or "") and disk()[0] == raw1 and len(bks()) == nb, f"config editor: restore of {bad[-40:]!r} -> 400 ({c} {r.get('error')})")
-        c, r = post("restore-backup", backup="models.json.20200101-000000-0000.json")
+        c, r = post("restore-backup", backup="models.json.20200101-000000-0000.auto.json")
         ok(c == 404 and r.get("error") == "no such backup" and disk()[0] == raw1, f"config editor: restore of an unknown backup -> 404 ({c} {r})")
+        # ---- endpoint credentials, mmproj, line breaks and network paths in path / mmproj
+        PW, ar = "cfged-PW-77a3c1", "٢٠٠٠٠١٠١-" + "٠" * 6
+        H = {"ctx": [4096], "api_model": "m", "api_key_env": KEYVAR}
+        for what, kw, want in (
+                ("endpoint with a password", dict(name="v1", entry={**H, "endpoint": f"https://user:{PW}@api.example.com/v1"}), CFG_CRED),
+                ("endpoint with a user name", dict(name="v1", entry={**H, "endpoint": f"https://{PW}@api.example.com/v1"}), CFG_CRED),
+                ("non-http endpoint with a password", dict(name="v1", entry={**H, "endpoint": f"ftp://u:{PW}@api.example.com/v1"}), CFG_CRED),
+                ("endpoint still masked", dict(name="v1", entry={**H, "endpoint": "https://***@api.example.com/v1"}), CFG_CRED),
+                ("UNC path", dict(name="v1", entry={**V, "path": "\\\\nohost.invalid\\share\\m.gguf"}), CFG_NET),
+                ("// path", dict(name="v1", entry={**V, "path": "//nohost.invalid/share/m.gguf"}), CFG_NET),
+                ("UNC mmproj", dict(name="v1", entry={**V, "mmproj": "\\\\nohost.invalid\\share\\p.gguf"}), CFG_NET),
+                ("path with a newline", dict(name="v1", entry={**V, "path": gguf + "\n"}), "path must be a string of 1 to 500 characters without NUL or line breaks"),
+                ("mmproj with a line break", dict(name="v1", entry={**V, "mmproj": "p\r.gguf"}), "mmproj must be a string of 1 to 500 characters without NUL or line breaks")):
+            c, r = post("save-entry", **kw)
+            ok(c == 400 and r.get("error") == want and disk()[0] == raw1 and len(bks()) == nb, f"config editor: {what} -> 400 ({c} {r.get('error')})")
+        mmp = os.path.join(tmp, "p.gguf")
+        with open(mmp, "wb") as f:
+            f.write(b"GGUF")
+        c, r = post("save-entry", name="mm", entry={**V, "mmproj": mmp})
+        c2, r2 = post("save-entry", name="mm2", entry={**V, "mmproj": os.path.join(tmp, "nomm.gguf")})
+        mm = {m["name"]: m for m in r2.get("models") or []}
+        ok(c == 200 and c2 == 200 and disk()[1]["models"].get("mm") == {**V, "mmproj": mmp} and mm.get("mm", {}).get("problems") == []
+           and mm.get("mm2", {}).get("problems") == ["mmproj file not found"], f"config editor: mmproj is saved; a missing mmproj file is a problem, not a refusal ({c} {c2} {mm.get('mm2')})")
+        rawc = disk()[0]
+        sc = json.loads(rawc)
+        sc["models"]["cred"] = {"ctx": [4096], "endpoint": f"https://user:{PW}@api.example.com/v1", "api_model": "m"}
+        sc["models"]["unc"] = {"ctx": [4096], "path": "\\\\nohost.invalid\\share\\m.gguf", "mmproj": "//nohost.invalid/share/p.gguf"}
+        with open(cfgp, "w", encoding="utf-8") as f:
+            json.dump(sc, f)
+        touched, real_isfile, real_getsize = [], os.path.isfile, os.path.getsize
+        os.path.isfile = lambda p: (touched.append(p), real_isfile(p))[1]
+        os.path.getsize = lambda p: (touched.append(p), real_getsize(p))[1]
+        try:
+            c, v = req(0, R)
+        finally:
+            os.path.isfile, os.path.getsize = real_isfile, real_getsize
+        mm = {m["name"]: m for m in v.get("models") or []}
+        ok(c == 200 and mm.get("cred", {}).get("entry", {}).get("endpoint") == "https://***@api.example.com/v1"
+           and "endpoint contains credentials: remove them" in (mm["cred"].get("problems") or []), f"config editor: a stored endpoint's user name and password are masked ({mm.get('cred')})")
+        ok(mm.get("unc", {}).get("file_exists") is None and "network path: not checked" in (mm["unc"].get("problems") or [])
+           and touched and not any(_cfg_unc(str(p)) for p in touched), f"config editor: a stored network path is never opened ({mm.get('unc')})")
+        with open(cfgp, "wb") as f:
+            f.write(rawc)
         # ---- the queue and the running call
         c, r = post("save-entry", name="qm", entry=V)
         ctl.queue.add({"args": ["--models", "qm"]})
@@ -4424,18 +4504,44 @@ def selftest_config_editor(ok):
         u = {m["name"]: m["used_by"]["running"] for m in req(0, R)[1].get("models") or []}
         ok(u and all(u.values()), f"config editor: a running call without --models counts as naming every model ({u})")
         ctl.proc = None
-        # ---- pruning: the newest 50 are kept
-        n = len(bks())
-        oldest = bks()[0]
+        # ---- pruning: the newest 50 are kept; files this code did not write are never listed, restored or deleted
+        foreign = ["models.json.20000101-000000-0000.json", f"models.json.{ar}-0000.json", f"models.json.{ar}-0000.auto.json"]
+        for fn in foreign:
+            with open(os.path.join(bdir, fn), "wb") as f:
+                f.write(b'{"models": {}}')
+
+        def own():
+            return [b for b in bks() if b not in foreign]
+        n = len(own())
+        oldest = own()[0]
         for i in range(50 - n):
             post("save-entry", name="loc", entry={"ctx": [4096 + 512 * (i % 2)], "path": gguf})
-        full = bks()
+        full = own()
         c, r = post("save-entry", name="loc", entry={"ctx": [16384], "path": gguf})
-        ok(len(full) == 50 and oldest in full and c == 200 and len(bks()) == 50 and oldest not in bks() and full[1] in bks(),
-           f"config editor: the 51st backup prunes the oldest ({len(full)} {len(bks())})")
-        ok(len(r.get("backups") or []) == CFG_BACKUPS_LIST and r["backups"][0]["name"] == bks()[-1] and isinstance(r["backups"][0]["t"], float),
-           "config editor: the response lists the newest 30 backups, newest first")
-        ok(seen and not any(MARK.encode() in raw for raw in seen), f"config editor: no API key value in any of {len(seen)} responses")
+        ok(len(full) == 50 and oldest in full and c == 200 and len(own()) == 50 and oldest not in own() and full[1] in own(),
+           f"config editor: the 51st backup prunes the oldest ({len(full)} {len(own())})")
+        ok(len(r.get("backups") or []) == CFG_BACKUPS_LIST and r["backups"][0]["name"] == own()[-1] and isinstance(r["backups"][0]["t"], float)
+           and abs(r["backups"][0]["t"] - time.time()) < 600, "config editor: the response lists the newest 30 backups, newest first, stamped in UTC")
+        lst = [x["name"] for x in r.get("backups") or []]
+        rs = [post("restore-backup", backup=fn) for fn in foreign]
+        ok(all(os.path.isfile(os.path.join(bdir, fn)) for fn in foreign) and not set(foreign) & set(lst)
+           and all(c == 400 and "backup must be" in (x.get("error") or "") for c, x in rs),
+           f"config editor: a user's file in the old name form and names with non-ASCII digits are never listed, restored or deleted ({[c for c, _ in rs]})")
+        # ---- a config that cannot be read safely: clean errors on every route, nothing written
+        rawk, nb = disk()[0], len(bks())
+        for what, blob in (("100000 nested [", b"[" * 100000), ("larger than 5 MB", b'{"models": {}}' + b" " * 6_000_000)):
+            with open(cfgp, "wb") as f:
+                f.write(blob)
+            et = hashlib.sha256(blob).hexdigest()
+            g = req(0, R)
+            ps = [req(0, W[0], {"etag": et, "name": "v1", "entry": V}, ctl.token), req(0, W[1], {"etag": et, "name": "loc", "new_name": "zz"}, ctl.token),
+                  req(0, W[2], {"etag": et, "name": "loc"}, ctl.token), req(0, W[3], {"etag": et, "backup": own()[-1]}, ctl.token)]
+            ok(g[0] == 500 and "models config not readable" in (g[1].get("error") or "") and len(bks()) == nb
+               and all(c == 400 and "models config not readable" in (x.get("error") or "") for c, x in ps),
+               f"config editor: a config file {what}: GET -> 500, every write -> 400, nothing written ({g[0]} {[c for c, _ in ps]})")
+        with open(cfgp, "wb") as f:
+            f.write(rawk)
+        ok(seen and not any(MARK.encode() in raw or PW.encode() in raw for raw in seen), f"config editor: no API key value or endpoint password in any of {len(seen)} responses")
     finally:
         ctl.proc = None
         for s in servers:
