@@ -26,3 +26,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-11-30,remote-endpoint,independent-check,check-full,opus,108422,21,ok,"1 high (key leak via header ValueError), 1 medium (config_fp ignores ctx), 3 low; both breaks caught"
 2026-11-30,remote-endpoint,fix-check-findings,fix-core,opus,72436,23,ok,"key with control chars rejected, scrubbed errors, ctx and scheme in remote config_fp, estimate, trailing-dot host; commit 39a46d5"
 2026-11-30,remote-endpoint,tune-rescan-guards,fix-thin,sonnet,56618,19,ok,"tune refuses remote entries, rescan skips them; checks added after the fix, not seen failing first; commit 52b1a2b"
+2026-11-30,dashboard-improvements,fix-table-columns,fix-thin,sonnet,75837,27,ok,"five edge-case faults from the check; four new checks seen failing first, one (duplicate key) never failed; reruns needed under machine load"
+2026-11-30,dashboard-improvements,v2-fields,build-thin,sonnet,93350,48,ok,"eight files across server, scores and four pages: too wide for one thin unit; browser test flakes cost reruns"

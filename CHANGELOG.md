@@ -6,7 +6,15 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+## 0.4.0 - 2026-11-30
+
 ### Added
+- **Model performance page**: one scorecard per configuration, aggregated over its runs: total with coverage, a profile of the five domains, each module with run count and range. Time, turns and tokens per module can be switched on; modules expand to their cases; scorecards can be compared side by side or sent to Compare.
+- **Leaderboard page**: ranks configurations (or single runs) by total, domain, module, a single case's pass rate, or speed, and shows who leads each module and case. Results are ranked only against the same test versions. Run detail shows a run's ranks.
+- **Resizable and reorderable columns** on every table: drag a header's right edge to resize, drag a header to move it; each table remembers its layout and offers "Reset columns".
+- **About dialog and Changelog page** in the dashboard (version, commit, branch, this file).
+- Badges for runs against hosted endpoints (REMOTE, EST. SPEED) and for approximate hard scores (APPROX), and a "Scoring details" block on run detail with scoring versions, turn caps, forced final answers, digests and field credits.
+- Browser tests for the dashboard pages under `devtools/uitest/`.
 - A model entry can now give `endpoint` (an OpenAI-style API base URL) and `api_model` instead of `path`; the benchmark then sends its test requests to that API instead of starting llama-server. Hosts other than localhost or a private address need the new `--allow-remote` flag, which shows a notice that prompts will be sent there and may cost money. API keys come from an environment variable named in the entry and are never written to results or logs.
 - Runs page: "Time" column (total elapsed time of a run) next to Total %.
 - Request inspector: code modules show the submitted file in full with line numbers; prompts missing from older recordings are rebuilt from the test definition where the test version still matches; outcome marks fill in during a live run.
@@ -22,10 +30,6 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Hosted endpoints: an API key with stray whitespace or control characters (for example a trailing newline from a .env file) is rejected with a message naming its environment variable, and no error text can carry the key.
 - `tune` refuses a remote endpoint model with a one-line error, and `--rescan` no longer lists remote endpoint entries as "file missing".
 
-### In progress
-- Model performance page (one scorecard per configuration) and Leaderboard page.
-- Resizable and reorderable columns on all tables.
-- About dialog and Changelog page in the dashboard.
 
 ## 0.3.0 - 2026-11-30
 
