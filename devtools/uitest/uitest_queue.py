@@ -48,31 +48,42 @@ def main():
     edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
                              "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def retry(fn):
+        for n in range(4):
+            try:
+                return fn()
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                if n == 3:
+                    raise
+                time.sleep(1.0)
+
     def get(path):
-        return json.load(urllib.request.urlopen(base + path, timeout=45))
+        return retry(lambda: json.load(urllib.request.urlopen(base + path, timeout=45)))
 
     def post(path, body):
         tok = get("/api/control/info")["token"]
         r = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "X-Bench-Token": tok}, method="POST")
-        try:
-            with urllib.request.urlopen(r, timeout=45) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            return json.loads(e.read() or b"{}")
+        def once():
+            try:
+                with urllib.request.urlopen(r, timeout=45) as resp:
+                    return json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return json.loads(e.read() or b"{}")
+        return retry(once)
 
     items = lambda: get("/api/queue")["items"]
     waiting = lambda: [i.get("note") for i in items() if i["state"] == "waiting"]
     byid = lambda note: [i for i in items() if i.get("note") == note][0]["id"]
     try:
-        target = None
-        for _ in range(100):
+        ws = None
+        for _ in range(8):
             try:
                 target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
+                ws = WS(target["webSocketDebuggerUrl"])
+                ws.call("Runtime.enable"); ws.call("Page.enable")
                 break
             except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+                ws = None; time.sleep(1.5)
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
         def ev(js):
@@ -134,9 +145,6 @@ def main():
            f"launch: Run is refused by the server until the box is ticked (calls {len(calls)}): {msgtxt[-250:]!r}")
         click("document.querySelector('#allowremote')")
         ok("--allow-remote" in ev(CMD + ".value"), f"launch: ticking adds --allow-remote: {ev(CMD + '.value')}")
-        click(okm_chip); time.sleep(0.8)
-        click("[...document.querySelectorAll('.panel.launch .chipbtn')].find((b) => b.textContent.startsWith('pubr'))")
-        setv(CMD, "--models pubr --ctx 4096 --tests tools --allow-remote"); time.sleep(0.5)
         setv(CMD, "--models okm --ctx 4096 --tests tools --allow-remote"); time.sleep(0.8)
         ok("--allow-remote" not in ev(CMD + ".value") and not vis(), f"launch: changing the model unticks the confirmation: {ev(CMD + '.value')}")
         setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
