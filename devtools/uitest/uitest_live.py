@@ -103,7 +103,7 @@ def main():
         def goto(url, wait):
             ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
             ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(0.4)
+            r = until(wait); time.sleep(1.5); r = until(wait)       # the app may re-render once after its data loads
             return r
 
         Q = lambda sel: f"document.querySelector('{sel}')"
