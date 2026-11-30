@@ -383,9 +383,14 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
         msgs = [{"role": "system", "content": SCAN_SYSTEM.format(url=tgt.url)},
                 {"role": "user", "content": SCAN_USER + SCAN_BUDGET.format(n=max_turns)}]
         calls = invalid = turns = 0
-        final = ""
+        final = perr = ""
         for turns in range(1, max_turns + 1):
-            m = msg_of(chat(msgs, 3000, tools=TOOLS))
+            try:
+                resp = chat(msgs, 3000, tools=TOOLS)
+            except RuntimeError as e:   # e.g. HTTP 500: keep what was done, score it, mark the run partial
+                perr = f"chat failed: {e}"[:200]
+                break
+            m = msg_of(resp)
             tcs = m.get("tool_calls") or []
             am = {"role": "assistant", "content": m.get("content") or ""}
             if tcs:
@@ -413,7 +418,7 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
             if rep:
                 rep.scan_turn(turns, ev)
         forced = False
-        if not final:  # turn cap hit while still calling tools: one last call with no tools offered
+        if not final and not (perr and turns <= 1):  # turn cap hit while still calling tools (or a chat error after a turn): one last call with no tools offered
             forced = True
             msgs.append({"role": "user", "content": SCAN_FORCE})
             try:
@@ -425,7 +430,9 @@ def run(cfg, ctx, chat, msg_of, parse_args, max_turns=MAX_TURNS, reporter=None):
         row = score(final, tools)
         row.update({"scan_max_turns": max_turns, "scan_forced_final": bool(forced and final), "scan_turns": turns, "scan_calls": calls, "scan_invalid": invalid,
                     "scan_s": round(time.time() - t0, 1), "scan_answer": (final or "").strip()[:300],
-                    "scan_finished": bool(final)})
+                    "scan_finished": bool(final), "scan_partial": bool(perr)})
+        if perr:
+            row["scan_error"] = perr
         if rep:
             rep.scan_result(row)
         return row

@@ -17,6 +17,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Fixed
 - **[scores change]** Agent, hard, scan and scanplus loops: a tool call whose arguments are not a JSON object (for example cut off at the token cap) is still answered with the error reply and counted as invalid, but its copy in the history now carries `{}`, so llama-server no longer rejects the next request with HTTP 500 and the test's results are no longer lost. The agent, hard, scan and scanplus fingerprints change; runs with only valid tool calls send exactly the same requests as before.
+- **[scores change]** Scan and scanplus: a request error that is not transient (for example HTTP 500 from the server) no longer throws the test's results away. The loop stops, asks once for the forced final answer if a turn had completed, scores what was done and marks it partial (`scan_partial` and `scan_error`; `scanplus_l<n>_partial` and `scanplus_l<n>_error`); earlier scanplus levels are kept and later ones still run. The scan and scanplus fingerprints change; runs without such an error send exactly the same requests as before.
 
 ## 0.4.0 - 2026-11-30
 

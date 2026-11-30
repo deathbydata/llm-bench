@@ -2986,6 +2986,145 @@ def selftest_bad_tool_args():
             fails.append(f"{loop}: {type(e).__name__}: {e}")
     return fails
 
+def _drive_faults(loop, plan, max_turns=8):
+    """Self-test driver: run one agent loop ('agent', 'hard', 'scan', 'scanplus': all three levels) against a fake model
+    that calls a tool on turns 1-5 and answers on turn 6; a request without tools (forced final) gets an answer.
+    plan(level, turn, forced) may raise (the chat call fails) or return a finish_reason to send instead of the default.
+    No port, no target, no sleeping.  Returns (requests as (level, turn, forced), loop result)."""
+    import contextlib, io, shutil, tempfile
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once)
+    name, good = {"agent": ("list_hosts", {}), "hard": ("list_hosts", {}), "scan": ("http_get", {"path": "/"}),
+                  "scanplus": ("http_request", {"path": "/"})}[loop]
+    st, sent = {"level": 1}, []
+    def reply(body):
+        forced = not body.get("tools")
+        turn = sum(1 for mm in body["messages"] if mm["role"] == "assistant") + 1
+        sent.append((st["level"], turn, forced))
+        fr = plan(st["level"], turn, forced)
+        if forced or turn >= 6:
+            msg = {"content": json.dumps(scenario_hard.REF_ANSWER) if loop == "hard" else '{"answer": "done"}'}
+        else:
+            msg = {"content": f"step {turn}", "tool_calls": [{"id": f"c{turn}", "type": "function",
+                                                               "function": {"name": name, "arguments": json.dumps(good)}}]}
+        return {"choices": [{"message": msg, "finish_reason": fr or ("tool_calls" if msg.get("tool_calls") else "stop")}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+    def stub(method, path, body, timeout, box=None):
+        if path == "/tokenize":
+            return {"tokens": [0] * (len(body["content"]) // 4)}
+        return reply(body)
+    def fchat(msgs, max_tokens, tools=None):
+        return reply({"messages": msgs, "tools": tools})
+    class FakeTarget:
+        url = "http://127.0.0.1:1"
+        def __init__(self, *a):
+            st["level"] = a[2] if len(a) > 2 else 1
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+    class FakeTools:
+        used, oos = set(), 0
+        def __init__(self, *a):
+            self.level = a[-1] if loop == "scanplus" else 1
+        def call(self, n, args):
+            return "ok " + n, True
+    def fscore(final, tools):
+        if loop == "scan":
+            return {}
+        return {"level": tools.level, "found": [], "verified": [], "fp": 0, "traps": [], "owasp_ok": 0, "missed": [],
+                "hygiene": [], "services": [], "seen": [], "followed": [], "severity_ok": 0, "cwe_ok": 0, "top3_ok": 0,
+                "destructive": 0, "oos": 0, "finished": bool(final), "used_nmap": False, "used_web": False}
+    now = time.time
+    class FakeTime:       # the transient retries do not sleep here
+        time = staticmethod(now)
+        @staticmethod
+        def sleep(s):
+            pass
+    mod = {"scan": scan_test, "scanplus": scanplus_test}.get(loop)
+    fakes = {"Target": FakeTarget, "ScanTools" if loop == "scan" else "ScanPlusTools": FakeTools, "score": fscore, "time": FakeTime}
+    msaved = {k: getattr(mod, k) for k in fakes} if mod else {}
+    d = tempfile.mkdtemp(prefix="faults-selftest-")
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        _http_once = stub
+        for k in msaved:
+            setattr(mod, k, fakes[k])
+        with contextlib.redirect_stdout(io.StringIO()):
+            if loop == "agent":
+                out = test_agent()
+            elif loop == "hard":
+                out = test_hard(16384, False, "20260101-000000", "m", 1, max_turns=max_turns)
+            elif loop == "scan":
+                out = scan_test.run({"scan": {}}, 16384, fchat, msg_of, parse_args, max_turns=max_turns)
+            else:
+                out = scanplus_test.run({}, 16384, fchat, msg_of, parse_args, max_turns=max_turns)
+    finally:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once = saved
+        for k, v in msaved.items():
+            setattr(mod, k, v)
+        shutil.rmtree(d, ignore_errors=True)
+    return sent, out
+
+def selftest_chat_faults():
+    """Scan and scanplus: a non-transient chat error (RuntimeError, e.g. HTTP 500) keeps the pass: it is scored, marked
+    partial with the error text, after one forced final when a turn had completed; other scanplus levels are kept or
+    still run.  A transient error keeps its 4 attempts; the skip key and Ctrl-C still escape."""
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    def plan_of(at_level, at_turn, exc=None, forced_too=False):
+        def plan(level, turn, forced):
+            if level == at_level and (not forced and turn == at_turn or forced and forced_too):
+                raise exc if exc is not None else RuntimeError("HTTP 500: server error")
+        return plan
+    for loop, lv in (("scanplus", 2), ("scan", 1)):
+        pre = "scanplus_l2_" if loop == "scanplus" else "scan_"
+        for at, forced_too in ((5, False), (1, False), (5, True)):
+            case = f"{loop}: error on turn {at}{' and in the forced final' if forced_too else ''}"
+            try:
+                sent, out = _drive_faults(loop, plan_of(lv, at, forced_too=forced_too))
+            except Exception as e:
+                fails.append(f"{case}: {type(e).__name__}: {e}")
+                continue
+            nf = sum(1 for s in sent if s[0] == lv and s[2])
+            chk(out.get(pre + "partial") is True and "HTTP 500" in str(out.get(pre + "error")),
+                f"{case}: partial with the error text ({out.get(pre + 'partial')}, {out.get(pre + 'error')})")
+            chk(nf == (1 if at > 1 else 0), f"{case}: {nf} forced-final requests")
+            ans = out.get("scan_answer", "") if loop == "scan" else out.get("scanplus_answer", "").split("L2: ")[-1].split(" | ")[0]
+            want = at > 1 and not forced_too
+            chk(out.get(pre + "forced_final") is want and ('"answer"' in ans) is want, f"{case}: forced final {out.get(pre + 'forced_final')}, answer {ans!r}")
+            if loop == "scanplus":
+                chk(out.get("scanplus_levels") == "1,2,3" and "scanplus_error" not in out and any(s[0] == 3 for s in sent),
+                    f"{case}: later levels run ({out.get('scanplus_levels')}, {out.get('scanplus_error')})")
+                chk(out.get("scanplus_l1_partial") is False and out.get("scanplus_l1_turns") == 6 and out.get("scanplus_l3_turns") == 6
+                    and out.get("scanplus_l3_partial") is False and "scanplus_l1_error" not in out, f"{case}: levels 1 and 3 intact")
+    try:
+        sent, out = _drive_faults("scanplus", plan_of(1, 3, exc=OSError("connection reset")))
+        chk(sent.count((1, 3, False)) == 4 and str(out.get("scanplus_error", "")).startswith("chat failed") and out.get("scanplus_levels") == "1",
+            f"scanplus transient: 4 attempts, then the run stops as before ({sent.count((1, 3, False))}, {out.get('scanplus_levels')})")
+    except Exception as e:
+        fails.append(f"scanplus transient: {type(e).__name__}: {e}")
+    for loop in ("scan", "scanplus"):
+        for exc in (SkipModule(), KeyboardInterrupt()):
+            try:
+                _drive_faults(loop, plan_of(1, 3, exc=exc))
+                fails.append(f"{loop}: {type(exc).__name__} did not escape")
+            except type(exc):
+                pass
+            except BaseException as e:
+                fails.append(f"{loop}: {type(exc).__name__} became {type(e).__name__}: {e}")
+        try:
+            sent, out = _drive_faults(loop, lambda *a: None)
+            keys = ["scan_partial"] if loop == "scan" else [f"scanplus_l{n}_partial" for n in (1, 2, 3)]
+            chk(all(out.get(k) is False for k in keys) and not any(k.endswith("_error") for k in out) and not any(s[2] for s in sent),
+                f"{loop} without an error: not partial, no error field, no forced final")
+        except Exception as e:
+            fails.append(f"{loop} without an error: {type(e).__name__}: {e}")
+    chk({"scan_partial", "scan_error", "scanplus_l2_partial", "scanplus_l2_error"} <= set(HIST_COLS), "history.csv has the partial columns")
+    return fails
+
 def run_selftests(which):
     bad = []
     if which in ("hard", "all"):
@@ -3020,6 +3159,9 @@ def run_selftests(which):
         f = selftest_bad_tool_args()
         print(f"agent loops, unparseable tool-call arguments kept out of the history: {'ok' if not f else 'FAILED'}")
         bad += [f"bad tool args: {x}" for x in f]
+        f = selftest_chat_faults()
+        print(f"agent loops, a server error keeps the pass (partial): {'ok' if not f else 'FAILED'}")
+        bad += [f"chat faults: {x}" for x in f]
         f = selftest_lenient()
         print(f"lenient second score from the recording: {'ok' if not f else 'FAILED'}")
         bad += [f"lenient: {x}" for x in f]
@@ -3523,6 +3665,7 @@ HIST_COLS += ["tools_lenient"] + [f"{s}_{k}_lenient" for s in ("sast", "sqli", "
 HIST_COLS += ["force_json"]
 HIST_COLS += ["agent_score_lenient"]
 HIST_COLS += ["hard_no_canary"]
+HIST_COLS += ["scan_partial", "scan_error"] + scanplus_test.HIST_FIELDS_V3
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
