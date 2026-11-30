@@ -1,0 +1,105 @@
+# Dashboard
+
+This guide covers the web dashboard: starting it, every page, the tables, deleting runs, viewing it from another device and launching runs from the browser. Read it once you have results to look at; the pages are where the numbers become opinions.
+
+## Start the dashboard
+`run-dashboard.cmd` serves the results dashboard on http://127.0.0.1:8765/ (`--port`, `--open`, `--results`, `--selftest`; loopback only). Without `--control` it is read-only. The controls (Launch, Queue, Tune, Config editor, delete runs) need `run-dashboard.cmd --control`.
+
+Left navigation (collapsible): OBSERVE = Live monitor (follows the newest active run, polls every 2 s), Request inspector (prompt, response, and why a request scored the way it did), Runs; EVALUATE = Compare, Over time, Configurations, Model performance, Leaderboard; CONTROL = Launch, Queue, Config editor, Tune, Query builder, Changelog. One file per page in `dashboard/pages/` registers itself with the router in `dashboard/app.js`.
+
+## Live recording
+Every run appends `results/live/<stamp>_<model>_<ctx>.jsonl` (JSON Lines, `"v": 1` on the first line; one event per line: run_start, module_start/end, request, response, tool_result, score, problem, run_end; flushed per line; see `recorder.py`). `--no-record` turns it off; `--demo-viz` writes a demo file (model `demo-model`).
+
+## Live monitor
+The Live monitor follows the newest active run. For an active run the right-hand feed shows every test of the run:
+- a header per test with its progress, elapsed time, status and headline;
+- one-line pass/fail rows for one-shot tests, collapsed when the test has finished;
+- problem rows;
+- dim "waiting" headers for tests that have not started yet.
+
+Beta controls, not yet independently checked:
+- A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
+- A system-prompt strip per turn, with a fork editor ("Fork from turn N").
+- A RUN CONTROLS strip with Hold run / Release, End test and Force end.
+
+What these do is in [Run control](run-control.md).
+
+### Activity gauges
+For an active run the Live page shows two gauges: Generation (live tok/s from the matching server log's `tg_3s`, scale 0 to max(30, 1.25 x the fastest request so far), a state word INGESTING PROMPT / GENERATING / RUNNING TOOL / IDLE, seconds in flight, tokens so far against `max_tokens`) and GPU (utilisation, VRAM, temperature from one `nvidia-smi` sample cached 2 s; "not available" without it). The server adds `activity` and `gpu` to `/api/live/<id>` only while the file is active; `activity` is parsed from the last 64 KB of `results/<stamp>_<model>_<ctx>.log` (fields are null when a line is not seen). Finished and `--demo-viz` runs have no gauges.
+
+## Request inspector
+For the code modules the submitted file is shown in full with line numbers in the centre column. Recordings made before 2026-11-30 15:16 lack the prompts of all but the first case per module; the dashboard rebuilds them from the test definition when the test version still matches, marked "reconstructed from the test definition". During a live run outcome marks are shown as provisional until the module's real scores arrive.
+
+## Runs page
+Lists every run. A "Time" column next to Total % shows a run's total elapsed time. A "Scan+ found" column shows found/total for scanplus, with per-level counts and false positives in the tooltip; it sorts like the others. Column names are in plain language, each with an explanatory tooltip. The table scrolls inside a bounded box, so its horizontal scrollbar is always visible. "Reset view" restores the default columns, sort, filters and selection, and scrolls the table back to the left. Ticking runs here pre-filters [Compare](scoring-and-results.md#summary-scores-and-the-compare-page); runs can also be deleted from here (see [Delete runs](#delete-runs-runs-page-needs---control)).
+
+## Compare
+Four tabs (Scoreboard, Trends, Tests, Details) over one set of filters. The tabs and the maths are in [Summary scores and the Compare page](scoring-and-results.md#summary-scores-and-the-compare-page).
+
+## Model performance (EVALUATE > Model performance)
+One scorecard per configuration. A configuration is model + context + configuration fingerprint (the same grouping the Compare Scoreboard uses); runs older than the fingerprint group by model + context.
+- A scorecard shows the total score with its coverage ("4 of 5 domains"), a profile of the five domains, and each module under its domain with the number of runs and the min to max range. Failed and cancelled runs are left out and counted in a note. A module whose runs used different test versions is flagged.
+- Optional statistics, each switchable and remembered: time, turns, and tokens per module. Tokens are two numbers: generated, and processed (prompt tokens summed over the module's requests; multi-turn tests re-send the conversation, so this is not conversation length). They come from the live recording, so a run without a recording shows a blank.
+- A module expands to its individual cases with the pass rate across the runs.
+- Tick scorecards to see them side by side; the best value in a row is marked with a triangle. "Open in Compare" sends their runs to the Compare page, replacing any selection made on the Runs page.
+- Each Compare Scoreboard row links to its scorecard.
+
+## Leaderboard (EVALUATE > Leaderboard)
+- Rank by total, a domain, a module, a single case's pass rate, or a speed (generation or prefill tok/s; speed is never part of a score).
+- It ranks configurations by mean score, or single runs. Equal scores share a rank (1, 1, 3); inside a tie the shorter time comes first when a time is recorded.
+- Every result is ranked in one list. Entries made with a different test version or module set carry a NOTE with the reason, because their ranks are indicative, not strictly comparable. A "strict" option brings back the separate lists per test version (the same modules in the same test versions, by module fingerprint), each labelled.
+- Optional columns: time to test (TTT), turns, tokens. The run count is beside every entry and single-run entries are marked.
+- Below the main list: who leads each module, and each case of the chosen module.
+- Run detail shows a run's ranks (for example "3rd of 14 on tools") and how many ranked results share the run's own test version. Ranks are computed on request and never stored.
+
+## Table columns
+- On every table: drag a column header's right edge to resize it; drag a header onto another to move the column. Keyboard, on a focused header: Alt+Left / Alt+Right moves it, Alt+Shift+Left / Right resizes it.
+- Each table remembers its own layout in the browser (localStorage). A "Reset columns" link appears under a table once it has a saved layout.
+- Tables with one column per run or configuration (Compare Details, the Tests grid, side-by-side scorecards) can be resized but not reordered.
+- Where a header's text depends on a selection (Leaderboard score column, Compare Trends), switching the selection puts a moved column back and loses its width.
+
+## About, Changelog and Docs
+- The sidebar footer has an About button showing the version; the dialog shows version, commit and branch. The commit shown is read when the dashboard starts.
+- CONTROL > Changelog renders `CHANGELOG.md`.
+- A "Docs" button at the bottom left of the dashboard shows the README and these guides. A Rendered / Raw markdown switch shows either the formatted page or the source text.
+
+## Delete runs (Runs page; needs `--control`)
+A run is one row of a `results/<stamp>.json` file (one file holds every model / context / repeat of one call). What belongs to it: that row, its live recording (`results/live/<stamp>_<model>_<ctx>[_rN].jsonl`), and the files named `<stamp>_<model>_<ctx>` (server `.log`, `_hard.json`, `_hard.txt`, `_sast.json`, `_scanplus.txt`, `_juiceshop.txt`), which every repeat of that model and context in the same call shares.
+- Tick runs on the Runs page ("Select all failed" ticks every error / cancelled run matching the filters) and press "Delete selected", or use "Delete run" on a run's detail page. After a confirmation the runs are MOVED to `results/trash/<time>-<id>/` with a `manifest.json` (the row, the file's meta, what was moved). Nothing is erased.
+- The result file is rewritten atomically without the row and its other rows keep their bytes; the file itself and its `.md` table go to the trash with its last row, and the shared files with the last row of their model and context. While rows remain the `.md` table is rebuilt without the removed run. Ids of later rows in the same file shift down by one (they are positions); the page updates its selection.
+- "Show trash" lists trashed runs with Restore, which puts the row and every file back where they were.
+- A run is refused while a benchmark may still be writing its result file: its live recording has not ended, or the file was created since a call started that has not finished. Other runs can be deleted while a benchmark runs.
+- `history.csv` is left untouched: it is an append-only log that no dashboard page reads, so a deleted run cannot come back through it. Tune files (`results/tune`) and call logs (`results/calls*`) are out of scope.
+- There is no purge in the browser. To empty the trash, delete the folder `results/trash` by hand.
+- API: `POST /api/control/delete-runs` {ids} and `POST /api/control/restore-runs` {trash_ids} (at most 200 per call, same protection as Launch; ids are checked against the known runs, no path is taken from the request), `GET /api/trash`.
+
+## View from another device (`run-dashboard.cmd --lan`)
+Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan` it binds 0.0.0.0 on the chosen port and the start-up banner prints the address to open from a phone, tablet or laptop on the home network, e.g. http://192.168.0.111:8765/. Windows Firewall must allow inbound TCP on that port for the private network profile (the dashboard does not change firewall settings).
+
+> There is no login by default and no encryption: use `--lan` only on a network you trust.
+
+- Who may connect: clients whose address is loopback, private (10.x, 172.16-31.x, 192.168.x) or link-local (169.254.x), taken from the connection itself; everyone else gets 403. The `Host` header must be a loopback name, a private IPv4 address or this machine's own host name (with or without `.local`); anything else is 403, which keeps the DNS-rebinding protection. There is no login and no encryption.
+- Remote devices are read-only, also when the dashboard runs with `--control`: launching, stopping, tuning, translating a request and editing model profiles are refused for any client that is not this machine, and such a client never receives the control token. The Launch, Tune and Configurations pages show their controls disabled with "control is only available on the machine running the dashboard". Config editor saves also come only from this PC.
+- Remote control with a password (optional). `run-dashboard.cmd --set-password` asks for a password twice without showing it (at least 10 characters; it is never a command-line argument) and stores only a salted scrypt hash in `.dashboard-auth.json` next to dashboard.py (git-ignored); `--clear-password` removes it. When the dashboard runs with `--lan --control` and that file exists, a remote device sees an "Unlock control" field in the page header; after the right password it gets a session (HttpOnly, SameSite=Strict cookie, 12 hours, bound to the device's address, held in memory only, so a dashboard restart logs everyone out) and Launch, Tune and the profile editor work as on this machine; "Lock" ends it. A control request from a remote device needs the session AND the usual token, JSON content type, Host and Origin checks. Five wrong passwords lock that device's address out for 5 minutes, doubling with each further failure up to 1 hour; every failure answers half a second late; logins (address and time only) are printed on the dashboard console. Without `--control` or without a password remote devices stay read-only. The start-up banner says which state applies.
+
+> This is plain HTTP: the password and the session cookie cross your local network unencrypted, and anyone who can read that traffic can take over the session. There is no TLS. Use remote control only on a network you trust, and prefer the read-only mode otherwise.
+
+## Query builder (CONTROL > Query builder)
+Builds an `llmbench` call from boxes instead of typing. The palette (from `/api/control/info`, so new models and tests appear by themselves) has models, tests and aliases, context sizes and options; click, press Enter or drag a box to add it to the chain. Drag or use the left/right arrow keys to reorder, Delete or x to remove, click a test box to switch RUN / SKIP. A second context or option replaces the first; a model or test is not added twice. The command updates live; Run uses the same rules as the Launch page, "Send to Launch page" opens it with the command filled in. The chain is kept in the browser (localStorage).
+
+The Query builder and the Launch page cover every launchable flag. Plain phrases exist for `--hard-no-canary`, `--force-json` and `--seed-offset`; `--allow-remote` is never produced from words: only the Launch page confirmation or the typed flag adds it.
+
+## Launch page (`run-dashboard.cmd --control`)
+Off by default: without `--control` the page is read-only ("restart with --control to launch runs") and launch/stop return 403. With it, CONTROL > Launch lets you type a request in plain English ("run the hard test on qwen at 64k, skip what is already run", "qwen launch sql injection twice", "all models speed 32k") or paste a command.
+
+`nl2cmd.py` translates it with fixed rules (no model, no network) into an editable `llmbench ...` command, listing what it understood, which words it ignored and notes (e.g. ambiguous model names; it also reads "top p 0.9", "top k 40", "min p 0.05", "repeat penalty 1.1", "without profile").
+
+- The Parameters panel has a number field for temperature, top-p, top-k, min-p and repeat penalty and a "run without model profile" box: a field writes or removes its flag in the command, and the fields follow a hand-edited command; when the command names exactly one model with a profile, its values are the placeholders and its system prefix is shown read-only.
+- Launch controls also cover quick, repeat, seed offset, hard guard, scanplus guard and levels, send reasoning and no record, plus `--force-json` and `--hard-no-canary` (the second only with the hard test selected).
+- Nothing runs until you press Run. One call at a time (for several runs in a row, use the [run queue](run-control.md#run-queue-control--queue)); "Add to queue" queues the command instead.
+- Stop sends CTRL_BREAK (the run cancels like Ctrl+C and saves finished rows), and after 15 s the process tree is killed by PID parentage.
+- Console output is tailed on the page; History lists every call, including ones made from the terminal (`results/calls.jsonl`, written by `bench_fit.py` itself; console text in `results/calls/<id>.log`).
+- `--bench-config FILE` chooses the models config the launched runs use (not settable from the browser).
+- Hosted-endpoint models can be launched too; see [From the dashboard](models-and-profiles.md#from-the-dashboard).
+
+Safety checks: loopback bind and Host check; a random startup token (only from `GET /api/control/info`) in `X-Bench-Token`; JSON content type; a matching Origin if one is sent; no CORS headers; arguments are checked against an allow-list of flags and by bench_fit's own parser, model/test names must exist, sampling values must be in range; the child is started from an argv list (never a shell) with `--viz on --color never --no-keys`; refused while another call or port 8090 is busy.

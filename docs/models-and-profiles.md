@@ -1,0 +1,102 @@
+# Models and profiles
+
+This guide covers the models config: adding models (local files or hosted APIs), the request options that change what a model is sent, per-model sampling profiles, the Config editor page and the Tune search. Read it when you set up or adjust a model; the config file is the one thing on this PC that has opinions.
+
+## Add a model
+Add an entry to the "models" map in models.json: "path", optional "args" (appended to base_args), "ctx" list, optional "mmproj", optional "sampling" and "system_prefix" (see [Model profile](#model-profile-sampling-and-system-prefix)). You can also edit entries in the browser, see [Config editor page](#config-editor-page).
+
+### Hosted API endpoints as models
+An entry can give `endpoint` and `api_model` instead of `path`; the benchmark then sends its requests to that API instead of starting llama-server. Typical use: hosted APIs, a model on another machine or VM, Ollama, LM Studio, or a llama-server you started yourself.
+
+```json
+"example-remote": {
+  "endpoint": "https://api.example.com/v1",
+  "api_model": "example-model",
+  "api_key_env": "EXAMPLE_API_KEY",
+  "ctx": [32768]
+}
+```
+
+Test prompts are sent to that host and may cost money. Set the key in the environment before the run (PowerShell), then pass `--allow-remote`:
+`$env:EXAMPLE_API_KEY = "..."` and `run-bench.cmd --models example-remote --allow-remote`.
+
+- Keys: `endpoint` is an http(s) base URL; requests go to `<endpoint>/chat/completions`. `api_model` is required. `api_key_env` (optional) names the environment variable holding the key, sent as a Bearer token; the key is never stored, logged or hashed. `max_tokens_field` (default `max_tokens`) and `drop_fields` (extra request-body fields to remove) adapt the body; `ctx`, `sampling` and `system_prefix` work as for local models.
+- An entry has exactly one of `path` or `endpoint`. `cache_prompt`, `top_k`, `min_p` and `repeat_penalty` are always dropped from remote request bodies.
+- Skipped: llama-server start, port and health checks, VRAM/RAM/load measurement (those columns stay blank). The `prefill` test gets status "skipped: needs llama-server timings".
+- Estimated: token counts (characters / 4) and `gen` tok/s (completion tokens / request wall time, flagged `speed_estimated`; it includes network and prompt time, so it is not comparable with local speed).
+- Consent: `localhost`, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16, 169.254/16 and fe80::/10 need no flag. Any other IP or host name needs `--allow-remote`; without it the run exits before any request, listing host, model and selected tests.
+- Errors: HTTP 429 and 5xx are retried up to 5 times, honouring Retry-After; 401/403 stop the run for that model with a message naming the environment variable.
+- Fingerprint: hashes the endpoint host and path, `api_model`, `max_tokens_field`, `drop_fields` and the sampling settings; never the key.
+- Output: rows and history.csv get `remote`, `endpoint_host`, `api_model` and `speed_estimated`. `--list-models` shows `remote <host> model <api_model>`.
+
+#### From the dashboard
+- The Launch page can start runs against hosted-endpoint models. The model list shows the endpoint's host and whether the API key variable is set in the dashboard's environment. The key itself and the full URL are never shown, and a locked remote device sees neither the host nor the variable name.
+- A public endpoint needs a ticked confirmation on the Launch page for every launch (it adds `--allow-remote`); it is never ticked by default. Localhost and private addresses need none.
+- If the key variable is not set, Run is disabled and says which variable.
+- For a hosted endpoint, top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. The context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.
+- A run that uses only hosted endpoints can start while another benchmark holds port 8090, unless it includes scan, scanplus or juiceshop, which need ports 8090 and 18080 free.
+- Tune cannot run against a hosted endpoint; the Tune page lists such models as disabled.
+
+See [Launch page](dashboard.md#launch-page-run-dashboardcmd---control) for the rest of the controls.
+
+### Send earlier reasoning back (`--send-reasoning`)
+The multi-turn tests (agent, hard, the scan modules) rebuild each assistant turn from its content and tool calls and drop the model's reasoning, so the server never sees earlier reasoning. With `--send-reasoning` the harness keeps each response's `reasoning_content` and adds it to that same assistant message in later requests of the same conversation (the field llama.cpp's `/v1/chat/completions` reads and hands to the chat template). Off by default: without the flag requests, `config_fp` and every module fingerprint are exactly as before; with it the flag is part of `config_fp` and each row records `send_reasoning`.
+
+- It only matters if the model's chat template renders earlier reasoning. Start the model with the template option that keeps it, e.g. `--chat-template-kwargs {"preserve_thinking":true}` in the model's `args`. Templates differ: some render the reasoning of turns after the last user message even without such an option, and these tests have a single user message, so compare a run with and without the flag rather than assuming no effect.
+- Kept reasoning is prompt: it grows every turn and uses context (the hard module's own context estimate does not count it until the server reports the real prompt size on the next response).
+- `agent` runs with prompt caching off, so only its quality can change, not its speed; `hard` uses caching, so both can. Nothing is carried between cases or modules.
+- From the dashboard: the flag is accepted on the Launch page ("send reasoning" / "preserve thinking" in a request); Compare shows it in the configuration label and as a setting in Trends and Details.
+
+### Force JSON answers (`--force-json`)
+Default off. sast, sqli and xss requests carry `response_format` with a JSON schema of the findings answer, so llama-server constrains the reply. It is its own variant: part of `config_fp`, row field `force_json`. The schema requires every field the prompt asks for and `line` as an integer, which is stricter than the normal parser (that also accepts `line` as a string, a bare list, or missing optional fields), so the variant forces some content as well as format. No other module is affected. For hosted endpoints the field is sent unless the entry's `drop_fields` lists `response_format`. Not yet confirmed with a real run: how it interacts with a model's reasoning phase.
+
+### Find new models (`run-bench.cmd --rescan [--dry-run]`)
+Walks the model folders for `*.gguf` files that no entry references yet and adds one entry per file, then exits (no server). Folders come from the optional top-level config key `"model_dirs": ["G:/openweights", ...]`; without it, from the folders of the configured models (a model in a subfolder of its own counts as its parent folder; never a drive root), and the folders used are printed.
+
+Skipped:
+- files with `mmproj` in the name;
+- split parts other than `-00001-of-NNNNN`;
+- files already referenced (compared case-insensitively);
+- files modified in the last 60 seconds, with a `.part` / `.crdownload` / `.incomplete` / `.aria2` file beside them or with split parts missing (reported as "still downloading").
+
+A new entry gets: name = lower-case file name without a trailing quantisation tag when that is unique (else the full name, else numbered), `path` with forward slashes, `ctx` [32768], `mmproj` when exactly one mmproj gguf sits in the same folder, and `args` = only `--reasoning-budget <V>` with V the most common value among the existing entries ([] if none has the flag). No sampling or prefix. These are defaults to review. Entries whose file is missing are listed and kept. The previous config is copied to `models.json.bak` and the rewrite is atomic; `--dry-run` prints the same and writes nothing; `--config` is honoured. Not available from the dashboard.
+
+## Model profile (sampling and system prefix)
+Each model entry may carry its own recommended settings; both fields are optional:
+
+```
+"qwen36": { "path": "...", "ctx": [32768],
+            "sampling": { "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.05 },
+            "system_prefix": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant." }
+```
+
+- `sampling`: any of temperature (0..2), top_p (0..1), top_k (0..1000, integer), min_p (0..1), repeat_penalty (0..3). Only the values that are set are added to each chat request.
+- `system_prefix`: at most 4000 characters, put in front of every test's own system prompt (prefix, blank line, test prompt); a request without a system message gets one. The live recording shows the messages as sent.
+- Precedence per value: flag (`--temp`, `--top-p`, `--top-k`, `--min-p`, `--repeat-penalty`) > the model's profile > the default (temperature 0, the others not sent). `--no-profile` ignores both fields for the run; flags still apply.
+- A model without these fields runs exactly as before: same request body, same `config_fp`, so earlier results still match for `--rerun`. With them, the effective values and the prefix text are part of `config_fp`, and each row records `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty` (blank = not sent), `profile` (true when the model's profile was applied), `system_prefix` and `system_prefix_fp` (history.csv has all but the prefix text).
+- Edit profiles by hand or, with `run-dashboard.cmd --control`, on the dashboard's Configurations page ("model profiles": per model, the five values and the prefix, Save). That editor can change only these two fields of an existing entry (`POST /api/control/model-profile`, same token/Host/Origin checks as Launch, refused while a call runs; an empty value removes the field). `--list-models` shows a model's profile. To edit anything else in an entry, use the [Config editor page](#config-editor-page).
+- The prefix costs context: the prefill and hard modules size their prompts without it, so keep it short.
+
+## Config editor page
+CONTROL > Config editor edits the models configuration from the browser, so you do not have to open `models.json` in a text editor and count braces.
+
+- Entries are grouped by model file.
+- Server arguments are shown as flag/value rows beside the base arguments, with a preview of the effective command.
+- You can edit, rename, duplicate and delete entries, and save.
+- Saves are accepted only from the PC that runs the dashboard, not from a remote device.
+- A stale-file check stops a save when the config changed on disk since the page loaded.
+- Every save makes an automatic backup under `models.backups/`; the newest 50 are kept. Pick a backup and press Restore to bring it back.
+
+## Tune a model (`tune.py`, dashboard CONTROL > Tune)
+```
+run-bench.cmd --tune --model qwen36 --ctx 32768             (same as: python tune.py --model ... --ctx ...)
+run-bench.cmd --tune --model qwen36 --ctx 32768 --params temperature,top_p --seeds 3
+```
+
+A series of short trials that looks for better request settings for ONE model: system prefix on/off, temperature (0, 0.1, 0.3, 0.7), top_p (1.0, 0.95, 0.9, 0.8), repeat_penalty (1.0, 1.05, 1.1) and the reasoning budget (0, 1024, 4096), one parameter at a time in that order, starting from the model's current profile and keeping the best so far. Speed parameters (batch size, GPU layers, threads) are not tuned.
+
+- Each trial runs the quick modules through the harness's own tests and scoring: tools (10 prompts), sqli (12 files = 13 scored items: 9 injections found + 4 clean files left alone) and agent (4 answer fields). Score = mean of the three fractions, so one case is worth 3.3 / 2.6 / 8.3 points of 100: a one-case difference is noise.
+- A trial at temperature 0 runs once; at temperature > 0 it runs `--seeds` times (1..5, default 3) with different seeds and reports mean, min and max. A candidate replaces the incumbent only when its mean is higher by more than BOTH 0.03 and the larger of the two trials' min-max ranges; otherwise the verdict is "no clear difference" and the incumbent stays. tok/s is recorded for display only. top_p is skipped while the best temperature is 0 (llama.cpp's top-p always keeps the most probable token, and at temperature <= 0 only the highest logit survives, so it cannot change the pick).
+- The model is loaded once; sampling values change per request. Only a reasoning-budget trial restarts the server (the value after `--reasoning-budget` in the model's args is swapped, the flag added if absent). The server it started is always stopped, also on Ctrl+C. A failed trial is recorded and the search continues; three in a row abort the tune.
+- Output: one console line per trial, a summary table, and `results/tune/<stamp>_<model>_<ctx>.jsonl` (events tune_start, trial_start, trial_end, param_done, tune_end; the server log is beside it). Tune trials write no rows to `results/*.json` or history.csv, so they never appear on Runs/Compare, and the config is never changed by tune.py.
+- Dashboard (needs `--control` to start one): the Tune page picks model, context, parameters and seeds, shows the trial count before starting, then progress with an ETA, the trial table, the verdict per parameter, the console and past tunes. A tune uses the same single process slot as Launch (Stop works; a launch and a tune block each other). When no setting was clearly better it says so and offers nothing to apply. "Apply to profile" saves only the recommended sampling values; a winning "prefix off" or reasoning budget is explained in text (the exact `"args"` line to paste), never applied automatically. API: `POST /api/control/tune`, `GET /api/tune`, `GET /api/tune/<id>`.

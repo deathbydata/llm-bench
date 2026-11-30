@@ -1,0 +1,52 @@
+# Run control
+
+This guide covers steering benchmarks that are queued or already running: the run queue, holding a run, ending a test early, and forking a run with a different system prompt. Read it if you start more than one run at a time. The Live monitor controls are marked beta in the changelog and have not been independently checked, so treat them with the suspicion you would give any new tool that can kill your run.
+
+## Run queue (CONTROL > Queue)
+Needs `run-dashboard.cmd --control`. Benchmark runs can be queued; the dashboard starts them one at a time. A queue item is a bench_fit argument list (the same flags the Launch page accepts), a note, a time limit in minutes (default 90, 1 to 1440) and an optional free-RAM override.
+
+- The page shows a plain status line (running, waiting and why, next start, idle, paused), the running item (models, context, tests, flags, elapsed time, current module), the waiting items in order, and the finished items with their outcome: ok, failed, timed out, cancelled, skipped, interrupted. Each outcome has its own badge and label.
+- Waiting items can be edited, moved up, down or to the top, duplicated and removed. They show "next" and retry markers. The running item can be cancelled (the queue carries on). The whole queue can be paused (the current item finishes, nothing new starts) and resumed. Finished items can be cleared.
+- Finished items show Ended, Attempts and Note columns, link straight to the run detail of the results they wrote, and have an "open" button that finds the run's recording.
+- Before each start the runner waits until ports 8090 and 18080 are free, no llama-server is using port 8090 (a server of your own on another port is ignored), and free RAM is at least the threshold (default 13 GB). It retries every 15 seconds for 5 minutes, then marks the item skipped with the reasons and goes on. If the check itself cannot run, the queue pauses and says why. It never stops a process it did not start.
+- There is a 45 second settle gap between items. An item over its time limit is stopped and recorded as timed out. A model that fails to load is retried once after 90 seconds. Every item runs with `--rerun always` and `--viz off` unless it says otherwise, and the full command is stored with the result.
+- Settings (on the page): free RAM threshold, settle gap, wait times, default time limit, and how many finished items to keep (default 200).
+- The queue is stored in `.run-queue.json` next to the scripts (not tracked by git). It starts paused the first time. After a dashboard restart, waiting items are kept, an item that was running is never started again (it is recorded as interrupted, or watched until it ends if its process is still alive), and the queue comes back paused. A damaged queue file starts nothing: the page shows the problem and a "Reset queue" button.
+- Launch page: "Add to queue" queues the command instead of running it. While the queue is active "Run" is refused and the page offers "Add to front of queue".
+- From another device the queue is read-only until unlocked with the password, and argument lists and notes are hidden until then.
+- API: `GET /api/queue`; `POST /api/control/queue/add|edit|remove|move|duplicate|clear-finished|pause|resume|cancel|settings|reset` with the same token and unlock rules as the other control actions. `add` takes `args`, `note`, `time_limit_min`, `min_free_ram_gb`, `front` and `added_by` ("user" or "agent").
+- Not in the queue yet: tune runs, runs at a set clock time, parallel runs.
+
+## Control a running test (hold, end test, force end)
+Three signal files next to the run's live recording `results/live/<recording id>.jsonl` steer a run in progress. They need a recording, so they are not available with `--no-record`. The dashboard's Live monitor writes them (its RUN CONTROLS strip has Hold run / Release, End test and Force end); you can also create them by hand. A stale signal file is deleted when a run starts. With no signal file every request is identical to a normal run and no test version (fingerprint) changes. The Live monitor also has a playback bar; see [Live monitor](dashboard.md#live-monitor).
+
+| File | What it does | Scored? | Module status |
+|---|---|---|---|
+| `<id>.hold` | Pauses a multi-turn test before its next request until the file is deleted | Yes, held time is excluded | unchanged |
+| `<id>.endtest` | Ends the named test early, with a final answer where the test has one | Yes (finished part only) | `ok` |
+| `<id>.kill` | Abandons the named test at once, mid-request if need be | No score, no timing | `force-ended by user` |
+
+Routes used by the Live monitor: `POST /api/control/hold`, `/release`, `/end-test`, `/force-end`.
+
+- **Hold** (any content): while the file exists, the multi-turn tests (agent, hard, scan, scanplus, juiceshop) wait before sending their next request; a request already in flight finishes first. Deleting the file releases the run. A hold never ends by itself. The skip key and Ctrl+C still work during a hold. The held time is recorded as `<module>_held_s` and taken out of the test's own seconds, the scanplus per-level seconds and the run total, so speed and time figures stay undistorted. One-shot tests ignore the file. Recording events: `hold`, `release` (with `held_s`).
+- **End test**: one JSON line with `"module": "<test name>"`. It acts only if that test is the one running (a file naming another test is removed; an unreadable one is left alone).
+  - Multi-turn tests: the next request is sent as the test's forced-final request (the one its turn limit uses, no tools), the answer is scored normally and the run goes on; scanplus ends the level in progress and each remaining level on its first request.
+  - One-shot tests (gen, prefill, tools, sast, sqli, xss): the remaining cases are not sent to the model and the result covers only the finished cases (e.g. `tools_total` 4 after ending at case 4), with `<module>_cases_planned` keeping the original number; the lenient second scores are left out for such a test.
+  - Row fields `<module>_ended_by_user` (true) and `<module>_ended_at` (the request, or the number of finished cases). The status stays `ok`, so the result counts in totals.
+  - Limit: in the hard test the forced final normally trims old tool output first to make room; End test cannot, so very close to the context limit the server may reject the request.
+  - Events: `end_test` (mode `forced_final` or `skip_rest`), and `skipped` for each request not sent.
+- **Force end**: same one-line format. Works on every test, also while a request is in flight: the connection to llama-server is closed (which cancels the generation), no final answer is asked for, no score or timing fields are written, the status is `force-ended by user`, the row gets `<module>_force_ended`, and the run continues with the next test; llama-server keeps running. Because the status is not `ok`, the test is left out of scores and totals instead of counting as zero. It wins over End test and Hold. Event: `force_end`.
+
+## Fork a run with an edited system prompt
+```
+run-bench.cmd --fork-from <recording id> --fork-rid <request id> --fork-system-file results/forks/<name>.txt --models <same model> --ctx <same ctx>
+```
+
+This starts a new run of the one test that request belongs to, with the system prompt replaced by the file's text (UTF-8, at most 20,000 characters; the file must be directly inside `results/forks/`).
+
+In the Live monitor (beta) each turn's system prompt is shown as a strip (version, changed tag, expand). Use [edit] to change it and "Fork from turn N" to start the new run from that point (`POST /api/control/fork`). Replayed and skipped turns are greyed, and hold, release and ended tests leave notes and markers.
+
+- How it works: the test's normal loop runs from its start, but the model's replies before the chosen request come from the parent recording, so the test re-runs its own tool calls and rebuilds its state; from the chosen request on, the live model answers. In the one-shot tests only the chosen request goes to the model and the others come from the recording. With `--send-reasoning` the replayed replies carry their reasoning. The parent run is not changed.
+- The fork's recording is complete on its own: `run_start` has a `fork` object (parent recording, request, mode `continue` or `single`, hashes of the old and new system prompt) and each replayed reply is followed by a `replayed` event. Row fields: `fork`, `fork_of`, `fork_rid`, `fork_request_n`, `fork_module`, `fork_mode`, `fork_system_sha256`, `fork_replayed_requests`, and `fork_diverged` when the replayed part did not match the parent (for example a longer system prompt made context trimming fall differently); the fork carries on and is marked.
+- Settings: every run records its settings in `run_start` (hard guard, no-canary, scanplus levels and guard, juiceshop target and turns, seed offset, repeat, plus sampling, system prefix, send-reasoning and force-json). A fork takes them from the parent; a command-line flag that contradicts the parent is an error. For a parent recorded before this was added, the fork prints a warning and compares the parent's first system prompt with its own; a mismatch stops the fork with a hint about which flag to try. Model and ctx must equal the parent's, `--repeat` must be 1, and a fork cannot be combined with `--no-record`.
+- Limits: a parent whose reply or message was 20,000 characters or longer cannot be forked (the recording clips text there) and is refused before the server starts. scan and scanplus forks re-run the real scanners for the replayed part, so a fork from a late turn takes a few minutes before it goes live. A juiceshop fork replays the recorded calls against the target, so reset the Juice Shop instance first. Hold, End test and Force end act on a fork's live requests only.
