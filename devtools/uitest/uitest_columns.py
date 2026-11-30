@@ -159,7 +159,17 @@ def main():
     RUNS = base + "/#tab=runs"
     loaded = "document.querySelectorAll('#main table tbody tr').length >= 3 && document.querySelectorAll('#main table .col-grip').length >= 3"
     ok(goto(RUNS, loaded), "runs page loads with grips")
+    # Scan+ found column exists and sorts; the two "Time" columns resize independently
+    hh = heads()
+    ok("Scan+ found" in hh and hh.count("Time") == 2, f"Scan+ found header present, two Time columns ({hh})")
+    ok(ev(f"{HEAD}[{hh.index('Scan+ found')}].classList.contains('sortable')"), "Scan+ found is sortable")
+    i1 = hh.index("Time"); i2 = hh.index("Time", i1 + 1)
+    wa = widths(); gt = grip_box(i1)
+    drag(gt[0] + 4, gt[1] + gt[3] / 2, gt[0] + 44, gt[1] + gt[3] / 2)
+    wb = widths()
+    ok(wb[i1] >= wa[i1] + 30 and wb[i2] == wa[i2], f"two Time columns resize independently ({wa[i1]}->{wb[i1]}, {wa[i2]}->{wb[i2]})")
     ev("localStorage.clear()")
+    goto(RUNS, loaded)
     h0, w0 = heads(), widths()
     n = len(h0)
     print("headers:", h0)
@@ -209,7 +219,7 @@ def main():
     ok(not vis(), "4 no Reset columns link when nothing is saved")
     g = grip_box(3); drag(g[0] + 4, g[1] + g[3] / 2, g[0] + 50, g[1] + g[3] / 2)
     a, b = th_box(2), th_box(5); drag(a[0] + a[2] / 2, a[1] + a[3] / 2, b[0] + b[2] * 0.8, b[1] + b[3] / 2)
-    ok(vis() and heads() != h0, "4 Reset columns appears once a layout is saved")
+    ok(vis() and heads() != h0, f"4 Reset columns appears once a layout is saved (vis={vis()}, moved={heads() != h0}, keys={keys()}, a={a}, b={b}, {ev('document.querySelectorAll(\"#main table .col-grip\").length')})")
     key = keys()[0]
     ev("[...document.querySelectorAll('#main .tbl-tools button')].find((b) => b.textContent === 'Reset columns').click()"); time.sleep(0.4)
     ok(heads() == h0 and all(abs(x - y) <= 1 for x, y in zip(widths(), w0)) and ev("localStorage.getItem(%s)" % json.dumps(key)) is None and not vis(),

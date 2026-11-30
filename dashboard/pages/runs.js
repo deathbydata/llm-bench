@@ -36,6 +36,12 @@
       sort: (r) => { const x = ratio(r, m); return x ? x.sort : undefined; },
       cell: (r) => { const x = ratio(r, m); return x ? [x.main, h('span', { class: 'sub' }, x.sub)] : ''; } })),
     { id: 'scan', label: 'Scan found', num: 1, sort: (r) => num(r, 'scan_found'), cell: (r) => num(r, 'scan_found') === undefined ? '' : num(r, 'scan_found') + '/' + (num(r, 'scan_total') || 7) },
+    { id: 'scanplus', label: 'Scan+ found', num: 1, sort: (r) => num(r, 'scanplus_found'), cell: (r) => {
+      if (num(r, 'scanplus_found') === undefined) return '';
+      const lv = [1, 2, 3].filter((n) => num(r, 'scanplus_l' + n + '_found') !== undefined).map((n) => 'L' + n + ' ' + num(r, 'scanplus_l' + n + '_found'));
+      const fp = num(r, 'scanplus_false_pos');
+      return h('span', { title: lv.concat(fp === undefined ? [] : ['false positives ' + fp]).join(', ') }, num(r, 'scanplus_found') + '/' + (num(r, 'scanplus_total') ?? '?'));
+    } },
     { id: 'status', label: 'Status', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => [r.status === 'ok' ? null : statusBadge(r), ...rowBadges(r), r.status === 'ok' ? null : r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
   ];
 
