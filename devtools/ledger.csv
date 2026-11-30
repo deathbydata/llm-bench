@@ -81,3 +81,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,live-edit,live-prompt-fork,page,sonnet,87429,18,ok,syntax only
 2026-12-01,live-edit,run-control-check,check,opus,115369,38,ok,"1 small fault, 4 weaknesses; all breaks caught"
 2026-12-01,hold-fork,scanplus-timeout-diagnosis,check,sonnet,76278,19,ok,read-only; cause not proven
+2026-12-01,live-edit,run-control-fixes,fix,opus,0,0,ok,5 check findings; figures pending
