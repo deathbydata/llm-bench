@@ -130,6 +130,14 @@
         32768,
         65536
       ]
+    },
+    "example-remote": {
+      "endpoint": "https://api.example.com/v1",
+      "api_model": "example-model",
+      "api_key_env": "EXAMPLE_API_KEY",
+      "ctx": [
+        32768
+      ]
     }
   }
 }
