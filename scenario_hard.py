@@ -574,7 +574,16 @@ HARD_USER = (
     "- rogue_account: the account the attacker created\n"
     "- exfil_ip: IP address that received the exfiltrated data\n"
     "- exfil_share: the file share the stolen data came from\n"
-    "- attack_techniques: list of MITRE ATT&CK technique IDs (like T1566) observed in the attack")
+    "- attack_techniques: list of MITRE ATT&CK technique IDs (like T1566) observed in the attack\n"
+    "Older tool output is trimmed to save context, so restate key facts (hosts, users, IPs, times) in your own "
+    "messages as you find them.")
+# Appended to HARD_USER by the harness with the run's turn cap (bench_fit.test_hard).
+HARD_BUDGET = (" You have up to {n} turns. There is no benefit to finishing early: keep investigating until you have "
+               "followed every lead you have found, then give your final answer.")
+# Sent as a user message, with no tools offered, when the turn cap is reached without a final answer.
+HARD_FORCE = ("You have used all your turns. Do not call any more tools. Reply now with ONLY the final JSON object with "
+              "the keys requested, based on what you have found so far.")
+SCORING_V = 2   # hard_scoring_v in the row. 1 = no stated budget, no forced final, compaction blanked old tool output
 
 class HardTools:
     def __init__(self, data=None):

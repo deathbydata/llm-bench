@@ -23,7 +23,9 @@ SKIP_TRIG = r"\b(?:except(?:ing)?|without|skip(?:ping)?|excluding|but not|minus|
 BREAK = r"[.;]|\b(?:run|then|also|plus|with|only)\b"
 RERUN_NEVER = (r"skip(?:ping)?\s+(?:[\w']+\s+){0,3}?already\s+(?:been\s+)?\w+(?:\s+on\s+this\s+config(?:uration)?)?|"
                r"(?:don'?t|do not|never)\s+re-?run(?:\s+(?:what|anything|them|it))?|only\s+(?:the\s+)?new\b|\bonly\s+new")
-RERUN_ALWAYS = r"re-?run\s+(?:everything|all)|again\s+from\s+scratch|from\s+scratch|force\s+re-?run"
+SAMPLING_WORDS = [("--top-p", r"\btop[ _-]?p\b"), ("--top-k", r"\btop[ _-]?k\b"), ("--min-p", r"\bmin[ _-]?p\b"),
+                  ("--repeat-penalty", r"\brep(?:eat|etition)?[ _-]?penalty\b")]
+RERUN_ALWAYS =r"re-?run\s+(?:everything|all)|again\s+from\s+scratch|from\s+scratch|force\s+re-?run"
 
 
 def _q(a):
@@ -65,6 +67,13 @@ def translate(text, models, tests, aliases):
         rerun = "always"
     norec = bool(eat(r"\bno[ -]record(?:ing)?\b|\bdon'?t record\b|\bwithout record(?:ing)?\b"))
     quick = bool(eat(r"\bquick(?:ly)?\b"))
+    sendr = bool(eat(r"\b(?:send(?:ing)?|keep(?:ing)?|preserv(?:e|ing))(?:\s+(?:the|its|earlier|previous|back))*[ -](?:reasoning|thinking)(?:\s+back)?\b"))
+    noprof = bool(eat(r"\b(?:no|without|ignore|ignoring)(?:\s+(?:the|a|any|model|model'?s))*[ -]profiles?\b"))
+    # ---- sampling (before context and repeat, which would otherwise read "top k 40" or "repeat penalty 1.1")
+    samp = {}
+    for flag, pat in SAMPLING_WORDS:
+        for m in eat(pat + r"\s*(?:of|to|=|:)?\s*(\d*\.?\d+)"):
+            samp[flag] = m.group(1)
     # ---- scanplus levels
     levels = []
     for m in eat(r"\blevels?\s+([1-3](?:\s*(?:,|and|&)\s*[1-3])*)(?:\s+only)?"):
@@ -151,6 +160,9 @@ def translate(text, models, tests, aliases):
         args += ["--repeat", str(rep)]; und.append(f"repeat {rep}")
     if temp is not None:
         args += ["--temp", temp]; und.append("temperature " + temp)
+    for flag, _pat in SAMPLING_WORDS:
+        if flag in samp:
+            args += [flag, samp[flag]]; und.append(flag[2:].replace("-", " ") + " " + samp[flag])
     if levels:
         args += ["--scanplus-levels", ",".join(map(str, levels))]; und.append("scanplus levels " + ",".join(map(str, levels)))
         if sel_t and not {"scanplus", "web", "all"} & set(sel_t):
@@ -159,6 +171,10 @@ def translate(text, models, tests, aliases):
         args.append("--hard-guard"); und.append("hard guard on")
     if guard_off:
         args.append("--scanplus-no-guard"); und.append("scanplus guard off")
+    if noprof:
+        args.append("--no-profile"); und.append("without the model profile")
+    if sendr:
+        args.append("--send-reasoning"); und.append("send earlier reasoning back")
     if rerun:
         args += ["--rerun", rerun]; und.append("rerun " + rerun)
     if norec:
@@ -210,6 +226,17 @@ TABLE = [
     ("hard again from scratch", ["--tests", "hard", "--rerun", "always"]),
     ("xss no recording", ["--tests", "xss", "--no-record"]),
     ("qwen36-launch hard", ["--models", "qwen36-launch", "--tests", "hard"]),
+    ("gen on stagai top p 0.9", ["--models", "stagai", "--tests", "gen", "--top-p", "0.9"]),
+    ("tools top k 40 at 32k", ["--ctx", "32768", "--tests", "tools", "--top-k", "40"]),
+    ("hard min p 0.05 repeat penalty 1.1 twice", ["--tests", "hard", "--repeat", "2", "--min-p", "0.05", "--repeat-penalty", "1.1"]),
+    ("qwen36 sqli temp 0.7 top-p 0.8 top_k 20", ["--models", "qwen36", "--tests", "sqli", "--temp", "0.7", "--top-p", "0.8", "--top-k", "20"]),
+    ("xss without profile", ["--tests", "xss", "--no-profile"]),
+    ("hard on qwen36 send reasoning", ["--models", "qwen36", "--tests", "hard", "--send-reasoning"]),
+    ("agent preserve thinking at 32k", ["--ctx", "32768", "--tests", "agent", "--send-reasoning"]),
+    ("stagai hard sending the reasoning back twice", ["--models", "stagai", "--tests", "hard", "--repeat", "2", "--send-reasoning"]),
+    ("agent with guard", ["--tests", "agent", "--hard-guard"]),
+    ("stagai gen no profile temperature 0.2", ["--models", "stagai", "--tests", "gen", "--temp", "0.2", "--no-profile"]),
+    ("code without the model profile but not xss", ["--tests", "code", "--skip", "xss", "--no-profile"]),
     ("", []),
     ("banana pancakes xyzzy", []),
 ]

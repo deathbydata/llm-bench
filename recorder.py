@@ -25,11 +25,28 @@ def _msg(m):
     return out
 
 
+def _sig(m):
+    """A cheap identity of one message: role, content length, both ends of the content, and its tool-call ids."""
+    if not isinstance(m, dict):
+        return None
+    c = m.get("content")
+    c = c if isinstance(c, str) else json.dumps(c, default=str)
+    calls = m.get("tool_calls")
+    return (m.get("role"), len(c), c[:200], c[-200:], m.get("tool_call_id"),
+            tuple(t.get("id") for t in calls if isinstance(t, dict)) if isinstance(calls, list) else None)
+
+
+def _conv_key(messages):
+    """(identity of the first user message, identity of the last message) of a request's message list."""
+    first = next((x for x in messages if isinstance(x, dict) and x.get("role") == "user"), None)
+    return _sig(first), _sig(messages[-1]) if messages else None
+
+
 class Recorder:
     def __init__(self, path, warn=lambda s: print(s, file=sys.stderr, flush=True)):
         self.path, self.warn, self.f = path, warn, None
         self.module, self.n = "", {}              # current module, request counter per module
-        self.sent = {}                            # module -> number of messages already recorded
+        self.sent = {}                            # module -> (messages in its last request, first-user identity, last-message identity)
         self.next_label, self.last_id, self.rid = None, 0, 0
         self._failed = self._first = False
         try:
@@ -86,10 +103,19 @@ class Recorder:
         self.last_id = self.rid
         label = self.next_label or (f"{m} turn {self.n[m]}" if m in ("hard", "agent") else f"{m} {self.n[m]}")
         self.next_label = None
-        start = self.sent.get(m, 0)
-        if start > len(messages):
+        # Only the messages that are new since the module's previous request are recorded - but a NEW conversation is
+        # recorded in full.  The one-shot modules (gen, prefill, tools, sast, sqli, xss) start a fresh list of the same
+        # length for every case, so "same length as before" is not "nothing new": a list that is no longer than the
+        # previous one, or whose first user message differs, is a new conversation.  A retry of the very same request
+        # (same length, same first user message, same last message) records nothing again.
+        key = _conv_key(messages)
+        prev = self.sent.get(m)
+        start = prev[0] if prev else 0
+        if prev is None or len(messages) < prev[0] or key[0] != prev[1]:
             start = 0
-        self.sent[m] = len(messages)
+        elif len(messages) == prev[0]:
+            start = len(messages) if key[1] == prev[2] else 0
+        self.sent[m] = (len(messages), key[0], key[1])
         names = [(t.get("function") or {}).get("name") for t in (tools or [])]
         self.ev("request", id=self.rid, module=m, label=label, n_messages=len(messages),
                 new_messages=[_msg(x) for x in messages[start:]], tools=names, max_tokens=max_tokens)
@@ -158,3 +184,75 @@ def case_checks(c, d):
         ck.append({"id": "type", "name": "type identified", "ok": sc.get("type_ok", 0) == n_typ})
     ck.append({"id": "extra", "name": "no extra findings", "ok": sc.get("unmatched", 0) == 0})
     return ck
+def selftest():
+    """What request() records: a new conversation in full, a continued one only its new messages.  Returns failures."""
+    import shutil, tempfile
+    fails = []
+
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    d = tempfile.mkdtemp(prefix="recorder-selftest-")
+    try:
+        path = os.path.join(d, "live", "x.jsonl")
+        r = Recorder(path)
+        r.run_start(model="m")
+        sysm = {"role": "system", "content": "You are a reviewer."}
+        # one-shot modules: every case is a fresh list of the same length
+        r.module_start("sast")
+        for cid in ("g01", "g02", "g03"):
+            r.set_label(f"sast {cid}")
+            r.request([sysm, {"role": "user", "content": f"File: {cid}.py\n\n1: code of {cid}"}], None, 100)
+        r.request([sysm, {"role": "user", "content": "File: g03.py\n\n1: code of g03"}], None, 100)      # the same request again (a retry)
+        r.module_start("gen")
+        for p in ("first prompt", "second prompt"):
+            r.request([{"role": "user", "content": p}], None, 50)
+        # multi-turn module: the list grows; then a second conversation that is longer than the first request
+        r.module_start("agent")
+        msgs = [sysm, {"role": "user", "content": "Investigate."}]
+        r.request(msgs, None, 100)
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "list_hosts", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "web01"}]
+        r.request(msgs, None, 100)
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "function": {"name": "list_logs", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c2", "content": "a.log"}]
+        r.request(msgs, None, 100)
+        msgs[3] = dict(msgs[3], content="[elided]")            # an old tool result shortened by the harness: still the same conversation
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "function": {"name": "x", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c3", "content": "z"}]
+        r.request(msgs, None, 100)
+        r.request(msgs, None, 100)                              # retry of the same turn: nothing new
+        other = [sysm, {"role": "user", "content": "A different case."}, {"role": "assistant", "content": "a"}, {"role": "user", "content": "b"},
+                 {"role": "assistant", "content": "c"}, {"role": "user", "content": "d"}, {"role": "assistant", "content": "e"}, {"role": "user", "content": "f"},
+                 {"role": "assistant", "content": "g"}, {"role": "user", "content": "h"}]
+        r.request(other, None, 100)                             # longer than anything before, but another first user message
+        r.module_start("scanplus")
+        r.request([sysm, {"role": "user", "content": "Level 1"}, {"role": "assistant", "content": "x"}, {"role": "tool", "content": "y"}], None, 100)
+        r.request([sysm, {"role": "user", "content": "Level 2"}], None, 100)          # shorter: next pass
+        r.request([], None, 1)
+        r.f.close()
+        q = [json.loads(l) for l in open(path, encoding="utf-8")]
+        q = [e for e in q if e["ev"] == "request"]
+        n = [(e["label"], e["n_messages"], len(e["new_messages"])) for e in q]
+        chk(n[:4] == [("sast g01", 2, 2), ("sast g02", 2, 2), ("sast g03", 2, 2), ("sast 4", 2, 0)], f"one-shot cases are each recorded in full; an identical retry adds nothing: {n[:4]}")
+        chk(q[1]["new_messages"][1]["content"].startswith("File: g02.py") and q[2]["new_messages"][0]["role"] == "system", "the second and third case carry their own prompt, system message included")
+        chk(n[4:6] == [("gen 1", 1, 1), ("gen 2", 1, 1)], f"single-message prompts of the same length are each recorded: {n[4:6]}")
+        chk(n[6:11] == [("agent turn 1", 2, 2), ("agent turn 2", 4, 2), ("agent turn 3", 6, 2), ("agent turn 4", 8, 2), ("agent turn 5", 8, 0)],
+            f"a multi-turn conversation records only its new messages, also after an old message was shortened: {n[6:11]}")
+        chk(n[11] == ("agent turn 6", 10, 10), f"a longer list with a different first user message is a new conversation: {n[11]}")
+        chk(n[12:15] == [("scanplus 1", 4, 4), ("scanplus 2", 2, 2), ("scanplus 3", 0, 0)], f"a shorter list is a new conversation; an empty one is harmless: {n[12:15]}")
+        chk([e["id"] for e in q] == list(range(1, len(q) + 1)), "request ids still increment by one")
+        rebuilt = []
+        for e in q[6:11]:
+            rebuilt += e["new_messages"]
+        chk([m.get("role") for m in rebuilt] == [m["role"] for m in msgs], "replaying a conversation's new_messages gives back its message list")
+    except Exception as e:
+        fails.append(f"raised: {e!r}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+if __name__ == "__main__":
+    _f = selftest()
+    print("recorder selftest " + ("FAILED" if _f else "OK"))
+    for _x in _f:
+        print("  FAIL " + _x)
+    sys.exit(1 if _f else 0)

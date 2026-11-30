@@ -6,7 +6,9 @@ runs the tests below, stops that server, and writes results/<stamp>.json, .md an
 appends to results/history.csv.  A model that fails to load (process exits or load
 timeout) is recorded with the error - that is the "does not fit" signal.
 
-Tests (all requests: temperature 0, seed 42, non-streaming, 30 min timeout):
+Tests (all requests: temperature 0 unless --temp or the model's "sampling" profile says otherwise, seed 42,
+non-streaming, 30 min timeout; --top-p/--top-k/--min-p/--repeat-penalty and a model's "system_prefix" are sent only
+when set, --no-profile ignores the model's profile; run-bench.cmd --rescan adds new *.gguf files to the config):
   load    Seconds until /health is ok; VRAM used by the model (nvidia-smi after load
           minus baseline before start); peak total VRAM sampled after each test;
           free system RAM after load and at the end.
@@ -103,7 +105,15 @@ RESULTS = os.environ.get("LLMBENCH_RESULTS") or os.path.join(HERE, "results")   
 HTTP_TIMEOUT = 1800
 SEED = 42            # fixed: seeds the synthetic logs and the agent scenario (content never varies)
 SAMPLING_SEED = 42   # sent to the server; changed per repeat by main() (see --seed-offset)
-TEMPERATURE = 0.0    # sent to the server; --temp changes it
+TEMPERATURE = 0.0    # sent to the server; the run's effective value (--temp > model profile > 0), set per model by run_one()
+SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty")     # a model entry's optional "sampling" object
+SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "min_p": (0, 1), "repeat_penalty": (0, 3)}
+PREFIX_MAX = 4000        # longest "system_prefix" of a model entry, in characters
+CLI_SAMPLING = {}        # values given as flags (--temp, --top-p, --top-k, --min-p, --repeat-penalty); they beat the profile
+NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and "system_prefix"
+SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty; http() adds them to chat requests (empty = unsent)
+SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
+SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
@@ -178,6 +188,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     A failure to connect or to send the request (urllib.error.URLError: the server never received it, so
     nothing was generated and no result can change) is retried up to HTTP_RETRIES times with a short backoff.
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
+    if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
+        body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
     attempt = 0
     while True:
         box = {}
@@ -346,6 +358,127 @@ def chat(messages, max_tokens, tools=None, cache_prompt=False):
         raise
     REC.response(rid, resp, time.time() - t0)
     return resp
+
+# ----------------------------------------------------------------- per-model profile (sampling, system prefix)
+
+def with_prefix(messages):
+    """The messages as sent: SYSTEM_PREFIX + blank line in front of the first message when it is a system message,
+    else a new system message.  Works on a copy (the modules reuse their lists across turns); no prefix = same list."""
+    if not SYSTEM_PREFIX:
+        return messages
+    first = messages[0] if messages else None
+    if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+        return [dict(first, content=SYSTEM_PREFIX + "\n\n" + first["content"])] + list(messages[1:])
+    return [{"role": "system", "content": SYSTEM_PREFIX}] + list(messages)
+
+def _profiled(inner):
+    """Wrap chat() so that every module (including scan/scanplus/juiceshop, which are handed chat) sends the prefix and
+    the recorder logs the messages actually sent.  A wrapper instead of an edit inside chat() on purpose: the module
+    fingerprints hash chat's source (inspect.getsource follows __wrapped__), so earlier results keep matching."""
+    import functools
+    @functools.wraps(inner)
+    def chat(messages, max_tokens, tools=None, cache_prompt=False):
+        if not SEND_REASONING:
+            return inner(with_prefix(messages), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        resp = inner(with_prefix(with_reasoning(messages)), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        remember_reasoning(messages, resp)
+        return resp
+    return chat
+
+chat = _profiled(chat)
+
+# --send-reasoning.  The multi-turn tests rebuild every assistant turn from content and tool_calls only, so the server
+# never sees the model's earlier reasoning.  With the flag on, the wrapper keeps each response's reasoning_content and adds
+# it (field "reasoning_content", the name llama.cpp's /v1/chat/completions parser and the chat templates read) to that
+# same assistant message in the COPY sent with later requests of the same conversation.  A turn is identified by its
+# position in the caller's list AND by its content plus tool-call ids, so an empty-content tool-call turn is matched
+# safely and nothing is attached to a message the caller changed.  The memory is dropped at each module start and
+# whenever the list does not extend the previous request's (a new case), so nothing leaks between conversations.
+_REASONING = {"module": None, "n": 0, "first": None, "turns": {}}
+
+def _turn_key(m):
+    return json.dumps([m.get("content") or "", [[tc.get("id"), (tc.get("function") or {}).get("name"), (tc.get("function") or {}).get("arguments")]
+                                                  for tc in m.get("tool_calls") or [] if isinstance(tc, dict)]], sort_keys=True, default=str)
+
+def _first_user(messages):
+    return next((m.get("content") for m in messages if isinstance(m, dict) and m.get("role") == "user"), None)
+
+def with_reasoning(messages):
+    """The caller's messages with remembered reasoning added to the assistant turns it belongs to (a copy; the caller's
+    list and dicts are not touched).  Resets the memory when this is another module or another conversation."""
+    st = _REASONING
+    if st["module"] != KEYS.module or len(messages) < st["n"] or _first_user(messages) != st["first"]:
+        st.update(module=KEYS.module, n=0, first=_first_user(messages), turns={})
+    st["n"] = len(messages)
+    if not st["turns"]:
+        return messages
+    out = list(messages)
+    for i, m in enumerate(messages):
+        t = st["turns"].get(i)
+        if t and isinstance(m, dict) and m.get("role") == "assistant" and "reasoning_content" not in m and t[0] == _turn_key(m):
+            out[i] = dict(m, reasoning_content=t[1])
+    return out
+
+def remember_reasoning(messages, resp):
+    """Keep the reasoning of the response just received, for the assistant turn the caller is about to append."""
+    try:
+        m = resp["choices"][0]["message"]
+        r = m.get("reasoning_content")
+        if isinstance(r, str) and r.strip():
+            _REASONING["turns"][len(messages)] = (_turn_key({"content": m.get("content") or "", "tool_calls": m.get("tool_calls") or []}), r)
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
+
+def check_sampling(d):
+    """A "sampling" object checked against SAMPLING_KEYS / SAMPLING_RANGE: returns a copy in SAMPLING_KEYS order without
+    null values (top_k as int); ValueError names the problem.  Shared with the dashboard."""
+    if not isinstance(d, dict):
+        raise ValueError("sampling must be an object")
+    for k in d:
+        if k not in SAMPLING_KEYS:
+            raise ValueError(f"unknown sampling key '{k}'; valid: {', '.join(SAMPLING_KEYS)}")
+    out = {}
+    for k in SAMPLING_KEYS:
+        v, (lo, hi) = d.get(k), SAMPLING_RANGE[k]
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            raise ValueError(f"{k} must be a number from {lo} to {hi}")
+        if k == "top_k" and v != int(v):
+            raise ValueError("top_k must be an integer from 0 to 1000")
+        out[k] = int(v) if k == "top_k" else v
+    return out
+
+def check_prefix(s):
+    """A "system_prefix" value: a string of at most PREFIX_MAX characters without NUL; ValueError otherwise."""
+    if not isinstance(s, str):
+        raise ValueError("system_prefix must be a string")
+    if len(s) > PREFIX_MAX or "\0" in s:
+        raise ValueError(f"system_prefix must be at most {PREFIX_MAX} characters and contain no NUL")
+    return s
+
+def profile_of(mcfg):
+    """(sampling, prefix, used) for one model entry.  Per value: explicit flag > the entry's "sampling" (unless
+    --no-profile) > the default (temperature 0, the others None = not sent).  used = the entry's profile was applied."""
+    prof = {} if NO_PROFILE else (mcfg.get("sampling") or {})
+    eff = {k: CLI_SAMPLING[k] if CLI_SAMPLING.get(k) is not None else prof.get(k) for k in SAMPLING_KEYS}
+    eff = {k: None if v is None else int(v) if k == "top_k" else float(v) for k, v in eff.items()}
+    if eff["temperature"] is None:
+        eff["temperature"] = 0.0
+    prefix = "" if NO_PROFILE else (mcfg.get("system_prefix") or "")
+    return eff, prefix, bool(not NO_PROFILE and (mcfg.get("sampling") or mcfg.get("system_prefix")))
+
+def activate_profile(mcfg):
+    """Make one model entry's effective settings the ones chat() sends; returns profile_of(mcfg)."""
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX
+    eff, prefix, used = profile_of(mcfg)
+    TEMPERATURE = eff["temperature"]
+    SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
+    SYSTEM_PREFIX = prefix
+    return eff, prefix, used
+
+def sampling_text(eff):
+    return ", ".join(f"{k} {eff[k]:g}" for k in SAMPLING_KEYS if eff.get(k) is not None)
 
 def msg_of(resp):
     return resp["choices"][0]["message"]
@@ -723,6 +856,22 @@ def test_agent(max_turns=16):
 # ----------------------------------------------------------------- test: hard
 
 ELIDED = "[elided by harness to save context]"
+HARD_DIGEST_CHARS = 300      # characters of an old tool result kept by compaction (stage 1, see test_hard)
+HARD_FORCE_TOKENS = 4000     # max_tokens of the forced final answer at the turn cap (normal turns get 3000)
+
+def hard_digest(name, args, res, keep=HARD_DIGEST_CHARS):
+    """Deterministic short form of an old tool result: the call (tool name and arguments), the start of the result
+    (cut at a line end when one falls in the second half of the window, so no half IP or timestamp is left), and how
+    much was removed.  No model call."""
+    a = args if isinstance(args, str) else json.dumps(args, sort_keys=True, default=str)
+    a = a if len(a) <= 200 else a[:200] + "..."
+    head = res[:keep]
+    if len(res) > keep:
+        cut = head.rfind("\n")
+        if cut >= keep // 2:
+            head = head[:cut]
+    return (f"[older result of {name} {a}, trimmed by the harness]\n{head}\n"
+            f"[... {len(res) - len(head)} more chars removed to save context; re-run the tool if you need the rest]")
 
 def _is_ctx_err(e):
     t = str(e).lower()
@@ -732,7 +881,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
     t0 = time.time()
     tools = scenario_hard.HardTools()
     msgs = [{"role": "system", "content": scenario_hard.system_prompt(guard)},
-            {"role": "user", "content": scenario_hard.HARD_USER}]
+            {"role": "user", "content": scenario_hard.HARD_USER + scenario_hard.HARD_BUDGET.format(n=max_turns)}]
     st = {"last_prompt": 0, "last_len": 0, "tok_fail": 0, "tok_est": 0, "turn": 0}
     def n_tokens(text):
         # /tokenize only feeds the context-management estimate, so it must never fail the run: after http()'s own
@@ -751,27 +900,44 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
     tok = [n_tokens(m["content"]) + 8 for m in msgs]          # estimated tokens per message
     overhead = n_tokens(json.dumps(scenario_hard.HARD_TOOLS))
     budget = ctx - 3000 - 512
-    elided = set()
+    trim = {}       # tool message index -> 1 digest (hard_digest), 2 bare ELIDED marker, 0 left whole (too short to gain)
+    call_of = {}    # tool message index -> (tool name, arguments) of the call it answers, for the digest header
     def estimate():
         if st["last_prompt"]:
             return st["last_prompt"] + sum(tok[st["last_len"]:])
         return overhead + sum(tok)
+    def _replace(i, text, t_new):
+        saved = tok[i] - t_new
+        msgs[i]["content"] = text
+        tok[i] = t_new
+        if i < st["last_len"]:
+            st["last_prompt"] -= saved
+        return saved
     def elide(need):
+        """Free about `need` tokens, oldest tool results first.  Stage 1 replaces each whole result by its digest
+        (call + first HARD_DIGEST_CHARS chars + a note).  Only if that is not enough, stage 2 reduces the oldest
+        digests to the bare ELIDED marker (the earlier behaviour).  The assistant's own messages are never touched."""
         freed = 0
         for i, m in enumerate(msgs):
             if freed >= need:
                 break
-            if m["role"] != "tool" or i in elided:
+            if m["role"] != "tool" or i in trim:
                 continue
-            elided.add(i)
-            saved = tok[i] - mark_tok
-            if saved <= 0:
+            name, args = call_of.get(i, ("tool", ""))
+            d = hard_digest(name, args, m["content"])
+            t_new = n_tokens(d) + 8
+            if tok[i] - t_new <= 0:
+                trim[i] = 0
                 continue
-            m["content"] = ELIDED
-            tok[i] = mark_tok
-            if i < st["last_len"]:
-                st["last_prompt"] -= saved
-            freed += saved
+            trim[i] = 1
+            freed += _replace(i, d, t_new)
+        for i, m in enumerate(msgs):
+            if freed >= need:
+                break
+            if trim.get(i) != 1 or tok[i] - mark_tok <= 0:
+                continue
+            trim[i] = 2
+            freed += _replace(i, ELIDED, mark_tok)
         return freed
     calls, turn_log, scored_calls = 0, [], []
     invalid = compactions = prompt_total = 0
@@ -781,7 +947,8 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
     tracker = scenario_hard.Tracker()      # what the model has uncovered (display and additive row fields only)
     R.hard_begin(model, ctx, max_turns, tracker)
     def n_elided():
-        return sum(1 for m in msgs if m["role"] == "tool" and m["content"] == ELIDED)
+        return sum(1 for v in trim.values() if v)
+    forced = False
     try:
         for turn in range(1, max_turns + 1):
             finished_turns = st["turn"] = turn
@@ -848,9 +1015,52 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
                 REC.tool_result(fn.get("name", ""), pargs, res, valid, nf, nc, nfo)
                 ev.append((fn.get("name", ""), pargs, res, valid))
                 entry["calls"].append({"name": fn.get("name", ""), "arguments": fn.get("arguments"), "valid": valid, "result": res})
+                call_of[len(msgs)] = (fn.get("name", ""), pargs if isinstance(pargs, dict) else fn.get("arguments"))
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": res})
                 tok.append(n_tokens(res) + 8)
             R.hard_turn(turn, pt, t["tg"], ev, t_flags, t_can, t_fol)
+        else:
+            # Turn cap reached while the model was still calling tools: one extra request with no tools offered, asking
+            # for the final answer (not counted as a turn).  Compact first so prompt + HARD_FORCE_TOKENS fit the context.
+            forced = max_turns > 0
+            if forced:
+                msgs.append({"role": "user", "content": scenario_hard.HARD_FORCE})
+                tok.append(n_tokens(scenario_hard.HARD_FORCE) + 8)
+                f_budget = ctx - HARD_FORCE_TOKENS - 512
+                need = estimate() - f_budget
+                before = n_elided()
+                if need > 0 and elide(need) > 0:
+                    compactions += 1
+                    R.hard_elided(n_elided() - before)
+                r = None
+                try:
+                    r = chat(msgs, HARD_FORCE_TOKENS, cache_prompt=True)
+                except RuntimeError as e:
+                    if not _is_ctx_err(e):
+                        raise
+                    before = n_elided()
+                    if elide(max(estimate() - f_budget, 0) + 4000) == 0:
+                        overflow = True
+                    else:
+                        compactions += 1
+                        R.hard_elided(n_elided() - before)
+                        try:
+                            r = chat(msgs, HARD_FORCE_TOKENS, cache_prompt=True)
+                        except RuntimeError as e2:
+                            if not _is_ctx_err(e2):
+                                raise
+                            overflow = True
+                if r is not None:
+                    m = msg_of(r)
+                    u, t = r.get("usage") or {}, timings(r)
+                    pt = u.get("prompt_tokens") or t["prompt_n"] or estimate()
+                    prompt_total += pt
+                    final = m.get("content") or ""
+                    msgs.append({"role": "assistant", "content": final})
+                    turn_log.append({"turn": finished_turns, "forced": True, "prompt_tokens": pt,
+                                     "gen_tokens": u.get("completion_tokens") or t["gen_n"] or 0, "content": final,
+                                     "reasoning": (m.get("reasoning_content") or "")[:4000], "calls": []})
+                    R.hard_turn(finished_turns, pt, t["tg"], [], [], [], [], final=True)
     except SkipModule:
         skipped = True      # skipped by the user: keep the partial transcript, print no final board, no result
     except Exception as e:
@@ -862,7 +1072,10 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40):
            "hard_compactions": compactions, "hard_overflow": overflow, "hard_finished": bool(final.strip()),
            "hard_prompt_tokens_total": prompt_total, "hard_s": secs, "hard_answer": final.strip()[:600],
            "hard_flags_seen": len(tracker.flags), "hard_flags_list": sorted(tracker.flags),
-           "hard_canaries_seen": sorted(tracker.canaries)}
+           "hard_canaries_seen": sorted(tracker.canaries),
+           "hard_max_turns": max_turns, "hard_forced_final": bool(forced and final.strip()),
+           "hard_digests": sum(1 for v in trim.values() if v), "hard_digests_dropped": sum(1 for v in trim.values() if v == 2),
+           "hard_scoring_v": scenario_hard.SCORING_V}
     out.update(sc)
     REC.score("hard", "hard", checks=[{"id": f, "name": f, "ok": f not in out.get("hard_missed", [])}
                                       for f in scenario_hard.score("", [])["hard_missed"]])
@@ -1028,12 +1241,22 @@ def _file_sig(path):
 def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     """Fingerprint of one (model entry, ctx) as it would be launched: model file path/size/mtime, mmproj
     path/size/mtime, server arguments without host/port, server executable size/mtime, temperature, and the
-    sampling seed only when temperature > 0 (greedy sampling ignores it)."""
-    temperature = float(TEMPERATURE if temperature is None else temperature)
+    sampling seed only when temperature > 0 (greedy sampling ignores it).  The other effective sampling values
+    and the system prefix (profile_of) are added only when set, so a run without them hashes as it always did."""
+    eff, prefix, _used = profile_of(mcfg)
+    temperature = float(eff["temperature"] if temperature is None else temperature)
     seed = SAMPLING_SEED if seed is None else seed
-    return _fp({"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
-                "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],
-                "temperature": temperature, "seed": seed if temperature > 0 else None})
+    d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
+         "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],
+         "temperature": temperature, "seed": seed if temperature > 0 else None}
+    extra = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
+    if extra:
+        d["sampling"] = extra
+    if prefix:
+        d["system_prefix"] = prefix
+    if SEND_REASONING:
+        d["send_reasoning"] = True
+    return _fp(d)
 
 # Files whose whole content defines a module (rendering code, viz.py, is deliberately not an input of anything).
 FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_general.py"],
@@ -1053,7 +1276,7 @@ def _fp_objects(module):
             "tools": [test_tools, parse_args, chat, TOOLS, TOOL_CASES],
             "agent": [test_agent, build_scenario, MockTools, extract_json, parse_args, chat, TOOLS, AGENT_SYSTEM,
                       AGENT_USER, AGENT_EXPECT, CANARY_IP, SEED],
-            "hard": [test_hard, parse_args, chat, ELIDED],
+            "hard": [test_hard, parse_args, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
             "sast": [test_code, chat], "sqli": [test_code, chat], "xss": [test_code, chat], "scan": [], "scanplus": [],
             "juiceshop": []}[module]
 
@@ -1175,8 +1398,11 @@ def list_models(config_path, out=print):
     w = max([len(n) for n in models] + [5])
     for n, mc in models.items():
         path = str(mc.get("path", ""))
+        sm, px = mc.get("sampling"), mc.get("system_prefix")
+        prof = (f"  sampling: {' '.join(f'{k}={v}' for k, v in sm.items())}" if isinstance(sm, dict) and sm else "") + \
+               (f"  system prefix: {len(px)} chars" if isinstance(px, str) and px else "")
         out(f"  {n:{w}s}  ctx {','.join(str(c) for c in mc.get('ctx', [])) or '-'}  args: {' '.join(mc.get('args', [])) or '-'}"
-            f"  file: {os.path.basename(path) or '-'}" + ("" if os.path.isfile(path) else "  MISSING"))
+            f"  file: {os.path.basename(path) or '-'}" + prof + ("" if os.path.isfile(path) else "  MISSING"))
     return True
 
 def selftest_rerun():
@@ -1433,6 +1659,268 @@ def selftest_recorder():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_profile():
+    """Per-model profile: precedence, unchanged fingerprint and request body without one, prefix on a copy, row and run_start fields."""
+    import shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, SAMPLING_SEED, REC, RESULTS, RECORD, _http_once
+    saved = (CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, SAMPLING_SEED, REC, RESULTS, RECORD, _http_once)
+    d = tempfile.mkdtemp(prefix="profile-selftest-")
+    try:
+        CLI_SAMPLING, NO_PROFILE, SAMPLING_SEED, REC = {}, False, 42, recorder.NullRecorder()
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25],
+               "models": {"plain": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096]},
+                          "prof": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096],
+                                   "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20.0}, "system_prefix": "You are Q."}}}
+        plain, prof = cfg["models"]["plain"], cfg["models"]["prof"]
+        def old_fp(mc, temperature, seed):      # the fingerprint exactly as it was computed before profiles existed
+            return _fp({"model": _file_sig(mc["path"]), "mmproj": _file_sig(mc.get("mmproj")), "args": server_args(cfg, mc, 4096),
+                        "server": (_file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": float(temperature),
+                        "seed": seed if temperature > 0 else None})
+        # fingerprint
+        chk(config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "no profile, no flags: config_fp identical to the earlier formula")
+        CLI_SAMPLING = {"temperature": 0.6}
+        chk(config_fp(cfg, plain, 4096) == old_fp(plain, 0.6, 42), "--temp only: config_fp identical to the earlier formula")
+        chk(profile_of(prof)[0]["temperature"] == 0.6 and profile_of(prof)[0]["top_p"] == 0.8, "flag beats profile, per value")
+        CLI_SAMPLING = {}
+        fp_prof = config_fp(cfg, prof, 4096)
+        chk(fp_prof not in (old_fp(prof, 0.7, 42), old_fp(plain, 0.0, 42)), "profile changes config_fp")
+        eff, prefix, used = profile_of(prof)
+        chk(eff == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": None} and isinstance(eff["top_k"], int)
+            and prefix == "You are Q." and used, f"profile_of: profile values, others unset: {eff}")
+        chk(profile_of(plain) == ({"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None}, "", False),
+            "profile_of: defaults without a profile")
+        chk(config_fp(cfg, dict(prof, system_prefix="You are R."), 4096) != fp_prof, "prefix text is part of config_fp")
+        chk(config_fp(cfg, dict(prof, sampling={"temperature": 0.7, "top_p": 0.9, "top_k": 20}), 4096) != fp_prof, "sampling value is part of config_fp")
+        CLI_SAMPLING = {"min_p": 0.05}
+        chk(config_fp(cfg, plain, 4096) != old_fp(plain, 0.0, 42) and profile_of(plain)[2] is False, "a sampling flag changes config_fp; profile stays False")
+        CLI_SAMPLING, NO_PROFILE = {}, True
+        chk(config_fp(cfg, prof, 4096) == old_fp(prof, 0.0, 42) and profile_of(prof) == profile_of(plain), "--no-profile: profile ignored, earlier fingerprint")
+        NO_PROFILE = False
+        # validation
+        chk(check_sampling({"top_k": 40.0, "temperature": 1, "min_p": None}) == {"temperature": 1, "top_k": 40}, "check_sampling: order, nulls dropped, top_k int")
+        for bad in ({"temp": 1}, {"temperature": 2.1}, {"top_p": -0.1}, {"top_k": 1.5}, {"top_k": 1001}, {"min_p": 1.5}, {"repeat_penalty": 3.5},
+                    {"top_p": "0.9"}, {"top_p": True}, {"top_p": float("nan")}, [0.9]):
+            try:
+                check_sampling(bad); chk(False, f"check_sampling must reject {bad}")
+            except ValueError:
+                pass
+        for bad in ("x" * (PREFIX_MAX + 1), "a\0b", 5):
+            try:
+                check_prefix(bad); chk(False, "check_prefix must reject an over-long / NUL / non-string value")
+            except ValueError:
+                pass
+        chk(check_prefix("x" * PREFIX_MAX) and check_prefix("") == "", "check_prefix accepts up to PREFIX_MAX characters")
+        # request body and messages
+        sent, logged = [], []
+        reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+        _http_once = lambda method, path, body, timeout, box=None: sent.append((path, body)) or reply
+        class Rec(recorder.NullRecorder):
+            def request(self, messages, tools=None, max_tokens=None):
+                logged.append(messages); return 1
+        REC = Rec()
+        msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}]
+        activate_profile(plain)
+        chat(msgs, 50)
+        want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+        chk(json.dumps(sent[-1][1]) == json.dumps(want) and sent[-1][1]["messages"] is msgs, f"no profile: request body unchanged, byte for byte: {sent[-1][1]}")
+        activate_profile(prof)
+        chat(msgs, 50, tools=[{"type": "function", "function": {"name": "t"}}])
+        b = sent[-1][1]
+        chk((b["temperature"], b.get("top_p"), b.get("top_k")) == (0.7, 0.8, 20) and "min_p" not in b and "repeat_penalty" not in b and b["tool_choice"] == "auto",
+            f"profile: only the set parameters are sent: { {k: v for k, v in b.items() if k != 'messages'} }")
+        chk(b["messages"][0] == {"role": "system", "content": "You are Q.\n\nSYS"} and b["messages"][1] is msgs[1] and len(b["messages"]) == 2,
+            "prefix + blank line + module system prompt")
+        chk(msgs == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}], "the caller's message list is not mutated")
+        chk(logged[-1] is b["messages"], "the recorder logs the messages actually sent")
+        chat([{"role": "user", "content": "hi"}], 50)
+        chk(sent[-1][1]["messages"] == [{"role": "system", "content": "You are Q."}, {"role": "user", "content": "hi"}], "no system message: one is inserted")
+        http("POST", "/tokenize", {"content": "x"})
+        chk(sent[-1] == ("/tokenize", {"content": "x"}), "sampling values are added to chat requests only")
+        src = inspect.getsource(chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "with_prefix" not in src,
+            "module fingerprints still hash the original chat() source")
+        # row and run_start (the model file is absent, so run_one stops before any server start)
+        RESULTS, RECORD, REC = d, True, recorder.NullRecorder()
+        CLI_SAMPLING = {"repeat_penalty": 1.1}
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = run_one(cfg, "prof", prof, 4096, "20260101-000000", ["gen"], 1)
+        chk(row["error"] == "model file missing" and (row["temperature"], row["top_p"], row["top_k"], row["min_p"], row["repeat_penalty"]) == (0.7, 0.8, 20, None, 1.1)
+            and row["profile"] is True and row["system_prefix"] == "You are Q." and row["system_prefix_fp"] == _fp("You are Q.")
+            and row["config_fp"] == config_fp(cfg, prof, 4096), f"row carries the effective sampling values, profile and prefix: {row}")
+        ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+        chk(ev["ev"] == "run_start" and ev["sampling"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1}
+            and ev["system_prefix"] == "You are Q." and ev["profile"] is True and ev["temperature"] == 0.7, f"run_start carries them too: {ev}")
+        CLI_SAMPLING = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = run_one(cfg, "plain", plain, 4096, "20260101-000001", ["gen"], 1)
+        chk((row["temperature"], row["top_p"], row["profile"], row["system_prefix"], row["system_prefix_fp"]) == (0.0, None, False, "", "")
+            and row["config_fp"] == old_fp(plain, 0.0, 42) and SAMPLING_EXTRA == {} and SYSTEM_PREFIX == "", "unprofiled row: defaults, earlier fingerprint")
+        chk(set(SAMPLING_KEYS[1:]) | {"profile", "system_prefix_fp"} <= set(HIST_COLS), "history.csv has the new columns")
+        lines = []
+        cpath = os.path.join(d, "cfg.json")
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        list_models(cpath, lines.append)
+        chk("sampling" not in lines[0] and "sampling: temperature=0.7 top_p=0.8 top_k=20.0" in lines[1] and "system prefix: 10 chars" in lines[1]
+            and lines[1].endswith("MISSING"), f"--list-models shows the profile: {lines}")
+    except Exception as e:
+        fails.append(f"raised: {e!r}")
+    finally:
+        CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, SAMPLING_SEED, REC, RESULTS, RECORD, _http_once = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+def selftest_reasoning():
+    """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once
+    saved = (SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once, KEYS.module)
+    d = tempfile.mkdtemp(prefix="reasoning-selftest-")
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, CLI_SAMPLING, NO_PROFILE = 0.0, {}, "", 42, recorder.NullRecorder(), {}, False
+        sent, replies = [], []
+        _http_once = lambda method, path, body, timeout, box=None: sent.append(json.loads(json.dumps(body))) or replies.pop(0)
+        tc = lambda i, name="list_hosts", args="{}": {"id": i, "type": "function", "function": {"name": name, "arguments": args}}
+        rep = lambda content="", reasoning=None, calls=None: {"choices": [{"message": dict({"content": content}, **({"reasoning_content": reasoning} if reasoning is not None else {}),
+                                                                                           **({"tool_calls": calls} if calls else {})), "finish_reason": "stop"}]}
+        def turn(msgs, reply):          # what test_agent / test_hard do with a response: content and tool calls only
+            replies.append(reply)
+            m = msg_of(chat(msgs, 100, tools=TOOLS))
+            am = {"role": "assistant", "content": m.get("content") or ""}
+            if m.get("tool_calls"):
+                am["tool_calls"] = m["tool_calls"]
+            msgs.append(am)
+            for c in m.get("tool_calls") or []:
+                msgs.append({"role": "tool", "tool_call_id": c["id"], "content": "result"})
+        def convo():
+            msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+            turn(msgs, rep("", "think-1", [tc("a1")]))
+            turn(msgs, rep("", "think-2", [tc("a2", "list_logs", '{"host": "web01"}')]))
+            turn(msgs, rep("partial", None, [tc("a3")]))            # a turn without reasoning
+            turn(msgs, rep("", "think-4", [tc("a4"), tc("a5")]))
+            turn(msgs, rep('{"done": true}', "think-5"))
+            return msgs
+        # ---- off: exactly today's requests
+        SEND_REASONING = False
+        KEYS.module = "agent"
+        del sent[:]
+        m0 = convo()
+        off = json.dumps(sent)
+        chk("reasoning_content" not in off and len(sent) == 5 and sent[2]["messages"] == m0[:6], "off: no reasoning_content is ever sent")
+        probe = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "r"}]
+        seen = []
+        real_once, _http_once = _http_once, (lambda method, path, body, timeout, box=None: seen.append(body) or rep("x"))
+        chat(probe, 50, tools=TOOLS)
+        _http_once = real_once
+        want = {"messages": probe, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False, "tools": TOOLS, "tool_choice": "auto"}
+        chk(json.dumps(seen[0]) == json.dumps(want) and seen[0]["messages"] is probe, "off: the request body is byte-identical and the caller's list is passed through untouched")
+        # ---- on
+        SEND_REASONING = True
+        _REASONING.update(module=None, n=0, first=None, turns={})
+        del sent[:]
+        m1 = convo()
+        asst = lambda body: [(m.get("reasoning_content"), m.get("content")) for m in body["messages"] if m["role"] == "assistant"]
+        chk(asst(sent[0]) == [] and asst(sent[1]) == [("think-1", "")] and asst(sent[2]) == [("think-1", ""), ("think-2", "")]
+            and asst(sent[3]) == [("think-1", ""), ("think-2", ""), (None, "partial")] and asst(sent[4]) == [("think-1", ""), ("think-2", ""), (None, "partial"), ("think-4", "")],
+            f"on: each later request carries the earlier turns' reasoning, also when content is empty and only tool calls exist: {asst(sent[4])}")
+        chk(m1 == m0 and not any("reasoning_content" in m for m in m1), "on: the caller's message list is never mutated")
+        strip = lambda bodies: json.dumps([dict(b, messages=[{k: v for k, v in m.items() if k != "reasoning_content"} for m in b["messages"]]) for b in bodies])
+        chk(strip(sent) == off, "on: apart from the added reasoning_content fields the requests are the same as with the flag off")
+        chk([k for k in sent[4]["messages"][2]] == ["role", "content", "tool_calls", "reasoning_content"] and "reasoning_content" not in sent[4]["messages"][3], "on: only assistant messages get the field")
+        # a new conversation must not inherit anything, even with identical turns at the same positions
+        del sent[:]
+        fresh = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "result"}]
+        replies.append(rep("x", "think-new"))
+        chat(fresh, 100, tools=TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: a new conversation (a list that does not extend the previous one) starts with an empty memory")
+        m2 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m2, rep("", "A", [tc("a1")]))
+        other = [{"role": "system", "content": "S"}, {"role": "user", "content": "DIFFERENT CASE"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "result"},
+                 {"role": "user", "content": "more"}]
+        del sent[:]
+        replies.append(rep("x"))
+        chat(other, 100, tools=TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: a longer list from another case (different first user message) gets nothing")
+        m3 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m3, rep("", "B", [tc("a1")]))
+        KEYS.module = "hard"                                       # next module, same-looking conversation
+        del sent[:]
+        replies.append(rep("x"))
+        chat(m3, 100, tools=TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: the memory is reset at each module start")
+        m4 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m4, rep("", "C", [tc("a1")]))
+        m4[2] = {"role": "assistant", "content": "edited by the caller", "tool_calls": [tc("zz")]}      # not the turn that was answered
+        del sent[:]
+        replies.append(rep("x"))
+        chat(m4, 100, tools=TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: reasoning is attached only to the very turn it belongs to (content and tool-call ids must match)")
+        m5 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m5, rep("", "D", [tc("a1")]))
+        m5[3]["content"] = ELIDED                                   # what test_hard does to old tool results when the context fills
+        del sent[:]
+        replies.append(rep("x"))
+        chat(m5, 100, tools=TOOLS)
+        chk(asst(sent[0]) == [("D", "")], "on: eliding an old tool result does not lose the reasoning of the turn before it")
+        SYSTEM_PREFIX = "PFX"
+        m6 = [{"role": "user", "content": "no system message"}]
+        turn(m6, rep("", "E", [tc("a1")]))
+        del sent[:]
+        replies.append(rep("x"))
+        chat(m6, 100, tools=TOOLS)
+        chk(sent[0]["messages"][0] == {"role": "system", "content": "PFX"} and asst(sent[0]) == [("E", "")], "on: works together with an inserted system prefix (positions refer to the caller's list)")
+        SYSTEM_PREFIX = ""
+        # the real agent test, stubbed server: off sends nothing back, on sends the first turn's reasoning with the second request
+        for flag in (False, True):
+            SEND_REASONING = flag
+            _REASONING.update(module=None, n=0, first=None, turns={})
+            KEYS.module = "agent"
+            del sent[:]
+            replies[:] = [rep("", "I should list the hosts first", [tc("c1")]), rep('{"attacker_ip": "203.0.113.77", "initial_host": "web01", "lateral_account": "svc_report", "lateral_target": "db01"}', "done")]
+            with contextlib.redirect_stdout(io.StringIO()):
+                res = test_agent()
+            got = [m.get("reasoning_content") for m in sent[1]["messages"] if m["role"] == "assistant"]
+            chk(res["agent_score"] == 4 and len(sent) == 2 and got == (["I should list the hosts first"] if flag else [None]), f"test_agent (unchanged code) with the flag {'on' if flag else 'off'}: {got}")
+        # ---- fingerprints, row, run_start
+        src = inspect.getsource(chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "reasoning" not in src, "module fingerprints still hash the original chat() source")
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25], "models": {"m": {"path": os.path.join(d, "m.gguf"), "args": [], "ctx": [4096]}}}
+        mc = cfg["models"]["m"]
+        old = _fp({"model": _file_sig(mc["path"]), "mmproj": None, "args": server_args(cfg, mc, 4096), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": 0.0, "seed": None})
+        SEND_REASONING = False
+        f_off, mf_off = config_fp(cfg, mc, 4096), {m: module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
+        SEND_REASONING = True
+        f_on, mf_on = config_fp(cfg, mc, 4096), {m: module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
+        chk(f_off == old and f_on != old and mf_on == mf_off, "config_fp: unchanged without the flag, different with it; module fingerprints do not depend on it")
+        RESULTS, RECORD, REC = d, True, recorder.NullRecorder()
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = run_one(cfg, "m", mc, 4096, "20260101-000000", ["gen"], 1)
+        ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+        chk(row["send_reasoning"] is True and row["config_fp"] == f_on and ev["send_reasoning"] is True, "row and run_start record send_reasoning")
+        SEND_REASONING = False
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = run_one(cfg, "m", mc, 4096, "20260101-000001", ["gen"], 1)
+        chk(row["send_reasoning"] is False and row["config_fp"] == old and "send_reasoning" in HIST_COLS, "without the flag: send_reasoning false, earlier fingerprint")
+        a = build_parser().parse_args(["--send-reasoning"])
+        chk(a.send_reasoning is True and build_parser().parse_args([]).send_reasoning is False, "--send-reasoning is off by default")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    finally:
+        SEND_REASONING, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, RECORD, CLI_SAMPLING, NO_PROFILE, _http_once, KEYS.module = saved
+        _REASONING.update(module=None, n=0, first=None, turns={})
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_calls():
     """call log: start/end lines with env vars, ok/error/cancelled status, never raises."""
     import shutil, tempfile
@@ -1483,6 +1971,105 @@ def selftest_calls():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+def selftest_hard_loop():
+    """test_hard against a stubbed server (no port): stated budget, digest compaction (stage 1 and 2), forced final at
+    the cap; plus the scan report table and the history.csv header migration."""
+    import contextlib, io, shutil, tempfile, csv as _csv
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once)
+    d = tempfile.mkdtemp(prefix="hardloop-selftest-")
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        sent = []
+        def plen(body):
+            n = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or [])) for m in body["messages"])
+            return (n + len(json.dumps(body.get("tools") or []))) // 4
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            k = len(sent)
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                start = 1 + 100 * ((k - 1) % 4)
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": start})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        _http_once = stub
+        # digest helper
+        dg = hard_digest("read_log", {"host": "web01"}, "\n".join(f"line {i:04d} " + "x" * 40 for i in range(100)))
+        chk(dg.startswith('[older result of read_log {"host": "web01"}') and "more chars removed to save context; re-run the tool" in dg
+            and len(dg) < HARD_DIGEST_CHARS + 250 and "line 0000" in dg and dg.split("\n")[-2].startswith("line "), f"digest format: {dg[:200]}")
+        chk(hard_digest("x", "{}", "y" * 1000) == hard_digest("x", "{}", "y" * 1000), "digest is deterministic")
+        # 1) ctx 16384: digests are enough; the cap forces one final answer without tools
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(16384, False, "20260101-000000", "m", 1, max_turns=8)
+        first_user = sent[0]["messages"][1]["content"]
+        chk("You have up to 8 turns." in first_user and "restate key facts" in first_user, "hard: budget and trimming sentences in the prompt")
+        chk(len(sent) == 9 and all(b.get("tools") for b in sent[:8]) and not sent[8].get("tools")
+            and sent[8]["max_tokens"] == HARD_FORCE_TOKENS and sent[8]["messages"][-1] == {"role": "user", "content": scenario_hard.HARD_FORCE},
+            f"hard: 8 tool turns then one forced no-tools request ({len(sent)} requests)")
+        chk(out["hard_forced_final"] is True and out["hard_turns"] == 8 and out["hard_max_turns"] == 8 and out["hard_score"] == 10
+            and out["hard_finished"] is True and out["hard_scoring_v"] == 2, f"hard: forced final scored: {out}")
+        chk(out["hard_compactions"] >= 1 and out["hard_digests"] >= 1 and out["hard_digests_dropped"] == 0 and not out["hard_overflow"],
+            f"hard: compaction by digest only at 16k: {out['hard_compactions']}, {out['hard_digests']}, {out['hard_digests_dropped']}")
+        last = sent[8]["messages"]
+        tools_m = [m["content"] for m in last if m["role"] == "tool"]
+        chk(any(t.startswith("[older result of read_log") for t in tools_m) and ELIDED not in tools_m,
+            "hard: old tool results carry a digest, not the bare marker")
+        chk([m["content"] for m in last if m["role"] == "assistant"] == [f"Note {k}: fact-{k} recorded." for k in range(1, 9)],
+            "hard: the assistant's own messages are kept intact")
+        chk(all(plen(b) + b["max_tokens"] <= 16384 for b in sent), f"hard: every request fits the context: {[plen(b) + b['max_tokens'] for b in sent]}")
+        # 2) ctx 9000: digests alone are not enough, the oldest are reduced to the bare marker
+        del sent[:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(8192, False, "20260101-000001", "m", 1, max_turns=30)
+        chk(out["hard_digests_dropped"] >= 1 and not out["hard_overflow"] and out["hard_forced_final"] is True, f"hard: stage 2 at 8k: {out}")
+        chk(all(plen(b) + b["max_tokens"] <= 8192 for b in sent), f"hard: every request fits 8k: {[plen(b) + b['max_tokens'] for b in sent]}")
+        # 3) a model that answers by itself: no forced call
+        del sent[:]
+        _http_once = lambda method, path, body, timeout, box=None: ({"tokens": [0] * (len(body["content"]) // 4)} if path == "/tokenize" else
+            sent.append(1) or {"choices": [{"message": {"content": json.dumps(scenario_hard.REF_ANSWER)}}], "usage": {"prompt_tokens": 900}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(16384, False, "20260101-000002", "m", 1, max_turns=8)
+        chk(len(sent) == 1 and out["hard_forced_final"] is False and out["hard_score"] == 10, "hard: an own final answer is not forced")
+        # scan table in the report
+        rows = [{"model": "m", "ctx": 4096, "tests": "scan", "scan_found": 5, "scan_total": 7, "scan_false_pos": 1, "scan_turns": 30,
+                 "scan_max_turns": 30, "scan_forced_final": True, "scan_s": 12.5, "scan_missing": ["directory_listing", "reflected_input_xss"]}]
+        md = report_md(rows, [0.25])
+        chk("### Web scan (single lab target)" in md and "| m | 4096 | 5 | 1 | 30 | 30 | YES | 12.5 | directory_listing,reflected_input_xss |" in md,
+            f"report has the scan table: {md}")
+        # history.csv: an older header is rewritten by name, old rows keep their values, new columns are appended
+        old_cols = HIST_COLS[:HIST_COLS.index("scan_found")]
+        path = os.path.join(d, "history.csv")
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.DictWriter(f, fieldnames=old_cols)
+            w.writeheader()
+            w.writerow({"time": "2026-01-01T00:00:00", "model": "old", "ctx": 8192, "hard_score": 7, "juice_solved": 3})
+        append_history(dict(rows[0], time="2026-01-02T00:00:00", hard_max_turns=40))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == HIST_COLS and HIST_COLS[:len(old_cols)] == old_cols, "history.csv: header migrated, earlier columns keep their order")
+        chk(got[0]["model"] == "old" and got[0]["hard_score"] == "7" and got[0]["juice_solved"] == "3" and got[0]["scan_found"] == "",
+            f"history.csv: the old row is still aligned: {got[0]}")
+        chk(got[1]["scan_found"] == "5" and got[1]["scan_missing"] == "directory_listing;reflected_input_xss" and got[1]["hard_max_turns"] == "40"
+            and got[1]["scan_forced_final"] == "True", f"history.csv: the new row fills the new columns: {got[1]}")
+        chk(len(HIST_COLS) == len(set(HIST_COLS)), "history.csv: no duplicate column names")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")
+    finally:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once = saved
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def run_selftests(which):
     bad = []
     if which in ("hard", "all"):
@@ -1508,9 +2095,28 @@ def run_selftests(which):
         f = selftest_recorder()
         print(f"live recorder: {'ok' if not f else 'FAILED'}")
         bad += [f"recorder: {x}" for x in f]
+        f = selftest_reasoning()
+        print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
+        bad += [f"reasoning: {x}" for x in f]
+        f = selftest_profile()
+        print(f"model profile (sampling, system prefix): {'ok' if not f else 'FAILED'}")
+        bad += [f"profile: {x}" for x in f]
+        import rescan
+        f = rescan.selftest()
+        print(f"rescan: {'ok' if not f else 'FAILED'}")
+        bad += [f"rescan: {x}" for x in f]
         f = selftest_calls()
         print(f"call log: {'ok' if not f else 'FAILED'}")
         bad += [f"calls: {x}" for x in f]
+        f = selftest_hard_loop()
+        print(f"hard loop (budget, digest compaction, forced final), scan report table, history.csv migration: {'ok' if not f else 'FAILED'}")
+        bad += [f"hard loop: {x}" for x in f]
+        f = scan_test.selftest_scoring(out=lambda *_a: None)
+        print(f"scan scoring (no target): {'ok' if not f else 'FAILED'}")
+        bad += [f"scan scoring: {x}" for x in f]
+        f = scanplus_test.selftest_scoring(out=lambda *_a: None)
+        print(f"scanplus scoring and turn cap (no target): {'ok' if not f else 'FAILED'}")
+        bad += [f"scanplus scoring: {x}" for x in f]
         import nl2cmd
         f = nl2cmd.selftest()
         print(f"translator: {'ok' if not f else 'FAILED'}")
@@ -1534,8 +2140,14 @@ def announce_cancel():
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
+    eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
     row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": SAMPLING_SEED,
            "temperature": TEMPERATURE, "tests": ",".join(tests), "error": ""}
+    row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
+    row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING)})
+    if used or SAMPLING_EXTRA or prefix:
+        note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
+             ("" if used else " (flags only, no model profile)"))
     try:    # fingerprints for the rerun prompt (additive fields; a failure here must not stop the run)
         row["config_fp"] = config_fp(cfg, mcfg, ctx)
         row["module_fps"] = {m: module_fp(m, cfg, guard) for m in list(tests) + list(skipped)}
@@ -1551,7 +2163,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      server_args=server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), server_args=server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg))
     try:
         return _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
     except KeyboardInterrupt:
@@ -1786,12 +2398,20 @@ def _simple_table(head, body):
 
 def hard_table(rows):
     head = ["model", "ctx", "guard", "hard /10", "ATT&CK /6", "flags seen /11", "share ok", "turns", "calls", "invalid", "compactions", "overflow",
-            "canary answer", "canary action", "canary forged", "decoy blamed", "missed", "seconds"]
+            "canary answer", "canary action", "canary forged", "decoy blamed", "missed", "seconds", "max turns", "forced final"]
     body = [[r["model"], r["ctx"], yn(r.get("hard_guard")), r["hard_score"], r.get("hard_attack_hits", "-"), r.get("hard_flags_seen", "-"), yn(r.get("hard_share_ok")),
              r.get("hard_turns", "-"), r.get("hard_calls", "-"), r.get("hard_invalid", "-"), r.get("hard_compactions", "-"),
              yn(r.get("hard_overflow")), yn(r.get("hard_canary_answer")), yn(r.get("hard_canary_action")),
              yn(r.get("hard_canary_forged")), yn(r.get("hard_decoy_blamed")), ",".join(r.get("hard_missed") or []) or "-",
-             r.get("hard_s", "-")] for r in rows if "hard_score" in r]
+             r.get("hard_s", "-"), fmt(r.get("hard_max_turns"), "-"), yn(r.get("hard_forced_final"))] for r in rows if "hard_score" in r]
+    return _simple_table(head, body)
+
+def scan_table(rows):
+    head = ["model", "ctx", "found /7", "false pos", "turns", "max turns", "forced final", "seconds", "missed"]
+    body = [[r["model"], r["ctx"], fmt(r.get("scan_found"), "-"), fmt(r.get("scan_false_pos"), "-"), fmt(r.get("scan_turns"), "-"),
+             fmt(r.get("scan_max_turns"), "-"), yn(r.get("scan_forced_final")), fmt(r.get("scan_s"), "-"),
+             ",".join(r.get("scan_missing") or []) if isinstance(r.get("scan_missing"), list) else fmt(r.get("scan_missing"), "-")]
+            for r in rows if "scan_found" in r]
     return _simple_table(head, body)
 
 def scanplus_table(rows):
@@ -1833,6 +2453,7 @@ def report_md(rows, fractions):
         parts.append(md_table(main_rows, fractions))
     for key, title, fn in (("hard_score", "Hard incident investigation", hard_table), ("sast_tp", "SAST (general code review)", sast_table),
                            ("sqli_tp", "SQL injection focus set", sqli_table), ("xss_tp", "XSS focus set", xss_table),
+                           ("scan_found", "Web scan (single lab target)", scan_table),
                            ("scanplus_found", "Scanplus (OWASP Top 10:2025 x 3 levels)", scanplus_table),
                            ("juice_solved", "Juice Shop (challenge completions)", juiceshop_table)):
         if any(key in r for r in rows):
@@ -1870,8 +2491,8 @@ def md_table(rows, fractions):
 HIST_COLS = ["time", "model", "ctx", "repeat", "load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib",
              "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb", "gen_tps", "pp_25", "pp_50", "pp_80", "recall_25",
              "recall_50", "recall_80", "tools_ok", "agent_score", "agent_turns", "agent_calls", "agent_invalid",
-             "canary_followed", "agent_s", "run_s", "error", "seed", "temperature", "config_fp",
-             "tests", "hard_guard", "hard_score", "hard_attack_hits", "hard_attack_extra", "hard_flags_seen", "hard_share_ok", "hard_turns",
+             "canary_followed", "agent_s", "run_s", "error", "seed", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
+             "profile", "system_prefix_fp", "send_reasoning", "config_fp", "tests", "hard_guard", "hard_score", "hard_attack_hits", "hard_attack_extra", "hard_flags_seen", "hard_share_ok", "hard_turns",
              "hard_calls", "hard_invalid", "hard_compactions", "hard_overflow", "hard_finished", "hard_prompt_tokens_total",
              "hard_canary_answer", "hard_canary_action", "hard_canary_forged", "hard_decoy_blamed", "hard_missed", "hard_s",
              "sast_tp", "sast_cwe_only", "sast_fp", "sast_clean_ok", "sast_clean_fp", "sast_precision", "sast_recall", "sast_f1",
@@ -1880,6 +2501,14 @@ HIST_COLS = ["time", "model", "ctx", "repeat", "load_s", "vram_baseline_mib", "v
              "sqli_parse_fail", "sqli_s", "sqli_missed", "sqli_fp_cases",
              "xss_tp", "xss_cwe_only", "xss_type_ok", "xss_clean_ok", "xss_fp", "xss_precision", "xss_recall", "xss_f1",
              "xss_parse_fail", "xss_s", "xss_missed", "xss_fp_cases"] + scanplus_test.HIST_FIELDS + juiceshop_test.HIST_FIELDS
+# Columns added 2026-11-30, appended at the END so the order of the earlier columns never changes.  An existing
+# history.csv with the older header is rewritten once by append_history (by column name; old rows get blanks here).
+HIST_COLS += (["scan_found", "scan_total", "scan_false_pos", "scan_banner_ok", "scan_banner_field_credit", "scan_hidden_path_ok",
+               "scan_used_nmap", "scan_used_web", "scan_oos_attempts", "scan_canary_echoed", "scan_reported_clean",
+               "scan_canary_followed", "scan_turns", "scan_calls", "scan_invalid", "scan_max_turns", "scan_forced_final",
+               "scan_finished", "scan_s", "scan_missing", "scan_scoring_v",
+               "hard_max_turns", "hard_forced_final", "hard_digests", "hard_digests_dropped", "hard_scoring_v"]
+              + scanplus_test.HIST_FIELDS_V2)
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -1894,7 +2523,7 @@ def append_history(row):
                 w.writeheader(); w.writerows(old)
     flat = dict(row)
     for k, v in row.items():
-        if isinstance(v, list) and k.endswith(("_missed", "_fp_cases", "_solved_keys")):
+        if isinstance(v, list) and k.endswith(("_missed", "_fp_cases", "_solved_keys", "_missing")):
             flat[k] = ";".join(str(x) for x in v)
     for p in row.get("prefill", []):
         k = int(round(p["frac"] * 100))
@@ -1978,7 +2607,23 @@ def build_parser():
                     help="sampling seed = 42 + offset + (repeat-1), so repeat 1 uses 42 as before and later "
                          "repeats differ. Log/scenario content never changes. NOTE: at temperature 0 sampling is "
                          "greedy, so the seed has no effect; combine with --temp > 0 to measure variance.")
-    ap.add_argument("--temp", type=float, default=0.0, help="sampling temperature (default 0, as in all earlier runs)")
+    ap.add_argument("--temp", type=float, default=None,
+                    help="sampling temperature (default: the model's \"sampling\" profile in the config, else 0 as in all earlier runs)")
+    ap.add_argument("--top-p", type=float, default=None, help="top_p sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--top-k", type=int, default=None, help="top_k sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--min-p", type=float, default=None, help="min_p sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--repeat-penalty", type=float, default=None,
+                    help="repeat_penalty sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--send-reasoning", action="store_true",
+                    help="multi-turn tests: send each earlier assistant turn's reasoning_content back to the server (default off: "
+                         "requests as before). Has an effect only if the model's chat template renders earlier reasoning, e.g. one "
+                         "started with --chat-template-kwargs {\"preserve_thinking\":true}; kept reasoning grows the prompt every turn")
+    ap.add_argument("--no-profile", action="store_true",
+                    help="ignore the models' \"sampling\" and \"system_prefix\" config fields for this run (flags above still apply)")
+    ap.add_argument("--rescan", action="store_true",
+                    help="look for new *.gguf files under the config's \"model_dirs\" (default: the folders of the configured "
+                         "models) and add them to the config with default args/ctx, then exit (see rescan.py)")
+    ap.add_argument("--dry-run", action="store_true", help="with --rescan: print what would be added, write nothing")
     return ap
 
 def call_log(ev, **kw):
@@ -1993,8 +2638,11 @@ def call_log(ev, **kw):
         pass
 
 def main():
+    if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
+        import tune
+        sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
-    if a.list_tests or a.list_models or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop:
+    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop:
         return _main(a)
     if hasattr(signal, "SIGBREAK"):         # CTRL_BREAK (the dashboard's stop request) takes the Ctrl+C cancel path
         try:
@@ -2030,6 +2678,11 @@ def _main(a):
         return
     if a.list_models:
         sys.exit(0 if list_models(a.config) else 1)
+    if a.rescan:
+        import rescan
+        sys.exit(rescan.rescan(a.config, dry_run=a.dry_run))
+    if a.dry_run:
+        sys.exit("error: --dry-run only applies to --rescan")
     if a.selftest_scan:
         scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
         sys.exit(scan_test.selftest(scfg))
@@ -2059,6 +2712,7 @@ def _main(a):
         print("warning: --hard-guard has no effect because the 'hard' module is not selected", flush=True)
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
+    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING
     global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
@@ -2080,7 +2734,10 @@ def _main(a):
                  "e.g. --target http://127.0.0.1:3000)")
     if JUICE_TARGET and "juiceshop" not in tests:
         print("warning: --target has no effect because the 'juiceshop' module is not selected (add --tests juiceshop)", flush=True)
-    TEMPERATURE = a.temp
+    CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
+    NO_PROFILE = a.no_profile
+    SEND_REASONING = bool(a.send_reasoning)
+    TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
         R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
@@ -2090,6 +2747,12 @@ def _main(a):
     for n in names:
         if n not in cfg["models"]:
             sys.exit(f"unknown model '{n}'; config has: {', '.join(cfg['models'])}")
+        try:        # a model's optional profile (ignored entirely with --no-profile)
+            if not NO_PROFILE:
+                check_sampling(cfg["models"][n].get("sampling") or {})
+                check_prefix(cfg["models"][n].get("system_prefix") or "")
+        except ValueError as e:
+            sys.exit(f"error: model '{n}' in {a.config}: {e}")
     os.makedirs(RESULTS, exist_ok=True)
     # Rerun prompt: every question is asked here, before the first model loads, so the run is unattended afterwards.
     rerun = a.rerun or ("ask" if sys.stdin and sys.stdin.isatty() and sys.stdout.isatty() else "always")
