@@ -27,6 +27,7 @@
     const msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
     const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run');
     const queueBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to queue');
+    const frontBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to front of queue');
     const stop = h('button', { class: 'btn', type: 'button' }, 'Stop');
     const modelChips = h('div', { class: 'chips' }), testChips = h('div', { class: 'chips' });
     const con = h('pre', { class: 'console', 'aria-label': 'console output', tabindex: '0' });
@@ -135,8 +136,10 @@
     function refreshButtons() {
       syncParams();
       syncRemote();
-      const w = why() || remoteBlock; run.disabled = !!w; reason.textContent = w;
+      const qi = info && info.queue, qActive = !!(qi && qi.available && (qi.running || (!qi.paused && qi.waiting > 0)));
+      const w = why() || remoteBlock || (qActive ? 'the run queue is active' : ''); run.disabled = !!w; reason.textContent = w;
       queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock); if (queueBtn.disabled) queueBtn.title = why() || remoteBlock;
+      frontBtn.disabled = queueBtn.disabled; frontBtn.title = queueBtn.title;
       stop.disabled = !(info && info.control && info.active);
       stop.style.display = info && info.active ? '' : 'none';
     }
@@ -145,7 +148,6 @@
       const r = await api('/api/control/launch', { args, text: text || null });
       if (!r.ok) {
         msg.textContent = (r.j.error || 'HTTP ' + r.status);
-        if (r.j.queue) msg.appendChild(h('span', {}, ' ', h('button', { class: 'btn', type: 'button', on: { click: () => addToQueue(true) } }, 'Add to front of queue')));
         return;
       }
       cur = r.j.id; off = 0; con.textContent = ''; conTitle.textContent = 'console  ' + cur;
@@ -161,6 +163,7 @@
       msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open Queue page'));
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
+    frontBtn.addEventListener('click', () => addToQueue(true));
     run.addEventListener('click', () => launch(cmdArgs(cmd.value), box.value.trim() || null));
     stop.addEventListener('click', async () => { const r = await api('/api/control/stop', {}); msg.textContent = r.j.message || r.j.error || ''; });
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
@@ -224,7 +227,7 @@
           h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, remoteNote, profPrefix,
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
-          run, queueBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
+          run, queueBtn, frontBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
       h('div', { class: 'panel' }, conTitle, con),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'history'), filter, hist));
   }
