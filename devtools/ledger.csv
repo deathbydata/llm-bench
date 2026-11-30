@@ -1,0 +1,10 @@
+date,build,unit,kind,model,tokens,tool_calls,outcome,note
+2026-11-29,pre-method,profiles-rescan,build-wide,fable,282813,114,ok,one builder; wide brief
+2026-11-29,pre-method,tune-page,build-wide,fable,387681,161,ok,same builder resumed; tokens are its context after this unit
+2026-11-30,pre-method,compare-lan-delete,build-wide,fable,610541,71,ok,same builder resumed 5 times with additions; tool calls are for the last resume only
+2026-11-30,pre-method,send-reasoning,build-wide,fable,634674,8,ok,same builder resumed; tool calls are for this resume only
+2026-11-30,pre-method,model-cards-new,research,fable,152341,34,ok,web research on four model cards
+2026-11-30,pre-method,model-cards-qwen-stagai,research,fable,236663,21,ok,same researcher resumed
+2026-11-30,method-setup,selector-and-ledger,build-thin,sonnet,67880,6,ok,first unit on the six-part brief; four new files in devtools; both self-tests pass
+2026-11-30,harness-scan-hard,scoring-fixes-1to5,build-core,opus,251296,98,ok,"predates the method: five items in one unit (forced final in hard and scanplus, hard digests, scanplus off-list credit, scan matcher, scan report columns); scratch copy then live swap 15:24:55; independent check still owed"
+2026-11-30,harness-scan-hard,diagnose-zero-scores,research,opus,139574,45,ok,"read-only transcript diagnosis of stagai hard, scan, scanplus zeros that led to the five changes"
