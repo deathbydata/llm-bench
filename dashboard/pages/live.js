@@ -26,7 +26,7 @@
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
+    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
     const carry = new Map(), vers = new Map(); let prev = null;
     for (const e of evs) {
       m.t1 = e.t || m.t1;
@@ -43,6 +43,7 @@
       else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.mods.get(r.req.module); if (x) x.n++; } }
       else if (e.ev === 'tool_result') { const r = m.reqs.get(e.id); if (r) r.tools.push(e); for (const f of e.flags || []) if (!m.flags.has(f)) m.flags.set(f, e.id); }
       else if (e.ev === 'problem') m.problems.push(e);
+      else if (e.ev === 'final_reask' || e.ev === 'final_missed') m.finals.push(e);
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
@@ -309,8 +310,9 @@
       rowCache.set(id, { sig, el }); return el;
     }
     function probRow(e) {
-      const k = e.t + ':' + e.kind + ':' + (e.label || ''); let el = probCache.get(k);
-      if (!el) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-mark' }, '[!] ' + (e.kind || 'problem')), h('span', { class: 'fr-lbl' }, (e.label ? e.label + ' ' : '') + trunc(e.text || '', 200))); probCache.set(k, el); }
+      const k = e.t + ':' + e.ev + ':' + e.kind + ':' + (e.label || ''); let el = probCache.get(k);
+      if (!el && (e.ev === 'final_reask' || e.ev === 'final_missed')) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-lbl' }, e.ev === 'final_reask' ? 'Re-asking for the final answer (' + (e.n ?? '?') + ')' : 'No final answer: ' + (e.kind || 'unknown'))); el.setAttribute('data-final', e.ev); probCache.set(k, el); }
+      else if (!el) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-mark' }, '[!] ' + (e.kind || 'problem')), h('span', { class: 'fr-lbl' }, (e.label ? e.label + ' ' : '') + trunc(e.text || '', 200))); probCache.set(k, el); }
       return el;
     }
     // request cards survive repaints (keyed by request id) so expanded text, selection and scroll are not lost every poll
@@ -444,7 +446,7 @@
       for (const x of m.mods.values()) byMod.set(x.name, { x, ids: [], probs: [], scores: new Map(), nsc: 0 });
       for (const id of m.order) { const mod = m.reqs.get(id).req.module || ''; if (!byMod.has(mod)) byMod.set(mod, { x: { name: mod, n: 0, state: 'running', t0: m.reqs.get(id).req.t }, ids: [], probs: [], scores: new Map(), nsc: 0 }); byMod.get(mod).ids.push(id); }
       for (const e of m.scores) { const sc = byMod.get(e.module); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
-      for (const e of m.problems) { const sc = byMod.get(e.module); if (sc) sc.probs.push(e); }
+      for (const e of m.problems.concat(m.finals).sort((a, b) => (a.t || 0) - (b.t || 0))) { const sc = byMod.get(e.module); if (sc) sc.probs.push(e); }
       const secs = [...byMod.values()], started = secs.filter((q) => q.x.t0 !== undefined).sort((a, b) => b.x.t0 - a.x.t0), waiting = secs.filter((q) => q.x.t0 === undefined);
       let budgetC = MAX_CARDS, budgetR = MAX_ROWS;
       for (const q of started.concat(waiting)) {

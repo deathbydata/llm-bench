@@ -42,6 +42,7 @@
       const fp = num(r, 'scanplus_false_pos');
       return h('span', { title: lv.concat(fp === undefined ? [] : ['false positives ' + fp]).join(', ') }, num(r, 'scanplus_found') + '/' + (num(r, 'scanplus_total') ?? '?'));
     } },
+    { id: 'cap', key: 'cap score', label: 'Turn cap', tip: 'Turn-cap adherence: cases (out of the total) where the model gave a final answer when told to stop calling tools.', num: 1, sort: (r) => num(r, 'cap_score'), cell: (r) => num(r, 'cap_score') === undefined ? '' : num(r, 'cap_score') + '/' + (num(r, 'cap_total') ?? '?') },
     { id: 'status', key: 'status', label: 'Status', tip: 'Whether the run finished, failed or was cancelled.', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => [r.status === 'ok' ? null : statusBadge(r), ...rowBadges(r), r.status === 'ok' ? null : r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
   ];
 
