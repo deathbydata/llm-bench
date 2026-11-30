@@ -86,4 +86,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,live-edit,live-fix,fix,sonnet,60796,12,ok,spellcheck attribute broke paint()
 2026-12-01,live-edit,live-feed-progress,page,sonnet,89444,28,ok,
 2026-12-01,live-edit,opt-profiles-copy,config,sonnet,44897,1,ok,
-2026-12-01,config-editor,config-editor-core,core,opus,0,0,ok,figures pending; 50 checks
+2026-12-01,config-editor,config-editor-core,core,opus,127935,48,ok,50 checks
+2026-12-01,runs-view,runs-view,page,sonnet,0,0,ok,lean; columns browser test never completed cleanly (figures pending)
