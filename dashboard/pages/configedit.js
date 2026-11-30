@@ -327,7 +327,7 @@
         const rows = curRows(d), mine = new Set(rows.filter((r) => r.flag !== null).map((r) => flagKey(r.flag))), base = rowsOf(data.base.base_args || []);
         const bmap = new Map(base.filter((r) => r.flag !== null).map((r) => [flagKey(r.flag), r]));
         baseBox.replaceChildren(h('div', { class: 'ce-sub' }, 'Base arguments (every model)'), h('div', { class: 'ce-hint' }, 'Read-only. Set in the configuration file under base_args.'),
-          base.length ? base.map((r) => h('div', { class: 'ce-brow mono' + (r.flag !== null && mine.has(flagKey(r.flag)) ? ' struck' : '') }, rowText(r), r.flag !== null && mine.has(flagKey(r.flag)) ? h('span', { class: 'ce-over' }, ' overridden by this entry') : null)) : h('div', { class: 'dim' }, 'none'));
+          ...(base.length ? base.map((r) => h('div', { class: 'ce-brow mono' + (r.flag !== null && mine.has(flagKey(r.flag)) ? ' struck' : '') }, rowText(r), r.flag !== null && mine.has(flagKey(r.flag)) ? h('span', { class: 'ce-over' }, ' overridden by this entry') : null)) : [h('div', { class: 'dim' }, 'none')]));
         if (!d.raw) rowEls.forEach((x, i) => { const r = d.rows[i], b = r && r.flag !== null && r.flag !== '' ? bmap.get(flagKey(r.flag)) : null; x.note.textContent = b ? 'overrides base: ' + (b.val === null ? b.flag : b.val) : ''; x.err.textContent = v.rowErr[i] || ''; });
         const pv = [h('span', {}, data.base.llama_server || 'llama-server')];
         for (const r of base) pv.push(' ', h('span', { class: r.flag !== null && mine.has(flagKey(r.flag)) ? 'struck' : '' }, rowText(r)));
@@ -351,14 +351,14 @@
         const body = { name: d.name, entry: toEntry(d) }; if (sel !== null && sel !== d.name) body.rename_from = sel;
         const r = await api('save-entry', body);
         if (!r.ok) { if (r.status === 409 && r.j.etag && !r.j.running) { conflict = true; paintBanner(); } setMsg(r.j.error || ('HTTP ' + r.status), true); derive(); return; }
-        adopt(r.j); sel = d.name; isNew = false; conflict = false; loadSel(); setMsg('Saved.'); paintHead(); paintList(); paintBanner();
+        adopt(r.j); sel = d.name; isNew = false; conflict = false; msg = 'Saved.'; loadSel(); paintHead(); paintList(); paintBanner();
       }
       async function doDup() {
         if (sel === null || !guard()) return;
         const nn = window.prompt('Name for the copy of "' + sel + '"', sel + '-copy'); if (!nn) return;
         const r = await api('duplicate', { name: sel, new_name: nn.trim() });
         if (!r.ok) { if (r.status === 409 && r.j.etag) { conflict = true; paintBanner(); } setMsg(r.j.error || ('HTTP ' + r.status), true); return; }
-        adopt(r.j); sel = nn.trim(); loadSel(); setMsg('Duplicated as "' + sel + '".'); paintHead(); paintList();
+        adopt(r.j); sel = nn.trim(); msg = 'Duplicated as "' + sel + '".'; loadSel(); paintHead(); paintList();
       }
       async function doDel(force) {
         if (sel === null) return;

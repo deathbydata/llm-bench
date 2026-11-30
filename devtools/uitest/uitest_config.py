@@ -103,6 +103,8 @@ def main():
             ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
             ws.call("Page.navigate", url=url)
             r = until(wait, 25)
+            if not r:
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.5); ws.call("Page.navigate", url=url); r = until(wait, 25)
             time.sleep(0.4)
             ev("window.confirm = () => true")
             return r
@@ -144,7 +146,7 @@ def main():
 
         # ---------------- selecting fills every section
         pick("gone")
-        ok("file not found" in ev("document.querySelector('[data-role=pathstatus]').textContent"), "editor: missing file status says it can still be saved")
+        ok("not found: it can still be saved" in ev("document.querySelector('[data-role=pathstatus]').textContent"), "editor: missing file status says it can still be saved")
         pick("hosted")
         ok(val("endpoint") == "https://api.example.com/v1" and val("api_model") == "big-1" and val("api_key_env") == KEYVAR and val("max_tokens_field") == "max_completion_tokens" and val("drop_fields") == "top_k, min_p", "editor: hosted fields filled")
         ok("set in the dashboard's environment" in ev("document.querySelector('[data-role=envstatus]').textContent") and "never stored" in main_text(), "editor: key variable status and the never-stored line")
