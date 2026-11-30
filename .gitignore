@@ -9,3 +9,4 @@ models.opt.json
 devtools/.test.lock
 .run-queue.json*
 models.backups/
+/settings.json

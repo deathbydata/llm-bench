@@ -125,6 +125,16 @@ FINAL_REASK_EMPTY = "(no reply text)"     # the assistant message of a re-ask wh
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
 FINAL_STATS = {}         # module -> {"forced", "missed", "unrecovered", "kinds"}: this run's forced finals and those whose first reply held no answer
 FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
+CONTINUE_DEFAULT = True  # continuation (settings.json "continue"): a chat reply cut off at max_tokens is asked to go on and joined
+CONTINUE_MAX_DEFAULT = 6 # settings.json "continue_max" (0..CONTINUE_MAX_LIMIT): most continuations of one reply
+CONTINUE_MAX_LIMIT = 12
+CONTINUE = CONTINUE_DEFAULT          # main() sets both from settings.json (load_settings) and --no-continue
+CONTINUE_MAX = CONTINUE_MAX_DEFAULT
+CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
+CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
+CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
+SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
+TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"   # tune trials: never continued (main() sets it for --tune)
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
@@ -233,7 +243,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if forced:
         return _endtest_reply(r)
     if method == "POST" and path == "/v1/chat/completions" and body is not None:
-        return _final_reask(r, body, timeout, t0)     # a forced final without an answer is counted and, with "final_reask" > 0, asked again
+        r, cont = _continue(r, body, timeout, t0)     # a reply cut at max_tokens is continued and joined (settings.json "continue")
+        return _final_reask(r, body, timeout, t0, cont)     # a forced final without an answer is counted and, with "final_reask" > 0, asked again
     return r
 
 def _http_send(method, path, body, timeout):
@@ -383,7 +394,7 @@ def _final_delta(module, snap):
     return {"forced": st.get("forced", 0) - snap[0], "missed": st.get("missed", 0) - snap[1],
             "unrecovered": st.get("unrecovered", 0) - snap[2], "kinds": list((st.get("kinds") or [])[snap[3]:])}
 
-def _final_reask(r, body, timeout, t0):
+def _final_reask(r, body, timeout, t0, cont=None):
     """http(), after a live chat reply r to body (sent at t0): when body is a module's forced final (no tools, last
     message one of _final_prompts()) it is counted in FINAL_STATS, and when r holds no answer (_final_answered) it is
     counted as missed with its kind (_final_miss_kind; a final_missed event), whatever FINAL_REASK is.  Then, FINAL_REASK > 0,
@@ -395,7 +406,8 @@ def _final_reask(r, body, timeout, t0):
     Only a user's stop (KeyboardInterrupt, SkipModule, ForceEnd) leaves here.  "forced" counts replies received: a
     forced final whose request failed is not counted, so a test's retry of it is counted once.
     Not after an end test.  With a recording each extra request and each reply
-    is recorded as its own request/response, with a final_reask event in front of each extra request."""
+    is recorded as its own request/response, with a final_reask event in front of each extra request.
+    cont (from _continue): r is a joined reply whose pieces are recorded already: (first request id, last id, label)."""
     m = KEYS.module
     try:
         msgs = list(body.get("messages") or [])
@@ -416,6 +428,9 @@ def _final_reask(r, body, timeout, t0):
     sig = isinstance(REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
     first = rid = REC.last_id if sig else None
     label = None
+    if sig and cont:                        # continued: every piece's response is recorded; chat()'s is dropped already
+        first, rid, label = cont
+    rid0 = rid
     r0 = r                                  # what the test gets unless a re-ask answers
     try:
         for i in range(1, FINAL_REASK + 1):
@@ -427,7 +442,8 @@ def _final_reask(r, body, timeout, t0):
             n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
             if sig:
                 label = label or _hold_label() or f"{m} final"
-                REC.response(rid, r, time.time() - t0)
+                if rid != rid0 or not cont:
+                    REC.response(rid, r, time.time() - t0)
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
             REC.ev("final_reask", module=m, n=n)
             if sig:
@@ -435,7 +451,7 @@ def _final_reask(r, body, timeout, t0):
                 rid = REC._sig_inner.request(msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
-        if sig and rid != first:
+        if sig and rid != rid0:
             REC.response(rid, r, time.time() - t0)
     except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
         st["unrecovered"] += 1
@@ -453,6 +469,137 @@ def _final_reask(r, body, timeout, t0):
         st["unrecovered"] += 1
         return r0
     return r
+
+def load_settings(path=None):
+    """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12}.
+    A missing file gives the defaults silently; bad JSON, a non-object or a bad value gives the default for what is bad and
+    one warning line; never raises.  Unknown keys are ignored (the dashboard stores others there)."""
+    out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
+    path = SETTINGS_PATH if path is None else path
+    bad = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return out
+    except Exception as e:
+        print(f"warning: {os.path.basename(path)}: not read ({str(e)[:100]}); using the defaults", flush=True)
+        return out
+    if not isinstance(d, dict):
+        bad.append("not a JSON object")
+        d = {}
+    if "continue" in d:
+        if isinstance(d["continue"], bool):
+            out["continue"] = d["continue"]
+        else:
+            bad.append(f"continue must be true or false (got {d['continue']!r:.40})")
+    if "continue_max" in d:
+        v = d["continue_max"]
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= CONTINUE_MAX_LIMIT:
+            out["continue_max"] = v
+        else:
+            bad.append(f"continue_max must be an integer from 0 to {CONTINUE_MAX_LIMIT} (got {v!r:.40})")
+    if bad:
+        print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
+    return out
+
+def _looks_looped(text):
+    """True when the last ~400 characters of text are one unit of 1-40 characters repeated at least 8 times (a model
+    stuck in a repetition loop, e.g. '6464...' or '<|channel><|channel>...'); a partial unit at either end is allowed."""
+    tail = (text or "")[-400:]
+    for n in range(1, 41):
+        if len(tail) < 8 * n:
+            break
+        if tail[n:] == tail[:-n]:
+            return True
+    return False
+
+def _cont_complete(text):
+    """True when text already holds a complete answer: the JSON value that starts at its first '{' decodes to an object.
+    (Only the first '{': a findings list cut mid-way still holds complete inner objects, which must not count.)"""
+    i = (text or "").find("{")
+    if i < 0:
+        return False
+    try:
+        obj, _stop = json.JSONDecoder().raw_decode(text, i)
+    except Exception:
+        return False
+    return isinstance(obj, dict)
+
+def _cont_wanted(r):
+    """True when reply r was cut at max_tokens (finish_reason "length") with content, no tool calls, no repetition loop
+    and no complete answer yet: the rules for continuing it."""
+    try:
+        ch = r["choices"][0]
+        msg = ch.get("message") or {}
+        c = msg.get("content")
+        return (ch.get("finish_reason") == "length" and not msg.get("tool_calls") and isinstance(c, str) and bool(c.strip())
+                and not _looks_looped(c) and not _cont_complete(c))
+    except Exception:
+        return False
+
+def _cont_join(r, text, piece):
+    """Reply r with text appended to its content, the piece's finish_reason, and the pieces' completion_tokens summed."""
+    out, ch = dict(r), dict(r["choices"][0])
+    ch["message"] = dict(ch.get("message") or {}, content=_final_content(r) + text)
+    ch["finish_reason"] = (piece.get("choices") or [{}])[0].get("finish_reason")
+    out["choices"] = [ch] + list(r["choices"][1:])
+    u, pu = dict(r.get("usage") or {}), piece.get("usage") or {}
+    if isinstance(u.get("completion_tokens"), int) and isinstance(pu.get("completion_tokens"), int):
+        u["completion_tokens"] += pu["completion_tokens"]
+        out["usage"] = u
+    return out
+
+def _continue(r, body, timeout, t0):
+    """http(), after a live chat reply r to body (sent at t0) and before _final_reask: with CONTINUE on, a reply cut at
+    max_tokens (_cont_wanted) is continued: the same body is sent with r's content as an assistant message plus
+    CONTINUE_PROMPT, and the new piece's content is appended; repeated while a piece ends at max_tokens again, up to
+    CONTINUE_MAX times.  Never in gen, prefill or cap, in a module ended by the user, or in a tune trial (a fork's replayed
+    reply never gets here).  A piece with tool calls, no content or a repetition loop is dropped and ends it; a failed
+    continuation (any Exception) is a continue_error problem and keeps what was joined; a user's stop leaves here.
+    Returns (reply, cont): cont is None, or (first id, last id, label) when a recording holds the pieces as their own
+    requests/responses (labels '<label> continue <n>'); chat()'s response call for the first request is then dropped."""
+    m = KEYS.module
+    if not CONTINUE or CONTINUE_MAX < 1 or TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or not _cont_wanted(r):
+        return r, None
+    sig = isinstance(REC, _SigRecorder)
+    first = rid = REC.last_id if sig else None
+    label = (_hold_label() or str(m)) if sig else None
+    msgs = list(body.get("messages") or [])
+    joined = r
+    try:
+        for i in range(1, CONTINUE_MAX + 1):
+            cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
+                                                {"role": "user", "content": CONTINUE_PROMPT}])
+            n = CONTINUE_N[m] = CONTINUE_N.get(m, 0) + 1
+            if sig and i == 1:
+                REC.response(first, r, time.time() - t0)
+                FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
+            REC.ev("continue", module=m, n=n)
+            if sig:
+                REC.set_label(f"{label} continue {i}")
+                rid = REC._sig_inner.request(cbody["messages"], body.get("tools"), body.get("max_tokens"))
+            t1 = time.time()
+            piece = _http_send("POST", "/v1/chat/completions", cbody, timeout)
+            if sig:
+                REC.response(rid, piece, time.time() - t1)
+            pmsg = ((piece.get("choices") or [{}])[0].get("message") or {}) if isinstance(piece, dict) else {}
+            text = pmsg.get("content") if isinstance(pmsg.get("content"), str) else ""
+            if pmsg.get("tool_calls") or not text.strip() or _looks_looped(text):
+                break                           # this piece is dropped; what was joined so far stays
+            joined = _cont_join(joined, text, piece)
+            if not _cont_wanted(joined):
+                break
+    except Exception as e:                      # keep what was joined so far
+        try:
+            R.say(f"{m}: continuation failed ({req_label(e)[:120]}); the reply so far is kept")
+            REC.problem("continue_error", req_label(e))
+        except Exception:
+            pass
+    except BaseException:                       # the user's stop: chat() records no response after it
+        FINAL_REASK_DONE.discard(first)
+        raise
+    return joined, ((first, rid, label) if sig and rid != first else None)
 
 HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
@@ -677,6 +824,7 @@ def _sig_start():
     FINAL_REASK_N.clear()
     FINAL_STATS.clear()
     FINAL_REASK_DONE.clear()
+    CONTINUE_N.clear()
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -2180,6 +2328,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
     if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
         d["final_reask"] = reask
+    if not CONTINUE:                    # continuation off: a variant; on (the default) adds no key, so runs hash as before it existed
+        d["continue"] = False
     return _fp(d)
 
 def endpoint_host(endpoint):
@@ -3535,6 +3685,8 @@ def selftest_fork():
             chk(s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")
             reask1 = r1.pop("final_reask", None)     # the one row field added since: the effective final_reask (default 1, no settings key)
             totals1 = [r1.pop(k, None) for k in ("final_forced", "final_missed", "final_unrecovered")]     # and the forced-final run totals
+            cont1 = (r1.pop("continue", None), r1.pop("continuations", None))     # and the continuation setting and count (on, none sent)
+            chk(cont1 == (True, 0), f"settings: the row gains continue true, continuations 0: {cont1}")
             chk(totals1[1:] == [0, 0] and isinstance(totals1[0], int), f"settings: the row gains the forced-final totals, none missed: {totals1}")
             for k in [k for k in r1 if k.endswith("_final_forced")]:
                 r1.pop(k)                               # a module's count of forced finals sent (present only when it sent one)
@@ -5365,6 +5517,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
                 "force_json": bool(FORCE_JSON)})
     row["final_reask"] = FINAL_REASK      # the effective setting, 0 and the default included
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
+    row.update({"continue": bool(CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
@@ -5450,6 +5603,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         t_mod = time.time()
         hsnap = _hold_snap()
         reask0 = FINAL_REASK_N.get(sname, 0)
+        cont0 = CONTINUE_N.get(sname, 0)
         fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
@@ -5463,6 +5617,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             _hold_adjust(sname, res, hsnap)
             if FINAL_REASK_N.get(sname, 0) > reask0 and isinstance(res, dict):     # extra prompts sent by http() (final_reask)
                 res[f"{sname}_final_reasks"] = FINAL_REASK_N[sname] - reask0
+            if CONTINUE_N.get(sname, 0) > cont0 and isinstance(res, dict):     # continuations sent by http() (settings.json "continue")
+                res[f"{sname}_continuations"] = CONTINUE_N[sname] - cont0
             fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
             if isinstance(res, dict):
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})
@@ -5508,6 +5664,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             fd = _final_delta(sname, fsnap)     # the totals count a module that failed or was skipped too
             for k in ("forced", "missed", "unrecovered"):
                 row[f"final_{k}"] = (row.get(f"final_{k}") or 0) + fd[k]
+            if CONTINUE_N.get(sname, 0) > cont0:     # the run total counts a module that failed or was skipped too
+                row["continuations"] = (row.get("continuations") or 0) + CONTINUE_N[sname] - cont0
             REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", max(0.0, time.time() - t_mod - _hold_since(sname, hsnap)))
             KEYS.end()
             _sig_module_end(sname)
@@ -5799,6 +5957,11 @@ def final_missed_line(r):
     return (f"{r.get('model')} ctx={r.get('ctx')}: forced final ignored: " + (per + ", " if per else f"{r.get('final_missed')}, ")
             + f"re-asked {asked}, unrecovered {r.get('final_unrecovered') or 0}")
 
+def continued_line(r):
+    """One report line for a row with continuations > 0: the continuations sent per module."""
+    per = [(k[:-len("_continuations")], v) for k, v in r.items() if k.endswith("_continuations") and isinstance(v, int) and v > 0]
+    return f"{r.get('model')} ctx={r.get('ctx')}: continued replies: " + (", ".join(f"{m} {v}" for m, v in per) or str(r.get("continuations")))
+
 def report_md(rows, fractions):
     """All result tables whose module ran in at least one row."""
     parts = []
@@ -5816,6 +5979,9 @@ def report_md(rows, fractions):
     missed = [final_missed_line(r) for r in rows if (r.get("final_missed") or 0) > 0]
     if missed:
         parts.append("\n".join(missed))
+    continued = [continued_line(r) for r in rows if isinstance(r.get("continuations"), int) and r["continuations"] > 0]
+    if continued:
+        parts.append("\n".join(continued))
     errs = [f"- {r['model']} ctx={r['ctx']}: {r['error']}" for r in rows if r.get("error")]
     if errs:
         parts.append("### Errors\n\n" + "\n".join(errs))
@@ -5885,6 +6051,7 @@ HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "x
 HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
 HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
+HIST_COLS += ["continue", "continuations"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -6010,6 +6177,9 @@ def build_parser():
     ap.add_argument("--force-json", action="store_true",
                     help="sast/sqli/xss: send response_format with the findings JSON schema so llama-server constrains the reply "
                          "(a separate variant: changes config_fp; default off: requests as before)")
+    ap.add_argument("--no-continue", action="store_true",
+                    help="do not continue a chat reply cut off at its token cap (default: on, up to settings.json "
+                         "\"continue_max\" times; overrides settings.json \"continue\"; off changes config_fp)")
     ap.add_argument("--no-profile", action="store_true",
                     help="ignore the models' \"sampling\" and \"system_prefix\" config fields for this run (flags above still apply)")
     ap.add_argument("--allow-remote", action="store_true",
@@ -6034,6 +6204,10 @@ def call_log(ev, **kw):
 
 def main():
     if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
+        global TUNE_RUN
+        TUNE_RUN = True
+        import bench_fit as _bf         # the module tune imports (a second copy while this file runs as __main__): no continuation
+        _bf.TUNE_RUN = True
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
@@ -6118,7 +6292,7 @@ def _main(a):
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
-    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
+    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, CONTINUE, CONTINUE_MAX
     global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY, FORK
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
@@ -6145,6 +6319,8 @@ def _main(a):
     NO_PROFILE = a.no_profile
     SEND_REASONING = bool(a.send_reasoning)
     FORCE_JSON = bool(a.force_json)
+    gset = load_settings()              # settings.json (optional): continuation; --no-continue beats it
+    CONTINUE, CONTINUE_MAX = bool(gset["continue"]) and not a.no_continue, gset["continue_max"]
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
