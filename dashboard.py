@@ -1281,6 +1281,14 @@ ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat"
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them only one --models and one --ctx
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file)
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
+# the model-config editor (GET /api/config-editor, POST /api/control/config/<op>): loopback clients only
+CFG_LOCAL = "the configuration can only be changed on this machine"
+CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
+CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+CFG_ENTRY_KEYS = ("path", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields")
+CFG_OPS = {"save-entry": ("etag", "name", "entry", "rename_from"), "duplicate": ("etag", "name", "new_name"),
+           "delete-entry": ("etag", "name", "force"), "restore-backup": ("etag", "backup")}
+CFG_BACKUPS_KEEP, CFG_BACKUPS_LIST = 50, 30
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
 SCAN_PORT = 18080                # the scan test's target (scan / scanplus / juiceshop also start llama-server on 8090)
@@ -1556,6 +1564,243 @@ class Control:
             except OSError as e:
                 return 500, {"error": f"could not write the models config: {e}"}
             return 200, {"model": name, **{k: entry.get(k, {} if k == "sampling" else "") for k in PROFILE_FIELDS}}
+
+    # -- model-config editor (the routes admit loopback clients only)
+    def _cfg_read(self):
+        """(file bytes, parsed config); ValueError unless it is a JSON object with a "models" object; OSError passes."""
+        with open(self.config_path(), "rb") as f:
+            raw = f.read()
+        try:
+            cfg = json.loads(raw.decode("utf-8"))
+        except ValueError as e:
+            raise ValueError(f"models config not readable: {e}")
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("models"), dict):
+            raise ValueError('models config not readable: no "models" object')
+        return raw, cfg
+
+    def _cfg_backup_dir(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.config_path())), "models.backups")
+
+    def _cfg_backup_re(self):
+        return re.compile(re.escape(os.path.basename(self.config_path())) + r"\.(\d{8}-\d{6})-([0-9a-f]{4})\.json")
+
+    def _cfg_backups(self):
+        """[{name, t}] newest first.  Names sort in write order: the 4 hex digits count up within one second."""
+        d, rx, out = self._cfg_backup_dir(), self._cfg_backup_re(), []
+        try:
+            names = sorted((n for n in os.listdir(d) if rx.fullmatch(n) and os.path.isfile(os.path.join(d, n))), reverse=True)
+        except OSError:
+            return []
+        for n in names:
+            s = rx.fullmatch(n).group(1)
+            try:                    # not strptime: its first use in a thread can fail
+                t = time.mktime((int(s[:4]), int(s[4:6]), int(s[6:8]), int(s[9:11]), int(s[11:13]), int(s[13:15]), 0, 0, -1))
+            except (ValueError, OverflowError):
+                t = None
+            out.append({"name": n, "t": t})
+        return out
+
+    def _cfg_backup(self, raw):
+        """Copy the current file bytes into models.backups/ and keep the newest CFG_BACKUPS_KEEP."""
+        d, rx = self._cfg_backup_dir(), self._cfg_backup_re()
+        os.makedirs(d, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = os.path.basename(self.config_path())
+        used = [int(m.group(2), 16) for m in map(rx.fullmatch, os.listdir(d)) if m and m.group(1) == stamp]
+        seq = max(used) + 1 if used else 0
+        if seq > 0xFFFF:
+            raise OSError("too many backups in one second")
+        with open(os.path.join(d, f"{base}.{stamp}-{seq:04x}.json"), "xb") as f:
+            f.write(raw)
+        for b in self._cfg_backups()[CFG_BACKUPS_KEEP:]:
+            os.remove(os.path.join(d, b["name"]))
+
+    @staticmethod
+    def _argv_models(argv):
+        """The model names an argv's --models names; None (every model) when it has none."""
+        argv = [str(a) for a in argv or []]
+        for i, a in enumerate(argv):
+            v = argv[i + 1] if a == "--models" and i + 1 < len(argv) else a.split("=", 1)[1] if a.startswith("--models=") else None
+            if v is not None:
+                return {x.strip() for x in v.split(",")}
+        return None
+
+    def _cfg_usage(self):
+        """name -> {running, waiting, items}: the running child's argv and the queue's waiting / starting / running items."""
+        run = self._argv_models(getattr(self.proc, "args", None)) if self.active() else False
+        items = [it for it in (self.queue.state()["items"] if self.queue is not None else []) if it.get("state") in ("waiting", "starting", "running")]
+        named = [(it, self._argv_models(it.get("args"))) for it in items]
+
+        def use(n):
+            hit = [it for it, ms in named if ms is None or n in ms]
+            return {"running": run is None or bool(run and n in run), "waiting": sum(it["state"] == "waiting" for it in hit),
+                    "items": [it.get("id") for it in hit]}
+        return use
+
+    @staticmethod
+    def _cfg_entry_check(e):
+        """(the entry to store, [problems]) under the editor's rules and bench_fit's checks.  Empty sampling or
+        system_prefix are dropped (as set_profile does)."""
+        import bench_fit
+        if not isinstance(e, dict):
+            return None, ["entry must be an object"]
+        errs, out = [], {}
+        extra = [str(k) for k in e if k not in CFG_ENTRY_KEYS]
+        if extra:
+            errs.append(f"unknown entry key: {', '.join(extra)} (allowed: {', '.join(CFG_ENTRY_KEYS)})")
+        try:
+            bench_fit.check_entry(e)
+        except ValueError as x:
+            errs.append(str(x))
+
+        def text(v, hi, lines=False):
+            return isinstance(v, str) and 1 <= len(v) <= hi and "\0" not in v and (lines or not ("\n" in v or "\r" in v))
+        if "ctx" not in e:
+            errs.append("ctx is required (a list of context sizes)")
+        for k, v in e.items():
+            if k not in CFG_ENTRY_KEYS:
+                continue
+            bad = None
+            if k == "path":
+                bad = None if text(v, 500, True) else "path must be a string of 1 to 500 characters without NUL"
+            elif k == "ctx":
+                good = (isinstance(v, list) and 1 <= len(v) <= 12 and len(set(map(repr, v))) == len(v)
+                        and all(isinstance(x, int) and not isinstance(x, bool) and 512 <= x <= 2_000_000 for x in v))
+                bad = None if good else "ctx must be a list of 1 to 12 different whole numbers from 512 to 2000000"
+            elif k == "args":
+                good = isinstance(v, list) and len(v) <= 80 and all(text(x, 500) for x in v)
+                bad = None if good else "args must be a list of at most 80 strings of 1 to 500 characters without NUL or line breaks"
+            elif k in ("sampling", "system_prefix"):
+                try:
+                    v = bench_fit.check_sampling(v if v is not None else {}) if k == "sampling" else bench_fit.check_prefix(v if v is not None else "")
+                except ValueError as x:
+                    bad = str(x)
+                if not bad and not v:
+                    continue
+            elif k == "endpoint":
+                bad = None if text(v, 500) else "endpoint must be a string of 1 to 500 characters without NUL or line breaks"
+            elif k == "api_key_env":
+                bad = None if isinstance(v, str) and CFG_KEY_ENV_RE.fullmatch(v) else "api_key_env must be an environment variable name (letters, digits, _; not starting with a digit; at most 64)"
+            elif k in ("api_model", "max_tokens_field"):
+                bad = None if text(v, 200) else f"{k} must be a string of 1 to 200 characters without NUL or line breaks"
+            elif k == "drop_fields":
+                good = isinstance(v, list) and len(v) <= 40 and all(text(x, 200) for x in v)
+                bad = None if good else "drop_fields must be a list of at most 40 strings of 1 to 200 characters"
+            if bad:
+                errs.append(bad)
+            else:
+                out[k] = v
+        return out, errs
+
+    def _cfg_view(self, raw, cfg):
+        """The GET /api/config-editor answer.  Never contains an API key value: only whether its variable is set."""
+        import hashlib
+        use, here, out = self._cfg_usage(), os.path.dirname(os.path.abspath(self.config_path())), []
+        for n, m in cfg["models"].items():
+            d = {"name": n, "entry": m, "remote": isinstance(m, dict) and bool(m.get("endpoint")), "file_exists": None,
+                 "file_gb": None, "key_env_set": None, "problems": [], "used_by": use(n)}
+            if isinstance(m, dict):
+                d["problems"] = self._cfg_entry_check(m)[1]
+                p = m.get("path")
+                if not d["remote"] and isinstance(p, str) and p and "\0" not in p:
+                    fp = os.path.join(here, p)
+                    d["file_exists"] = os.path.isfile(fp)
+                    if d["file_exists"]:
+                        try:
+                            d["file_gb"] = round(os.path.getsize(fp) / 1e9, 2)
+                        except OSError:
+                            pass
+                    else:
+                        d["problems"].append("model file not found")
+                ke = m.get("api_key_env")
+                if isinstance(ke, str) and ke:
+                    d["key_env_set"] = bool(os.environ.get(ke))
+            else:
+                d["problems"] = ["entry must be an object"]
+            out.append(d)
+        return {"file": os.path.basename(self.config_path()), "etag": hashlib.sha256(raw).hexdigest(), "writable": True,
+                "base": {k: cfg.get(k) for k in ("llama_server", "base_args", "load_timeout_s", "prefill_fractions")},
+                "models": out, "backups": self._cfg_backups()[:CFG_BACKUPS_LIST]}
+
+    def config_view(self):
+        raw, cfg = self._cfg_read()
+        return self._cfg_view(raw, cfg)
+
+    def config_edit(self, op, body):
+        """POST /api/control/config/<op>: (http code, json); ValueError(message) -> 400; OSError -> 500 (the route).
+        Only "models" changes (restore-backup aside); the file is backed up first and rewritten atomically."""
+        import copy, hashlib, rescan
+        allowed = CFG_OPS[op]
+        extra = sorted(str(k) for k in set(body) - set(allowed))
+        if extra:
+            raise ValueError(f"unknown field: {', '.join(extra)} (accepted: {', '.join(allowed)})")
+        etag, name = body.get("etag"), body.get("name")
+        if not isinstance(etag, str):
+            raise ValueError("etag must be a string")
+        if op != "restore-backup" and not isinstance(name, str):
+            raise ValueError("name must be a string")
+        newname = name if op == "save-entry" else body.get("new_name")
+        if op in ("save-entry", "duplicate") and not (isinstance(newname, str) and CFG_NAME_RE.fullmatch(newname)):
+            raise ValueError("a model name is 1 to 80 letters, digits, '.', '_', '+' or '-', starting with a letter or digit")
+        ren = body.get("rename_from")
+        if ren is not None and not isinstance(ren, str):
+            raise ValueError("rename_from must be a string")
+        if not isinstance(body.get("force", False), bool):
+            raise ValueError("force must be true or false")
+        if op == "save-entry":
+            entry, errs = self._cfg_entry_check(body.get("entry"))
+            if errs:
+                raise ValueError(errs[0])
+        bk = body.get("backup")
+        if op == "restore-backup" and not (isinstance(bk, str) and self._cfg_backup_re().fullmatch(bk)):
+            raise ValueError("backup must be the name of a file listed in backups")
+        with self.lock:
+            raw, cfg = self._cfg_read()
+            cur = hashlib.sha256(raw).hexdigest()
+            if not hmac.compare_digest(etag.encode("utf-8"), cur.encode()):
+                return 409, {"error": "the configuration file changed since you loaded it", "etag": cur}
+            ms = cfg["models"]
+            src = ren if op == "save-entry" and ren is not None and ren != name else None if op == "save-entry" else name
+            if src is not None and op != "restore-backup" and src not in ms:
+                return 404, {"error": f"no model named '{src}'"}
+            if op in ("duplicate", "save-entry") and src is not None and newname in ms:
+                return 400, {"error": f"a model named '{newname}' already exists"}
+            if op in ("delete-entry", "save-entry") and src is not None:
+                u = self._cfg_usage()(src)
+                if (u["running"] or u["items"]) and not (op == "delete-entry" and body.get("force") is True):
+                    what = "rename" if op == "save-entry" else "delete"
+                    who = " and ".join(([f"queue items {', '.join(map(str, u['items']))}"] if u["items"] else []) + (["the running call"] if u["running"] else []))
+                    return 409, {"error": f"cannot {what} '{src}': {who} name it" + ("" if what == "rename" else "; send force to delete it anyway"),
+                                 "running": u["running"], "items": u["items"]}
+            if op == "restore-backup":
+                d = self._cfg_backup_dir()
+                p = os.path.join(d, bk)
+                if not (os.path.isfile(p) and os.path.dirname(os.path.realpath(p)) == os.path.realpath(d)):
+                    return 404, {"error": "no such backup"}
+                with open(p, "rb") as f:
+                    try:
+                        new = json.loads(f.read().decode("utf-8"))
+                    except ValueError:
+                        new = None
+                if not isinstance(new, dict) or not isinstance(new.get("models"), dict):
+                    raise ValueError("that backup is not a models config")
+            else:
+                new, nm = cfg, {}
+                for k, v in ms.items():
+                    if op == "delete-entry" and k == name:
+                        continue
+                    if op == "save-entry" and k == (src if src is not None else name):
+                        nm[name] = entry
+                        continue
+                    nm[k] = v
+                    if op == "duplicate" and k == name:
+                        nm[newname] = copy.deepcopy(v)
+                if op == "save-entry" and name not in nm:
+                    nm[name] = entry
+                new["models"] = nm
+            self._cfg_backup(raw)
+            rescan.save_config(self.config_path(), new)
+            return 200, self.config_view()
 
     def port_busy(self, port=BENCH_PORT):
         import socket
@@ -2420,8 +2665,18 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if parts == ["api", "config-editor"]:
+                if not is_loopback_addr(self._client()):
+                    return self._json({"error": CFG_LOCAL}, 403, head)
+                if not ctl.enabled:
+                    return self._json({"error": "not found"}, 404, head)
+                try:
+                    return self._json(ctl.config_view(), 200, head)
+                except (OSError, ValueError) as e:
+                    return self._json({"error": f"could not read the models config: {e}"}, 500, head)
             if parts == ["api", "control", "info"]:
                 info = ctl.info()
+                info["config_editor"] = bool(ctl.enabled and is_loopback_addr(self._client()))
                 if not is_loopback_addr(self._client()):      # a remote device (--lan): no token and no control unless it has logged in
                     if self._remote_ok():
                         info.update({"login_available": True, "remote_session": True})
@@ -2487,7 +2742,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._session(path)
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
-                            "/api/control/end-test", "/api/control/force-end", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS)):
+                            "/api/control/end-test", "/api/control/force-end", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
+                            *("/api/control/config/" + op for op in CFG_OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -2495,6 +2751,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             origin = self.headers.get("Origin")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             bad = ("client address not allowed (private network only)" if lan and not is_private_addr(self._client()) else
+                   CFG_LOCAL if path.startswith("/api/control/config/") and not is_loopback_addr(self._client()) else
                    (LOGIN_REASON if self._login_available() else REMOTE_REASON) if not is_loopback_addr(self._client()) and not self._remote_ok() else
                    "bad host" if not self._host_ok() else
                    "content type must be application/json" if ctype != "application/json" else
@@ -2541,6 +2798,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = results.end_test(body.get("recording"), body.get("module"), ".kill" if kill else ".endtest")
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
+                return self._json(out, code)
+            if path.startswith("/api/control/config/"):
+                try:
+                    code, out = ctl.config_edit(path.rsplit("/", 1)[1], body)
+                except ValueError as e:
+                    code, out = 400, {"error": str(e)}
+                except OSError as e:
+                    code, out = 500, {"error": f"could not write the models config: {e}"}
                 return self._json(out, code)
             if path == "/api/control/fork":
                 try:
@@ -3946,6 +4211,244 @@ def selftest_fork(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_config_editor(ok):
+    """The model-config editor: GET /api/config-editor and POST /api/control/config/*.  Loopback only (a LAN client is
+    refused with or without a session), the etag, the entry rules, backups and pruning, the queue and running-call guards,
+    and that each write changes exactly what it should.  Temp config, queue and auth file; the running child is a fake."""
+    import tempfile, http.client, shutil, types, hashlib
+    tmp = tempfile.mkdtemp(prefix="dash-cfged-")
+    MARK, KEYVAR = "cfged-KEY-VALUE-5e1f9c", "LLMB_CFGED_TEST_KEY"
+    old_key = os.environ.get(KEYVAR)
+    os.environ[KEYVAR] = MARK
+    gguf = os.path.join(tmp, "m.gguf")
+    with open(gguf, "wb") as f:
+        f.write(b"GGUF")
+    cfgp, bdir = os.path.join(tmp, "models.json"), os.path.join(tmp, "models.backups")
+    first = {"llama_server": "bin/llama-server", "base_args": ["--jinja", "-fa", "on"], "load_timeout_s": 300, "prefill_fractions": [0.5, 0.9],
+             "scan": {"target": "x", "n": 2},
+             "models": {"loc": {"path": gguf, "ctx": [4096, 8192], "args": ["-ngl", "99"], "sampling": {"temperature": 0.6}},
+                        "gone": {"ctx": [4096], "path": os.path.join(tmp, "missing.gguf"), "args": []},
+                        "hosted": {"ctx": [8192], "endpoint": "https://api.example.com/v1", "api_model": "m-h", "api_key_env": KEYVAR},
+                        "both": {"ctx": [4096], "path": gguf, "endpoint": "https://x.example/v1", "api_model": "m"}}}
+    with open(cfgp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(first, indent=2) + "\n")
+    qpath = os.path.join(tmp, "q", "run-queue.json")
+    os.makedirs(os.path.dirname(qpath))
+    res, apath, secret = os.path.join(tmp, "res"), os.path.join(tmp, "auth.json"), "correct horse battery"
+    save_auth(secret, apath)
+    au = Auth(apath, log=lambda s: None)
+    ctl, ro = Control(res, True, cfgp, queue_path=qpath), Control(res, False, cfgp)
+    for c in (ctl, ro):
+        c.port_busy = lambda port=BENCH_PORT: False
+        c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the config-editor self-test must never spawn"))
+    ctl._real_pre = lambda it: []
+    ctl.queue.pause()
+    servers = [make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au)]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    R, W, seen = "/api/config-editor", ["/api/control/config/" + op for op in CFG_OPS], []
+
+    def req(i, path, body=None, token=None, cookie=None):
+        port = servers[i].server_address[1]
+        h = {"Host": f"192.168.0.111:{port}" if i == 2 else f"127.0.0.1:{port}"}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        for k, v in (("X-Bench-Token", token), ("Cookie", cookie)):
+            if v:
+                h[k] = v
+        for attempt in range(4):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                c.request("POST" if body is not None else "GET", path, body=None if body is None else json.dumps(body).encode(), headers=h)
+                r = c.getresponse()
+                raw = r.read()
+                c.close()
+                seen.append(raw)
+                try:
+                    return r.status, json.loads(raw or b"null") or {}
+                except ValueError:
+                    return r.status, {}
+            except (ConnectionError, TimeoutError, http.client.HTTPException):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def disk():
+        with open(cfgp, "rb") as f:
+            raw = f.read()
+        return raw, json.loads(raw)
+
+    def etag():
+        return hashlib.sha256(disk()[0]).hexdigest()
+
+    def bks():
+        try:
+            return sorted(os.listdir(bdir))
+        except OSError:
+            return []
+
+    def post(op, **kw):
+        return req(0, "/api/control/config/" + op, dict({"etag": etag()}, **kw), ctl.token)
+
+    def same(a, b):                       # key order included
+        return json.dumps(a) == json.dumps(b)
+
+    def changed(before, **models):        # only "models" may change
+        return same(disk()[1], {**before, "models": models})
+
+    def mod(before, fn):
+        ms = dict(before["models"])
+        out = fn(ms)
+        return out if out is not None else ms
+
+    try:
+        c, v = req(0, R)
+        mm = {m.get("name"): m for m in v.get("models") or []}
+        ok(c == 200 and v.get("file") == "models.json" and v.get("etag") == etag() and v.get("writable") is True and v.get("backups") == []
+           and same(v.get("base"), {k: first[k] for k in ("llama_server", "base_args", "load_timeout_s", "prefill_fractions")})
+           and list(mm) == ["loc", "gone", "hosted", "both"] and all(same(mm[n].get("entry"), first["models"][n]) for n in mm),
+           f"config editor: read route shape, entries exactly as stored ({c} {sorted(v)})")
+        ok(mm.get("loc", {}).get("file_exists") is True and mm["loc"].get("file_gb") == 0.0 and mm["loc"].get("problems") == [] and mm["loc"].get("remote") is False
+           and mm["loc"].get("key_env_set") is None and mm["loc"].get("used_by") == {"running": False, "waiting": 0, "items": []},
+           f"config editor: a local entry with its file ({mm.get('loc')})")
+        ok(mm.get("gone", {}).get("file_exists") is False and mm["gone"].get("file_gb") is None and mm["gone"].get("problems") == ["model file not found"],
+           f"config editor: a missing model file is a problem, not a failure ({mm.get('gone')})")
+        ok(mm.get("hosted", {}).get("remote") is True and mm["hosted"].get("key_env_set") is True and mm["hosted"].get("file_exists") is None
+           and mm["hosted"].get("problems") == [], f"config editor: a hosted entry says only that its key variable is set ({mm.get('hosted')})")
+        ok(any("not both" in p for p in mm.get("both", {}).get("problems") or []), f"config editor: a bad stored entry is listed with its problem ({mm.get('both')})")
+        ok(req(0, "/api/control/info")[1].get("config_editor") is True and req(1, "/api/control/info")[1].get("config_editor") is False,
+           "config editor: info offers editing on this machine with control, not without control")
+        # ---- a LAN client: refused with or without a session, read and write
+        servers[2]._test_client = "192.168.0.50"
+        good, _, sid = au.login("192.168.0.50", secret)
+        ck = f"{COOKIE}={sid}"
+        inf = req(2, "/api/control/info", cookie=ck)[1]
+        ok(good and inf.get("control") is True and inf.get("config_editor") is False and req(2, "/api/control/info")[1].get("config_editor") is False,
+           "config editor: an unlocked LAN client has control but info does not offer editing")
+        raw0, nb0 = disk()[0], len(bks())
+        lan = [req(2, R), req(2, R, cookie=ck)] + [req(2, p, {"etag": etag(), "name": "x"}, ctl.token, cookie) for p in W for cookie in (None, ck)]
+        ok(all(c == 403 and r.get("error") == CFG_LOCAL for c, r in lan) and disk()[0] == raw0 and len(bks()) == nb0,
+           f"config editor: a LAN client gets 403 '{CFG_LOCAL}' on the read route and every write route, session or not ({[c for c, _ in lan]})")
+        # ---- the usual control gating
+        g = ([req(0, p, {"etag": etag()})[0] for p in W] + [req(0, p, {"etag": etag()}, "wrong")[0] for p in W]
+             + [req(1, p, {"etag": etag()}, ro.token)[0] for p in W])
+        ok(g == [403] * len(g), f"config editor: without a token, with a wrong token, or without --control -> 403 ({g})")
+        ok(all(req(0, p)[0] in (404, 405) for p in W) and req(1, R)[0] == 404, "config editor: GET on a write route is refused; the read route is 404 without --control")
+        ok(disk()[0] == raw0 and bks() == [], "config editor: refused requests wrote nothing")
+        # ---- create, edit, rename, duplicate, delete
+        b0, r0 = disk()[1], disk()[0]
+        c, r = post("save-entry", name="new.m-1+x", entry={"path": gguf, "ctx": [2048], "args": ["--temp", "0"], "system_prefix": "Be brief.", "sampling": {}})
+        nent = {"path": gguf, "ctx": [2048], "args": ["--temp", "0"], "system_prefix": "Be brief."}
+        ok(c == 200 and changed(b0, **b0["models"], **{"new.m-1+x": nent}) and r.get("etag") == etag() and [m["name"] for m in r.get("models") or []][-1:] == ["new.m-1+x"],
+           f"config editor: create appends the entry (empty sampling dropped) and changes nothing else ({c} {r.get('error')})")
+        bk = bks()
+        ok(len(bk) == 1 and open(os.path.join(bdir, bk[0]), "rb").read() == r0 and re.fullmatch(r"models\.json\.\d{8}-\d{6}-[0-9a-f]{4}\.json", bk[0])
+           and [x["name"] for x in r.get("backups") or []] == bk, f"config editor: the write first backed up the file it replaced ({bk})")
+        b1 = disk()[1]
+        e2 = {"ctx": [4096], "path": gguf, "args": ["-ngl", "0"]}
+        c, r = post("save-entry", name="loc", entry=e2)
+        ok(c == 200 and changed(b1, **mod(b1, lambda ms: ms.update(loc=e2))) and list(disk()[1]["models"])[0] == "loc" and len(bks()) == 2,
+           f"config editor: edit replaces the entry in place ({c} {r.get('error')})")
+        b2 = disk()[1]
+        c, r = post("save-entry", name="loc2", rename_from="new.m-1+x", entry=nent)
+        ok(c == 200 and same(disk()[1], {**b2, "models": {("loc2" if k == "new.m-1+x" else k): v for k, v in b2["models"].items()}}),
+           f"config editor: rename keeps the position ({c} {r.get('error')} {list(disk()[1]['models'])})")
+        b3 = disk()[1]
+        c, r = post("duplicate", name="loc", new_name="loc-copy")
+        ok(c == 200 and list(disk()[1]["models"]) == ["loc", "loc-copy", "gone", "hosted", "both", "loc2"]
+           and changed(b3, **{k: v for n, e in b3["models"].items() for k, v in ([(n, e), ("loc-copy", e)] if n == "loc" else [(n, e)])}),
+           f"config editor: duplicate places the copy right after the original ({c} {r.get('error')})")
+        b4 = disk()[1]
+        c, r = post("delete-entry", name="loc-copy")
+        ok(c == 200 and changed(b4, **{k: v for k, v in b4["models"].items() if k != "loc-copy"}) and len(bks()) == 5,
+           f"config editor: delete removes only that entry ({c} {r.get('error')})")
+        c, r = post("delete-entry", name="nope")
+        ok(c == 404 and r.get("error") == "no model named 'nope'" and len(bks()) == 5, f"config editor: delete of an unknown name -> 404 ({c} {r})")
+        # ---- restore
+        pre, oldest = disk()[0], bks()[0]
+        c, r = post("restore-backup", backup=oldest)
+        ok(c == 200 and same(disk()[1], first) and len(bks()) == 6 and open(os.path.join(bdir, bks()[-1]), "rb").read() == pre,
+           f"config editor: restore brings the backup back and first backs up the current file ({c} {r.get('error')})")
+        # ---- etag and the entry rules: refused, nothing written
+        raw1, nb = disk()[0], len(bks())
+        V = {"ctx": [4096], "path": gguf}
+        c, r = req(0, W[0], {"etag": "0" * 64, "name": "v1", "entry": V}, ctl.token)
+        ok(c == 409 and r.get("error") == "the configuration file changed since you loaded it" and r.get("etag") == etag() and disk()[0] == raw1 and len(bks()) == nb,
+           f"config editor: a stale etag -> 409 with the current etag, nothing written ({c} {r})")
+        for what, op, kw, frag in (
+                ("unknown entry key", "save-entry", dict(name="v1", entry={**V, "foo": 1}), "unknown entry key: foo"),
+                ("both path and endpoint", "save-entry", dict(name="v1", entry={**V, "endpoint": "https://a.example/v1", "api_model": "m"}), "not both"),
+                ("ctx below 512", "save-entry", dict(name="v1", entry={**V, "ctx": [100]}), "ctx must be"),
+                ("ctx repeated", "save-entry", dict(name="v1", entry={**V, "ctx": [4096, 4096]}), "ctx must be"),
+                ("arg with a newline", "save-entry", dict(name="v1", entry={**V, "args": ["-ngl\n99"]}), "args must be"),
+                ("sampling out of range", "save-entry", dict(name="v1", entry={**V, "sampling": {"temperature": 99}}), "temperature"),
+                ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
+                ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
+                ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
+                ("rename onto an existing name", "save-entry", dict(name="gone", rename_from="loc", entry=V), "already exists"),
+                ("duplicate onto an existing name", "duplicate", dict(name="loc", new_name="gone"), "already exists"),
+                ("unknown body field", "save-entry", dict(name="v1", entry=V, extra=1), "unknown field: extra"),
+                ("force not a bool", "delete-entry", dict(name="gone", force="yes"), "force must be")):
+            c, r = post(op, **kw)
+            ok(c == 400 and frag in (r.get("error") or "") and disk()[0] == raw1 and len(bks()) == nb, f"config editor: {what} -> 400 ({c} {r.get('error')})")
+        for bad in ("..", "../models.json", os.path.join(bdir, bks()[-1]), "x.json", "models.json.20260101-000000-zzzz.json", bks()[-1] + "/..", "models.json"):
+            c, r = post("restore-backup", backup=bad)
+            ok(c == 400 and "backup must be" in (r.get("error") or "") and disk()[0] == raw1 and len(bks()) == nb, f"config editor: restore of {bad[-40:]!r} -> 400 ({c} {r.get('error')})")
+        c, r = post("restore-backup", backup="models.json.20200101-000000-0000.json")
+        ok(c == 404 and r.get("error") == "no such backup" and disk()[0] == raw1, f"config editor: restore of an unknown backup -> 404 ({c} {r})")
+        # ---- the queue and the running call
+        c, r = post("save-entry", name="qm", entry=V)
+        ctl.queue.add({"args": ["--models", "qm"]})
+        iid = ctl.queue.state()["items"][-1]["id"]
+        u = {m["name"]: m["used_by"] for m in req(0, R)[1].get("models") or []}
+        ok(c == 200 and u.get("qm") == {"running": False, "waiting": 1, "items": [iid]} and u.get("loc") == {"running": False, "waiting": 0, "items": []},
+           f"config editor: used_by names the waiting queue item ({u.get('qm')})")
+        raw2, nb = disk()[0], len(bks())
+        c1, r1 = post("save-entry", name="qm2", rename_from="qm", entry=V)
+        c2, r2 = post("delete-entry", name="qm")
+        ok(c1 == 409 and r1.get("items") == [iid] and c2 == 409 and r2.get("items") == [iid] and str(iid) in r2.get("error", "") and "force" in r2.get("error", "")
+           and disk()[0] == raw2 and len(bks()) == nb, f"config editor: rename / delete of an entry a waiting item names -> 409 ({c1} {r1} {c2})")
+        c3, r3 = post("save-entry", name="qm2", rename_from="qm", entry=V, force=True)
+        c, r = post("delete-entry", name="qm", force=True)
+        ok(c3 == 400 and c == 200 and "qm" not in disk()[1]["models"], f"config editor: rename has no force; delete with force is accepted ({c3} {c} {r.get('error')})")
+        ctl.proc = types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "bench_fit.py", "--models", "loc,gone", "--ctx", "4096"])
+        b5 = disk()[1]
+        e3 = {"ctx": [8192], "path": gguf}
+        c, r = post("save-entry", name="loc", entry=e3)
+        u = {m["name"]: m["used_by"]["running"] for m in r.get("models") or []}
+        ok(c == 200 and changed(b5, **mod(b5, lambda ms: ms.update(loc=e3))) and u.get("loc") is True and u.get("gone") is True and u.get("hosted") is False,
+           f"config editor: a save while a call runs succeeds and used_by marks its models ({c} {r.get('error')} {u})")
+        c, r = post("delete-entry", name="gone")
+        ok(c == 409 and "the running call" in r.get("error", "") and r.get("running") is True, f"config editor: delete of a model the running call names -> 409 ({c} {r})")
+        ctl.proc = types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "tune.py", "--model", "hosted"])
+        u = {m["name"]: m["used_by"]["running"] for m in req(0, R)[1].get("models") or []}
+        ok(u and all(u.values()), f"config editor: a running call without --models counts as naming every model ({u})")
+        ctl.proc = None
+        # ---- pruning: the newest 50 are kept
+        n = len(bks())
+        oldest = bks()[0]
+        for i in range(50 - n):
+            post("save-entry", name="loc", entry={"ctx": [4096 + 512 * (i % 2)], "path": gguf})
+        full = bks()
+        c, r = post("save-entry", name="loc", entry={"ctx": [16384], "path": gguf})
+        ok(len(full) == 50 and oldest in full and c == 200 and len(bks()) == 50 and oldest not in bks() and full[1] in bks(),
+           f"config editor: the 51st backup prunes the oldest ({len(full)} {len(bks())})")
+        ok(len(r.get("backups") or []) == CFG_BACKUPS_LIST and r["backups"][0]["name"] == bks()[-1] and isinstance(r["backups"][0]["t"], float),
+           "config editor: the response lists the newest 30 backups, newest first")
+        ok(seen and not any(MARK.encode() in raw for raw in seen), f"config editor: no API key value in any of {len(seen)} responses")
+    finally:
+        ctl.proc = None
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        if old_key is None:
+            os.environ.pop(KEYVAR, None)
+        else:
+            os.environ[KEYVAR] = old_key
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_lan(ok, tmp):
     """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
     loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
@@ -4741,6 +5244,7 @@ def selftest():
     selftest_queue(ok)
     selftest_hold(ok)
     selftest_fork(ok)
+    selftest_config_editor(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
