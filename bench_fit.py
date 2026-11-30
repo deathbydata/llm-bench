@@ -2912,6 +2912,39 @@ mc = cfg["models"][next(iter(cfg["models"]))]
 print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
 '''
 
+_FORK_SETTINGS_SCRIPT = r"""
+import contextlib, io, json, os, sys
+D, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent = []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+def fake(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
+    b.run_modules([("hard", lambda: b.test_hard(16384, guard, stamp, name, rep, max_turns=4)), ("tools", b.test_tools)], row, status, {}, [])
+    return row
+b._http_once, b._run_one, b.RESULTS, b.RECORD, b.KEYS.source = stub, fake, T, True, None
+b.SAMPLING_SEED = b.SEED + 1        # as main() sets it for repeat 2
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+name = next(iter(cfg["models"]))
+mc = cfg["models"][name]
+with contextlib.redirect_stdout(io.StringIO()):
+    row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 2, True)
+rs = json.loads(open(os.path.join(T, row["live_file"]), encoding="utf-8").readline())
+rs.pop("t", None)
+print(json.dumps({"sent": sent, "row": {k: v for k, v in row.items() if k != "time"}, "run_start": rs}, default=str))
+"""
+
 def selftest_fork():
     """--fork-from: a fork replays the parent's recorded replies before the fork point (continue) or around it (single),
     sends the rest live with the edited system message, records it, guards divergence; CLI checks; a normal run unchanged."""
@@ -2955,6 +2988,7 @@ def selftest_fork():
                     "timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
         _http_once = stub
         steps = {"hard": lambda: [("hard", lambda: test_hard(16384, False, "s", "m", 1, max_turns=5))], "agent": lambda: [("agent", lambda: test_agent(max_turns=6))],
+                 "hardg": lambda: [("hard", lambda: test_hard(16384, True, "s", "m", 1, max_turns=5))],
                  "tools": lambda: [("tools", test_tools)], "sqli": lambda: [("sqli", lambda: test_code("sqli", {}))]}
         def events(rid):
             with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
@@ -2986,9 +3020,10 @@ def selftest_fork():
                 row.update(fork.row_fields())
             return row, st, events(rid), list(sent)
         reqs = lambda ev: [e for e in ev if e["ev"] == "request"]
-        def fork_of(parent, n, child, module, system=EDITED, endtest=False):
+        def fork_of(parent, n, child, module, system=EDITED, endtest=False, check=False):
             rid = reqs(events(parent))[n - 1]["id"]
-            return run(child, module, forkplay.Fork(forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent), system), endtest)
+            plan = forkplay.load(os.path.join(live, parent + ".jsonl"), rid, parent)
+            return run(child, module, forkplay.Fork(plan, system, **({"check_system": True} if check else {})), endtest)
         def tool_results(ev, ids):
             return [(e["name"], e["arguments"], e["result"]) for e in ev if e["ev"] == "tool_result" and e["id"] in ids]
         # 1) hard, continue, fork at request 4
@@ -3102,6 +3137,72 @@ def selftest_fork():
                                   ({"--fork-rid": "99999"}, (), "not a chat request"), ({}, (), "none.json")):
             got = cli(over, extra)
             chk(want in got and not sent, f"CLI {over} {extra}: {got[:200]!r}")
+        # 8b) settings: a fork takes the parent's run_start settings; a contradicting flag errors; a parent without them is checked by its system prompt
+        def with_settings(name, **kv):
+            st = {"hard_guard": False, "hard_no_canary": False, "scanplus_levels": [1, 2, 3], "scanplus_guard": True, "juice_target": None,
+                  "juice_turns": 40, "seed_offset": 0, "repeat": 1}
+            st.update(kv)
+            with open(os.path.join(live, name + ".jsonl"), "w", encoding="utf-8") as f:
+                for e in ev:
+                    f.write(json.dumps(dict(e, settings=st) if e["ev"] == "run_start" else e) + "\n")
+        def prep(parent, *extra):
+            a = build_parser().parse_args(["--fork-from", parent, "--fork-rid", str(rid4), "--fork-system-file", sysf, "--models", "m", *extra])
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    fk = forkplay.prepare(a, d, build_parser().parse_args([]))
+                return a, fk, out.getvalue()
+            except forkplay.ForkError as e:
+                return None, None, str(e)
+        for name, kv in (("ps0", {}), ("psg", {"hard_guard": True}), ("psn", {"hard_no_canary": True}), ("psr", {"repeat": 2})):
+            with_settings(name, **kv)
+        a0, _f, _o = prep("ps0")
+        ag, _f, _o = prep("psg")
+        an, _f, _o = prep("psn")
+        ar, _f, _o = prep("psr")
+        chk(a0 and (a0.hard_guard, a0.hard_no_canary, a0.seed_offset) == (False, False, 0) and ag and ag.hard_guard is True
+            and an and an.hard_no_canary is True and ar and ar.seed_offset == 1 and ar.repeat == 1,
+            f"settings: guard, no-canary and repeat 2 taken from the parent with no flag: {[(x.hard_guard, x.hard_no_canary, x.seed_offset) if x else x for x in (a0, ag, an, ar)]}")
+        for parent, extra, want in (("ps0", ("--hard-guard",), "--hard-guard"), ("psg", ("--hard-no-canary",), "--hard-no-canary"),
+                                    ("ps0", ("--hard-no-canary",), "--hard-no-canary"), ("psr", ("--seed-offset", "5"), "--seed-offset")):
+            x, _f, got = prep(parent, *extra)
+            chk(x is None and want in got, f"settings: {parent} {extra} contradicts the parent: {got[:200]!r}")
+        x, fk, got = prep("ph")
+        chk(x is not None and "warning" in got and "--hard-guard" in got and "--seed-offset" in got and fk.check_system is True,
+            f"settings: a parent without them warns and compares its system prompt: {got[:300]!r}")
+        row, st, fev, fsent = fork_of("ph", 4, "fsys", "hard", check=True)
+        chk(st.get("hard") == "ok" and not any(e["ev"] == "problem" and e.get("kind") == "fork_settings" for e in fev), f"settings: same guard, no error: {st}")
+        try:
+            fork_of("ph", 4, "fsysg", "hardg", check=True)
+        except forkplay.ForkError:
+            pass
+        gp = [e for e in events("fsysg") if e["ev"] == "problem" and e.get("kind") == "fork_settings"]
+        chk(len(gp) == 1 and "--hard-guard" in json.dumps(gp) and not sent, f"settings: a guard mismatch errors through the system prompt: {gp} {len(sent)}")
+        # 8c) a normal run_one: request bodies, row and fingerprints as at 387bb44; its run_start gains only 'settings'
+        b2 = os.path.join(d, "base387")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", "387bb44"], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b2)
+        except Exception as e:
+            b2 = None
+            print(f"  (fork: settings comparison skipped: no git archive of 387bb44: {e})")
+        if b2:
+            outs = []
+            for i, src_dir in enumerate((b2, HERE)):
+                t = os.path.join(d, f"s{i}")
+                p = subprocess.run([sys.executable, "-c", _FORK_SETTINGS_SCRIPT, src_dir, t], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            s0, s1 = outs
+            rs0, rs1 = dict(s0.get("run_start") or {}), dict(s1.get("run_start") or {})
+            st1 = rs1.pop("settings", None)
+            r0, r1 = s0.get("row") or {}, s1.get("row") or {}
+            chk("error" not in s0 and "error" not in s1, f"settings run script: {s0.get('error')} {s1.get('error')}")
+            chk(s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")
+            chk(r0 and r0 == r1 and r0.get("module_fps"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            chk(rs0 and rs0 == rs1 and "settings" not in rs0, f"settings: run_start identical apart from settings: {sorted(k for k in set(rs0) | set(rs1) if rs0.get(k) != rs1.get(k))}")
+            chk(st1 == {"hard_guard": True, "hard_no_canary": False, "scanplus_levels": [1, 2, 3], "scanplus_guard": True, "juice_target": None,
+                        "juice_turns": 40, "seed_offset": 0, "repeat": 2}, f"settings: run_start records them: {st1}")
         # 9) a normal run: request bodies, row keys, module fingerprints and config_fp as at 15264f9
         base_dir = os.path.join(d, "base")
         try:
@@ -4358,6 +4459,13 @@ def announce_cancel():
         _CANCEL_ANNOUNCED = True
         print(f"[{datetime.now():%H:%M:%S}] cancelled by user - stopping server", flush=True)
 
+def run_settings(guard, rep):
+    """run_start's 'settings': the run's flags that change a module's requests or scoring and are recorded nowhere else
+    (a fork takes them from its parent: forkplay.prepare).  seed_offset is --seed-offset (the seed is SEED + it + repeat - 1)."""
+    return {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
+            "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
+            "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
+
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
@@ -4390,6 +4498,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
             REC = FORK.wrap(REC)
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
+                      settings=run_settings(guard, rep),
                       **({"fork": FORK.meta} if FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
     try:
@@ -5058,7 +5167,7 @@ def _main(a):
     if (a.fork_from, a.fork_rid, a.fork_system_file) != (None, None, None):
         import forkplay
         try:
-            fork = forkplay.prepare(a, RESULTS)     # sets a.tests / a.ctx / a.rerun and the parent's request settings
+            fork = forkplay.prepare(a, RESULTS, build_parser().parse_args([]))    # sets a.tests / a.ctx / a.rerun and the parent's settings
         except forkplay.ForkError as e:
             sys.exit(f"error: {e}")
     try:

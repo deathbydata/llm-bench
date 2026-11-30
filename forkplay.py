@@ -116,6 +116,8 @@ def load(path, rid, rec_id=None):
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
     mod = [e for e in reqs_all if e.get("module") == p.module]
     p.k = next(i for i, e in enumerate(mod, 1) if e.get("id") == rid)
+    p.first_system = next((m.get("content") or "" for m in (mod[0].get("new_messages") or [])
+                           if isinstance(m, dict) and m.get("role") == "system"), None)     # the parent's first request, as its flags made it
     p.parent_system = ""
     for e in mod[:p.k]:
         for m in e.get("new_messages") or []:
@@ -188,9 +190,56 @@ class ForkRecorder(recorder.Recorder):
             self.ev("replayed", rid=rid)
 
 
+# The parent's run_start "settings" (bench_fit.run_settings): key -> (the module it acts on, None = every module; its flag).
+SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "--hard-no-canary"),
+            "scanplus_levels": ("scanplus", "--scanplus-levels"), "scanplus_guard": ("scanplus", "--scanplus-no-guard"),
+            "juice_target": ("juiceshop", "--target"), "juice_turns": ("juiceshop", "--juice-turns"),
+            "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat")}
+# The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
+PROMPT_FLAGS = {"hard": "--hard-guard (add it or drop it to match the parent)", "scanplus": "--scanplus-no-guard / --scanplus-levels",
+                "juiceshop": "--target / --juice-turns"}
+
+
+def _cli_setting(a, key):
+    """The command line's value of a settings key, in run_start's terms."""
+    if key == "scanplus_levels":
+        try:
+            return sorted({int(x) for x in str(a.scanplus_levels).split(",") if x.strip()})
+        except ValueError:
+            return a.scanplus_levels
+    if key == "scanplus_guard":
+        return not a.scanplus_no_guard
+    if key == "juice_target":
+        return a.target_allow_public or a.target
+    return getattr(a, key)
+
+
+def take_settings(a, st, module, defaults):
+    """A fork takes the parent's settings for its module and the parent's seed; ForkError when a given flag contradicts one.
+    A juiceshop target the parent reached with --target-allow-public still needs that flag (juiceshop_test refuses it otherwise)."""
+    for key, (mod, flag) in SETTINGS.items():
+        if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
+            continue
+        pv, cv = st[key], _cli_setting(a, key)
+        if cv != _cli_setting(defaults, key) and cv != pv:
+            raise ForkError(f"{flag}: the parent ran with {key} {pv!r}; the fork takes it from the parent (drop the flag or match it)")
+        if key == "seed_offset":
+            a.seed_offset = int(pv) + int(st.get("repeat") or 1) - 1     # the parent's seed; the fork itself runs as repeat 1
+        elif key == "scanplus_levels":
+            a.scanplus_levels = ",".join(str(x) for x in pv)
+        elif key == "scanplus_guard":
+            a.scanplus_no_guard = not pv
+        elif key == "juice_target":
+            if cv is None:
+                a.target = pv
+        else:
+            setattr(a, key, pv)
+
+
 class Fork:
-    def __init__(self, plan, system):
+    def __init__(self, plan, system, check_system=False):
         self.plan, self.system, self.player, self.pending = plan, system, Player(plan), False
+        self.check_system = check_system    # a parent without run_start settings: compare its first system prompt with the fork's own
         self.meta = {"of": plan.rec_id, "rid": plan.rid, "request_n": plan.k, "module": plan.module, "label": plan.label,
                      "mode": plan.mode, "system_sha256": sha256(system), "parent_system_sha256": sha256(plan.parent_system),
                      "live_from_request": plan.k}
@@ -204,11 +253,25 @@ class Fork:
         self.pending = False
         if getattr(rec, "module", None) != self.plan.module:
             return out, None
+        if self.check_system and self.player.n == 0:
+            self._check_system(body.get("messages") or [], rec)
         resp, why = self.player.next(len(body.get("messages") or []))
         if why:
             rec.problem("fork_diverged", why)
         self.pending = resp is not None
         return out, resp
+
+    def _check_system(self, messages, rec):
+        """The fork's first request, before its system message is replaced, must carry the parent's first system prompt."""
+        own = next((m.get("content") or "" for m in messages if isinstance(m, dict) and m.get("role") == "system"), None)
+        want = self.plan.first_system
+        if own is None or want is None or own == want:
+            return
+        hint = PROMPT_FLAGS.get(self.plan.module, "the parent run's prompt flags")
+        text = (f"the fork's own {self.plan.module} system prompt differs from the parent's first request (sha256 {sha256(own)[:12]} vs "
+                f"{sha256(want)[:12]}): the parent ran with other flags; try {hint}")
+        rec.problem("fork_settings", text)
+        raise ForkError(text)
 
     def replays_next(self, module):
         """The parent's plan entry that module's next chat request replays, or None when it goes live (route() then agrees)."""
@@ -231,9 +294,10 @@ class Fork:
                                    ", ".join(f"{k} {rs[k]!r}" for k in bad) + " (match its sampling flags and --no-profile)")
 
 
-def prepare(a, results):
+def prepare(a, results, defaults=None):
     """Check the --fork-* flags and the flags they constrain; returns a Fork.  Sets a.tests, a.ctx, a.rerun and the
-    parent's send_reasoning / force_json.  hard_guard, hard_no_canary and --no-profile are not in run_start: the caller passes them."""
+    parent's send_reasoning / force_json, and (given the parser's defaults) the parent's run_start settings; --no-profile is
+    checked by check_profile.  A parent without settings: a warning, and its first system prompt is compared at the first request."""
     if None in (a.fork_from, a.fork_rid, a.fork_system_file):
         raise ForkError("--fork-from, --fork-rid and --fork-system-file are required together")
     path = recording_path(results, a.fork_from)
@@ -255,10 +319,19 @@ def prepare(a, results):
             raise ForkError(f"--{flag.replace('_', '-')}: the parent ran without it")
         if rs.get(key):
             setattr(a, flag, True)
+    check = False
+    if defaults is not None:
+        if isinstance(rs.get("settings"), dict):
+            take_settings(a, rs["settings"], plan.module, defaults)
+        else:
+            check = not rs.get("fork")      # a fork parent recorded its own edited system message: nothing to compare
+            names = [flag for flag_mod, flag in SETTINGS.values() if flag_mod in (None, plan.module)]
+            print("fork: warning: the parent recorded no settings; not verified: " + ", ".join(names) +
+                  ("; its first system prompt is compared with the fork's own" if check else ""), flush=True)
     a.tests, a.ctx, a.rerun = plan.module, str(rs.get("ctx")), "always"
     if plan.module == "juiceshop":
         print("fork: the Juice Shop target must have been reset before a fork: the recorded calls are replayed against it", flush=True)
-    return Fork(plan, system)
+    return Fork(plan, system, check_system=check)
 
 
 def selftest():
