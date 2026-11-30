@@ -48,15 +48,33 @@
   function buildDetail(r, details) {
     const out = h('div', {});
     out.appendChild(h('h2', {}, r.model + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r)));
-    out.appendChild(h('p', {}, h('button', { class: 'btn', type: 'button', on: { click: () => { S.sel = S.sel.includes(r.id) ? S.sel : S.sel.concat([r.id]).slice(-6); update(); } } }, 'Add to comparison'), ' ',
+    const del = h('button', { class: 'btn', type: 'button', disabled: true, title: 'loading...' }, 'Delete run'), delBox = h('span', {});
+    B.ctl.info().then((i) => { const w = !i.ok ? 'control state unknown' : !i.j.control ? (i.j.reason || 'read-only: restart the dashboard with --control to delete runs') : ''; del.disabled = !!w; del.title = w || 'move this run to the trash (it can be restored from Runs > Show trash)'; }).catch(() => { /* stays disabled */ });
+    del.addEventListener('click', () => delBox.replaceChildren(' Move this run to the trash? It can be restored from Runs > Show trash. ',
+      h('button', { class: 'btn primary', type: 'button', on: { click: async () => { S.run = ''; S.tab = 'runs'; await B.deleteRuns([r.id]); go('runs'); } } }, 'Move to trash'), ' ',
+      h('button', { class: 'btn', type: 'button', on: { click: () => delBox.replaceChildren() } }, 'Cancel')));
+    out.appendChild(h('p', {}, h('button', { class: 'btn', type: 'button', on: { click: () => { S.sel = S.sel.includes(r.id) ? S.sel : S.sel.concat([r.id]).slice(-6); update(); } } }, 'Add to comparison'), ' ', del, delBox, ' ',
       h('span', { class: 'meta' }, 'id ' + r.id + ' - file ' + r.file)));
     if (r.error) out.appendChild(h('div', {}, h('h3', {}, 'Error'), pre(String(r.error))));
     out.appendChild(h('h3', {}, 'Configuration'));
-    out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Temperature', r.temperature ?? ''], ['Seed', r.seed ?? ''],
-      ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
+    out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Sampling', B.samplingText(r) || '(not recorded)'], ['Seed', r.seed ?? ''],
+      ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
+      ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
+    if (r.system_prefix) out.appendChild(h('details', {}, h('summary', {}, 'System prefix sent in front of every system prompt (' + String(r.system_prefix).length + ' chars)'), pre(String(r.system_prefix))));
+    const sc = r.scores;
+    if (sc && r.status === 'ok' && typeof sc.total === 'number') {
+      out.appendChild(h('h3', {}, 'Summary scores'));
+      out.appendChild(kvList([['Total', B.pct1(sc.total) + ' %  -  ' + B.coverageText(sc)]].concat(Object.entries(sc.domains).map(([d, v]) => [B.domLabel(d), B.pct1(v) + ' %  (' + (sc.domain_modules[d] || []).join(', ') + ')']))
+        .concat([['Per module', Object.entries(sc.modules).map(([m, v]) => m + ' ' + B.pct1(v) + ' %').join(', ') || '(none)']])
+        .concat(r.reasoning !== null && r.reasoning !== undefined ? [['Reasoning budget', String(r.reasoning)]] : [])
+        .concat(r.ranks ? [['Rank among comparable runs', [r.ranks.total ? ['total', r.ranks.total] : null].concat(Object.entries(r.ranks.domains || {}).map(([d, v]) => [B.domLabel(d), v])).concat(Object.entries(r.ranks.modules || {}).map(([m, v]) => [m, v])).filter(Boolean)
+          .map(([n, v]) => B.ordinal(v.rank) + ' of ' + v.of + ' on ' + n).join(';  ') || '(none)']] : [])));
+      if (r.ranks) out.appendChild(h('p', { class: 'note' }, 'Ranks are computed when the page loads, among runs made with the same test version (module fingerprints); equal scores share a rank. See the Leaderboard for the lists.'));
+      out.appendChild(h('p', { class: 'note' }, 'Weighted by scoring.json (see Compare > Scoreboard for the weights). A total over few domains is not comparable with one over many. Speed is not part of any score.'));
+    }
     // metrics by module
-    const shown = new Set(['id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb']);
+    const shown = new Set(['scores', 'reasoning', 'ranks', 'send_reasoning', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'profile', 'system_prefix', 'system_prefix_fp', 'id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb']);
     const numeric = S.metrics.filter((m) => num(r, m.key) !== undefined && m.module !== 'system');
     const byMod = new Map();
     for (const m of numeric) { if (!byMod.has(m.module)) byMod.set(m.module, []); byMod.get(m.module).push(m); shown.add(m.key); }

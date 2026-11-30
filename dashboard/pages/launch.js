@@ -65,8 +65,51 @@
     function addWord(w) { box.value = (box.value.trim() + ' ' + w).trim() + ' '; box.focus(); translateSoon(); }
     function chip(name, title) { return h('button', { class: 'chipbtn', type: 'button', title, on: { click: () => addWord(name) } }, name); }
 
+    // Parameters panel: a field writes or removes its flag in the command field (which stays what runs); the fields
+    // are refilled from the command whenever it changes, so typing a flag by hand and using a field are the same thing.
+    const pIn = new Map(B.SAMPLING.map(([, label, flag, min, max, step]) => [flag, h('input', { type: 'number', min, max, step, 'aria-label': label })]));
+    const noProf = h('input', { type: 'checkbox', id: 'noprofile' });
+    const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
+    function setFlag(args, flag, value) {       // value '' removes the flag; a boolean value is a flag without an argument
+      const bool = typeof value === 'boolean', a = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === flag) { if (!bool) i++; continue; }
+        if (args[i].startsWith(flag + '=')) continue;
+        a.push(args[i]);
+      }
+      if (bool ? value : value !== '') a.push(...(bool ? [flag] : [flag, value]));
+      return a;
+    }
+    function flagValue(args, flag) {
+      let v = '';
+      args.forEach((x, i) => { if (x === flag && i + 1 < args.length) v = args[i + 1]; else if (x.startsWith(flag + '=')) v = x.slice(flag.length + 1); });
+      return v;
+    }
+    function syncParams() {
+      const args = cmdArgs(cmd.value), names = flagValue(args, '--models').split(',').filter(Boolean), off = args.includes('--no-profile');
+      const m = info && names.length === 1 ? info.models.find((x) => x.name === names[0]) : null;
+      const prof = m && !off ? (m.sampling || {}) : {};
+      for (const [key, , flag] of B.SAMPLING) {
+        const el = pIn.get(flag), v = flagValue(args, flag);
+        if (document.activeElement !== el && el.value !== v) el.value = v;
+        el.placeholder = typeof prof[key] === 'number' ? 'profile: ' + prof[key] : !off && names.length !== 1 ? 'per model' : key === 'temperature' ? 'default 0' : 'not sent';
+      }
+      if (document.activeElement !== noProf) noProf.checked = off;
+      const st = m ? B.samplingText(m.sampling) : '', px = m && m.system_prefix || '';
+      profNote.textContent = off ? 'Model profiles are ignored for this run (--no-profile): only the values set here are sent; temperature defaults to 0.'
+        : names.length !== 1 ? 'An empty field uses each model\'s own profile (edit it on the Configurations page), else the default: temperature 0, the others not sent. Name exactly one model to see its profile here.'
+        : !m ? (info ? 'Model ' + names[0] + ' is not in the config.' : '')
+        : !st && !px ? names[0] + ' has no profile: an empty field means temperature 0, the others not sent.'
+        : names[0] + ' profile: ' + (st || 'no sampling values') + '; system prefix: ' + (px ? px.length + ' chars, put in front of every system prompt (below, read-only)' : 'none') + '. A value set here overrides the profile for this run.';
+      profPrefix.textContent = off ? '' : px;
+      profPrefix.hidden = off || !px;
+    }
+    for (const [flag, el] of pIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
+    noProf.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-profile', noProf.checked)); refreshButtons(); });
+
     const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
     function refreshButtons() {
+      syncParams();
       const w = why(); run.disabled = !!w; reason.textContent = w;
       stop.disabled = !(info && info.control && info.active);
       stop.style.display = info && info.active ? '' : 'none';
@@ -86,16 +129,16 @@
       const q = filter.value.toLowerCase();
       const rows = calls.map((c) => {
         const args = cleanArgv(c.start.argv || []), text = c.start.text || '';
-        return { c, args, text, line: toCmd(args) };
+        return { c, args, text, tune: c.kind === 'tune', line: toCmd(c.kind === 'tune' ? ['--tune'].concat(args) : args) };      // a tune is not a benchmark call: it is never loaded into the command field or run again from here
       }).filter((r) => !q || (r.text + ' ' + r.line + ' ' + r.c.status + ' ' + r.c.start.source).toLowerCase().includes(q));
-      const s = q + '|' + rows.map((r) => r.c.id + r.c.status).join(',');
+      const s = q + '|' + rows.map((r) => r.c.id + r.c.status + (r.tune ? 't' : '')).join(',');
       if (s === sig) return; sig = s;
       hist.replaceChildren(...(rows.length ? rows.map((r) => h('div', { class: 'histrow' },
         h('div', { class: 'hmeta' }, fmtTime(new Date(r.c.start.t * 1000).toISOString().slice(0, 19)) + ' UTC', h('span', { class: 'badge ' + (r.c.status === 'ok' ? 'ok' : r.c.status === 'running' ? 'live' : r.c.status === 'error' ? 'err' : 'cancelled') }, r.c.status.toUpperCase()),
-          h('span', { class: 'badge' }, r.c.start.source || 'cli'), dur(r.c.end && r.c.end.seconds)),
+          h('span', { class: 'badge' }, r.c.start.source || 'cli'), r.tune ? h('span', { class: 'badge' }, 'TUNE') : null, dur(r.c.end && r.c.end.seconds)),
         r.text ? h('div', {}, r.text) : null, h('code', {}, r.line),
-        h('div', {}, h('button', { class: 'link', type: 'button', on: { click: () => { box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus(); } } }, 'load'), ' ',
-          h('button', { class: 'link', type: 'button', on: { click: () => launch(r.args, r.text) } }, 'run again'), ' ',
+        h('div', {}, r.tune ? [h('button', { class: 'link', type: 'button', on: { click: () => go('tune') } }, 'open Tune page'), ' '] : null, r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => { box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus(); } } }, 'load'), ' ',
+          r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => launch(r.args, r.text) } }, 'run again'), ' ',
           r.c.has_output ? h('button', { class: 'link', type: 'button', on: { click: () => { cur = r.c.id; off = 0; con.textContent = ''; conTitle.textContent = 'console  ' + cur; tick(); } } }, 'console') : null)))
         : [h('div', { class: 'dim' }, 'no calls yet')]));
     }
@@ -136,6 +179,9 @@
       h('div', { class: 'panel launch' }, h('div', { class: 'label' }, 'request'), box,
         h('div', { class: 'label' }, 'command (editable; this is what runs)'), cmd, understood, ignored, notes,
         h('div', { class: 'label' }, 'models'), modelChips, h('div', { class: 'label' }, 'tests'), testChips,
+        h('div', { class: 'label' }, 'parameters (a field writes its flag into the command; empty = model profile, else default)'),
+        h('div', { class: 'params' }, B.SAMPLING.map(([, label, flag]) => h('label', {}, label, pIn.get(flag))),
+          h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')), profNote, profPrefix,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
           run, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
       h('div', { class: 'panel' }, conTitle, con),

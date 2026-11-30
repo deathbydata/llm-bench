@@ -147,7 +147,8 @@
       hero.className = 'hero';
       hero.appendChild(h('div', {}, h('div', { class: 'label' }, 'run ' + (st.stamp || f.id) + '  ' + (active ? '[>] LIVE' : m.end ? '[x] FINISHED (' + (m.end.status || '') + ')' : '[ ] STALE (no events for 2+ min)')),
         h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
-        h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
+        h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
+          (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
         h('div', {}, h('span', { class: 'label' }, 'module'), h('b', {}, m.cur || '-')), h('div', {}, h('span', { class: 'label' }, 'now'), h('b', {}, m.label || '-'))));
       // pipeline

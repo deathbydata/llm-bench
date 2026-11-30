@@ -3,7 +3,54 @@
 (function (B) {
   const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
 
-  function viewConfigs() {
+  /* Model profile editor: per model, the sampling defaults and the system prefix stored in the models config.
+     Saving goes to POST /api/control/model-profile, which can change only those two fields (needs --control).
+     Unsaved text is kept in `drafts` so that a re-render of the page (sorting, auto refresh) does not lose it. */
+  const drafts = new Map(), opened = new Set();
+  function profileEditor() {
+    const { ctl, SAMPLING, samplingText } = B;
+    const root = h('div', { class: 'panel profiles' }, h('div', { class: 'label' }, 'model profiles (sampling defaults and system prefix, stored in the models config)'), h('div', { class: 'dim' }, 'Loading...'));
+    const body = root.lastChild;
+    const draftOf = (m) => {
+      if (!drafts.has(m.name)) drafts.set(m.name, Object.assign({ system_prefix: m.system_prefix || '' }, ...SAMPLING.map(([k]) => ({ [k]: typeof (m.sampling || {})[k] === 'number' ? String(m.sampling[k]) : '' }))));
+      return drafts.get(m.name);
+    };
+    function paint(info) {
+      const why = !info.control ? (info.reason || 'read-only: restart the dashboard with --control to edit model profiles') : info.active ? 'a call is running: profiles can be saved when it has finished' : '';
+      body.className = '';
+      body.replaceChildren(h('p', { class: 'note' }, 'Used by every run of the model unless a flag overrides a value or the run has --no-profile. An empty field removes the value: temperature then defaults to 0 and the other parameters are not sent. The system prefix is put in front of each test\'s own system prompt. A changed profile gives new runs a different config fingerprint.' + (why ? '  [' + why + ']' : '')),
+        ...(info.models.length ? info.models.map((m) => {
+          const d = draftOf(m), msg = h('span', { class: 'meta' });
+          const badge = h('span', { class: 'badge' }), sum = h('summary', {}, m.name, badge);
+          const mark = (cur) => { const st = samplingText(cur.sampling), px = cur.system_prefix || ''; badge.textContent = st || px ? (st || 'no sampling') + (px ? ' + prefix ' + px.length + ' chars' : '') : 'no profile'; };
+          mark(m);
+          const ins = SAMPLING.map(([k, label, , min, max, step]) => h('label', {}, label + ' (' + min + '..' + max + ')',
+            h('input', { type: 'number', min, max, step, value: d[k], placeholder: k === 'temperature' ? 'default 0' : 'not sent', 'aria-label': m.name + ' ' + label, on: { input: (e) => { d[k] = e.target.value.trim(); } } })));
+          const ta = h('textarea', { rows: 5, maxlength: 4000, 'aria-label': m.name + ' system prefix', placeholder: 'system prefix: the model\'s own recommended system prompt (empty = none)', on: { input: (e) => { d.system_prefix = e.target.value; } } });
+          ta.value = d.system_prefix;
+          const save = h('button', { class: 'btn primary', type: 'button', disabled: !!why, title: why || 'write this profile to the models config' }, 'Save');
+          save.addEventListener('click', async () => {
+            const sampling = {};
+            for (const [k, label] of SAMPLING) { if (d[k] === '') continue; const v = Number(d[k]); if (!isFinite(v)) { msg.textContent = label + ' is not a number'; return; } sampling[k] = v; }
+            msg.textContent = 'saving...';
+            try {
+              const r = await ctl.api('/api/control/model-profile', { model: m.name, sampling, system_prefix: d.system_prefix });
+              if (!r.ok) { msg.textContent = 'not saved: ' + (r.j.error || 'HTTP ' + r.status); return; }
+              msg.textContent = 'saved ' + new Date().toLocaleTimeString(); mark(r.j);
+            } catch (e) { msg.textContent = 'not saved: ' + (e && e.message || e); }
+          });
+          const det = h('details', { open: opened.has(m.name) }, sum, h('div', { class: 'params' }, ins), h('div', { class: 'label' }, 'system prefix'), ta, h('div', { class: 'toolbar2' }, save, msg));
+          det.addEventListener('toggle', () => { if (det.open) opened.add(m.name); else opened.delete(m.name); });
+          return det;
+        }) : [h('div', { class: 'dim' }, 'No models found in the models config.')]));
+    }
+    ctl.info().then((r) => { if (r.ok) paint(r.j); else body.textContent = 'Could not read /api/control/info (HTTP ' + r.status + ')'; })
+      .catch((e) => { body.textContent = 'Could not read /api/control/info: ' + (e && e.message || e); });
+    return root;
+  }
+
+  function viewConfigs() { return h('div', {}, profileEditor(), viewResults()); }
+  function viewResults() {
     if (!S.rows.length) return emptyState('No benchmark results yet. Run', 'run-bench.cmd');
     const cfgs = configs(S.split).filter((c) => c.ok.length);
     const speed = S.metrics.filter((m) => m.headline === 'speed'), quality = S.metrics.filter((m) => m.headline === 'quality');

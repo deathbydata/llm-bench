@@ -4,7 +4,9 @@
     run-dashboard.cmd [--port 8765] [--open] [--results DIR] [--control] [--bench-config FILE] [--selftest]
 
 Standard library only.  Binds to loopback only.  Read-only unless started with --control, which enables the Launch
-page (start / stop one benchmark call, see the README); the dashboard itself writes nothing, the launched call does.
+page (start / stop one benchmark call, see the README) and the model-profile editor on the Configurations page; the
+only thing the dashboard itself writes is a model's "sampling" / "system_prefix" in the models config, the launched
+call writes the results.
 """
 import argparse, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,12 +27,59 @@ PAGE_RE = re.compile(r"^/pages/([a-z0-9_-]+)\.js$")
 LIVE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
+TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
+RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
+RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
+ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss")      # each case is a fresh conversation
+DEFS_FILES = ("bench_fit.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
+DEFS_SCRIPT = (
+    "import json, sys\n"
+    "import bench_fit as b, sast_cases as s\n"
+    "out = {'fps': {}, 'tools': [p for p, _n, _a in b.TOOL_CASES], 'gen': list(b.GEN_PROMPTS), 'code_system': s.SYSTEM, 'code': {}}\n"
+    "for m in ('gen', 'tools', 'sast', 'sqli', 'xss'):\n"
+    "    try:\n"
+    "        out['fps'][m] = b.module_fp(m, {})\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "for n in s.SET_NAMES:\n"
+    "    out['code'][n] = {c['id']: s.build_prompt(c, n) for c in s.load(n)}\n"
+    "sys.stdout.write(json.dumps(out))\n")
+_defs = [None, None, 0.0]       # (file signature, definitions or None, time of the last attempt)
+_code_sig = [None]
+
+
+def test_defs():
+    """Today's test definitions (module fingerprints, the tools / gen prompts, every code-review prompt), read by a short
+    child process that imports the harness fresh, so a long-running dashboard never answers from stale modules.
+    Cached until one of the definition files changes; None when they cannot be loaded (retried after a minute)."""
+    import subprocess
+    try:
+        sig = tuple((n, os.path.getmtime(os.path.join(HERE, n)), os.path.getsize(os.path.join(HERE, n))) for n in DEFS_FILES)
+    except OSError:
+        return None
+    if _defs[0] == sig and (_defs[1] is not None or time.time() - _defs[2] < 60):
+        return _defs[1]
+    val = None
+    try:
+        r = subprocess.run([sys.executable, "-c", DEFS_SCRIPT], cwd=HERE, capture_output=True, timeout=90,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            val = json.loads(r.stdout.decode("utf-8"))
+    except Exception:
+        val = None
+    _defs[0], _defs[1], _defs[2] = sig, val, time.time()
+    return val
+
+
+RUN_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{1,4}$")     # <stamp>-<row index>, as built by flatten_row
+MAX_IDS = 200                # run ids accepted by /api/scores and /api/cases
+TUNE_STALE_S = 3600          # a tune file without tune_end and without a new event for this long is shown as stale
 KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 
 # ---------------------------------------------------------------- metric registry
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
                  "hard": "Hard investigation", "sast": "SAST code review", "sqli": "SQL injection set",
-                 "xss": "XSS set", "scan": "Scan", "system": "System / resources", "run": "Run"}
+                 "xss": "XSS set", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
 MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan"]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
@@ -127,7 +176,8 @@ _K = [
 ]
 KNOWN = {k[0]: k for k in _K}
 # fields that describe the configuration or are handled specially, never metrics
-NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "tests", "error", "config_fp",
+NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
+              "profile", "system_prefix", "system_prefix_fp", "send_reasoning", "tests", "error", "config_fp", "scores", "reasoning", "ranks",
               "module_fps", "module_status", "tools_total", "id", "stamp", "file", "status", "modules",
               "config", "ts"}
 
@@ -229,6 +279,11 @@ class Results:
     def __init__(self, folder):
         self.folder = os.path.abspath(folder)
         self._cache = {}      # path -> (mtime, size, parsed)
+        self._live_start = {}  # live file path -> (mtime, size, first event)
+        self._trash_lock = threading.Lock()
+        self._stats_cache = {}  # live file path -> (signature, per-module stats, per-request-label stats)
+        self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
+        self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
 
     def _listing(self):
@@ -289,6 +344,404 @@ class Results:
                     index[fr["id"]] = files
         return rows, index
 
+    # -- summary scores (scores.py): attached to every row of /api/runs, never stored
+    def scoring(self):
+        """(config, error) from scoring.json, re-read when the file changes."""
+        import scores
+        path = self.scoring_file or scores.SCORING_FILE
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if self._scoring[1] is None or self._scoring[0] != sig:
+            cfg, err = scores.load_scoring(path)
+            self._scoring = (sig, cfg, err)
+        return self._scoring[1], self._scoring[2]
+
+    def run_start_of(self, row):
+        """The run_start event of the row's live recording ({} if there is none); cached per file."""
+        lf = row.get("live_file")
+        path = self.live_files().get(os.path.basename(lf)[:-6]) if isinstance(lf, str) and lf.endswith(".jsonl") else None
+        if not path:
+            return {}
+        try:
+            st = os.stat(path)
+            c = self._live_start.get(path)
+            if not c or c[0] != (st.st_mtime_ns, st.st_size):
+                with open(path, "rb") as f:
+                    first = json.loads(f.readline() or b"{}")
+                c = self._live_start[path] = ((st.st_mtime_ns, st.st_size), first if isinstance(first, dict) and first.get("ev") == "run_start" else {})
+            return c[1]
+        except (OSError, ValueError):
+            return {}
+
+    def with_scores(self, rows):
+        """Add 'scores' (total, domains, modules, coverage, speed, scanplus breakdown) and 'reasoning' (the
+        --reasoning-budget of the server arguments, from the live recording; None when not recorded) to each row."""
+        import scores
+        cfg, _err = self.scoring()
+        for r in rows:
+            sc = scores.score_row(r, cfg)
+            sp = scores.scanplus_breakdown(r)
+            if sp:
+                sc["scanplus"] = {"levels": sp["levels"], "categories": sp["categories"], "note": sp["note"]}
+            r["scores"] = sc
+            args = self.run_start_of(r).get("server_args")
+            r["reasoning"] = next((str(args[i + 1]) for i in range(len(args) - 2, -1, -1) if args[i] == "--reasoning-budget"), None) if isinstance(args, list) else None
+        return rows
+
+    def scores_for(self, ids, common):
+        """{"common": [modules] or None, "scores": {run id: scores}} for the given runs; common = recompute every run
+        over the modules that all of them (that have any score) share."""
+        import scores
+        cfg, _err = self.scoring()
+        rows, _ = self.snapshot()
+        rows = [r for r in rows if r["id"] in ids]
+        only = None
+        if common:
+            scored = [r for r in rows if scores.module_scores(r, cfg)[0]]
+            only = set(scores.common_modules(scored, cfg))
+        return {"common": sorted(only) if only is not None else None, "scores": {r["id"]: scores.score_row(r, cfg, only) for r in rows}}
+
+    def cases_for(self, ids, module):
+        """{run id: scores.cases(...)}: per-case outcomes of one module in one uniform shape, from the row, the
+        run's case file (code sets) or its live recording (tools)."""
+        import scores
+        rows, index = self.snapshot()
+        out = {}
+        for r in rows:
+            if r["id"] not in ids:
+                continue
+            sets = live = None
+            try:
+                if module in ("sast", "sqli", "xss") and index.get(r["id"], {}).get("code-cases"):
+                    with open(index[r["id"]]["code-cases"], "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
+                if module == "tools" and isinstance(r.get("live_file"), str):
+                    d = self.live_events(os.path.basename(r["live_file"])[:-6], 0) if LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]) else None
+                    live = [e for e in (d or {}).get("events", []) if e.get("ev") == "score"]
+            except (OSError, ValueError):
+                pass
+            out[r["id"]] = scores.cases(r, module, code_sets=sets, live_events=live)
+        return out
+
+    # -- trash: "deleting" a run moves it to results/trash/<time>-<id>/ with a manifest; nothing is ever erased here
+    def _write_json(self, path, obj):
+        """Atomic rewrite in the format bench_fit.save() uses (indent 2), so untouched rows keep their bytes."""
+        tmp = path + ".trash-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2)
+        os.replace(tmp, path)
+
+    def _regen_md(self, stamp, rows):
+        """Rewrite <stamp>.md for the rows that remain (so a removed run is not shown by the run-summary view)."""
+        try:
+            import bench_fit
+            fr = sorted({round(p["frac"], 4) for r in rows for p in r.get("prefill") or [] if isinstance(p, dict) and _num(p.get("frac")) is not None}) or [0.25, 0.5, 0.8]
+            with open(os.path.join(self.folder, stamp + ".md"), "w", encoding="utf-8") as f:
+                f.write(bench_fit.report_md(rows, fr) + "\n")
+        except Exception:
+            pass
+
+    def owned_stamps(self, open_calls=()):
+        """Result stamps a benchmark may still be writing: a live recording without run_end whose last event is under
+        2 h old, or any stamp at or after the start of a call that has not finished (open_calls = start times)."""
+        own = set()
+        for row in self.live_list():
+            if not row["ended"] and time.time() - (row["last_t"] or 0) < 7200 and STAMP_RE.match(row["id"][:15]):
+                own.add(row["id"][:15])
+        for name in self._listing():
+            stem = name[:-5] if name.endswith(".json") else ""
+            if STAMP_RE.match(stem):
+                try:
+                    t = time.mktime(time.strptime(stem, "%Y%m%d-%H%M%S"))
+                except ValueError:
+                    continue
+                if any(t >= c - 5 for c in open_calls):
+                    own.add(stem)
+        return own
+
+    def delete_runs(self, ids, open_calls=()):
+        """Move the given runs (row ids from the current listing) to the trash.  Returns {"removed": [...], "trash_ids":
+        [...], "refused": [{id, reason}], "renumbered": {old id: new id}}.  A result file keeps its other rows (rewritten
+        atomically); it moves to the trash only with its last row.  Never touches a stamp a running call may own."""
+        with self._trash_lock:
+            rows, _index = self.snapshot()
+            known = {r["id"]: r for r in rows}
+            own = self.owned_stamps(open_calls)
+            out = {"removed": [], "trash_ids": [], "refused": [], "renumbered": {}}
+            by_file = {}
+            for rid in ids:
+                r = known.get(rid)
+                if r is None:
+                    out["refused"].append({"id": rid, "reason": "unknown run id"})
+                elif r["stamp"] in own:
+                    out["refused"].append({"id": rid, "reason": "this run belongs to a benchmark call that is still running (or that ended without a record in the last 24 h); delete it when the call has finished"})
+                else:
+                    by_file.setdefault(r["stamp"], set()).add(int(rid.rsplit("-", 1)[1]))
+            for stamp, gone in by_file.items():
+                path = os.path.join(self.folder, stamp + ".json")
+                done = []       # (trash folder, files moved into it, run id, trash id) of this file, for the rollback below
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    all_rows = data["rows"]
+                    md_path = os.path.join(self.folder, stamp + ".md")
+                    md_before = open(md_path, "rb").read() if os.path.isfile(md_path) else None
+                    keep = [r for i, r in enumerate(all_rows) if i not in gone]
+                    stay = {(r.get("model"), r.get("ctx")) for r in keep if isinstance(r, dict)}
+                    names = self._listing()
+                    for n, i in enumerate(sorted(gone)):
+                        row = all_rows[i]
+                        t = time.time()
+                        while True:         # ids are <deleted at>-<run id>; a run id can recur after a renumbering, so make the time unique
+                            tid = time.strftime("%Y%m%d-%H%M%S", time.localtime(t)) + f"-{stamp}-{i}"
+                            tdir = os.path.join(self.folder, "trash", tid)
+                            if not os.path.exists(tdir):
+                                break
+                            t += 1
+                        os.makedirs(os.path.join(tdir, "live"))
+                        moved = []
+                        done.append((tdir, moved, f"{stamp}-{i}", tid))
+                        base = f"{stamp}_{row.get('model')}_{row.get('ctx')}"
+                        # files shared by every repeat of this (stamp, model, ctx): they go with the last such row
+                        last_of_cfg = (row.get("model"), row.get("ctx")) not in stay and not any(
+                            all_rows[j].get("model") == row.get("model") and all_rows[j].get("ctx") == row.get("ctx") for j in sorted(gone)[n + 1:])
+                        if last_of_cfg:
+                            for suffix in RUN_FILE_SUFFIXES:
+                                if base + suffix in names:
+                                    os.replace(names[base + suffix], os.path.join(tdir, base + suffix))
+                                    moved.append(base + suffix)
+                        lf = row.get("live_file")
+                        lname = os.path.basename(lf) if isinstance(lf, str) else ""
+                        lpath = self.live_files().get(lname[:-6]) if lname.endswith(".jsonl") else None
+                        if lpath:
+                            os.replace(lpath, os.path.join(tdir, "live", lname))
+                            moved.append("live/" + lname)
+                        if md_before is not None:
+                            with open(os.path.join(tdir, "md-before.md"), "wb") as f:
+                                f.write(md_before)
+                        manifest = {"v": 1, "trash_id": tid, "deleted_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "id": f"{stamp}-{i}", "stamp": stamp, "index": i,
+                                    "rows_before": len(all_rows), "meta": data.get("meta", {}), "moved": moved, "row": row}
+                        with open(os.path.join(tdir, "manifest.json"), "w", encoding="utf-8") as f:
+                            json.dump(manifest, f, indent=2)
+                        out["removed"].append(f"{stamp}-{i}")
+                        out["trash_ids"].append(tid)
+                    if keep:
+                        self._write_json(path, dict(data, rows=keep))
+                        if md_before is not None:
+                            self._regen_md(stamp, keep)
+                        new_i = 0
+                        for i in range(len(all_rows)):
+                            if i not in gone:
+                                if i != new_i:
+                                    out["renumbered"][f"{stamp}-{i}"] = f"{stamp}-{new_i}"
+                                new_i += 1
+                    else:
+                        os.remove(path)             # every row of it is now in a manifest (with the file's meta)
+                        if md_before is not None:
+                            os.remove(md_path)      # kept as md-before.md in each of its rows' trash folders
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    # the result file was not rewritten: put this file's moved pieces back so no run is half in the trash
+                    import shutil
+                    for tdir, moved, rid, tid in done:
+                        for rel in moved:
+                            try:
+                                os.replace(os.path.join(tdir, rel), os.path.join(self.folder, rel))
+                            except OSError:
+                                pass
+                        shutil.rmtree(tdir, ignore_errors=True)         # a folder this call created a moment ago
+                        if rid in out["removed"]:
+                            out["removed"].remove(rid); out["trash_ids"].remove(tid)
+                    out["renumbered"] = {k: v for k, v in out["renumbered"].items() if not k.startswith(stamp + "-")}
+                    for i in sorted(gone):
+                        out["refused"].append({"id": f"{stamp}-{i}", "reason": f"could not be moved: {str(e)[:120]}"})
+            return out
+
+    def trash_list(self):
+        """Trashed runs, newest first (read from the manifests; never part of any run listing)."""
+        out = []
+        try:
+            names = sorted(os.listdir(os.path.join(self.folder, "trash")), reverse=True)
+        except OSError:
+            return out
+        for tid in names:
+            if not TRASH_ID_RE.match(tid):
+                continue
+            try:
+                with open(os.path.join(self.folder, "trash", tid, "manifest.json"), encoding="utf-8") as f:
+                    m = json.load(f)
+                row = m["row"]
+                out.append({"trash_id": tid, "id": m.get("id"), "deleted_at": m.get("deleted_at"), "model": row.get("model"), "ctx": row.get("ctx"), "time": row.get("time"),
+                            "tests": row.get("tests"), "error": str(row.get("error") or "")[:200], "files": len(m.get("moved") or [])})
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return out
+
+    def restore_runs(self, trash_ids, open_calls=()):
+        """Put trashed runs back: the row into its result file (re-created with the saved meta if it is gone), the moved
+        files to where they were.  Returns {"restored": [{trash_id, id}], "refused": [{trash_id, reason}]}."""
+        with self._trash_lock:
+            out = {"restored": [], "refused": []}
+            have = {t["trash_id"] for t in self.trash_list()}
+            own = self.owned_stamps(open_calls)
+            for tid in sorted(trash_ids, reverse=True):         # newest deletion first: rows return to their old places
+                tdir = os.path.join(self.folder, "trash", tid)
+                try:
+                    if tid not in have:
+                        raise ValueError("unknown trash id")
+                    with open(os.path.join(tdir, "manifest.json"), encoding="utf-8") as f:
+                        m = json.load(f)
+                    stamp, row, moved = m["stamp"], m["row"], [x for x in m.get("moved") or [] if isinstance(x, str)]
+                    if not STAMP_RE.match(str(stamp)) or not isinstance(row, dict):
+                        raise ValueError("damaged manifest")
+                    if stamp in own:
+                        raise ValueError("a benchmark call that is still running may be writing this result file; restore when it has finished")
+                    for rel in moved:       # names come from the manifest: only a plain name, or live/<plain name>, inside the results folder
+                        if not re.fullmatch(r"(live/)?[^/\\:]+", rel) or ".." in rel:
+                            raise ValueError("damaged manifest (file name)")
+                        if os.path.exists(os.path.join(self.folder, rel)):
+                            raise ValueError(f"{rel} exists again in the results folder; not overwritten")
+                    path = os.path.join(self.folder, stamp + ".json")
+                    if os.path.isfile(path):
+                        with open(path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        rows = data["rows"]
+                    else:
+                        data, rows = {"meta": m.get("meta", {}), "rows": []}, []
+                    later = [j for j, r in enumerate(rows) if isinstance(r, dict) and str(r.get("time", "")) > str(row.get("time", ""))]
+                    pos = later[0] if later else len(rows)
+                    if any(isinstance(r, dict) and r.get("time") == row.get("time") for r in rows):
+                        pos = min(int(m.get("index", pos)), len(rows))
+                    rows.insert(pos, row)
+                    self._write_json(path, dict(data, rows=rows))
+                    for rel in moved:
+                        os.makedirs(os.path.dirname(os.path.join(self.folder, rel)), exist_ok=True)
+                        os.replace(os.path.join(tdir, rel), os.path.join(self.folder, rel))
+                    mdb, md_path = os.path.join(tdir, "md-before.md"), os.path.join(self.folder, stamp + ".md")
+                    if os.path.isfile(mdb):
+                        if len(rows) == m.get("rows_before"):
+                            os.replace(mdb, md_path)        # the file is whole again: the original table, byte for byte
+                        else:
+                            self._regen_md(stamp, rows)
+                            os.remove(mdb)
+                    os.remove(os.path.join(tdir, "manifest.json"))
+                    for sub in ("live", ""):
+                        try:
+                            os.rmdir(os.path.join(tdir, sub))
+                        except OSError:
+                            pass
+                    out["restored"].append({"trash_id": tid, "id": f"{stamp}-{pos}"})
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    out["refused"].append({"trash_id": tid, "reason": str(e)[:200]})
+            return out
+
+    # -- configurations, ranks, leaderboard (scores.py does the arithmetic; this adds the recordings and the filters)
+    def run_stats(self, row):
+        """{"modules": {m: {seconds, turns, gen_tokens, prompt_tokens}}, "cases": {request label: {...}}} for one run.
+        From its live recording when it has one (cached per file); otherwise only what the row itself stores per module
+        (<module>_s, agent_turns / hard_turns / ..., hard_prompt_tokens_total).  Missing values are absent, never 0.
+        prompt_tokens is the SUM over a module's requests: a multi-turn test re-sends its conversation every turn, so
+        this is tokens processed, not conversation length."""
+        out = {"modules": {}, "cases": {}, "recorded": False}
+        lf = row.get("live_file")
+        fid = os.path.basename(lf)[:-6] if isinstance(lf, str) and lf.endswith(".jsonl") else None
+        path = self.live_files().get(fid) if fid else None
+        if path:
+            try:
+                st = os.stat(path)
+                c = self._stats_cache.get(path)
+                if not c or c[0] != (st.st_mtime_ns, st.st_size):
+                    mods, cases, req = {}, {}, {}
+                    for e in self.live_all(fid) or []:
+                        ev = e.get("ev")
+                        if ev == "request":
+                            req[e.get("id")] = e
+                            m = mods.setdefault(e.get("module"), {"turns": 0})
+                            m["turns"] += 1
+                            cases.setdefault(e.get("label"), {"turns": 0})["turns"] += 1
+                        elif ev == "response" and e.get("id") in req:
+                            q = req[e["id"]]
+                            for tgt in (mods.setdefault(q.get("module"), {"turns": 0}), cases.setdefault(q.get("label"), {"turns": 0})):
+                                for k, src in (("gen_tokens", "gen_tokens"), ("prompt_tokens", "prompt_tokens"), ("seconds", "wall_s")):
+                                    if _num(e.get(src)) is not None and (k != "seconds" or tgt is not mods.get(q.get("module"))):
+                                        tgt[k] = round(tgt.get(k, 0) + e[src], 2)
+                        elif ev == "module_end" and _num(e.get("seconds")) is not None:
+                            mods.setdefault(e.get("module"), {"turns": 0})["seconds"] = e["seconds"]
+                    c = self._stats_cache[path] = ((st.st_mtime_ns, st.st_size), mods, cases)
+                out.update(modules={k: dict(v) for k, v in c[1].items() if isinstance(k, str)}, cases=c[2], recorded=True)
+            except OSError:
+                pass
+        for m, sec, turns, ptok in (("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("sast", "sast_s", None, None),
+                                    ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
+                                    ("juiceshop", "juice_s", None, None)):
+            d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
+            if d is None:
+                continue
+            for k, src in (("seconds", sec), ("turns", turns), ("prompt_tokens", ptok)):
+                if src and k not in d and _num(row.get(src)) is not None:
+                    d[k] = row[src]
+        return out
+
+    def filtered(self, q):
+        """Rows (with scores and reasoning attached) that pass the page filters of a query string: models=a,b  ctx=N
+        from=YYYY-MM-DD  to=YYYY-MM-DD  tests=m1,m2 (the run must have finished each)  ids=run ids."""
+        rows, index = self.snapshot()
+        self.with_scores(rows)
+        one = lambda k: (q.get(k, [""])[0] or "").strip()
+        models, tests, ids = [x for x in one("models").split(",") if x], [x for x in one("tests").split(",") if x], {x for x in one("ids").split(",") if x}
+        ctx, d0, d1 = one("ctx"), one("from"), one("to")
+        keep = [r for r in rows if (not models or r.get("model") in models) and (not ctx or str(r.get("ctx")) == ctx) and (not d0 or str(r.get("ts", ""))[:10] >= d0)
+                and (not d1 or str(r.get("ts", ""))[:10] <= d1) and all(t in (r.get("modules") or []) for t in tests) and (not ids or r["id"] in ids)]
+        return keep, index
+
+    def _cases_of(self, r, module, index):
+        import scores
+        sets = live = None
+        try:
+            if module in ("sast", "sqli", "xss") and index.get(r["id"], {}).get("code-cases"):
+                with open(index[r["id"]]["code-cases"], "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
+            if module == "tools" and isinstance(r.get("live_file"), str) and LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]):
+                live = [e for e in self.live_all(os.path.basename(r["live_file"])[:-6]) or [] if e.get("ev") == "score"]
+        except (OSError, ValueError):
+            pass
+        return scores.cases(r, module, code_sets=sets, live_events=live)
+
+    def config_cases(self, rows, index, module):
+        """Per-case pass rates of one module over the given runs of a configuration, with per-case statistics where the
+        recordings have them: {"cases": [{id, label, pass, partial, fail, n, stats}], "runs", "with_data", "note"}."""
+        import scores
+        order, acc, with_data, notes = [], {}, 0, []
+        for r in rows:
+            c = self._cases_of(r, module, index)
+            if not c["cases"]:
+                if c["note"]:
+                    notes.append(c["note"])
+                continue
+            with_data += 1
+            st = self.run_stats(r)["cases"]
+            for i, x in enumerate(c["cases"], 1):
+                a = acc.get(x["id"])
+                if a is None:
+                    a = acc[x["id"]] = {"id": x["id"], "label": x["label"], "pass": 0, "partial": 0, "fail": 0, "n": 0, "_st": {k: [] for k in scores.STAT_KEYS}}
+                    order.append(x["id"])
+                a[x["outcome"] if x["outcome"] in ("pass", "partial", "fail") else "fail"] += 1
+                a["n"] += 1
+                lab = f"{module} {x['id']}" if module in ("sast", "sqli", "xss") else f"tools {i}" if module == "tools" else None
+                for k in scores.STAT_KEYS:
+                    a["_st"][k].append((st.get(lab) or {}).get(k) if lab else None)
+        out = []
+        for cid in order:
+            a = acc[cid]
+            a["stats"] = {k: scores.agg(v) for k, v in a.pop("_st").items()}
+            a["rate"] = round(100.0 * a["pass"] / a["n"], 1) if a["n"] else None
+            out.append(a)
+        return {"module": module, "cases": out, "runs": len(rows), "with_data": with_data, "note": "; ".join(sorted(set(notes)))[:400]}
+
     def registry(self, rows):
         keys = set(KNOWN)
         for r in rows:
@@ -315,6 +768,159 @@ class Results:
                         out[e.name[:-6]] = e.path
         except OSError:
             pass
+        return out
+
+    # -- tune event files (results/tune/<stamp>_<model>_<ctx>.jsonl, written by tune.py); same id rules as live files
+    def tune_files(self):
+        d, out = os.path.join(self.folder, "tune"), {}
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False) and LIVE_ID_RE.match(e.name[:-6]):
+                        out[e.name[:-6]] = e.path
+        except OSError:
+            pass
+        return out
+
+    def tune_events(self, fid):
+        path = self.tune_files().get(fid)
+        if path is None:
+            return None
+        events = []
+        with open(path, "rb") as f:
+            for line in f:
+                if not line.endswith(b"\n") or len(events) >= LIVE_MAX_EVENTS:      # a partial last line: the writer is mid-write
+                    break
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    e = None
+                events.append(e if isinstance(e, dict) else {"ev": "bad_line", "t": 0})
+        return {"id": fid, "events": events}
+
+    def tune_list(self):
+        """Newest first: id, model, ctx, status (running / stale / ok / aborted / cancelled / error) and progress."""
+        rows = []
+        for fid in self.tune_files():
+            try:
+                evs = self.tune_events(fid)["events"]
+            except OSError:
+                continue
+            start = evs[0] if evs and evs[0].get("ev") == "tune_start" else {}
+            end = evs[-1] if evs and evs[-1].get("ev") == "tune_end" else None
+            last_t = max([e.get("t") or 0 for e in evs if isinstance(e.get("t"), (int, float))] + [0])
+            status = str(end.get("status")) if end else ("running" if time.time() - last_t < TUNE_STALE_S else "stale")
+            rows.append({"id": fid, "model": start.get("model"), "ctx": start.get("ctx"), "t": start.get("t") or last_t, "last_t": last_t,
+                         "status": status, "active": end is None and status == "running", "call_id": start.get("call_id"),
+                         "trials_done": sum(1 for e in evs if e.get("ev") == "trial_end"), "trials_max": start.get("trials_max"),
+                         "changed": end.get("changed") if end else None})
+        rows.sort(key=lambda r: (r["t"] or 0, r["id"]), reverse=True)
+        return rows
+
+    # -- request inspector: prompts the old recorder never wrote, and outcome marks before a module has finished
+    def live_all(self, fid):
+        """Every complete event of a live file (live_events pages at LIVE_MAX_EVENTS), or None."""
+        out, start = [], 0
+        while True:
+            d = self.live_events(fid, start)
+            if d is None:
+                return None
+            out += d["events"]
+            start = d["next"]
+            if len(d["events"]) < LIVE_MAX_EVENTS or len(out) > 200000:
+                return out
+
+    def live_fill(self, fid):
+        """{"prompts": {request id: {"messages", "note"}}, "missing": {request id: reason}, "scores": {label: {...}}}.
+        Until 2026-11-30 the recorder wrote only the first case's prompt of the one-shot modules (see RECORDER_FIX).
+        A missing prompt is rebuilt from today's test definition only when that is shown to be what the run sent: the
+        run's module fingerprint equals today's, and the first case, which WAS recorded, is reproduced exactly.
+        Never another case's prompt.  scores: for sast/sqli/xss requests that have a response but no score event yet
+        (the run scores a set when its module ends), the outcome computed here with the test's own scoring code."""
+        evs = self.live_all(fid)
+        if evs is None:
+            return None
+        out = {"prompts": {}, "missing": {}, "scores": {}, "recorder_fix": RECORDER_FIX}
+        reqs = [e for e in evs if e.get("ev") == "request" and isinstance(e.get("id"), int)]
+        gaps = [e for e in reqs if not e.get("new_messages") and e.get("n_messages") and e.get("module") in ONESHOT_MODULES]
+        resp = {e.get("id"): e for e in evs if e.get("ev") == "response"}
+        scored = {e.get("label") for e in evs if e.get("ev") == "score"}
+        pending = [e for e in reqs if e.get("module") in ("sast", "sqli", "xss") and e.get("id") in resp and e.get("label") not in scored]
+        if not gaps and not pending:
+            return out
+        rows, _index = self.snapshot()
+        row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
+        defs = test_defs()
+        not_rec = f"prompt not recorded for this run (recorder bug fixed on {RECORDER_FIX})"
+        first = {}
+        for e in reqs:
+            if e.get("new_messages") and e.get("module") not in first:
+                first[e["module"]] = e
+        def rebuilt(module, label):
+            if defs is None:
+                return None
+            kind, _, rest = str(label).partition(" ")
+            if kind != module:
+                return None
+            if module in ("sast", "sqli", "xss"):
+                return (defs["code"].get(module) or {}).get(rest)
+            lst = defs.get(module) if module in ("tools", "gen") else None
+            return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
+        usable = {}     # module -> reason it cannot be rebuilt ("" = it can)
+        for module in {e["module"] for e in gaps}:
+            f1 = first.get(module)
+            run_fp = (row.get("module_fps") or {}).get(module) if row else None
+            if module == "prefill":
+                usable[module] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
+            elif defs is None:
+                usable[module] = not_rec + "; the test definitions could not be loaded to rebuild it"
+            elif run_fp is not None and run_fp != defs["fps"].get(module):
+                usable[module] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
+            elif f1 is None:
+                usable[module] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
+            else:
+                users = [m for m in f1["new_messages"] if isinstance(m, dict) and m.get("role") == "user"]
+                want = rebuilt(module, f1.get("label"))
+                got = users[-1].get("content") if users else None
+                same = isinstance(want, str) and isinstance(got, str) and (got == want or (users[-1].get("content_len") == len(want) and want.startswith(got)))
+                usable[module] = "" if same else not_rec + "; today's test definition does not reproduce this run's first recorded case, so it is not rebuilt"
+        for e in gaps:
+            module, why = e["module"], usable.get(e["module"], not_rec)
+            p = rebuilt(module, e.get("label")) if not why else None
+            f1 = first.get(module)
+            if why or p is None or len(f1["new_messages"]) != e.get("n_messages"):
+                out["missing"][str(e["id"])] = why or not_rec
+                continue
+            msgs = [dict(m) for m in f1["new_messages"]]
+            k = max(i for i, m in enumerate(msgs) if m.get("role") == "user")
+            msgs[k] = {"role": "user", "content": p}
+            row_fp = (row.get("module_fps") or {}).get(module) if row else None
+            out["prompts"][str(e["id"])] = {"messages": msgs, "note": "reconstructed from the test definition (" + (
+                "same test version as this run; " if row_fp is not None else "the run's result row is not written yet, so the test version could not be compared; ") +
+                "this run's first recorded case is reproduced exactly)"}
+        if pending and defs is not None:
+            try:
+                import importlib, recorder, sast_cases
+                sig = tuple(os.path.getmtime(os.path.join(HERE, n)) for n in DEFS_FILES if os.path.isfile(os.path.join(HERE, n)))
+                if _code_sig[0] not in (None, sig):
+                    for mod in ([sys.modules[n] for n in ("sast_data_general", "sast_data_sqli", "sast_data_xss") if n in sys.modules] + [sast_cases]):
+                        importlib.reload(mod)
+                _code_sig[0] = sig
+                for e in pending:
+                    module = e["module"]
+                    run_fp = (row.get("module_fps") or {}).get(module) if row else None
+                    if run_fp is not None and run_fp != defs["fps"].get(module):
+                        continue
+                    cid = str(e.get("label")).partition(" ")[2]
+                    c = next((x for x in sast_cases.load(module) if x["id"] == cid), None)
+                    if c is None:
+                        continue
+                    finds, okp = sast_cases.parse_findings(resp[e["id"]].get("content") or "")
+                    det = {"findings": finds, "parsed": okp, "score": sast_cases.score_case(c, finds)}
+                    out["scores"][e["label"]] = {"checks": recorder.case_checks(c, det), "provisional": True,
+                                                 "detail": {"file": c["file"], "variant": c["variant"], "findings": finds, "score": det["score"]}}
+            except Exception:
+                pass
         return out
 
     def live_extra(self, fid):
@@ -518,7 +1124,9 @@ def gpu_sample(ttl=2.0):
 
 # ---------------------------------------------------------------- control (launch / stop / history)
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
-                 "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record"}
+                 "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
+                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning"}
+PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
 
@@ -530,6 +1138,7 @@ class Control:
         self.bench_config = bench_config
         self.token = secrets.token_urlsafe(24)
         self.proc, self.cid, self.stopping = None, None, False
+        self.kinds = {}              # call id -> "bench" / "tune" for the calls this dashboard started
         self.grace = 15.0            # seconds between the stop request and the forced kill
         self.lock = threading.Lock()
 
@@ -540,9 +1149,52 @@ class Control:
     def models(self):
         try:
             with open(self.config_path(), encoding="utf-8") as f:
-                return [{"name": n, "ctx": m.get("ctx", []), "args": m.get("args", [])} for n, m in json.load(f)["models"].items()]
+                return [{"name": n, "ctx": m.get("ctx", []), "args": m.get("args", []),
+                         "sampling": m["sampling"] if isinstance(m.get("sampling"), dict) else {},
+                         "system_prefix": m["system_prefix"] if isinstance(m.get("system_prefix"), str) else ""}
+                        for n, m in json.load(f)["models"].items()]
         except (OSError, ValueError, KeyError, AttributeError):
             return []
+
+    def set_profile(self, body):
+        """Change ONLY "sampling" and/or "system_prefix" of an existing model entry in the models config.  A field absent
+        from the body is left alone; an empty value ({} / "" / null, or a sampling object with only nulls) removes it.
+        Returns (http code, json); ValueError(message) -> 400.  Atomic rewrite, key order and 2-space indent kept."""
+        import bench_fit, rescan
+        extra = sorted(set(body) - {"model", *PROFILE_FIELDS})
+        if extra:
+            raise ValueError(f"unknown field: {', '.join(extra)} (only model, sampling and system_prefix are accepted)")
+        name = body.get("model")
+        if not isinstance(name, str):
+            raise ValueError("model must be a string")
+        new = {}
+        if "sampling" in body:
+            new["sampling"] = bench_fit.check_sampling(body["sampling"] if body["sampling"] is not None else {})
+        if "system_prefix" in body:
+            new["system_prefix"] = bench_fit.check_prefix(body["system_prefix"] if body["system_prefix"] is not None else "")
+        if not new:
+            raise ValueError("nothing to change: give sampling and/or system_prefix")
+        with self.lock:
+            if self.active():
+                return 409, {"error": "a call is running; change model profiles when it has finished", "active": self.cid}
+            try:
+                with open(self.config_path(), encoding="utf-8") as f:
+                    cfg = json.load(f)
+                entry = cfg["models"].get(name)
+            except (OSError, ValueError, KeyError, AttributeError) as e:
+                raise ValueError(f"models config not readable: {e}")
+            if not isinstance(entry, dict):
+                raise ValueError(f"unknown model '{name}'; valid models: {', '.join(cfg['models'])}")
+            for k, v in new.items():
+                if v:
+                    entry[k] = v
+                else:
+                    entry.pop(k, None)
+            try:
+                rescan.save_config(self.config_path(), cfg)
+            except OSError as e:
+                return 500, {"error": f"could not write the models config: {e}"}
+            return 200, {"model": name, **{k: entry.get(k, {} if k == "sampling" else "") for k in PROFILE_FIELDS}}
 
     def port_busy(self):
         import socket
@@ -554,9 +1206,19 @@ class Control:
         return self.proc is not None and self.proc.poll() is None
 
     def info(self):
-        import bench_fit
-        return {"control": self.enabled, "token": self.token, "models": self.models(), "tests": list(bench_fit.MODULES),
-                "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy()}
+        import bench_fit, tune
+        models = self.models()
+        for m in models:        # trials each tunable parameter would add for this model (the Tune page's count)
+            try:
+                m["tune_trials"] = tune.trial_counts({"args": m["args"], "sampling": m["sampling"], "system_prefix": m["system_prefix"]})
+                m["reasoning"] = tune.budget_of([str(x) for x in m["args"]])
+            except (ValueError, TypeError):
+                m["tune_trials"], m["reasoning"] = None, None
+        return {"control": self.enabled, "token": self.token, "models": models, "tests": list(bench_fit.MODULES),
+                "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy(),
+                "active_kind": self.kinds.get(self.cid, "bench") if self.active() else None,
+                "tune": {"params": list(tune.PARAMS), "candidates": tune.CANDIDATES, "cases": tune.cases(), "seeds_max": tune.SEEDS_MAX,
+                         "min_gain": tune.MIN_GAIN}}
 
     def translate(self, text):
         import bench_fit, nl2cmd
@@ -589,6 +1251,8 @@ class Control:
             raise ValueError("--repeat must be 1..50")
         if ns.rerun not in (None, "always", "never"):
             raise ValueError("--rerun must be always or never")
+        bench_fit.check_sampling({"temperature": ns.temp, "top_p": ns.top_p, "top_k": ns.top_k, "min_p": ns.min_p,
+                                  "repeat_penalty": ns.repeat_penalty})     # ValueError names the value and its range
         return ns
 
     def build_cmd(self, args):
@@ -602,27 +1266,56 @@ class Control:
                 return 409, {"error": "a call is already running; stop it first", "active": self.cid}
             if self.port_busy():
                 return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
-            import subprocess, uuid
             final = list(args) + ["--viz", "on", "--color", "never", "--no-keys"]
             if ns.rerun is None:
                 final += ["--rerun", "always"]
             if self.bench_config:
                 final += ["--config", self.bench_config]
-            cid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
-            os.makedirs(os.path.join(self.results, "calls"), exist_ok=True)
-            env = dict(os.environ, LLMBENCH_CALL_ID=cid, LLMBENCH_CALL_SOURCE="dashboard", PYTHONUNBUFFERED="1",
-                       PYTHONIOENCODING="utf-8", LLMBENCH_RESULTS=self.results,
-                       LLMBENCH_CALL_TEXT=(str(text)[:500].replace("\0", "") if text else ""))
-            out = open(os.path.join(self.results, "calls", cid + ".log"), "wb")
-            try:
-                self.proc = subprocess.Popen(self.build_cmd(final), cwd=HERE, stdin=subprocess.DEVNULL, stdout=out,
-                                             stderr=subprocess.STDOUT, env=env,
-                                             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-            finally:
-                out.close()
-            self.cid, self.stopping = cid, False
-            threading.Thread(target=self._watch, args=(self.proc, cid), daemon=True).start()
-            return 200, {"id": cid, "argv": final}
+            return 200, {"id": self._spawn(self.build_cmd(final), text, "bench"), "argv": final}
+
+    def _spawn(self, cmd, text, kind):
+        """Start the one child process of this dashboard (the caller holds self.lock and has checked active/port)."""
+        import subprocess, uuid
+        cid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+        os.makedirs(os.path.join(self.results, "calls"), exist_ok=True)
+        env = dict(os.environ, LLMBENCH_CALL_ID=cid, LLMBENCH_CALL_SOURCE="dashboard", PYTHONUNBUFFERED="1",
+                   PYTHONIOENCODING="utf-8", LLMBENCH_RESULTS=self.results, LLMBENCH_CALL_KIND=kind,
+                   LLMBENCH_CALL_TEXT=(str(text)[:500].replace("\0", "") if text else ""))
+        out = open(os.path.join(self.results, "calls", cid + ".log"), "wb")
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=out,
+                                         stderr=subprocess.STDOUT, env=env,
+                                         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        finally:
+            out.close()
+        self.cid, self.stopping = cid, False
+        self.kinds[cid] = kind
+        threading.Thread(target=self._watch, args=(self.proc, cid), daemon=True).start()
+        return cid
+
+    def build_tune_cmd(self, args):
+        return [sys.executable, os.path.join(HERE, "tune.py"), *args]
+
+    def tune(self, body):
+        """Start tune.py for one model through the same process slot as launch (so Stop, the 409s and the console
+        log work the same).  Returns (http code, json); ValueError(message) -> 400."""
+        import tune
+        extra = sorted(set(body) - {"model", "ctx", "params", "seeds"})
+        if extra:
+            raise ValueError(f"unknown field: {', '.join(extra)} (only model, ctx, params and seeds are accepted)")
+        if len(str(body.get("model"))) > 200:
+            raise ValueError("model name too long")
+        names = {m["name"]: m for m in self.models()}
+        model, ctx, params, seeds = tune.check_request(names, body.get("model"), body.get("ctx"), body.get("params", list(tune.PARAMS)), body.get("seeds", 3))
+        with self.lock:
+            if self.active():
+                return 409, {"error": "a call is already running; stop it first", "active": self.cid}
+            if self.port_busy():
+                return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
+            args = ["--model", model, "--ctx", str(ctx), "--params", ",".join(params), "--seeds", str(seeds)]
+            if self.bench_config:
+                args += ["--config", self.bench_config]
+            return 200, {"id": self._spawn(self.build_tune_cmd(args), f"tune {model} at ctx {ctx}", "tune"), "argv": args}
 
     def _watch(self, p, cid):
         """When the child ends, make sure the call log has an end line (a force-killed run cannot write its own)."""
@@ -677,6 +1370,11 @@ class Control:
             except Exception:
                 self._kill_tree(self.proc)
 
+    def open_calls(self):
+        """Start times of calls that may still be running: no end record and started less than 24 h ago."""
+        now = time.time()
+        return [c["start"].get("t") for c in self.calls() if not c.get("end") and isinstance(c["start"].get("t"), (int, float)) and now - c["start"]["t"] < 86400]
+
     # -- history
     def calls(self):
         merged, order = {}, []
@@ -703,6 +1401,7 @@ class Control:
             c["active"] = bool(self.active() and self.cid == cid)
             c["status"] = "running" if c["active"] else (c["end"] or {}).get("status", "unfinished")
             c["has_output"] = os.path.isfile(os.path.join(self.results, "calls", cid + ".log"))
+            c["kind"] = "tune" if c["start"].get("kind") == "tune" or self.kinds.get(cid) == "tune" else "bench"
             out.append(c)
         return out
 
@@ -732,7 +1431,238 @@ SEC_HEADERS = {
 }
 
 
-def make_handler(results, ctl):
+REMOTE_REASON = "control is only available on the machine running the dashboard"
+LAN_BIND = "0.0.0.0"
+
+
+def _ip(addr):
+    """ipaddress object for a peer address or Host literal (IPv4-mapped IPv6 unwrapped), or None."""
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(str(addr).strip().strip("[]"))
+    except ValueError:
+        return None
+    return ip.ipv4_mapped if getattr(ip, "ipv4_mapped", None) else ip
+
+
+def is_loopback_addr(addr):
+    ip = _ip(addr)
+    return bool(ip and ip.is_loopback)
+
+
+def is_private_addr(addr):
+    """Loopback, RFC1918 (10/8, 172.16/12, 192.168/16) or link-local 169.254/16; IPv4 only apart from ::1."""
+    import ipaddress
+    ip = _ip(addr)
+    if ip is None:
+        return False
+    if ip.is_loopback:
+        return True
+    return ip.version == 4 and any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"))
+
+
+def host_allowed(header, lan=False, hostname=None):
+    """Host header check (DNS-rebinding protection).  Always: 127.0.0.1, localhost, [::1].  With --lan also an IPv4
+    literal in the private ranges, or this machine's own host name (with or without .local).  Nothing else."""
+    host = (header or "").strip().lower()
+    h = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+    if h in ("127.0.0.1", "localhost", "[::1]"):
+        return True
+    if not lan or not h:
+        return False
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", h):
+        return is_private_addr(h)
+    if hostname is None:
+        import socket
+        hostname = socket.gethostname()
+    name = (hostname or "").strip().lower()
+    return bool(name) and h in (name, name + ".local")
+
+
+def bind_address(host, lan):
+    """The address to bind: 127.0.0.1 unless --lan, which serves the private network (0.0.0.0)."""
+    return LAN_BIND if lan else check_bind(host)
+
+
+def lan_addresses():
+    """This machine's private, non-loopback IPv4 addresses (for the start-up banner)."""
+    import socket
+    out = []
+    try:
+        for a in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if is_private_addr(a) and not is_loopback_addr(a) and a not in out:
+                out.append(a)
+    except OSError:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------- remote login (--lan + --control + a password)
+AUTH_FILE = os.path.join(HERE, ".dashboard-auth.json")      # salted hash only; git-ignored; written by --set-password
+PASSWORD_MIN = 10
+SESSION_S = 12 * 3600        # a remote session lasts this long; sessions live in memory only (a restart logs everyone out)
+LOCK_AFTER, LOCK_BASE_S, LOCK_MAX_S = 5, 300, 3600      # failures before a lockout; first lockout; longest lockout
+FAIL_DELAY_S = 0.5           # every failed login answers this much later
+COOKIE = "bench_session"
+LOGIN_REASON = "login required: unlock control with the dashboard password"
+
+
+def hash_password(password, salt=None):
+    """{"v", "kdf", parameters, "salt", "hash"} for a password: scrypt, or PBKDF2-SHA256 (600000 rounds) without it."""
+    import hashlib, secrets
+    salt = salt or secrets.token_bytes(16)
+    pw = password.encode("utf-8")
+    if hasattr(hashlib, "scrypt"):
+        rec = {"v": 1, "kdf": "scrypt", "n": 2 ** 14, "r": 8, "p": 1}
+        digest = hashlib.scrypt(pw, salt=salt, n=rec["n"], r=rec["r"], p=rec["p"], dklen=32)
+    else:
+        rec = {"v": 1, "kdf": "pbkdf2_sha256", "iterations": 600000}
+        digest = hashlib.pbkdf2_hmac("sha256", pw, salt, rec["iterations"], dklen=32)
+    rec.update({"salt": salt.hex(), "hash": digest.hex()})
+    return rec
+
+
+def _auth_ok(rec):
+    """True when a stored record has a known shape and sane parameters (a damaged or edited file never verifies)."""
+    try:
+        if not isinstance(rec, dict) or rec.get("v") != 1 or len(bytes.fromhex(rec["salt"])) < 8 or len(bytes.fromhex(rec["hash"])) != 32:
+            return False
+        if rec.get("kdf") == "scrypt":
+            return rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16, 2 ** 17) and rec["r"] == 8 and rec["p"] in (1, 2)
+        return rec.get("kdf") == "pbkdf2_sha256" and isinstance(rec["iterations"], int) and 600000 <= rec["iterations"] <= 5000000
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def verify_password(password, rec):
+    import hashlib
+    if not isinstance(password, str) or not 1 <= len(password) <= 1024 or not _auth_ok(rec):
+        return False
+    pw, salt = password.encode("utf-8"), bytes.fromhex(rec["salt"])
+    try:
+        if rec["kdf"] == "scrypt":
+            digest = hashlib.scrypt(pw, salt=salt, n=rec["n"], r=rec["r"], p=rec["p"], dklen=32, maxmem=256 * 1024 * 1024)
+        else:
+            digest = hashlib.pbkdf2_hmac("sha256", pw, salt, rec["iterations"], dklen=32)
+    except (ValueError, AttributeError, MemoryError):
+        return False
+    return hmac.compare_digest(digest, bytes.fromhex(rec["hash"]))
+
+
+def load_auth(path=None):
+    """The stored password record, or None when there is no (valid) file."""
+    try:
+        with open(path or AUTH_FILE, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return rec if _auth_ok(rec) else None
+
+
+def save_auth(password, path=None):
+    """Store the salted hash of a password (never the password).  ValueError when it is too short."""
+    if not isinstance(password, str) or len(password) < PASSWORD_MIN:
+        raise ValueError(f"the password must have at least {PASSWORD_MIN} characters")
+    if len(password) > 1024:
+        raise ValueError("the password must have at most 1024 characters")
+    path = path or AUTH_FILE
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(hash_password(password), f, indent=2)
+    os.replace(tmp, path)
+
+
+def clear_auth(path=None):
+    try:
+        os.remove(path or AUTH_FILE)
+        return True
+    except OSError:
+        return False
+
+
+def set_password_cli(path=None, ask=None, out=print):
+    """--set-password: ask twice without echo, store the hash.  Returns the exit code."""
+    import getpass
+    ask = ask or getpass.getpass
+    try:
+        a = ask(f"New dashboard password for remote devices (at least {PASSWORD_MIN} characters, not shown): ")
+        b = ask("Repeat it: ")
+    except (EOFError, KeyboardInterrupt):
+        out("cancelled; nothing changed")
+        return 1
+    if a != b:
+        out("the two entries differ; nothing changed")
+        return 1
+    try:
+        save_auth(a, path)
+    except ValueError as e:
+        out(f"{e}; nothing changed")
+        return 1
+    out(f"password hash written to {path or AUTH_FILE} (the password itself is not stored). Remote control needs the dashboard to run with --lan --control.")
+    return 0
+
+
+class Auth:
+    """Remote sessions and the login rate limit.  Sessions are random ids held in memory and bound to the client address."""
+    def __init__(self, path=None, clock=time.time, sleep=time.sleep, log=None):
+        self.path, self.clock, self.sleep = path, clock, sleep
+        self.log = log or (lambda s: print(s, flush=True))
+        self.sessions, self.fails, self.lock = {}, {}, threading.Lock()
+
+    def available(self):
+        return load_auth(self.path) is not None
+
+    def _stamp(self):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.clock()))
+
+    def login(self, addr, password):
+        """(ok, message, session id).  The password is compared in constant time and is never logged or kept."""
+        import secrets
+        now = self.clock()
+        with self.lock:
+            f = self.fails.get(addr) or {"n": 0, "until": 0}
+            if now < f["until"]:
+                return False, f"too many failed attempts from this device; try again in {int((f['until'] - now) // 60) + 1} min", None
+            rec = load_auth(self.path)
+            if rec is None:
+                return False, "no dashboard password is set", None
+        good = verify_password(password, rec)
+        with self.lock:
+            if good:
+                self.fails.pop(addr, None)
+                sid = secrets.token_urlsafe(32)
+                self.sessions = {k: v for k, v in self.sessions.items() if v[0] > now}
+                self.sessions[sid] = (now + SESSION_S, addr)
+                self.log(f"[auth] {self._stamp()} login ok from {addr}")
+                return True, "", sid
+            f = self.fails.get(addr) or {"n": 0, "until": 0}
+            f["n"] += 1
+            msg = "wrong password"
+            if f["n"] >= LOCK_AFTER:
+                dur = min(LOCK_MAX_S, LOCK_BASE_S * 2 ** (f["n"] - LOCK_AFTER))
+                f["until"] = now + dur
+                msg += f"; this device is locked out for {dur // 60} min"
+            self.fails[addr] = f
+            self.log(f"[auth] {self._stamp()} login FAILED from {addr} (failure {f['n']})")
+        self.sleep(FAIL_DELAY_S)
+        return False, msg, None
+
+    def valid(self, sid, addr):
+        if not sid:
+            return False
+        with self.lock:
+            s = self.sessions.get(sid)
+            if s is None or s[0] <= self.clock():
+                self.sessions.pop(sid, None)
+                return False
+            return hmac.compare_digest(s[1], addr)
+
+    def logout(self, sid):
+        with self.lock:
+            return self.sessions.pop(sid, None) is not None
+
+
+def make_handler(results, ctl, lan=False, auth=None):
     class H(BaseHTTPRequestHandler):
         server_version = "bench-dashboard"
         protocol_version = "HTTP/1.1"
@@ -741,26 +1671,81 @@ def make_handler(results, ctl):
             if os.environ.get("BENCH_DASH_VERBOSE"):
                 sys.stderr.write("[dash] " + fmt % a + "\n")
 
-        def _send(self, code, body, ctype, head=False):
+        def _send(self, code, body, ctype, head=False, extra=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in SEC_HEADERS.items():
+            for k, v in list(SEC_HEADERS.items()) + list((extra or {}).items()):
                 self.send_header(k, v)
             self.end_headers()
             if not head:
                 self.wfile.write(body)
 
-        def _json(self, obj, code=200, head=False):
+        def _json(self, obj, code=200, head=False, extra=None):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8", head)
+                       "application/json; charset=utf-8", head, extra)
+
+        # -- remote devices (--lan): read-only unless --control is on, a password is set and the device has logged in
+        def _sid(self):
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == COOKIE and re.fullmatch(r"[A-Za-z0-9_-]{20,100}", v):
+                    return v
+            return ""
+
+        def _login_available(self):
+            return bool(lan and ctl.enabled and auth is not None and auth.available())
+
+        def _remote_ok(self):
+            """A non-loopback client that may use control: private address, login available, valid session for this address."""
+            c = self._client()
+            return bool(self._login_available() and is_private_addr(c) and not is_loopback_addr(c) and auth.valid(self._sid(), c))
+
+        def _session(self, path):
+            """POST /api/login {password} and POST /api/logout (remote devices; only with --lan)."""
+            self.close_connection = True
+            if not lan:
+                return self._json({"error": "not found"}, 404)
+            host, origin, client = (self.headers.get("Host") or "").strip().lower(), self.headers.get("Origin"), self._client()
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            bad = ("client address not allowed (private network only)" if not is_private_addr(client) else
+                   "bad host" if not self._host_ok() else
+                   "content type must be application/json" if ctype != "application/json" else
+                   "foreign origin" if origin is not None and origin.lower() != "http://" + host else None)
+            if bad:
+                return self._json({"error": bad}, 403)
+            try:
+                n = int(self.headers.get("Content-Length") or "")
+                body = json.loads(self.rfile.read(n)) if 0 <= n <= 4096 else None
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self._json({"error": "body must be a small JSON object"}, 400)
+            gone = {"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"}
+            if path == "/api/logout":
+                if auth is not None:
+                    auth.logout(self._sid())
+                return self._json({"ok": True}, 200, extra=gone)
+            if is_loopback_addr(client):
+                return self._json({"error": "no login is needed on the machine running the dashboard"}, 400)
+            if not self._login_available():
+                return self._json({"error": REMOTE_REASON}, 403)
+            good, msg, sid = auth.login(client, body.get("password"))
+            if not good:
+                return self._json({"error": msg}, 403, extra=gone)
+            return self._json({"ok": True, "hours": SESSION_S // 3600}, 200,
+                              extra={"Set-Cookie": f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_S}"})
 
         def _host_ok(self):
-            host = (self.headers.get("Host") or "").strip().lower()
-            h = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-            return h in ("127.0.0.1", "localhost", "[::1]")
+            return host_allowed(self.headers.get("Host"), lan)
+
+        def _client(self):
+            """The socket peer address (never a header).  The self-test may set server._test_client to simulate a remote device."""
+            return getattr(self.server, "_test_client", None) or self.client_address[0]
 
         def _handle(self, head):
+            if lan and not is_private_addr(self._client()):
+                return self._json({"error": "client address not allowed (private network only)"}, 403, head)
             if not self._host_ok():
                 return self._json({"error": "bad host"}, 403, head)
             parsed = urllib.parse.urlsplit(self.path)
@@ -778,13 +1763,92 @@ def make_handler(results, ctl):
                     return self._json({"error": "not found"}, 404, head)
                 return self._send(200, body, ct, head)
             if path == "/api/runs":
+                import scores
                 rows, _ = results.snapshot()
-                return self._json({"rows": rows, "metrics": results.registry(rows),
-                                   "modules": MODULE_LABELS, "module_order": MODULE_ORDER,
+                cfg, err = results.scoring()
+                return self._json({"rows": results.with_scores(rows), "metrics": results.registry(rows),
+                                   "modules": MODULE_LABELS, "module_order": MODULE_ORDER, "scoring": scores.public_config(cfg, err),
                                    "results_dir": results.folder, "generated": time.time()}, 200, head)
+            if path in ("/api/configs", "/api/config-cases", "/api/ranks", "/api/leaderboard"):
+                import scores
+                q = urllib.parse.parse_qs(parsed.query)
+                one = lambda k: (q.get(k, [""])[0] or "")
+                if any(len(one(k)) > 4000 for k in q) or not re.fullmatch(r"[a-z]{0,20}", one("module")) or not re.fullmatch(r"[A-Za-z0-9_:.\-]{0,120}", one("by")):
+                    return self._json({"error": "bad query"}, 400, head)
+                rows, index = results.filtered(q)
+                cfg, err = results.scoring()
+                if path == "/api/ranks":
+                    return self._json({"ranks": scores.run_ranks(rows, cfg)}, 200, head)
+                if path == "/api/configs":
+                    return self._json({"configs": scores.aggregate(rows, cfg, results.run_stats), "runs": len(rows), "failed": sum(1 for r in rows if r["status"] != "ok"),
+                                       "recorded": sum(1 for r in rows if r["status"] == "ok" and results.run_stats(r)["recorded"]), "ok": sum(1 for r in rows if r["status"] == "ok"),
+                                       "scoring": scores.public_config(cfg, err), "modules": MODULE_LABELS}, 200, head)
+                if path == "/api/config-cases":
+                    mine = [r for r in rows if scores.config_key(r) == one("key") and r["status"] == "ok" and one("module") in (r.get("modules") or [])]
+                    if not one("module") or not mine:
+                        return self._json({"error": "unknown configuration or module"}, 404, head)
+                    return self._json(results.config_cases(mine, index, one("module")), 200, head)
+                by, unit = one("by") or "total", "run" if one("unit") == "run" else "config"
+                kind, _, rest = by.partition(":")
+                if kind not in ("total", "d", "m", "c", "s") or (kind == "d" and rest not in cfg["domains"]) or (kind in ("m", "c") and rest.split(":")[0] not in scores.MODULES) \
+                        or (kind == "s" and rest not in ("gen", "pre")) or (kind == "total" and rest):
+                    return self._json({"error": "unknown ranking"}, 400, head)
+                memo = {}
+                def rates(rs, module):
+                    k = (module, tuple(r["id"] for r in rs))
+                    if k not in memo:
+                        memo[k] = {c["id"]: {"pass": c["pass"], "n": c["n"], "label": c["label"]} for c in results.config_cases(rs, index, module)["cases"]}
+                    return memo[k]
+                lb = scores.leaderboard(rows, cfg, by, unit, results.run_stats, rates)
+                brief = lambda e: {k: e[k] for k in ("config", "key", "model", "ctx", "settings", "score", "n", "rank", "single")}
+                # who leads each test: per module always; per case of the chosen module (largest comparable group only)
+                lb["module_leaders"] = []
+                for m in scores.MODULES:
+                    g = scores.leaderboard(rows, cfg, "m:" + m, "config")["groups"]
+                    if g:
+                        lb["module_leaders"].append({"module": m, "group": g[0]["label"], "entries": len(g[0]["entries"]), "other_groups": len(g) - 1, "top": [brief(e) for e in g[0]["entries"][:3]]})
+                lb["case_leaders"] = []
+                if kind in ("m", "c"):
+                    mod = rest.split(":")[0]
+                    g = scores.leaderboard(rows, cfg, "m:" + mod, "config")["groups"]
+                    by_id = {r["id"]: r for r in rows}
+                    per = [(e, rates([by_id[i] for i in e["runs"] if i in by_id and mod in (by_id[i].get("modules") or [])], mod)) for e in (g[0]["entries"] if g else [])]
+                    order = []
+                    for _e, rt in per:
+                        order += [c for c in rt if c not in order]
+                    for cid in order:
+                        have = [(e, rt[cid]) for e, rt in per if cid in rt and rt[cid]["n"]]
+                        if not have:
+                            continue
+                        best = max(100.0 * v["pass"] / v["n"] for _e, v in have)
+                        lead = [e for e, v in have if 100.0 * v["pass"] / v["n"] == best]
+                        lb["case_leaders"].append({"id": cid, "label": have[0][1]["label"], "configs": len(have), "best": round(best, 1), "leaders": len(lead),
+                                                   "top": [{"config": e["config"], "model": e["model"], "ctx": e["ctx"], "settings": e["settings"]} for e in lead[:3]],
+                                                   "mean": round(sum(100.0 * v["pass"] / v["n"] for _e, v in have) / len(have), 1)})
+                cases = []
+                if kind in ("m", "c"):
+                    mod = rest.split(":")[0]
+                    cases = [{"id": c["id"], "label": c["label"]} for c in results.config_cases([r for r in rows if r["status"] == "ok" and mod in (r.get("modules") or [])][:60], index, mod)["cases"]]
+                lb.update({"cases": cases, "runs": len(rows), "failed": sum(1 for r in rows if r["status"] != "ok"), "scoring": scores.public_config(cfg, err), "modules": MODULE_LABELS})
+                return self._json(lb, 200, head)
+            if path in ("/api/scores", "/api/cases"):
+                q = urllib.parse.parse_qs(parsed.query)
+                ids = [x for x in q.get("ids", [""])[0].split(",") if x]
+                module = q.get("module", [""])[0]
+                if not ids or len(ids) > MAX_IDS or not all(RUN_ID_RE.match(x) for x in ids) or (path == "/api/cases" and not re.fullmatch(r"[a-z]{1,20}", module)):
+                    return self._json({"error": f"ids must be 1 to {MAX_IDS} run ids" + (" and module a module name" if path == "/api/cases" else "")}, 400, head)
+                if path == "/api/scores":
+                    return self._json(results.scores_for(set(ids), q.get("common", ["0"])[0] == "1"), 200, head)
+                return self._json({"module": module, "runs": results.cases_for(set(ids), module)}, 200, head)
             parts = [urllib.parse.unquote(p) for p in path.split("/")[1:]]
             if parts == ["api", "live"]:
                 return self._json({"files": results.live_list(), "now": time.time()}, 200, head)
+            if len(parts) == 4 and parts[:2] == ["api", "live"] and parts[3] == "fill":
+                try:
+                    d = results.live_fill(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if len(parts) == 3 and parts[:2] == ["api", "live"]:
                 try:
                     start = max(0, int(urllib.parse.parse_qs(parsed.query).get("from", ["0"])[0]))
@@ -794,8 +1858,25 @@ def make_handler(results, ctl):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if parts == ["api", "trash"]:
+                return self._json({"trash": results.trash_list()}, 200, head)
+            if parts == ["api", "tune"]:
+                return self._json({"files": results.tune_list(), "now": time.time()}, 200, head)
+            if len(parts) == 3 and parts[:2] == ["api", "tune"]:
+                try:
+                    d = results.tune_events(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if parts == ["api", "control", "info"]:
-                return self._json(ctl.info(), 200, head)
+                info = ctl.info()
+                if not is_loopback_addr(self._client()):      # a remote device (--lan): no token and no control unless it has logged in
+                    if self._remote_ok():
+                        info.update({"login_available": True, "remote_session": True})
+                    else:
+                        avail = self._login_available()
+                        info.update({"token": "", "control": False, "reason": LOGIN_REASON if avail else REMOTE_REASON, "login_available": avail})
+                return self._json(info, 200, head)
             if parts == ["api", "calls"]:
                 return self._json({"calls": ctl.calls()}, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
@@ -808,7 +1889,10 @@ def make_handler(results, ctl):
                 rows, index = results.snapshot()
                 for r in rows:
                     if r["id"] == parts[2]:
-                        return self._json({"row": r, "details": sorted(index.get(r["id"], {}))}, 200, head)
+                        import scores
+                        row = results.with_scores([r])[0]
+                        row["ranks"] = scores.run_ranks(results.with_scores(rows), results.scoring()[0]).get(r["id"])     # computed now, never stored
+                        return self._json({"row": row, "details": sorted(index.get(r["id"], {}))}, 200, head)
                 return self._json({"error": "not found"}, 404, head)
             if len(parts) == 4 and parts[:2] == ["api", "detail"]:
                 try:
@@ -832,19 +1916,24 @@ def make_handler(results, ctl):
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop"):
+            if path in ("/api/login", "/api/logout"):
+                return self._session(path)
+            if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
+                            "/api/control/delete-runs", "/api/control/restore-runs"):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
             host = (self.headers.get("Host") or "").strip().lower()
             origin = self.headers.get("Origin")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            bad = ("bad host" if not self._host_ok() else
+            bad = ("client address not allowed (private network only)" if lan and not is_private_addr(self._client()) else
+                   (LOGIN_REASON if self._login_available() else REMOTE_REASON) if not is_loopback_addr(self._client()) and not self._remote_ok() else
+                   "bad host" if not self._host_ok() else
                    "content type must be application/json" if ctype != "application/json" else
                    "missing or wrong token" if not hmac.compare_digest((self.headers.get("X-Bench-Token") or "").encode("utf-8"), ctl.token.encode()) else
                    "foreign origin" if origin is not None and origin.lower() != "http://" + host else None)
             if not bad and path != "/api/control/translate" and not ctl.enabled:
-                bad = "read-only: restart with --control to launch runs"
+                bad = "read-only: restart with --control to launch runs, tune or edit model profiles"
             if bad:
                 self.close_connection = True       # the unread body must not be parsed as the next request
                 return self._json({"error": bad}, 403)
@@ -860,8 +1949,19 @@ def make_handler(results, ctl):
                 return self._json(ctl.translate(body.get("text", "")))
             if path.endswith("/stop"):
                 return self._json(ctl.stop())
+            if path.endswith(("/delete-runs", "/restore-runs")):
+                key = "ids" if path.endswith("/delete-runs") else "trash_ids"
+                ids = body.get(key)
+                if set(body) - {key}:
+                    return self._json({"error": f"unknown field (only {key} is accepted)"}, 400)
+                if not isinstance(ids, list) or not ids or len(ids) > MAX_IDS or not all(isinstance(x, str) and len(x) <= 80 for x in ids):
+                    return self._json({"error": f"{key} must be a list of 1 to {MAX_IDS} id strings"}, 400)
+                ids = list(dict.fromkeys(ids))
+                opened = ctl.open_calls()
+                return self._json(results.delete_runs(ids, opened) if key == "ids" else results.restore_runs(ids, opened))
             try:
-                code, out = ctl.launch(body.get("args"), body.get("text"))
+                code, out = (ctl.set_profile(body) if path.endswith("/model-profile") else ctl.tune(body) if path.endswith("/tune")
+                             else ctl.launch(body.get("args"), body.get("text")))
             except ValueError as e:
                 code, out = 400, {"error": str(e)}
             self._json(out, code)
@@ -881,12 +1981,16 @@ def check_bind(host):
     return "127.0.0.1"
 
 
-def make_server(results_dir, port, host="127.0.0.1", ctl=None):
-    host = check_bind(host)
+def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=None, auth=None):
+    """lan=True (--lan) serves the private network: binds 0.0.0.0, accepts private client addresses and private-IP /
+    own-hostname Host headers, and keeps every control request loopback-only.  _bind is for the self-test only (it
+    exercises the --lan request checks on a loopback socket so that nothing is ever exposed by a test)."""
+    host = _bind or bind_address(host, lan)
     if port in FORBIDDEN_PORTS:
         raise ValueError(f"port {port} is reserved for the benchmark servers")
     ctl = ctl or Control(results_dir)
-    srv = QuietServer((host, port), make_handler(Results(results_dir), ctl))
+    srv = QuietServer((host, port), make_handler(Results(results_dir), ctl, lan, auth))
+    srv.auth = auth
     srv.daemon_threads = True
     srv.ctl = ctl
     return srv
@@ -913,7 +2017,7 @@ open(os.environ["DUMMY_PIDFILE"], "w").write(str(g.pid))
 def log(ev, **kw):
     with open(os.path.join(res, "calls.jsonl"), "a") as f:
         f.write(json.dumps(dict(ev=ev, id=os.environ["LLMBENCH_CALL_ID"], t=time.time(), **kw)) + "\\n")
-log("call_start", argv=sys.argv[1:], source=os.environ["LLMBENCH_CALL_SOURCE"], text=os.environ["LLMBENCH_CALL_TEXT"] or None)
+log("call_start", argv=sys.argv[1:], source=os.environ["LLMBENCH_CALL_SOURCE"], text=os.environ["LLMBENCH_CALL_TEXT"] or None, kind=os.environ.get("LLMBENCH_CALL_KIND"))
 def brk(*a):
     print("got CTRL_BREAK", flush=True); g.kill(); log("call_end", status="cancelled", exit_code=130, stamps=[]); sys.exit(130)
 signal.signal(signal.SIGBREAK, signal.SIG_IGN if os.environ.get("DUMMY_STUBBORN") else brk)
@@ -977,9 +2081,10 @@ def selftest_control(ok):
     os.environ["DUMMY_PIDFILE"] = pidfile
     ctl = Control(os.path.join(tmp, "res"), True, cfgp)
     os.makedirs(ctl.results)
-    ctl.build_cmd = lambda args: [sys.executable, dummy, *args]
+    ctl.build_cmd = ctl.build_tune_cmd = lambda args: [sys.executable, dummy, *args]
     ctl.port_busy = lambda: False
     ro = Control(tmp, False, cfgp)
+    ro.port_busy = lambda: False     # the self-test never touches the real port 8090 (not even a connect probe)
     s1, s2 = make_server(tmp, 0, ctl=ctl), make_server(tmp, 0, ctl=ro)
     for s in (s1, s2):
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -1002,6 +2107,17 @@ def selftest_control(ok):
                 return e.code, dict(e.headers), json.loads(body)
             except ValueError:
                 return e.code, dict(e.headers), body
+
+    def rcall(*a, **k):
+        """call() for requests the server refuses before reading the body: on Windows the close can reach the client
+        as a connection reset instead of the 403 (the known flake of this self-test), so those are retried."""
+        for attempt in range(4):
+            try:
+                return call(*a, **k)
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
 
     def wait(cond, secs=20):
         t0 = time.time()
@@ -1048,6 +2164,92 @@ def selftest_control(ok):
         c, _, r = call(base2, "/api/control/launch", {"args": ["--tests", "hard"]})
         ok(c == 403 and "--control" in r["error"], "no --control: launch -> 403 with message")
         ok(call(base2, "/api/control/stop", {})[0] == 403, "no --control: stop -> 403")
+        # model profile editor: only "sampling" / "system_prefix" of an existing entry, same protections as launch
+        P = "/api/control/model-profile"
+        text0 = open(cfgp, encoding="utf-8").read()
+        cfg0 = json.loads(text0)
+        good = {"model": "good", "sampling": {"temperature": 0.7, "top_k": 40}, "system_prefix": "You are X.\nBe brief."}
+        c, _, r = rcall(base2, P, good)
+        ok(c == 403 and "--control" in r["error"], "no --control: model-profile -> 403")
+        ok(rcall(base1, P, good, token=False)[0] == 403 and rcall(base1, P, good, headers={"Origin": "http://evil.example"})[0] == 403
+           and rcall(base1, P, good, headers={"Host": "evil.example"})[0] == 403 and rcall(base1, P, good, headers={"Content-Type": "text/plain"})[0] == 403,
+           "model-profile: missing token / foreign Origin / foreign Host / wrong content type -> 403")
+        for body, frag in ((dict(good, model="nope"), "unknown model"), (dict(good, model=None), "model must be"),
+                           (dict(good, sampling={"temp": 1}), "unknown sampling key"), (dict(good, sampling={"temperature": 2.5}), "temperature"),
+                           (dict(good, sampling={"top_p": 1.5}), "top_p"), (dict(good, sampling={"top_k": 1001}), "top_k"),
+                           (dict(good, sampling={"top_k": 1.5}), "integer"), (dict(good, sampling={"min_p": -0.1}), "min_p"),
+                           (dict(good, sampling={"repeat_penalty": 3.5}), "repeat_penalty"), (dict(good, sampling={"top_p": "0.9"}), "top_p"),
+                           (dict(good, sampling=[0.9]), "object"), (dict(good, system_prefix="x" * 4001), "4000"),
+                           (dict(good, system_prefix="a\0b"), "NUL"), (dict(good, system_prefix=5), "string"),
+                           (dict(good, path="C:/evil.gguf"), "unknown field"), (dict(good, args=["--x"]), "unknown field"),
+                           ({"model": "good"}, "nothing to change")):
+            c, _, r = rcall(base1, P, body)
+            ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"model-profile {str(body)[:70]}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
+        ok(open(cfgp, encoding="utf-8").read() == text0, "rejected profile changes left the config file untouched")
+        c, _, r = rcall(base1, P, good)
+        text1 = open(cfgp, encoding="utf-8").read()
+        cfg1 = json.loads(text1)
+        ok(c == 200 and r == good and cfg1["models"]["good"] == dict(cfg0["models"]["good"], sampling=good["sampling"], system_prefix=good["system_prefix"])
+           and cfg1["models"][weird] == cfg0["models"][weird], f"model-profile accepted: the two fields set, everything else equal ({r})")
+        ok(list(cfg1) == list(cfg0) and list(cfg1["models"]) == list(cfg0["models"]) and list(cfg1["models"]["good"]) == ["ctx", "path", "args", "sampling", "system_prefix"]
+           and '\n  "models": {\n    "' in text1, "model-profile: key order kept, 2-space indent")
+        ok(not [n for n in os.listdir(tmp) if n.endswith(".tmp")], "model-profile: atomic write left no temp file")
+        m = [x for x in rcall(base1, "/api/control/info")[2]["models"] if x["name"] == "good"][0]
+        w = [x for x in rcall(base1, "/api/control/info")[2]["models"] if x["name"] == weird][0]
+        ok(m["sampling"] == good["sampling"] and m["system_prefix"] == good["system_prefix"] and w["sampling"] == {} and w["system_prefix"] == "",
+           "control info returns each model's sampling and system_prefix")
+        c, _, r = rcall(base1, P, {"model": "good", "sampling": {"temperature": None, "top_k": 40, "top_p": 0.9}})
+        cfg2 = json.load(open(cfgp, encoding="utf-8"))
+        ok(c == 200 and cfg2["models"]["good"]["sampling"] == {"top_p": 0.9, "top_k": 40} and cfg2["models"]["good"]["system_prefix"] == good["system_prefix"]
+           and list(cfg2["models"]["good"]) == list(cfg1["models"]["good"]), "model-profile: a field absent from the body is left alone; null value dropped")
+        c, _, r = rcall(base1, P, {"model": "good", "sampling": {}, "system_prefix": ""})
+        ok(c == 200 and json.load(open(cfgp, encoding="utf-8")) == cfg0, "model-profile: empty values remove both fields (config equals the original)")
+        rcall(base1, P, good)        # leave a profile in place for the run-in-progress check below
+        # tune: validation and protections (nothing spawned), then the read-only tune files API
+        U = "/api/control/tune"
+        tgood = {"model": "good", "ctx": 4096, "params": ["temperature", "prefix"], "seeds": 2}
+        c, _, r = rcall(base2, U, tgood)
+        ok(c == 403 and "--control" in r["error"], "no --control: tune -> 403")
+        ok(rcall(base1, U, tgood, token=False)[0] == 403 and rcall(base1, U, tgood, headers={"Origin": "http://evil.example"})[0] == 403
+           and rcall(base1, U, tgood, headers={"Host": "evil.example"})[0] == 403, "tune: missing token / foreign Origin / foreign Host -> 403")
+        for body, frag in ((dict(tgood, model="nope"), "unknown model"), (dict(tgood, model=None), "unknown model"), (dict(tgood, ctx=100), "ctx"),
+                           (dict(tgood, ctx="4096"), "ctx"), (dict(tgood, ctx=4096.5), "ctx"), (dict(tgood, ctx=True), "ctx"), (dict(tgood, params=["speed"]), "params"),
+                           (dict(tgood, params=[]), "params"), (dict(tgood, params="prefix"), "params"), (dict(tgood, params=["prefix", "prefix"]), "params"),
+                           (dict(tgood, seeds=0), "seeds"), (dict(tgood, seeds=6), "seeds"), (dict(tgood, seeds="3"), "seeds"),
+                           (dict(tgood, args=["--selftest"]), "unknown field"), (dict(tgood, config="x.json"), "unknown field"), ({"ctx": 4096}, "unknown model")):
+            c, _, r = rcall(base1, U, body)
+            ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"tune {str(body)[:70]}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
+        ok(ctl.proc is None, "nothing was spawned by rejected tunes")
+        inf = rcall(base1, "/api/control/info")[2]
+        gm = [x for x in inf["models"] if x["name"] == "good"][0]
+        ok(inf["tune"]["params"] == ["prefix", "temperature", "top_p", "repeat_penalty", "reasoning"] and inf["tune"]["cases"]["tools"] == 10 and inf["tune"]["cases"]["sqli"] == 13
+           and inf["tune"]["cases"]["agent"] == 4 and gm["tune_trials"] == {"prefix": 1, "temperature": 3, "top_p": 4, "repeat_penalty": 3, "reasoning": 3}
+           and gm["reasoning"] is None and inf["active_kind"] is None, f"control info: tune parameters, case counts and per-model trial counts ({gm.get('tune_trials')})")
+        ok(rcall(base1, "/api/tune")[2]["files"] == [], "tune list is empty without a tune folder")
+        os.makedirs(os.path.join(tmp, "tune"))
+        now = time.time()
+        tev = [{"t": now - 30, "ev": "tune_start", "v": 1, "model": "good", "ctx": 4096, "trials_max": 5, "call_id": "abc"},
+               {"t": now - 20, "ev": "trial_start", "i": 1}, {"t": now - 10, "ev": "trial_end", "i": 1, "status": "ok", "score": 0.5}]
+        with open(os.path.join(tmp, "tune", "20260103-100000_good_4096.jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in tev) + '{"t": 1, "ev": "part')
+        with open(os.path.join(tmp, "tune", "20260102-100000_good_4096.jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in [dict(tev[0], t=now - 9000), {"t": now - 8000, "ev": "tune_end", "status": "ok", "changed": ["temperature"]}]))
+        with open(os.path.join(tmp, "tune", "20260101-100000_old_4096.jsonl"), "w") as f:
+            f.write(json.dumps(dict(tev[0], t=now - 90000)) + "\nnot json\n")
+        for junk in ("20260103-100000_good_4096.log", "bad name!.jsonl", "notes.txt"):
+            open(os.path.join(tmp, "tune", junk), "w").write("x")
+        fl = rcall(base1, "/api/tune")[2]["files"]
+        ok([(x["id"], x["status"], x["active"], x["trials_done"], x["trials_max"]) for x in fl] == [("20260103-100000_good_4096", "running", True, 1, 5),
+           ("20260102-100000_good_4096", "ok", False, 0, 5), ("20260101-100000_old_4096", "stale", False, 0, 5)] and fl[1]["changed"] == ["temperature"] and fl[0]["model"] == "good",
+           f"tune list: newest first with model, ctx, status and progress; other files ignored ({[(x['id'], x['status']) for x in fl]})")
+        c, _, d = rcall(base1, "/api/tune/20260103-100000_good_4096")
+        ok(c == 200 and [e["ev"] for e in d["events"]] == ["tune_start", "trial_start", "trial_end"], "tune events: parsed, partial last line left out")
+        ok(rcall(base1, "/api/tune/20260101-100000_old_4096")[2]["events"][1]["ev"] == "bad_line", "tune events: an unreadable line is marked, not fatal")
+        ok(rcall(base2, "/api/tune")[0] == 200 and rcall(base2, "/api/tune/20260103-100000_good_4096")[0] == 200, "tune files are readable without --control")
+        for bad in ("nope", "..%2f..%2fdashboard.py", "..%2fsecret", "20260103-100000_good_4096.log", "20260103-100000_good_4096.jsonl", "%2e%2e", "bad%20name!",
+                    "20260103-100000_good_4096%00", "..%5c..%5cdashboard"):
+            ok(rcall(base1, "/api/tune/" + bad)[0] == 404, f"tune events: {bad} is 404")
+        ok(rcall(base1, "/api/tune/20260103-100000_good_4096", {})[0] in (403, 405), "tune events: POST is refused")
         # launch validation (all 400, nothing spawned)
         L = "/api/control/launch"
         for args, frag in ((["--config", "x.json"], "not allowed"), (["--viz", "off"], "not allowed"), (["--selftest"], "not allowed"),
@@ -1055,7 +2257,10 @@ def selftest_control(ok):
                            (["--models", "--config"], "not allowed"), (["--models", "nope"], "valid models"),
                            (["--tests", "nope"], "Valid modules"), (["--repeat", "abc"], "invalid"), (["--repeat", "0"], "1..50"),
                            (["--rerun", "ask"], "rerun"), (["--ctx", "12"], "ctx"), (["--skip", "all"], "empty"), ("--tests hard", "list"),
-                           (["hard"], "unrecognized")):
+                           (["hard"], "unrecognized"), (["--rescan"], "not allowed"), (["--rescan", "--dry-run"], "not allowed"),
+                           (["--temp", "2.5"], "temperature"), (["--top-p", "1.5"], "top_p"), (["--top-k", "1001"], "top_k"),
+                           (["--top-k", "1.5"], "invalid"), (["--min-p", "2"], "min_p"), (["--repeat-penalty", "3.5"], "repeat_penalty"),
+                           (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument")):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
@@ -1074,6 +2279,9 @@ def selftest_control(ok):
         ok(out["active"] and call(base1, f"/api/call/{cid}/output?from={out['next']}")[2]["text"] == "", "output tail: resumes at next offset")
         c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
         ok(c == 409 and "already running" in r["error"], "second launch while active -> 409")
+        before = open(cfgp, encoding="utf-8").read()
+        c, _, r = call(base1, "/api/control/model-profile", {"model": "good", "sampling": {}, "system_prefix": ""})
+        ok(c == 409 and "running" in r["error"] and open(cfgp, encoding="utf-8").read() == before, "model-profile while a call is running -> 409, config untouched")
         calls = call(base1, "/api/calls")[2]["calls"]
         ok(calls[0]["id"] == cid and calls[0]["active"] and calls[0]["status"] == "running" and calls[0]["start"]["text"] == sentence, "history: active call, newest first")
         ok(call(base1, "/api/call/nope/output")[0] == 404 and call(base1, "/api/call/..%2f..%2fdashboard.py/output")[0] == 404
@@ -1091,7 +2299,30 @@ def selftest_control(ok):
         c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
         ok(c == 409 and "8090" in r["error"], "launch while port 8090 is busy -> 409 naming the port")
         ok(call(base1, "/api/control/info")[2]["port_busy"] is True, "info reports port 8090 busy")
+        c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096})
+        ok(c == 409 and "8090" in r["error"], "tune while port 8090 is busy -> 409 naming the port")
         ctl.port_busy = lambda: False
+        # tune through the same process slot: accepted, marked as a tune, blocks launch and a second tune, stopped by Stop
+        os.remove(pidfile)
+        c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096, "params": ["temperature", "prefix"], "seeds": 2})
+        ok(c == 200 and r["id"] and r["argv"][:8] == ["--model", "good", "--ctx", "4096", "--params", "prefix,temperature", "--seeds", "2"], f"tune accepted ({r})")
+        tid = r["id"]
+        ok(wait(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile) > 0 and "ARGV" in output(tid)["text"]), "tune child started; console goes to the call log")
+        gpid = int(open(pidfile).read())
+        ok("'--model', 'good', '--ctx', '4096', '--params', 'prefix,temperature', '--seeds', '2', '--config'" in output(tid)["text"] and "--viz" not in output(tid)["text"],
+           f"tune argv is a list built by the server: {output(tid)['text'].splitlines()[0][:160]}")
+        ok(wait(lambda: any(x["id"] == tid for x in ctl.calls())) is not None, "tune call logged")
+        calls = call(base1, "/api/calls")[2]["calls"]
+        ok(calls[0]["id"] == tid and calls[0]["kind"] == "tune" and calls[0]["active"] and calls[1]["kind"] == "bench", "history marks the call as a tune")
+        inf = call(base1, "/api/control/info")[2]
+        ok(inf["active"] == tid and inf["active_kind"] == "tune", "info: the active call is a tune")
+        c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
+        ok(c == 409 and "already running" in r["error"], "launch while a tune is running -> 409")
+        c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096})
+        ok(c == 409 and "already running" in r["error"], "second tune while one is running -> 409")
+        c, _, r = call(base1, "/api/control/stop", {})
+        ok(c == 200 and r["stopped"] and wait(lambda: not ctl.active(), 30) is not None and wait(lambda: not alive(gpid), 10) is not None, "Stop stops a tune and its child tree")
+        ok(wait(lambda: call(base1, "/api/calls")[2]["calls"][0]["status"] == "cancelled", 5) is not None, "history: tune cancelled")
         # stubborn child: ignores CTRL_BREAK, forced kill after the grace period removes the whole tree
         os.environ["DUMMY_STUBBORN"] = "1"
         ctl.grace = 3.0
@@ -1109,7 +2340,9 @@ def selftest_control(ok):
         # dashboard exit stops the child
         os.environ.pop("DUMMY_STUBBORN")
         os.remove(pidfile)
-        c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
+        c, _, r = call(base1, L, {"args": ["--tests", "gen", "--temp", "0.7", "--top-p", "0.9", "--top-k", "40", "--min-p", "0.05",
+                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning"]})
+        ok(c == 200, f"launch with sampling flags, --no-profile and --send-reasoning accepted ({r})")
         ok(wait(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile) > 0), "third child started")
         gpid = int(open(pidfile).read())
         ctl.shutdown()
@@ -1121,6 +2354,513 @@ def selftest_control(ok):
         for s in (s1, s2):
             s.shutdown(); s.server_close()
         os.environ.pop("DUMMY_PIDFILE", None); os.environ.pop("DUMMY_STUBBORN", None)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_lan(ok, tmp):
+    """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
+    loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
+    import urllib.request, urllib.error
+    for a, want in (("127.0.0.1", True), ("::1", True), ("10.1.2.3", True), ("172.16.0.1", True), ("172.31.255.255", True), ("192.168.0.111", True), ("169.254.7.7", True),
+                    ("::ffff:192.168.0.5", True), ("172.32.0.1", False), ("172.15.255.255", False), ("192.169.0.1", False), ("8.8.8.8", False), ("100.64.0.1", False),
+                    ("fe80::1", False), ("2001:db8::1", False), ("::ffff:8.8.8.8", False), ("", False), ("evil.example", False), ("192.168.0.1.evil.example", False)):
+        ok(is_private_addr(a) is want, f"lan: client address {a!r} {'accepted' if want else 'rejected'}")
+    ok(is_loopback_addr("127.0.0.1") and is_loopback_addr("::1") and is_loopback_addr("::ffff:127.0.0.1") and not is_loopback_addr("192.168.0.5") and not is_loopback_addr("x"), "lan: loopback predicate")
+    for hd, lan, want in (("127.0.0.1:8765", False, True), ("localhost", False, True), ("[::1]:8765", False, True), ("192.168.0.111:8765", False, False), ("mybox", False, False),
+                          ("192.168.0.111:8765", True, True), ("10.0.0.7", True, True), ("172.20.1.1:80", True, True), ("169.254.1.1:8765", True, True), ("8.8.8.8:8765", True, False),
+                          ("172.32.0.1", True, False), ("MyBox:8765", True, True), ("mybox.local:8765", True, True), ("mybox.evil.example", True, False), ("evil.example", True, False),
+                          ("192.168.0.111.evil.example:8765", True, False), ("999.1.1.1", True, False), ("", True, False), ("127.0.0.1:8765", True, True)):
+        ok(host_allowed(hd, lan, hostname="MYBOX") is want, f"lan: Host {hd!r} with lan={lan} {'accepted' if want else 'rejected'}")
+    ok(bind_address("127.0.0.1", False) == "127.0.0.1" and bind_address("127.0.0.1", True) == "0.0.0.0", "lan: binds 0.0.0.0 only with --lan")
+    try:
+        bind_address("0.0.0.0", False); ok(False, "without --lan a non-loopback bind is refused")
+    except ValueError:
+        ok(True, "without --lan a non-loopback bind is still refused")
+    cfgp = os.path.join(tmp, "lan-models.json")
+    json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
+    ctl = Control(os.path.join(tmp, "lan-res"), True, cfgp)
+    ctl.port_busy = lambda: False
+    ctl.build_cmd = ctl.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the lan self-test must never spawn"))
+    lan_srv, plain = make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1"), make_server(tmp, 0, ctl=ctl)
+    for s in (lan_srv, plain):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    bl, bp = (f"http://127.0.0.1:{s.server_address[1]}" for s in (lan_srv, plain))
+
+    def req(base, path, host=None, body=None, token=None):
+        h = {"Content-Type": "application/json"} if body is not None else {}
+        if host:
+            h["Host"] = host
+        if token:
+            h["X-Bench-Token"] = token
+        for attempt in range(4):
+            try:
+                r = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(), headers=h)
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read() or b"null") if "json" in resp.headers.get("Content-Type", "") else None
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+    try:
+        port = lan_srv.server_address[1]
+        ok(req(bl, "/api/runs", host=f"192.168.0.111:{port}")[0] == 200 and req(bl, "/", host="10.0.0.7")[0] == 200, "lan: a private-IP Host is accepted")
+        import socket
+        ok(req(bl, "/api/runs", host=socket.gethostname().upper() + f":{port}")[0] == 200 and req(bl, "/api/runs", host=socket.gethostname() + ".local")[0] == 200, "lan: this machine's host name is accepted (with or without .local)")
+        ok(req(bl, "/api/runs", host="8.8.8.8")[0] == 403 and req(bl, "/api/runs", host="evil.example")[0] == 403 and req(bl, "/api/runs", host="192.168.0.111.evil.example")[0] == 403,
+           "lan: a public or foreign Host is still 403 (DNS-rebinding protection)")
+        c, info = req(bl, "/api/control/info")
+        ok(c == 200 and info["control"] is True and info["token"] == ctl.token and "reason" not in info, "lan: the machine itself keeps control and gets the token")
+        lan_srv._test_client = "192.168.0.50"
+        c, info = req(bl, "/api/control/info", host=f"192.168.0.111:{port}")
+        ok(c == 200 and info["token"] == "" and info["control"] is False and "only available on the machine" in info["reason"] and [m["name"] for m in info["models"]] == ["good"]
+           and ctl.token not in json.dumps(info), "lan: a remote device gets no token; control reads as off with the reason")
+        ok(req(bl, "/api/runs", host=f"192.168.0.111:{port}")[0] == 200 and req(bl, "/pages/live.js", host=f"192.168.0.111:{port}")[0] == 200 and req(bl, "/api/tune", host=f"192.168.0.111:{port}")[0] == 200,
+           "lan: a remote device can read pages and results")
+        for path, body in (("/api/control/translate", {"text": "hard"}), ("/api/control/launch", {"args": ["--tests", "gen"]}), ("/api/control/stop", {}),
+                           ("/api/control/tune", {"model": "good", "ctx": 4096}), ("/api/control/model-profile", {"model": "good", "sampling": {"temperature": 0.5}})):
+            c, r = req(bl, path, host=f"192.168.0.111:{port}", body=body, token=ctl.token)
+            ok(c == 403 and "only available on the machine" in (r or {}).get("error", ""), f"lan: {path} from a remote device -> 403 even with a valid token")
+        ok(ctl.proc is None and json.load(open(cfgp)) == {"models": {"good": {"ctx": [4096], "path": "y"}}}, "lan: nothing was started or written by the refused remote requests")
+        lan_srv._test_client = "8.8.8.8"
+        ok(req(bl, "/api/runs")[0] == 403 and req(bl, "/")[0] == 403 and req(bl, "/api/control/info")[0] == 403 and req(bl, "/api/control/translate", body={"text": "x"}, token=ctl.token)[0] == 403,
+           "lan: a client outside the private ranges gets 403 for everything")
+        lan_srv._test_client = None
+        ok(req(bl, "/api/control/translate", body={"text": "hard"}, token=ctl.token)[0] == 200, "lan: control from the machine itself still works")
+        ok(req(bp, "/api/runs", host="192.168.0.111")[0] == 403 and req(bp, "/api/runs")[0] == 200 and plain.server_address[0] == "127.0.0.1", "without --lan: a private-IP Host is still 403 and the bind is 127.0.0.1")
+        plain._test_client = "192.168.0.50"      # cannot happen on a loopback bind; the guard holds anyway
+        ok(req(bp, "/api/control/translate", body={"text": "hard"}, token=ctl.token)[0] == 403 and req(bp, "/api/control/info")[1]["token"] == "", "control is refused for any non-loopback peer, with or without --lan")
+    finally:
+        for s in (lan_srv, plain):
+            s.shutdown(); s.server_close()
+
+
+def selftest_auth(ok, tmp):
+    """Remote login: the stored hash, sessions, the rate limit (injected clock, no sleeping), and control with / without a session.
+    Loopback sockets on spare ports; the auth file lives in the temp folder; a remote device is simulated via _test_client."""
+    import urllib.request, urllib.error, http.client
+    secret, wrong = "correct horse battery", "wrong horse battery!"
+    path = os.path.join(tmp, "auth-test.json")
+    said = []
+    ok(load_auth(path) is None and not Auth(path).available(), "auth: no file -> no password set")
+    for bad in ("short", "x" * 9, "", "y" * 1025, None):
+        try:
+            save_auth(bad, path); ok(False, "auth: a short / over-long password must be refused")
+        except ValueError:
+            pass
+    ok(not os.path.exists(path), "auth: refused passwords write nothing")
+    save_auth(secret, path)
+    rec = json.load(open(path))
+    raw = open(path).read()
+    ok(secret not in raw and rec["kdf"] in ("scrypt", "pbkdf2_sha256") and len(rec["salt"]) >= 32 and len(rec["hash"]) == 64 and (rec.get("iterations", 600000) >= 600000),
+       f"auth: only a salted {rec['kdf']} hash with its parameters is stored")
+    ok(verify_password(secret, rec) and not verify_password(wrong, rec) and not verify_password("", rec) and not verify_password(None, rec) and not verify_password(secret + " ", rec), "auth: verify accepts only the password")
+    ok(hash_password(secret)["hash"] != rec["hash"], "auth: a fresh salt per hash")
+    for broken in (dict(rec, n=2 ** 30) if rec["kdf"] == "scrypt" else dict(rec, iterations=10), dict(rec, hash="00"), dict(rec, v=2), dict(rec, kdf="md5"), {}, [], dict(rec, salt="zz")):
+        ok(not verify_password(secret, broken), f"auth: a damaged record never verifies ({str(broken)[:40]})")
+    answers = iter([secret, secret, "a" * 12, "b" * 12, "short", "short"])
+    p2, lines = os.path.join(tmp, "auth-cli.json"), []
+    ok(set_password_cli(p2, ask=lambda prompt: next(answers), out=lines.append) == 0 and verify_password(secret, load_auth(p2)), "auth: --set-password stores the hash")
+    ok(set_password_cli(p2, ask=lambda prompt: next(answers), out=lines.append) == 1 and set_password_cli(p2, ask=lambda prompt: next(answers), out=lines.append) == 1
+       and verify_password(secret, load_auth(p2)), "auth: mismatched or short entries change nothing")
+    ok(clear_auth(p2) and load_auth(p2) is None and clear_auth(p2) is False, "auth: --clear-password removes the file")
+    # ---- sessions and the rate limit, with an injected clock
+    now = [1_000_000.0]
+    slept = []
+    au = Auth(path, clock=lambda: now[0], sleep=slept.append, log=said.append)
+    good, msg, sid = au.login("192.168.0.50", secret)
+    ok(good and len(sid) >= 40 and au.valid(sid, "192.168.0.50") and not au.valid(sid, "192.168.0.51") and not au.valid("", "192.168.0.50") and not au.valid("x" * 43, "192.168.0.50"),
+       "auth: login gives a random session bound to the client address")
+    now[0] += SESSION_S - 1
+    ok(au.valid(sid, "192.168.0.50"), "auth: session valid just before 12 hours")
+    now[0] += 2
+    ok(not au.valid(sid, "192.168.0.50") and sid not in au.sessions, "auth: an expired session is refused and dropped")
+    res = [au.login("192.168.0.60", wrong) for _ in range(4)]
+    ok(all(not r[0] and r[1] == "wrong password" for r in res) and slept == [FAIL_DELAY_S] * 4, "auth: wrong password refused, with the fixed delay each time")
+    ok(au.login("192.168.0.61", secret)[0], "auth: another device is not affected by those failures")
+    r5 = au.login("192.168.0.60", wrong)
+    ok(not r5[0] and "locked out for 5 min" in r5[1], f"auth: the fifth failure locks the device out for 5 minutes ({r5[1]})")
+    r = au.login("192.168.0.60", secret)
+    ok(not r[0] and "too many failed attempts" in r[1] and r[2] is None, "auth: during the lockout even the right password is refused")
+    now[0] += LOCK_BASE_S - 1
+    ok(not au.login("192.168.0.60", secret)[0], "auth: still locked one second before the window ends")
+    now[0] += 2
+    r6 = au.login("192.168.0.60", wrong)
+    ok(not r6[0] and "locked out for 10 min" in r6[1], f"auth: a further failure doubles the lockout ({r6[1]})")
+    now[0] += 601
+    for want in (20, 40, 60, 60):
+        r = au.login("192.168.0.60", wrong)
+        ok(f"locked out for {want} min" in r[1], f"auth: lockout doubles up to one hour ({r[1]})")
+        now[0] += want * 60 + 1
+    r = au.login("192.168.0.60", secret)
+    ok(r[0] and "192.168.0.60" not in au.fails, "auth: after the window the right password works and clears the count")
+    ok(au.logout(r[2]) and not au.valid(r[2], "192.168.0.60") and au.logout(r[2]) is False, "auth: logout drops the session")
+    os.rename(path, path + ".off")
+    ok(au.login("192.168.0.70", secret) == (False, "no dashboard password is set", None) and not au.available(), "auth: without a password file nobody can log in")
+    os.rename(path + ".off", path)
+    # ---- over HTTP
+    cfgp = os.path.join(tmp, "auth-models.json")
+    json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
+    ctl, ro = Control(os.path.join(tmp, "auth-res"), True, cfgp), Control(os.path.join(tmp, "auth-res"), False, cfgp)
+    for c in (ctl, ro):
+        c.port_busy = lambda: False
+        c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the auth self-test must never spawn"))
+    au = Auth(path, clock=lambda: now[0], sleep=slept.append, log=said.append)
+    servers = {"lan": make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au), "plain": make_server(tmp, 0, ctl=ctl),
+               "noctl": make_server(tmp, 0, ctl=ro, lan=True, _bind="127.0.0.1", auth=au),
+               "nopw": make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=Auth(os.path.join(tmp, "absent-auth.json"), log=said.append))}
+    for s in servers.values():
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    def req(name, path, body=None, token=None, cookie=None, origin=None, host=None):
+        port = servers[name].server_address[1]
+        h = {"Host": host or f"192.168.0.111:{port}"}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        for k, v in (("X-Bench-Token", token), ("Cookie", cookie), ("Origin", origin)):
+            if v:
+                h[k] = v
+        for attempt in range(4):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST" if body is not None else "GET", path, body=None if body is None else json.dumps(body).encode(), headers=h)
+                r = c.getresponse()
+                raw = r.read()
+                c.close()
+                try:
+                    return r.status, json.loads(raw or b"null"), r.getheader("Set-Cookie") or ""
+                except ValueError:
+                    return r.status, None, r.getheader("Set-Cookie") or ""
+            except (ConnectionError, TimeoutError, http.client.HTTPException):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+    try:
+        for s in servers.values():
+            s._test_client = "192.168.0.50"
+        port = servers["lan"].server_address[1]
+        c, info, _ = req("lan", "/api/control/info")
+        ok(c == 200 and info["token"] == "" and info["control"] is False and info["login_available"] is True and info["reason"].startswith("login required"), "login: a remote device without a session sees control off, login available")
+        ok(req("nopw", "/api/control/info")[1]["login_available"] is False and "only available on the machine" in req("nopw", "/api/control/info")[1]["reason"]
+           and req("noctl", "/api/control/info")[1]["login_available"] is False, "login: no password file, or no --control -> login not available, read-only as before")
+        ok(req("nopw", "/api/login", {"password": secret})[0] == 403 and req("noctl", "/api/login", {"password": secret})[0] == 403, "login: refused when remote control is not available")
+        ok(req("plain", "/api/login", {"password": secret}, host="127.0.0.1")[0] == 404 and req("plain", "/api/logout", {}, host="127.0.0.1")[0] == 404, "login: without --lan /api/login does not exist (404)")
+        T = "/api/control/translate"
+        c, r, _ = req("lan", T, {"text": "hard"}, token=ctl.token)
+        ok(c == 403 and r["error"].startswith("login required"), "login: a control POST without a session cookie is refused, even with the token")
+        ok(req("lan", "/api/login", {"password": wrong})[0] == 403 and req("lan", "/api/login", {"password": 12345})[0] == 403 and req("lan", "/api/login", {})[0] == 403
+           and req("lan", "/api/login", {"password": secret}, origin="http://evil.example")[0] == 403 and req("lan", "/api/login", {"password": secret}, host="evil.example")[0] == 403, "login: wrong password, non-string, missing, foreign Origin, foreign Host -> 403")
+        au.fails.clear()
+        c, r, setc = req("lan", "/api/login", {"password": secret}, origin=f"http://192.168.0.111:{port}")
+        sid = setc.split(";")[0].split("=", 1)[1] if "=" in setc else ""
+        attrs = [x.strip() for x in setc.split(";")[1:]]
+        ok(c == 200 and r == {"ok": True, "hours": 12} and setc.startswith(COOKIE + "=") and len(sid) >= 40 and sorted(attrs) == sorted(["HttpOnly", "SameSite=Strict", "Path=/", f"Max-Age={SESSION_S}"]),
+           f"login: success sets an HttpOnly, SameSite=Strict, Path=/, 12 hour session cookie ({attrs})")
+        ck = f"{COOKIE}={sid}"
+        c, info, _ = req("lan", "/api/control/info", cookie=ck)
+        ok(c == 200 and info["token"] == ctl.token and info["control"] is True and info.get("remote_session") is True, "login: with the session, info gives the token and control")
+        c, r, _ = req("lan", T, {"text": "run hard on good"}, token=ctl.token, cookie=ck, origin=f"http://192.168.0.111:{port}")
+        ok(c == 200 and "--tests" in r["args"], "login: a control POST with session + token succeeds")
+        c, r, _ = req("lan", "/api/control/model-profile", {"model": "good", "sampling": {"temperature": 0.5}}, token=ctl.token, cookie=ck)
+        ok(c == 200 and json.load(open(cfgp))["models"]["good"]["sampling"] == {"temperature": 0.5}, "login: a logged-in remote device can use the profile editor")
+        ok(req("lan", T, {"text": "hard"}, cookie=ck)[0] == 403 and req("lan", T, {"text": "hard"}, token="wrong", cookie=ck)[0] == 403
+           and req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck, origin="http://evil.example")[0] == 403
+           and req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck, host="evil.example")[0] == 403, "login: the session does not replace the token, Origin and Host checks")
+        ok(req("lan", T, {"text": "hard"}, token=ctl.token, cookie=f"{COOKIE}={'A' * 43}")[0] == 403 and req("lan", T, {"text": "hard"}, token=ctl.token, cookie="other=1")[0] == 403, "login: an unknown session id is refused")
+        servers["lan"]._test_client = "192.168.0.99"
+        ok(req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck)[0] == 403, "login: a session cookie replayed from another address is refused")
+        servers["lan"]._test_client = "8.8.8.8"
+        ok(req("lan", "/api/login", {"password": secret})[0] == 403 and req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck)[0] == 403, "login: a client outside the private ranges is refused whatever it sends")
+        servers["lan"]._test_client = "192.168.0.50"
+        ok(req("noctl", T, {"text": "hard"}, token=ro.token, cookie=ck)[0] == 403, "login: a session is worthless on a dashboard without --control")
+        now[0] += SESSION_S + 1
+        ok(req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck)[0] == 403 and req("lan", "/api/control/info", cookie=ck)[1]["control"] is False, "login: an expired session is refused")
+        _, _, setc = req("lan", "/api/login", {"password": secret})
+        ck = setc.split(";")[0]
+        c, r, gone = req("lan", "/api/logout", {}, cookie=ck)
+        ok(c == 200 and "Max-Age=0" in gone and req("lan", T, {"text": "hard"}, token=ctl.token, cookie=ck)[0] == 403, "login: logout ends the session and clears the cookie")
+        for i in range(5):
+            c, r, _ = req("lan", "/api/login", {"password": wrong})
+        ok(c == 403 and "locked out for 5 min" in r["error"] and "too many failed attempts" in req("lan", "/api/login", {"password": secret})[1]["error"], "login: five failures over HTTP lock the device out; the message reaches the client")
+        now[0] += LOCK_BASE_S + 1
+        ok(req("lan", "/api/login", {"password": secret})[0] == 200, "login: released after the window")
+        servers["lan"]._test_client = None
+        c, info, _ = req("lan", "/api/control/info", host="127.0.0.1")
+        ok(info["token"] == ctl.token and info["control"] is True and "login_available" not in info and req("lan", T, {"text": "hard"}, token=ctl.token, host="127.0.0.1")[0] == 200
+           and req("lan", "/api/login", {"password": secret}, host="127.0.0.1")[0] == 400, "login: the machine itself needs no password and control works as before")
+        everything = "\n".join(map(str, said)) + "\n".join(lines)
+        ok(secret not in everything and wrong not in everything and any("login ok from 192.168.0.50" in s for s in said) and any("login FAILED from 192.168.0.50" in s for s in said)
+           and all(re.fullmatch(r"\[auth\] \d{4}-\d\d-\d\d \d\d:\d\d:\d\d login (ok|FAILED) from [\d.]+( \(failure \d+\))?", s) for s in said),
+           f"login: the log has address and time only, never a password ({len(said)} lines)")
+        ok(ctl.proc is None, "login: nothing was spawned")
+    finally:
+        for s in servers.values():
+            s.shutdown(); s.server_close()
+
+
+def selftest_trash(ok, tmp0):
+    """Delete (= move to trash) and restore, in a temp results folder only."""
+    import tempfile, urllib.request, urllib.error, shutil, hashlib
+    tmp = tempfile.mkdtemp(prefix="dash-trash-")
+    try:
+        def row(t, model, ctx, **kw):
+            return dict({"time": t, "model": model, "ctx": ctx, "repeat": 1, "seed": 42, "temperature": 0.0, "tests": "gen,tools", "error": "",
+                         "module_status": {"gen": "ok", "tools": "ok"}, "gen_tps": 20.5, "tools_ok": 9, "tools_total": 10,
+                         "prefill": [{"frac": 0.25, "pp_tps": 900.0, "recall": True}], "tool_fails": [{"prompt": "x", "why": "ünïcode ✓"}]}, **kw)
+        def put(name, text):
+            os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        import bench_fit
+        multi = [row("2026-01-01T10:00:00", "m1", 4096, live_file="live/20260101-100000_m1_4096.jsonl"),
+                 row("2026-01-01T10:05:00", "m1", 4096, repeat=2, live_file="live/20260101-100000_m1_4096_r2.jsonl", error="cancelled"),
+                 row("2026-01-01T10:10:00", "m2", 8192, live_file="live/20260101-100000_m2_8192.jsonl", error="port 8090 already in use", module_status={"gen": "error: not run"})]
+        put("20260101-100000.json", json.dumps({"meta": {"stamp": "20260101-100000", "tests": ["gen", "tools"]}, "rows": multi}, indent=2))
+        put("20260101-100000.md", bench_fit.report_md(multi, [0.25]) + "\n")
+        put("20260102-100000.json", json.dumps({"meta": {"stamp": "20260102-100000"}, "rows": [row("2026-01-02T10:00:00", "m3", 4096, live_file="live/20260102-100000_m3_4096.jsonl")]}, indent=2))
+        put("20260102-100000.md", "| single |\n")
+        ended = json.dumps({"t": 1, "ev": "run_start", "v": 1}) + "\n" + json.dumps({"t": 2, "ev": "run_end", "status": "ok"}) + "\n"
+        for n in ("20260101-100000_m1_4096", "20260101-100000_m1_4096_r2", "20260101-100000_m2_8192", "20260102-100000_m3_4096"):
+            put(f"live/{n}.jsonl", ended + n + "\n")
+        for n in ("20260101-100000_m1_4096.log", "20260101-100000_m1_4096_sast.json", "20260101-100000_m2_8192.log", "20260102-100000_m3_4096.log",
+                  "20260102-100000_m3_4096_hard.json", "20260102-100000_m3_4096_hard.txt"):
+            put(n, "{}" if n.endswith(".json") else "content of " + n)
+        put("history.csv", "time,model\n2026-01-01T10:00:00,m1\n")
+        put("calls.jsonl", "")
+        put("20260103-100000.json", json.dumps({"meta": {}, "rows": [row("2026-01-03T10:00:00", "live-model", 4096, live_file="live/20260103-100000_live-model_4096.jsonl")]}, indent=2))
+        put("live/20260103-100000_live-model_4096.jsonl", json.dumps({"t": time.time() - 30, "ev": "run_start", "v": 1}) + "\n")       # no run_end: still running
+
+        def tree():
+            out = {}
+            for root, dirs, files in os.walk(tmp):
+                if os.path.relpath(root, tmp).split(os.sep)[0] in ("trash", "calls"):
+                    continue
+                for f in files:
+                    p = os.path.join(root, f)
+                    out[os.path.relpath(p, tmp).replace(os.sep, "/")] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+            return out
+        t0 = tree()
+        cfgp = os.path.join(tmp0, "trash-models.json")
+        json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
+        ctl, ro = Control(tmp, True, cfgp), Control(tmp, False, cfgp)
+        for c in (ctl, ro):
+            c.port_busy = lambda: False
+            c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the trash self-test must never spawn"))
+        apath = os.path.join(tmp0, "trash-auth.json")
+        save_auth("trash test password", apath)
+        au = Auth(apath, sleep=lambda s: None, log=lambda s: None)
+        s1, s2, s3 = make_server(tmp, 0, ctl=ctl), make_server(tmp, 0, ctl=ro), make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au)
+        for s in (s1, s2, s3):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+
+        def req(srv, path, body=None, token=True, cookie=None):
+            h = {"Content-Type": "application/json"} if body is not None else {}
+            if token and body is not None:
+                h["X-Bench-Token"] = srv.ctl.token
+            if cookie:
+                h["Cookie"] = cookie
+            for attempt in range(4):
+                try:
+                    r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, data=None if body is None else json.dumps(body).encode(), headers=h)
+                    with urllib.request.urlopen(r, timeout=10) as resp:
+                        return resp.status, json.loads(resp.read() or b"null")
+                except urllib.error.HTTPError as e:
+                    try:
+                        return e.code, json.loads(e.read() or b"null")
+                    except ValueError:
+                        return e.code, None
+                except (ConnectionError, TimeoutError, urllib.error.URLError):
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.3)
+        ids = lambda: sorted(r["id"] for r in req(s1, "/api/runs")[1]["rows"])
+        DEL, RES = "/api/control/delete-runs", "/api/control/restore-runs"
+        ok(ids() == ["20260101-100000-0", "20260101-100000-1", "20260101-100000-2", "20260102-100000-0", "20260103-100000-0"] and req(s1, "/api/trash")[1]["trash"] == [], "trash: five runs listed, trash empty")
+        # protections and validation: nothing may move
+        ok(req(s2, DEL, {"ids": ["20260102-100000-0"]})[0] == 403 and req(s2, RES, {"trash_ids": ["x"]})[0] == 403, "trash: 403 without --control")
+        ok(req(s1, DEL, {"ids": ["20260102-100000-0"]}, token=False)[0] == 403, "trash: 403 without the token")
+        s3._test_client = "192.168.0.50"
+        c, r = req(s3, DEL, {"ids": ["20260102-100000-0"]})
+        ok(c == 403 and "login required" in r["error"], "trash: a remote client without a session is refused")
+        s3._test_client = None
+        for body, frag in (({"ids": []}, "ids"), ({"ids": "20260102-100000-0"}, "ids"), ({}, "ids"), ({"ids": [5]}, "ids"), ({"ids": ["20260102-100000-0"] * 201}, "200"),
+                           ({"ids": ["20260102-100000-0"], "path": "C:/"}, "unknown field")):
+            c, r = req(s1, DEL, body)
+            ok(c == 400 and frag in json.dumps(r), f"trash: delete {str(body)[:50]} -> 400")
+        for bad in ("../20260102-100000-0", "..\\..\\x", "20260102-100000", "C:/Windows/win.ini", "20260102-100000-0/../../x", "20260102-100000-9", "29990101-000000-0", "live/20260102-100000_m3_4096"):
+            c, r = req(s1, DEL, {"ids": [bad]})
+            ok(c == 200 and r["removed"] == [] and r["refused"][0]["reason"] == "unknown run id", f"trash: {bad!r} is not a known run id; nothing happens")
+        c, r = req(s1, DEL, {"ids": ["20260103-100000-0"]})
+        ok(c == 200 and r["removed"] == [] and "still running" in r["refused"][0]["reason"], "trash: an active run (live recording without run_end) is refused with a clear message")
+        nowstamp = time.strftime("%Y%m%d-%H%M%S")
+        put(nowstamp + ".json", json.dumps({"meta": {}, "rows": [row("2026-11-30T00:00:00", "fresh", 4096)]}, indent=2))
+        with open(os.path.join(tmp, "calls.jsonl"), "w") as f:
+            f.write(json.dumps({"ev": "call_start", "id": "opencall", "t": time.time() - 2, "argv": []}) + "\n")
+        c, r = req(s1, DEL, {"ids": [nowstamp + "-0"]})
+        ok(c == 200 and r["removed"] == [] and "still running" in r["refused"][0]["reason"], "trash: a result file written since an unfinished call started is refused (the call may rewrite it)")
+        with open(os.path.join(tmp, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"ev": "call_end", "id": "opencall", "t": time.time(), "status": "ok"}) + "\n")
+        c, r = req(s1, DEL, {"ids": [nowstamp + "-0"]})
+        ok(c == 200 and r["removed"] == [nowstamp + "-0"], "trash: once the call has ended the same run can be deleted")
+        import shutil as _sh
+        _sh.rmtree(os.path.join(tmp, "trash")); open(os.path.join(tmp, "calls.jsonl"), "w").close()
+        ok({k: v for k, v in tree().items() if k != "calls.jsonl"} == {k: v for k, v in t0.items() if k != "calls.jsonl"}, "trash: refused requests moved nothing")
+        oc = Results(tmp).owned_stamps([time.mktime(time.strptime("20260102-095959", "%Y%m%d-%H%M%S"))])
+        ok("20260102-100000" in oc and "20260103-100000" in oc and "20260101-100000" not in oc, f"trash: stamps at or after an unfinished call's start count as owned by it ({sorted(oc)})")
+        # multi-row file: one row goes, the others keep their bytes; shared files stay while a sibling repeat remains
+        raw0 = open(os.path.join(tmp, "20260101-100000.json"), encoding="utf-8").read()
+        c, r = req(s1, DEL, {"ids": ["20260101-100000-1"]})
+        raw1 = open(os.path.join(tmp, "20260101-100000.json"), encoding="utf-8").read()
+        want1 = json.dumps({"meta": {"stamp": "20260101-100000", "tests": ["gen", "tools"]}, "rows": [multi[0], multi[2]]}, indent=2)
+        ok(c == 200 and r["removed"] == ["20260101-100000-1"] and r["renumbered"] == {"20260101-100000-2": "20260101-100000-1"} and raw1 == want1 and len(r["trash_ids"]) == 1,
+           f"trash: a row leaves a multi-row file; the others survive byte for byte and the id shift is reported ({r.get('renumbered')})")
+        tid1 = r["trash_ids"][0]
+        man = json.load(open(os.path.join(tmp, "trash", tid1, "manifest.json"), encoding="utf-8"))
+        ok(man["row"] == multi[1] and man["index"] == 1 and man["moved"] == ["live/20260101-100000_m1_4096_r2.jsonl"] and man["meta"]["stamp"] == "20260101-100000" and man["rows_before"] == 3
+           and os.path.isfile(os.path.join(tmp, "trash", tid1, "live", "20260101-100000_m1_4096_r2.jsonl")) and not os.path.exists(os.path.join(tmp, "live", "20260101-100000_m1_4096_r2.jsonl"))
+           and os.path.isfile(os.path.join(tmp, "20260101-100000_m1_4096.log")), "trash: manifest holds the row; its live recording moved; the log shared with the other repeat stays")
+        md = open(os.path.join(tmp, "20260101-100000.md"), encoding="utf-8").read()
+        ok(md == bench_fit.report_md([multi[0], multi[2]], [0.25]) + "\n" and "cancelled" not in md, "trash: the .md table is rebuilt without the removed run")
+        ok(ids() == ["20260101-100000-0", "20260101-100000-1", "20260102-100000-0", "20260103-100000-0"] and [t["id"] for t in req(s1, "/api/trash")[1]["trash"]] == ["20260101-100000-1"]
+           and req(s1, "/api/trash")[1]["trash"][0]["model"] == "m1", "trash: gone from the run list, present in GET /api/trash")
+        ok(open(os.path.join(tmp, "history.csv")).read() == "time,model\n2026-01-01T10:00:00,m1\n", "trash: history.csv is left alone (no page reads it)")
+        # single-row file and the rest of the multi-row file: files move with their last row
+        c, r = req(s1, DEL, {"ids": ["20260102-100000-0", "20260101-100000-0", "20260101-100000-1"]})
+        left = sorted(n for n in os.listdir(tmp) if n not in ("trash", "live", "calls", "calls.jsonl", "history.csv"))
+        ok(c == 200 and sorted(r["removed"]) == ["20260101-100000-0", "20260101-100000-1", "20260102-100000-0"] and r["refused"] == [] and left == ["20260103-100000.json"]
+           and os.listdir(os.path.join(tmp, "live")) == ["20260103-100000_live-model_4096.jsonl"], f"trash: single-row file and last rows: json, md, logs, detail and live files all moved ({left})")
+        tl = req(s1, "/api/trash")[1]["trash"]
+        ok(len(tl) == 4 and ids() == ["20260103-100000-0"] and all(req(s1, f"/api/run/{i}")[0] == 404 for i in ("20260102-100000-0", "20260101-100000-0")), "trash: trashed runs are in no listing and have no detail page")
+        m3 = next(t for t in tl if t["model"] == "m3")
+        man = json.load(open(os.path.join(tmp, "trash", m3["trash_id"], "manifest.json"), encoding="utf-8"))
+        ok(sorted(man["moved"]) == ["20260102-100000_m3_4096.log", "20260102-100000_m3_4096_hard.json", "20260102-100000_m3_4096_hard.txt", "live/20260102-100000_m3_4096.jsonl"], f"trash: everything that belonged to the run is in its manifest ({man['moved']})")
+        # restore
+        for bad in ("nope", "../x", "20260101-100000-0", tl[0]["trash_id"] + "/../..", "..\\..\\x"):
+            c, r = req(s1, RES, {"trash_ids": [bad]})
+            ok(c == 200 and r["restored"] == [] and r["refused"][0]["reason"] == "unknown trash id", f"trash: restore {bad!r} -> unknown trash id")
+        ok(req(s1, RES, {"trash_ids": []})[0] == 400 and req(s1, RES, {"trash_ids": ["x"] * 201})[0] == 400 and req(s1, RES, {"ids": ["x"]})[0] == 400, "trash: restore validates its body")
+        c, r = req(s1, RES, {"trash_ids": [m3["trash_id"]]})
+        ok(c == 200 and r["restored"] == [{"trash_id": m3["trash_id"], "id": "20260102-100000-0"}] and not os.path.exists(os.path.join(tmp, "trash", m3["trash_id"])), "trash: a single-row run is restored and its trash folder is gone")
+        c, r = req(s1, RES, {"trash_ids": [t["trash_id"] for t in tl if t["model"] != "m3"]})
+        t1 = tree()
+        ok(c == 200 and len(r["restored"]) == 3 and r["refused"] == [] and {k: v for k, v in t1.items() if k != "calls.jsonl"} == {k: v for k, v in t0.items() if k != "calls.jsonl"},
+           f"trash: restoring everything puts every file back identically ({sorted(set(t1) ^ set(t0)) or 'same files'}; {[k for k in t0 if t1.get(k) != t0[k]] or 'same bytes'})")
+        ok(open(os.path.join(tmp, "20260101-100000.json"), encoding="utf-8").read() == raw0 and ids() == sorted(["20260101-100000-0", "20260101-100000-1", "20260101-100000-2", "20260102-100000-0", "20260103-100000-0"])
+           and req(s1, "/api/trash")[1]["trash"] == [] and os.listdir(os.path.join(tmp, "trash")) == [], "trash: ids and the multi-row file are as before; the trash is empty")
+        # out-of-order restore still returns rows to their places
+        r = req(s1, DEL, {"ids": ["20260101-100000-0"]})[1]; a = r["trash_ids"][0]
+        time.sleep(1.1)
+        r = req(s1, DEL, {"ids": ["20260101-100000-0"]})[1]; b = r["trash_ids"][0]          # the former row 1
+        req(s1, RES, {"trash_ids": [a]}); req(s1, RES, {"trash_ids": [b]})
+        ok(open(os.path.join(tmp, "20260101-100000.json"), encoding="utf-8").read() == raw0, "trash: rows restored in another order still land in their original positions")
+        # a remote device with a session may delete
+        s3._test_client = "192.168.0.50"
+        good, _msg, sid = au.login("192.168.0.50", "trash test password")
+        c, r = req(s3, DEL, {"ids": ["20260102-100000-0"]}, cookie=f"{COOKIE}={sid}")
+        ok(good and c == 200 and r["removed"] == ["20260102-100000-0"], "trash: a logged-in remote device may delete")
+        s3._test_client = None
+        req(s1, RES, {"trash_ids": r["trash_ids"]})
+        ok(not [n for n in os.listdir(tmp) if n.endswith(".trash-tmp")] and ctl.proc is None, "trash: no temp file left, nothing spawned")
+    finally:
+        for s in (s1, s2, s3):
+            s.shutdown(); s.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_fill(ok):
+    """Request inspector: prompts missing from recordings made by the old recorder, rebuilt only when verified."""
+    import tempfile, shutil, urllib.request, urllib.error
+    defs = test_defs()
+    ok(defs is not None and set(defs["fps"]) == {"gen", "tools", "sast", "sqli", "xss"} and len(defs["tools"]) == 10 and len(defs["code"]["sast"]) == 20
+       and test_defs() is defs, "fill: today's test definitions load through a fresh child process and are cached")
+    tmp = tempfile.mkdtemp(prefix="dash-fill-")
+    try:
+        os.makedirs(os.path.join(tmp, "live"))
+        sysm = {"role": "system", "content": "PREFIX\n\n" + defs["code_system"]}
+        sast_ids, xss_ids = list(defs["code"]["sast"])[:4], list(defs["code"]["xss"])[:3]
+        def recording(name, old, sast_first=None, with_scores=True, ended=True):
+            ev, rid = [{"t": 1, "ev": "run_start", "v": 1, "model": "m", "ctx": 4096}], 0
+            for mod, ids in (("sast", sast_ids), ("xss", xss_ids)):
+                ev.append({"t": 2, "ev": "module_start", "module": mod})
+                for k, cid in enumerate(ids):
+                    rid += 1
+                    user = defs["code"][mod][cid] if not (mod == "sast" and k == 0 and sast_first) else sast_first
+                    msgs = [sysm, {"role": "user", "content": user}]
+                    ev.append({"t": 3, "ev": "request", "id": rid, "module": mod, "label": f"{mod} {cid}", "n_messages": 2, "new_messages": msgs if (k == 0 or not old) else [], "tools": [], "max_tokens": 4000})
+                    ev.append({"t": 4, "ev": "response", "id": rid, "content": '{"findings": []}', "finish_reason": "stop"})
+                if with_scores:
+                    ev += [{"t": 5, "ev": "score", "module": mod, "label": f"{mod} {cid}", "checks": [{"id": "x", "name": "n", "ok": True}]} for cid in ids]
+            ev.append({"t": 6, "ev": "module_start", "module": "tools"})
+            for k in range(1, 4):
+                rid += 1
+                ev.append({"t": 7, "ev": "request", "id": rid, "module": "tools", "label": f"tools {k}", "n_messages": 2,
+                           "new_messages": [{"role": "system", "content": "T"}, {"role": "user", "content": defs["tools"][k - 1]}] if (k == 1 or not old) else [], "tools": ["list_hosts"]})
+            ev.append({"t": 8, "ev": "module_start", "module": "prefill"})
+            for k in (1, 2):
+                rid += 1
+                ev.append({"t": 9, "ev": "request", "id": rid, "module": "prefill", "label": f"prefill {k}", "n_messages": 2, "new_messages": [{"role": "user", "content": "LOG"}] if (k == 1 or not old) else []})
+            ev.append({"t": 10, "ev": "module_start", "module": "agent"})
+            rid += 1
+            ev.append({"t": 11, "ev": "request", "id": rid, "module": "agent", "label": "agent turn 1", "n_messages": 2, "new_messages": [sysm, {"role": "user", "content": "go"}]})
+            rid += 1
+            ev.append({"t": 12, "ev": "request", "id": rid, "module": "agent", "label": "agent turn 2", "n_messages": 4, "new_messages": [{"role": "assistant", "content": ""}, {"role": "tool", "content": "x"}]})
+            if ended:
+                ev.append({"t": 13, "ev": "run_end", "status": "ok"})
+            with open(os.path.join(tmp, "live", name + ".jsonl"), "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in ev))
+        def row(stamp, model, fps):
+            return {"time": "2026-01-01T10:00:00", "model": model, "ctx": 4096, "error": "", "module_status": {"sast": "ok"}, "module_fps": fps, "live_file": f"live/{stamp}_{model}_4096.jsonl"}
+        cur = {m: defs["fps"][m] for m in ("sast", "xss", "tools")}
+        recording("20260101-100000_same_4096", old=True)
+        recording("20260101-100000_changed_4096", old=True)
+        recording("20260102-100000_norow_4096", old=True, with_scores=False, ended=False)
+        recording("20260103-100000_fixed_4096", old=False)
+        recording("20260104-100000_edited_4096", old=True, sast_first=defs["code"]["sast"][sast_ids[0]] + " (an older wording)")
+        json.dump({"meta": {}, "rows": [row("20260101-100000", "same", cur), row("20260101-100000", "changed", dict(cur, sast="000000000000"))]}, open(os.path.join(tmp, "20260101-100000.json"), "w"))
+        json.dump({"meta": {}, "rows": [row("20260103-100000", "fixed", cur)]}, open(os.path.join(tmp, "20260103-100000.json"), "w"))
+        json.dump({"meta": {}, "rows": [row("20260104-100000", "edited", cur)]}, open(os.path.join(tmp, "20260104-100000.json"), "w"))
+        R = Results(tmp)
+        f = R.live_fill("20260101-100000_same_4096")
+        ok(sorted(map(int, f["prompts"])) == [2, 3, 4, 6, 7, 9, 10] and sorted(map(int, f["missing"])) == [12], f"fill: every unrecorded sast / xss / tools case of an old recording is rebuilt; prefill is not ({sorted(map(int, f['prompts']))})")
+        p3 = f["prompts"]["3"]
+        ok(p3["messages"][0] == sysm and p3["messages"][1] == {"role": "user", "content": defs["code"]["sast"][sast_ids[2]]} and "reconstructed from the test definition" in p3["note"]
+           and "same test version" in p3["note"], "fill: a rebuilt prompt is this case's own file, with the run's recorded system message (prefix included), and is labelled")
+        ok(f["prompts"]["6"]["messages"][1]["content"] == defs["code"]["xss"][xss_ids[1]] and f["prompts"]["9"]["messages"] == [{"role": "system", "content": "T"}, {"role": "user", "content": defs["tools"][1]}]
+           and f["prompts"]["2"]["messages"][1]["content"] != f["prompts"]["3"]["messages"][1]["content"], "fill: xss and tools cases get their own prompt, never another case's")
+        ok("prefill" in f["missing"]["12"] and "recorder bug fixed on " + RECORDER_FIX in f["missing"]["12"] and f["scores"] == {}, "fill: what cannot be rebuilt says so, with the date of the recorder fix")
+        f = R.live_fill("20260101-100000_changed_4096")
+        ok(sorted(map(int, f["missing"])) == [2, 3, 4, 12] and all("test has changed since this run" in f["missing"][k] for k in ("2", "3", "4")) and sorted(map(int, f["prompts"])) == [6, 7, 9, 10],
+           "fill: a module whose fingerprint differs from today's is not rebuilt; the run's other modules are")
+        f = R.live_fill("20260104-100000_edited_4096")
+        ok(all("does not reproduce this run's first recorded case" in f["missing"][k] for k in ("2", "3", "4")) and "6" in f["prompts"], "fill: if today's definition does not reproduce the recorded first case, nothing of that module is rebuilt")
+        f = R.live_fill("20260103-100000_fixed_4096")
+        ok(f["prompts"] == {} and f["missing"] == {} and f["scores"] == {}, "fill: a recording made by the fixed recorder needs nothing")
+        f = R.live_fill("20260102-100000_norow_4096")
+        ok("2" in f["prompts"] and "result row is not written yet" in f["prompts"]["2"]["note"], "fill: a run without a result row yet is rebuilt on the first-case check alone, and says so")
+        sc = f["scores"]
+        ok(set(sc) == {f"sast {c}" for c in sast_ids} | {f"xss {c}" for c in xss_ids} and all(v["provisional"] and v["checks"] for v in sc.values())
+           and any(not all(c["ok"] for c in v["checks"]) for v in sc.values()), f"fill: answered code cases without a score event get a provisional outcome from the test's own scoring ({len(sc)})")
+        ok(R.live_fill("nope") is None, "fill: unknown recording -> None")
+        srv = make_server(tmp, 0)
+        srv.ctl.port_busy = lambda: False
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def get(path):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}{path}", timeout=20) as r:
+                        return r.status, json.loads(r.read())
+                except urllib.error.HTTPError as e:
+                    return e.code, None
+            c, j = get("/api/live/20260101-100000_same_4096/fill")
+            ok(c == 200 and len(j["prompts"]) == 7 and j["recorder_fix"] == RECORDER_FIX, "fill: served at /api/live/<id>/fill")
+            ok(all(get(p)[0] == 404 for p in ("/api/live/nope/fill", "/api/live/..%2f..%2fdashboard.py/fill", "/api/live/20260101-100000_same_4096/fill/x", "/api/live/20260101-100000_same_4096/other")), "fill: unknown ids and traversal are 404")
+        finally:
+            srv.shutdown(); srv.server_close()
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1157,7 +2897,13 @@ def selftest():
     canc = {"time": "2026-01-04T10:00:00", "model": "m-new", "ctx": 16384, "repeat": 1, "error": "cancelled",
             "gen_tps": 1.0}
     foo = {"time": "2026-01-05T10:00:00", "model": "m-foo", "ctx": 4096, "repeat": 1, "error": "", "gen_tps": 5.0,
-           "foo_alpha": 3, "foo_beta_s": 1.5, "foo_label": "text", "scanplus_hits": 4}
+           "foo_alpha": 3, "foo_beta_s": 1.5, "foo_label": "text", "scanplus_hits": 4,
+           "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1, "profile": True,
+           "system_prefix": "You are " + xss, "system_prefix_fp": "0123456789ab", "send_reasoning": True}
+
+    def foor_has_profile(rows):
+        r = next(x for x in rows if x["model"] == "m-foo")
+        return r["top_p"] == 0.8 and r["profile"] is True and r["system_prefix"].startswith("You are") and r["modules"] == ["gen", "foo", "scanplus"]
     put("20260101-100000.json", {"meta": {"stamp": "20260101-100000"}, "rows": [old]})
     put("20260102-100000.json", {"meta": {"stamp": "20260102-100000", "tests": ["hard"]}, "rows": [new, err]})
     put("20260104-100000.json", {"meta": {}, "rows": [canc, foo]})
@@ -1194,6 +2940,7 @@ def selftest():
         ok(True, "reserved port refused")
 
     srv = make_server(tmp, 0)
+    srv.ctl.port_busy = lambda: False     # no connect probe of the real port 8090 from the self-test
     port = srv.server_address[1]
     ok(srv.server_address[0] == "127.0.0.1", "server bound to 127.0.0.1")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -1236,9 +2983,67 @@ def selftest():
         ok(reg["foo_beta_s"]["module"] == "foo" and reg["foo_beta_s"]["direction"] == "lower", "foo_beta_s generic entry")
         ok(reg["scanplus_hits"]["module"] == "scanplus", "scanplus_* is its own module")
         ok("foo_label" not in reg, "non-numeric unknown field not a metric")
+        ok(not {"top_p", "top_k", "min_p", "repeat_penalty", "profile", "system_prefix", "system_prefix_fp", "send_reasoning"} & set(reg)
+           and foor_has_profile(rows), "sampling / profile fields are passed through but never metrics or modules")
         foor = next(r for r in rows if r["model"] == "m-foo")
         ok("foo" in foor["modules"] and "scanplus" in foor["modules"], f"unknown modules listed {foor['modules']}")
         ok(data["rows"] and all("sast_tp" not in r for r in rows), "missing values stay absent (not 0)")
+        # summary scores (scores.py has its own formula tests; here: they reach the API, and the two helper endpoints)
+        import scores as scores_mod
+        f = scores_mod.selftest()
+        ok(not f, f"scores.py self-test: {f[:2] if f else 'ok'}")
+        sc = newr["scores"]
+        ok(sc["modules"] == {"tools": 100.0, "agent": 75.0, "hard": 70.0} and sc["domains"] == {"tool_use": 100.0, "investigation": 71.25}
+           and sc["total"] == round((100 + 71.25 * 3) / 4, 2) and sc["coverage"]["of"] == 5 and sc["coverage"]["have"] == ["tool_use", "investigation"]
+           and sc["speed"] == {"gen_tps": 33.5, "prefill_tps": 900.0}, f"/api/runs rows carry scores with coverage and speed: {sc}")
+        ok(all("scores" in r and "reasoning" in r for r in rows) and oldr["scores"]["modules"] == {"tools": 90.0}
+           and next(r for r in rows if r["status"] == "error")["scores"]["total"] is None, "every row has scores; an error row has no total; old rows are scored from inferred modules")
+        ok([d["id"] for d in data["scoring"]["domains"]] == ["tool_use", "code_review", "investigation", "scanning", "injection"] and data["scoring"]["error"] == ""
+           and not {"scores", "reasoning"} & set(reg), "/api/runs returns the weights in use; scores are not metrics")
+        code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
+        j = json.loads(body)
+        ok(code == 200 and j["common"] == ["tools"] and j["scores"][oldr["id"]]["total"] == 90.0 and j["scores"][newr["id"]]["total"] == 100.0
+           and j["scores"][newr["id"]]["modules"] == {"tools": 100.0}, f"/api/scores common modules only: {j.get('common')}")
+        code, _, body = get(f"/api/scores?ids={newr['id']}")
+        ok(code == 200 and json.loads(body)["common"] is None and json.loads(body)["scores"][newr["id"]]["total"] == sc["total"], "/api/scores without common = the same scores")
+        code, _, body = get(f"/api/cases?module=tools&ids={oldr['id']},{newr['id']},20990101-000000-0")
+        j = json.loads(body)
+        ok(code == 200 and set(j["runs"]) == {oldr["id"], newr["id"]} and j["runs"][oldr["id"]]["cases"] is None and "no per-case data recorded" in j["runs"][oldr["id"]]["note"]
+           and len(j["runs"][newr["id"]]["cases"]) == 10 and all(c["outcome"] == "pass" for c in j["runs"][newr["id"]]["cases"]), f"/api/cases tools: {j['runs'][oldr['id']]['note']}")
+        j = json.loads(get(f"/api/cases?module=sqli&ids={newr['id']}")[2])
+        ok(j["runs"][newr["id"]]["cases"] is None and "not run" in j["runs"][newr["id"]]["note"], "/api/cases: a module the run did not finish has no cases")
+        for bad in ("/api/scores", "/api/scores?ids=", "/api/scores?ids=..%2f..%2fx", "/api/scores?ids=abc", "/api/cases?ids=" + newr["id"], "/api/cases?module=..%2f&ids=" + newr["id"],
+                    "/api/cases?module=tools&ids=" + ",".join(["20260101-000000-0"] * 201)):
+            ok(get(bad)[0] == 400, f"{bad[:60]} -> 400")
+        # configurations, ranks, leaderboard (the arithmetic is tested in scores.py; here: routes, filters, validation)
+        j = json.loads(get("/api/configs")[2])
+        cm = next(c for c in j["configs"] if c["model"] == "m-new" and c["config_fp"])
+        ok(len(j["configs"]) == 4 and cm["n_ok"] == 1 and next(c for c in j["configs"] if c["model"] == "m-new" and not c["config_fp"])["n_failed"] == 2 and cm["total"]["mean"] == sc["total"] and cm["modules"]["hard"]["n"] == 1 and j["ok"] == 3 and j["failed"] == 2
+           and cm["modules"]["hard"]["stats"]["turns"] is None, f"/api/configs: one aggregate per configuration, failed runs counted, blank statistics without data ({cm['n_ok']}, {cm['n_failed']})")
+        ok([c["model"] for c in json.loads(get("/api/configs?models=m-old")[2])["configs"]] == ["m-old"] and json.loads(get("/api/configs?tests=hard")[2])["runs"] == 1
+           and json.loads(get("/api/configs?from=2026-01-05")[2])["runs"] == 1 and json.loads(get("/api/configs?ctx=8192")[2])["runs"] == 1, "/api/configs: model, tests, date and context filters")
+        rk = json.loads(get("/api/ranks")[2])["ranks"]
+        ok(set(rk) == {oldr["id"], newr["id"]} and rk[newr["id"]]["modules"]["tools"]["rank"] == 1 and rk[oldr["id"]]["modules"]["tools"] == {"rank": 2, "of": 2, "score": 90.0, "group": "tools unversi"},
+           f"/api/ranks: every scored ok run, failed and cancelled runs unranked ({sorted(rk)})")
+        ok(json.loads(get(f"/api/run/{newr['id']}")[2])["row"]["ranks"]["modules"]["hard"]["of"] == 1 and json.loads(get(f"/api/run/{next(r for r in rows if r['status'] == 'error')['id']}")[2])["row"]["ranks"] is None,
+           "/api/run/<id> carries the run's ranks (none for a failed run)")
+        lb = json.loads(get("/api/leaderboard?by=m:tools")[2])
+        ok([e["model"] for e in lb["groups"][0]["entries"]] == ["m-new", "m-old"] and lb["groups"][0]["entries"][0]["rank"] == 1 and [m["module"] for m in lb["module_leaders"]] == ["tools", "agent", "hard"]
+           and len(lb["case_leaders"]) == 10 and len(lb["cases"]) == 10, f"/api/leaderboard by module: ranked entries, leaders per module and per case ({len(lb['case_leaders'])})")
+        ok(json.loads(get("/api/leaderboard?by=total&unit=run")[2])["unit"] == "run" and json.loads(get("/api/leaderboard?by=s:gen")[2])["groups"][0]["entries"][0]["model"] == "m-new"
+           and json.loads(get("/api/leaderboard?by=c:tools:t01")[2])["groups"][0]["entries"][0]["score"] == 100.0 and json.loads(get("/api/leaderboard?by=d:investigation")[2])["groups"], "/api/leaderboard: total, single runs, a speed, a domain, one case")
+        for bad in ("/api/leaderboard?by=nope", "/api/leaderboard?by=m:nope", "/api/leaderboard?by=d:nope", "/api/leaderboard?by=s:x", "/api/leaderboard?by=..%2f..", "/api/configs?module=..%2f", "/api/configs?models=" + "x" * 4001):
+            ok(get(bad)[0] == 400, f"{bad[:44]} -> 400")
+        ok(get("/api/config-cases?key=nope&module=tools")[0] == 404 and get("/api/config-cases?key=" + urllib.parse.quote(cm["key"]) + "&module=sqli")[0] == 404, "/api/config-cases: unknown configuration or module -> 404")
+        cc = json.loads(get("/api/config-cases?key=" + urllib.parse.quote(cm["key"]) + "&module=tools")[2])
+        ok(len(cc["cases"]) == 10 and cc["cases"][0]["rate"] == 100.0 and cc["cases"][0]["stats"]["seconds"] is None and cc["with_data"] == 1, "/api/config-cases: per-case pass rate, blank statistics without a recording")
+        badp = os.path.join(tmp, "scoring-bad.json")
+        open(badp, "w").write('{"domains": {"x": {"weight": 1, "modules": {"nope": 1}}}}')
+        R3 = Results(tmp)
+        R3.scoring_file = badp
+        cfg3, err3 = R3.scoring()
+        ok("built-in default" in err3 and len(cfg3["domains"]) == 5 and R3.with_scores([dict(newr)])[0]["scores"]["total"] == sc["total"], f"bad scoring.json falls back with a message: {err3[:80]}")
+        os.remove(badp)
         # run + details
         nid = newr["id"]
         code, _, body = get(f"/api/run/{nid}")
@@ -1314,6 +3119,10 @@ def selftest():
         srv.shutdown(); srv.server_close()
 
     selftest_control(ok)
+    selftest_lan(ok, tmp)
+    selftest_auth(ok, tmp)
+    selftest_trash(ok, tmp)
+    selftest_fill(ok)
     for kind, secs, how in STOP_TIMES:
         print(f"INFO stop timing: {kind}: {secs and round(secs, 1)} s {how}")
     # JS sink check
@@ -1342,13 +3151,24 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
     ap.add_argument("--control", action="store_true", help="enable the Launch page: start and stop one benchmark call (default: read-only)")
     ap.add_argument("--bench-config", help="models config passed to launched runs as --config (default: models.json); not settable from the browser")
+    ap.add_argument("--lan", action="store_true",
+                    help="also serve other devices on the private network (binds 0.0.0.0; private client addresses only; "
+                         "remote devices are read-only: control stays on this machine). Default: this machine only")
+    ap.add_argument("--set-password", action="store_true",
+                    help="set the password that lets remote devices use control (asked twice, not shown; only its salted hash is stored), then exit")
+    ap.add_argument("--clear-password", action="store_true", help="remove the stored password hash (remote devices become read-only again), then exit")
     ap.add_argument("--selftest", action="store_true", help="run the self test and exit")
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
+    if a.set_password:
+        return set_password_cli()
+    if a.clear_password:
+        print("password hash removed: remote devices are read-only" if clear_auth() else "no password was set")
+        return 0
     try:
         ctl = Control(a.results, a.control, os.path.abspath(a.bench_config) if a.bench_config else None)
-        srv = make_server(a.results, a.port, a.host, ctl)
+        srv = make_server(a.results, a.port, a.host, ctl, lan=a.lan, auth=Auth() if a.lan else None)
     except ValueError as e:
         print("error:", e, file=sys.stderr); return 2
     except OSError as e:
@@ -1356,6 +3176,17 @@ def main(argv=None):
     url = f"http://127.0.0.1:{a.port}/"
     print(f"llm-bench dashboard: {url}   (results: {os.path.abspath(a.results)})  Ctrl+C to stop" +
           ("   CONTROL ENABLED: the Launch page can start runs" if a.control else ""))
+    if a.lan:
+        addrs = lan_addresses()
+        print("LAN: " + ("  ".join(f"http://{x}:{a.port}/" for x in addrs) if addrs else f"http://<this machine's private IP>:{a.port}/") +
+              "   (private network addresses only)")
+        if a.control and load_auth() is not None:
+            print("LAN: REMOTE CONTROL WITH PASSWORD: a remote device can launch, stop, tune and edit profiles after unlocking with the dashboard "
+                  "password. The password and the session cookie cross your network unencrypted (plain HTTP).")
+        else:
+            print("LAN: remote devices are read-only (" + ("no password set: run --set-password to allow remote control" if a.control else "started without --control") +
+                  "); launching, stopping, tuning and editing profiles work only on this machine.")
+        print(f"LAN: Windows Firewall must allow inbound TCP {a.port} on the private network.")
     if not os.path.isdir(a.results):
         print("note: results folder does not exist yet; run run-bench.cmd to create data")
     if a.open:

@@ -5,7 +5,7 @@
 (function () {
   // ------------------------------------------------------------------ DOM helpers
   const SAFE_ATTRS = new Set(['class', 'id', 'type', 'title', 'colspan', 'for', 'name', 'aria-label',
-    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'placeholder', 'scope']);
+    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'step', 'rows', 'maxlength', 'placeholder', 'scope', 'autocomplete']);
   function add(node, kids) {
     for (const k of kids) {
       if (k === null || k === undefined || k === false) continue;
@@ -47,7 +47,7 @@
 
   // ------------------------------------------------------------------ state
   const S = {
-    rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '',
+    rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '', scoring: null,
     tab: 'live', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
     f: { model: '', ctx: '', mod: '', from: '', to: '', hide: false },
     rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
@@ -59,7 +59,7 @@
     const tab = p.get('tab');
     S.tab = pages.has(tab) ? tab : 'live';
     S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';
-    S.sel = list('sel').slice(0, 6);
+    S.sel = list('sel').slice(0, 200);
     S.run = p.get('run') || '';
     S.cfg = list('cfg');
     S.met = list('met');
@@ -155,7 +155,7 @@
       const d = await resp.json();
       S.rows = d.rows.slice().sort((a, b) => cmp(a.ts, b.ts, 'desc') || cmp(a.id, b.id, 'desc'));
       S.metrics = d.metrics; S.reg = new Map(d.metrics.map((m) => [m.key, m]));
-      S.modules = d.modules || {}; S.order = d.module_order || MODULE_ORDER_FALLBACK; S.dir = d.results_dir || '';
+      S.modules = d.modules || {}; S.order = d.module_order || MODULE_ORDER_FALLBACK; S.dir = d.results_dir || ''; S.scoring = d.scoring || null;
       boolCache.clear(); S.error = ''; S.loaded = true;
       $('status').textContent = S.rows.length + ' rows - updated ' + new Date().toLocaleTimeString();
     } catch (e) { S.error = String(e && e.message || e); $('status').textContent = 'load failed'; }
@@ -192,6 +192,30 @@
   function pre(text, cls) { return h('pre', { class: cls || '' }, text); }
   function kvList(pairs) { return h('dl', { class: 'kv' }, pairs.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])); }
   function valText(v) { return typeof v === 'string' ? v : JSON.stringify(v, null, 1); }
+  // summary scores (computed by the server, scores.py): text helpers shared by Runs, Run detail and Compare
+  function fmtDur(s) {      // seconds -> m:ss or h:mm:ss; '' when not recorded
+    if (typeof s !== 'number' || !isFinite(s) || s < 0) return '';
+    s = Math.round(s);
+    const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+    return hh ? hh + ':' + String(mm).padStart(2, '0') + ':' + ss : mm + ':' + ss;
+  }
+  const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+  const pct1 = (v) => (typeof v === 'number' && isFinite(v) ? (Math.round(v * 10) / 10).toFixed(1) : '');
+  const domLabel = (id) => { const d = S.scoring && S.scoring.domains.find((x) => x.id === id); return d ? d.label : id; };
+  function coverageText(sc) {       // '3 of 5 domains (Tool use, Code review, Investigation; missing: Scanning, Injection resistance)'
+    const c = sc && sc.coverage; if (!c) return '';
+    return c.have.length + ' of ' + c.of + ' domains' + (c.have.length ? ' (' + c.have.map(domLabel).join(', ') + (c.missing.length ? '; missing: ' + c.missing.map(domLabel).join(', ') : '') + ')' : '');
+  }
+  // per-model profile: sampling values of a result row, a run_start "sampling" object or a config entry (older runs have none)
+  const SAMPLING = [['temperature', 'temperature', '--temp', 0, 2, 0.05], ['top_p', 'top-p', '--top-p', 0, 1, 0.05], ['top_k', 'top-k', '--top-k', 0, 1000, 1],
+    ['min_p', 'min-p', '--min-p', 0, 1, 0.01], ['repeat_penalty', 'repeat penalty', '--repeat-penalty', 0, 3, 0.05]];      // key, label, flag, min, max, step
+  function samplingText(o, skipTemp) {
+    return SAMPLING.filter(([k]) => o && typeof o[k] === 'number' && !(skipTemp && k === 'temperature')).map(([k, label]) => label + ' ' + o[k]).join(', ');
+  }
+  function prefixText(o) {      // '' when the run predates profiles
+    if (!o || o.profile === undefined && o.system_prefix === undefined) return '';
+    return o.system_prefix ? 'yes (' + String(o.system_prefix).length + ' chars)' : 'no';
+  }
 
   // ------------------------------------------------------------------ live feed (shared by the live pages)
   // Polls /api/live and /api/live/<id>?from=N every 2 s; calls cb(feed, changed).  Stops when the page is left.
@@ -270,7 +294,7 @@
     // reason a call cannot be started now ('' = it can); emptyMsg is returned last when there is nothing to run
     why(info, emptyMsg) {
       if (!info) return 'loading...';
-      if (!info.control) return 'read-only: restart with --control to launch runs';
+      if (!info.control) return info.reason || 'read-only: restart with --control to launch runs';      // reason: set for a remote device (--lan)
       if (info.active) return 'a call is running';
       if (info.port_busy) return 'port 8090 is in use (a benchmark or llama-server is running)';
       return emptyMsg || '';
@@ -321,7 +345,32 @@
     try { sessionStorage.setItem('auto', on ? '1' : '0'); } catch (e) { /* ignore */ }
     if (on) timer = setInterval(async () => { await load(); const p = pages.get(S.tab); if (p && p.needsRuns && S.tab !== 'detail') render(); }, 30000);
   }
+  // ------------------------------------------------------------------ remote unlock (header; only shown to a device that is not the dashboard's own machine)
+  // The password is read from the field, sent once and the field is cleared: it is never kept in a variable, storage or the URL.
+  let lockSig = '';
+  async function refreshLock(note) {
+    const box = $('lock'); if (!box) return;
+    let info = null;
+    try { const r = await ctl.info(); if (r.ok) info = r.j; } catch (e) { /* offline: leave the header as it is */ }
+    if (!info) return;
+    const state = info.remote_session ? 'open' : info.login_available ? 'locked' : info.reason && !info.control ? 'readonly' : 'local';
+    if (state === lockSig && !note) return;
+    lockSig = state;
+    const post = async (path, body) => { const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); let j = {}; try { j = await r.json(); } catch (e) { /* not JSON */ } return { ok: r.ok, j }; };
+    const after = (text) => { lockSig = ''; refreshLock(text || ' ').then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); }); };
+    if (state === 'locked') {
+      const pw = h('input', { type: 'password', 'aria-label': 'dashboard password', placeholder: 'dashboard password', autocomplete: 'off', maxlength: 1024 });
+      const msg = h('span', { class: 'warn' }, note && note.trim() ? note : '');
+      const go1 = async () => { const v = pw.value; pw.value = ''; if (!v) return; msg.textContent = '...'; try { const r = await post('/api/login', { password: v }); if (r.ok) after('control unlocked'); else msg.textContent = r.j.error || 'login failed'; } catch (e) { msg.textContent = 'login failed: ' + (e && e.message || e); } };
+      pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') go1(); });
+      box.replaceChildren(pw, ' ', h('button', { class: 'btn', type: 'button', title: 'The password and the session are sent unencrypted over your local network (plain HTTP).', on: { click: go1 } }, 'Unlock control'),
+        h('span', {}, ' sent unencrypted over your local network '), msg);
+    } else if (state === 'open') {
+      box.replaceChildren('control unlocked on this device ', h('button', { class: 'btn', type: 'button', title: 'log this device out', on: { click: async () => { try { await post('/api/logout', {}); } catch (e) { /* ignore */ } ctl.token = ''; after('locked'); } } }, 'Lock'));
+    } else box.replaceChildren(state === 'readonly' ? 'read-only on this device' : '');
+  }
   function start() {
+    refreshLock(); setInterval(() => refreshLock(), 15000);
     window.addEventListener('hashchange', () => { readHash(); render(); });
     $('refresh').addEventListener('click', async () => { await load(); render(); });
     $('auto').addEventListener('change', (e) => setAuto(e.target.checked));
@@ -330,6 +379,6 @@
     load().then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); });
   }
   window.Bench = { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
+    statusBadge, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
