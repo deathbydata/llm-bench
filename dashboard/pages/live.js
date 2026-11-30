@@ -2,7 +2,7 @@
 /* Live monitor: follows the newest active run (or the newest finished one).  Polls via Bench.liveFeed every 2 s. */
 (function (B) {
   const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, msgNode, liveFeed } = B;
-  const MAX_CARDS = 50;
+  const MAX_CARDS = 50, MAX_ROWS = 300;
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
   const hhmmss = (s) => { s = Math.max(0, Math.round(s)); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':'); };
@@ -26,7 +26,7 @@
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
+    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
     const carry = new Map(), vers = new Map(); let prev = null;
     for (const e of evs) {
       m.t1 = e.t || m.t1;
@@ -43,6 +43,7 @@
       else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.mods.get(r.req.module); if (x) x.n++; } }
       else if (e.ev === 'tool_result') { const r = m.reqs.get(e.id); if (r) r.tools.push(e); for (const f of e.flags || []) if (!m.flags.has(f)) m.flags.set(f, e.id); }
       else if (e.ev === 'problem') m.problems.push(e);
+      else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
       else if (e.ev === 'run_end') m.end = e;
@@ -279,6 +280,39 @@
     let sig = '';
     const tiles_ = new Map();       // module name -> tile (see makeTile)
     if (!REDUCED) { const t = setInterval(() => { frame = FRAMES[(FRAMES.indexOf(frame) + 1) % 4]; for (const e of root.querySelectorAll('.spin')) e.textContent = frame; }, 125); B.onLeave(() => clearInterval(t)); }
+    // feed section headers (updated in place) and one-line rows of one-shot tests
+    const openMods = new Set(), openRows = new Set(), secCache = new Map(), rowCache = new Map(), probCache = new Map();
+    function feedSec(name) {
+      let c = secCache.get(name); if (c) return c;
+      const nm = h('b', {}, name), pg = h('span', { class: 'fs-pg' }), tm = h('span', { class: 'fs-tm' }), st = h('span', { class: 'fs-st' });
+      const tg = h('button', { class: 'link', type: 'button', on: { click: () => { if (openMods.has(name)) openMods.delete(name); else openMods.add(name); refresh(); } } }); tg.hidden = true;
+      const el = h('div', { class: 'feed-sec' }, nm, pg, tm, st, tg); el.setAttribute('data-test', name);
+      const set = (n, v) => { if (n.textContent !== v) n.textContent = v; };
+      c = { el, upd(state, prog, time, status, tog) {
+        const cls = 'feed-sec fs-' + state; if (el.className !== cls) el.className = cls;
+        set(pg, prog.trim()); set(tm, time); set(st, status || (state === 'waiting' ? 'waiting' : state === 'running' ? 'running' : ''));
+        tg.hidden = tog === null; if (tog !== null) { set(tg, tog); tg.setAttribute('aria-expanded', String(/^hide/.test(tog))); }
+      } };
+      secCache.set(name, c); return c;
+    }
+    function rowFor(m, id, sc, open) {
+      const r = m.reqs.get(id), q = r.req, p = r.resp;
+      const tot = sc && Array.isArray(sc.checks) ? sc.checks.length : 0, bad = tot ? sc.checks.filter((k) => k && k.ok === false).length : 0;
+      const mark = !sc ? (p ? '' : '...') : !tot ? 'scored' : bad ? 'fail ' + (tot - bad) + '/' + tot : 'pass ' + tot + '/' + tot;
+      const secs_ = p ? (typeof p.wall_s === 'number' ? p.wall_s : p.t - q.t) : null;
+      const sig = mark + '|' + (p ? 1 : 0) + '|' + open + '|' + (p ? p.gen_tokens : '');
+      const old = rowCache.get(id); if (old && old.sig === sig) return old.el;
+      const el = h('div', { class: 'feed-row' + (bad ? ' bad' : mark.startsWith('pass') ? ' good' : '') }, h('span', { class: 'fr-mark' }, mark || '-'), h('span', { class: 'fr-lbl' }, q.label || ''),
+        h('span', { class: 'dim' }, secs_ === null || !isFinite(secs_) ? '' : fx(secs_, 1) + ' s'), h('span', { class: 'dim' }, p && p.gen_tokens != null ? p.gen_tokens + ' tok' : ''),
+        h('button', { class: 'link', type: 'button', on: { click: () => { if (openRows.has(id)) openRows.delete(id); else openRows.add(id); refresh(); } } }, open ? 'hide' : 'expand'));
+      el.setAttribute('data-case', q.label || '');
+      rowCache.set(id, { sig, el }); return el;
+    }
+    function probRow(e) {
+      const k = e.t + ':' + e.kind + ':' + (e.label || ''); let el = probCache.get(k);
+      if (!el) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-mark' }, '[!] ' + (e.kind || 'problem')), h('span', { class: 'fr-lbl' }, (e.label ? e.label + ' ' : '') + trunc(e.text || '', 200))); probCache.set(k, el); }
+      return el;
+    }
     // request cards survive repaints (keyed by request id) so expanded text, selection and scroll are not lost every poll
     let cards = new Map(), cardsFor = null, emptyEl = null, painted = false, wasActive = null;
     feedId = () => feed.id;
@@ -399,13 +433,43 @@
       tiles.appendChild(stat('requests', String(m.order.length), 'so far'));
       // conversation
       if (cardsFor !== f.id) { cards.clear(); cardsFor = f.id; }
-      const ids = m.order.slice(-MAX_CARDS).reverse(), keep = new Map(), els = [];
-      for (const id of ids) {
+      const keep = new Map(), els = [];
+      const cardFor = (id) => {
         const r = m.reqs.get(id), p = r.resp, csig = (p ? 'r:' + (p.finish_reason || '') : inflight && id === lastId ? 'ws' : 'w') + ':' + r.tools.length + ':' + r.sys.ver + ':' + r.sys.changed + ':' + r.tag;
         const old = cards.get(id), c = old && old.sig === csig ? old : { sig: csig, el: card(r, !p && inflight && id === lastId), strip: sysStrip(r) };
-        keep.set(id, c); c.strip.upd(); ensureInfo();
-        for (const nt of m.notes.slice().reverse()) if (nt.after === id) els.push(noteEl(nt.e));
-        els.push(c.strip.el, c.el);
+        keep.set(id, c); c.strip.upd(); ensureInfo(); return c;
+      };
+      // feed sections: one per test (header with progress, then its items); tests not started yet are listed last, dim
+      const byMod = new Map();
+      for (const x of m.mods.values()) byMod.set(x.name, { x, ids: [], probs: [], scores: new Map(), nsc: 0 });
+      for (const id of m.order) { const mod = m.reqs.get(id).req.module || ''; if (!byMod.has(mod)) byMod.set(mod, { x: { name: mod, n: 0, state: 'running', t0: m.reqs.get(id).req.t }, ids: [], probs: [], scores: new Map(), nsc: 0 }); byMod.get(mod).ids.push(id); }
+      for (const e of m.scores) { const sc = byMod.get(e.module); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
+      for (const e of m.problems) { const sc = byMod.get(e.module); if (sc) sc.probs.push(e); }
+      const secs = [...byMod.values()], started = secs.filter((q) => q.x.t0 !== undefined).sort((a, b) => b.x.t0 - a.x.t0), waiting = secs.filter((q) => q.x.t0 === undefined);
+      let budgetC = MAX_CARDS, budgetR = MAX_ROWS;
+      for (const q of started.concat(waiting)) {
+        const x = q.x, one = ONE_SHOT.includes(x.name), ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', hs = feedSec(x.name);
+        const done = Math.max(x.n || 0, q.nsc), tot = typeof x.total === 'number' ? x.total : null;
+        const secs_ = x.t0 === undefined ? null : ended && typeof x.seconds === 'number' ? x.seconds : ((active ? now : m.t1) - x.t0);
+        const hasTog = one && ended && q.ids.length > 0, collapsed = hasTog && !openMods.has(x.name);
+        hs.upd(x.t0 === undefined && x.state === 'queued' ? 'waiting' : x.state, x.t0 === undefined && !x.n ? (tot !== null ? '0 / ' + tot : '') + ' ' + (x.unit || '') : (tot !== null ? done + ' / ' + tot : String(done)) + ' ' + (x.unit || ''),
+          secs_ === null ? '' : mmss(secs_), ended ? (x.status || '') + (x.headline ? ' - ' + x.headline : '') : '', hasTog ? (collapsed ? 'show ' + q.ids.length + ' cases' : 'hide cases') : null);
+        els.push(hs.el);
+        if (collapsed) continue;
+        for (const pr of q.probs.slice().reverse()) els.push(probRow(pr));
+        for (let i = q.ids.length - 1; i >= 0; i--) {
+          const id = q.ids[i];
+          if (one) {
+            if (budgetR-- <= 0) break;
+            els.push(rowFor(m, id, q.scores.get(m.reqs.get(id).req.label), openRows.has(id)));
+            if (openRows.has(id)) { const c = cardFor(id); els.push(c.strip.el, c.el); }
+          } else {
+            if (budgetC-- <= 0) break;
+            const c = cardFor(id);
+            els.push(c.strip.el, c.el);
+          }
+          for (const nt of m.notes.slice().reverse()) if (nt.after === id) els.push(noteEl(nt.e));
+        }
       }
       cards = keep;
       if (!els.length) { if (!emptyEl) emptyEl = emptyState('Waiting for the first request...'); els.push(emptyEl); }

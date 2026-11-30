@@ -423,3 +423,15 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .fork-note { font: 12px var(--mono); margin: 4px 0; }
 .pb-mark.ctl { top: 0; height: auto; }
 .pb-mark.ctl::before { background: var(--accent); width: 2px; left: 1px; }
+
+/* live feed: per-test section headers and one-shot case rows */
+.feed-sec { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; font: 12px var(--mono); color: var(--muted); padding: 6px 4px 2px; border-bottom: 1px solid var(--border); }
+.feed-sec b { color: var(--bright); font-size: 14px; }
+.feed-sec.fs-waiting { opacity: .5; }
+.feed-sec.fs-running b { color: var(--accent); }
+.feed-sec.fs-error .fs-st { color: var(--fail); }
+.feed-sec.fs-skipped .fs-st { color: var(--warn); }
+.feed-row { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; font: 12px var(--mono); color: var(--muted); padding: 2px 8px; }
+.feed-row .fr-mark { min-width: 60px; }
+.feed-row.good .fr-mark { color: var(--accent); }
+.feed-row.bad .fr-mark, .feed-row.prob { color: var(--fail); }
