@@ -105,3 +105,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,perf,perf-cache,core,sonnet,92773,22,ok,
 2026-12-01,cap,cap-pages,page,sonnet,103168,46,ok,
 2026-12-01,perf,cache-live,core,sonnet,80605,23,ok,
+2026-12-01,lazy,lazy-pages,page,sonnet,169366,94,ok,not merged yet; check unit follows
