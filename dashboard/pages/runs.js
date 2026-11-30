@@ -159,7 +159,7 @@
       on: { click: () => { if (S.rs === c.id) S.rd = S.rd === 'asc' ? 'desc' : 'asc'; else { S.rs = c.id; S.rd = 'desc'; } update(); },
         keydown: (e) => { if (e.key === 'Enter') e.target.click(); } } },
       c.label + (S.rs === c.id ? (S.rd === 'asc' ? ' ▲' : ' ▼') : '')), c.key)));
-    const body = rows.map((r) => {
+    const rowFor = (r) => {
       const on = S.sel.includes(r.id);
       return h('tr', { class: (r.status !== 'ok' ? r.status : '') + (on ? ' sel' : '') },
         h('td', {}, h('input', { type: 'checkbox', checked: on, 'aria-label': 'select run ' + r.id, on: { change: (e) => {
@@ -167,11 +167,13 @@
           else S.sel = S.sel.filter((x) => x !== r.id);
           S.note = ''; update(); } } })),
         COLS.map((c) => h('td', { class: c.num ? 'num' : '' }, c.cell(r))));
-    });
+    };
+    // the table draws in batches; rows is the full, filtered and sorted array, so sorting, filtering and ticking never look at drawn rows only
+    const tbody = h('tbody', {}), lz = B.lazyRows(tbody, rows, rowFor, { batch: 60, key: 'runs|' + JSON.stringify([S.rs, S.rd, S.f]) });
     const missing = ['hard', 'sast', 'sqli', 'xss', 'scan'].filter((m) => !S.rows.some((r) => modsOf(r).includes(m)));
     return h('div', {}, tb, tb2, confirm,
       S.note ? h('div', { class: 'note' }, S.note) : null, trashOpen ? trashPanel() : null,
-      rows.length ? h('div', { class: 'tablewrap runs-wrap' }, h('table', { class: 'runs' }, h('thead', {}, head), h('tbody', {}, body)))
+      rows.length ? h('div', { class: 'tablewrap runs-wrap' }, h('table', { class: 'runs' }, h('thead', {}, head), tbody), lz.foot)
         : emptyState('No rows match the filters.'),
       h('p', { class: 'note' }, rows.length + ' of ' + S.rows.length + ' rows. Blank cells mean the module was not run.'),
       missing.length ? h('p', { class: 'note' }, 'No results yet for: ' + missing.map((m) => m + ' (' + hintFor(m) + ')').join('; ')) : null);

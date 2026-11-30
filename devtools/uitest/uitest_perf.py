@@ -41,6 +41,38 @@ def recording(res, name, tools_fail=(), secs=(30.0, 400.0)):
     open(os.path.join(res, "live", name + ".jsonl"), "w").write("".join(json.dumps(e) + "\n" for e in ev))
 
 
+N_LZ, N_CASES, N_TURNS, N_REQ = 70, 70, 90, 100
+
+
+def lazy_fixture(res):
+    """More than one batch of everything: 70 configurations (board, scorecards), one run with 70 sqli cases (Tests grid, detail table, case leaders),
+    a 90-turn transcript (detail) and a recording of 100 requests in two modules (inspector).  Written late, so the earlier checks keep their counts."""
+    def row(model, mods, **kw):
+        r = {"time": "2026-03-01T10:00:00", "model": model, "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
+             "profile": False, "system_prefix": "", "tests": ",".join(mods), "error": "", "config_fp": "lz%010d" % (sum(map(ord, model)) * 7919 + len(model)), "module_status": {m: "ok" for m in mods},
+             "module_fps": {m: m + "-v1" for m in mods}, "gen_tps": 20.0, "prefill": []}
+        r.update(kw)
+        return r
+    rows = [row("lz%02d" % i, ["tools"], tools_ok=i % 11, tools_total=10, tool_fails=[]) for i in range(N_LZ)]
+    rows.append(row("lzbig", ["tools", "sqli"], tools_ok=9, tools_total=10, tool_fails=[], sqli_tp=N_CASES - 10, sqli_clean_ok=4))      # no row lists: the case file is then the source of the per-case data
+    stem = "20260301-000000_lzbig_4096"
+    cases = {"q%03d" % i: {"file": "f%d.py" % i, "lang": "python", "variant": "1 inj", "raw_answer": "", "findings": [], "parsed": True,
+                           "score": {"tp": 0 if i > N_CASES - 10 else 1, "missed": 1 if i > N_CASES - 10 else 0, "n_findings": 0, "unmatched": 0}} for i in range(1, N_CASES + 1)}
+    json.dump({"model": "lzbig", "ctx": 4096, "sets": {"sqli": {"metrics": {}, "errors": {}, "cases": cases}}}, open(os.path.join(res, stem + "_sast.json"), "w"))
+    json.dump({"turns": [{"turn": i, "prompt_tokens": 100 + i, "gen_tokens": 10, "calls": [], "content": "turn %d text" % i} for i in range(1, N_TURNS + 1)], "final": "done", "error": "", "result": {}},
+              open(os.path.join(res, stem + "_hard.json"), "w"))
+    ev, rid = [{"t": 1, "ev": "run_start", "v": 1, "model": "lzbig", "ctx": 4096}], 0
+    for mod in ("tools", "sqli"):
+        for i in range(1, N_REQ // 2 + 1):
+            rid += 1
+            ev.append({"t": 2, "ev": "request", "id": rid, "module": mod, "label": "%s %d" % (mod, i), "n_messages": 1, "new_messages": [{"role": "user", "content": "q %d" % rid}]})
+            ev.append({"t": 2, "ev": "response", "id": rid, "content": "a", "prompt_tokens": 10, "gen_tokens": 5, "wall_s": 1.0})
+    ev.append({"t": 3, "ev": "run_end", "status": "ok"})
+    with open(os.path.join(res, "live", stem + ".jsonl"), "w") as f:
+        f.write("\n".join(json.dumps(e) for e in ev) + "\n")
+    json.dump({"meta": {}, "rows": rows}, open(os.path.join(res, "20260301-000000.json"), "w"))      # last: the companion files exist when the run file is first seen
+
+
 def main():
     global SHOTS
     hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), os._exit(2))); hard.daemon = True; hard.start()
@@ -58,7 +90,7 @@ def main():
     json.dump(d, open(p, "w"))
     recording(res, "20260101-100000_alpha_4096", tools_fail=(1, 5), secs=(30.0, 400.0))
     recording(res, "20260101-100000_alpha_4096_r2", secs=(50.0, 500.0))
-    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda: False
+    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -73,7 +105,7 @@ def main():
             except Exception:
                 time.sleep(0.2)
         ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+        ws.call("Runtime.enable"); ws.call("Page.enable"); ws.call("Page.bringToFront")      # a page in the background gets no frames: screenshots and IntersectionObserver stall
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
         def ev(js):
@@ -104,6 +136,7 @@ def main():
             if selector:
                 b = ev(f"(() => {{ const r = {selector}.getBoundingClientRect(); return [r.x + window.scrollX, r.y + window.scrollY, r.width, r.height]; }})()")
                 params["clip"] = {"x": max(0, b[0] - 8), "y": max(0, b[1] - 8), "width": b[2] + 16, "height": b[3] + 16, "scale": 1}
+            ws.call("Page.bringToFront")
             r = ws.call("Page.captureScreenshot", **params)
             path = os.path.join(SHOTS, name)
             open(path, "wb").write(base64.b64decode(r["data"]))
@@ -255,6 +288,99 @@ def main():
         goto(base + "/#tab=board", "!!document.querySelector('table.board')")
         t = text()
         ok("REMOTE" in t and "APPROX 1" in t and not bad(t), "leaderboard: REMOTE and APPROX badges, no undefined/NaN")
+        # ---------------- lazy pages (more than one batch of data): board, scorecards, compare Tests grid, run detail, request inspector
+        lazy_fixture(res)
+        FOOT = lambda scope="document": f"(({scope}.querySelector('.lazy-foot') || {{}}).textContent || '')"
+        SHOWALL = lambda scope="document": f"{scope}.querySelector('.lazy-foot button').click()"
+        # board: the ranking, and the per-case leaders of a module
+        ok(goto(base + "/#tab=board", "document.querySelectorAll('table.board tbody tr').length > 0"), "lazy board: loads")
+        nrows = lambda: ev("document.querySelectorAll('table.board tbody tr').length")
+        mtot = re.search(r"(\d+) configurations ranked", text())
+        ntot = int(mtot.group(1)) if mtot else 0
+        ok(ntot > 60 and nrows() == 60 and f"Showing 60 of {ntot}" in ev(FOOT()), f"lazy board: first batch of 60 of {ntot} configurations, with the 'Showing' line ({nrows()}; {ev(FOOT())!r})")
+        ev(SHOWALL()); time.sleep(0.5)
+        ok(nrows() == ntot, f"lazy board: Show all draws every configuration ({nrows()} of {ntot})")
+        pick = lambda opt: ev(f"(() => {{ const s = [...document.querySelectorAll('select')].find((x) => [...x.options].some((o) => o.value === '{opt}')); s.value = '{opt}'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
+        pick("run")
+        ok(until("/ runs ranked/.test(document.querySelector('#main').innerText)"), "lazy board: switching to single runs re-ranks all data")
+        mr = re.search(r"(\d+) runs ranked", text()); nruns = int(mr.group(1)) if mr else 0
+        ok(nruns >= ntot and nrows() == min(60, nruns), f"lazy board: single runs, {nruns} ranked, first batch drawn ({nrows()})")
+        pick("config"); time.sleep(0.8)
+        ev("[...document.querySelectorAll('table.leaders tbody tr')].find((r) => /sql/i.test(r.cells[0].textContent)).querySelector('button.btn').click()")
+        ok(until("document.querySelectorAll('table.leaders').length > 1 && document.querySelectorAll('table.leaders')[1].tBodies[0].rows.length > 0"), "lazy board: ranking by a module lists its cases")
+        clrows = lambda: ev("document.querySelectorAll('table.leaders')[1].tBodies[0].rows.length")
+        feet = ev("[...document.querySelectorAll('.lazy-foot')].map((f) => f.textContent)")
+        ok(clrows() == 60 and any(re.match(r"Showing 60 of (7|8)\d", x) for x in feet), f"lazy board: case leaders draw a first batch of 60 ({clrows()}; {feet})")
+        ev("[...document.querySelectorAll('.lazy-foot')].filter((f) => !f.hidden).pop().querySelector('button').click()"); time.sleep(0.5)
+        ok(clrows() >= N_CASES, f"lazy board: Show all draws every case leader ({clrows()})")
+        pick("total"); time.sleep(0.8)      # leave the page on the full ranking
+        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=board", "document.querySelectorAll('table.board tbody tr').length > 0")
+        ev(SHOWALL()); time.sleep(0.5)
+        ok(nrows() == ntot, f"lazy board: away and back, {nrows()} rows after Show all (expected {ntot}), not duplicated")
+        # perf: cards; the focused card is always drawn
+        ok(goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length > 0"), "lazy perf: loads")
+        ncards = lambda: ev("document.querySelectorAll('.scard').length")
+        mp = re.search(r"Showing 24 of (\d+)", ev(FOOT()) or ""); mcards = int(mp.group(1)) if mp else 0
+        ok(mcards > 70 and ncards() == 24, f"lazy perf: first batch of 24 of {mcards} cards ({ncards()}; {ev(FOOT())!r})")
+        ev(SHOWALL()); time.sleep(0.6)
+        ok(ncards() == mcards, f"lazy perf: Show all draws every card ({ncards()} of {mcards})")
+        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length > 0")
+        ev(SHOWALL()); time.sleep(0.6)
+        ok(ncards() == mcards, f"lazy perf: away and back, {ncards()} cards after Show all, not duplicated")
+        goto(base + "/#tab=board", "document.querySelectorAll('table.board tbody tr').length > 0"); ev(SHOWALL()); time.sleep(0.5)
+        last = ev("document.querySelector('table.board tbody').lastElementChild.querySelector('button.link').textContent")
+        ev("document.querySelector('table.board tbody').lastElementChild.querySelector('button.link').click()")
+        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.scard.focus')"), f"lazy perf: the focused card of the last ranked entry ({last}) is drawn although it is past the first batch")
+        ok(ev("document.querySelector('.scard.focus').id") == ev("document.querySelectorAll('.scard')[0].id") and ncards() < mcards, f"lazy perf: the focused card comes first and the rest stays lazy ({ncards()} of {mcards})")
+        # compare Tests grid: 70 cases of the sqli module of one run
+        RID = "20260301-000000-70"
+        tests_tab = lambda: (goto(base + "/#tab=compare&sel=" + RID, "!!document.querySelector('.tabs')"), ev("[...document.querySelectorAll('.tabbtn')].find((b) => b.textContent === 'Tests').click()"), time.sleep(0.8))
+        choose = lambda label, value: (ev(f"(() => {{ const s = document.querySelector('select[aria-label=\"{label}\"]'); s.value = '{value}'; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()"), time.sleep(0.8))
+        grows = lambda: ev("document.querySelectorAll('table.testgrid tbody tr').length")
+        tests_tab(); choose("Module", "sqli"); until("document.querySelectorAll('table.testgrid tbody tr').length === 60")
+        ok(grows() == 60 and f"Showing 60 of {N_CASES}" in ev(FOOT()), f"lazy tests grid: first batch of 60 of {N_CASES} cases ({grows()}; {ev(FOOT())!r})")
+        choose("Sort rows", "failed"); until("document.querySelectorAll('table.testgrid tbody tr').length === 60")
+        firstcase = ev("document.querySelector('table.testgrid tbody tr').cells[0].title")
+        ok(firstcase == "q%03d" % (N_CASES - 9), f"lazy tests grid: 'most failed first' sorts all {N_CASES} cases, the first failing one (past the first batch) leads: {firstcase!r}")
+        ev(SHOWALL()); time.sleep(0.5)
+        ok(grows() == N_CASES, f"lazy tests grid: Show all draws every case ({grows()})")
+        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); tests_tab()
+        until("document.querySelectorAll('table.testgrid tbody tr').length > 0"); ev(SHOWALL()); time.sleep(0.5)
+        ok(grows() == N_CASES, f"lazy tests grid: away and back, {grows()} rows after Show all, not duplicated")
+        # run detail: the code-review case table and the transcript turns
+        SEC = lambda start: f"[...document.querySelectorAll('details')].find((d) => d.querySelector(':scope > summary') && d.querySelector(':scope > summary').textContent.startsWith('{start}'))"
+        crow = lambda: ev(f"{SEC('Per-case')}.querySelectorAll('tbody tr').length")
+        trn = lambda: ev(f"{SEC('Transcript')}.querySelectorAll('details.turn').length")
+        open_detail = lambda: (goto(base + "/#tab=detail&run=" + RID, "/Per-case results/.test(document.querySelector('#main').innerText)"),
+                               until(f"(() => {{ const s = {SEC('Per-case')}; return !!s && s.querySelectorAll('tbody tr').length > 0; }})()"))
+        ok(open_detail()[1], "lazy detail: loads, the case table is drawn")
+        ok(crow() == 60 and f"Showing 60 of {N_CASES}" in ev(FOOT(SEC('Per-case'))), f"lazy detail: first batch of 60 of {N_CASES} case rows ({crow()}; {ev(FOOT(SEC('Per-case')))!r})")
+        ev(SHOWALL(SEC('Per-case'))); time.sleep(0.5)
+        ok(crow() == N_CASES, f"lazy detail: Show all draws every case row ({crow()})")
+        ev(f"{SEC('Transcript')}.querySelector(':scope > summary').click()")
+        until(f"{SEC('Transcript')}.querySelectorAll('details.turn').length > 0")
+        ok(trn() == 40 and f"Showing 40 of {N_TURNS}" in ev(FOOT(SEC('Transcript'))), f"lazy detail: first batch of 40 of {N_TURNS} turns ({trn()}; {ev(FOOT(SEC('Transcript')))!r})")
+        ev(SHOWALL(SEC('Transcript'))); time.sleep(0.5)
+        ok(trn() == N_TURNS, f"lazy detail: Show all draws every turn ({trn()})")
+        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); open_detail()
+        ev(SHOWALL(SEC('Per-case'))); time.sleep(0.5)
+        ev(f"{SEC('Transcript')}.querySelector(':scope > summary').click()"); until(f"{SEC('Transcript')}.querySelectorAll('details.turn').length > 0"); ev(SHOWALL(SEC('Transcript'))); time.sleep(0.5)
+        ok(crow() == N_CASES and trn() == N_TURNS, f"lazy detail: away and back, {crow()} case rows and {trn()} turns after Show all, not duplicated")
+        # request inspector: a flattened list of module headers and requests; the current request is always drawn
+        LF = "20260301-000000_lzbig_4096"
+        ok(goto(base + "/#tab=inspect&lf=" + LF, "document.querySelectorAll('.reqitem').length > 0"), "lazy inspector: loads, the first batch is drawn")
+        nreq = lambda: ev("document.querySelectorAll('.reqitem').length")
+        nhead = lambda: ev("[...document.querySelectorAll('.reqlist .label, .label')].filter((e) => /^(tools|sqli) \\(\\d+\\)$/.test(e.textContent)).length")
+        ok(nreq() + nhead() == 80 and f"Showing 80 of {N_REQ + 2}" in ev(FOOT()), f"lazy inspector: first batch of 80 of {N_REQ + 2} list rows, module headers included ({nreq()} requests, {nhead()} headers; {ev(FOOT())!r})")
+        ev(SHOWALL()); time.sleep(0.5)
+        ok(nreq() == N_REQ and nhead() == 2, f"lazy inspector: Show all draws every request ({nreq()}) and both module headers ({nhead()})")
+        ev(f"[...document.querySelectorAll('.reqitem')][{N_REQ - 1}].click()"); time.sleep(0.8)
+        ok(ev("document.querySelectorAll('.reqitem[aria-current=true]').length") == 1 and "rq=" in ev("location.hash"), f"lazy inspector: selecting a request marks it current ({ev('location.hash')})")
+        goto(base + "/#tab=inspect&lf=" + LF + "&rq=" + str(N_REQ), "document.querySelectorAll('.reqitem').length > 0")
+        ok(ev("document.querySelectorAll('.reqitem[aria-current=true]').length") == 1, "lazy inspector: a current request past the first batch (the last one) is drawn on load")
+        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=inspect&lf=" + LF, "document.querySelectorAll('.reqitem').length > 0")
+        ev(SHOWALL()); time.sleep(0.5)
+        ok(nreq() == N_REQ, f"lazy inspector: away and back, {nreq()} requests after Show all, not duplicated")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
         print("screenshots:", *shots, sep="\n  ")

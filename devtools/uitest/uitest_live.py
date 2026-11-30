@@ -92,7 +92,7 @@ def main():
     for i in range(1, 4):
         act_ev += turn(i, "alpha", f"alpha q{i:02d}", now - 18 + 3 * i, tool=i == 2, dt=0.3)
     write(res, ACT, act_ev)
-    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda: False
+    ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"

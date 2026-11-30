@@ -5,7 +5,7 @@
 (function () {
   // ------------------------------------------------------------------ DOM helpers
   const SAFE_ATTRS = new Set(['class', 'id', 'type', 'title', 'colspan', 'for', 'name', 'aria-label',
-    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'step', 'rows', 'maxlength', 'placeholder', 'scope', 'autocomplete']);
+    'aria-selected', 'aria-pressed', 'aria-current', 'aria-hidden', 'aria-expanded', 'aria-controls', 'role', 'tabindex', 'min', 'max', 'step', 'rows', 'maxlength', 'placeholder', 'scope', 'autocomplete', 'size']);
   function add(node, kids) {
     for (const k of kids) {
       if (k === null || k === undefined || k === false) continue;
@@ -23,6 +23,7 @@
       else if (key === 'on') { for (const ev in v) n.addEventListener(ev, v[ev]); }
       else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') n[key] = v;
       else if (SAFE_ATTRS.has(key)) n.setAttribute(key, String(v));
+      else if (key === 'href' && String(v).startsWith('#')) n.setAttribute(key, String(v)); // in-page links only
       else throw new Error('attribute not allowed: ' + key);
     }
     add(n, kids);
@@ -425,6 +426,72 @@
       box.replaceChildren('control unlocked on this device ', h('button', { class: 'btn', type: 'button', title: 'log this device out', on: { click: async () => { try { await post('/api/logout', {}); } catch (e) { /* ignore */ } ctl.token = ''; after('locked'); } } }, 'Lock'));
     } else box.replaceChildren(state === 'readonly' ? 'read-only on this device' : '');
   }
+  // ------------------------------------------------------------------ lazy lists: draw a first batch, add more near the end
+  // nearEnd(el, fn): calls fn() whenever el comes within 600 px of the viewport or of its nearest scrolling ancestor, and
+  // again after each call while it stays there.  Returns a stop function.  Without IntersectionObserver it never fires.
+  function scroller(el) {
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const o = getComputedStyle(p).overflowY; if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p;
+    }
+    return null;
+  }
+  function nearEnd(el, fn) {
+    let io = null, dead = false, tries = 0, timer = 0;
+    const watch = () => { if (io) { io.unobserve(el); io.observe(el); } };
+    const start = () => {
+      timer = 0; if (dead) return;
+      if (!el.isConnected) { if (++tries < 200) timer = setTimeout(start, 30); return; }
+      io = new IntersectionObserver((es) => { if (dead) return; if (!el.isConnected) { stop(); return; } if (es.some((e) => e.isIntersecting)) fn(); }, { root: scroller(el), rootMargin: '600px 0px' });
+      io.observe(el);
+    };
+    function stop() { dead = true; clearTimeout(timer); if (io) io.disconnect(); io = null; }
+    if (window.IntersectionObserver) start();
+    return { stop, again: watch };
+  }
+  const lazyKeep = new Map(); let lazyTab = '';
+  function lazyRows(container, items, renderItem, opts) {
+    opts = opts || {};
+    const batch = opts.batch || 60;
+    if (lazyTab !== S.tab) { lazyKeep.clear(); lazyTab = S.tab; }
+    let list = items || [], shown = 0, dead = false;
+    const info = h('span', { class: 'lazy-info dim' }), all = h('button', { class: 'link', type: 'button', on: { click: () => api.renderAll() } }, 'Show all');
+    const foot = h('div', { class: 'lazy-foot' }, info, ' ', all); foot.hidden = true;
+    const hostIn = !/^(TBODY|THEAD|TABLE|TR|UL|OL)$/.test(container.tagName);
+    if (hostIn) container.appendChild(foot);
+    const draw = (to) => {
+      to = Math.min(list.length, to); const ref = foot.parentNode === container ? foot : null, frag = document.createDocumentFragment();
+      for (; shown < to; shown++) add(frag, [renderItem(list[shown], shown)]);
+      container.insertBefore(frag, ref); status();
+    };
+    const status = () => {
+      if (opts.key) lazyKeep.set(opts.key, shown);
+      foot.hidden = shown >= list.length;
+      info.textContent = 'Showing ' + shown + ' of ' + list.length;
+    };
+    let ne = null;
+    const more = () => { if (!dead && shown < list.length) { draw(shown + batch); if (ne) ne.again(); } };
+    function clear() { for (const k of [...container.childNodes]) if (k !== foot) container.removeChild(k); shown = 0; }
+    const api = {
+      foot,
+      get shown() { return shown; }, get total() { return list.length; },
+      reset(next) { list = next || []; clear(); draw(Math.max(batch, opts.key && lazyKeep.get(opts.key) || 0)); },
+      renderAll() { draw(list.length); },
+      ensure(i) { if (i >= shown) draw(Math.min(list.length, i + 1 + Math.floor(batch / 2))); },
+      destroy() { dead = true; if (ne) ne.stop(); ne = null; },
+    };
+    if (!window.IntersectionObserver) batchAll(); else { draw(Math.max(batch, opts.key && lazyKeep.get(opts.key) || 0)); ne = nearEnd(foot, more); }
+    function batchAll() { draw(list.length); }
+    onLeave(() => api.destroy());
+    return api;
+  }
+  function lazySection(el, build) {
+    let done = false;
+    const go1 = () => { if (done) return; done = true; build(); };
+    if (el.tagName === 'DETAILS') { el.addEventListener('toggle', () => { if (el.open) go1(); }); if (el.open) go1(); return; }
+    if (!window.IntersectionObserver) { go1(); return; }
+    let n = null;
+    n = nearEnd(el, () => { go1(); if (n) n.stop(); });
+  }
   // ------------------------------------------------------------------ shared table helper: resizable and reorderable columns
   // Applied to every <table> under #main as it appears (pages rebuild their tables on every render, so the saved layout
   // is re-applied each time).  Drag a column's right edge to resize it; drag a header sideways to move the column.
@@ -436,7 +503,8 @@
   const TBL = 'tbl:';
   function tableLayout(id) { try { const o = JSON.parse(localStorage.getItem(TBL + id) || 'null'); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } }
   function enhanceTable(t) {
-    if (t.__cols || !t.tHead || !t.tHead.rows.length) return;
+    if (t.__cols) { if (t.__sync) t.__sync(); return; }
+    if (!t.tHead || !t.tHead.rows.length) return;
     const hr = t.tHead.rows[t.tHead.rows.length - 1], n = hr.cells.length;
     if (n < 2) return;
     t.__cols = true;
@@ -448,7 +516,9 @@
     const orig = [...hr.cells].map(keyOf);
     let cur = orig.slice();
     const id = S.tab + '|' + (t.className.replace(/\b(dyn-cols)\b/g, '').trim().split(/\s+/)[0] || 'table') + '|' + (dyn ? 'dyn' : orig[0]);
-    const rows = () => [hr].concat([...t.querySelectorAll('tbody > tr, tfoot > tr')].filter((r) => r.parentNode.parentNode === t && r.cells.length === n && ![...r.cells].some((c) => c.colSpan > 1)));
+    const rawRows = () => [...t.querySelectorAll('tbody > tr, tfoot > tr')].filter((r) => r.parentNode.parentNode === t && r.cells.length === n && ![...r.cells].some((c) => c.colSpan > 1));
+    const marked = new WeakSet();       // rows already in the current column order and widths; rows a lazy list adds later are fixed by __sync
+    const rows = () => { const rs = rawRows(); for (const r of rs) marked.add(r); return [hr].concat(rs); };
     const tools = h('div', { class: 'tbl-tools' }, h('button', { class: 'link', type: 'button', title: 'forget the saved column order and widths of this table', on: { click: () => reset() } }, 'Reset columns'));
     const host = t.parentNode && t.parentNode.classList && t.parentNode.classList.contains('tablewrap') ? t.parentNode : t;
     function store(patch) { const o = Object.assign({ order: null, widths: {} }, tableLayout(id) || {}, patch); try { localStorage.setItem(TBL + id, JSON.stringify(o)); } catch (e) { /* ignore */ } showTools(); }
@@ -471,6 +541,13 @@
     const saved = tableLayout(id);
     if (saved) { if (canMove && Array.isArray(saved.order)) setOrder(saved.order); for (const [k, px] of Object.entries(saved.widths || {})) if (px > 0) setWidth(k, px); }
     showTools();
+    t.__sync = () => {
+      const fresh = rawRows().filter((r) => !marked.has(r)); if (!fresh.length) return;
+      const perm = cur.map((k) => orig.indexOf(k)), ws = widths();
+      for (const r of fresh) { marked.add(r);
+        if (perm.some((x, i) => x !== i)) { const cells = [...r.cells]; for (const i of perm) r.appendChild(cells[i]); }
+        for (const [k, px] of Object.entries(ws)) { const i = cur.indexOf(k), c = i < 0 ? null : r.cells[i]; if (c && px > 0) { c.style.width = c.style.minWidth = c.style.maxWidth = px + 'px'; c.classList.add('col-sized'); } } }
+    };
     let swallow = false;
     t.addEventListener('click', (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); swallow = false; } }, true);
     const widths = () => Object.assign({}, (tableLayout(id) || {}).widths || {});
@@ -538,6 +615,6 @@
     load().then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); });
   }
   window.Bench = { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
+    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

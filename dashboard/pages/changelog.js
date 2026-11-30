@@ -16,27 +16,28 @@
     return out;
   }
   function render(text) {
-    const root = h('div', { class: 'chlog' });
+    const root = h('div', { class: 'chlog' }), blocks = [];
     let para = [], list = null;
     const flush = () => {
-      if (para.length) root.appendChild(h('p', {}, inline(para.join(' ')))); para = [];
+      if (para.length) blocks.push(h('p', {}, inline(para.join(' ')))); para = [];
       list = null;
     };
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.replace(/\s+$/, '');
       if (!line.trim()) { flush(); continue; }
       const hd = line.startsWith('### ') ? 3 : line.startsWith('## ') ? 2 : line.startsWith('# ') ? 1 : 0;
-      if (hd) { flush(); root.appendChild(h('h' + hd, {}, inline(line.slice(hd + 1)))); continue; }
+      if (hd) { flush(); blocks.push(h('h' + hd, {}, inline(line.slice(hd + 1)))); continue; }
       const li = line.trimStart();
       if (li.startsWith('- ')) {
-        if (para.length) { root.appendChild(h('p', {}, inline(para.join(' ')))); para = []; }
-        if (!list) { list = h('ul', {}); root.appendChild(list); }
+        if (para.length) { blocks.push(h('p', {}, inline(para.join(' ')))); para = []; }
+        if (!list) { list = h('ul', {}); blocks.push(list); }
         list.appendChild(h('li', {}, inline(li.slice(2)))); continue;
       }
       if (list) list = null;
       para.push(line.trim());
     }
     flush();
+    B.lazyRows(root, blocks, (n) => n, { batch: 40 });      // a long changelog draws in batches
     return root;
   }
   function view() {

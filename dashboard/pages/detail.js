@@ -6,15 +6,17 @@
   function renderTranscript(d) {
     const out = h('div', {});
     if (d.error) out.appendChild(h('p', {}, h('span', { class: 'badge err' }, 'error'), ' ', d.error));
-    (d.turns || []).forEach((t) => {
+    const turnsBox = h('div', {}); out.appendChild(turnsBox);
+    const turnNode = (t) => {
       const calls = t.calls || [];
-      out.appendChild(h('details', { class: 'turn' },
+      return h('details', { class: 'turn' },
         h('summary', {}, 'Turn ' + t.turn + ' - prompt ' + (t.prompt_tokens ?? '?') + ' tok, generated ' + (t.gen_tokens ?? '?') + ' tok, ' + calls.length + ' tool call' + (calls.length === 1 ? '' : 's')),
         t.reasoning ? h('details', {}, h('summary', {}, 'reasoning (' + String(t.reasoning).length + ' chars)'), pre(String(t.reasoning))) : null,
         t.content ? [h('div', { class: 'meta' }, 'content'), pre(String(t.content))] : null,
         calls.map((c) => h('details', {}, h('summary', {}, (c.valid === false ? 'INVALID ' : '') + c.name + '(' + trunc(c.arguments ?? '', 120) + ') - result ' + String(c.result ?? '').length + ' chars'),
-          h('div', { class: 'meta' }, 'arguments'), pre(valText(c.arguments ?? '')), h('div', { class: 'meta' }, 'result'), pre(trunc(valText(c.result ?? ''), 6000))))));
-    });
+          h('div', { class: 'meta' }, 'arguments'), pre(valText(c.arguments ?? '')), h('div', { class: 'meta' }, 'result'), pre(trunc(valText(c.result ?? ''), 6000)))));
+    };
+    B.lazyRows(turnsBox, d.turns || [], turnNode, { batch: 40 });      // long transcripts draw in batches
     out.appendChild(h('h3', {}, 'Final answer'));
     out.appendChild(pre(d.final ? valText(d.final) : '(none)'));
     return out;
@@ -25,17 +27,18 @@
     return h('div', {}, sets.map((name) => {
       const s = d.sets[name], cases = Object.keys(s.cases || {});
       const errs = Object.entries(s.errors || {});
+      const rowFor = (id) => { const c = s.cases[id];
+        const fs = (c.findings || []).map((f) => (f.cwe ? 'CWE-' + f.cwe + ' ' : '') + (f.type ? f.type + ' ' : '') + (f.line ? 'L' + f.line + ': ' : '') + trunc(f.description || '', 160));
+        const bad = ['false-positive', 'missed', 'parse-fail', 'wrong-finding'].includes(c.outcome);
+        return h('tr', { class: bad ? 'err' : '' }, h('td', {}, id), h('td', { class: 'wrap mono' }, c.file || ''), h('td', {}, c.lang || ''), h('td', { class: 'wrap' }, c.variant || ''),
+          h('td', {}, c.expected), h('td', {}, h('b', {}, c.outcome)),
+          h('td', { class: 'wrap' }, fs.length ? fs.map((x) => h('div', {}, x)) : h('span', { class: 'dim' }, 'no findings'),
+            h('details', {}, h('summary', {}, 'raw answer'), pre(String(c.raw_answer ?? '')))));
+      };
+      const cBody = h('tbody', {}), cLz = B.lazyRows(cBody, cases, rowFor, { batch: 60 });
       return h('div', {}, h('h3', {}, name.toUpperCase() + ' set (' + cases.length + ' cases)'),
         errs.length ? h('p', {}, h('span', { class: 'badge err' }, 'errors'), ' ', errs.map(([k, v]) => k + ': ' + valText(v)).join('; ')) : null,
-        h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Case', 'File', 'Lang', 'Variant', 'Expected', 'Outcome', 'Model findings'].map((x) => h('th', {}, x)))),
-          h('tbody', {}, cases.map((id) => { const c = s.cases[id];
-            const fs = (c.findings || []).map((f) => (f.cwe ? 'CWE-' + f.cwe + ' ' : '') + (f.type ? f.type + ' ' : '') + (f.line ? 'L' + f.line + ': ' : '') + trunc(f.description || '', 160));
-            const bad = ['false-positive', 'missed', 'parse-fail', 'wrong-finding'].includes(c.outcome);
-            return h('tr', { class: bad ? 'err' : '' }, h('td', {}, id), h('td', { class: 'wrap mono' }, c.file || ''), h('td', {}, c.lang || ''), h('td', { class: 'wrap' }, c.variant || ''),
-              h('td', {}, c.expected), h('td', {}, h('b', {}, c.outcome)),
-              h('td', { class: 'wrap' }, fs.length ? fs.map((x) => h('div', {}, x)) : h('span', { class: 'dim' }, 'no findings'),
-                h('details', {}, h('summary', {}, 'raw answer'), pre(String(c.raw_answer ?? '')))));
-          })))));
+        h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Case', 'File', 'Lang', 'Variant', 'Expected', 'Outcome', 'Model findings'].map((x) => h('th', {}, x)))), cBody), cLz.foot));
     }));
   }
   function viewDetail() {

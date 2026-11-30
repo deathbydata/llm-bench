@@ -549,3 +549,5 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
   .docs { grid-template-columns: minmax(0, 1fr); }
   .docs-list { position: static; flex-direction: row; flex-wrap: wrap; }
 }
+.lazy-foot { grid-column: 1 / -1; padding: 6px 2px; font-size: 12px; }
+.lazy-foot[hidden] { display: none; }

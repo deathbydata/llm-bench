@@ -65,6 +65,7 @@ def plain(t):
 
 DOM_JS = r"""(() => {
   const md = document.querySelector('.docs-md'); if (!md) return null;
+  const sa = md.querySelector('.lazy-foot button'); if (sa && !sa.parentNode.hidden) sa.click();      // the page draws in batches: Show all
   const txt = (e) => e.textContent;
   const heads = [...md.querySelectorAll('h1,h2,h3,h4,h5,h6')].map((e) => [Number(e.tagName[1]), txt(e), e.id]);
   const tables = [...md.querySelectorAll('table')].map((t) => [t.querySelectorAll('thead th').length, [...t.querySelectorAll('tbody tr')].map((r) => r.children.length)]);

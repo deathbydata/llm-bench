@@ -66,7 +66,7 @@ def main():
         synthetic(res)
     before = sorted((n, os.path.getsize(os.path.join(res, n))) for n in os.listdir(res) if os.path.isfile(os.path.join(res, n))) if REAL else None
     ro = dashboard.Control(res, False, os.path.join(tmp, "no-config.json"))
-    ro.port_busy = lambda: False            # never probes port 8090
+    ro.port_busy = lambda port=dashboard.BENCH_PORT: False            # never probes port 8090
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -261,7 +261,7 @@ def main():
             tab("Scoreboard")
             ok("limited to the 4 selected on the Runs page" in text() and ev("document.querySelectorAll('table.scoreboard > tbody > tr:not(.sub-row)').length") == 3, f"scoreboard: a Runs-page selection pre-filters it: {text()[:400]!r}")
             t = goto(base + "/#tab=runs", "!!document.querySelector('table')")
-            ok("TOTAL % (DOMAINS)" in t.upper() and "4/5 domains" in t and nofail(t), "runs list shows the total with its coverage")
+            ok("TOTAL SCORE" in t.upper() and "4/5 domains" in t and nofail(t), "runs list shows the total with its coverage")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:

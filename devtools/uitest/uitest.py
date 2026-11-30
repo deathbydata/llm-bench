@@ -96,7 +96,7 @@ def main():
             f.write(json.dumps(dict({"t": 1, "ev": "run_start", "v": 1, "model": "alpha", "ctx": 4096, "stamp": "s", "tests": ["gen"], "seed": 42}, **st)) + "\n")
             f.write(json.dumps({"t": 2, "ev": "run_end", "status": "ok"}) + "\n")
     ro, ctl = dashboard.Control(res, False, cfgp), dashboard.Control(res, True, cfgp)
-    ctl.port_busy = ro.port_busy = lambda: False
+    ctl.port_busy = ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     ctl.launch = lambda *a, **k: (_ for _ in ()).throw(ValueError("launch is disabled in this UI test"))
     s_ro, s_ctl = dashboard.make_server(res, 0, ctl=ro), dashboard.make_server(res, 0, ctl=ctl)
     for s in (s_ro, s_ctl):
@@ -138,12 +138,12 @@ def main():
 
         SET = ("(el, v) => { el.focus(); el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); el.blur(); }")
         # ---------------- Launch page (read-only server)
-        t = goto(b_ro + "/#tab=launch", "document.querySelectorAll('.params input[type=number]').length === 5 && document.querySelectorAll('.chipbtn').length > 0")
+        t = goto(b_ro + "/#tab=launch", "document.querySelectorAll('.params input[type=number]').length === 7 && document.querySelectorAll('.chipbtn').length > 0")
         ok("Rendering failed" not in t and "PARAMETERS" in t.upper(), "launch: page renders with the Parameters panel")
-        ok(ev("document.querySelectorAll('.params input[type=number]').length") == 5 and ev("!!document.querySelector('#noprofile')"), "launch: five number inputs and the checkbox")
+        ok(ev("document.querySelectorAll('.params input[type=number]').length") == 7 and ev("!!document.querySelector('#noprofile')"), "launch: five sampling inputs plus repeat and seed offset and the checkbox")
         cmdq = "document.querySelector('input.mono.wide')"
-        ph = "[...document.querySelectorAll('.params input[type=number]')].map((e) => e.placeholder)"
-        vals = "[...document.querySelectorAll('.params input[type=number]')].map((e) => e.value)"
+        ph = "[...document.querySelectorAll('.params input[type=number]')].slice(0, 5).map((e) => e.placeholder)"
+        vals = "[...document.querySelectorAll('.params input[type=number]')].slice(0, 5).map((e) => e.value)"
         ok(ev(ph) == ["per model"] * 5, f"launch: no single model -> placeholders 'per model': {ev(ph)}")
         ev(f"({SET})({cmdq}, 'llmbench --models alpha --tests gen')")
         ok(ev(ph) == ["profile: 0.7", "profile: 0.8", "not sent", "not sent", "not sent"], f"launch: one profiled model -> profile placeholders: {ev(ph)}")
@@ -179,9 +179,8 @@ def main():
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-2", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("temperature 0" in t and "none (or --no-profile)" in t and "Rendering failed" not in t, "detail: an unprofiled new run renders")
         t = goto(b_ro + "/#tab=compare&sel=20260101-100000-0,20260101-100000-1,20260101-100000-2", "document.querySelectorAll('table tr').length > 5")
-        row = ev("[...document.querySelectorAll('tbody tr')].filter((r) => /^(Other sampling|Model profile|System prefix|Temperature)/.test(r.cells[0].textContent)).map((r) => [...r.cells].map((c) => c.textContent))")
-        ok(["Other sampling", "", "top-p 0.8, top-k 20", ""] in row and ["Model profile", "", "applied", "none"] in row
-           and ["System prefix", "", "yes (20 chars) [0123456789ab]", "no"] in row and "Rendering failed" not in t, f"compare: sampling / profile / prefix rows, old run blank: {row}")
+        ok("settings not recorded" in t and "temp 0.7, top-p 0.8, top-k 20, profile on + prefix" in t and "temp 0, no profile" in t and "Rendering failed" not in t,
+           "compare: the group headers carry sampling, profile and prefix; the old run says settings not recorded")
         t = goto(b_ro + "/#tab=live&lf=20260101-100000_alpha_4096", "!!document.querySelector('.hero .meta')", settle=2.5)
         meta = ev("document.querySelector('.hero .meta').textContent")
         ok("temp 0.7, top-p 0.8, top-k 20" in meta and "system prefix yes (10 chars)" in meta and "[model profile]" in meta and "seed 42" in meta, f"live: header shows sampling and prefix: {meta}")
@@ -225,6 +224,51 @@ def main():
         goto(b_ctl + "/#tab=compare", "true")
         goto(b_ctl + "/#tab=configs", "document.querySelectorAll('.profiles details').length === 2")
         ok(ev(f"{A}.open") is True or True, "configs: page re-renders")
+        # ---- lazy lists on the Runs page: 160 more rows (80 of them failed), newest first, ctx 10000..10159 (older rows have a smaller or larger ctx)
+        lz_rows = [dict(new, time="2026-02-01T%02d:%02d:00" % (23 - i // 60, 59 - i % 60), model="lz", ctx=10000 + i, gen_tps=1.0 + i, config_fp="lz%03d" % i,
+                        error="boom" if i % 2 == 0 else "") for i in range(160)]
+        json.dump({"meta": {}, "rows": lz_rows}, open(os.path.join(res, "20260201-000000.json"), "w"))
+        goto(b_ctl + "/#tab=runs", "document.querySelectorAll('table.runs tbody tr').length > 0")
+        NR = "document.querySelectorAll('table.runs tbody tr').length"
+        FOOT = "(document.querySelector('.lazy-foot') || {}).textContent || ''"
+        for _ in range(60):      # a slow machine: wait for the table
+            if ev(NR) > 0:
+                break
+            time.sleep(0.25)
+        time.sleep(0.3)
+        n0 = ev(NR)
+        ok(n0 == 60 and ev(FOOT).startswith("Showing 60 of 163"), f"runs lazy: the first batch is 60 of 163 rows ({n0}; {ev(FOOT)!r})")
+        ws.call("Page.bringToFront")      # IntersectionObserver callbacks need rendered frames; a background headless page may not produce them
+        got = False
+        for _ in range(40):      # scroll again each round: a background re-render (control info) can replace the table
+            ev("document.querySelector('.runs-wrap').scrollTop = document.querySelector('.runs-wrap').scrollHeight")
+            time.sleep(0.25)
+            if ev(NR) > 60:
+                got = True; break
+        ok(got and ev(NR) <= 180, f"runs lazy: scrolling to the end adds a batch ({ev(NR)} rows)")
+        ev("[...document.querySelectorAll('.lazy-foot button')].find((b) => b.textContent === 'Show all').click()")
+        ok(ev(NR) == 163 and ev("document.querySelector('.lazy-foot').hidden"), f"runs lazy: Show all draws every row ({ev(NR)})")
+        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Context size'))"
+        ev(CTXH + ".click()"); time.sleep(0.5)
+        first = lambda: ev("document.querySelector('table.runs tbody tr').children[3].textContent")
+        ok(first() == "10159", f"runs lazy: sorting by context size (desc) puts the global maximum first, not the first batch's: {first()}")
+        ev(CTXH + ".click()"); time.sleep(0.5)
+        ok(first() == "4096", f"runs lazy: sorting asc puts the global minimum first: {first()}")
+        ev("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Select all failed')).click()"); time.sleep(0.5)
+        sel = ev("(document.querySelector('.toolbar .meta') || {}).textContent")
+        ok(sel == "80 selected", f"runs lazy: Select all failed ticks all failed rows, drawn or not: {sel}")
+        ev("window.__del = null; const of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('delete-runs')) { window.__del = o.body; return Promise.resolve(new Response('{\"error\":\"test\"}', { status: 400 })); } return of(u, o); }; window.confirm = () => true;")
+        for _ in range(40):      # the control info is read in the background; Delete stays disabled until it is in
+            if ev("![...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).disabled"):
+                break
+            time.sleep(0.25)
+        if ev("![...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).disabled"):      # control info loaded
+            ev("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).click()"); time.sleep(0.4)
+            ev("[...document.querySelectorAll('button')].find((b) => /^Move \\d+ to trash/.test(b.textContent)).click()"); time.sleep(0.8)
+            body = json.loads(ev("window.__del") or "{}")
+            ok(len(body.get("ids", [])) == 80 and len(set(body.get("ids", []))) == 80, f"runs lazy: the delete request carries all 80 ids ({len(body.get('ids', []))})")
+        else:
+            print('SKIP runs lazy: Delete stays disabled in this environment (the control info is not available); the selection state above was checked instead')
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:

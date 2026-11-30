@@ -148,6 +148,7 @@
           on: { click: () => { S.sel = [...new Set(cs.flatMap((c) => c.runs))].slice(0, 200); B.compare.set({ useSel: true, tab: 'score', models: [], ctx: '', from: '', to: '', tests: [] }); go('compare'); } } }, 'Open in Compare'),
           h('button', { class: 'btn', type: 'button', on: { click: () => { set({ picked: [] }); paint(); } } }, 'Clear comparison')));
     }
+    let cardsLz = null;
     function paint() {
       body.className = 'perf-body' + (st.time ? ' show-time' : '') + (st.turns ? ' show-turns' : '') + (st.tokens ? ' show-tokens' : '');
       if (err) { body.replaceChildren(B.emptyState('Could not load /api/configs: ' + err)); return; }
@@ -156,12 +157,15 @@
       const cs = data.configs.slice().sort((a, b) => ((b.key === B.perfFocus) - (a.key === B.perfFocus)) || ((b.total ? b.total.mean : -1) - (a.total ? a.total.mean : -1)));
       const picked = cs.filter((c) => st.picked.includes(c.key));
       const scored = cs.filter((c) => c.total).length;
+      const scards = h('div', { class: 'scards' });
+      if (cardsLz) cardsLz.destroy();
+      cardsLz = B.lazyRows(scards, cs, (c) => card(c, domains, labels), { batch: 24, key: 'perf-cards' });
       body.replaceChildren(h('p', { class: 'note' }, data.ok + ' finished run' + (data.ok === 1 ? '' : 's') + ' in ' + cs.length + ' configuration' + (cs.length === 1 ? '' : 's') + ' (' + scored + ' with a score), highest total first. ' +
         (data.failed ? data.failed + ' failed or cancelled run' + (data.failed === 1 ? ' is' : 's are') + ' excluded from every number. ' : '') + data.recorded + ' of the ' + data.ok + ' finished runs have a live recording; time, turns and tokens come from recordings, so the others show a blank there.' +
         (data.scoring.error ? '  ' + data.scoring.error : '')),
         picked.length >= 2 ? sideBySide(picked, domains, labels) : picked.length === 1 ? h('div', { class: 'note' }, 'Tick one more scorecard to compare side by side.') : null,
-        cs.length ? h('div', { class: 'scards' }, cs.map((c) => card(c, domains, labels))) : B.emptyState('No run matches the filters.'));
-      if (B.perfFocus) { const el = document.getElementById('card-' + B.perfFocus); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+        cs.length ? scards : B.emptyState('No run matches the filters.'));
+      if (B.perfFocus) { const fi = cs.findIndex((c) => c.key === B.perfFocus); if (fi >= 0) cardsLz.ensure(fi); const el = document.getElementById('card-' + B.perfFocus); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
     }
     paintFilters(); paint(); load();
     const t = setInterval(() => { if (!loading && document.visibilityState !== 'hidden') load(); }, 60000);
