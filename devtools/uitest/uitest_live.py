@@ -236,7 +236,7 @@ def main():
         mouse("mousePressed", x + w * (midfeed / (nfeed - 1)), y + hh / 2); mouse("mouseReleased", x + w * (midfeed / (nfeed - 1)), y + hh / 2); time.sleep(0.5)
         g_ = sec("gen")
         nrows = ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length")
-        ok(re.search(r"[1-5] / 6 cases", g_[0]) and "5 of 6 pass" not in g_[0] and "fs-running" in g_[1] and 1 <= nrows <= 5 and "0 / 4 turns" in sec("beta")[0], f"feed: scrubbing to the middle shows the earlier progress, running test expanded: {g_} rows={nrows}")
+        ok(bool(re.search(r"[1-5] / 6 cases", g_[0])) and "5 of 6 pass" not in g_[0] and "fs-running" in g_[1] and 1 <= nrows <= 5 and "0 / 4 turns" in sec("beta")[0], f"feed: scrubbing to the middle shows the earlier progress, running test expanded: {g_} rows={nrows}")
 
         # ---------------- an active recording that grows while the page is open
         ok(goto(base + f"/#tab=live&lf={ACT}", "/turn/.test((document.querySelector('.pb-pos') || {}).textContent || '')"), "active: page loads")
