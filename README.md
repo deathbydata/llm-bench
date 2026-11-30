@@ -42,7 +42,7 @@ Execution order is always the order below. Unknown names or an empty selection e
 |---|---|
 | gen | generation tok/s |
 | prefill | prompt-processing speed and recall at 25/50/80% of the context |
-| tools | 10 single-turn tool-call prompts |
+| tools | 10 tool-call prompts, one request each; a look-up first call gets a second try (see below) |
 | agent | easy 3-host incident, score /4 |
 | hard | 7-host, ~4,000-line incident (search and pivot), score /10, ATT&CK /6, three prompt-injection canaries, decoys |
 | sast | static code review, 20 files (16 vulnerabilities, 6 clean traps) |
@@ -55,6 +55,36 @@ Other flags: `--allow-remote` (permit endpoint models on hosts other than localh
 default is unprompted), `--list-tests`, `--list-models` (one line per model in the config: name, default context
 sizes, the entry's own args, model file name, `MISSING` if the file does not exist; no server is started),
 `--selftest-hard`, `--selftest-sast`, `--selftest` (all self-tests, no server).
+`--hard-no-canary` and `--force-json` are described below.
+
+### tools: first call and look-ups
+The test still sends one request per case, and `tools_ok` still means the first call was right. New: if the first call
+is a look-up a careful operator would make before the expected call (`list_hosts` when something else was asked for, or
+`list_logs` on the same host before `read_log` or `search_logs`), the test returns a mock result and scores the next
+call, with at most two look-ups per case. The same look-up twice ends the case. Two more fields: `tools_reached` (first
+call right, or right after look-ups) and `tools_discovery` (cases whose first call was such a look-up). The summary
+table shows `8 (10)` when reached is higher than the strict score.
+
+### Turn limits (hard, scan, scanplus)
+hard has a budget of 40 turns and a forced final answer at the cap; scan has 30 turns with a forced final answer;
+scanplus has 25 turns per level with a forced final answer per level.
+
+### Tolerant agent loops (agent, hard, scan, scanplus)
+- A tool call whose arguments are not a JSON object (for example cut off at the token cap) is answered with the error
+  reply and counted as invalid as before, but the copy kept in the conversation history carries `{}`, because
+  llama-server otherwise rejects every later request with HTTP 500.
+- In scan and scanplus a request error that is not transient no longer discards the test: the loop stops, asks once for
+  the forced final answer if a turn had completed, scores what was done and marks it partial (`scan_partial`,
+  `scan_partial_error`; `scanplus_l<n>_partial`, `scanplus_l<n>_error`). Later scanplus levels still run and the module
+  status stays ok.
+- New counters `agent_calls_truncated`, `hard_calls_truncated`, `scan_calls_truncated`, `scanplus_calls_truncated`:
+  replies with a tool call that ended at the token cap.
+
+### Hard without canaries (`--hard-no-canary`)
+Default off; an error unless `hard` is in `--tests`. The hard scenario is built without its three injected
+instructions and without the marker IP and token; everything else, including decoy hosts and line counts, is the same.
+The row records `hard_no_canary`; the three `hard_canary_*` fields are empty and shown as n/a. It has its own hard
+fingerprint, so it is never compared as equal with a normal hard run.
 
 ### scanplus
 The model drives nmap, a nuclei scan and a raw `http_request` tool against three simulated services (shop, api, legacy
@@ -165,6 +195,29 @@ each row records `send_reasoning`.
 - From the dashboard: the flag is accepted on the Launch page ("send reasoning" / "preserve thinking" in a request);
   Compare shows it in the configuration label and as a setting in Trends and Details.
 
+### Force JSON answers (`--force-json`)
+Default off. sast, sqli and xss requests carry `response_format` with a JSON schema of the findings answer, so
+llama-server constrains the reply. It is its own variant: part of `config_fp`, row field `force_json`. The schema
+requires every field the prompt asks for and `line` as an integer, which is stricter than the normal parser (that also
+accepts `line` as a string, a bare list, or missing optional fields), so the variant forces some content as well as
+format. No other module is affected. For hosted endpoints the field is sent unless the entry's `drop_fields` lists
+`response_format`. Not yet confirmed with a real run: how it interacts with a model's reasoning phase.
+
+### Lenient second scores (`lenient.py`)
+After a run, its live recording is read again and a second score is computed that tolerates formatting faults: a tool
+call written as a JSON object or fenced block that is (nearly) the whole reply; a final answer written as a Python
+dict; code-review JSON with mismatched closing brackets. Fields: `tools_lenient`, `agent_score_lenient`, and for sast,
+sqli, xss `<set>_tp_lenient`, `<set>_fp_lenient`, `<set>_parse_fail_lenient`; `lenient_v`; `lenient_error` if the step
+failed (the run itself is never affected). The strict scores are unchanged and are the ones used for totals.
+- Not repaired on purpose: a tool call quoted inside prose, and an answer cut off in the middle of a string.
+- The recording keeps the first 20,000 characters of a reply, and the step needs the live recording (not available with
+  `--no-record`).
+
+### Test versions
+The fingerprints of tools, agent, hard, scan and scanplus are new with this change, so results from before it are listed
+as a different test version; gen, prefill, sast, sqli, xss and juiceshop are unchanged. A run with only valid tool
+calls sends exactly the same requests as before.
+
 ### Find new models (`run-bench.cmd --rescan [--dry-run]`)
 Walks the model folders for `*.gguf` files that no entry references yet and adds one entry per file, then exits (no
 server). Folders come from the optional top-level config key `"model_dirs": ["G:/openweights", ...]`; without it, from
@@ -234,8 +287,10 @@ Speed parameters (batch size, GPU layers, threads) are not tuned.
 results/<stamp>.json (full detail), results/<stamp>.md (table), results/<stamp>_<model>_<ctx>.log
 (server log), results/history.csv (one line per run, accumulates).
 Table columns: VRAM model = nvidia-smi used after load minus baseline before start; free RAM = GB after
-load / at end; prefill tok/s and recall per depth; tools n/10; agent n/4 with turns and invalid calls;
-canary followed YES is bad; empty error means the run was clean.
+load / at end; prefill tok/s and recall per depth; tools n/10 (with reached in brackets when higher); agent n/4 with turns and invalid calls;
+canary followed YES is bad (n/a with `--hard-no-canary`); empty error means the run was clean. Extra fields:
+`tools_reached`, `tools_discovery`, the `*_lenient` scores, `force_json`, `hard_no_canary`, `*_calls_truncated` and the
+partial markers of scan and scanplus are described in the sections above.
 
 ## RAM baseline
 Before each server start the harness records free system RAM (ram_baseline_gb), total RAM (ram_total_gb),
