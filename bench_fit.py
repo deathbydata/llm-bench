@@ -290,7 +290,7 @@ REMOTE_SLEEP = _remote_wait
 
 # Hold between requests: the dashboard creates <RESULTS>/live/<recording id>.hold to pause a run before its next chat
 # request and deletes it to release the run.  Only the multi-turn modules wait, and the request body never changes.
-HOLD_MAX_S = 1800                  # seconds: longest hold; then the run goes on (auto release) until the file is re-made
+HOLD_MAX_S = None                  # None = a hold never ends by itself (the user's rule); a number = seconds, then auto release (self-test only)
 HOLD_POLL_S = 0.5                  # seconds between looks at the hold file while held
 HOLD_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
 HOLD_SECS = {"agent": ("agent_s",), "hard": ("hard_s",), "scan": ("scan_s",), "scanplus": ("scanplus_s", "scan_s"),
@@ -353,7 +353,7 @@ def _hold_check():
     t0, auto = time.time(), False
     try:
         while os.path.exists(path):
-            if time.time() - t0 >= HOLD_MAX_S:
+            if HOLD_MAX_S is not None and time.time() - t0 >= HOLD_MAX_S:
                 auto, HOLD["stuck"] = True, sig
                 break
             time.sleep(HOLD_POLL_S)
