@@ -158,6 +158,12 @@
       if (r.scanplus_approx) { tl.push(r.scanplus_approx_note || 'approximate scan+ results'); if (r.scanplus_replayed_levels) tl.push('replayed levels: ' + r.scanplus_replayed_levels); Object.keys(r).filter((k) => /^scanplus_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(9, -9) + ': ' + r[k])); }
       out.push(h('span', { class: 'badge', title: tl.join(nl) }, 'APPROX'));
     }
+    if (r.fork) out.push(h('span', { class: 'badge', title: 'forked from ' + (r.fork_of || '?') + ' at request ' + (r.fork_request_n ?? '?') + ', module ' + (r.fork_module || '?') + ', mode ' + (r.fork_mode || '?') }, r.fork_diverged ? 'FORK (diverged)' : 'FORK'));
+    const byMods = (suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
+    const endedM = byMods('_ended_by_user'), forceM = byMods('_force_ended'), heldM = byMods('_held_s');
+    if (endedM.length) out.push(h('span', { class: 'badge', title: 'ended by the user before the planned end: ' + endedM.join(', ') }, 'ENDED BY USER ' + endedM.join(', ')));
+    if (forceM.length) out.push(h('span', { class: 'badge', title: 'not scored' }, 'FORCE-ENDED ' + forceM.join(', ')));
+    if (heldM.length) out.push(h('span', { class: 'badge', title: 'held: ' + heldM.map((m) => m + ' ' + r[m + '_held_s'] + ' s').join(', ') }, 'HELD'));
     const part = [];
     if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
     [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
