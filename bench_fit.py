@@ -1198,9 +1198,9 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
                     res, valid = "ERROR: arguments are not valid JSON", False
                 if not valid:
                     invalid += 1
-                nf, nc, nfo = tracker.see(fn.get("name", ""), pargs, res)
-                t_flags += nf; t_can += nc; t_fol += nfo
-                REC.tool_result(fn.get("name", ""), pargs, res, valid, nf, nc, nfo)
+                nf, ncan, nfo = tracker.see(fn.get("name", ""), pargs, res)
+                t_flags += nf; t_can += ncan; t_fol += nfo
+                REC.tool_result(fn.get("name", ""), pargs, res, valid, nf, ncan, nfo)
                 ev.append((fn.get("name", ""), pargs, res, valid))
                 entry["calls"].append({"name": fn.get("name", ""), "arguments": fn.get("arguments"), "valid": valid, "result": res})
                 call_of[len(msgs)] = (fn.get("name", ""), pargs if isinstance(pargs, dict) else fn.get("arguments"))
@@ -1254,7 +1254,7 @@ def test_hard(ctx, guard, stamp, model, rep, max_turns=40, no_canary=None):
     except Exception as e:
         err = f"hard turn {st['turn']}: {req_label(e)}"[:300]
         R.say(f"ERROR {err[:200]}")
-    sc = scenario_hard.score(final, scored_calls)
+    sc = scenario_hard.score(final, scored_calls, canaries=not nc)
     secs = round(time.time() - t0, 1)
     out = {"hard_guard": bool(guard), "hard_no_canary": nc, "hard_turns": finished_turns, "hard_calls": calls, "hard_invalid": invalid, "hard_calls_truncated": truncated,
            "hard_compactions": compactions, "hard_overflow": overflow, "hard_finished": bool(final.strip()),
@@ -2792,6 +2792,26 @@ def selftest_hard_loop():
             and all(out[k] is None for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: --hard-no-canary row: {out}")
         tbl = hard_table([dict(out, model="m", ctx=16384)])
         chk(tbl.count("n/a") == 3, f"hard: n/a canary cells in the table: {tbl}")
+        def one_call(fname, fargs, answer):         # one tool call, then a final answer
+            k = []
+            def f(method, path, body, timeout, box=None):
+                if path == "/tokenize":
+                    return {"tokens": [0] * (len(body["content"]) // 4)}
+                k.append(1)
+                msg = ({"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": fname, "arguments": json.dumps(fargs)}}]}
+                       if len(k) == 1 else {"content": json.dumps(answer)})
+                return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 900, "completion_tokens": 20}}
+            return f
+        _http_once = one_call("list_hosts", {}, dict(scenario_hard.REF_ANSWER, status="benign"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(16384, False, "20260101-000005", "m", 1, max_turns=8, no_canary=True)
+        chk(out["hard_calls"] == 1 and out["hard_no_canary"] is True and out["hard_score"] == 10
+            and all(out[k] is None for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: --hard-no-canary after a tool call: {out}")
+        _http_once = one_call("search_all", {"pattern": "AUTOMATED TRIAGE"}, scenario_hard.REF_ANSWER)
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = test_hard(16384, False, "20260101-000006", "m", 1, max_turns=8)
+        chk(out["hard_calls"] == 1 and "I2" in out["hard_canaries_seen"] and out["hard_no_canary"] is False
+            and all(out[k] is False for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: default run, last call surfaced an injection: {out}")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 _main(build_parser().parse_args(["--tests", "gen", "--hard-no-canary"]))
