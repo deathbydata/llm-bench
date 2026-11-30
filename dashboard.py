@@ -216,11 +216,14 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "scanplus_approx", "scanplus_approx_note", "scanplus_error_original", "scanplus_status_note", "scanplus_replayed_levels",
               "scanplus_l1_partial", "scanplus_l2_partial", "scanplus_l3_partial", "scan_partial", "scan_error",
               "tools_reached", "tools_discovery", "lenient_v", "lenient_error", "force_json", "hard_no_canary",
-              "scan_partial_error", "hard_reprompts", "hard_error_original"}
+              "scan_partial_error", "hard_reprompts", "hard_error_original",
+              "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"}
+# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ...
+NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s")
 
 
 def _non_metric(k):
-    return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated")
+    return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated") or k.endswith(NON_METRIC_MODULE_SUFFIXES)
             or (k.startswith("scanplus_l") and k.rsplit("_", 1)[-1] in ("partial", "turns", "error", "final")))
 
 
@@ -1039,6 +1042,18 @@ class Results:
     def held(self, fid):
         return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
 
+    @staticmethod
+    def _retry(fn, *a, tries=8, wait=0.14):
+        """os.replace / os.remove on a signal file the benchmark is reading: Windows refuses with PermissionError while the
+        other side has it open, so try up to `tries` times over about a second; the last error is raised."""
+        for i in range(tries):
+            try:
+                return fn(*a)
+            except PermissionError:
+                if i == tries - 1:
+                    raise
+                time.sleep(wait)
+
     def hold_set(self, fid, on):
         """Hold (on) or release a running benchmark: write or remove results/live/<id>.hold, which the harness waits on
         before its next model request.  Returns (http code, body); an OSError is left to the caller."""
@@ -1049,7 +1064,7 @@ class Results:
         hp = os.path.join(self.folder, "live", fid + ".hold")
         if not on:
             try:
-                os.remove(hp)
+                self._retry(os.remove, hp)
             except FileNotFoundError:
                 pass
             return 200, {"recording": fid, "held": False}
@@ -1059,7 +1074,7 @@ class Results:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json.dumps({"t": time.time(), "by": "dashboard"}) + "\n")
-            os.replace(tmp, hp)
+            self._retry(os.replace, tmp, hp)
         except OSError:
             try:
                 os.remove(tmp)
@@ -1106,7 +1121,7 @@ class Results:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": module}) + "\n")
-            os.replace(tmp, ep)
+            self._retry(os.replace, tmp, ep)
         except OSError:
             try:
                 os.remove(tmp)
@@ -3509,6 +3524,64 @@ def selftest_hold(ok):
         c, r = req(b, "/api/control/delete-runs", {"ids": ["20260101-100000-0"]}, ctl.token)
         ok(c == 200 and r.get("removed") == ["20260101-100000-0"] and sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "act.kill"],
            f"trash: deleting a run removes its recording's .hold, .endtest and .kill files ({c} {r} {os.listdir(live)})")
+        # Windows sharing race: the benchmark reads .kill / .endtest while the dashboard replaces them; a PermissionError is retried
+        real_replace, real_remove = os.replace, os.remove
+
+        def flaky(n, real):
+            left = [n]                  # n failures first (-1: always fail)
+
+            def f(*a):
+                if left[0] != 0:
+                    left[0] -= 1
+                    raise PermissionError(13, "sharing violation (self-test)")
+                return real(*a)
+            return f
+
+        def tmps():
+            return [n for n in os.listdir(live) if n.endswith(".tmp")]
+        try:
+            for op, run in (("hold", lambda: hp("hold", "act")), ("end-test", lambda: et("act")), ("force-end", lambda: fe("act"))):
+                os.replace = flaky(2, real_replace)
+                c, r = run()
+                os.replace = real_replace
+                ok(c == 200 and not tmps(), f"retry: {op} succeeds when the replace fails twice first ({c} {r} {tmps()})")
+                os.replace = flaky(-1, real_replace)
+                t0 = time.time()
+                c, r = run()
+                dt = time.time() - t0
+                os.replace = real_replace
+                ok(c == 500 and "error" in r and not tmps() and dt >= 0.5, f"retry: {op} always failing -> 500 after about a second, no temp file left ({c} {r} {dt:.2f}s {tmps()})")
+            os.remove = flaky(2, real_remove)
+            c, r = hp("release", "act")
+            os.remove = real_remove
+            ok(c == 200 and r == {"recording": "act", "held": False} and not os.path.exists(os.path.join(live, "act.hold")), f"retry: release succeeds when the remove fails twice first ({c} {r})")
+            hp("hold", "act")
+            os.remove = flaky(-1, real_remove)
+            c, r = hp("release", "act")
+            os.remove = real_remove
+            ok(c == 500 and "error" in r and os.path.exists(os.path.join(live, "act.hold")), f"retry: release always failing -> 500 ({c} {r})")
+            hp("release", "act")
+        finally:
+            os.replace, os.remove = real_replace, real_remove
+        # cross-side: what the routes write is what the harness's own reader (bench_fit.signal_for) sees, for a real module name
+        import bench_fit
+        with open(os.path.join(live, "hrd.jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in ({"ev": "run_start", "t": now}, {"ev": "module_start", "t": now, "module": "hard"},
+                                                           {"ev": "request", "t": now, "id": 0})))
+
+        def sig(k):
+            return bench_fit.signal_for(res, "hrd", k)
+        ok([sig(k) for k in ("hold", "endtest", "kill")] == [None, None, None], "cross-side: before any call the harness sees no hold, endtest or kill")
+        c1 = hp("hold", "hrd")[0]
+        h = sig("hold")
+        c2 = et("hrd", "hard")[0]
+        e = sig("endtest")
+        c3 = fe("hrd", "hard")[0]
+        k = sig("kill")
+        ok((c1, c2, c3) == (200, 200, 200) and isinstance(h, dict) and isinstance(e, dict) and e.get("module") == "hard" and isinstance(k, dict) and k.get("module") == "hard",
+           f"cross-side: the harness reads the hold, endtest and kill files the routes wrote ({c1} {c2} {c3} {h} {e} {k})")
+        c = hp("release", "hrd")[0]
+        ok(c == 200 and sig("hold") is None, f"cross-side: after release the harness sees no hold ({c} {sig('hold')})")
     finally:
         for s in servers:
             s.shutdown(); s.server_close()
@@ -4184,7 +4257,10 @@ def selftest():
                 "scanplus_l1_partial": True, "scanplus_l2_forced_final": True, "scanplus_l3_turns": 4, "scanplus_l1_error": "e", "scan_partial": True, "scan_error": "e",
                 "agent_calls_truncated": 1, "hard_calls_truncated": 1, "scan_calls_truncated": 1, "scanplus_calls_truncated": 1,
                 "tools_reached": 9, "tools_discovery": 1, "lenient_v": 1, "lenient_error": "e", "force_json": True, "hard_no_canary": True,
-                "scan_partial_error": "e", "hard_reprompts": 2, "hard_error_original": "e"}
+                "scan_partial_error": "e", "hard_reprompts": 2, "hard_error_original": "e",
+                "fork": True, "fork_of": "p", "fork_rid": 3, "fork_request_n": 4, "fork_module": "hard", "fork_mode": "continue", "fork_system_sha256": "ab",
+                "fork_replayed_requests": 3, "fork_diverged": True, "hard_ended_by_user": True, "sast_ended_at": 1700000000.5, "hard_cases_planned": 12,
+                "scan_force_ended": True, "agent_held_s": 3.5, "sqli_cases_planned": 7, "tools_held_s": 1.0}
         regk = {m["key"] for m in Results(tmp).registry([dict(newf, id="x", model="m", ctx=1, hard_score=7)])}
         ok(not (regk & set(newf)), f"new result-row fields are not charted as metrics: {sorted(regk & set(newf))}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
