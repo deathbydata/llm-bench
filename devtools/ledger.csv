@@ -79,3 +79,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,live-edit,live-beta-controls,page,sonnet,58447,15,ok,"beta, unchecked by user decision"
 2026-12-01,live-edit,run-control-hardening,core,opus,135067,54,ok,two parts incl. fork route; over budget
 2026-12-01,live-edit,live-prompt-fork,page,sonnet,87429,18,ok,syntax only
+2026-12-01,live-edit,run-control-check,check,opus,115369,38,ok,"1 small fault, 4 weaknesses; all breaks caught"
+2026-12-01,hold-fork,scanplus-timeout-diagnosis,check,sonnet,76278,19,ok,read-only; cause not proven

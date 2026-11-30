@@ -2,6 +2,22 @@
 
 Ideas that are agreed in principle but not started. Each entry says what it is, why, the intended design, and what it depends on. When work starts, the entry moves to "In progress" in `CHANGELOG.md` and is removed here when it ships.
 
+## Decouple the benchmark engine from the web application (noted 2026-12-01, not started; plan first)
+
+**Goal.** The benchmark engine (`bench_fit.py`, the test modules, `tune.py`) and the dashboard (`dashboard.py`, `dashboard/`) become two parts with a stated contract between them, so that either can change, be tested, or be replaced without the other. No design or date has been set: the first step is a written plan, agreed before any code moves.
+
+**How they are coupled today.**
+- *Direct imports.* `dashboard.py` imports `bench_fit` (argument validation through `build_parser`, `select_modules`, the remote-endpoint helpers, `check_sampling`, `signal_for`) and also `tune`, `rescan` and `nl2cmd`.
+- *Process control.* The dashboard starts `bench_fit` as a child process and decides success from its exit code and result files.
+- *Shared files.* Both sides read or write `results/calls.jsonl`, the live recordings under `results/live/`, the signal files `.hold`, `.endtest` and `.kill`, `results/forks/`, `history.csv` and `.run-queue.json`.
+- *Shared modules.* `scores.py` and `recorder.py` are used by both.
+
+**Questions the plan must answer.** Which side owns each shared file and its format, and how a format change is versioned; whether argument validation moves behind a command (for example a `--validate` mode that prints a machine-readable verdict) so the dashboard needs no import; where `scores.py` and `recorder.py` belong; how the two parts are tested against each other (the cross-side signal test is the first example); and whether the engine should be usable with no dashboard installed and the dashboard with an engine on another machine.
+
+**Until it is designed.** Both sides prefer a file or command-line contract over a new direct import of the other side's internals, and any new shared file gets one named owner and one reader function.
+
+**Related.** "Evaluate other agent harnesses" below needs the same separation: a recording proxy and scorers that do not care who drives the model are engine parts with a contract, not dashboard features.
+
 ## Evaluate other agent harnesses (noted 2026-11-30, not started)
 
 **Goal.** Run a third-party agent harness (a coding or security agent set up in a sandbox) against our inference endpoint and see how it performs, with the same visibility we have for our own test loops.
