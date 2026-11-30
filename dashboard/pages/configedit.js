@@ -15,7 +15,7 @@
   const NEG = /^-(\d+\.?\d*|\.\d+)$/;
   const CTX_MIN = 512, CTX_MAX = 2000000, QUICK = [8192, 16384, 32768, 65536];
   const SAMP = [['temperature', 'temperature', '0 to 2, often 0 to 1'], ['top_p', 'top_p', '0 to 1'], ['top_k', 'top_k', 'whole number, 0 = off'], ['min_p', 'min_p', '0 to 1'], ['repeat_penalty', 'repeat_penalty', '1 = off, usually 1 to 1.3']];
-  const MANAGED = ['path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'ctx', 'args', 'sampling', 'system_prefix'];
+  const MANAGED = ['path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'mmproj', 'ctx', 'args', 'sampling', 'system_prefix'];
   const HOSTED = 'Hosted endpoints';
   const BLOCKED = "Editing is only possible on the PC that runs the dashboard";
   let KEEP = null;      // unsaved edits kept while the person visits another page
@@ -45,7 +45,7 @@
     const s = e.sampling || {}, samp = {};
     for (const [k] of SAMP) samp[k] = s[k] === undefined || s[k] === null ? '' : String(s[k]);
     const extra = {}; for (const k of Object.keys(e)) if (!MANAGED.includes(k)) extra[k] = e[k];
-    return { name, kind: e.endpoint !== undefined ? 'remote' : 'local', path: e.path || '', endpoint: e.endpoint || '', api_model: e.api_model || '', api_key_env: e.api_key_env || '',
+    return { name, kind: e.endpoint !== undefined ? 'remote' : 'local', path: e.path || '', mmproj: e.mmproj || '', endpoint: e.endpoint || '', api_model: e.api_model || '', api_key_env: e.api_key_env || '',
       max_tokens_field: e.max_tokens_field || '', drop_fields: (e.drop_fields || []).join(', '), ctx: (e.ctx || []).slice(), rows: rowsOf(e.args || []), raw: false, rawText: '', hadArgs: 'args' in e,
       samp, prefix: e.system_prefix || '', extra };
   }
@@ -55,7 +55,7 @@
   const ctxOk = (c) => typeof c === 'number' && Number.isInteger(c) && c >= CTX_MIN && c <= CTX_MAX;
   function toEntry(d) {
     const e = Object.assign({}, d.extra);
-    if (d.kind === 'local') e.path = d.path.trim();
+    if (d.kind === 'local') { e.path = d.path.trim(); if (d.mmproj.trim()) e.mmproj = d.mmproj.trim(); }
     else {
       e.endpoint = d.endpoint.trim(); e.api_model = d.api_model.trim();
       if (d.api_key_env.trim()) e.api_key_env = d.api_key_env.trim();
@@ -76,6 +76,7 @@
     if (d.kind === 'local') { if (!d.path.trim()) err.path = 'A model file path is required.'; }
     else {
       if (!d.endpoint.trim()) err.endpoint = 'An endpoint URL is required.';
+      else if (/^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*@/i.test(d.endpoint.trim())) err.endpoint = "Do not put a user name, password or key in the URL: name the key's environment variable in the field below.";
       if (!d.api_model.trim()) err.api_model = 'The model name sent to the endpoint is required.';
     }
     if (!d.ctx.length) err.ctx = 'Add at least one context size.';
@@ -88,7 +89,7 @@
   function diff(o, c) {       // before/after in plain words
     const out = [], one = (l, a, b) => { if (a !== b) out.push(l + ': ' + (a === '' ? '(empty)' : a) + ' -> ' + (b === '' ? '(empty)' : b)); };
     one('name', o.name, c.name); one('runs on', o.kind === 'local' ? 'local model file' : 'hosted endpoint', c.kind === 'local' ? 'local model file' : 'hosted endpoint');
-    for (const k of ['path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields']) if ((o.kind === c.kind || (k === 'path') === (c.kind === 'local')) && true) one(k, String(o[k]).trim(), String(c[k]).trim());
+    for (const k of ['path', 'mmproj', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields']) if ((o.kind === c.kind || (k === 'path' || k === 'mmproj') === (c.kind === 'local')) && true) one(k, String(o[k]).trim(), String(c[k]).trim());
     if (o.ctx.join(',') !== c.ctx.join(',')) out.push('ctx: ' + o.ctx.join(', ') + ' -> ' + c.ctx.join(', '));
     const ot = curTokens(o), ct = curTokens(c);
     if (ot.join('\n') !== ct.join('\n')) {
@@ -220,7 +221,7 @@
       if (m) {
         d = toDraft(m.name, m.entry); o = clone(d);
         if (mine) {      // re-apply the fields the person changed
-          const fields = ['name', 'kind', 'path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'ctx', 'prefix'];
+          const fields = ['name', 'kind', 'path', 'mmproj', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'ctx', 'prefix'];
           for (const k of fields) if (JSON.stringify(mine[k]) !== JSON.stringify(was[k])) d[k] = mine[k];
           if (curTokens(mine).join('\n') !== curTokens(was).join('\n')) { d.rows = clone(mine.raw ? rowsOf(curTokens(mine)) : mine.rows); d.raw = false; }
           for (const [k] of SAMP) if (mine.samp[k] !== was.samp[k]) d.samp[k] = mine.samp[k];
@@ -244,7 +245,8 @@
       const kindBtn = (v, l) => h('button', { class: 'btn ce-seg', type: 'button', 'data-kind': v, on: { click: () => { d.kind = v; paintKind(); derive(); } } }, l);
       const kb = [kindBtn('local', 'Local model file'), kindBtn('remote', 'Hosted endpoint')];
       const pathIn = text('path', 'mono', 'C:\\models\\name.gguf'), pathSt = h('div', { class: 'ce-hint', 'data-role': 'pathstatus' });
-      const localBox = h('div', {}, field('Model file (path)', 'The GGUF file llama-server loads. A relative path is read from the models folder.', pathIn, 'path'), pathSt);
+      const localBox = h('div', {}, field('Model file (path)', 'The GGUF file llama-server loads. A relative path is read from the models folder.', pathIn, 'path'), pathSt,
+        field('Projector file (mmproj)', 'only for vision models; leave empty otherwise', text('mmproj', 'mono'), 'mmproj'));
       const envSt = h('div', { class: 'ce-hint', 'data-role': 'envstatus' });
       const remoteBox = h('div', {}, field('Endpoint URL', 'The OpenAI-compatible base URL, for example https://api.example.com/v1.', text('endpoint', 'mono'), 'endpoint'),
         field('Model name at the endpoint', 'Sent as "model" in every request.', text('api_model', 'mono'), 'api_model'),

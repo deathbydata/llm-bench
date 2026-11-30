@@ -232,6 +232,24 @@ def main():
         ok(ev("document.querySelectorAll('.ce-backup').length") > nb1, "backups: new backups from rename, duplicate and delete")
         click(BTN("Backups"))
 
+        # ---------------- mmproj survives; credentials in the endpoint
+        etag = get("/api/config-editor")["etag"]
+        probe = post("/api/control/config/save-entry", {"etag": etag, "name": "qm", "entry": {"path": gguf, "mmproj": "proj-a.gguf", "ctx": [4096]}})
+        if "unknown entry key" in json.dumps(probe):
+            print("SKIP mmproj: server does not accept it yet")
+        else:
+            goto(base + "/#tab=configedit", "!!" + item("qm")); pick("qm")
+            ok(val("mmproj") == "proj-a.gguf", "mmproj: field shows the stored value")
+            click("document.querySelector('[data-quick=\"65536\"]')")
+            ok("mmproj" not in ev("document.querySelector('.ce-chglist').innerText"), "mmproj: untouched key not listed as a change")
+            click(BTN("Save"))
+            ok(wait_file(lambda m: 65536 in m["qm"]["ctx"] and m["qm"].get("mmproj") == "proj-a.gguf"), f"mmproj: kept after changing only ctx: {read_models().get('qm')}")
+            setv(Q("mmproj"), "proj-b.gguf"); click(BTN("Save"))
+            ok(wait_file(lambda m: m["qm"].get("mmproj") == "proj-b.gguf"), "mmproj: editing the projector field changes it")
+        pick("hosted"); setv(Q("endpoint"), "https://u:p@host/v1")
+        ok("Do not put a user name, password or key in the URL" in main_text() and not save_enabled(), "endpoint: credentials in the URL show the message and disable Save")
+        setv(Q("endpoint"), "https://api.example.com/v1")
+
         # ---------------- new entry
         click(BTN("New entry"))
         setv(Q("name"), "fresh"); setv(Q("path"), "fresh.gguf")
