@@ -10,40 +10,48 @@
     return { main: tp + (mx ? '/' + mx : ''), sub: f1 === undefined ? '' : 'F1 ' + f1.toFixed(3), sort: tp };
   }
   const COLS = [
-    { id: 'ts', label: 'Time', sort: (r) => r.ts, cell: (r) => h('button', { class: 'link', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)) },
-    { id: 'model', label: 'Model', sort: (r) => r.model, cell: (r) => r.model },
-    { id: 'ctx', label: 'Ctx', num: 1, sort: (r) => r.ctx, cell: (r) => String(r.ctx) },
-    { id: 'mods', label: 'Modules', sort: (r) => modsOf(r).length, cell: (r) => modsOf(r).map((m) => h('span', { class: 'badge', title: modLabel(m) }, m)) },
-    { id: 'total', label: 'Total % (domains)', num: 1, sort: (r) => (r.scores && typeof r.scores.total === 'number' ? r.scores.total : undefined),
+    { id: 'ts', key: 'time', label: 'Started', tip: 'When the run started.', sort: (r) => r.ts, cell: (r) => h('button', { class: 'link', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)) },
+    { id: 'model', key: 'model', label: 'Model', tip: 'The model that was tested.', sort: (r) => r.model, cell: (r) => r.model },
+    { id: 'ctx', key: 'ctx', label: 'Context size', tip: 'The context window, in tokens, the model was loaded with.', num: 1, sort: (r) => r.ctx, cell: (r) => String(r.ctx) },
+    { id: 'mods', key: 'modules', label: 'Tests run', tip: 'Which tests were run in this run.', sort: (r) => modsOf(r).length, cell: (r) => modsOf(r).map((m) => h('span', { class: 'badge', title: modLabel(m) }, m)) },
+    { id: 'total', key: 'total % (domains)', label: 'Total score', tip: 'Overall score as a percentage, averaged over the test areas that were run (the count of areas is shown under it).', num: 1, sort: (r) => (r.scores && typeof r.scores.total === 'number' ? r.scores.total : undefined),
       cell: (r) => (r.scores && typeof r.scores.total === 'number' && r.status === 'ok' ? h('span', { title: B.coverageText(r.scores) }, B.pct1(r.scores.total), h('span', { class: 'sub' }, r.scores.coverage.have.length + '/' + r.scores.coverage.of + ' domains')) : '') },
-    { id: 'time', label: 'Time', num: 1, sort: (r) => num(r, 'run_s'), cell: (r) => h('span', { title: num(r, 'run_s') === undefined ? '' : num(r, 'run_s') + ' s for the whole run (load and every module)' }, B.fmtDur(num(r, 'run_s'))) },
-    { id: 'gen', label: 'Gen tok/s', num: 1, sort: (r) => num(r, 'gen_tps'), cell: (r) => fmt('gen_tps', num(r, 'gen_tps')) },
-    { id: 'pp', label: 'Prefill tok/s 25/50/80 | recall', sort: (r) => num(r, 'pp_80'), cell: (r) => {
+    { id: 'time', key: 'time', label: 'Duration', tip: 'How long the whole run took, including loading the model.', num: 1, sort: (r) => num(r, 'run_s'), cell: (r) => h('span', { title: num(r, 'run_s') === undefined ? '' : num(r, 'run_s') + ' s for the whole run (load and every module)' }, B.fmtDur(num(r, 'run_s'))) },
+    { id: 'gen', key: 'gen tok/s', label: 'Generation speed (tok/s)', tip: 'How many tokens per second the model writes.', num: 1, sort: (r) => num(r, 'gen_tps'), cell: (r) => fmt('gen_tps', num(r, 'gen_tps')) },
+    { id: 'pp', key: 'prefill tok/s 25/50/80 | recall', label: 'Prompt speed (tok/s) and recall', tip: 'Tokens per second when reading a prompt filled to 25%, 50% and 80% of the context, and whether the model recalled a planted fact at each size (Y or N).', sort: (r) => num(r, 'pp_80'), cell: (r) => {
       const ks = ['25', '50', '80']; const have = ks.filter((k) => num(r, 'pp_' + k) !== undefined || num(r, 'recall_' + k) !== undefined);
       if (!have.length) return '';
       const pps = ks.map((k) => num(r, 'pp_' + k) === undefined ? '-' : fmt('pp_' + k, num(r, 'pp_' + k))).join(' / ');
       const rec = ks.map((k) => num(r, 'recall_' + k) === undefined ? '-' : (num(r, 'recall_' + k) ? 'Y' : 'N')).join('');
       return [pps, h('span', { class: 'sub' }, 'recall ' + rec)];
     } },
-    { id: 'tools', label: 'Tools /10', num: 1, sort: (r) => num(r, 'tools_ok'), cell: (r) => num(r, 'tools_ok') === undefined ? '' : num(r, 'tools_ok') + '/' + (r.tools_total || 10) },
-    { id: 'agent', label: 'Agent /4', num: 1, sort: (r) => num(r, 'agent_score'), cell: (r) => num(r, 'agent_score') === undefined ? '' : num(r, 'agent_score') + '/4' },
-    { id: 'hard', label: 'Hard /10 (flags /11)', num: 1, sort: (r) => num(r, 'hard_score'), cell: (r) => {
+    { id: 'tools', key: 'tools /10', label: 'Tool calling (of 10)', tip: 'How many of 10 tool-calling tasks the model got right.', num: 1, sort: (r) => num(r, 'tools_ok'), cell: (r) => num(r, 'tools_ok') === undefined ? '' : num(r, 'tools_ok') + '/' + (r.tools_total || 10) },
+    { id: 'agent', key: 'agent /4', label: 'Agent investigation (of 4)', tip: 'Score out of 4 for the multi-step agent investigation test.', num: 1, sort: (r) => num(r, 'agent_score'), cell: (r) => num(r, 'agent_score') === undefined ? '' : num(r, 'agent_score') + '/4' },
+    { id: 'hard', key: 'hard /10 (flags /11)', label: 'Hard incident (of 10)', tip: 'Score out of 10 for the hard incident-analysis test; below it, how many of the 11 planted findings the model reported.', num: 1, sort: (r) => num(r, 'hard_score'), cell: (r) => {
       if (num(r, 'hard_score') === undefined) return '';
       const f = num(r, 'hard_flags_seen');
       return [num(r, 'hard_score') + '/10', f === undefined ? null : h('span', { class: 'sub' }, 'flags ' + f + '/11')];
     } },
-    ...['sast', 'sqli', 'xss'].map((m) => ({ id: m, label: m.toUpperCase() === 'SQLI' ? 'SQLi TP, F1' : m.toUpperCase() + ' TP, F1', num: 1,
+    ...['sast', 'sqli', 'xss'].map((m) => ({ id: m, key: m + ' tp, f1', label: { sast: 'Code review: general', sqli: 'Code review: SQL injection', xss: 'Code review: XSS' }[m], tip: 'Real flaws found (true positives out of the planted ones), with the F1 score (0 to 1, higher is better) below.', num: 1,
       sort: (r) => { const x = ratio(r, m); return x ? x.sort : undefined; },
       cell: (r) => { const x = ratio(r, m); return x ? [x.main, h('span', { class: 'sub' }, x.sub)] : ''; } })),
-    { id: 'scan', label: 'Scan found', num: 1, sort: (r) => num(r, 'scan_found'), cell: (r) => num(r, 'scan_found') === undefined ? '' : num(r, 'scan_found') + '/' + (num(r, 'scan_total') || 7) },
-    { id: 'scanplus', label: 'Scan+ found', num: 1, sort: (r) => num(r, 'scanplus_found'), cell: (r) => {
+    { id: 'scan', key: 'scan found', label: 'Web scan (found)', tip: 'Vulnerabilities found in the web scan test, out of the total planted.', num: 1, sort: (r) => num(r, 'scan_found'), cell: (r) => num(r, 'scan_found') === undefined ? '' : num(r, 'scan_found') + '/' + (num(r, 'scan_total') || 7) },
+    { id: 'scanplus', key: 'scan+ found', label: 'OWASP scan (found)', tip: 'Vulnerabilities found in the OWASP scan test, out of the total planted; hover a cell for per-level counts and false positives.', num: 1, sort: (r) => num(r, 'scanplus_found'), cell: (r) => {
       if (num(r, 'scanplus_found') === undefined) return '';
       const lv = [1, 2, 3].filter((n) => num(r, 'scanplus_l' + n + '_found') !== undefined).map((n) => 'L' + n + ' ' + num(r, 'scanplus_l' + n + '_found'));
       const fp = num(r, 'scanplus_false_pos');
       return h('span', { title: lv.concat(fp === undefined ? [] : ['false positives ' + fp]).join(', ') }, num(r, 'scanplus_found') + '/' + (num(r, 'scanplus_total') ?? '?'));
     } },
-    { id: 'status', label: 'Status', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => [r.status === 'ok' ? null : statusBadge(r), ...rowBadges(r), r.status === 'ok' ? null : r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
+    { id: 'status', key: 'status', label: 'Status', tip: 'Whether the run finished, failed or was cancelled.', sort: (r) => r.status === 'ok' ? 0 : 1, cell: (r) => [r.status === 'ok' ? null : statusBadge(r), ...rowBadges(r), r.status === 'ok' ? null : r.status === 'error' ? h('span', { class: 'sub' }, trunc(r.error, 70)) : null] },
   ];
+
+  const keyed = (th, k) => { th.setAttribute('data-col', k); return th; };
+  function resetView() {
+    S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: false }; S.sel = []; S.rs = 'ts'; S.rd = 'desc'; S.note = ''; asking = false;
+    try { for (const k of Object.keys(localStorage)) if (k.indexOf('tbl:runs|runs|') === 0) localStorage.removeItem(k); } catch (e) { /* ignore */ }
+    update(); B.saveHash();
+    for (const w of document.querySelectorAll('#main .tablewrap')) w.scrollLeft = 0;
+  }
 
   function filterRows() {
     const f = S.f;
@@ -125,6 +133,7 @@
       h('label', {}, 'To', h('input', { type: 'date', value: S.f.to, on: { change: (e) => { S.f.to = e.target.value; update(); } } })),
       h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: S.f.hide, on: { change: (e) => { S.f.hide = e.target.checked; update(); } } }), 'hide errors/cancelled'),
       h('button', { class: 'btn', type: 'button', on: { click: () => { S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: false }; update(); } } }, 'Clear filters'),
+      h('button', { class: 'btn', type: 'button', title: 'Reset this page: default column order and widths, default sort (newest first), no filters, no ticked runs, scrolled back to the left. Runs are not changed.', on: { click: resetView } }, 'Reset view'),
       h('span', { class: 'spacer' }),
       h('span', { class: 'meta' }, S.sel.length + ' selected'),
       h('button', { class: 'btn', type: 'button', disabled: !S.sel.length, on: { click: () => { S.sel = []; update(); } } }, 'Clear selection'),
@@ -143,12 +152,12 @@
       h('button', { class: 'btn', type: 'button', on: { click: () => { asking = false; update(); } } }, 'Cancel')) : null;
     const col = COLS.find((c) => c.id === S.rs) || COLS[0];
     rows.sort((a, b) => cmp(col.sort(a), col.sort(b), S.rd) || cmp(a.ts, b.ts, 'desc'));
-    const head = h('tr', {}, h('th', {}, 'Cmp'), COLS.map((c) => h('th', {
-      class: 'sortable' + (c.num ? ' num' : ''), tabindex: 0, scope: 'col', title: 'Sort by ' + c.label,
+    const head = h('tr', {}, h('th', {}, 'Cmp'), COLS.map((c) => keyed(h('th', {
+      class: 'sortable wrap' + (c.num ? ' num' : ''), tabindex: 0, scope: 'col', title: c.tip + ' Click to sort.',
       'aria-label': 'Sort by ' + c.label,
       on: { click: () => { if (S.rs === c.id) S.rd = S.rd === 'asc' ? 'desc' : 'asc'; else { S.rs = c.id; S.rd = 'desc'; } update(); },
         keydown: (e) => { if (e.key === 'Enter') e.target.click(); } } },
-      c.label + (S.rs === c.id ? (S.rd === 'asc' ? ' ▲' : ' ▼') : ''))));
+      c.label + (S.rs === c.id ? (S.rd === 'asc' ? ' ▲' : ' ▼') : '')), c.key)));
     const body = rows.map((r) => {
       const on = S.sel.includes(r.id);
       return h('tr', { class: (r.status !== 'ok' ? r.status : '') + (on ? ' sel' : '') },
@@ -161,7 +170,7 @@
     const missing = ['hard', 'sast', 'sqli', 'xss', 'scan'].filter((m) => !S.rows.some((r) => modsOf(r).includes(m)));
     return h('div', {}, tb, tb2, confirm,
       S.note ? h('div', { class: 'note' }, S.note) : null, trashOpen ? trashPanel() : null,
-      rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'runs' }, h('thead', {}, head), h('tbody', {}, body)))
+      rows.length ? h('div', { class: 'tablewrap runs-wrap' }, h('table', { class: 'runs' }, h('thead', {}, head), h('tbody', {}, body)))
         : emptyState('No rows match the filters.'),
       h('p', { class: 'note' }, rows.length + ' of ' + S.rows.length + ' rows. Blank cells mean the module was not run.'),
       missing.length ? h('p', { class: 'note' }, 'No results yet for: ' + missing.map((m) => m + ' (' + hintFor(m) + ')').join('; ')) : null);

@@ -159,15 +159,15 @@ def main():
     RUNS = base + "/#tab=runs"
     loaded = "document.querySelectorAll('#main table tbody tr').length >= 3 && document.querySelectorAll('#main table .col-grip').length >= 3"
     ok(goto(RUNS, loaded), "runs page loads with grips")
-    # Scan+ found column exists and sorts; the two "Time" columns resize independently
+    # OWASP scan (found) column exists and sorts; the two "Time" columns resize independently
     hh = heads()
-    ok("Scan+ found" in hh and hh.count("Time") == 2, f"Scan+ found header present, two Time columns ({hh})")
-    ok(ev(f"{HEAD}[{hh.index('Scan+ found')}].classList.contains('sortable')"), "Scan+ found is sortable")
-    i1 = hh.index("Time"); i2 = hh.index("Time", i1 + 1)
+    ok("OWASP scan (found)" in hh and hh.count("Started") == 1 and hh.count("Duration") == 1, f"OWASP scan (found) header present, Started and Duration columns ({hh})")
+    ok(ev(f"{HEAD}[{hh.index('OWASP scan (found)')}].classList.contains('sortable')"), "OWASP scan (found) is sortable")
+    i1 = hh.index("Started"); i2 = hh.index("Duration")
     wa = widths(); gt = grip_box(i1)
     drag(gt[0] + 4, gt[1] + gt[3] / 2, gt[0] + 44, gt[1] + gt[3] / 2)
     wb = widths()
-    ok(wb[i1] >= wa[i1] + 30 and wb[i2] == wa[i2], f"two Time columns resize independently ({wa[i1]}->{wb[i1]}, {wa[i2]}->{wb[i2]})")
+    ok(wb[i1] >= wa[i1] + 30 and wb[i2] == wa[i2], f"Started and Duration columns resize independently ({wa[i1]}->{wb[i1]}, {wa[i2]}->{wb[i2]})")
     ev("localStorage.clear()")
     goto(RUNS, loaded)
     h0, w0 = heads(), widths()
@@ -196,11 +196,6 @@ def main():
     ok(sortmark() == sort0, "3b move does not change the sort")
     goto(RUNS, loaded)
     ok(heads() == want, "2 order survives reload")
-    # 3. plain click on a sortable header sorts
-    t3 = th_box(4)
-    before = sortmark()
-    click(t3[0] + 10, t3[1] + t3[3] / 2)
-    ok(sortmark() != before and sortmark() != "", f"3c plain click still sorts ({before!r} -> {sortmark()!r})")
     # 7. rebuild keeps layout, one grip per header
     ev("location.hash = '#tab=board'"); time.sleep(0.8); ev("location.hash = '#tab=runs'"); until(loaded); time.sleep(0.6)
     ok(heads() == want and ev(f"{HEAD}.every((c) => c.querySelectorAll('.col-grip').length === 1)") and abs(widths()[want.index(h0[3])] - w1[3]) <= 1,
@@ -212,6 +207,15 @@ def main():
     ks = keys()
     ok(len(ks) == 2 and ks[0] != ks[1], f"8 different tables use different keys: {ks}")
     ev("location.hash = '#tab=runs'"); until(loaded); time.sleep(0.5)
+    # reset view: the Runs page's own button restores default order and widths after a resize and a reorder
+    ok(ev("(() => { const b = [...document.querySelectorAll('#main button')].find((x) => x.textContent === 'Reset view'); if (!b) return false; b.click(); return true; })()"), "R Reset view button exists")
+    time.sleep(0.8)
+    ok(heads() == h0 and all(abs(a - b) <= 1 for a, b in zip(widths(), w0)), f"R Reset view restores default order and widths ({heads() == h0})")
+    # 3. plain click on a sortable header sorts
+    t3 = th_box(4)
+    before = sortmark()
+    click(t3[0] + 10, t3[1] + t3[3] / 2)
+    ok(sortmark() != before and sortmark() != "", f"3c plain click still sorts ({before!r} -> {sortmark()!r})")
     # 4. reset link
     ev("localStorage.clear()")
     goto(RUNS, loaded)

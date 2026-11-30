@@ -437,7 +437,7 @@
     const dyn = t.classList.contains('dyn-cols'), canMove = !dyn && t.tHead.rows.length === 1 && ![...hr.cells].some((c) => c.colSpan > 1);
     const seen = new Map();
     const keyOf = (th, i) => { if (dyn) return 'c' + i;
-      let k = ((th.firstChild && th.firstChild.nodeType === 3 ? th.firstChild.textContent : th.textContent) || '').replace(/[\u25B2\u25BC*]/g, '').trim().toLowerCase().slice(0, 60) || 'col' + i;
+      let k = (th.getAttribute('data-col') || (th.firstChild && th.firstChild.nodeType === 3 ? th.firstChild.textContent : th.textContent)).replace(/[\u25B2\u25BC*]/g, '').trim().toLowerCase().slice(0, 60) || 'col' + i;
       seen.set(k, (seen.get(k) || 0) + 1); return seen.get(k) > 1 ? k + '#' + seen.get(k) : k; };
     const orig = [...hr.cells].map(keyOf);
     let cur = orig.slice();
