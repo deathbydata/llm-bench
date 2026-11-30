@@ -24,6 +24,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Long pages draw in batches as you scroll (runs, finished queue items, leaderboard, test grid, scorecards, request lists, documents, changelog, long transcripts), with a "Showing N of M" line and "Show all".
+
 - Runs page: a "Reset view" button (default columns, sort, filters and selection, scrolled left), plain-language column names with explanatory tooltips, and the table now scrolls inside a bounded box so its horizontal scrollbar is always visible.
 
 ### Fixed

@@ -56,10 +56,11 @@
     if (st.tsort === 'failed') rows.sort((a, b) => a.rate - b.rate || a.i - b.i);
     if (st.tsort === 'differ') rows.sort((a, b) => (b.differ ? 1 : 0) - (a.differ ? 1 : 0) || a.i - b.i);
     const sources = [...new Set(withData.map((r) => data(r).source).filter(Boolean))], extra = [...new Set(withData.map((r) => data(r).note).filter(Boolean))];
-    const grid = order.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'testgrid dyn-cols' }, h('thead', {}, h('tr', {}, h('th', {}, 'Case'), h('th', { class: 'num' }, 'Pass rate'), cols.map((col) => h('th', { class: 'wrap' }, col.head)))),
-      h('tbody', {}, rows.map((row) => h('tr', {}, h('td', { class: 'wrap', title: row.id }, label.get(row.id)),
+    const gBody = h('tbody', {}), gLz = B.lazyRows(gBody, rows, (row) => h('tr', {}, h('td', { class: 'wrap', title: row.id }, label.get(row.id)),
         h('td', { class: 'num', title: row.np + ' passed' + (row.pp ? ', ' + row.pp + ' partial' : '') + ' of ' + row.n + ' runs with data' }, row.n ? Math.round(row.rate * 100) + '%' : '', h('span', { class: 'sub' }, row.np + '/' + row.n + (row.pp ? ' (+' + row.pp + ' partial)' : ''))),
-        row.cells.map((x) => h('td', { class: 'tc tc-' + x.kind, title: x.title }, h('button', { class: 'link', type: 'button', 'aria-label': x.title + ' - open run detail', on: { click: () => go('detail', { run: x.run.id }) } }, x.text))))))))
+        row.cells.map((x) => h('td', { class: 'tc tc-' + x.kind, title: x.title }, h('button', { class: 'link', type: 'button', 'aria-label': x.title + ' - open run detail', on: { click: () => go('detail', { run: x.run.id }) } }, x.text)))), { batch: 60 });
+    const grid = order.length ? h('div', {}, h('div', { class: 'tablewrap' }, h('table', { class: 'testgrid dyn-cols' }, h('thead', {}, h('tr', {}, h('th', {}, 'Case'), h('th', { class: 'num' }, 'Pass rate'), cols.map((col) => h('th', { class: 'wrap' }, col.head)))),
+      gBody)), gLz.foot)
       : B.emptyState('No per-case data recorded for ' + (runs.length === 1 ? 'this run' : 'any of these ' + runs.length + ' runs') + ' of ' + modLabel(st.tm) + '.' + (without.length ? ' Reason: ' + (data(without[0]).note || '') : ''));
     return h('div', {}, tb,
       h('p', { class: 'note' }, modLabel(st.tm) + ': ' + order.length + ' cases, ' + withData.length + ' of ' + runs.length + ' runs with per-case data' + (all.length > runs.length ? ' (showing the newest ' + runs.length + ' of ' + all.length + ')' : '') +

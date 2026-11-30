@@ -145,17 +145,23 @@
       while (k0 > 0 && !(m.reqs[k0].req.module === q.module && (m.reqs[k0].req.new_messages || []).length === m.reqs[k0].req.n_messages)) k0--;
       const out = []; for (let k = k0; k <= i; k++) if (m.reqs[k].req.module === q.module) out.push(...(m.reqs[k].req.new_messages || [])); return out;
     }
+    let reqLz = null;
     function requestList(active) {
-      const wrap = h('div', {}), groups = new Map();
+      const wrap = h('div', {}), groups = new Map(), flat = []; let at = 0;
       m.reqs.forEach((r, k) => { if (!groups.has(r.req.module)) groups.set(r.req.module, []); groups.get(r.req.module).push([r, k]); });
       for (const [mod, items] of groups) {
-        wrap.appendChild(h('div', { class: 'label', title: mod }, mod + ' (' + items.length + ')'));
-        for (const [r, k] of items) {
-          const [ok, near] = outcome(scoreFor(m, r));
-          wrap.appendChild(h('button', { class: 'reqitem', type: 'button', 'aria-current': k === active ? 'true' : false, on: { click: () => select(r.req.id) } },
-            h('span', { class: 'mk' }, mark(ok, near)), h('span', {}, r.req.label)));
-        }
+        flat.push({ head: mod, n: items.length });
+        for (const [r, k] of items) { if (k === active) at = flat.length; flat.push({ r, k }); }
       }
+      const draw = (x) => {
+        if (x.head !== undefined) return h('div', { class: 'label', title: x.head }, x.head + ' (' + x.n + ')');
+        const [ok, near] = outcome(scoreFor(m, x.r));
+        return h('button', { class: 'reqitem', type: 'button', 'aria-current': x.k === active ? 'true' : false, on: { click: () => select(x.r.req.id) } },
+          h('span', { class: 'mk' }, mark(ok, near)), h('span', {}, x.r.req.label));
+      };
+      if (reqLz) reqLz.destroy();
+      reqLz = B.lazyRows(wrap, flat, draw, { batch: 80, key: 'inspect-req' });      // thousands of requests draw in batches; the current one is always drawn
+      reqLz.ensure(at);
       return wrap;
     }
     function copy(btn) {

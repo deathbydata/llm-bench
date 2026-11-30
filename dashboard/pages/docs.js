@@ -32,10 +32,16 @@
     if (B.S.doc === name && B.S.tab === 'docs') { scrollToAnchor(pendingAnchor); pendingAnchor = ''; return; }
     B.go('docs', { doc: name });
   }
+  let curDoc = null;      // the rendered document on screen: its lazy list and the index of each block that has an id
   function scrollToAnchor(a) {
     if (!a) return;
     let id = a; try { id = decodeURIComponent(a); } catch (e) { /* keep raw */ }
-    const el = document.getElementById('d-' + id.toLowerCase()) || document.getElementById('d-' + id);
+    const find = () => document.getElementById('d-' + id.toLowerCase()) || document.getElementById('d-' + id);
+    let el = find();
+    if (!el && curDoc) {       // the target block may not be drawn yet: draw up to it first
+      const i = curDoc.idx.has('d-' + id.toLowerCase()) ? curDoc.idx.get('d-' + id.toLowerCase()) : curDoc.idx.get('d-' + id);
+      if (i !== undefined) { curDoc.lz.ensure(i); el = find(); }
+    }
     if (el) el.scrollIntoView({ block: 'start' });
   }
   function link(text, href, ctx) {
@@ -175,8 +181,11 @@
   }
   function render(text, file) {
     const ctx = { file, ids: new Set(), toc: [] };
-    const root = h('div', { class: 'docs-md' });
-    blocks(text.replace(/\r\n?/g, '\n').split('\n'), ctx, root);
+    const root = h('div', { class: 'docs-md' }), nodes = [];
+    blocks(text.replace(/\r\n?/g, '\n').split('\n'), ctx, { appendChild: (n) => nodes.push(n) });
+    const idx = new Map(); nodes.forEach((n, i) => { if (n.id) idx.set(n.id, i); else if (n.querySelectorAll) for (const e of n.querySelectorAll('[id]')) if (!idx.has(e.id)) idx.set(e.id, i); });
+    const lz = B.lazyRows(root, nodes, (n) => n, { batch: 40 });
+    curDoc = { lz, idx };
     if (ctx.toc.length > 1) {
       const toc = h('details', { class: 'docs-toc', open: true }, h('summary', {}, 'On this page'),
         h('ul', {}, ctx.toc.map((t) => h('li', {}, (() => {

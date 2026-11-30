@@ -183,6 +183,7 @@
       });
       waiting.replaceChildren(h('div', { class: 'label' }, 'waiting'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('#', 'Models', 'Ctx', 'Tests', 'Flags', 'Note', 'Limit (min)', 'RAM (GB)', 'Added by', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing waiting'), (q.items || []).length ? '' : h('div', { class: 'dim' }, 'Nothing queued. Add an item below or use Add to queue on the Launch page.'));
     }
+    let finLz = null;
     function paintFinished() {
       const fs = (q.items || []).filter((i) => FINISHED.includes(i.state)).sort((a, b) => (b.ended_t || b.added_t || 0) - (a.ended_t || a.added_t || 0));
       const keep = q.settings && q.settings.keep_finished;
@@ -193,7 +194,7 @@
         if (!l.length) return it.state === 'cancelled' ? 'cancelled by request' : (it.args ? '' : HIDDEN);
         return l;
       };
-      const rows = fs.map((it) => {
+      const rowFor = (it) => {
         const a = argCell(it), f = it.call_id ? live.find((x) => x.call_id === it.call_id) : null;
         const open = f ? h('button', { class: 'link', type: 'button', title: f.id, on: { click: () => go('live', { lf: f.id }) } }, 'open')
           : (() => { const b = h('button', { class: 'link', type: 'button', title: 'no recording for this run' }, 'open'); b.disabled = true; return b; })();
@@ -203,8 +204,10 @@
           h('td', {}, it.argv ? h('code', { title: it.argv.join(' ') }, argText(it.argv)) : h('span', { class: 'dim' }, HIDDEN)),
           h('td', {}, it.call_id ? open : '-'), h('td', { class: 'qres' }, resultCell(it)),
           h('td', {}, btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link')));
-      });
-      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Ended', 'Duration', 'Attempts', 'Note', 'Command', 'Run', 'Result', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing finished yet'),
+      };
+      if (finLz) finLz.destroy();
+      const fbody = h('tbody', {}), rows = fs; finLz = B.lazyRows(fbody, fs, rowFor, { batch: 60, key: 'queue-finished' });
+      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Ended', 'Duration', 'Attempts', 'Note', 'Command', 'Run', 'Result', ''), fbody), finLz.foot) : h('div', { class: 'dim' }, 'nothing finished yet'),
         keep ? h('div', { class: 'dim qcap' }, 'showing the last ' + keep + '; older items are dropped') : '');
     }
     function paint(force) {

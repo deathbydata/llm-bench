@@ -316,6 +316,10 @@
       return el;
     }
     // request cards survive repaints (keyed by request id) so expanded text, selection and scroll are not lost every poll
+    // older requests: the feed shows the newest MAX_CARDS cards and MAX_ROWS rows; scrolling down (or the button) lifts that cap by 40 each time
+    let extra = 0, moreNE = null;
+    const moreEl = h('div', { class: 'lazy-foot' }, h('span', { class: 'dim' }, 'Older requests are not drawn yet. '), h('button', { class: 'link', type: 'button', on: { click: () => { extra += 400; refresh(); } } }, 'Show all'));
+    B.onLeave(() => { if (moreNE) moreNE.stop(); moreNE = null; });
     let cards = new Map(), cardsFor = null, emptyEl = null, painted = false, wasActive = null;
     feedId = () => feed.id;
     const feed = liveFeed(() => S.lf, (f, changed) => {
@@ -395,7 +399,7 @@
     }
     function paint(f) {
       const n = f.events.length;
-      if (f.id !== curId) { curId = f.id; follow = true; stopPlay(); mkSig = ''; }
+      if (f.id !== curId) { curId = f.id; extra = 0; follow = true; stopPlay(); mkSig = ''; }
       reindex(f);
       if (follow || P > n - 1) { P = n - 1; follow = true; }
       const m = derive(follow ? f.events : f.events.slice(0, P + 1)), st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
@@ -448,7 +452,7 @@
       for (const e of m.scores) { const sc = byMod.get(e.module); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
       for (const e of m.problems.concat(m.finals).sort((a, b) => (a.t || 0) - (b.t || 0))) { const sc = byMod.get(e.module); if (sc) sc.probs.push(e); }
       const secs = [...byMod.values()], started = secs.filter((q) => q.x.t0 !== undefined).sort((a, b) => b.x.t0 - a.x.t0), waiting = secs.filter((q) => q.x.t0 === undefined);
-      let budgetC = MAX_CARDS, budgetR = MAX_ROWS;
+      let budgetC = MAX_CARDS + extra, budgetR = MAX_ROWS + extra, cut = false;
       for (const q of started.concat(waiting)) {
         const x = q.x, one = ONE_SHOT.includes(x.name), ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', hs = feedSec(x.name);
         const done = Math.max(x.n || 0, q.nsc), tot = typeof x.total === 'number' ? x.total : null;
@@ -462,11 +466,11 @@
         for (let i = q.ids.length - 1; i >= 0; i--) {
           const id = q.ids[i];
           if (one) {
-            if (budgetR-- <= 0) break;
+            if (budgetR-- <= 0) { cut = true; break; }
             els.push(rowFor(m, id, q.scores.get(m.reqs.get(id).req.label), openRows.has(id)));
             if (openRows.has(id)) { const c = cardFor(id); els.push(c.strip.el, c.el); }
           } else {
-            if (budgetC-- <= 0) break;
+            if (budgetC-- <= 0) { cut = true; break; }
             const c = cardFor(id);
             els.push(c.strip.el, c.el);
           }
@@ -474,8 +478,11 @@
         }
       }
       cards = keep;
+      if (cut && !follow && lastId !== undefined && !cards.has(lastId) && !ONE_SHOT.includes(m.reqs.get(lastId).req.module || '') && extra < 100000) { extra += 100; return paint(f); }      // playback is at an older request: draw down to it
+      if (cut) els.push(moreEl);
       if (!els.length) { if (!emptyEl) emptyEl = emptyState('Waiting for the first request...'); els.push(emptyEl); }
       if (els.length !== conv.children.length || els.some((e, i) => e !== conv.children[i])) conv.replaceChildren(...els);
+      if (cut && !moreNE) moreNE = B.nearEnd(moreEl, () => { extra += 40; refresh(); if (moreNE) moreNE.again(); });
       const curC = !follow && lastId !== undefined ? cards.get(lastId) : null;
       if (curEl && (!curC || curEl !== curC.el)) curEl.classList.remove('pb-cur');
       curEl = curC ? curC.el : null;

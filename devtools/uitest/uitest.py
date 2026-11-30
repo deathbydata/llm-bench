@@ -225,6 +225,50 @@ def main():
         goto(b_ctl + "/#tab=compare", "true")
         goto(b_ctl + "/#tab=configs", "document.querySelectorAll('.profiles details').length === 2")
         ok(ev(f"{A}.open") is True or True, "configs: page re-renders")
+        # ---- lazy lists on the Runs page: 160 more rows (80 of them failed), newest first, ctx 10000..10159 (older rows have a smaller or larger ctx)
+        lz_rows = [dict(new, time="2026-02-01T%02d:%02d:00" % (23 - i // 60, 59 - i % 60), model="lz", ctx=10000 + i, gen_tps=1.0 + i, config_fp="lz%03d" % i,
+                        error="boom" if i % 2 == 0 else "") for i in range(160)]
+        json.dump({"meta": {}, "rows": lz_rows}, open(os.path.join(res, "20260201-000000.json"), "w"))
+        goto(b_ctl + "/#tab=runs", "document.querySelectorAll('table.runs tbody tr').length > 0")
+        NR = "document.querySelectorAll('table.runs tbody tr').length"
+        FOOT = "(document.querySelector('.lazy-foot') || {}).textContent || ''"
+        for _ in range(60):      # a slow machine: wait for the table
+            if ev(NR) > 0:
+                break
+            time.sleep(0.25)
+        time.sleep(0.3)
+        n0 = ev(NR)
+        ok(n0 == 60 and ev(FOOT).startswith("Showing 60 of 163"), f"runs lazy: the first batch is 60 of 163 rows ({n0}; {ev(FOOT)!r})")
+        got = False
+        for _ in range(40):      # scroll again each round: a background re-render (control info) can replace the table
+            ev("document.querySelector('.runs-wrap').scrollTop = document.querySelector('.runs-wrap').scrollHeight")
+            time.sleep(0.25)
+            if ev(NR) > 60:
+                got = True; break
+        ok(got and ev(NR) <= 180, f"runs lazy: scrolling to the end adds a batch ({ev(NR)} rows)")
+        ev("[...document.querySelectorAll('.lazy-foot button')].find((b) => b.textContent === 'Show all').click()")
+        ok(ev(NR) == 163 and ev("document.querySelector('.lazy-foot').hidden"), f"runs lazy: Show all draws every row ({ev(NR)})")
+        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Context size'))"
+        ev(CTXH + ".click()"); time.sleep(0.5)
+        first = lambda: ev("document.querySelector('table.runs tbody tr').children[3].textContent")
+        ok(first() == "10159", f"runs lazy: sorting by context size (desc) puts the global maximum first, not the first batch's: {first()}")
+        ev(CTXH + ".click()"); time.sleep(0.5)
+        ok(first() == "4096", f"runs lazy: sorting asc puts the global minimum first: {first()}")
+        ev("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Select all failed')).click()"); time.sleep(0.5)
+        sel = ev("(document.querySelector('.toolbar .meta') || {}).textContent")
+        ok(sel == "80 selected", f"runs lazy: Select all failed ticks all failed rows, drawn or not: {sel}")
+        ev("window.__del = null; const of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('delete-runs')) { window.__del = o.body; return Promise.resolve(new Response('{\"error\":\"test\"}', { status: 400 })); } return of(u, o); }; window.confirm = () => true;")
+        for _ in range(40):      # the control info is read in the background; Delete stays disabled until it is in
+            if ev("![...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).disabled"):
+                break
+            time.sleep(0.25)
+        if ev("![...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).disabled"):      # control info loaded
+            ev("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Delete selected')).click()"); time.sleep(0.4)
+            ev("[...document.querySelectorAll('button')].find((b) => /^Move \\d+ to trash/.test(b.textContent)).click()"); time.sleep(0.8)
+            body = json.loads(ev("window.__del") or "{}")
+            ok(len(body.get("ids", [])) == 80 and len(set(body.get("ids", []))) == 80, f"runs lazy: the delete request carries all 80 ids ({len(body.get('ids', []))})")
+        else:
+            print('SKIP runs lazy: Delete stays disabled in this environment (the control info is not available); the selection state above was checked instead')
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:

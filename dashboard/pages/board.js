@@ -48,7 +48,7 @@
       const head = h('tr', {}, ['Rank', st.unit === 'run' ? 'Run' : 'Model and configuration', speed ? 'tok/s' : isCase ? 'Pass rate %' : 'Score %', 'Runs', 'Range'].map((x, i) => h('th', { class: i === 0 || i > 1 ? 'num' : '' }, x)),
         h('th', { class: 'num opt o-time', title: 'time to test' }, 'TTT'), h('th', { class: 'num opt o-turns' }, 'Turns'), h('th', { class: 'num opt o-tokens' }, 'Gen tok'), h('th', { class: 'num opt o-tokens', title: 'prompt tokens processed, summed over the requests' }, 'Processed tok'));
       const top = Math.max(...g.entries.map((e) => e.score), speed ? 1 : 100);
-      const rows = g.entries.map((e) => { const s = e.stats || {}; const f = h('div', { class: 'pm-fill' }); f.style.width = Math.max(0, Math.min(100, e.score / top * 100)).toFixed(1) + '%';
+      const rowFor = (e) => { const s = e.stats || {}; const f = h('div', { class: 'pm-fill' }); f.style.width = Math.max(0, Math.min(100, e.score / top * 100)).toFixed(1) + '%';
         return h('tr', { class: e.rank === 1 ? 'first' : '' }, h('td', { class: 'rank' }, String(e.rank), e.tied ? h('span', { class: 'tie' }, 'tie') : null),
           h('td', { class: 'wrap' }, h('button', { class: 'link', type: 'button', title: st.unit === 'run' ? 'open this run' : 'open its scorecard on the Model performance page',
             on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
@@ -59,8 +59,9 @@
           h('td', { class: 'num' }, h('span', { class: 'lb-n' }, String(e.n)), e.single && st.unit !== 'run' ? h('span', { class: 'badge warn', title: 'a single run: no idea of its spread' }, 'SINGLE RUN') : null),
           h('td', { class: 'num' }, e.n > 1 && !isCase ? p1(e.min) + ' - ' + p1(e.max) : ''),
           h('td', { class: 'num opt o-time' }, s.seconds ? fmtDur(s.seconds.mean) : ''), h('td', { class: 'num opt o-turns' }, s.turns ? String(Math.round(s.turns.mean)) : ''),
-          h('td', { class: 'num opt o-tokens' }, s.gen_tokens ? kfmt(s.gen_tokens.mean) : ''), h('td', { class: 'num opt o-tokens' }, s.prompt_tokens ? kfmt(s.prompt_tokens.mean) : '')); });
-      return h('div', { class: 'tablewrap' }, h('table', { class: 'board' }, h('thead', {}, head), h('tbody', {}, rows)));
+          h('td', { class: 'num opt o-tokens' }, s.gen_tokens ? kfmt(s.gen_tokens.mean) : ''), h('td', { class: 'num opt o-tokens' }, s.prompt_tokens ? kfmt(s.prompt_tokens.mean) : '')); };
+      const tbody = h('tbody', {}), lz = B.lazyRows(tbody, g.entries, rowFor, { batch: 60 });
+      return h('div', { class: 'tablewrap' }, h('table', { class: 'board' }, h('thead', {}, head), tbody), lz.foot);
     }
     function paint() {
       body.className = 'board-body' + (st.time ? ' lb-time' : '') + (st.turns ? ' lb-turns' : '') + (st.tokens ? ' lb-tokens' : '');
@@ -89,11 +90,11 @@
       const cl = data.case_leaders || [];
       if (module()) {
         kids.push(h('h3', {}, 'Each case of ' + (labels[module()] || module()) + ': best pass rate'));
-        kids.push(cl.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Case', 'Best pass rate %', 'Held by', 'Mean over configurations %', 'Configurations', ''].map((x) => h('th', {}, x)))),
-          h('tbody', {}, cl.map((c) => h('tr', {}, h('td', { class: 'wrap', title: c.id }, trunc(c.label, 70)), h('td', { class: 'num' }, p1(c.best)),
+        const clBody = h('tbody', {}), clLz = B.lazyRows(clBody, cl, (c) => h('tr', {}, h('td', { class: 'wrap', title: c.id }, trunc(c.label, 70)), h('td', { class: 'num' }, p1(c.best)),
             h('td', { class: 'wrap' }, c.leaders === c.configs && c.configs > 1 ? 'all ' + c.configs : c.top.map((e) => e.model + ' @ ' + e.ctx).join(', ') + (c.leaders > c.top.length ? ' and ' + (c.leaders - c.top.length) + ' more' : '')),
             h('td', { class: 'num' }, p1(c.mean)), h('td', { class: 'num' }, String(c.configs)),
-            h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('c:' + module() + ':' + c.id) } }, 'rank by this')))))))
+            h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('c:' + module() + ':' + c.id) } }, 'rank by this'))), { batch: 60 });
+        kids.push(cl.length ? h('div', {}, h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Case', 'Best pass rate %', 'Held by', 'Mean over configurations %', 'Configurations', ''].map((x) => h('th', {}, x)))), clBody)), clLz.foot)
           : h('p', { class: 'note' }, 'No per-case data recorded for this module in the largest comparable group.'));
       } else if (ml.length) kids.push(h('p', { class: 'note' }, 'Choose a module under "Rank by" to see who leads each of its individual cases.'));
       body.replaceChildren(...kids);
