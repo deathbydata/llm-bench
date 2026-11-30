@@ -1162,10 +1162,12 @@ def gpu_sample(ttl=2.0):
 # ---------------------------------------------------------------- control (launch / stop / history)
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning"}
+                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote"}
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 BENCH_PORT = 8090
+SCAN_PORT = 18080                # the scan test's target (scan / scanplus / juiceshop also start llama-server on 8090)
+PORT_MODULES = {"scan", "scanplus", "juiceshop"}
 
 
 class Control:
@@ -1183,15 +1185,46 @@ class Control:
     def config_path(self):
         return self.bench_config or os.path.join(HERE, "models.json")
 
-    def models(self):
+    def entries(self):
+        """The raw model entries of the config ({} if not readable).  Never sent to a client as they are."""
         try:
             with open(self.config_path(), encoding="utf-8") as f:
-                return [{"name": n, "ctx": m.get("ctx", []), "args": m.get("args", []),
-                         "sampling": m["sampling"] if isinstance(m.get("sampling"), dict) else {},
-                         "system_prefix": m["system_prefix"] if isinstance(m.get("system_prefix"), str) else ""}
-                        for n, m in json.load(f)["models"].items()]
-        except (OSError, ValueError, KeyError, AttributeError):
-            return []
+                ms = json.load(f)["models"]
+            return {n: m for n, m in ms.items() if isinstance(m, dict)}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            return {}
+
+    @staticmethod
+    def remote_fields(m):
+        """What a client may see of a hosted-endpoint entry: the host only (never the URL), and the NAME of the key
+        variable with whether it is set here (never its value)."""
+        import bench_fit
+        ep = m.get("endpoint")
+        ke = m.get("api_key_env") if isinstance(m.get("api_key_env"), str) else ""
+        d = {"endpoint_host": "", "needs_consent": True, "api_model": str(m.get("api_model") or ""), "key_env": ke,
+             "key_set": bool(ke and os.environ.get(ke))}
+        try:
+            d["endpoint_host"], d["needs_consent"] = bench_fit.endpoint_host(ep), bench_fit.remote_needs_consent(ep)
+            bench_fit.check_entry(m)
+        except ValueError as e:
+            msg = str(e)
+            for s in {repr(ep), str(ep)}:
+                if s and s != "None":
+                    msg = msg.replace(s, "(the endpoint URL)")
+            d["remote_error"] = msg
+        return d
+
+    def models(self):
+        out = []
+        for n, m in self.entries().items():
+            d = {"name": n, "ctx": m.get("ctx", []), "args": m.get("args", []),
+                 "sampling": m["sampling"] if isinstance(m.get("sampling"), dict) else {},
+                 "system_prefix": m["system_prefix"] if isinstance(m.get("system_prefix"), str) else "",
+                 "remote": bool(m.get("endpoint"))}
+            if d["remote"]:
+                d.update(self.remote_fields(m))
+            out.append(d)
+        return out
 
     def set_profile(self, body):
         """Change ONLY "sampling" and/or "system_prefix" of an existing model entry in the models config.  A field absent
@@ -1233,11 +1266,29 @@ class Control:
                 return 500, {"error": f"could not write the models config: {e}"}
             return 200, {"model": name, **{k: entry.get(k, {} if k == "sampling" else "") for k in PROFILE_FIELDS}}
 
-    def port_busy(self):
+    def port_busy(self, port=BENCH_PORT):
         import socket
         with socket.socket() as s:
             s.settimeout(0.5)
-            return s.connect_ex(("127.0.0.1", BENCH_PORT)) == 0
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def last_call_start(self):
+        """Time of the last call_start line in calls.jsonl (None if there is none)."""
+        try:
+            with open(os.path.join(self.results, "calls.jsonl"), "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 65536))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return None
+        for ln in reversed(lines):
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("ev") == "call_start" and isinstance(e.get("t"), (int, float)):
+                return e["t"]
+        return None
 
     def active(self):
         return self.proc is not None and self.proc.poll() is None
@@ -1253,6 +1304,7 @@ class Control:
                 m["tune_trials"], m["reasoning"] = None, None
         return {"control": self.enabled, "token": self.token, "models": models, "tests": list(bench_fit.MODULES),
                 "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy(),
+                "port_busy_scan": self.port_busy(SCAN_PORT),
                 "active_kind": self.kinds.get(self.cid, "bench") if self.active() else None,
                 "tune": {"params": list(tune.PARAMS), "candidates": tune.CANDIDATES, "cases": tune.cases(), "seeds_max": tune.SEEDS_MAX,
                          "min_gain": tune.MIN_GAIN}}
@@ -1276,11 +1328,26 @@ class Control:
         except SystemExit:
             lines = err.getvalue().strip().splitlines()
             raise ValueError(lines[-1] if lines else "cannot parse the arguments")
-        names = [m["name"] for m in self.models()]
+        models = {m["name"]: m for m in self.models()}
+        names = list(models)
         for n in (ns.models.split(",") if ns.models else []):
             if n not in names:
                 raise ValueError(f"unknown model '{n}'; valid models: {', '.join(names) or '(none: config not readable)'}")
-        bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
+        mods = bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
+        sel = [models[n] for n in dict.fromkeys(ns.models.split(",") if ns.models else names)]   # no --models = every model
+        remote = [m for m in sel if m["remote"]]
+        for m in remote:
+            if m.get("remote_error"):
+                raise ValueError(f"model '{m['name']}': {m['remote_error']}")
+            if m["key_env"] and not m["key_set"]:
+                raise ValueError(f"model '{m['name']}': the API key variable {m['key_env']} is not set in the dashboard's environment")
+        public = [m["name"] for m in remote if m["needs_consent"]]
+        if ns.allow_remote and not public:
+            raise ValueError("--allow-remote is only for a hosted endpoint that needs consent; none of the selected models has one")
+        if public and not ns.allow_remote:
+            raw = self.entries()
+            raise ValueError(bench_fit.remote_notice([(n, raw.get(n) or {"endpoint": ""}) for n in public], mods) + "  Tick the confirmation to run it.")
+        ns.remote_only, ns.modules = bool(sel) and len(remote) == len(sel), list(mods)
         for c in (ns.ctx.split(",") if ns.ctx else []):
             if not c.strip().isdigit() or int(c) < 512:
                 raise ValueError("--ctx must be comma-separated integers of at least 512")
@@ -1301,8 +1368,20 @@ class Control:
         with self.lock:
             if self.active():
                 return 409, {"error": "a call is already running; stop it first", "active": self.cid}
-            if self.port_busy():
-                return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
+            if not ns.remote_only:
+                if self.port_busy(BENCH_PORT):
+                    return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
+            elif PORT_MODULES & set(ns.modules):
+                for p in (BENCH_PORT, SCAN_PORT):
+                    if self.port_busy(p):
+                        return 409, {"error": f"port {p} is in use: a hosted-endpoint run with scan, scanplus or juiceshop needs "
+                                              f"ports {BENCH_PORT} and {SCAN_PORT} free (another benchmark is running)"}
+            elif self.port_busy(BENCH_PORT):
+                # another benchmark runs outside this dashboard: two bench_fit processes started in the same second
+                # would share a result file name, so keep 2 s away from its start
+                t = self.last_call_start()
+                if t is not None and 0 <= time.time() - t < 2:
+                    time.sleep(2)
             final = list(args) + ["--viz", "on", "--color", "never", "--no-keys"]
             if ns.rerun is None:
                 final += ["--rerun", "always"]
@@ -1337,6 +1416,9 @@ class Control:
         """Start tune.py for one model through the same process slot as launch (so Stop, the 409s and the console
         log work the same).  Returns (http code, json); ValueError(message) -> 400."""
         import tune
+        if isinstance(body, dict) and isinstance(body.get("model"), str) and \
+                (self.entries().get(body["model"]) or {}).get("endpoint"):
+            raise ValueError("tune cannot run against a hosted endpoint")
         extra = sorted(set(body) - {"model", "ctx", "params", "seeds"})
         if extra:
             raise ValueError(f"unknown field: {', '.join(extra)} (only model, ctx, params and seeds are accepted)")
@@ -2123,9 +2205,9 @@ def selftest_control(ok):
     ctl = Control(os.path.join(tmp, "res"), True, cfgp)
     os.makedirs(ctl.results)
     ctl.build_cmd = ctl.build_tune_cmd = lambda args: [sys.executable, dummy, *args]
-    ctl.port_busy = lambda: False
+    ctl.port_busy = lambda port=BENCH_PORT: False
     ro = Control(tmp, False, cfgp)
-    ro.port_busy = lambda: False     # the self-test never touches the real port 8090 (not even a connect probe)
+    ro.port_busy = lambda port=BENCH_PORT: False     # the self-test never touches the real port 8090 (not even a connect probe)
     s1, s2 = make_server(tmp, 0, ctl=ctl), make_server(tmp, 0, ctl=ro)
     for s in (s1, s2):
         threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -2336,13 +2418,13 @@ def selftest_control(ok):
         ok(wait(lambda: not alive(gpid), 10) is not None, "grandchild is gone after stop")
         ok(wait(lambda: call(base1, "/api/calls")[2]["calls"][0]["status"] == "cancelled", 5) is not None, "history: status cancelled")
         # port busy
-        ctl.port_busy = lambda: True
+        ctl.port_busy = lambda port=BENCH_PORT: True
         c, _, r = call(base1, L, {"args": ["--tests", "gen"]})
         ok(c == 409 and "8090" in r["error"], "launch while port 8090 is busy -> 409 naming the port")
         ok(call(base1, "/api/control/info")[2]["port_busy"] is True, "info reports port 8090 busy")
         c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096})
         ok(c == 409 and "8090" in r["error"], "tune while port 8090 is busy -> 409 naming the port")
-        ctl.port_busy = lambda: False
+        ctl.port_busy = lambda port=BENCH_PORT: False
         # tune through the same process slot: accepted, marked as a tune, blocks launch and a second tune, stopped by Stop
         os.remove(pidfile)
         c, _, r = call(base1, "/api/control/tune", {"model": "good", "ctx": 4096, "params": ["temperature", "prefix"], "seeds": 2})
@@ -2396,6 +2478,118 @@ def selftest_control(ok):
             s.shutdown(); s.server_close()
         os.environ.pop("DUMMY_PIDFILE", None); os.environ.pop("DUMMY_STUBBORN", None)
         shutil.rmtree(tmp, ignore_errors=True)
+    selftest_remote_control(ok)
+
+
+def selftest_remote_control(ok):
+    """Hosted-endpoint models in the control path: fake endpoints only (never contacted), a sleeping child, stubbed ports."""
+    import tempfile, urllib.request, urllib.error, shutil, bench_fit
+    KEY, MARK = "LLMB_SELFTEST_RKEY", "MARKER-k3y-q7Zp"
+    os.environ[KEY] = MARK
+    tmp = tempfile.mkdtemp(prefix="dash-rem-")
+    cfgp = os.path.join(tmp, "models.json")
+    pub = {"ctx": [4096], "endpoint": "https://api.example.com/v1/zz-path", "api_model": "m-pub", "api_key_env": KEY}
+    json.dump({"models": {"loc": {"ctx": [4096], "path": "x"}, "pub": pub,
+                          "priv": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "m-priv"}}}, open(cfgp, "w"))
+    rc = Control(os.path.join(tmp, "res"), True, cfgp)
+    os.makedirs(rc.results)
+    rc.build_cmd = rc.build_tune_cmd = lambda args: [sys.executable, "-c", "import time; time.sleep(30)", *args]
+    busy = set()
+    rc.port_busy = lambda port=BENCH_PORT: port in busy
+    srv = make_server(tmp, 0, ctl=rc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base, bodies = f"http://127.0.0.1:{srv.server_address[1]}", []
+
+    def call(path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json", "X-Bench-Token": rc.token},
+                                     method="POST" if data is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                code, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            code, raw = e.code, e.read()
+        bodies.append(raw.decode("utf-8", "replace"))
+        return code, json.loads(raw or b"null")
+
+    def launch(*args):
+        return call("/api/control/launch", {"args": list(args)})
+
+    def done():
+        if rc.active():
+            rc._kill_tree(rc.proc)
+        t0 = time.time()
+        while rc.active() and time.time() - t0 < 10:
+            time.sleep(0.1)
+
+    try:
+        c, inf = call("/api/control/info")
+        ms = {m["name"]: m for m in inf.get("models", [])}
+        ok(c == 200 and ms["loc"].get("remote") is False and "endpoint_host" not in ms["loc"] and inf.get("port_busy_scan") is False,
+           f"remote info: local model is remote=false, port_busy_scan present ({ms.get('loc')})")
+        ok({k: ms["pub"].get(k) for k in ("remote", "endpoint_host", "needs_consent", "api_model", "key_env", "key_set")}
+           == {"remote": True, "endpoint_host": "api.example.com", "needs_consent": True, "api_model": "m-pub", "key_env": KEY, "key_set": True}
+           and "remote_error" not in ms["pub"], f"remote info: public endpoint fields ({ms.get('pub')})")
+        ok({k: ms["priv"].get(k) for k in ("remote", "endpoint_host", "needs_consent", "key_env", "key_set")}
+           == {"remote": True, "endpoint_host": "127.0.0.1", "needs_consent": False, "key_env": "", "key_set": False},
+           f"remote info: private endpoint needs no consent ({ms.get('priv')})")
+        bad = Control.remote_fields({"endpoint": "ftp://api.example.com/zz-path", "api_model": "m"})
+        ok("remote_error" in bad and "zz-path" not in json.dumps(bad), f"remote info: a bad entry carries remote_error without its URL ({bad})")
+        c, r = launch("--models", "loc", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a local model ({c} {r})")
+        c, r = launch("--models", "priv", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a private endpoint ({c} {r})")
+        notice = bench_fit.remote_notice([("pub", pub)], ["gen"]) + "  Tick the confirmation to run it."
+        c, r = launch("--models", "pub", "--tests", "gen")
+        ok(c == 400 and r["error"] == notice, f"remote: public endpoint without the flag -> the notice ({c} {r})")
+        c, r = launch("--tests", "gen")
+        ok(c == 400 and r["error"].startswith("REMOTE ENDPOINT: pub:"), f"remote: no --models names every model, so the notice ({c} {r})")
+        c, r = launch("--models", "pub", "--tests", "gen", "--allow-remote")
+        ok(c == 200 and r["id"] and "--allow-remote" in r["argv"], f"remote: public endpoint with the flag accepted ({c} {r})")
+        c2, r2 = launch("--models", "priv", "--tests", "gen")
+        ok(c2 == 409 and "already running" in r2["error"], f"remote: second launch while one is active -> 409 ({c2} {r2})")
+        done()
+        c, r = launch("--models", "priv", "--tests", "gen")
+        ok(c == 200, f"remote: private endpoint needs no flag ({c} {r})")
+        done()
+        os.environ.pop(KEY)
+        c, r = launch("--models", "pub", "--tests", "gen", "--allow-remote")
+        ok(c == 400 and KEY in r["error"] and MARK not in r["error"], f"remote: unset key variable -> 400 naming it ({c} {r})")
+        os.environ[KEY] = MARK
+        busy.add(BENCH_PORT)
+        c, r = launch("--models", "priv", "--tests", "gen")
+        ok(c == 200, f"remote: remote-only launch proceeds while 8090 is busy ({c} {r})")
+        done()
+        with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time()}) + "\n")
+        t0 = time.time()
+        c, r = launch("--models", "priv", "--tests", "gen")
+        dt = time.time() - t0
+        ok(c == 200 and dt >= 1.9, f"remote: waits 2 s after a call_start under 2 s old while 8090 is busy ({c}, {dt:.1f} s)")
+        done()
+        c, r = launch("--models", "priv", "--tests", "gen,scan")
+        ok(c == 409 and "8090" in r["error"] and "18080" in r["error"], f"remote: remote-only with scan refused while 8090 is busy ({c} {r})")
+        busy.clear(); busy.add(SCAN_PORT)
+        c, r = launch("--models", "priv", "--tests", "juiceshop")
+        ok(c == 409 and r["error"].startswith("port 18080"), f"remote: remote-only with juiceshop refused while 18080 is busy ({c} {r})")
+        busy.clear(); busy.add(BENCH_PORT)
+        c, r = launch("--models", "loc,priv", "--tests", "gen")
+        ok(c == 409 and "8090" in r["error"], f"remote: mixed local + remote launch still refused while 8090 is busy ({c} {r})")
+        busy.clear()
+        c, r = call("/api/control/tune", {"model": "pub", "ctx": 4096})
+        ok(c == 400 and r["error"] == "tune cannot run against a hosted endpoint" and not rc.active(), f"remote: tune refuses a hosted endpoint ({c} {r})")
+        for args in (["--models", "pub", "--tests", "gen", "--allow-remote=x"], ["--models", "pub", "--tests", "gen --allow-remote"],
+                     ["--models", "pub,--allow-remote", "--tests", "gen"], ["--models", "pub", "--tests", "gen", "--allow"],
+                     ["--models", "pub", "--tests", "gen", "--bogus"]):
+            c, r = launch(*args)
+            ok(c == 400 and not rc.active(), f"remote: injected {args[2:]} refused ({c} {r})")
+        ok(bodies and not any(MARK in b or "zz-path" in b or "127.0.0.1:9" in b for b in bodies),
+           f"remote: no key value or full endpoint URL in any of {len(bodies)} response bodies")
+    finally:
+        done()
+        srv.shutdown(); srv.server_close()
+        os.environ.pop(KEY, None)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def selftest_lan(ok, tmp):
@@ -2420,7 +2614,7 @@ def selftest_lan(ok, tmp):
     cfgp = os.path.join(tmp, "lan-models.json")
     json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
     ctl = Control(os.path.join(tmp, "lan-res"), True, cfgp)
-    ctl.port_busy = lambda: False
+    ctl.port_busy = lambda port=BENCH_PORT: False
     ctl.build_cmd = ctl.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the lan self-test must never spawn"))
     lan_srv, plain = make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1"), make_server(tmp, 0, ctl=ctl)
     for s in (lan_srv, plain):
@@ -2548,7 +2742,7 @@ def selftest_auth(ok, tmp):
     json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
     ctl, ro = Control(os.path.join(tmp, "auth-res"), True, cfgp), Control(os.path.join(tmp, "auth-res"), False, cfgp)
     for c in (ctl, ro):
-        c.port_busy = lambda: False
+        c.port_busy = lambda port=BENCH_PORT: False
         c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the auth self-test must never spawn"))
     au = Auth(path, clock=lambda: now[0], sleep=slept.append, log=said.append)
     servers = {"lan": make_server(tmp, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au), "plain": make_server(tmp, 0, ctl=ctl),
@@ -2689,7 +2883,7 @@ def selftest_trash(ok, tmp0):
         json.dump({"models": {"good": {"ctx": [4096], "path": "y"}}}, open(cfgp, "w"))
         ctl, ro = Control(tmp, True, cfgp), Control(tmp, False, cfgp)
         for c in (ctl, ro):
-            c.port_busy = lambda: False
+            c.port_busy = lambda port=BENCH_PORT: False
             c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the trash self-test must never spawn"))
         apath = os.path.join(tmp0, "trash-auth.json")
         save_auth("trash test password", apath)
@@ -2887,7 +3081,7 @@ def selftest_fill(ok):
            and any(not all(c["ok"] for c in v["checks"]) for v in sc.values()), f"fill: answered code cases without a score event get a provisional outcome from the test's own scoring ({len(sc)})")
         ok(R.live_fill("nope") is None, "fill: unknown recording -> None")
         srv = make_server(tmp, 0)
-        srv.ctl.port_busy = lambda: False
+        srv.ctl.port_busy = lambda port=BENCH_PORT: False
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             def get(path):
@@ -2981,7 +3175,7 @@ def selftest():
         ok(True, "reserved port refused")
 
     srv = make_server(tmp, 0)
-    srv.ctl.port_busy = lambda: False     # no connect probe of the real port 8090 from the self-test
+    srv.ctl.port_busy = lambda port=BENCH_PORT: False     # no connect probe of the real port 8090 from the self-test
     port = srv.server_address[1]
     ok(srv.server_address[0] == "127.0.0.1", "server bound to 127.0.0.1")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
