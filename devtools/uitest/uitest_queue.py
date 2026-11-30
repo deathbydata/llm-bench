@@ -49,13 +49,13 @@ def main():
                              "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def get(path):
-        return json.load(urllib.request.urlopen(base + path, timeout=15))
+        return json.load(urllib.request.urlopen(base + path, timeout=45))
 
     def post(path, body):
         tok = get("/api/control/info")["token"]
         r = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "X-Bench-Token": tok}, method="POST")
         try:
-            with urllib.request.urlopen(r, timeout=15) as resp:
+            with urllib.request.urlopen(r, timeout=45) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             return json.loads(e.read() or b"{}")
@@ -95,7 +95,10 @@ def main():
         def goto(url, wait):
             ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
             ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(0.4)
+            r = until(wait, 25)
+            if not r:
+                ws.call("Page.navigate", url=url + "&r=1" if "?" not in url else url); r = until(wait, 25)
+            time.sleep(0.4)
             ev("window.confirm = () => true")
             return r
 
