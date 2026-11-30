@@ -1,0 +1,7 @@
+# Text files are stored with LF and checked out with LF, whatever core.autocrlf says.
+* text=auto eol=lf
+# Windows command files need CRLF to run reliably.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+# Chat templates are passed to llama-server byte for byte.
+templates/*.jinja -text
