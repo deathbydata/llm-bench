@@ -17,6 +17,7 @@ TEST_WORDS = [
     (r"sql[ -]?injection", ["sqli"]), (r"cross[ -]?site[ -]?scripting", ["xss"]),
     (r"code[ -]?review|static[ -]?analysis", ["code"]), (r"web[ -]?scan", ["scan"]),
     (r"tool[ -]?call(?:ing|s)?", ["tools"]), (r"incident|investigation", ["hard"]), (r"owasp", ["scanplus"]),
+    (r"turn[ -]?cap(?:[ -]adherence)?|cap", ["cap"]),
     (r"everything|all[ -](?:the[ -])?(?:tests|modules)|full[ -]run", ["all"]), (r"speed|performance", ["perf"]),
 ]
 SKIP_TRIG = r"\b(?:except(?:ing)?|without|skip(?:ping)?|excluding|but not|minus|other than|don'?t run|do not run)\b"
@@ -196,7 +197,7 @@ def translate(text, models, tests, aliases):
 
 # ------------------------------------------------------------------ self test
 SELFTEST_MODELS = ["stagai", "qwen36", "qwen36-nothink", "qwen36-ub4096", "qwen36-launch", "qwen36-q4km-launch", "qwen36-q4km", "cyber-ornith"]
-SELFTEST_TESTS = ["gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus"]
+SELFTEST_TESTS = ["gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "cap"]
 SELFTEST_ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss"], "web": ["scan", "scanplus"], "all": SELFTEST_TESTS}
 # phrase -> expected args (None = only the checks given in the third column)
 TABLE = [
@@ -221,6 +222,8 @@ TABLE = [
     ("skip sqli and xss, run code on stagai", ["--models", "stagai", "--tests", "code", "--skip", "sqli,xss"]),
     ("full run qwen36 quick", ["--models", "qwen36", "--tests", "all", "--quick"]),
     ("web scan 16k context", ["--ctx", "16384", "--tests", "scan"]),
+    ("turn cap adherence", ["--tests", "cap"]),
+    ("run the cap test", ["--tests", "cap"]),
     ("owasp level 1", ["--tests", "scanplus", "--scanplus-levels", "1"]),
     ("levels 1 and 2", ["--tests", "scanplus", "--scanplus-levels", "1,2"]),
     ("scanplus level 3 only no guard", ["--tests", "scanplus", "--scanplus-levels", "3", "--scanplus-no-guard"]),

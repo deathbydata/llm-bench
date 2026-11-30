@@ -64,6 +64,8 @@ def feed_rec(res):
     ev.append({"t": t, "ev": "module_start", "module": "alpha", "total": 3, "unit": "turns", "bounded": False}); t += 0.5
     for i in range(1, 4):
         rid += 1; ev += turn(rid, "alpha", f"alpha q{i:02d}", t); t += 1.6
+    ev.append({"t": t, "ev": "final_reask", "module": "alpha", "n": 2}); t += 0.3
+    ev.append({"t": t, "ev": "final_missed", "module": "alpha", "kind": "no_json"}); t += 0.3
     ev.append({"t": t, "ev": "module_end", "module": "alpha", "status": "ok", "headline": "alpha fine", "seconds": 5.0}); t += 0.5
     ev.append({"t": t, "ev": "module_start", "module": "gen", "total": 6, "unit": "cases", "bounded": True}); t += 0.5
     for i in range(1, 7):
@@ -222,12 +224,14 @@ def main():
         ok("0 / 4 turns" in b_[0] and "waiting" in b_[0] and "fs-waiting" in b_[1], f"feed: the test that never started is a dim waiting header: {b_}")
         order = ev("[...document.querySelectorAll('.col-main .feed-sec')].map((e) => e.dataset.test)")
         ok(order == ["gen", "alpha", "beta"], f"feed: started tests newest first, waiting last: {order}")
+        fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
+        ok(fl == ["No final answer: no_json", "Re-asking for the final answer (2)"], f"feed: final_reask and final_missed events render as feed lines: {fl}")
         ok(ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == 3, f"feed: finished one-shot test is collapsed, turn cards stay: {cards()}")
         ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)
         rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent, e.className])")
         ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "fail 1/2" for r in rows)
            and any(r[0] == "gen c1" and r[1] == "pass 2/2" for r in rows), f"feed: six case rows with pass / fail marks: {rows}")
-        ok(ev("document.querySelectorAll('.col-main .feed-row.prob').length") == 1 and "show" not in sec("gen")[0] and "hide 6" in sec("gen")[0] or "hide cases" in sec("gen")[0], "feed: toggle shows the rows and the problem row")
+        ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1 and "show" not in sec("gen")[0] and "hide 6" in sec("gen")[0] or "hide cases" in sec("gen")[0], "feed: toggle shows the rows and the problem row")
         ev("document.querySelector('.feed-row button').click()"); time.sleep(0.4)
         ok(cards() == 4, f"feed: a row expands into its card: {cards()}")
         ev("document.querySelector('.feed-row button').click()"); ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)

@@ -180,6 +180,12 @@ def main():
         after = read_models()
         ok(all(after[k] == before[k] for k in before if k != "qa") and set(after) == set(before), "save: nothing else changed")
         ok(until("document.querySelector('.ce-chg summary').textContent === '0 changes'") and sel_name() == "qa" and "Saved" in msg(), "save: entry stays selected, marked saved")
+        ok("final_reask" not in read_models()["qa"], "re-ask: default leaves the key out of the file")
+        for rv in ("2", "0", "1"):       # EXPECTED-AFTER-MERGE if dashboard.py does not yet allow the key final_reask
+            ev(f"(() => {{ const e = document.querySelector('[aria-label=\"re-ask forced final\"]'); e.value = {J(rv)}; e.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+            click(BTN("Save"))
+            ok(wait_file(lambda m, rv=rv: (m["qa"].get("final_reask") == int(rv)) if rv != "1" else ("final_reask" not in m["qa"])), f"re-ask: choice {rv} saved as {'the key final_reask' if rv != '1' else 'no key'}: {read_models()['qa']}")
+            until("document.querySelector('.ce-chg summary').textContent === '0 changes'")
         click(BTN("Backups"))
         ok(ev("document.querySelectorAll('.ce-backup').length") >= 1 and "Restore" in ev("document.querySelector('.ce-backups').innerText"), "backups: panel lists a backup with Restore")
         nb1 = ev("document.querySelectorAll('.ce-backup').length")

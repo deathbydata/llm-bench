@@ -43,7 +43,7 @@
     add(n, kids);
     return n;
   }
-  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'sast', 'sqli', 'xss', 'scan'];
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'sast', 'sqli', 'xss', 'scan', 'cap'];
 
   // ------------------------------------------------------------------ state
   const S = {
@@ -170,6 +170,9 @@
     if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
     [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
     if (part.length) out.push(h('span', { class: 'badge', title: 'partial result: ' + part.join(String.fromCharCode(10)) }, 'PARTIAL'));
+    const fU = Number(r.final_unrecovered) || 0, fM = Number(r.final_missed) || 0;
+    if (fU > 0) out.push(h('span', { class: 'badge warn', title: 'the model failed to give a final answer ' + fU + ' times even after re-asking' }, 'final missed ' + fU));
+    else if (fM > 0) out.push(h('span', { class: 'badge', title: 'the model missed the final answer ' + fM + ' times and gave it when re-asked' }, 're-asked ' + fM));
     if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
     return out;
   }

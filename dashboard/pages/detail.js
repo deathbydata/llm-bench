@@ -86,6 +86,23 @@
     if (r.fork) { sdRows.push(['Fork of', h('a', { href: '#', on: { click: (ev) => { ev.preventDefault(); go('detail', { run: r.fork_of }); } } }, String(r.fork_of || '?'))]); sdRows.push(['Fork at request', String(r.fork_request_n ?? '?') + (r.fork_module ? ' (' + r.fork_module + ')' : '')]); sdRows.push(['Fork mode', String(r.fork_mode || '?')]); if (r.fork_diverged !== undefined) sdRows.push(['Fork diverged from the parent', r.fork_diverged ? 'yes' : 'no']); }
     Object.keys(r).forEach((k) => { const m = /^(.+)_(ended_by_user|ended_at|cases_planned|force_ended|held_s)$/.exec(k); if (!m || r[k] === null || r[k] === undefined || r[k] === false) return; const L = { ended_by_user: 'ended by user', ended_at: 'ended at', cases_planned: 'cases planned', force_ended: 'force-ended (not scored)', held_s: 'held (s)' }; sdRows.push([m[1] + ': ' + L[m[2]], r[k] === true ? 'yes' : String(r[k])]); });
     if (sdRows.length) { out.appendChild(h('h3', {}, 'Scoring details')); out.appendChild(kvList(sdRows)); }
+    if (r.cap_score !== undefined && r.cap_score !== null) {
+      const cp = Array.isArray(r.cap_prompts) ? r.cap_prompts : [], fk = r.cap_first_fail_kinds && typeof r.cap_first_fail_kinds === 'object' ? r.cap_first_fail_kinds : {};
+      const capRows = [['Score', r.cap_score + ' / ' + (r.cap_total ?? '?')], ['Recovered after a re-ask', String(r.cap_recovered ?? 0)], ['Failed', String(r.cap_failed ?? 0)]];
+      if (cp.length) capRows.push(['Prompts needed per case', cp.map((n, i) => 'case ' + (i + 1) + ': ' + (n === 0 ? 'failed' : n)).join(', ')]);
+      const fkE = Object.entries(fk);
+      if (fkE.length) capRows.push(['First failure per case', fkE.map(([c, k]) => c + ': ' + k).join(', ')]);
+      out.appendChild(h('h3', {}, 'Turn-cap adherence')); out.appendChild(kvList(capRows));
+      out.appendChild(h('p', { class: 'note' }, 'Whether the model gave a final answer when told to stop calling tools. 1 prompt is a clean pass; 2 or 3 means it needed a re-ask; failed means it never answered.'));
+    }
+    if (r.final_forced !== undefined && r.final_forced !== null) {
+      const fRows = [['Re-ask setting', r.final_reask === undefined || r.final_reask === null ? '1 (default)' : String(r.final_reask)], ['Forced final answers', String(r.final_forced)], ['Missed', String(r.final_missed ?? 0)], ['Unrecovered', String(r.final_unrecovered ?? 0)]];
+      Object.keys(r).forEach((k) => { const m = /^(.+)_final_forced$/.exec(k); if (!m) return; const q = m[1], parts = [];
+        [['forced', r[q + '_final_forced']], ['missed', r[q + '_final_missed']], ['unrecovered', r[q + '_final_unrecovered']], ['re-asks', r[q + '_final_reasks']]].forEach(([l, v]) => { if (Number(v) > 0) parts.push(l + ' ' + v); });
+        const kinds = r[q + '_final_missed_kinds']; if (Array.isArray(kinds) && kinds.length) parts.push('missed kinds: ' + kinds.join(', '));
+        if (parts.length) fRows.push([modLabel(q), parts.join(', ')]); });
+      out.appendChild(h('h3', {}, 'Forced final answers')); out.appendChild(kvList(fRows));
+    }
     if (r.system_prefix) out.appendChild(h('details', {}, h('summary', {}, 'System prefix sent in front of every system prompt (' + String(r.system_prefix).length + ' chars)'), pre(String(r.system_prefix))));
     const sc = r.scores;
     if (sc && r.status === 'ok' && typeof sc.total === 'number') {
