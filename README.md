@@ -38,6 +38,7 @@ Add `--control` to the dashboard command to launch and queue runs from the brows
 | [Dashboard](docs/dashboard.md) | Starting it, the Live monitor, Runs, Compare, Model performance, Leaderboard, the Docs page, deleting runs, `--lan`, Query builder and Launch. |
 | [Run control](docs/run-control.md) | The run queue, hold / end test / force end, and forking a run with an edited system prompt. |
 | [Developing](docs/developing.md) | Where the build process, self-tests and branches live. |
+| [Architecture](docs/architecture.md) | How the engine and the web application fit together today, the target structure, and the migration order. |
 
 The dashboard also shows this README and the guides: press the "Docs" button in the sidebar footer.
 

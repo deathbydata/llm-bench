@@ -95,3 +95,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,docs,docs-guides,docs,sonnet,118346,19,ok,
 2026-12-01,docs,docs-page,page,sonnet,107094,33,ok,
 2026-12-01,docs,docs-check,check,sonnet,98456,24,ok,
+2026-12-01,architecture,code-survey,check,opus,169258,58,ok,"read-only survey (Explore agent, session model)"
