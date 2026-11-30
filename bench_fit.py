@@ -1976,6 +1976,13 @@ def selftest_lenient():
         chk({m: module_fp(m, cfg) for m in mods} == before and not any("lenient.py" in v for v in FP_FILES.values()),
             "agent/sast/sqli/xss fingerprints unchanged; lenient.py is in no FP_FILES list")
         chk({"tools_lenient", "sast_tp_lenient", "xss_parse_fail_lenient", "lenient_v", "lenient_error"} <= set(HIST_COLS), "history.csv has the lenient columns")
+        with open(os.path.join(d, "live", "a.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ev": "request", "id": 1, "module": "agent", "label": "agent"}) + "\n")
+            f.write(json.dumps({"ev": "response", "id": 1, "content": repr(dict(AGENT_EXPECT)), "tool_calls": []}) + "\n")
+        row = {"live_file": "live/a.jsonl", "agent_score": 0}
+        _add_lenient(row)
+        chk(row.get("agent_score_lenient") == 4 and "lenient_error" not in row and "agent_score_lenient" in HIST_COLS,
+            f"python-dict agent answer: agent_score_lenient 4, in history.csv: {row}")
     finally:
         RESULTS = saved
         shutil.rmtree(d, ignore_errors=True)
@@ -3084,7 +3091,7 @@ def _add_lenient(row):
     try:
         if row.get("live_file"):
             import lenient
-            lenient.apply(row, os.path.join(RESULTS, row["live_file"]), TOOL_CASES)
+            lenient.apply(row, os.path.join(RESULTS, row["live_file"]), TOOL_CASES, extract_json, AGENT_EXPECT)
     except Exception as e:
         row["lenient_error"] = f"{type(e).__name__}: {e}"[:160]
 
@@ -3358,6 +3365,7 @@ HIST_COLS += ["remote", "endpoint_host", "api_model", "speed_estimated"]
 HIST_COLS += ["tools_reached", "tools_discovery"]
 HIST_COLS += ["tools_lenient"] + [f"{s}_{k}_lenient" for s in ("sast", "sqli", "xss") for k in ("tp", "fp", "parse_fail")] + ["lenient_v", "lenient_error"]
 HIST_COLS += ["force_json"]
+HIST_COLS += ["agent_score_lenient"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")

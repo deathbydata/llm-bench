@@ -174,14 +174,32 @@ def _repaired(ans):
     return json.dumps(obj) if obj is not None else ans
 
 
-def rescore(recording_path, row, tool_cases=None):
+def _agent_final(reqs, resps):
+    """Content of the agent's last reply without a tool call (test_agent's final answer)."""
+    final = ""
+    for rid in sorted(k for k in reqs if isinstance(k, int)):
+        if reqs[rid].get("module") == "agent" and rid in resps and not resps[rid].get("tool_calls"):
+            final = resps[rid].get("content") or ""
+    return final
+
+
+def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
     """New lenient fields for the modules present in `row`, from the recording at `recording_path`.  Does not change `row`.
-    tool_cases: bench_fit.TOOL_CASES (passed in by a running bench_fit, imported otherwise)."""
-    if tool_cases is None:
+    tool_cases, extract_json, agent_expect: bench_fit.TOOL_CASES / .extract_json / .AGENT_EXPECT (passed in by a running
+    bench_fit, imported otherwise)."""
+    if tool_cases is None or extract_json is None or agent_expect is None:
         import bench_fit
-        tool_cases = bench_fit.TOOL_CASES
+        tool_cases = bench_fit.TOOL_CASES if tool_cases is None else tool_cases
+        extract_json = bench_fit.extract_json if extract_json is None else extract_json
+        agent_expect = bench_fit.AGENT_EXPECT if agent_expect is None else agent_expect
     reqs, resps = _events(recording_path)
     out = {}
+    if "agent_score" in row:
+        final = _agent_final(reqs, resps)
+        ans = extract_json(final) or loads(final)
+        ans = ans if isinstance(ans, dict) else {}
+        n = sum(1 for k, v in agent_expect.items() if str(ans.get(k, "")).strip().lower() == v.lower())
+        out["agent_score_lenient"] = max(n, row["agent_score"]) if isinstance(row.get("agent_score"), int) else n
     if "tools_ok" in row:
         first = _first_by_label(reqs, resps, "tools")
         n = sum(1 for i, (_p, name, args) in enumerate(tool_cases, 1)
@@ -202,10 +220,10 @@ def rescore(recording_path, row, tool_cases=None):
     return out
 
 
-def apply(row, recording_path, tool_cases=None):
+def apply(row, recording_path, tool_cases=None, extract_json=None, agent_expect=None):
     """row.update(rescore(...)); on any fault only row["lenient_error"] is set, so a run is never lost or altered."""
     try:
-        row.update(rescore(recording_path, row, tool_cases))
+        row.update(rescore(recording_path, row, tool_cases, extract_json, agent_expect))
     except Exception as e:
         row["lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     return row
@@ -290,6 +308,30 @@ def selftest():
         r2 = rescore(p2, {"sast_tp": st["sast_tp"]})
         chk(st["sast_parse_fail"] == 1 and r2["sast_parse_fail_lenient"] == 0 and r2["sast_tp_lenient"] == sm["sast_tp"] > st["sast_tp"],
             f"broken brackets: strict {st['sast_tp']} / fail {st['sast_parse_fail']}, lenient {r2}")
+        # agent: the last reply without a tool call, strict JSON first, then loads()
+        exp = bench_fit.AGENT_EXPECT
+        strict = lambda t: sum(1 for k, v in exp.items() if str((bench_fit.extract_json(t) or {}).get(k, "")).strip().lower() == v.lower())
+
+        def agent_rec(name, final):
+            del lines[:]
+            add("agent", "agent", "", [{"name": "list_hosts", "arguments": "{}"}])
+            add("agent", "agent", "not the answer yet")
+            add("agent", "agent", "", [{"name": "list_logs", "arguments": '{"host": "web01"}'}])
+            add("agent", "agent", final)
+            pa = os.path.join(d, name)
+            with open(pa, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            return rescore(pa, {"agent_score": strict(final)}, tc, bench_fit.extract_json, exp)
+        py = "Final answer:\n" + repr(dict(exp))
+        ra = agent_rec("a1.jsonl", py)
+        chk(strict(py) == 0 and ra.get("agent_score_lenient") == 4, f"python-dict agent answer: strict {strict(py)}, lenient {ra}")
+        wrong = "Final answer:\n" + repr(dict(exp, lateral_target="db02"))
+        ra = agent_rec("a2.jsonl", wrong)
+        chk(ra.get("agent_score_lenient") == 3, f"python-dict answer with a wrong value scores less: {ra}")
+        js = json.dumps(dict(exp, attacker_ip="10.0.0.9"))
+        ra = agent_rec("a3.jsonl", js)
+        chk(strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
+        chk(rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         apply(row, os.path.join(d, "missing.jsonl"))
