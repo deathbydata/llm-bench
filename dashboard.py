@@ -2839,10 +2839,12 @@ def log(ev, **kw):
         f.write(json.dumps(dict(ev=ev, id=os.environ["LLMBENCH_CALL_ID"], t=time.time(), **kw)) + "\n")
 log("call_start", argv=a, source="dashboard", kind="bench")
 def end(code, err=None):
+    st = []
     if err is not None:
-        with open(os.path.join(res, time.strftime("%Y%m%d-%H%M%S") + ".json"), "w") as f:
+        st = [time.strftime("%Y%m%d-%H%M%S")]
+        with open(os.path.join(res, st[0] + ".json"), "w") as f:
             json.dump({"meta": {}, "rows": [{"model": m, "ctx": 4096, "error": err}]}, f)
-    log("call_end", status="ok" if code == 0 else "error", exit_code=code, stamps=[])
+    log("call_end", status="ok" if code == 0 else "error", exit_code=code, stamps=st)
     sys.exit(code)
 def brk(*x):
     log("call_end", status="cancelled", exit_code=130, stamps=[]); sys.exit(130)
@@ -2960,6 +2962,11 @@ def selftest_queue(ok):
         ok(qp("add", add_ok, token=None)[0] == 403 and qp("add", add_ok, token="wrong")[0] == 403, "queue: add without or with a wrong token -> 403")
         c, r = req(bro, "/api/control/queue/add", add_ok, token=ro.token)
         ok(c == 403 and "read-only" in r["error"], "queue: add without --control -> 403 read-only")
+        for op in QUEUE_OPS:
+            body = add_ok if op == "add" else {}
+            g = (qp(op, body, token=None)[0], qp(op, body, token="wrong")[0], req(bro, "/api/control/queue/" + op, body, token=ro.token)[0])
+            ok(g == (403, 403, 403), f"queue: {op} without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(ctl.queue.state()["paused"], "queue: the refused ops left the queue paused")
         ok(req(b, "/api/control/queue/add")[0] in (404, 405) and req(b, "/api/control/queue/resume")[0] in (404, 405), "queue: queue routes via GET are refused")
         c, r = req(bnq, "/api/control/queue/add", add_ok, token=noq.token)
         ok(c == 409 and r["error"] == "queue not available" and req(bnq, "/api/queue")[0] == 404, "queue: without a queue the routes answer 409 / 404 'queue not available'")
@@ -2987,12 +2994,39 @@ def selftest_queue(ok):
         lan_srv._test_client = "192.168.0.50"
         c, r = req(bl, "/api/control/queue/add", add_ok, token=ctl.token)
         ok(c == 403 and len(items()) == 2, "queue: add from a locked LAN client -> 403")
+        for op in QUEUE_OPS:
+            c = req(bl, "/api/control/queue/" + op, add_ok if op == "add" else {}, token=ctl.token)[0]
+            ok(c == 403, f"queue: {op} from a locked LAN client (no session) -> 403 ({c})")
+        ok(len(items()) == 2 and ctl.queue.state()["paused"], "queue: the locked LAN client changed nothing")
+        with ctl.queue._lock:
+            for i in ctl.queue._data["items"]:
+                i["reason"], i["error"] = "secret reason", "secret error"
+            ctl.queue.last_error = "secret last error"
         c, r = req(bl, "/api/queue")
         ok(c == 200 and len(r["items"]) == 2 and not any(k in i for i in r["items"] for k in ("args", "argv", "note")) and "secret note" not in json.dumps(r),
            "queue: GET /api/queue strips args, argv and note for a locked LAN client")
+        ok(all(i.get("reason") is None and i.get("error") is None for i in r["items"]) and r.get("last_error") is None and "secret" not in json.dumps(r),
+           "queue: GET /api/queue blanks reason, error and last_error for a locked LAN client")
         lan_srv._test_client = None
         c, r = req(b, "/api/queue")
         ok(c == 200 and r["items"][0]["args"] == add_ok["args"] and r["items"][0]["note"] == "secret note a", "queue: GET /api/queue on the machine has the arguments")
+        ok(r["items"][0]["reason"] == "secret reason" and r["last_error"] == "secret last error", "queue: GET /api/queue on the machine has reason and last_error")
+        with ctl.queue._lock:
+            for i in ctl.queue._data["items"]:
+                i["reason"], i["error"] = None, None
+            ctl.queue.last_error = None
+        # a save that raises -> 500, not a dropped connection
+        def _no_save(d):
+            raise OSError("disk full")
+        ctl.queue._save = _no_save
+        try:
+            c, r = qp("add", add_ok)
+        except Exception as e:
+            c, r = None, repr(e)
+        finally:
+            del ctl.queue._save
+        ok(c == 500 and isinstance(r, dict) and r.get("error", "").startswith("could not save the queue: ") and len(items()) == 2,
+           f"queue: a queue op whose save raises OSError -> 500 'could not save the queue' ({c} {r})")
         # a manual call holds the slot: the queue waits
         c, r = req(b, "/api/control/launch", {"args": ["--models", "slow", *G]}, token=ctl.token)
         ok(c == 200 and len(spawned) == 1, "queue: a manual launch while the queue is paused is allowed")
@@ -3090,32 +3124,59 @@ def selftest_queue(ok):
         ok(c == 200 and r["queue"]["broken"] and r["queue"]["paused"], f"queue: a corrupt file leaves the dashboard up with the queue broken {r['queue']}")
         c, r = req(b4, "/api/control/queue/resume", {}, token=c4.token)
         ok(c == 400 and c4.proc is None, f"queue: resume on a corrupt queue -> 400 ({r})")
-        # outcome mapping, called directly
+        # a hand-written queue file whose waiting items have bad args: loaded, resumed, the items end skipped, nothing spawned
+        hp = os.path.join(tmp, "q5", "run-queue.json")
+        os.makedirs(os.path.dirname(hp))
+        c5 = mk("c5-res", qp=hp)
+        h1 = added(c5.queue_op("add", {"args": ["--models", "okm", *G]})[1])
+        h2 = added(c5.queue_op("add", {"args": ["--models", "okm", *G]})[1])
+        c5.shutdown()
+        d = json.load(open(hp, encoding="utf-8"))
+        for i in d["items"]:
+            i["args"] = ["--tests", "gen", "--config", "x"] if i["id"] == h1 else ["--bogus", *G]
+        json.dump(d, open(hp, "w", encoding="utf-8"))
+        n0 = len(spawned)
+        c6 = mk("c6-res", qp=hp)
+        c6.queue.set_settings({"settle_s": 0, "load_retry_wait_s": 0})
+        c6.queue_op("resume", {})
+        sk = lambda: {i["id"]: i["state"] for i in c6.queue.state()["items"]}
+        ok(wait(lambda: sk() == {h1: "skipped", h2: "skipped"}) and len(spawned) == n0 and c6.proc is None,
+           f"queue: a hand-written file with --config or an unknown flag in args: items skipped, nothing spawned {sk()}")
+        c6.shutdown()
+        # outcome mapping, called directly: only the result files named in this call's call_end line count
         oc = Control(os.path.join(tmp, "oc-res"), False, cfgp)
         os.makedirs(oc.results)
-        H = lambda rc: types.SimpleNamespace(poll=lambda: rc)
-        it = {"args": ["--models", "okm", *G], "started_t": time.time() - 5, "call_id": "20260101-000000-beef"}
+        CID = "20260101-000000-beef"
+        H = lambda rc, cid=CID: types.SimpleNamespace(poll=lambda: rc, call_id=cid)
+        it = {"args": ["--models", "okm", *G], "started_t": time.time() - 5, "call_id": CID}
 
-        def rows(name, *errs):
+        def call_end(cid, *stamps, **kw):
+            with open(os.path.join(oc.results, "calls.jsonl"), "a") as f:
+                f.write(json.dumps(dict({"ev": "call_end", "id": cid, "exit_code": 1, "status": "error", "stamps": list(stamps)}, **kw)) + "\n")
+
+        def rows(stamp, *errs, cid):
             json.dump({"meta": {}, "rows": [{"model": "okm", "error": e} for e in errs] + [{"model": "other", "error": "not this call"}]},
-                      open(os.path.join(oc.results, name), "w"))
+                      open(os.path.join(oc.results, stamp + ".json"), "w"))
+            call_end(cid, stamp)
         ok(oc._queue_outcome(it, H(130)) == ("cancelled", None, False), "queue outcome: exit 130 -> cancelled")
-        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: exit 0, no rows -> ok")
-        ok(oc._queue_outcome(it, H(2)) == ("failed", "no result file written (exit 2)", True), "queue outcome: no rows and exit 2 -> load failure")
-        rows("20260101-000001.json", "")
-        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: exit 0 and clean rows of this call -> ok (other models' rows ignored)")
-        ok(oc._queue_outcome(it, H(3)) == ("failed", "exit 3", False), "queue outcome: clean rows, exit 3 -> failed 'exit 3'")
-        rows("20260101-000002.json", "model file missing")
-        ok(oc._queue_outcome(it, H(1)) == ("failed", "model file missing", False), "queue outcome: 'model file missing' is never a load failure")
-        os.remove(os.path.join(oc.results, "20260101-000002.json"))
-        rows("20260101-000003.json", "server exited with code 1")
-        ok(oc._queue_outcome(it, H(1)) == ("failed", "server exited with code 1", True), "queue outcome: 'server exited' -> load failure")
-        old = os.path.join(oc.results, "20260101-000004.json")
-        rows("20260101-000004.json", "load timeout"); os.utime(old, (time.time() - 3600, time.time() - 3600))
-        ok(oc._queue_outcome(it, H(1))[1] == "server exited with code 1", "queue outcome: result files from before the item started are ignored")
+        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: exit 0, no call_end -> ok")
+        ok(oc._queue_outcome(it, H(2)) == ("failed", "no result file written (exit 2)", True), "queue outcome: no call_end and exit 2 -> load failure")
+        rows("20260101-000009", "server exited with code 1", cid="another-call")
+        ok(oc._queue_outcome(it, H(0)) == ("ok", None, False), "queue outcome: another call's same-model 'server exited' row does not change an exit-0 item")
+        ok(oc._queue_outcome({"args": G, "call_id": CID}, H(0)) == ("ok", None, False), "queue outcome: an item without --models ignores other calls' rows")
+        call_end("c-ns", exit_code=2)
+        ok(oc._queue_outcome(it, H(2, "c-ns")) == ("failed", "no result file written (exit 2)", True), "queue outcome: a call_end without stamps and exit 2 -> load failure")
+        rows("20260101-000001", "", cid="c-clean")
+        ok(oc._queue_outcome(it, H(0, "c-clean")) == ("ok", None, False), "queue outcome: exit 0 and clean rows of this call -> ok (other models' rows ignored)")
+        ok(oc._queue_outcome(it, H(3, "c-clean")) == ("failed", "exit 3", False), "queue outcome: clean rows, exit 3 -> failed 'exit 3'")
+        rows("20260101-000002", "model file missing", cid="c-mfm")
+        ok(oc._queue_outcome(it, H(1, "c-mfm")) == ("failed", "model file missing", False), "queue outcome: 'model file missing' is never a load failure")
+        rows("20260101-000003", "server exited with code 1", cid="c-se")
+        ok(oc._queue_outcome(it, H(1, "c-se")) == ("failed", "server exited with code 1", True), "queue outcome: 'server exited' -> load failure")
+        rows("20260101-000004", "load timeout", cid="c-lt")
+        ok(oc._queue_outcome(it, H(1, "c-lt")) == ("failed", "load timeout", True), "queue outcome: the item's own 'load timeout' row -> load failure (retried)")
         ok(oc._queue_outcome(it, None) is None, "queue outcome: adopted item without a call_end -> None")
-        with open(os.path.join(oc.results, "calls.jsonl"), "w") as f:
-            f.write(json.dumps({"ev": "call_end", "id": it["call_id"], "exit_code": 130, "status": "cancelled"}) + "\n")
+        call_end(CID, exit_code=130, status="cancelled")
         ok(oc._queue_outcome(it, None) == ("cancelled", None, False), "queue outcome: adopted item uses its call_end line")
     finally:
         for s in servers:
