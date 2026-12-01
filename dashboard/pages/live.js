@@ -163,7 +163,10 @@
     // marker kinds on the scrubber; a later unit adds 'prompt' events (system-prompt version changes) by emitting ev 'prompt'
     function markers(evs) {
       const out = [], carry = new Map(), last = new Map(); let turn = 0;
+      // some tests (scanplus) record no tool_result events: mark their tool calls from the response instead
+      const hasRes = new Set(); for (const e of evs) if (e.ev === 'tool_result') hasRes.add(e.id);
       evs.forEach((e, i) => {
+        if (e.ev === 'response' && (e.tool_calls || []).length && !hasRes.has(e.id)) { out.push({ i, kind: 'tool', title: 'tool call, turn ' + turn + ': ' + trunc(e.tool_calls.map((c) => (c && c.name) || '?').join(', '), 80) }); return; }
         if (e.ev === 'request') { if (contN(e.label)) return; turn++; const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own); const tx = carry.has(mod) ? carry.get(mod) : null;
           if (tx !== null && last.has(mod) && last.get(mod) !== tx) out.push({ i, kind: 'prompt', title: 'system prompt changed, turn ' + turn }); if (tx !== null) last.set(mod, tx); out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
