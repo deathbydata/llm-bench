@@ -551,3 +551,11 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 }
 .lazy-foot { grid-column: 1 / -1; padding: 6px 2px; font-size: 12px; }
 .lazy-foot[hidden] { display: none; }
+
+/* ---- settings page */
+.st .panel + .panel { margin-top: 12px; }
+.st-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-ctl input[type=number] { width: 110px; }
+.st-ctl input.st-switch { width: 18px; height: 18px; accent-color: var(--accent); }
+.st-lab { font-size: 13px; color: var(--soft); }
+.st-row { padding-left: 2px; }
