@@ -5072,6 +5072,21 @@ def selftest_settings(ok):
             os.replace = real
         ok(c == 500 and "simulated replace failure" in (v.get("error") or "") and disk() == raw0 and leftovers() == [],
            f"settings: a failing replace is a 500 and leaves the old file, no temp file ({c} {v.get('error')})")
+        # ---- racing saves with one etag: exactly one wins (the lock covers read, check and write)
+        tag, outs = etag(), []
+        ths = [threading.Thread(target=lambda k=k: outs.append(save({"continue_max": k}, tag=tag)[0])) for k in range(1, 7)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        ok(sorted(outs) == [200] + [409] * 5, f"settings: six saves racing on one etag: one 200, five 409 ({sorted(outs)})")
+        # ---- a result over 64 KB is a 400 and writes nothing
+        big = json.dumps({"pad": "x" * 65510}, separators=(",", ":")).encode()
+        put(big)
+        c, v = save({"continue": False})
+        ok(len(big) <= SETTINGS_MAX_BYTES and c == 400 and "64 KB" in (v.get("error") or "") and disk() == big and leftovers() == [],
+           f"settings: a save whose result is over 64 KB is a 400 and writes nothing ({c} {v.get('error')})")
+        put(raw0)
         # ---- gating: token, --control, LAN
         g = [req(0, W, {"etag": etag(), "values": {"continue": True}})[0], req(0, W, {"etag": etag(), "values": {"continue": True}}, "wrong")[0],
              req(1, W, {"etag": etag(), "values": {"continue": True}}, ro.token)[0]]

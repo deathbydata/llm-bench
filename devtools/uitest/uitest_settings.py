@@ -1,6 +1,6 @@
-"""Settings page, in ONE headless Edge instance against a TEMP results folder.
-Until the server routes exist, FAKE_SETTINGS_API serves GET /api/settings and POST /api/control/settings/save from this script.
-Set FAKE_SETTINGS_API = False to run the same checks against the real routes (the real schema must then hold a bool and a bounded int key; see KEYS below).
+"""Settings page, in ONE headless Edge instance against a TEMP results folder and a TEMP settings.json (never the real one).
+By default it drives the real GET /api/settings and POST /api/control/settings/save; set FAKE_SETTINGS_API = True to serve
+both from this script instead (adds the checks the real server cannot stage here: a new schema key, writable false).
 Run: uv run --no-project python devtools/uitest/uitest_settings.py"""
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
@@ -10,8 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
 from uitest import WS, EDGE, ok, fails, passes, EVENTS
 
-FAKE_SETTINGS_API = True        # False: use the real server routes
-BOOL_KEY, INT_KEY = "continuation", "max_things"   # with the real routes, set these to a real bool key and a bounded int key
+FAKE_SETTINGS_API = False       # True: serve the settings routes from this script (Fake below)
+BOOL_KEY, INT_KEY = "continue", "continue_max"     # a real bool key and a bounded int key of dashboard.SETTINGS_SCHEMA
 
 
 def free_port():
@@ -74,10 +74,22 @@ def main():
     json.dump({"llama_server": "llama-server", "base_args": [], "models": {}}, open(cfg_path, "w"))
     ctl = dashboard.Control(res, True, cfg_path, queue_path=os.path.join(tmp, "q.json"))
     ctl.port_busy = lambda port=dashboard.BENCH_PORT: False
+    ctl.settings_path = sp = os.path.join(tmp, "settings.json")       # never the real settings.json
     srv = dashboard.make_server(res, 0, ctl=ctl)
     fk = Fake()
     if FAKE_SETTINGS_API:
         install_fake(srv, ctl, fk)
+        PROB = "max_other: ignored"
+    else:
+        with open(sp, "w", encoding="utf-8") as f:
+            json.dump({"old_key": 1, INT_KEY: 99}, f)          # an unknown key and an invalid stored value
+        PROB = f"stored {INT_KEY} 99 is not valid"
+    SB, SI = ({r["key"]: r for r in (fk.schema if FAKE_SETTINGS_API else dashboard.SETTINGS_SCHEMA)}[k] for k in (BOOL_KEY, INT_KEY))
+    shw = lambda v: ("on" if v else "off") if isinstance(v, bool) else str(v)
+
+    def disk():
+        with open(sp, encoding="utf-8") as f:
+            return json.load(f)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1100,1000",
@@ -135,9 +147,11 @@ def main():
         ok(ev("[...document.querySelectorAll('.nav a, nav a, [role=tab], button')].some((e) => e.textContent.trim() === 'Settings' || e.textContent.includes('Settings'))") or "Settings" in txt(), "nav: Settings is registered")
         t = txt()
         ok("Changes apply to the next run that starts" in t, "note at the top")
-        ok(ev(BOOL + ".type") == "checkbox" and ev(BOOL + ".checked") is True and ev(INT + ".value") == "5" and ev(INT + ".min") == "1" and ev(INT + ".max") == "10", "bool switch and int input rendered with defaults and limits")
-        ok("TESTS" in t.upper() and "LIMITS" in t.upper() and "Apply continuation to all tests." in t and "default: on" in t and "default: 5 (1 to 10)" in t, "group headings, help and default hints")
-        ok("Kept as they are: old_key" in t and "max_other: ignored" in t, "unknown keys and problems shown")
+        ok(ev(BOOL + ".type") == "checkbox" and ev(BOOL + ".checked") is SB["default"] and ev(INT + ".value") == str(SI["default"]) and ev(INT + ".min") == str(SI["min"])
+           and ev(INT + ".max") == str(SI["max"]), "bool switch and int input rendered with defaults and limits")
+        ok(SB["group"].upper() in t.upper() and SI["group"].upper() in t.upper() and SB["help"] in t and f"default: {shw(SB['default'])}" in t
+           and f"default: {SI['default']} ({SI['min']} to {SI['max']})" in t, "group headings, help and default hints")
+        ok("Kept as they are: old_key" in t and PROB in t, "unknown keys and problems shown")
         ok("Run queue" in t.title() or "RUN QUEUE" in t.upper(), "run queue section present")
         ok(save_off() and "no changes" in t, "Save disabled until a change")
         # ---------------- added schema key appears with no page change
@@ -147,10 +161,10 @@ def main():
             ok(ev("!!document.getElementById('st-extra_flag')") and "Extra flag" in txt(), "added schema key appears without a page change")
         # ---------------- edit and save
         click(BOOL)
-        ok(not save_off() and "Continuation: on -> off" in txt() and "changed from default" in txt(), "toggle: Save enabled, summary and changed-from-default mark")
-        setv(INT, "99")
-        ok(save_off() and "at most 10" in txt(), "out-of-range number blocks Save with a message")
-        setv(INT, "5")
+        ok(not save_off() and f"{SB['label']}: on -> off" in txt() and "changed from default" in txt(), "toggle: Save enabled, summary and changed-from-default mark")
+        setv(INT, str(SI["max"] + 87))
+        ok(save_off() and f"at most {SI['max']}" in txt(), "out-of-range number blocks Save with a message")
+        setv(INT, str(SI["default"]))
         ok(not save_off(), "valid again: Save enabled")
         click(BTN("Reset to defaults"))
         ok(ev(BOOL + ".checked") is True and save_off(), "Reset to defaults sets the form to defaults and nothing differs")
@@ -161,14 +175,23 @@ def main():
         if FAKE_SETTINGS_API:
             body = fk.posts[before] if len(fk.posts) > before else {}
             ok(body.get("etag") == "e1" and body.get("values") == {BOOL_KEY: False, INT_KEY: 7}, f"POST body has the etag and exactly the changed values: {body}")
+        else:
+            ok(disk() == {"old_key": 1, BOOL_KEY: False, INT_KEY: 7}, f"settings.json holds the saved values and the unknown key: {disk()}")
         ok(save_off() and ev(BOOL + ".checked") is False and ev(INT + ".value") == "7", "form shows the saved values")
         # ---------------- 409
         if FAKE_SETTINGS_API:
             fk.etag = "e9"; fk.stored[INT_KEY] = 3
-            setv(INT, "8")
+        else:
+            with open(sp, "w", encoding="utf-8") as f:      # changed behind the page's back
+                json.dump({"old_key": 1, BOOL_KEY: False, INT_KEY: 3}, f)
+        setv(INT, "8")
+        click(BTN("Save"))
+        ok(until("document.querySelector('.ce-msg').textContent.includes('file changed')"), "409: file-changed message")
+        ok(ev(INT + ".value") == "8" and not save_off() and f"{SI['label']}: 3 -> 8" in txt(), "409: values reloaded, the edit is kept as pending")
+        if not FAKE_SETTINGS_API:
             click(BTN("Save"))
-            ok(until("document.querySelector('.ce-msg').textContent.includes('file changed')"), "409: file-changed message")
-            ok(ev(INT + ".value") == "8" and not save_off() and "Max things: 3 -> 8" in txt(), "409: values reloaded, the edit is kept as pending")
+            ok(until("document.querySelector('.ce-msg').textContent.startsWith('Saved.')") and disk() == {"old_key": 1, BOOL_KEY: False, INT_KEY: 8},
+               f"after the 409, Save with the reloaded etag writes the edit: {disk()}")
         # ---------------- read-only
         if FAKE_SETTINGS_API:
             fk.writable = False
@@ -190,8 +213,11 @@ def main():
         # ---------------- 404
         if FAKE_SETTINGS_API:
             fk.mode = "404"
-            goto("document.querySelector('#main').innerText.includes('Control is off')")
-            ok("Control is off: start the dashboard with --control" in txt(), "404: control-off message")
+        else:
+            ctl.enabled = False         # the real route answers 404 without --control
+        goto("document.querySelector('#main').innerText.includes('Control is off')")
+        ok("Control is off: start the dashboard with --control" in txt(), "404: control-off message")
+        ctl.enabled = True
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:
