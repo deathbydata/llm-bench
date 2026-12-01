@@ -548,6 +548,10 @@ def cases(row, module, code_sets=None, live_events=None):
     g = row.get
     if module == "tools":
         ev = [e for e in live_events or [] if e.get("module") == "tools" and isinstance(e.get("checks"), list) and re.fullmatch(r"tools \d+", str(e.get("label")))]
+        # a retried module counts its last attempt only ("attempt", absent = 1), and each case once (its last event)
+        att = lambda e: e["attempt"] if isinstance(e.get("attempt"), int) and not isinstance(e.get("attempt"), bool) and e["attempt"] > 1 else 1
+        last = max(map(att, ev), default=1)
+        ev = list({e["label"]: e for e in ev if att(e) == last}.values())
         prompts = []
         try:
             import bench_fit
@@ -820,6 +824,10 @@ def selftest():
     live = [{"ev": "score", "module": "tools", "label": f"tools {i}", "checks": [{"id": "called", "name": "made a tool call", "ok": i != 2}]} for i in range(1, 11)]
     c = cases({"module_status": ok("tools"), "tools_ok": 3, "tools_total": 10}, "tools", live_events=live)
     chk(len(c["cases"]) == 10 and c["cases"][1]["outcome"] == "fail" and "live" in c["source"], "tools cases from the live recording")
+    retry = [dict(e, attempt=2, checks=[{"id": "called", "name": "made a tool call", "ok": i != 5}]) for i, e in enumerate(live, 1)]
+    c2 = cases({"module_status": ok("tools")}, "tools", live_events=live + retry + retry[:1])
+    chk([x["id"] for x in c2["cases"]] == [f"t{i:02d}" for i in range(1, 11)] and [x["outcome"] for x in c2["cases"]].count("fail") == 1 and c2["cases"][4]["outcome"] == "fail"
+        and cases({"module_status": ok("tools")}, "tools", live_events=live) == c, "tools cases of a retried module: the last attempt only, each case once; no attempt keys = as before")
     c = cases({"module_status": ok("agent"), "agent_score": 3, "agent_answer": '{"attacker_ip": "203.0.113.77", "initial_host": "web01", "lateral_account": "svc_report", "lateral_target": "x"}'}, "agent")
     chk([x["outcome"] for x in c["cases"]] == ["pass", "pass", "pass", "fail"], f"agent cases from the stored answer: {c}")
     chk(cases({"module_status": ok("agent"), "agent_score": 2, "agent_answer": "cut off {"}, "agent")["cases"] is None and len(cases({"module_status": ok("agent"), "agent_score": 4, "agent_answer": ""}, "agent")["cases"]) == 4,
