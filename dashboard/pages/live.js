@@ -496,7 +496,7 @@
     // Duplicate: a finished run has a result row (Launch fills from it); a run still going is rebuilt from its run_start
     function dupRun(st) {
       const row = S.loaded && st.stamp ? S.rows.find((x) => x.id.startsWith(st.stamp + '-') && x.model === st.model && String(x.ctx) === String(st.ctx) && (!(st.settings && st.settings.repeat) || !x.repeat || x.repeat === st.settings.repeat)) : null;
-      if (row) return go('launch', { from: row.id });
+      if (row) return go('launch', { rerun: row.id });
       try { sessionStorage.setItem('launchCmd', B.cmdFromStart(st, rcInfo.v && rcInfo.v.models).cmd); } catch (e) { /* ignore */ }
       go('launch');
     }

@@ -302,8 +302,8 @@ def main():
         post("/api/control/queue/pause", {})
         click(BTN("Clear finished")); until("document.querySelector('#main').innerText.includes('nothing finished yet')")
         ok(not ev("document.querySelector('#main').innerText.includes('stopped by you')"), "queue: cleared")
-        goto(base + "/#tab=launch&from=nope-1", "!!document.querySelector('#queue-panel')")
-        ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: from= with an unknown run says so")
+        goto(base + "/#tab=launch&rerun=nope-1", "!!document.querySelector('#queue-panel')")
+        ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: rerun= with an unknown run says so")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:

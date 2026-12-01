@@ -99,7 +99,7 @@ A row's children are rebuilt only when `sig` changes; rows are reordered with `i
 |---|---|
 | `queue.js` (Queue and Finished panels inside Launch) | on the kit; the reference |
 | `launch.js` | old look (mounts the queue panels) |
-| `runs.js` | old look; next to move |
+| `runs.js` | on the kit (a real table in the kit look, so sort, resize and reorder keep working) |
 | `live.js` | old look; shares `B.scoreTone` and the PASS rule |
 | `detail.js`, `inspect.js` | old look |
 | `compare.js`, `compare_score.js`, `compare_tests.js`, `compare_trends.js` | old look |

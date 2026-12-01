@@ -50,7 +50,7 @@
   const S = {
     rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '', scoring: null,
     tab: 'live', doc: '', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
-    f: { model: '', ctx: '', mod: '', from: '', to: '', hide: false },
+    f: { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }, rerun: '',
     rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
   };
 
@@ -69,7 +69,8 @@
     S.cx = list('cx');
     S.split = p.get('split') !== '0';
     S.f = { model: p.get('model') || '', ctx: p.get('ctx') || '', mod: p.get('mod') || '', from: p.get('from') || '',
-      to: p.get('to') || '', hide: p.get('hide') === '1' };
+      to: p.get('to') || '', hide: p.get('hide') === '1' || p.get('hide') === 'f' ? p.get('hide') : '' };
+    S.rerun = p.get('rerun') || '';
     S.rs = p.get('rs') || 'ts'; S.rd = p.get('rd') === 'asc' ? 'asc' : 'desc';
     S.cs = p.get('cs') || ''; S.cd = p.get('cd') === 'asc' ? 'asc' : 'desc';
   }
@@ -86,7 +87,8 @@
     if (S.cx.length) p.set('cx', S.cx.join(','));
     if (!S.split) p.set('split', '0');
     for (const k of ['model', 'ctx', 'mod', 'from', 'to']) if (S.f[k]) p.set(k, S.f[k]);
-    if (S.f.hide) p.set('hide', '1');
+    if (S.f.hide) p.set('hide', S.f.hide === true ? '1' : S.f.hide);
+    if (S.rerun && S.tab === 'launch') p.set('rerun', S.rerun);
     if (S.rs !== 'ts' || S.rd !== 'desc') { p.set('rs', S.rs); p.set('rd', S.rd); }
     if (S.cs) { p.set('cs', S.cs); p.set('cd', S.cd); }
     return '#' + p.toString();
@@ -705,7 +707,7 @@
       if (spec.click) return h('button', { class: 'k-act' + (pri ? ' k-pri' : ''), type: 'button', on: { click: spec.click } }, label);
       return offText ? h('span', { class: 'k-act k-off', title: spec.off || false }, offText) : h('button', { class: 'k-act', type: 'button', disabled: true, title: spec.off || false }, label);
     };
-    return h('span', { class: 'k-acts' }, one('Replay', replay, true, 'no replay'), one('Relaunch', relaunch, false, ''), one('Detail', detail, false, 'no detail'));
+    return h('span', { class: 'k-acts' }, one('Replay', replay, true, 'no replay'), one('Relaunch', relaunch, false, ''), detail === false ? null : one('Detail', detail, false, 'no detail'));
   }
   const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   function dayLabel(ts) {
