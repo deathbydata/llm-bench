@@ -113,3 +113,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,settings,settings-page,page,sonnet,93843,23,ok,"on branch, waits for settings-core"
 2026-12-01,retry,rec-attempt-check,check,opus,116881,34,ok,safe to merge; merged
 2026-12-01,settings,settings-check,check,opus,119905,48,ok,safe to merge; merged
+2026-12-01,retry,retry-cmd,core,opus,180184,79,ok,"on branch, check pending"
+2026-12-01,retry,retry-reads,core,opus,155461,76,ok,"on branch, check pending"
