@@ -8,6 +8,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Recordings of `scan` and `scanplus` now hold a `tool_result` event for every tool call, tied to the reply that made it (recorded by the harness wrapper; no fingerprint change).
+- `docs/test-template.md` and `devtools/test_template.py`: the logging standard and a skeleton for new tests.
 - Global thinking budget on the Settings page (8192 tokens by default, switchable), shown on the Launch page and Query builder; model entries can pin their own.
 - Global thinking budget: `settings.json` keys `reasoning_budget_global` (default on) and `reasoning_budget` (default 8192) replace each model entry's own `--reasoning-budget` unless the entry has `reasoning_budget_pin` or a budget of 0. Thinking is allowed on top of a test's reply limit and shrunk per request to the room left in the context. Not part of the configuration fingerprint: rows carry `reasoning_budget` and `reasoning_budget_source`; request events carry `reasoning_budget_sent` and `max_tokens_sent`. Contract in `docs/contracts/reasoning-budget.md`.
 - Run edits: a live run obeys retry, go to and add commands written by the dashboard (`results/live/<id>.cmd.jsonl`; contract in `docs/contracts/retry-test.md`). A test's fields are its last attempt; earlier attempts are kept in `<module>_attempts_log` with their status and error; edited runs carry `run_edits` and `run_edited`. Forks and the answer-tolerance tool follow the right attempt. A run that receives no command is unchanged.
