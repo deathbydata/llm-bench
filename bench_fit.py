@@ -7519,7 +7519,7 @@ def _drive_faults(loop, plan, max_turns=8, live=None):
             REC = recorder.Recorder(live + ".jsonl")
             REC.module_start(loop)
             _hold_start(live + ".hold")
-            KEYS.module, fchat = loop, chat
+            KEYS.module, fchat = loop, (_tool_tapped() if loop in ("scan", "scanplus") else chat)     # as _module_table / run_scanplus
         for k in msaved:
             setattr(mod, k, fakes[k])
         with contextlib.redirect_stdout(io.StringIO()):
@@ -7625,6 +7625,54 @@ def selftest_chat_faults():
                 fails.append(f"{loop} truncated calls: {type(e).__name__}: {e}")
         chk(k in HIST_COLS, f"history.csv has {k}")
     chk({"scan_partial", "scan_partial_error", "scanplus_l2_partial", "scanplus_l2_error"} <= set(HIST_COLS), "history.csv has the partial columns")
+    # tool results of scan / scanplus, recorded by the chat wrapper (_ToolTap): one per tool message, under the reply that called
+    import shutil, tempfile
+    d = tempfile.mkdtemp(prefix="toolrec-selftest-")
+    try:
+        for loop, plan, mt, want in (("scan", lambda *a: None, 8, 5), ("scan", lambda *a: None, 3, 3),
+                                     ("scanplus", lambda *a: None, 8, 15), ("scanplus", plan_of(2, 5), 8, 14)):
+            case = f"{loop} tool results (turn cap {mt}{', error on L2 turn 5' if want == 14 else ''})"
+            try:
+                live = os.path.join(d, f"{loop}{mt}_{want}")
+                _drive_faults(loop, plan, max_turns=mt, live=live)
+                with open(live + ".jsonl", encoding="utf-8") as f:
+                    evs = [json.loads(x) for x in f if x.strip()]
+            except Exception as e:
+                fails.append(f"{case}: {type(e).__name__}: {e}")
+                continue
+            name = "http_get" if loop == "scan" else "http_request"
+            resp = {e["id"]: e for e in evs if e["ev"] == "response"}
+            tr = [e for e in evs if e["ev"] == "tool_result"]
+            chk(len(tr) == want and len({e["id"] for e in tr}) == want, f"{case}: {len(tr)} events on {len({e['id'] for e in tr})} replies, want {want}")
+            chk(all(e["name"] == name and e["arguments"] == {"path": "/"} and e["result"] == "ok " + name and e["valid"] is True
+                    and [(c["name"], c["arguments"]) for c in resp.get(e["id"], {}).get("tool_calls") or []] == [(name, '{"path": "/"}')] for e in tr),
+                f"{case}: name, arguments and result of the call, under the reply that made it: {tr[:2]}")
+            seq = [(e["ev"], e.get("id")) for e in evs if e["ev"] in ("request", "response", "tool_result")]
+            chk(all(seq[i - 1] == ("response", rid) and seq[i + 1][0] == "request" for i, (ev, rid) in enumerate(seq) if ev == "tool_result"),
+                f"{case}: each recorded after its reply, before the next request: {seq}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    # _ToolTap alone: a retry and a new list record nothing again; pairing by tool_call_id; unparseable arguments
+    saved_rec, got = REC, []     # REC: declared global above
+    class Rec:
+        last_id = 7
+        def tool_result(self, *a, rid=None):
+            got.append(a + (rid,))
+    try:
+        REC, tap = Rec(), _ToolTap()
+        ms = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        tap.before(ms)
+        tap.after(ms, {"choices": [{"message": {"tool_calls": [{"id": "x", "function": {"name": "a", "arguments": '{"k": 1}'}},
+                                                               {"id": "y", "function": {"name": "b", "arguments": '{"k"'}}]}}]})
+        REC.last_id = 8
+        ms += [{"role": "assistant", "content": ""}, {"role": "tool", "tool_call_id": "y", "content": "rb"},
+               {"role": "tool", "tool_call_id": "x", "content": "ra"}, {"role": "user", "content": "force"}]
+        tap.before(ms)
+        tap.before(ms)          # the same request again (a retry)
+        tap.before(list(ms))    # another list of the same messages (a new pass)
+        chk(got == [("b", None, "rb", False, 7), ("a", {"k": 1}, "ra", True, 7)], f"_ToolTap: paired by id, once, under reply 7: {got}")
+    finally:
+        REC = saved_rec
     return fails
 
 def run_selftests(which):
@@ -7945,11 +7993,67 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         if not after(sname):
             break
 
+class _ToolTap:
+    """scan and scanplus record no tool results themselves (their files are fingerprinted whole and cannot import
+    bench_fit), so their chat wrapper does: after(messages, resp) keeps a reply's tool calls, the id of the request it
+    answered (REC.last_id: a reply with tool calls is never continued, and re-asks are only for forced finals) and the
+    test's message list; before(messages), ahead of the next request on that same list object, records the tool messages
+    the test appended behind that reply's assistant message as tool_result events with that id, then forgets them.  So a
+    retried request, a later turn, a forced final or a new pass (a new list) never records one twice or under another
+    reply.  Name and arguments come from the reply's own call (by tool_call_id, else by position), parsed as the test
+    parses them; valid is False only when they do not parse to an object.  Results after a conversation's last request
+    (none normally: the final reply calls no tools) are not recorded.  Never raises."""
+    def __init__(self):
+        self.p = None       # (message list, index of the reply's assistant message, request id, the reply's tool calls)
+
+    def before(self, messages):
+        p, self.p = self.p, None
+        try:
+            if p is None or messages is not p[0] or len(messages) <= p[1] or (messages[p[1]] or {}).get("role") != "assistant":
+                return
+            _, n, rid, tcs = p
+            used = set()
+            for k, tm in enumerate(messages[n + 1:]):
+                if not isinstance(tm, dict) or tm.get("role") != "tool":
+                    break
+                j = next((i for i, tc in enumerate(tcs) if i not in used and tc.get("id") and tc.get("id") == tm.get("tool_call_id")),
+                         k if k < len(tcs) and k not in used else None)
+                if j is None:
+                    continue
+                used.add(j)
+                fn = tcs[j].get("function") or {}
+                try:
+                    pargs = parse_args(fn)
+                except Exception:
+                    pargs = None
+                REC.tool_result(fn.get("name", ""), pargs, tm.get("content"), isinstance(pargs, dict), rid=rid)
+        except Exception:
+            pass
+
+    def after(self, messages, resp):
+        try:
+            tcs = [tc for tc in (msg_of(resp).get("tool_calls") or []) if isinstance(tc, dict)]
+            if tcs and isinstance(messages, list):
+                self.p = (messages, len(messages), getattr(REC, "last_id", None), tcs)
+        except Exception:
+            pass
+
+def _tool_tapped():
+    """chat() (the global at call time) with a _ToolTap of its own: one per run of scan, or of all scanplus passes."""
+    tap = _ToolTap()
+    def tchat(messages, max_tokens, tools=None, cache_prompt=False):
+        tap.before(messages)
+        r = chat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
+        tap.after(messages, r)
+        return r
+    return tchat
+
 def run_scanplus(cfg, ctx, stamp, name, run=None):
     """Run scanplus through the shared chat() (so requests are recorded), label its requests 'scanplus L<n> turn <k>' from here
     (a new pass starts whenever a conversation of <= 2 messages begins), then write and show the final board.
     NOTE: scanplus has no poll hook, so the skip key is only seen while a model request is in flight, not during a scanner run."""
     st = {"i": -1, "turn": 0, "last": None, "done": True}
+    tchat = _tool_tapped()      # records each tool result (scanplus_test cannot)
     def lchat(messages, max_tokens, tools=None, cache_prompt=False):
         n = len(messages)
         if n <= 2 and st["done"]:           # a fresh two-message conversation after a finished request = next pass
@@ -7959,7 +8063,7 @@ def run_scanplus(cfg, ctx, stamp, name, run=None):
         st["last"], st["done"] = n, False
         lv = SCANPLUS_LEVELS[st["i"]] if 0 <= st["i"] < len(SCANPLUS_LEVELS) else "?"
         REC.set_label(f"scanplus L{lv} turn {st['turn']}")
-        r = chat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
+        r = tchat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
         st["done"] = True
         return r
     res = (run or scanplus_test.run)(cfg, ctx, lchat, msg_of, parse_args, reporter=R, guard=SCANPLUS_GUARD, levels=SCANPLUS_LEVELS)
@@ -8091,7 +8195,7 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "sast": lambda: test_code("sast", store),
             "sqli": lambda: test_code("sqli", store),
             "xss": lambda: test_code("xss", store),
-            "scan": lambda: scan_test.run(cfg, ctx, chat, msg_of, parse_args, reporter=R),
+            "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=R),
             "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
             "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
 
