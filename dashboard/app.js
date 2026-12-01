@@ -174,6 +174,12 @@
     const fU = Number(r.final_unrecovered) || 0, fM = Number(r.final_missed) || 0;
     if (fU > 0) out.push(h('span', { class: 'badge warn', title: 'the model failed to give a final answer ' + fU + ' times even after re-asking' }, 'final missed ' + fU));
     else if (fM > 0) out.push(h('span', { class: 'badge', title: 'the model missed the final answer ' + fM + ' times and gave it when re-asked' }, 're-asked ' + fM));
+    if (r.run_edited === true) {
+      const ed = Array.isArray(r.run_edits) ? r.run_edits : [];
+      out.push(h('span', { class: 'badge', title: 'edited while it ran: ' + (ed.map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' }, 'EDITED'));
+    }
+    const retriedM = Object.keys(r).filter((k) => /_attempts$/.test(k) && Number(r[k]) > 1).map((k) => k.slice(0, -9));
+    for (const m of retriedM) out.push(h('span', { class: 'badge', title: m + ' ran ' + r[m + '_attempts'] + ' times; only the last attempt is scored' }, m + ' ×' + r[m + '_attempts']));
     if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
     return out;
   }

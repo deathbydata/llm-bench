@@ -30,10 +30,13 @@
     return m;
   }
   // score events for a request: those with its exact label, else the module-level one (label == module)
+  const att = (e) => e.attempt || 1;       // a missing attempt means 1 (old recordings); scores are looked up per (module, attempt, label)
   function scoreFor(m, r) {
-    let ev = m.scores.filter((s) => s.label === r.req.label);
-    if (!ev.length) ev = m.scores.filter((s) => s.module === r.req.module && s.label === s.module);
-    const pv = !ev.length && m.fill && m.fill.scores ? m.fill.scores[r.req.label] : null;      // computed by the server while the module is still running
+    const a = att(r.req);
+    let ev = m.scores.filter((s) => s.label === r.req.label && att(s) === a);
+    if (!ev.length) ev = m.scores.filter((s) => s.module === r.req.module && s.label === s.module && att(s) === a);
+    const fs = m.fill && m.fill.scores_by_attempt ? m.fill.scores_by_attempt[String(a)] : m.fill && m.fill.scores;
+    const pv = !ev.length && fs ? fs[r.req.label] : null;      // computed by the server while the module is still running
     if (pv) return { checks: pv.checks || [], detail: pv.detail || {}, label: r.req.label, provisional: true };
     if (!ev.length) return null;
     return { checks: ev.flatMap((s) => s.checks || []), detail: Object.assign({}, ...ev.map((s) => s.detail || {})), label: ev[0].label };
@@ -50,7 +53,7 @@
     // prompts the recorder did not write (recordings made before the fix) and provisional outcomes, from the server
     function needFill(mm, id, active) {
       const gap = mm.reqs.some((r) => !(r.req.new_messages || []).length && r.req.n_messages > 0);
-      const pend = active && mm.reqs.some((r) => CODE.has(r.req.module) && r.resp && !mm.scores.some((s) => s.label === r.req.label));
+      const pend = active && mm.reqs.some((r) => CODE.has(r.req.module) && r.resp && !mm.scores.some((s) => s.label === r.req.label && att(s) === att(r.req)));
       const key = id + '|' + (active ? mm.reqs.filter((r) => r.resp).length : 'done');
       if ((!gap && !pend) || key === fillFor || fillBusy) return;
       fillBusy = true;
@@ -85,8 +88,9 @@
       let i = m.reqs.findIndex((r) => String(r.req.id) === S.rq);
       if (i < 0) i = feed.file && feed.file.active ? m.reqs.length - 1 : 0;
       cur = m.reqs[i]; const q = cur.req, p = cur.resp, sc = scoreFor(m, cur);
+      let pos = 0, tot = 0; m.reqs.forEach((r, k) => { if (r.req.module === q.module && att(r.req) === att(q)) { tot++; if (k <= i) pos++; } });      // request k of N inside this attempt
       // header
-      body.appendChild(h('div', { class: 'hero' }, h('div', {}, h('div', { class: 'label' }, (m.start ? m.start.model + ' ctx ' + m.start.ctx : feed.id) + '  /  ' + q.module + '  /  request ' + (i + 1) + ' of ' + m.reqs.length),
+      body.appendChild(h('div', { class: 'hero' }, h('div', {}, h('div', { class: 'label' }, (m.start ? m.start.model + ' ctx ' + m.start.ctx : feed.id) + '  /  ' + q.module + '  /  request ' + pos + ' of ' + tot + (att(q) > 1 ? ' (attempt ' + att(q) + ')' : '')),
         h('h1', {}, q.label)),
         h('div', { class: 'row' },
           h('button', { class: 'btn', type: 'button', disabled: i === 0, on: { click: () => select(m.reqs[i - 1].req.id) } }, 'Previous'),
@@ -142,15 +146,17 @@
       if (!own && q.n_messages > 0 && fill && (fill.prompts || {})[String(q.id)]) return fill.prompts[String(q.id)].messages;
       if (!own && q.n_messages > 0 && ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'].includes(q.module)) return [];      // an old recording's unrecorded one-shot case
       let k0 = i;
-      while (k0 > 0 && !(m.reqs[k0].req.module === q.module && (m.reqs[k0].req.new_messages || []).length === m.reqs[k0].req.n_messages)) k0--;
-      const out = []; for (let k = k0; k <= i; k++) if (m.reqs[k].req.module === q.module) out.push(...(m.reqs[k].req.new_messages || [])); return out;
+      while (k0 > 0 && !(m.reqs[k0].req.module === q.module && att(m.reqs[k0].req) === att(q) && (m.reqs[k0].req.new_messages || []).length === m.reqs[k0].req.n_messages)) k0--;
+      const out = []; for (let k = k0; k <= i; k++) if (m.reqs[k].req.module === q.module && att(m.reqs[k].req) === att(q)) out.push(...(m.reqs[k].req.new_messages || [])); return out;
     }
     let reqLz = null;
     function requestList(active) {
       const wrap = h('div', {}), groups = new Map(), flat = []; let at = 0;
-      m.reqs.forEach((r, k) => { if (!groups.has(r.req.module)) groups.set(r.req.module, []); groups.get(r.req.module).push([r, k]); });
-      for (const [mod, items] of groups) {
-        flat.push({ head: mod, n: items.length });
+      const multi = new Set(); m.reqs.forEach((r) => { if (att(r.req) > 1) multi.add(r.req.module); });
+      m.reqs.forEach((r, k) => { const g = r.req.module + '#' + att(r.req); if (!groups.has(g)) groups.set(g, []); groups.get(g).push([r, k]); });
+      for (const items of groups.values()) {
+        const mod = items[0][0].req.module, a = att(items[0][0].req);
+        flat.push({ head: mod + (multi.has(mod) ? ' attempt ' + a : ''), n: items.length });
         for (const [r, k] of items) { if (k === active) at = flat.length; flat.push({ r, k }); }
       }
       const draw = (x) => {
