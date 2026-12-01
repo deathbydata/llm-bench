@@ -3816,7 +3816,7 @@ def selftest_control(ok):
         c, h, info = call(base1, "/api/control/info")
         ok(c == 200 and info["control"] and info["token"] == ctl.token and [m["name"] for m in info["models"]] == [weird, "good"]
            and "hard" in info["tests"] and "perf" in info["aliases"] and info["active"] is None, "control info: token, models, tests, aliases")
-        ok(info.get("fork_caps") == ["fork_after_continue"], f"control info: fork_caps is forkplay.CAPS as a list ({info.get('fork_caps')})")
+        ok(info.get("fork_caps") == list(__import__("forkplay").CAPS) and "fork_after_continue" in info["fork_caps"], f"control info: fork_caps is forkplay.CAPS as a list ({info.get('fork_caps')})")
         ok(not any(k.lower().startswith("access-control") for k in h), "no CORS headers")
         ok(call(base2, "/api/control/info")[2]["control"] is False, "info without --control says control is off")
         # protections (translate is the cheapest state-changing endpoint)
