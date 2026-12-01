@@ -71,7 +71,7 @@
 
   // opts.fill(args, label): put an argument list into the Launch command field
   function build(opts) {
-    let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '';
+    let busyT = 0; let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '';
     let live = [], liveT = 0, calls = [], runRows = [], resT = 0, filter = 'all', shown = PAGE;
     const nowS = () => Date.now() / 1000;
     const msg = h('div', { class: 'note' });
@@ -294,12 +294,12 @@
       try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
     }
     async function tick() {
-      if (busy) return; busy = true;
+      if (busy && Date.now() - busyT < 20000) return; busy = true; busyT = Date.now();   // a hung fetch must not freeze the panel for good
       try {
         const i = await ctl.info(); if (i.ok) info = i.j;
         const r = await ctl.api('/api/queue');
         if (r.status === 404) { q = null; sig = ''; fill(running, ); fill(waiting, ); finished.hidden = true; fill(status, h('div', { class: 'label' }, 'queue'), h('div', { class: 'k-dim' }, 'The run queue is not available (start the dashboard with --control).')); }
-        else if (r.ok) { q = r.j; finished.hidden = false; await loadResults(); paint(false); }
+        else if (r.ok) { q = r.j; finished.hidden = false; paint(false); await loadResults(); paint(false); }   // paint the queue first: a slow /api/runs must not hold back waiting_on and the rows
         else msg.textContent = r.j.error || ('HTTP ' + r.status);
       } catch (e) { msg.textContent = 'queue poll failed: ' + (e && e.message || e); }
       busy = false;
