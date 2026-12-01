@@ -105,23 +105,39 @@ def loads(text):
 
 # ----------------------------------------------------------------- recording
 
+def _att(e):
+    """The attempt an event belongs to (recorder: missing = 1)."""
+    a = e.get("attempt")
+    return a if type(a) is int and a >= 1 else 1
+
+
 def _events(path):
-    """(requests {id: event}, responses {id: event}) of a recording; unreadable lines (a half-written last line) skipped."""
-    reqs, resps = {}, {}
+    """(requests {id: event}, responses {id: event}) of a recording; unreadable lines (a half-written last line) skipped.
+    A module run more than once (a retry: module_start and its requests carry "attempt"): only its LAST attempt's requests
+    and their responses are kept.  A recording without any attempt keeps everything, as before."""
+    reqs, resps, last = {}, {}, {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 e = json.loads(line)
             except Exception:
                 continue
+            if isinstance(e, dict) and e.get("ev") == "module_start" and isinstance(e.get("module"), str):
+                last[e["module"]] = max(last.get(e["module"], 1), _att(e))
             if not isinstance(e, dict) or not isinstance(e.get("id"), (int, str)):
                 continue
             if e.get("ev") == "request":
                 if all(e.get(k) is None or isinstance(e.get(k), str) for k in ("module", "label")):
                     reqs[e["id"]] = e
+                    if isinstance(e.get("module"), str):
+                        last[e["module"]] = max(last.get(e["module"], 1), _att(e))
             elif e.get("ev") == "response":
                 if isinstance(e.get("content") or "", str) and isinstance(e.get("tool_calls") or [], list):
                     resps[e["id"]] = e
+    old = [k for k, q in reqs.items() if isinstance(q.get("module"), str) and _att(q) < last.get(q["module"], 1)]
+    for k in old:               # an earlier attempt of a retried module: its requests and replies left out
+        reqs.pop(k)
+        resps.pop(k, None)
     return reqs, resps
 
 
@@ -384,6 +400,19 @@ def selftest():
         row = {"tools_ok": 0}
         apply(row, p4)
         chk(row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
+        # a retried module: only its last attempt counts (attempt 1 all wrong, attempt 2 all right)
+        del lines[:]
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": "list_hosts", "arguments": "{}"}])
+        lines.append(json.dumps({"ev": "module_start", "module": "tools", "attempt": 2}))
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+            q = json.loads(lines[-2])
+            lines[-2] = json.dumps(dict(q, attempt=2))
+        p5 = os.path.join(d, "rec5.jsonl")
+        with open(p5, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        chk(rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         apply(row, os.path.join(d, "missing.jsonl"))
