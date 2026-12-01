@@ -132,4 +132,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,retry,retry-fixes-2,build,opus,173738,70,ok,main session fixed two flaky self-test comparisons after merge
 2026-12-01,rb-global,rb-global-dash,page,sonnet,114913,47,ok,on branch; waits for the harness half
 2026-12-01,retry,retry-align,page,sonnet,93339,39,ok,
-2026-12-01,fork,fork-reason,page,sonnet,0,0,ok,counts not yet reported
+2026-12-01,fork,fork-reason,page,sonnet,73911,25,ok,
