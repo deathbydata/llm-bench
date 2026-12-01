@@ -8,9 +8,20 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Launch page now holds the run queue: the running item, the waiting list and a rebuilt Finished list (grouped by day, filter chips, Replay, Relaunch and Detail on every row; it scrolls with the page and updates in place). The Queue page is gone from the navigation; old `#tab=queue` links open Launch. "Add to front of queue" sits under Run now and Add to queue.
+- Relaunch and Duplicate: Runs rows, Finished rows and the Live monitor open Launch filled with that run's command (`#tab=launch&rerun=<run id>`). Launch keeps its draft across tab changes and reloads.
+- Runs table in the new look: status mark, one-line headers, merged Code F1 and Scan cells, in-line Replay and Relaunch; Tests run, Prompt speed and Turn cap moved to run detail only. Saved column layouts are reset once.
+- Live monitor: result text per row (green pass, red fail), foldable sections, a score in each section header (green, red at zero, PASS badge at full marks), a full feed / minimal toggle, notes for context compaction and forced finals, Hard stop for the whole run (pauses the queue; not available for runs started from a terminal), fork after a continued reply when the replayer supports it.
+- Design kit: shared styles and page helpers for the new look, described in `docs/design.md`.
+- Dashboard: `gen_s`, `prefill_s`, `tools_s` are labelled metrics; `scanplus` and `juiceshop` are in the module order.
 - Row fields `gen_s`, `prefill_s` and `tools_s`: each test's wall seconds, as the other tests already have; new columns at the end of `history.csv`.
 - Forks can start from a point after a continued reply: the continued reply is replayed joined, as the test saw it. `forkplay.CAPS` names what the replayer can fork (`docs/contracts/fork.md`). Forks after a re-asked forced final are still refused.
 - Recordings: a `score` event per `prefill` depth with its recall check, and one for each `tools` case that ended in an error.
+
+### Fixed
+
+- Live monitor: a module's done count no longer rises after the module ends (per-finding scores); a re-asked final answer counts as part of its request, not as a turn.
+- Launch page: thinking budget lines are shown only for models named in the command.
 
 ## 0.6.0 - 2026-12-01
 

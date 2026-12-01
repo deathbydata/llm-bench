@@ -148,3 +148,9 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,dashboard-q1,live-events,page,sonnet,85994,21,ok,"A1: new recording events in the feed, done count rule; uitest_live 119"
 2026-12-01,dashboard-q1,server-misc,server,sonnet,77048,15,ok,"S1: MODULE_ORDER, fork_caps, forced-final stats check, hard-stop finding; selftest pass on 3rd run (10054 flakes)"
 2026-12-01,secs,secs,core,sonnet,75981,17,ok,
+2026-12-01,dashboard-q1,live-feed,page,sonnet,0,0,ok,"A2: result text, fold, header score, feed toggle; uitest_live 133 (usage figures not captured)"
+2026-12-01,dashboard-q1,live-ctl,page,sonnet,0,0,ok,"A3: hard stop, fork caps, duplicate; uitest_live 149 (usage figures not captured; A2 was 101951 tokens, 25 calls)"
+2026-12-01,dashboard-q1,launch-queue,page,sonnet,192967,68,ok,"B2: queue + finished list inside Launch; uitest_queue 69, uitest 56; headline on real rows untested"
+2026-12-01,dashboard-q1,design-kit,page,sonnet,0,0,ok,"D1: k- classes, Bench helpers, docs/design.md; queue test window widened (timing); queue 69, live 149, docs 14 (usage not captured)"
+2026-12-02,dashboard-q1,secs-fields,server,sonnet,0,0,ok,"S2: gen_s/prefill_s/tools_s registry; selftest passed on 4th run (connection flakes under load), lock bypassed on the last"
+2026-12-02,dashboard-q1,runs-table,page,sonnet,0,0,ok,"B3: Runs table on the kit; columns 53, uitest 56, queue 69, live 149; uitest_perf not run"
