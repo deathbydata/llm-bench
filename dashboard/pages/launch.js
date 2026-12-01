@@ -248,7 +248,7 @@
     const d0 = loadDraft();
     if (d0) { box.value = d0.box || ''; cmd.value = d0.cmd || ''; skipBox.checked = !!d0.skip; }
     if (pre) cmd.value = pre;      // sent from the Query builder
-    let fromId = S.tab === 'launch' ? S.f.from : '';      // #tab=launch&from=<run id>: fill the command that repeats that run (a date here is the Runs filter, not a run)
+    let fromId = S.tab === 'launch' ? S.rerun : '';      // #tab=launch&rerun=<run id>: fill the command that repeats that run
     function setFrom(label) {
       fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
       fromNote.hidden = !label;
@@ -261,11 +261,11 @@
     function fillFromRun() {
       if (!fromId || !info || !B.S.loaded) return;
       const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
-      if (!r) { if (!/^\d{4}-\d\d-\d\d$/.test(id)) msg.textContent = 'run ' + id + ' not found'; return; }
+      if (!r) { msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
       box.value = ''; skipBox.checked = false; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
       setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
-      B.S.f.from = ''; B.saveHash(); refreshButtons();
+      B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
     const qp = B.queuePanels({ fill: fillArgs });
     if (S.toQueue) { S.toQueue = false; setTimeout(() => { const e = document.getElementById('queue-panel'); if (e) e.scrollIntoView(); B.saveHash(); }, 250); }

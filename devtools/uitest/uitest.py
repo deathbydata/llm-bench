@@ -187,11 +187,11 @@ def main():
         # fill from a run, drafts kept across tabs and reloads, no budget lines without a named model
         ready = "document.querySelectorAll('.chipbtn').length > 0 && document.querySelector('input.mono.wide').value !== ''"
         ev("sessionStorage.clear()")
-        goto(b_ro + "/#tab=launch&from=20260101-100000-2", ready)
-        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue", f"launch from=: command repeats the run: {ev(cmdq + '.value')}")
-        ok("from=" not in ev("location.hash") and ev("document.querySelector('#nocontinue').checked") is True, f"launch from=: dropped from the hash, fields follow: {ev('location.hash')}")
-        goto(b_ro + "/#tab=launch&from=20260101-100000-1", "document.querySelector('input.mono.wide').value.includes('alpha')")
-        ok(ev(cmdq + ".value") == "llmbench --models alpha --ctx 4096 --tests gen", f"launch from=: a profiled run adds no sampling flags: {ev(cmdq + '.value')}")
+        goto(b_ro + "/#tab=launch&rerun=20260101-100000-2", ready)
+        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue", f"launch rerun=: command repeats the run: {ev(cmdq + '.value')}")
+        ok("rerun=" not in ev("location.hash") and ev("document.querySelector('#nocontinue').checked") is True, f"launch rerun=: dropped from the hash, fields follow: {ev('location.hash')}")
+        goto(b_ro + "/#tab=launch&rerun=20260101-100000-1", "document.querySelector('input.mono.wide').value.includes('alpha')")
+        ok(ev(cmdq + ".value") == "llmbench --models alpha --ctx 4096 --tests gen", f"launch rerun=: a profiled run adds no sampling flags: {ev(cmdq + '.value')}")
         ev(f"({SET})({cmdq}, 'llmbench --models beta --tests sqli --temp 0.5')")
         ev("location.hash = '#tab=settings'"); time.sleep(0.8)
         ev("location.hash = '#tab=launch'"); time.sleep(1.2)
@@ -203,14 +203,14 @@ def main():
         ok(ev("document.querySelectorAll('.launch .budget-lines .meta').length") == 0, "launch: empty command shows no thinking-budget lines")
         ev(f"({SET})({cmdq}, 'llmbench --models alpha')"); time.sleep(0.5)
         ok(ev("document.querySelectorAll('.launch .budget-lines .meta').length") == 1, "launch: one named model shows one thinking-budget line")
-        goto(b_ro + "/#tab=runs", "document.querySelectorAll('button.relaunch').length > 0")
-        ok(ev("document.querySelectorAll('button.relaunch').length") == 3, "runs: a Relaunch link on each row")
-        ev("[...document.querySelectorAll('button.relaunch')].find((b) => b.closest('tr').innerText.includes('beta')).click()")
+        goto(b_ro + "/#tab=runs", "[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').length > 0")
+        ok(ev("[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').length") == 3, "runs: a Relaunch link on each row")
+        ev("[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').find((b) => b.closest('tr').innerText.includes('beta')).click()")
         for _ in range(30):
             time.sleep(0.2)
             if ev(cmdq + " && " + cmdq + ".value").startswith("llmbench --models beta --ctx"):
                 break
-        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue" and "from=" not in ev("location.hash"), f"runs: Relaunch opens Launch filled with that run: {ev(cmdq + '.value')}")
+        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue" and "rerun=" not in ev("location.hash"), f"runs: Relaunch opens Launch filled with that run: {ev(cmdq + '.value')}")
         ev("sessionStorage.clear()")
         goto(b_ro + "/#tab=builder", "document.querySelector('.qb')")
         ok(ev("document.querySelectorAll('.qb .budget-lines .meta').length") == 0, "builder: empty chain shows no thinking-budget lines")
@@ -301,9 +301,9 @@ def main():
         ok(got and ev(NR) <= 180, f"runs lazy: scrolling to the end adds a batch ({ev(NR)} rows)")
         ev("[...document.querySelectorAll('.lazy-foot button')].find((b) => b.textContent === 'Show all').click()")
         ok(ev(NR) == 163 and ev("document.querySelector('.lazy-foot').hidden"), f"runs lazy: Show all draws every row ({ev(NR)})")
-        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Context size'))"
+        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Ctx'))"
         ev(CTXH + ".click()"); time.sleep(0.5)
-        first = lambda: ev("document.querySelector('table.runs tbody tr').children[3].textContent")
+        first = lambda: ev("document.querySelector('table.runs tbody tr').children[4].textContent")
         ok(first() == "10159", f"runs lazy: sorting by context size (desc) puts the global maximum first, not the first batch's: {first()}")
         ev(CTXH + ".click()"); time.sleep(0.5)
         ok(first() == "4096", f"runs lazy: sorting asc puts the global minimum first: {first()}")

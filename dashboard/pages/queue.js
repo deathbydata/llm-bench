@@ -256,7 +256,7 @@
         h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tagsOf(p)), resultNodes(it, r),
         h('span', { class: 'k-muted k-r' }, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
         rowActions({ replay: lf ? { href: '#tab=live&lf=' + enc(lf) } : { off: 'no recording was made' },
-          relaunch: r ? { href: '#tab=launch&from=' + enc(r.id) } : it.args ? { click: () => opts.fill(it.args, 'queue item ' + (p ? p.models : '')) } : { off: HIDDEN },
+          relaunch: r ? { href: '#tab=launch&rerun=' + enc(r.id) } : it.args ? { click: () => opts.fill(it.args, 'queue item ' + (p ? p.models : '')) } : { off: HIDDEN },
           detail: r ? { href: '#tab=detail&run=' + enc(r.id) } : { off: 'no result file for this call' } })];
     }
     const CHIPS = ['all', 'ok', 'failed', 'stopped'];
