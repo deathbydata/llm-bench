@@ -647,7 +647,31 @@
     if (out.length) out[out.length - 1].append(h('button', { class: 'link', type: 'button', on: { click: () => go('settings') } }, 'change in Settings'));
     return out;
   }
-  window.Bench = { h, budgetLines, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  // the llmbench command that would repeat a recorded run: {args, cmd, notes}.  models = info.models (optional): with it, a run that ran
+  // without its model profile gets --no-profile.  Not derived: --repeat (the row holds the repeat index only), --scanplus-no-guard,
+  // --quick, --no-record, --rerun; --allow-remote is never added.
+  function cmdFromRun(r, models) {
+    const a = ['--models', String(r.model)], notes = [];
+    if (r.ctx !== undefined && r.ctx !== null && r.ctx !== '') a.push('--ctx', String(r.ctx));
+    const mods = (r.modules && r.modules.length ? r.modules : String(r.tests || '').split(',')).filter((x) => x && x !== 'none');
+    if (mods.length) a.push('--tests', mods.join(','));
+    const m = (models || []).find((x) => x.name === r.model);
+    if (r.profile === false) {
+      if (m && (m.sampling && Object.keys(m.sampling).length || m.system_prefix)) a.push('--no-profile');
+      else if (!models) notes.push('--no-profile not derived');
+      for (const [k, , flag] of SAMPLING) if (typeof r[k] === 'number' && !(k === 'temperature' && r[k] === 0)) a.push(flag, String(r[k]));
+    }
+    if (r.hard_guard === true && mods.includes('hard')) a.push('--hard-guard');
+    if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
+    if (r.force_json === true) a.push('--force-json');
+    if (r.send_reasoning === true) a.push('--send-reasoning');
+    if (r['continue'] === false) a.push('--no-continue');
+    if (mods.includes('scanplus') && typeof r.scanplus_levels === 'string' && /^[123](,[123])*$/.test(r.scanplus_levels) && r.scanplus_levels !== '1,2,3') a.push('--scanplus-levels', r.scanplus_levels);
+    const off = typeof r.seed === 'number' ? r.seed - 42 - ((Number(r.repeat) || 1) - 1) : 0;
+    if (off) a.push('--seed-offset', String(off));
+    return { args: a, cmd: ctl.toCmd(a), notes };
+  }
+  window.Bench = { h, budgetLines, cmdFromRun, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

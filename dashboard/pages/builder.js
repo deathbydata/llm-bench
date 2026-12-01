@@ -76,7 +76,7 @@
       const r = build(chain), w = ctl.why(info, chain.length ? '' : 'add boxes first') || (r.problems.length ? 'fix the values above' : '');
       cmdBox.textContent = ctl.toCmd(r.args); probs.textContent = r.problems.join('  |  ');
       const mi = r.args.indexOf('--models'), names = mi >= 0 && r.args[mi + 1] ? String(r.args[mi + 1]).split(',') : [];
-      budgetBox.replaceChildren(...B.budgetLines(info ? info.models.filter((x) => !x.remote && (names.length ? names.includes(x.name) : true)) : []));
+      budgetBox.replaceChildren(...B.budgetLines(info ? info.models.filter((x) => !x.remote && names.includes(x.name)) : []));
       run.disabled = !!w; reason.textContent = w; run.onclick = () => launch(r.args);
       save();
     }
