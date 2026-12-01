@@ -61,7 +61,9 @@ def retry_rec(res):
     ev.append({"t": b + 14, "ev": "module_end", "module": "tools", "status": "ended", "headline": "retried", "seconds": 5.0})
     ev.append({"t": b + 14.5, "ev": "test_retry", "id": "c1", "module": "tools", "attempt": 2, "prev_s": 5.0})
     ev.append({"t": b + 14.6, "ev": "plan", "modules": ["gen", "tools", "tools", "sast"], "done": 2, "reason": "retry", "id": "c1"})
-    ev.append({"t": b + 14.7, "ev": "problem", "kind": "cmd_refused", "id": "c2", "op": "goto", "module": "hard", "reason": "hard target cannot start"})
+    ev.append({"t": b + 14.7, "ev": "problem", "kind": "cmd_refused", "id": "c2", "op": "goto", "module": "hard", "reason": "already pending"})
+    ev.append({"t": b + 14.75, "ev": "problem", "kind": "cmd_refused", "id": "", "op": "", "module": "", "reason": "command file too large"})
+    ev.append({"t": b + 14.2, "ev": "end_test", "mode": "end_test", "module": "tools", "op": "retry", "id": "c1"})
     ev.append({"t": b + 15, "ev": "module_start", "module": "tools", "attempt": 2, "total": 4, "unit": "cases", "bounded": True})
     ev += turn(5, "tools", "tools t1", b + 16, dt=0.2, attempt=2)
     ev.append({"t": b + 17, "ev": "score", "module": "tools", "label": "tools t1", "attempt": 2, "checks": CHK(False), "detail": None})
@@ -366,8 +368,11 @@ def main():
         ok(until("!document.querySelector('[data-cmd=retry-current]').disabled", 10), "retried: Retry test is enabled on a live run with control")
         ev("window.__ask = []; window.__posts = []; window.confirm = (m) => { window.__ask.push(m); return true; }; window.__of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('test-cmd')) window.__posts.push(o.body); return window.__of(u, o); }")
         cmds = lambda: ev("[...document.querySelectorAll('.rc-cmds li')].map((e) => [e.dataset.state, e.textContent])")
-        ok(until("document.querySelectorAll('.rc-cmds li').length === 2", 10) and [c[0] for c in cmds()] == ["accepted", "refused"] and "hard target cannot start" in cmds()[1][1] and "retry tools" in cmds()[0][1] and ev("document.querySelectorAll('.rc-cmds .rc-hint').length") == 0,
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 2", 10) and [c[0] for c in cmds()] == ["accepted", "refused"] and "already waiting to run" in cmds()[1][1] and "retry tools" in cmds()[0][1] and ev("document.querySelectorAll('.rc-cmds .rc-hint').length") == 1 and "too large" in ev("document.querySelector('.rc-cmds .rc-hint').textContent") and ev("document.querySelector('.rc-cmds').firstChild.nextSibling.matches('.rc-hint')"),
            f"commands: accepted and refused with its reason: {cmds()}")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.4)
+        ok("ended for a retry" in ev("document.querySelector('.col-main').textContent"), "end_test with op retry reads ended for a retry")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.3)
         ev(Q("[data-cmd=retry-current]") + ".click()")
         ok(until("window.__posts.length === 1", 10) and json.loads(ev("window.__posts[0]")) == {"recording": RET, "op": "retry", "module": "tools"} and ev("window.__ask[0]") == "Restart tools from its beginning? The current attempt is kept in the recording but not scored.",
            f"retry: posts the command after the confirm: {ev('window.__posts')} {ev('window.__ask')}")
@@ -377,7 +382,7 @@ def main():
         ok(until("[...document.querySelectorAll('.rc-cmds li')].map((e) => e.dataset.state).join() === 'accepted,refused,accepted'", 12), f"retry: an acknowledgement event turns it accepted: {cmds()}")
         with open(os.path.join(res, "live", RET + ".cmd.jsonl"), "a") as f:
             f.write(json.dumps({"id": "c9", "t": time.time() - 100, "by": "user", "op": "goto", "module": "sast"}) + "\n")
-        ok(until("/has not answered.*may not be installed/.test((document.querySelector('.rc-cmds .rc-hint') || {}).textContent || '')", 12), "commands: a command unanswered for over 60 s shows the harness hint")
+        ok(until("/has not answered yet.*never answers/.test(([...document.querySelectorAll('.rc-cmds .rc-hint')].pop() || {}).textContent || '')", 12), "commands: a command unanswered for over 60 s shows the harness hint")
         import bench_fit
         opts = ev("[...document.querySelectorAll('.rc-add select option')].map((e) => e.value)")
         ok(opts == [m_ for m_ in bench_fit.MODULES if m_ not in ("tools", "sast")], f"add: the picker lists only tests not pending: {opts}")
@@ -393,6 +398,8 @@ def main():
         ev("document.querySelector('.tile-act [data-cmd=retry]').click()")
         ok(until("window.__posts.length === 4", 10) and json.loads(ev("window.__posts[3]")) == {"recording": RET, "op": "retry", "module": "gen"}, "run again: posts a retry of the finished test")
         ok(until("document.querySelectorAll('.rc-cmds li').length === 7", 10), 'run again: the command list shows it')
+        write(res, RET, [{"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "tools", "sast", "gen"], "done": 2, "reason": "add", "id": "cx"}], "a")
+        ok(until("document.querySelector('.tile-act [data-cmd=retry]').disabled", 12), "run again: disabled for a finished test that is already pending in the plan")
         ev("window.fetch = (u, o) => (String(u).includes('test-cmd') ? Promise.resolve(new Response(JSON.stringify({error: 'tools is already pending in this run'}), { status: 409 })) : window.__of(u, o))")
         ev(Q("[data-cmd=retry-current]") + ".click()")
         ok(until("/already pending/.test(document.querySelector('.rc-strip .rc-msg').textContent)", 10), f"error: a refused post shows inline: {ev(Q('.rc-strip .rc-msg') + '.textContent')!r}")

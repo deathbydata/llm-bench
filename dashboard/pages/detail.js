@@ -160,10 +160,10 @@
       out.appendChild(h('h3', {}, modLabel(mod) + (r.module_status && r.module_status[mod] ? ' - ' + r.module_status[mod] : '')));
       if (rowsEl.length) out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, rowsEl))));
       if (retried.includes(mod)) {       // the plain fields above are the last attempt; the earlier ones were never counted
-        const log = r[mod + '_attempts_log'], fields = (a) => Object.entries(a).filter(([k, v]) => !['attempt', 'ended', 's'].includes(k) && v !== null && typeof v !== 'object').map(([k, v]) => k + ' ' + valText(v)).join(', ');
+        const log = r[mod + '_attempts_log'], fields = (a) => Object.entries(a.fields && typeof a.fields === 'object' ? a.fields : a).filter(([k, v]) => !['attempt', 'ended', 's', 'status', 'error', 'fields'].includes(k) && v !== null && typeof v !== 'object').map(([k, v]) => k + ' ' + valText(v)).join(', ');
         out.appendChild(h('h4', {}, 'Earlier attempts (not scored)'));
-        out.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'attempts-log' }, h('thead', {}, h('tr', {}, ['Attempt', 'How it ended', 'Scores', 'Seconds'].map((x) => h('th', {}, x)))),
-          h('tbody', {}, log.map((a) => h('tr', {}, h('td', {}, String(a.attempt ?? '')), h('td', {}, String(a.ended || '')), h('td', {}, fields(a)), h('td', { class: 'num' }, typeof a.s === 'number' ? a.s.toFixed(0) : '')))))));
+        out.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'attempts-log' }, h('thead', {}, h('tr', {}, ['Attempt', 'How it ended', 'Status', 'Scores', 'Error', 'Seconds'].map((x) => h('th', {}, x)))),
+          h('tbody', {}, log.map((a) => h('tr', {}, h('td', {}, String(a.attempt ?? '')), h('td', {}, a.ended === 'finished' ? 'finished, then run again' : String(a.ended || '')), h('td', {}, String(a.status || '')), h('td', {}, fields(a)), h('td', {}, a.error ? String(a.error) : ''), h('td', { class: 'num' }, typeof a.s === 'number' ? a.s.toFixed(0) : '')))))));
       }
       for (const k of (others.get(mod) || [])) {
         const v = r[k], t = valText(v);

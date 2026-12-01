@@ -21,6 +21,8 @@
   function noteText(e) {
     if (e.ev === 'hold') return 'held';
     if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
+    if (e.ev === 'end_test' && e.op === 'retry') return 'test ended for a retry' + (e.module ? ': ' + e.module : '');
+    if (e.ev === 'end_test' && e.op === 'goto') return 'test ended to go to ' + (e.module ? e.module : 'another test');
     if (e.ev === 'end_test') return 'test ended by user' + (e.mode ? ' (' + String(e.mode).replace(/_/g, ' ') + ')' : '') + (e.module ? ': ' + e.module : '');
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
@@ -113,7 +115,7 @@
     t.at.textContent = x.attempt > 1 ? 'attempt ' + x.attempt : ''; t.at.hidden = !(x.attempt > 1);
     const fin = x.state === 'done' || x.state === 'error' || x.state === 'skipped', g = tileGate;
     t.act.hidden = !(fin && g && g.show);
-    if (!t.act.hidden) { t.again.disabled = t.goto.disabled = !g.ok; t.again.title = g.ok ? 'Run ' + x.name + ' again after the current test; the earlier attempt is kept but not scored' : g.why; t.goto.title = g.ok ? 'End the current test now and run ' + x.name + ' next' : g.why; }
+    if (!t.act.hidden) { const pn = tilePend.has(x.name); t.goto.disabled = !g.ok; t.again.disabled = !g.ok || pn; t.again.title = !g.ok ? g.why : pn ? x.name + ' is already waiting to run' : 'Run ' + x.name + ' again after the current test; the earlier attempt is kept but not scored'; t.goto.title = g.ok ? 'End the current test now and run ' + x.name + ' next' : g.why; }
     t.sp.hidden = !live;
     t.cnt.textContent = cnt;
     t.track.className = 'bar-track' + (x.bounded === false ? ' upto' : '');
@@ -125,7 +127,7 @@
   }
 
   let feedId = () => '';
-  let tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
+  let tilePend = new Set(), tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
   function card(r, spinning) {
     const q = r.req, p = r.resp;
     const head = h('div', { class: 'head' }, h('b', {}, q.label), hms(q.t),
@@ -311,17 +313,19 @@
       try { const r = await B.ctl.api('/api/live/' + encodeURIComponent(f.id) + '/cmds'); if (r.ok && rcF && rcF.id === f.id) cmdList = Array.isArray(r.j.cmds) ? r.j.cmds : []; } catch (e) { /* offline: keep the list */ }
       cmdBusy = false; if (rcF) paintCmds(rcF);
     }
+    var REFUSE = { 'already pending': 'that test is already waiting to run', 'in progress': 'that test is running now; use Retry test', 'not run yet': 'that test has not started; use Go to or wait', 'fork replay': 'a fork replay cannot be changed', 'run finishing': 'the run is finishing and takes no more commands', 'unknown module': 'this run cannot run that test', 'needs a target': 'that test needs a target and none is configured', 'already ending for a retry': 'that test is already being ended for a retry', 'command file too large': 'the command file is too large; later commands are ignored' };
+    function reasonText(r) { return !r ? 'no reason given' : REFUSE[r] || (/^(not a JSON object|missing |id and module|unknown op|by must|t must)/.test(r) ? 'the harness could not read that command (' + r + ')' : r); }
     function paintCmds(f) {
       if (!(f.file && f.file.active)) { rcCmds.hidden = true; cmdSig = ''; return; }
-      const acks = new Map();
-      for (const e of f.events) { if (e.ev === 'test_retry' || e.ev === 'test_goto' || e.ev === 'test_added') acks.set(e.id, ['accepted', 'accepted']); else if (e.ev === 'problem' && e.kind === 'cmd_refused') acks.set(e.id, ['refused', 'refused: ' + (e.reason || 'no reason given')]); }
+      const acks = new Map(), general = [];
+      for (const e of f.events) { if (e.ev === 'test_retry' || e.ev === 'test_goto' || e.ev === 'test_added') acks.set(e.id, ['accepted', 'accepted']); else if (e.ev === 'problem' && e.kind === 'cmd_refused') { if (e.id) acks.set(e.id, ['refused', 'refused: ' + reasonText(e.reason)]); else general.push('refused: ' + reasonText(e.reason)); } }
       const now = Date.now() / 1000; let late = false;
       const rows = cmdList.map((c) => { const a = acks.get(c.id) || ['waiting', 'waiting for the harness']; if (a[0] === 'waiting' && now - c.t > 60) late = true;
         return { state: a[0], text: hms(c.t) + '  ' + c.op + ' ' + c.module + (c.by && c.by !== 'user' ? ' (by ' + c.by + ')' : '') + ' - ' + a[1] }; });
-      const sig = rows.map((r) => r.text).join('\n') + '|' + late; if (sig === cmdSig) return; cmdSig = sig;
-      rcCmds.hidden = !rows.length;
-      rcCmds.replaceChildren(h('span', { class: 'rc-label' }, 'COMMANDS'), h('ul', { class: 'list' }, rows.map((r) => dat(h('li', {}, r.text), 'state', r.state))),
-        late ? h('div', { class: 'rc-hint' }, 'The harness has not answered. Harness support for run commands may not be installed yet.') : null);
+      const sig = general.join('\n') + '#' + rows.map((r) => r.text).join('\n') + '|' + late; if (sig === cmdSig) return; cmdSig = sig;
+      rcCmds.hidden = !rows.length && !general.length;
+      rcCmds.replaceChildren(h('span', { class: 'rc-label' }, 'COMMANDS'), ...general.map((g) => dat(h('div', { class: 'rc-hint' }, g), 'state', 'refused')), h('ul', { class: 'list' }, rows.map((r) => dat(h('li', {}, r.text), 'state', r.state))),
+        late ? h('div', { class: 'rc-hint' }, 'The harness has not answered yet. Commands are read before each request and between tests; a run started before run commands were installed never answers.') : null);
     }
     function rcCur(f) {
       let cur = null;
@@ -339,11 +343,11 @@
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
       rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
-      rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored. Needs harness support';
+      rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored';
       const pend = lastM ? lastM.pend : new Set(), opts = ((rcInfo.v && rcInfo.v.tests) || []).filter((t) => !pend.has(t)), osig = opts.join(',');
       if (rcSel.getAttribute('data-sig') !== osig) { const keep = rcSel.value; rcSel.replaceChildren(...opts.map((t) => h('option', { value: t }, t))); if (opts.includes(keep)) rcSel.value = keep; rcSel.setAttribute('data-sig', osig); }
       rcSel.disabled = !g.ok || !opts.length; rcAddBtn.disabled = !g.ok || rcBusy || !opts.length;
-      rcAddBtn.title = !g.ok ? g.why : !opts.length ? 'every known test is already in the plan' : 'Append ' + (rcSel.value || 'the chosen test') + ' to the end of this run. Needs harness support';
+      rcAddBtn.title = !g.ok ? g.why : !opts.length ? 'every known test is already in the plan' : 'Append ' + (rcSel.value || 'the chosen test') + ' to the end of this run';
       if (cmdFor !== f.id) { cmdFor = f.id; cmdList = []; cmdT = 0; cmdSig = ''; }
       if (Date.now() - cmdT > 2000) cmdFetch(f); else paintCmds(f);
     }
@@ -497,7 +501,7 @@
       const MK = { done: '[x]', running: '[>]', queued: '[ ]', error: '[!]', skipped: '[-]' };
       pipe.className = 'pipeline';
       const tl = [];
-      lastM = m; tileGate = gate(f);
+      lastM = m; tileGate = gate(f); tilePend = m.pend;
       for (const x of m.mods.values()) { x.tEnd = m.t1; let t = tiles_.get(x.name); if (!t) tiles_.set(x.name, t = makeTile()); paintTile(t, x, active, now, MK, !follow); tl.push(t.el); }
       if (!tl.length) tl.push(h('span', { class: 'dim' }, 'no module list recorded'));
       if (tl.length !== pipe.children.length || tl.some((e, i) => e !== pipe.children[i])) pipe.replaceChildren(...tl);
