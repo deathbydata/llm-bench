@@ -19,6 +19,8 @@
   }
   const NOTE_EV = { hold: 1, release: 1, end_test: 1, force_end: 1 };
   function noteText(e) {
+    if (e.ev === 'compact') return 'context compacted: ' + (e.n_changed || 0) + ' tool result' + (e.n_changed === 1 ? '' : 's') + ', ' + Number(e.chars_before || 0).toLocaleString('en-US') + ' -> ' + Number(e.chars_after || 0).toLocaleString('en-US') + ' chars';
+    if (e.ev === 'forced_final') return 'forced final (' + (e.why === 'end_test' ? 'End test' : e.why === 'turn_cap' ? 'turn cap' : String(e.why || 'forced').replace(/_/g, ' ')) + ')' + (e.late ? ', late' : '');
     if (e.ev === 'hold') return 'held';
     if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
     if (e.ev === 'end_test' && e.op === 'retry') return 'test ended for a retry' + (e.module ? ': ' + e.module : '');
@@ -27,10 +29,10 @@
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
-  const contN = (label) => { const x = /\scontinue (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a continued request: '<label> continue <n>'
+  const contN = (label) => { const x = /\s(?:continue|re-ask) (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a continued request: '<label> continue <n>'
   const att = (e) => e.attempt || 1;                  // a missing attempt means 1 (old recordings)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
+    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
     const carry = new Map(), vers = new Map(); let prev = null;
     // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
     const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
@@ -58,6 +60,8 @@
         if (e.ev === 'continue') m.contKeys.add(pk); }
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
+      else if (e.ev === 'compact') { if (!m.pre.has(e.id)) m.pre.set(e.id, []); m.pre.get(e.id).push(e); }      // written just before the request it names
+      else if (e.ev === 'forced_final') m.fin.set(e.id, e);      // written after the request it names
       else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
       else if (e.ev === 'run_end') m.end = e;
     }
@@ -172,7 +176,7 @@
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
         else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
         else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module + (att(e) > 1 ? ' (' + att(e) + ')' : ''), title: 'module ' + e.module + (att(e) > 1 ? ' (attempt ' + att(e) + ')' : '') + ' starts' });
-        else if (NOTE_EV[e.ev]) out.push({ i, kind: 'ctl', title: noteText(e) });
+        else if (NOTE_EV[e.ev] || e.ev === 'compact' || e.ev === 'forced_final') out.push({ i, kind: 'ctl', title: noteText(e) });
         else if (e.ev === 'prompt') out.push({ i, kind: 'prompt', title: 'system prompt: ' + (e.label || e.version || 'changed') });
       });
       return out;
@@ -439,7 +443,7 @@
     const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
     function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
     const noteCache = new Map();
-    function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
+    function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || '') + ':' + (e.id || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
     function sysStrip(r) {
       if (r.cont) { const nil = h('div', {}); nil.hidden = true; return { el: nil, upd() {} }; }
       const sy = r.sys, q = r.req, mod = q.module || '', one = ONE_SHOT.includes(mod);
@@ -566,7 +570,10 @@
       let budgetC = MAX_CARDS + extra, budgetR = MAX_ROWS + extra, cut = false;
       for (const q of started.concat(waiting)) {
         const x = q.x, one = ONE_SHOT.includes(x.name), ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', hs = feedSec(q.key, x.name), cur_ = m.mods.get(x.name), earlier = !!(cur_ && x.attempt < cur_.attempt);
-        const done = Math.max(x.n || 0, q.nsc), tot = typeof x.total === 'number' ? x.total : null;
+        // Done count: responses (continuation pieces excluded), and for case-counted modules (unit 'cases' or 'files': sast, sqli, xss, tools, cap) also
+        // the score events, since a case is done when scored. Turn-counted modules (turns, 'passes x turns') and gen/prefill ('prompts', 'depths') ignore score
+        // events: the harness verdict step writes per-finding scores after the module returns (scan, scanplus, juiceshop, agent, prefill depths), which would inflate them.
+        const done = Math.max(x.n || 0, x.unit === 'cases' || x.unit === 'files' ? q.nsc : 0), tot = typeof x.total === 'number' ? x.total : null;
         const secs_ = x.t0 === undefined ? null : ended && typeof x.seconds === 'number' ? x.seconds : ((active ? now : m.t1) - x.t0);
         const hasTog = (earlier || (one && ended)) && q.ids.length > 0, collapsed = hasTog && !openMods.has(q.key);
         hs.upd(x.t0 === undefined && x.state === 'queued' ? 'waiting' : x.state, x.t0 === undefined && !x.n ? (tot !== null ? '0 / ' + tot : '') + ' ' + (x.unit || '') : (tot !== null ? done + ' / ' + tot : String(done)) + ' ' + (x.unit || ''),
@@ -579,13 +586,16 @@
           const id = q.ids[i];
           if (one) {
             if (budgetR-- <= 0) { cut = true; break; }
+            if (m.fin.has(id)) els.push(noteEl(m.fin.get(id)));
             els.push(rowFor(m, id, q.scores.get(m.reqs.get(id).req.label), openRows.has(id)));
             if (openRows.has(id)) { const c = cardFor(id); els.push(c.strip.el, c.el); }
           } else {
             if (budgetC-- <= 0) { cut = true; break; }
             const c = cardFor(id);
+            if (m.fin.has(id)) els.push(noteEl(m.fin.get(id)));      // newest first: a forced-final note sits above its request, a compaction note below it
             els.push(c.strip.el, c.el);
           }
+          for (const pn of (m.pre.get(id) || []).slice().reverse()) els.push(noteEl(pn));
           for (const nt of m.notes.slice().reverse()) if (nt.after === id) els.push(noteEl(nt.e));
         }
       }

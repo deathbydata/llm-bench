@@ -22,6 +22,7 @@ DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 CONT = "20260107-100000_eta_4096"
+EVN = "20260109-100000_iota_4096"
 RSN = "20260108-100000_theta_4096"
 R6 = ("six thousand chars of thinking " * 300)[:5960] + "END-SIX-THOUSAND-MARK-ZZZ-0123456789ab"[:40].ljust(40, "x")
 R20 = ("w" * 19960) + "END-TWENTY-THOUSAND-MARK-ZZZ-01234567"[:40].ljust(40, "x")
@@ -142,6 +143,38 @@ def cont_rec(res):
     write(res, CONT, ev)
 
 
+def events_rec(res):
+    """scanplus (unit 'passes x turns', 6): turn 1, a compaction then turn 2, a forced final (turn cap) with a re-ask piece, module end, then 5 per-finding score
+    events after it.  agent: a request turned into the forced final by End test.  tools (unit cases, 3): two case scores and one error-case score after the end."""
+    t0 = time.time() - 2000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "iota", "ctx": 4096, "stamp": "s9", "tests": ["scanplus", "agent", "tools"],
+           "plans": {"scanplus": [6, "passes x turns", False], "agent": [16, "turns", False], "tools": [3, "cases", True]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "scanplus", "total": 6, "unit": "passes x turns", "bounded": False}]
+    ev += turn(1, "scanplus", "scanplus L1 turn 1", t0 + 2, tool=True, dt=0.2)
+    ev.append({"t": t0 + 4.9, "ev": "compact", "id": 2, "module": "scanplus", "changed": [{"index": 3, "role": "tool", "before_len": 900, "after_len": 40, "content": "x"}], "n_changed": 2, "chars_before": 12000, "chars_after": 3400})
+    ev += turn(2, "scanplus", "scanplus L1 turn 2", t0 + 5, dt=0.2)
+    ev += turn(3, "scanplus", "scanplus L1 final", t0 + 6, dt=0.2)
+    ev.append({"t": t0 + 6.5, "ev": "forced_final", "id": 3, "module": "scanplus", "why": "turn_cap"})
+    ev += turn(4, "scanplus", "scanplus L1 final re-ask 1", t0 + 7, dt=0.2)
+    ev.append({"t": t0 + 8, "ev": "problem", "kind": "no_answer", "module": "scanplus", "text": "no final answer"})
+    ev.append({"t": t0 + 9, "ev": "module_end", "module": "scanplus", "status": "ok", "headline": "scanplus done", "seconds": 8.0})
+    for i in range(5):
+        ev.append({"t": t0 + 10 + i * 0.1, "ev": "score", "module": "scanplus", "label": f"scanplus L1 item{i}", "checks": CHK(True), "detail": None})
+    ev.append({"t": t0 + 11, "ev": "module_start", "module": "agent", "total": 16, "unit": "turns", "bounded": False})
+    ev += turn(5, "agent", "agent final", t0 + 12, dt=0.2)
+    ev.append({"t": t0 + 12.1, "ev": "end_test", "mode": "end_test", "module": "agent"})
+    ev.append({"t": t0 + 12.3, "ev": "forced_final", "id": 5, "module": "agent", "why": "end_test"})
+    ev.append({"t": t0 + 13, "ev": "module_end", "module": "agent", "status": "ok", "headline": "agent done", "seconds": 2.0})
+    ev.append({"t": t0 + 14, "ev": "module_start", "module": "tools", "total": 3, "unit": "cases", "bounded": True})
+    for i in (1, 2):
+        ev += turn(5 + i, "tools", f"tools t{i}", t0 + 15 + i, dt=0.2)
+        ev.append({"t": t0 + 15.5 + i, "ev": "score", "module": "tools", "label": f"tools t{i}", "checks": CHK(True), "detail": None})
+    ev.append({"t": t0 + 20, "ev": "module_end", "module": "tools", "status": "ok", "headline": "tools done", "seconds": 5.0})
+    ev.append({"t": t0 + 20.1, "ev": "score", "module": "tools", "label": "tools 3", "checks": [{"id": "called", "name": "error: boom", "ok": False}], "detail": None})
+    ev.append({"t": t0 + 21, "ev": "run_end", "status": "ok"})
+    write(res, EVN, ev)
+
+
 def reason_rec(res):
     """three requests: reasoning of 6,000 chars, exactly 20,000 chars (the recorder cap), and a short one"""
     t0 = time.time() - 30
@@ -162,6 +195,7 @@ def main():
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
     reason_rec(res)
+    events_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -454,6 +488,22 @@ def main():
         time.sleep(2.5)
         full3 = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return t.length; }})()")
         ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
+
+        # ---------------- compaction, forced-final and verdict events
+        ok(goto(base2 + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
+        sec = lambda n: ev(f"document.querySelector('.feed-sec[data-test={n}]').textContent")
+        ok("3 / 6" in sec("scanplus"), f"events: scanplus counts its 3 turns (not the 5 per-finding scores after the module): {sec('scanplus')[:80]}")
+        ok("1 / 16" in sec("agent") and "3 / 3" in sec("tools"), f"events: agent counts turns; tools (cases) counts its 3 scored cases: {sec('agent')[:60]} {sec('tools')[:60]}")
+        notes = ev("[...document.querySelectorAll('.col-main .turn-note')].map((e) => e.textContent)")
+        ok(sorted(notes) == ["context compacted: 2 tool results, 12,000 -> 3,400 chars", "forced final (End test)", "forced final (turn cap)", "test ended by user (end test): agent"], f"events: compact and forced-final note lines: {notes}")
+        order = ev("[...document.querySelectorAll('.col-main .card, .col-main .turn-note')].map((e) => e.classList.contains('card') ? e.querySelector('b').textContent : e.textContent)")
+        i_c, i_2 = order.index("context compacted: 2 tool results, 12,000 -> 3,400 chars"), order.index("scanplus L1 turn 2")
+        ok(i_c == i_2 + 1, f"events: the compaction note sits with the request it precedes (older side of its card): {order}")
+        ok("scanplus L1 final re-ask 1" in order and len([o for o in order if o.startswith("scanplus L1")]) == 4, f"events: the re-ask piece is its own card: {order}")
+        ok(ev("[...document.querySelectorAll('.col-main .card')].filter((c) => /re-ask/.test(c.querySelector('b').textContent)).length") == 1 and "3 / 6" in sec("scanplus"), "events: a re-ask piece is not counted as a turn")
+        mkt = ev("[...document.querySelectorAll('.pb-mark.ctl')].map((e) => e.title)")
+        ok(sorted(mkt) == ["context compacted: 2 tool results, 12,000 -> 3,400 chars", "forced final (End test)", "forced final (turn cap)", "test ended by user (end test): agent"], f"events: scrub strip marks compact and forced_final: {mkt}")
+        ok(ev("document.querySelectorAll('.col-main .feed-row.prob').length") >= 1 and "no_answer" in ev("document.querySelector('.col-main').textContent"), "events: the no_answer problem shows in the feed")
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
