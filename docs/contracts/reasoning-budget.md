@@ -1,6 +1,6 @@
 # Contract: global thinking budget
 
-Between the harness (`bench_fit.py`, `tune.py`) and the dashboard. Proposed 2026-12-01 by the dashboard session; the harness-side points marked **(harness to confirm)** are the harness owner's to decide. Whoever changes a side edits this file.
+Between the harness (`bench_fit.py`, `tune.py`) and the dashboard. Proposed 2026-12-01 by the dashboard session; harness side confirmed with the user the same day. Whoever changes a side edits this file.
 
 ## What the user asked for
 
@@ -20,24 +20,29 @@ Two new keys in `settings.json` (written only by the dashboard, read by the harn
 | `reasoning_budget_global` | bool | `true` | On: the global value below replaces every model entry's own `--reasoning-budget`. Off: each entry's own args apply, as before this contract. |
 | `reasoning_budget` | int, -1 or 0..32768 | `8192` | Tokens of thinking allowed per reply. `-1` = no limit. `0` = thinking off. Passed to llama-server as `--reasoning-budget <n>`. |
 
-## Harness behaviour **(harness to confirm)**
+## Harness behaviour (confirmed by the harness session with the user, 2026-12-01)
 
-- When `reasoning_budget_global` is on, the server args for a local model are built with the entry's `--reasoning-budget <x>` replaced by the global value (added if the entry has none). An entry's `--reasoning-budget-message`, `--reasoning on` and chat template args are left alone.
-- An entry can opt out with a new optional entry field `reasoning_budget_pin: true`: the entry's own value is used even when the global is on. This keeps the budget experiments (`stagai-rb512`, `stagai-rb2048`, `stagai-opt-rb2048`) meaningful. The dashboard session sets the field on those entries and adds it to the config editor.
-- Per run override on the command line: `--reasoning-budget-run <n|entry>`: a number uses that budget for this run only; `entry` uses each entry's own value. It beats the settings file.
-- Remote endpoints: no effect (no llama-server is started).
-- `config_fp` already covers the server args, so a different budget is a different configuration with no extra rule. Nothing else may change: a run with the global off and no flag is identical to today (requests, row, events, fingerprints).
-- `tune.py`: its `reasoning` parameter search sets the budget itself and must not be overridden by the global.
-- Forks: a fork replays with its parent's recorded server args, not the current setting.
-- Row and recording, so the value is never hidden: row field `reasoning_budget` (the effective int) and `reasoning_budget_source` (`"global"`, `"entry"`, `"run"`); `run_start.settings` gains both.
+- **Launch args.** When `reasoning_budget_global` is on, llama-server is started with the entry's `--reasoning-budget <x>` replaced by the global value (added if the entry has none). An entry's `--reasoning-budget-message`, `--reasoning on` and chat template args are left alone.
+- **Pin.** An entry with `reasoning_budget_pin: true` keeps its own value even when the global is on.
+- **Thinking on top of the reply limit** (the user's choice). A test's reply limit is meant for the answer. When the global is on, every chat request to a local model is sent with `max_tokens` = the test's own value + the effective budget (the global value, or a pinned entry's own). Budget 0 adds nothing; budget -1 (no limit) adds 8192. Not for `gen` and `prefill` (speed tests that generate a fixed number of tokens), not for remote endpoints, tune runs or fork replays of recorded requests. This is done in the request layer: no test fingerprint changes.
+- **Not a configuration change** (the user's choice: "its a global system parameter - so config matching shouldnt be affected"). `config_fp` is computed from the entry's own args exactly as before and ignores the global budget, so runs at 1024 and at 8192 share a configuration and a column. The row fields below tell them apart. Consequence: `--rerun never` treats a 1024 row as already run.
+- **Global off:** a run is identical to before this contract: launch args, requests, row apart from the two new fields, events, fingerprints.
+- **Remote endpoints:** no effect.
+- **`tune.py`:** its `reasoning` search sets the budget itself; the global never overrides a tune run and nothing is added to its `max_tokens`.
+- **Forks:** a fork runs with its parent's recorded effective budget and source (`run_start.settings`); a parent recorded before this contract runs with its entry's own value and nothing added to `max_tokens`.
+- **Row and recording:** row fields `reasoning_budget` (the effective int; absent for a remote endpoint) and `reasoning_budget_source` (`"global"` or `"entry"`; a pinned entry is `"entry"`), also in history.csv; `run_start.settings` carries both; `run_start.server_args` is what was launched.
+- **Per-run flag** `--reasoning-budget-run`: not built in the first version.
 
 ## Dashboard side
 
 - Settings page: both keys from the schema table, group "Test behaviour". Saves from this PC only, as for every setting.
-- Launch page and Query builder: show the thinking budget a run will use and where it comes from ("8192, global setting"), with a per-run control (global / entry's own / a number) that adds `--reasoning-budget-run`. `--reasoning-budget-run` is added to the dashboard's allowed launch flags when the harness says the flag is merged.
+- Launch page and Query builder: show the thinking budget a run will use and where it comes from ("8192, global setting"), The per-run control waits for `--reasoning-budget-run`, which is not in the first version.
 - `/api/control/info`: each model's entry carries its own budget, the pin, and the effective budget under the current settings.
 - Runs, run detail: show `reasoning_budget` and its source; a quiet tag when the source is not the global.
 
-## Interaction to settle **(harness to confirm)**
+## Replies that reach the limit
 
-A larger budget means more replies reach a test's own reply token limit while still thinking. The 300-token `gen` test already returns no visible answer for 123 of 134 thinking replies. Whether continuation (`continue`) picks those up, and whether `gen` should be left as a pure speed test, is the harness owner's call with the user.
+- With thinking added on top, a reply should no longer run out of tokens while still thinking, unless the context window itself is full.
+- Continuation still does not continue a reply that has no answer text (thinking only); it continues a cut answer as before.
+- `gen` stays a pure speed test: its 300-token limit is unchanged and a thinking model may return no visible answer there. Its score is tokens per second, not the answer.
+- Known cost: a model stuck in a repetition loop now runs to the test's limit plus the budget (up to about 11,000 tokens) before it is cut.
