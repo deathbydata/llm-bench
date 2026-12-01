@@ -4,7 +4,7 @@
    The status, running and waiting panels are rebuilt when the queue changes; the Finished list is updated IN PLACE, row by row keyed by item id,
    and has no scroll box of its own, so a poll never moves the page. */
 (function (B) {
-  const { h, go, onLeave, ctl } = B;
+  const { h, go, onLeave, ctl, dayLabel, tags, glyph, resultText, rowActions, filterChips, keyedList } = B;
   const { cmdArgs, toCmd } = ctl;
   const LABEL = { timed_out: 'timed out', interrupted: 'interrupted (dashboard restart)' };
   const FINISHED = ['ok', 'failed', 'timed_out', 'cancelled', 'skipped', 'interrupted'];
@@ -43,19 +43,11 @@
     return t >= 3600 ? Math.floor(t / 3600) + ':' + String(Math.floor(t % 3600 / 60)).padStart(2, '0') + ':' + sec : Math.floor(t / 60) + ':' + sec;
   };
   const hm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-  const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  function dayLabel(t) {
-    const d = new Date(t * 1000), now = new Date(), y = new Date(now.getTime() - 86400000);
-    return dayKey(d) === dayKey(now) ? 'TODAY' : dayKey(d) === dayKey(y) ? 'YESTERDAY' : dayKey(d);
-  }
   const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
   const num = (s) => { const n = parseFloat(s); return Number.isFinite(n) && String(s).trim() !== '' ? n : null; };
-  const tags = (list) => h('span', { class: 'qtags' }, list.map((t) => h('span', { class: 'qtag' }, t)));
   const lim = (m) => (m ? (m >= 60 && m % 60 === 0 ? m / 60 + ' h' : m + ' m') : '-');
   const hours = (m) => (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60 ? String(m % 60).padStart(2, '0') + ' m' : '').trim() : m + ' m');
-  const cls = (c, t, title) => h('span', { class: c, title: title || false }, t);
   const finCat = (it) => (it.state === 'ok' ? 'ok' : it.state === 'cancelled' ? 'stopped' : 'failed');
-  const GLYPH = (it) => (it.state === 'ok' ? ['[ok]', 'ok'] : it.state === 'cancelled' || it.state === 'skipped' ? ['[--]', 'warn'] : ['[!!]', 'fail']);
 
   // one-line outcome of a result row: the per-test headline
   const SCORES = [['tools', 'tools', 'tools_ok', 'tools_total', 10], ['agent', 'agent', 'agent_score', null, 4], ['hard', 'hard', 'hard_score', 'hard_max', 10], ['scan', 'scan', 'scan_found', 'scan_total', 0],
@@ -66,9 +58,9 @@
       if (mods.length && !mods.includes(m)) continue;
       const v = n(k); if (v === null) continue;
       const t = (tk && n(tk)) || dflt;
-      out.push([label + ' ' + v + (t ? '/' + t : ''), v === 0 ? 'fail' : 'ok']);
+      out.push({ label, x: v, y: t });
     }
-    for (const m of ['sast', 'sqli', 'xss']) if ((!mods.length || mods.includes(m)) && n(m + '_f1') !== null) out.push([m + ' F1 ' + n(m + '_f1').toFixed(2), n(m + '_f1') === 0 ? 'fail' : 'ok']);
+    for (const m of ['sast', 'sqli', 'xss']) if ((!mods.length || mods.includes(m)) && n(m + '_f1') !== null) out.push({ text: m + ' F1 ' + n(m + '_f1').toFixed(2), tone: n(m + '_f1') === 0 ? 'zero' : 'ok' });
     return { scores: out.slice(0, 4), tps: n('gen_tps') };
   }
   function stoppedIn(r) {   // the module a user stop ended, when the result row says so
@@ -85,8 +77,8 @@
     const msg = h('div', { class: 'note' });
     const status = h('div', {}), running = h('div', {}), waiting = h('div', {});
     const why = () => (info ? (info.control ? '' : (info.reason || 'read-only: restart with --control to launch runs')) : 'loading...');
-    const btn = (label, fn, c, title) => { const b = h('button', { class: c === 'link' ? 'link' : 'btn ' + (c || ''), type: 'button', title: title || why(), on: { click: fn } }, label); b.disabled = !!why() || !!title; return b; };
-    const linkBtn = (label, fn, c, title) => { const b = h('button', { class: 'link ' + (c || ''), type: 'button', title: title || false, on: { click: fn } }, label); if (title) b.disabled = true; return b; };
+    const btn = (label, fn, c, title) => { const b = h('button', { class: c === 'link' ? 'k-act' : 'btn ' + (c || ''), type: 'button', title: title || why(), on: { click: fn } }, label); b.disabled = !!why() || !!title; return b; };
+    const linkBtn = (label, fn, c, title) => { const b = h('button', { class: 'k-act ' + (c || ''), type: 'button', title: title || false, on: { click: fn } }, label); if (title) b.disabled = true; return b; };
     async function post(path, body) {
       const r = await ctl.api('/api/control/queue/' + path, body || {});
       if (!r.ok) { msg.textContent = r.j.error || ('HTTP ' + r.status); return null; }
@@ -148,10 +140,10 @@
       const total = ws.reduce((a, i) => a + limitMin(i), 0) + (run ? limitMin(run) : 0);
       const restart = q.paused && items.some((i) => i.state === 'interrupted' && !items.some((o) => o !== i && FINISHED.includes(o.state) && (o.ended_t || 0) > (i.ended_t || 0)));
       fill(status, 
-        h('div', { class: 'qhead' },
-          h('div', { class: 'qheadl' }, h('span', { class: 'label' }, 'queue'), h('span', { class: 'qstate ' + c }, '[' + state + ']'),
+        h('div', { class: 'k-head' },
+          h('div', { class: 'k-headl' }, h('span', { class: 'label' }, 'queue'), h('span', { class: 'k-state k-' + c }, '[' + state + ']'),
             h('span', { class: 'note' }, (q.current ? 1 : 0) + ' running · ' + ws.length + ' waiting' + (total ? ' · about ' + hours(total) + ' of limits' : '') + (q.runner_alive === false ? ' · runner not alive' : ''))),
-          h('div', { class: 'qheadr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '') : null,
+          h('div', { class: 'k-headr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '') : null,
             q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null,
             q.paused ? btn('Resume', () => post('resume'), 'primary') : btn('Pause', () => post('pause')))),
         why2 ? h('div', { class: 'note' }, why2) : null, wait ? h('div', { class: 'note' }, wait) : null,
@@ -184,11 +176,11 @@
       tickEl._upd();
       fill(running, h('div', { class: 'qrun' },
         h('div', { class: 'qrunrow' },
-          h('div', { class: 'qrunl' }, h('span', { class: 'ok' }, '[>]'), p ? [h('b', { class: 'bright' }, p.models), h('span', { class: 'dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'dim' }, HIDDEN),
-            h('span', { class: 'muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'dim' }, 'adopted after restart') : null),
-          h('div', { class: 'qacts' }, it.call_id ? h('a', { class: 'link pri', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
+          h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
+            h('span', { class: 'k-muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
+          h('div', { class: 'k-acts' }, it.call_id ? h('a', { class: 'k-act k-pri', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
             linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, 'link'))),
-        it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'qbar' }, barEl), lineEl));
+        it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl));
       if (it.call_id) pollModule(it);
     }
     function paintWaiting() {
@@ -198,8 +190,8 @@
         if (editId === it.id) {
           const eA = h('input', { type: 'text', class: 'wide mono', value: argText(it.args), 'aria-label': 'edit arguments' }), eN = h('input', { type: 'text', value: it.note || '', 'aria-label': 'edit note' });
           const eT = h('input', { type: 'number', min: 1, value: it.time_limit_min || '', 'aria-label': 'edit time limit (min)' }), eR = h('input', { type: 'number', min: 0, step: 0.5, value: it.min_free_ram_gb == null ? '' : it.min_free_ram_gb, 'aria-label': 'edit RAM (GB)' });
-          return h('div', { class: 'qedit' }, h('span', { class: 'dim' }, String(idx + 1)), h('div', { class: 'qeditf' }, eA, h('div', { class: 'toolbar2' }, h('label', {}, 'note ', eN), h('label', {}, 'limit (min) ', eT), h('label', {}, 'RAM (GB) ', eR))),
-            h('span', { class: 'qacts' }, btn('save', async () => {
+          return h('div', { class: 'qedit' }, h('span', { class: 'k-dim' }, String(idx + 1)), h('div', { class: 'qeditf' }, eA, h('div', { class: 'toolbar2' }, h('label', {}, 'note ', eN), h('label', {}, 'limit (min) ', eT), h('label', {}, 'RAM (GB) ', eR))),
+            h('span', { class: 'k-acts' }, btn('save', async () => {
               const body = { id: it.id, args: cmdArgs(eA.value), note: eN.value.trim() };
               if (num(eT.value) !== null) body.time_limit_min = num(eT.value);
               if (num(eR.value) !== null) body.min_free_ram_gb = num(eR.value);
@@ -207,15 +199,15 @@
             }, 'link'), btn('cancel', () => { editId = null; paint(true); }, 'link', '')));
         }
         const tg = tagsOf(p); if (it.min_free_ram_gb != null) tg.push('ram ' + it.min_free_ram_gb + ' GB');
-        return h('div', { class: 'qrow' }, h('span', { class: 'dim' }, String(idx + 1)),
-          h('div', { class: 'qmodel' }, h('b', { class: 'bright' }, p ? p.models : HIDDEN), idx === 0 ? h('span', { class: 'qtag' }, 'next') : null,
-            it.attempts > 0 ? h('span', { class: 'qtag warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null, it.note ? h('div', { class: 'note' }, it.note) : null),
-          h('span', { class: 'dim' }, p ? p.ctx : ''), tags(tg), h('span', { class: 'dim', title: it.time_limit_min ? it.time_limit_min + ' min' : '' }, lim(it.time_limit_min)),
-          h('span', { class: 'qacts' }, btn('up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), btn('down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'),
+        return h('div', { class: 'k-row qrow qwait' }, h('span', { class: 'k-dim' }, String(idx + 1)),
+          h('div', { class: 'k-line' }, h('b', { class: 'k-bright' }, p ? p.models : HIDDEN), idx === 0 ? h('span', { class: 'k-tag' }, 'next') : null,
+            it.attempts > 0 ? h('span', { class: 'k-tag k-warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null, it.note ? h('div', { class: 'note' }, it.note) : null),
+          h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tg), h('span', { class: 'k-dim', title: it.time_limit_min ? it.time_limit_min + ' min' : '' }, lim(it.time_limit_min)),
+          h('span', { class: 'k-acts' }, btn('up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), btn('down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'),
             btn('to top', () => post('move', { id: it.id, position: 0 }), 'link', idx ? '' : 'already first'), btn('edit', () => { editId = it.id; paint(true); }, 'link', p ? '' : HIDDEN),
             btn('duplicate', () => post('duplicate', { id: it.id, front: false }), 'link'), btn('remove', () => post('remove', { id: it.id }), 'link')));
       });
-      fill(waiting, h('div', { class: 'label qsub' }, 'waiting'), rows.length ? rows : h('div', { class: 'dim' }, 'nothing waiting'));
+      fill(waiting, h('div', { class: 'label k-sub' }, 'waiting'), rows.length ? rows : h('div', { class: 'k-dim' }, 'nothing waiting'));
     }
     function paint(force) {
       if (!q) return;
@@ -240,43 +232,41 @@
       return id && live.some((x) => x.id === id) ? id : '';
     };
     function resultNodes(it, r) {
-      const out = [];
+      const parts = [];
       if (it.state === 'ok' || it.state === 'cancelled') {
-        if (it.state === 'cancelled') { const m = stoppedIn(r); out.push(cls('warn', 'stopped by you' + (m ? ' in ' + m : ''))); }
+        if (it.state === 'cancelled') { const m = stoppedIn(r); parts.push({ text: 'stopped by you' + (m ? ' in ' + m : ''), tone: 'warn' }); }
         const hl = r ? headline(r) : null;
         if (hl) {
-          hl.scores.forEach(([t, c], i) => { if (out.length) out.push(cls('dim', ' · ')); out.push(cls(c, t)); });
-          if (hl.tps !== null && it.state === 'ok') { if (out.length) out.push(cls('dim', ' · ')); out.push(cls('dim', hl.tps.toFixed(1) + ' tok/s')); }
+          parts.push(...hl.scores);
+          if (hl.tps !== null && it.state === 'ok') parts.push(hl.tps.toFixed(1) + ' tok/s');
         }
-        if (!out.length) out.push(cls('dim', it.state === 'ok' ? 'no result' : 'cancelled before a result was written', it.state === 'ok' ? 'no result file for this call' : false));
+        if (!parts.length) parts.push({ text: it.state === 'ok' ? 'no result' : 'cancelled before a result was written', tone: 'dim', title: it.state === 'ok' ? 'no result file for this call' : false });
       } else {
         const t = it.error || it.reason || LABEL[it.state] || it.state;
-        out.push(cls('fail qclamp', t, t));
-        if (it.state !== 'failed' && (it.error || it.reason) && LABEL[it.state]) out.unshift(cls('dim', LABEL[it.state] + ': '));
+        parts.push({ text: t, tone: 'fail', clamp: true, title: t, pre: it.state !== 'failed' && (it.error || it.reason) && LABEL[it.state] ? LABEL[it.state] + ': ' : '' });
       }
-      return out;
+      return resultText(parts);
     }
     function rowKey(it, r, lf) {
       return JSON.stringify([it.state, it.ended_t, it.started_t, it.args, it.error, it.reason, it.call_id, it.attempts, r && [r.id, r.live_file], lf, r && headline(r), r && stoppedIn(r), !!r]);
     }
     function buildRow(it, r, lf) {
-      const p = parts(it.args), [g, gc] = GLYPH(it);
-      const relaunch = r ? h('a', { class: 'link', href: '#tab=launch&from=' + encodeURIComponent(r.id) }, 'Relaunch')
-        : linkBtn('Relaunch', () => opts.fill(it.args, 'queue item ' + (p ? p.models : '')), '', it.args ? '' : HIDDEN);
-      return [h('span', { class: gc }, g), h('span', { class: 'muted' }, it.ended_t ? hm(it.ended_t) : '-'), h('b', { class: 'bright qm', title: p ? p.models : '' }, p ? p.models : HIDDEN),
-        h('span', { class: 'dim' }, p ? p.ctx : ''), tags(tagsOf(p)), h('span', { class: 'qres' }, resultNodes(it, r)),
-        h('span', { class: 'muted qtook' }, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
-        h('span', { class: 'qacts' }, lf ? h('a', { class: 'link pri', href: '#tab=live&lf=' + encodeURIComponent(lf) }, 'Replay') : cls('link dim qnone', 'no replay', 'no recording was made'),
-          relaunch, r ? h('a', { class: 'link', href: '#tab=detail&run=' + encodeURIComponent(r.id) }, 'Detail') : cls('link dim qnone', 'no detail', 'no result file for this call'))];
+      const p = parts(it.args), enc = encodeURIComponent;
+      return [glyph(it.state), h('span', { class: 'k-muted' }, it.ended_t ? hm(it.ended_t) : '-'), h('b', { class: 'k-bright', title: p ? p.models : '' }, p ? p.models : HIDDEN),
+        h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tagsOf(p)), resultNodes(it, r),
+        h('span', { class: 'k-muted k-r' }, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
+        rowActions({ replay: lf ? { href: '#tab=live&lf=' + enc(lf) } : { off: 'no recording was made' },
+          relaunch: r ? { href: '#tab=launch&from=' + enc(r.id) } : it.args ? { click: () => opts.fill(it.args, 'queue item ' + (p ? p.models : '')) } : { off: HIDDEN },
+          detail: r ? { href: '#tab=detail&run=' + enc(r.id) } : { off: 'no result file for this call' } })];
     }
-    const fin = { rows: new Map(), days: new Map() };
-    const chipEls = new Map(['all', 'ok', 'failed', 'stopped'].map((k) => [k, h('button', { class: 'qchip', type: 'button', on: { click: () => { filter = k; shown = PAGE; paintFinished(true); } } })]));
-    const finCount = h('span', { class: 'note' }), finList = h('div', { class: 'qflist' }), finNone = h('div', { class: 'dim' }, 'nothing finished yet');
-    const more = h('button', { class: 'btn', type: 'button', on: { click: () => { shown += PAGE; paintFinished(true); } } }), moreBox = h('div', { class: 'qmore' }, more);
-    const clearBtn = h('button', { class: 'link', type: 'button', on: { click: () => post('clear-finished') } }, 'Clear finished');
-    const finHead = h('div', { class: 'qfrow qfcols' }, ['', 'Ended', 'Model', 'Ctx', 'Tests', 'Result', 'Took', ''].map((t, i) => h('span', { class: i === 6 ? 'qtook' : '' }, t)));
-    const finished = h('div', { class: 'panel qp qfin' }, h('div', { class: 'qhead' }, h('div', { class: 'qheadl' }, h('span', { class: 'label' }, 'finished'), finCount, clearBtn),
-      h('div', { class: 'qheadr' }, [...chipEls.values()])), finHead, finList, finNone, moreBox);
+    const CHIPS = ['all', 'ok', 'failed', 'stopped'];
+    const chips = filterChips(CHIPS.map((k) => [k, k]), filter, (k) => { filter = k; shown = PAGE; paintFinished(true); });
+    const finCount = h('span', { class: 'note' }), finList = h('div', { class: 'qflist' }), finNone = h('div', { class: 'k-dim' }, 'nothing finished yet');
+    const more = h('button', { class: 'btn', type: 'button', on: { click: () => { shown += PAGE; paintFinished(true); } } }), moreBox = h('div', { class: 'k-more' }, more);
+    const clearBtn = h('button', { class: 'k-act', type: 'button', on: { click: () => post('clear-finished') } }, 'Clear finished');
+    const finHead = h('div', { class: 'k-row k-cols' }, ['', 'Ended', 'Model', 'Ctx', 'Tests', 'Result', 'Took', ''].map((t, i) => h('span', { class: i === 6 ? 'k-r' : '' }, t)));
+    const finished = h('div', { class: 'panel k-panel qfin' }, h('div', { class: 'k-head' }, h('div', { class: 'k-headl' }, h('span', { class: 'label' }, 'finished'), finCount, clearBtn),
+      h('div', { class: 'k-headr' }, chips)), finHead, finList, finNone, moreBox);
     function paintFinished(force) {
       if (!q) return;
       const all = (q.items || []).filter((i) => FINISHED.includes(i.state)).sort((a, b) => (b.ended_t || b.added_t || 0) - (a.ended_t || a.added_t || 0));
@@ -284,23 +274,12 @@
       for (const i of all) cnt[finCat(i)]++;
       const today = all.filter((i) => i.ended_t && dayLabel(i.ended_t) === 'TODAY').length;
       finCount.textContent = today + ' today';
-      for (const [k, el] of chipEls) { const t = k === 'all' ? 'all' : k + ' ' + cnt[k]; if (el.textContent !== t) el.textContent = t; el.classList.toggle('on', filter === k); }
+      chips.update(CHIPS.map((k) => [k, k === 'all' ? 'all' : k + ' ' + cnt[k]]), filter);
       const vis = all.filter((i) => filter === 'all' || finCat(i) === filter), page = vis.slice(0, shown);
       finNone.hidden = !!all.length; finHead.hidden = !all.length;
-      const want = []; let lastDay = null; const seen = new Set();
-      for (const it of page) {
-        const dl = it.ended_t ? dayLabel(it.ended_t) : 'EARLIER';
-        if (dl !== lastDay) { lastDay = dl; if (!fin.days.has(dl)) fin.days.set(dl, h('div', { class: 'qday' }, dl)); want.push(fin.days.get(dl)); }
-        const r = rowsOf(it)[0] || null, lf = lfOf(it, r), s = rowKey(it, r, lf);
-        let e = fin.rows.get(it.id);
-        if (!e) { e = { el: h('div', { class: 'qfrow' }), sig: '' }; fin.rows.set(it.id, e); }
-        if (e.sig !== s) { e.el.replaceChildren(...buildRow(it, r, lf)); e.sig = s; }
-        seen.add(it.id); want.push(e.el);
-      }
-      for (const id of [...fin.rows.keys()]) if (!seen.has(id)) fin.rows.delete(id);
-      let ref = finList.firstChild;
-      for (const n of want) { if (n === ref) ref = ref.nextSibling; else finList.insertBefore(n, ref); }
-      while (ref) { const nx = ref.nextSibling; finList.removeChild(ref); ref = nx; }
+      const ctx = new Map(page.map((it) => { const r = rowsOf(it)[0] || null; return [it.id, { r, lf: lfOf(it, r) }]; }));
+      keyedList(finList, page, { key: (it) => it.id, sig: (it) => rowKey(it, ctx.get(it.id).r, ctx.get(it.id).lf), build: (it) => buildRow(it, ctx.get(it.id).r, ctx.get(it.id).lf),
+        group: (it) => (it.ended_t ? dayLabel(it.ended_t) : 'EARLIER') });
       const left = vis.length - page.length;
       moreBox.hidden = left <= 0; more.textContent = 'Show ' + PAGE + ' more';
     }
@@ -319,16 +298,16 @@
       try {
         const i = await ctl.info(); if (i.ok) info = i.j;
         const r = await ctl.api('/api/queue');
-        if (r.status === 404) { q = null; sig = ''; fill(running, ); fill(waiting, ); finished.hidden = true; fill(status, h('div', { class: 'label' }, 'queue'), h('div', { class: 'dim' }, 'The run queue is not available (start the dashboard with --control).')); }
+        if (r.status === 404) { q = null; sig = ''; fill(running, ); fill(waiting, ); finished.hidden = true; fill(status, h('div', { class: 'label' }, 'queue'), h('div', { class: 'k-dim' }, 'The run queue is not available (start the dashboard with --control).')); }
         else if (r.ok) { q = r.j; finished.hidden = false; await loadResults(); paint(false); }
         else msg.textContent = r.j.error || ('HTTP ' + r.status);
       } catch (e) { msg.textContent = 'queue poll failed: ' + (e && e.message || e); }
       busy = false;
     }
     const clock = setInterval(() => { if (tickEl && tickEl._upd) tickEl._upd(); }, 1000), timer = setInterval(tick, 2000);
-    fill(status, h('div', { class: 'dim' }, 'loading...'));
+    fill(status, h('div', { class: 'k-dim' }, 'loading...'));
     tick(); onLeave(() => { clearInterval(timer); clearInterval(clock); });
-    const queuePanel = h('div', { class: 'panel qp', id: 'queue-panel' }, status, running, waiting, msg, form, settings);
+    const queuePanel = h('div', { class: 'panel k-panel', id: 'queue-panel' }, status, running, waiting, msg, form, settings);
     return { queuePanel, finished };
   }
   B.queuePanels = build;
