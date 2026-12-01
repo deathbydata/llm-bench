@@ -297,7 +297,7 @@ def call_log(ev, **kw):
 
 def main():
     if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
-        state.TUNE_RUN = True           # no continuation; the copy of bench_fit tune imports shares this one state
+        state.TUNE_RUN = True           # no continuation; tune uses the engine modules, so this one state
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()

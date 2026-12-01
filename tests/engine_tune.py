@@ -1,7 +1,7 @@
 """Engine self-tests: tune.py (moved from tune.py)."""
 import _engine
 import tune as tn
-import bench_fit as bf
+from _engine import bf     # bench_fit: an assignment also reaches the engine module tune looks the name up in
 import engine.server as srv     # tune.py starts and stops the server through engine.server: its stubs go there
 from _engine import state
 import json

@@ -29,9 +29,11 @@ and the models config is never changed.  Only the llama-server this script start
 import argparse, json, os, re, signal, sys, time
 from datetime import datetime
 
-import bench_fit as bf
 import recorder
 import engine.server as srv     # llama-server start, wait, stop (engine/server.py)
+import engine.core as core      # bench_fit's test functions and their cases (engine/core.py)
+import engine.request as request    # the profile checks, req_label, RESULTS (engine/request.py)
+import engine.cli as cli        # the call log, no_config_msg (engine/cli.py)
 from engine.state import state
 import sast_cases
 
@@ -56,7 +58,7 @@ class Abort(Exception):
 def cases():
     """Scored items per module, read from the test definitions."""
     _files, nvuln, nclean = sast_cases.SET_SHAPE["sqli"]
-    return {"tools": len(bf.TOOL_CASES), "sqli": nvuln + nclean, "sqli_files": _files, "agent": len(bf.AGENT_EXPECT)}
+    return {"tools": len(core.TOOL_CASES), "sqli": nvuln + nclean, "sqli_files": _files, "agent": len(core.AGENT_EXPECT)}
 
 
 def budget_of(args):
@@ -83,7 +85,7 @@ def with_budget(args, value):
 
 def start_setting(mcfg):
     """Where the search starts: the model's current profile, or today's defaults."""
-    s = bf.check_sampling(mcfg.get("sampling") or {})
+    s = request.check_sampling(mcfg.get("sampling") or {})
     return {"prefix": bool(mcfg.get("system_prefix")), "temperature": float(s.get("temperature", 0.0)),
             "top_p": None if s.get("top_p") is None else float(s["top_p"]),
             "repeat_penalty": None if s.get("repeat_penalty") is None else float(s["repeat_penalty"]),
@@ -192,13 +194,13 @@ def measure_once(seed):
     state.SAMPLING_SEED = seed
     try:
         rec.module = "tools"
-        t = bf.test_tools()
+        t = core.test_tools()
         rec.module = "sqli"
-        s = bf.test_code("sqli", {})
+        s = core.test_code("sqli", {})
         rec.module = "agent"
-        a = bf.test_agent()
+        a = core.test_agent()
     except Exception as e:
-        raise TrialFailed(bf.req_label(e)[:200])
+        raise TrialFailed(request.req_label(e)[:200])
     finally:
         state.REC = recorder.NullRecorder()
     if rec.errors:
@@ -212,14 +214,14 @@ def measure_once(seed):
 
 def activate(setting, mcfg):
     """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p are kept as they are)."""
-    prof = bf.check_sampling(mcfg.get("sampling") or {})
+    prof = request.check_sampling(mcfg.get("sampling") or {})
     extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in ("top_k", "min_p")}
     for k in ("top_p", "repeat_penalty"):
         if setting[k] is not None:
             extra[k] = setting[k]
     state.TEMPERATURE = setting["temperature"]
-    state.SAMPLING_EXTRA = {k: extra[k] for k in bf.SAMPLING_KEYS[1:] if k in extra}
-    state.SYSTEM_PREFIX = bf.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
+    state.SAMPLING_EXTRA = {k: extra[k] for k in request.SAMPLING_KEYS[1:] if k in extra}
+    state.SYSTEM_PREFIX = request.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
 
 
 def run_tune(cfg, name, ctx, params, nseeds, out=print):
@@ -229,7 +231,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
     steps, trials_max = plan(mcfg, params)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-    folder = os.path.join(bf.RESULTS, "tune")
+    folder = os.path.join(request.RESULTS, "tune")
     os.makedirs(folder, exist_ok=True)
     base = os.path.join(folder, f"{stamp}_{safe}_{ctx}")
     events = open(base + ".jsonl", "a", encoding="utf-8")
@@ -343,14 +345,14 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
             state.restore(saved)
             # ---- result: stated only as far as the evidence goes
             changed = [v["param"] for v in verdicts if v["changed"]]
-            prof = bf.check_sampling(mcfg.get("sampling") or {})
+            prof = request.check_sampling(mcfg.get("sampling") or {})
             rs = {k: prof[k] for k in ("top_k", "min_p") if k in prof}
             if inc["temperature"] != 0:
                 rs["temperature"] = inc["temperature"]
             rs.update({k: inc[k] for k in ("top_p", "repeat_penalty") if inc[k] is not None})
             end = {"status": status, "reason": reason, "baseline": start, "baseline_score": base_r and base_r.get("score"),
                    "recommended": inc, "recommended_score": inc_r and inc_r.get("score"), "changed": changed,
-                   "recommended_sampling": {k: rs[k] for k in bf.SAMPLING_KEYS if k in rs},
+                   "recommended_sampling": {k: rs[k] for k in request.SAMPLING_KEYS if k in rs},
                    "args_line": json.dumps(with_budget(list(mcfg.get("args") or []), inc["reasoning"])) if inc["reasoning"] != start["reasoning"] else None,
                    "prefix_off": bool(start["prefix"] and not inc["prefix"]), "trials": len(order), "server_starts": server.starts,
                    "seconds": round(time.time() - t_start, 1)}
@@ -383,7 +385,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description="Find the best request settings for one model with a series of short trials (see module docstring).")
     ap.add_argument("--model", help="model name from the config")
     ap.add_argument("--ctx", type=int, help="context size for the server")
-    ap.add_argument("--config", default=os.path.join(bf.HERE, "models.json"))
+    ap.add_argument("--config", default=os.path.join(request.HERE, "models.json"))
     ap.add_argument("--params", default=",".join(PARAMS), help="comma-separated subset of: " + ", ".join(PARAMS) + " (default all)")
     ap.add_argument("--seeds", type=int, default=3, help=f"runs per trial at temperature > 0, 1..{SEEDS_MAX} (default 3)")
     ap.add_argument("--selftest", action="store_true", help="offline checks with a stubbed server and stubbed tests, then exit")
@@ -416,7 +418,7 @@ def main(argv=None):
         print("error: --model and --ctx are required", file=sys.stderr)
         return 2
     if not os.path.isfile(a.config):
-        print(bf.no_config_msg(a.config), file=sys.stderr)
+        print(cli.no_config_msg(a.config), file=sys.stderr)
         return 1
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -425,8 +427,8 @@ def main(argv=None):
         return 2
     try:
         name, ctx, params, seeds = check_request(cfg.get("models", {}), a.model, a.ctx, [p.strip() for p in a.params.split(",") if p.strip()], a.seeds)
-        bf.check_sampling(cfg["models"][name].get("sampling") or {})
-        bf.check_prefix(cfg["models"][name].get("system_prefix") or "")
+        request.check_sampling(cfg["models"][name].get("sampling") or {})
+        request.check_prefix(cfg["models"][name].get("system_prefix") or "")
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -437,14 +439,14 @@ def main(argv=None):
             pass
     import uuid
     cid, t0, code = os.environ.get("LLMBENCH_CALL_ID") or uuid.uuid4().hex[:12], time.time(), 1
-    bf.call_log("call_start", id=cid, argv=argv, source=os.environ.get("LLMBENCH_CALL_SOURCE") or "cli",
+    cli.call_log("call_start", id=cid, argv=argv, source=os.environ.get("LLMBENCH_CALL_SOURCE") or "cli",
                 text=os.environ.get("LLMBENCH_CALL_TEXT") or None, kind="tune")
     try:
         code = run_tune(cfg, name, ctx, params, seeds, out=lambda s: print(s, flush=True))
     except KeyboardInterrupt:
         code = 130
     finally:
-        bf.call_log("call_end", id=cid, status="ok" if code == 0 else "cancelled" if code == 130 else "error", exit_code=code,
+        cli.call_log("call_end", id=cid, status="ok" if code == 0 else "cancelled" if code == 130 else "error", exit_code=code,
                     stamps=[], seconds=round(time.time() - t0, 1))
     return code
 
