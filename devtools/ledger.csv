@@ -125,3 +125,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,efficiency,qctl,build,sonnet,62451,10,ok,
 2026-12-01,continue,continue-ui,page,sonnet,120775,46,ok,
 2026-12-01,reasoning,reasoning-view,page,sonnet,83406,30,ok,
+2026-12-01,analysis,scanplus-cut-validity,check,opus,111796,31,ok,"read-only investigation (Explore, session model)"
