@@ -169,13 +169,16 @@ MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
     ("load_s", "Model load time", "gen", "s", "lower", None, "speed"),
+    ("gen_s", "Generation time", "gen", "s", "lower", None, None),
     ("pp_25", "Prefill tok/s @25% ctx", "prefill", "tok/s", "higher", None, "speed"),
     ("pp_50", "Prefill tok/s @50% ctx", "prefill", "tok/s", "higher", None, "speed"),
     ("pp_80", "Prefill tok/s @80% ctx", "prefill", "tok/s", "higher", None, "speed"),
     ("recall_25", "Recall @25% ctx", "prefill", "", "higher", 1, None),
     ("recall_50", "Recall @50% ctx", "prefill", "", "higher", 1, None),
     ("recall_80", "Recall @80% ctx", "prefill", "", "higher", 1, "quality"),
+    ("prefill_s", "Prefill time", "prefill", "s", "lower", None, None),
     ("tools_ok", "Tools correct", "tools", "/10", "higher", 10, "quality"),
+    ("tools_s", "Tools time", "tools", "s", "lower", None, None),
     ("agent_score", "Agent score", "agent", "/4", "higher", 4, "quality"),
     ("agent_turns", "Agent turns", "agent", "", "lower", None, None),
     ("agent_calls", "Agent tool calls", "agent", "", "neutral", None, None),
@@ -971,7 +974,8 @@ class Results:
                 out.update(modules={k: dict(v) for k, v in c[1].items() if isinstance(k, str)}, cases=c[2], recorded=True)
             except OSError:
                 pass
-        for m, sec, turns, ptok in (("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
+        for m, sec, turns, ptok in (("gen", "gen_s", None, None), ("prefill", "prefill_s", None, None), ("tools", "tools_s", None, None),
+                                    ("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
                                     ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
                                     ("juiceshop", "juice_s", None, None)):
             d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
@@ -6794,6 +6798,13 @@ def selftest():
                 "hard_final_forced": 1, "hard_final_missed": 1, "hard_final_missed_kinds": ["tool_call_text"], "hard_final_reasks": 1,
                 "scan_final_forced": 1, "scan_final_missed": 1, "scan_final_missed_kinds": ["empty"], "scan_final_unrecovered": 1, "scan_final_reasks": 1}
         capr = flatten_row(dict(capf, model="m", ctx=1, tests="hard,cap", module_status={"hard": "ok", "cap": "ok"}, hard_score=7), "20260105-100000", 0, "x.json")
+        secr = flatten_row(dict(capf, model="m", ctx=1, tests="gen,prefill,tools", gen_tps=20.5, tools_ok=9, gen_s=12.5, prefill_s=30.25, tools_s=8.0), "20260105-100100", 0, "x.json")
+        regs = {m["key"]: m for m in Results(tmp).registry([secr])}
+        ok(all(k in regs and regs[k]["unit"] == "s" and regs[k]["direction"] == "lower" and regs[k]["module"] == m for k, m in (("gen_s", "gen"), ("prefill_s", "prefill"), ("tools_s", "tools")))
+           and regs["gen_s"]["label"] == "Generation time",
+           f"gen_s, prefill_s and tools_s are labelled seconds metrics of their modules: {sorted(regs)}")
+        regs0 = {m["key"] for m in Results(tmp).registry([flatten_row(dict(model="m", ctx=1, tests="gen,tools", gen_tps=20.5, tools_ok=9), "20260105-100200", 0, "y.json")])}
+        ok(not (regs0 & {"gen_s", "prefill_s", "tools_s"}) and {"gen_tps", "tools_ok"} <= regs0, f"rows without the module seconds fields are unchanged: {sorted(regs0)}")
         regk = {m["key"] for m in Results(tmp).registry([capr])}
         ok({"cap_score", "cap_recovered", "cap_failed", "cap_s"} <= regk and not (regk & (set(capf) - {"cap_score", "cap_recovered", "cap_failed", "cap_s"}))
            and KNOWN["cap_score"][3:6] == ("/6", "higher", 6) and not [k for k in regk if "final" in k],
