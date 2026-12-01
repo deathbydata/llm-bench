@@ -154,3 +154,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,dashboard-q1,design-kit,page,sonnet,0,0,ok,"D1: k- classes, Bench helpers, docs/design.md; queue test window widened (timing); queue 69, live 149, docs 14 (usage not captured)"
 2026-12-02,dashboard-q1,secs-fields,server,sonnet,0,0,ok,"S2: gen_s/prefill_s/tools_s registry; selftest passed on 4th run (connection flakes under load), lock bypassed on the last"
 2026-12-02,dashboard-q1,runs-table,page,sonnet,0,0,ok,"B3: Runs table on the kit; columns 53, uitest 56, queue 69, live 149; uitest_perf not run"
+2026-12-02,dashboard-q1,fork-remote,control,main,0,12,ok,"main session patch: allow_remote on fork route + tick box; selftest OK (50 fork checks); no browser check of the box, no independent check"
+2026-12-02,dashboard-q1,wrap-fixes,page,sonnet,0,0,ok,"F1: hard stop target check, cap, cancelled module; live 156; queue 70 pass + 4 unexplained/time-dependent failures"
+2026-12-02,dashboard-q1,runs-fix,page,main,0,9,ok,"main session: Scan/Scan+ split, scroll kept; uitest_columns 54/54 on 2nd run"
+2026-12-02,dashboard-q1,queue-test,test,sonnet,0,0,ok,"Q1: paint-first poll, busy timeout, midnight fixture, summary on exception, headless throttling flags; 74/74 three times"
