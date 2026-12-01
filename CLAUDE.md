@@ -66,6 +66,7 @@ All tests are offline self-tests built into the scripts. There are no per-class 
 | `tune.py --selftest` | the tune search and event file |
 | `scores.py` | score formulas, weights, coverage |
 | `recorder.py` | what a recording stores |
+| `devtools/qctl.py --selftest` | the queue command-line client |
 | `bench_fit.py --selftest-scanplus` | real nmap and nuclei, several minutes: never in a unit; once per build only if scanplus changed |
 
 Dashboard pages have no test runner. A page change is checked once per build by driving it in one headless Edge instance against a temp results folder.
@@ -76,6 +77,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 
 - **No model run.** Do not start llama-server, and do not run `bench_fit.py` or `tune.py` without a `--selftest*`, `--list-*` or `--rescan --dry-run` flag. The user starts benchmarks, or is asked first.
 - **Ports 8080, 8090, 8765 and 18080 are taken.** 8090 is the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them, and never stop or restart the dashboard; the main session does that.
+- Queue actions go through `uv run --no-project python devtools/qctl.py` (list, add, move, edit, remove, pause, resume), not inline scripts.
 - **Never write under the real `results/`**, not even to check something. Tests use temp folders.
 - **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The main session edits model configs.
 - **Benchmarks import `bench_fit.py`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
