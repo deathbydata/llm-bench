@@ -56,6 +56,24 @@ Return one change-note sentence in your report.
 What changed (file and line); the check you ran; what you could not do.
 ```
 
+## Standing checklist for request-layer units
+
+A unit that changes `http()`, the chat wrapper or anything that adds, repeats or rewrites a request must say in part 2 of its brief how the change behaves with each of these, and its self-test must cover each. Two builds on 2026-12-01 (forced-final re-ask, continuation) each paid for a fix round because the brief left them out.
+
+- Forks: does a fork from a point after the new behaviour replay the right replies, or is it refused? Do the setting and its value reach a fork (`run_settings`, forkplay `SETTINGS`)?
+- The recorder: request numbering and labels, the conversation tracking, an event for every request the test itself did not make.
+- Hold, End test and Force end arriving during the new behaviour, and the recorded time after a hold.
+- `--force-json` (`response_format`), `--send-reasoning`, a system prefix, remote endpoints.
+- Settings: in `config_fp` only when not the default; a value that means "off" hashes as off.
+- A run that never triggers the new behaviour is identical to develop: requests, row, events, fingerprints.
+
+## Work shared with another session
+
+- The interface is one short file under `docs/contracts/`, written before either side builds and edited by whichever side changes it. Messages between sessions point at the file; they do not carry the contract.
+- A request that needs only the other session's files goes to that session from the user directly, not through this one.
+- One build at a time in a file. Two builders in `bench_fit.py` at once save wall time and cost a careful merge and a second self-test run.
+- To pause a builder, let it finish its current step and commit, then stop. A builder stopped mid-step is rebuilt by a fresh one that re-reads everything.
+
 ## Checks sized to risk
 
 Every unit that changes behaviour gets a check by an agent that did not write it.
@@ -92,3 +110,7 @@ Every unit that changes behaviour gets a check by an agent that did not write it
 | A builder was resumed with additions and replayed its whole context each time. In this repo one builder was resumed eight times on 2026-11-29/30 and reached 630,000 tokens. | A running agent is never given an addition. |
 | A lead that reads all its subagents' work becomes the large agent again. | A lead reads reports only, and its report carries a cost table. |
 | An agent's own count of its tool calls was lower than the harness's. | Take the figures from the finish notice. |
+| A check of a request-layer unit found forks, labels, hold time and `--force-json` broken; the same classes as the build before it. | Put the standing checklist in the brief. |
+| A full second check was run on a fix round and found four more small faults. | The fix round's faults came from a brief that only listed the findings. Give a fix unit the checklist too; then read the fix diff yourself. |
+| A contract between two sessions took four rounds of long messages and then lived only in chat. | Write it to `docs/contracts/` first. |
+| Queue actions were rewritten as a fresh inline script each time, with the same field-name mistakes. | Use `devtools/qctl.py`. |
