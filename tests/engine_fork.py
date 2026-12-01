@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import time
-from _engine_helpers import _rbudget_restore, _rbudget_save
+from _engine_helpers import _overlay_deliberate, _rbudget_restore, _rbudget_save
 
 _FORK_NORMAL_SCRIPT = r'''
 import contextlib, io, json, os, sys
@@ -410,6 +410,7 @@ def selftest_fork():
             tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", "15264f9"], capture_output=True, timeout=60).stdout
             with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
                 tf.extractall(base_dir)
+            _overlay_deliberate(base_dir)
         except Exception as e:
             base_dir = None
             print(f"  (fork: normal-run comparison skipped: no git archive of 15264f9: {e})")

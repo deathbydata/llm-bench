@@ -1,5 +1,6 @@
 """Engine self-tests: cap module (turn-cap adherence) (moved from bench_fit.py)."""
 import _engine
+from _engine_helpers import _overlay_deliberate
 from _engine import bf
 import cap_test
 import json
@@ -157,6 +158,7 @@ def selftest_cap():
             tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _CAP_FP_BASE], capture_output=True, timeout=60).stdout
             with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
                 tf.extractall(b0)
+            _overlay_deliberate(b0)
         except Exception as e:
             b0 = None
             print(f"  (cap: fingerprint comparison skipped: no git archive of {_CAP_FP_BASE}: {e})")

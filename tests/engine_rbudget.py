@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import urllib
-from _engine_helpers import _logfix_strip, _rbudget_restore, _rbudget_save
+from _engine_helpers import _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save
 
 _RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
 _RBUDGET_FP_SCRIPT = '''import json, os, sys
@@ -473,6 +473,7 @@ def selftest_rbudget():
             tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _RBUDGET_BASE], capture_output=True, timeout=60).stdout
             with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
                 tf.extractall(b0)
+            _overlay_deliberate(b0)
         except Exception as e:
             b0 = None
             print(f"  (thinking budget: develop comparison skipped: no git archive of {_RBUDGET_BASE}: {e})")

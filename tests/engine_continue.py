@@ -1,5 +1,6 @@
 """Engine self-tests: continuation of a reply cut at max_tokens (moved from bench_fit.py)."""
 import _engine
+from _engine_helpers import _overlay_deliberate
 from _engine import bf
 import inspect
 import json
@@ -456,6 +457,7 @@ def selftest_continue():
             tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _CONT_FP_BASE], capture_output=True, timeout=60).stdout
             with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
                 tf.extractall(b0)
+            _overlay_deliberate(b0)
         except Exception as e:
             b0 = None
             print(f"  (continuation: fingerprint comparison skipped: no git archive of {_CONT_FP_BASE}: {e})")

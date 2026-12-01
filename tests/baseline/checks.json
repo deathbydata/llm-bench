@@ -1,6 +1,6 @@
 {
  "--selftest": {
-  "exit": 1,
+  "exit": 0,
   "functions": {
    "nl2cmd.py:selftest": {
     "checks": 11,
@@ -8,7 +8,7 @@
     "runs": 1
    },
    "rescan.py:selftest": {
-    "checks": 34,
+    "checks": 0,
     "failed": 0,
     "runs": 1
    },
@@ -32,6 +32,11 @@
     "failed": 0,
     "runs": 1
    },
+   "selftest": {
+    "checks": 34,
+    "failed": 0,
+    "runs": 1
+   },
    "selftest_bad_tool_args": {
     "checks": 79,
     "failed": 0,
@@ -44,7 +49,7 @@
    },
    "selftest_cap": {
     "checks": 34,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "selftest_chat_faults": {
@@ -54,12 +59,12 @@
    },
    "selftest_continue": {
     "checks": 126,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "selftest_empty_retry": {
     "checks": 67,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "selftest_endtest": {
@@ -74,7 +79,7 @@
    },
    "selftest_fork": {
     "checks": 58,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "selftest_hard_loop": {
@@ -99,7 +104,7 @@
    },
    "selftest_rbudget": {
     "checks": 151,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "selftest_reasoning": {
@@ -148,14 +153,14 @@
     "runs": 1
    }
   },
-  "last_line": "  FAIL fork: normal run: module fingerprints (of the modules 15264f9 has) and config_fp unchanged",
+  "last_line": "SELFTEST OK",
   "reported_counts": [
    126,
    67,
    151
   ],
   "total_checks": 6913,
-  "total_failed": 5
+  "total_failed": 0
  },
  "--selftest-hard": {
   "exit": 0,

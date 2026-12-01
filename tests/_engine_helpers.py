@@ -24,3 +24,13 @@ def _logfix_strip(old, new):
                 or ev == "score" and e.get("module") in ("scan", "scanplus", "juiceshop", "agent", "prefill") and e.get("label") != e.get("module"))
     lab = lambda e: dict(e, label=None) if e.get("ev") == "request" and e.get("id") in ids else e
     return [lab(e) for e in old], [lab(e) for e in new if not added(e)]
+
+# Files whose fingerprints were changed on purpose after the base commits the "fingerprints as at <commit>" checks compare
+# with (0830882, [scores change] juiceshop).  The unpacked old tree gets the current copy, so those checks keep proving the
+# feature under test changed no fingerprint, instead of failing on a deliberate test change they do not cover.
+_DELIBERATE_FP_FILES = ("juiceshop_test.py",)
+
+def _overlay_deliberate(base_dir):
+    import shutil, os
+    for name in _DELIBERATE_FP_FILES:
+        shutil.copy2(os.path.join(bf.HERE, name), os.path.join(base_dir, name))
