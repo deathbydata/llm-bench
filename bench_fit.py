@@ -8287,7 +8287,7 @@ def _verdicts(sname, res):
             return
         if sname == "agent" and not res.get("agent_finished") \
                 and res.get("agent_turns", 0) >= inspect.signature(test_agent).parameters["max_turns"].default:
-            REC.problem("no_answer", f"agent: turn cap ({res.get('agent_turns')}) reached without a final answer", module="agent")
+            REC.problem("no_answer", f"agent: no final answer by the turn cap ({res.get('agent_turns')})", module="agent")
         for label, checks in _verdict_checks(sname, res):
             REC.score(sname, label, checks=checks)
     except Exception:
