@@ -1,7 +1,7 @@
 """Engine self-tests: cap module (turn-cap adherence) (moved from bench_fit.py)."""
 import _engine
 from _engine_helpers import _overlay_deliberate
-from _engine import bf
+from _engine import bf, state
 import cap_test
 import json
 import os
@@ -26,7 +26,7 @@ def selftest_cap():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source)
     d = tempfile.mkdtemp(prefix="cap-selftest-")
     recs = []
     try:
@@ -68,9 +68,9 @@ def selftest_cap():
         chk(cap_test.classify({"content": GOOD, "tool_calls": [CALL]}) == "tool_call_api" and cap_test.classify({"content": None, "tool_calls": [CALL]}) == "tool_call_api"
             and {k for _c, k in want if k} | {"tool_call_api"} == set(cap_test.FAIL_KINDS), "classify: a reply with tool_calls is tool_call_api; every kind covered")
         # 3) a mixed scripted run through run_modules, recorded, with final_reask at its maximum
-        bf.SAMPLING_EXTRA, bf.FORK, bf.KEYS.source, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FINAL_REASK = {}, None, None, "", 0.0, bf.FINAL_REASK_MAX
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "c1.jsonl"))
-        recs.append(bf.REC)
+        state.SAMPLING_EXTRA, state.FORK, bf.KEYS.source, state.SYSTEM_PREFIX, state.TEMPERATURE, state.FINAL_REASK = {}, None, None, "", 0.0, bf.FINAL_REASK_MAX
+        state.REC = recorder.Recorder(os.path.join(d, "live", "c1.jsonl"))
+        recs.append(state.REC)
         bf._hold_start(os.path.join(d, "live", "c1.hold"))
         sent = []
         api = lambda: {"role": "assistant", "content": "", "tool_calls": [json.loads(json.dumps(CALL))]}
@@ -175,7 +175,7 @@ def selftest_cap():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source = saved
+        state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source = saved
         bf._hold_start(None)
         for r in recs:
             try:

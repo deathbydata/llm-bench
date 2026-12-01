@@ -1,6 +1,6 @@
 """Engine self-tests: run edits (retry, goto, add) (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import os
 import recorder
@@ -17,6 +17,7 @@ D, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, D)
 os.chdir(D)
 import bench_fit as b
+S = getattr(b, "state", b)     # the per-run state (engine/state.py); an older tree: its module globals
 sent = []
 def stub(method, path, body, timeout, box=None):
     if path == "/tokenize":
@@ -38,7 +39,7 @@ os.makedirs(T, exist_ok=True)
 mp = os.path.join(T, "m.gguf")
 open(mp, "w").close()
 os.utime(mp, (1700000000, 1700000000))     # config_fp hashes the model file's mtime: the same in both processes
-b._http_once, b.RESULTS, b.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
+b._http_once, b.RESULTS, S.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
 b.port_in_use, b.vram_used_mib, b.free_ram_gb, b.total_ram_gb = (lambda: False), (lambda: 1000), (lambda: 10.0), (lambda: 32.0)
 b.top_ram_procs, b.vm_ram_mb = (lambda n=5: []), (lambda: None)
 b.start_server, b.wait_ready, b.stop_server = (lambda cfg, mcfg, ctx, logpath: (P(), None)), (lambda proc, t, lp: (1.0, None)), (lambda proc, log: None)
@@ -63,10 +64,10 @@ def selftest_runedit():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
-             bf.FORK, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
+             state.FORK, bf.KEYS.module, bf.KEYS.source)
     saved_rb = _rbudget_save()      # run_one sets the thinking budget's globals
-    g = vars(bf)
+    g = _engine.bf_globals()
     orig = {k: g[k] for k in ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server",
                               "wait_ready", "stop_server", "_module_table", "_cmd_read", "RECORD", "CURRENT_ROW", "JUICE_TARGET", "FINAL_REASK")}
     d = tempfile.mkdtemp(prefix="runedit-selftest-")
@@ -81,8 +82,8 @@ def selftest_runedit():
     cfg = {"prefill_fractions": [0.25, 0.5], "scan": {}, "scanplus": {}, "juiceshop": {}}
     fps0 = {m: bf.module_fp(m, cfg) for m in bf.MODULES}
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, d, False
-        bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.source, bf.FORK = 5.0, 0.05, None, None
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, d, False
+        bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.source, state.FORK = 5.0, 0.05, None, None
         sent, on_send = [], {}
         def stub(method, path, body, timeout, box=None):
             if path == "/tokenize":
@@ -107,8 +108,8 @@ def selftest_runedit():
                     "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
         bf._http_once = stub
         def new_run(rid):           # what run_one does at the start of a recorded run
-            bf.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
-            recs.append(bf.REC)
+            state.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(state.REC)
             bf._hold_start(os.path.join(live, rid + ".hold"))
             return os.path.join(live, rid + ".jsonl")
         def run(steps, table=None, row=None):
@@ -130,7 +131,7 @@ def selftest_runedit():
         new_keys = ("attempt", "op")
         # 0) no command: the bodies of an unrecorded run; a blank line and a partial last line change nothing either
         bf._hold_start(None)
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         row_n, _ = run([hard, ("gen", fake("gen"))])
         base = json.dumps(sent)
         jl_a = new_run(f"{stamp}_m_n1")
@@ -275,9 +276,9 @@ def selftest_runedit():
         # 6) a fork run refuses every command
         jl = new_run(f"{stamp}_m_f1")
         bf._cmd_begin([("gen", fake("gen"))], None, {}, {}, None)
-        bf.FORK = object()
+        state.FORK = object()
         bf._cmd_apply({"id": "k1", "t": 1.0, "by": "user", "op": "add", "module": "gen"})
-        bf.FORK = None
+        state.FORK = None
         rf = [(e["id"], e["reason"]) for e in events(jl) if e.get("kind") == "cmd_refused"]
         chk(rf == [("k1", "fork replay")], f"fork run: refused: {rf}")
         # 7) fingerprints: no run-edit code in any module's, and the same values after the runs above
@@ -468,7 +469,7 @@ def selftest_runedit():
             def untime(v):
                 if isinstance(v, dict):
                     return {k: untime(x) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s")
-                            and k not in bf.RBUDGET_RUN}       # (the thinking budget's row and settings fields: selftest_rbudget)
+                            and k not in state.RBUDGET_RUN}       # (the thinking budget's row and settings fields: selftest_rbudget)
                 if isinstance(v, list):
                     return [untime(x) for x in v]
                 return v
@@ -488,8 +489,8 @@ def selftest_runedit():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
-         bf.FORK, bf.KEYS.module, bf.KEYS.source) = saved
+        (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
+         state.FORK, bf.KEYS.module, bf.KEYS.source) = saved
         _rbudget_restore(saved_rb)
         g.update(orig)
         bf._hold_start(None)

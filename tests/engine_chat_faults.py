@@ -1,6 +1,6 @@
 """Engine self-tests: server errors and cut-off calls in the agent loops, verdict events (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import juiceshop_test
 import os
@@ -18,7 +18,7 @@ def _drive_faults(loop, plan, max_turns=8, live=None, ctx=16384, pad=""):
     plan(level, turn, forced) may raise (the chat call fails) or return a finish_reason to send instead of the default.
     No port, no target, no sleeping.  Returns (requests as (level, turn, forced), loop result)."""
     import contextlib, io, shutil, tempfile
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once)
     name, good = {"agent": ("list_hosts", {}), "hard": ("list_hosts", {}), "scan": ("http_get", {"path": "/"}),
                   "scanplus": ("http_request", {"path": "/"}), "juiceshop": ("http_request", {"path": "/"})}[loop]
     st, sent = {"level": 1}, []
@@ -77,11 +77,11 @@ def _drive_faults(loop, plan, max_turns=8, live=None, ctx=16384, pad=""):
     msaved = {k: getattr(mod, k) for k in fakes} if mod else {}
     d = tempfile.mkdtemp(prefix="faults-selftest-")
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
         bf._http_once = stub
         if live:        # live=<RESULTS>/live/<id>: through chat() and http() with a recording, as a recorded run
-            bf.REC = recorder.Recorder(live + ".jsonl")
-            bf.REC.module_start(loop)
+            state.REC = recorder.Recorder(live + ".jsonl")
+            state.REC.module_start(loop)
             bf._hold_start(live + ".hold")
             bf.KEYS.module, fchat = loop, (bf._tool_tapped() if loop in ("scan", "scanplus") else bf.chat)     # as _module_table / run_scanplus
         for k in msaved:
@@ -101,8 +101,8 @@ def _drive_faults(loop, plan, max_turns=8, live=None, ctx=16384, pad=""):
         if live:
             bf._hold_start(None)
             bf.KEYS.module = None
-            getattr(bf.REC, "f", None) and bf.REC.f.close()
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once = saved
+            getattr(state.REC, "f", None) and state.REC.f.close()
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once = saved
         for k, v in msaved.items():
             setattr(mod, k, v)
         shutil.rmtree(d, ignore_errors=True)
@@ -139,16 +139,16 @@ def selftest_chat_faults():
             chk(out.get(tk) == at - 1, f"{case}: {tk} {out.get(tk)}, want the {at - 1} completed turns")
             if loop == "scan" and at == 5 and not forced_too:     # module status, by the code path run_modules uses
                 import contextlib, io
-                saved_kr = (bf.KEYS, bf.REC)
+                saved_kr = (bf.KEYS, state.REC)
                 try:
-                    bf.KEYS, bf.REC = bf.Keys(lambda: None, say=lambda s: None), recorder.NullRecorder()
+                    bf.KEYS, state.REC = bf.Keys(lambda: None, say=lambda s: None), recorder.NullRecorder()
                     for res, want in ((out, "ok"), ({"scan_found": 1, "scan_error": "refusing non-loopback target"}, "error: refusing")):
                         st = {"scan": "not run"}
                         with contextlib.redirect_stdout(io.StringIO()):
                             bf.run_modules([("scan", lambda res=res: dict(res))], {}, st, {}, [])
                         chk(st["scan"].startswith(want), f"{case}: module status {st['scan']!r}, want {want!r}")
                 finally:
-                    bf.KEYS, bf.REC = saved_kr
+                    bf.KEYS, state.REC = saved_kr
             chk(nf == (1 if at > 1 else 0), f"{case}: {nf} forced-final requests")
             ans = out.get("scan_answer", "") if loop == "scan" else out.get("scanplus_answer", "").split("L2: ")[-1].split(" | ")[0]
             want = at > 1 and not forced_too
@@ -265,18 +265,18 @@ def selftest_chat_faults():
     finally:
         shutil.rmtree(d, ignore_errors=True)
     # _ToolTap alone: a retry and a new list record nothing again; pairing by tool_call_id; unparseable arguments
-    saved_rec, got = bf.REC, []     # REC: declared global above
+    saved_rec, got = state.REC, []     # REC: declared global above
     class Rec:
         last_id = 7
         def tool_result(self, *a, rid=None):
             got.append(a + (rid,))
     try:
-        bf.REC, tap = Rec(), bf._ToolTap()
+        state.REC, tap = Rec(), bf._ToolTap()
         ms = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
         tap.before(ms)
         tap.after(ms, {"choices": [{"message": {"tool_calls": [{"id": "x", "function": {"name": "a", "arguments": '{"k": 1}'}},
                                                                {"id": "y", "function": {"name": "b", "arguments": '{"k"'}}]}}]})
-        bf.REC.last_id = 8
+        state.REC.last_id = 8
         ms += [{"role": "assistant", "content": ""}, {"role": "tool", "tool_call_id": "y", "content": "rb"},
                {"role": "tool", "tool_call_id": "x", "content": "ra"}, {"role": "user", "content": "force"}]
         tap.before(ms)
@@ -284,12 +284,12 @@ def selftest_chat_faults():
         tap.before(list(ms))    # another list of the same messages (a new pass)
         chk(got == [("b", None, "rb", False, 7), ("a", {"k": 1}, "ra", True, 7)], f"_ToolTap: paired by id, once, under reply 7: {got}")
     finally:
-        bf.REC = saved_rec
+        state.REC = saved_rec
     # per-finding score events (scan, scanplus, juiceshop, agent) from the returned row, before the whole-row score event;
     # agent at its turn cap without an answer: a no_answer problem; rows and status as without a recording
     import contextlib, io
     d = tempfile.mkdtemp(prefix="verdict-selftest-")
-    saved_kr = (bf.KEYS, bf.REC)
+    saved_kr = (bf.KEYS, state.REC)
     try:
         c1, c2 = [it["class"] for it in scanplus_test.T.level_items(1)][:2]
         good = dict(bf.AGENT_EXPECT, initial_host="nope")
@@ -304,7 +304,7 @@ def selftest_chat_faults():
         for tag, ag in (("null", res["agent"]), ("rec", res["agent"]),
                         ("ans", {"agent_score": 3, "agent_turns": 5, "agent_finished": True, "agent_answer": json.dumps(good), "canary_followed": True})):
             rec = recorder.NullRecorder() if tag == "null" else recorder.Recorder(os.path.join(d, tag + ".jsonl"))
-            bf.KEYS, bf.REC = bf.Keys(lambda: None, say=lambda s: None), rec
+            bf.KEYS, state.REC = bf.Keys(lambda: None, say=lambda s: None), rec
             row, st = {}, {m: "not run" for m in res}
             steps = [(m, lambda m=m, ag=ag: dict(ag if m == "agent" else res[m])) for m in res]
             with contextlib.redirect_stdout(io.StringIO()):
@@ -361,7 +361,7 @@ def selftest_chat_faults():
     except Exception as e:
         fails.append(f"verdicts: {type(e).__name__}: {e}")
     finally:
-        bf.KEYS, bf.REC = saved_kr
+        bf.KEYS, state.REC = saved_kr
         shutil.rmtree(d, ignore_errors=True)
     return fails
 

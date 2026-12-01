@@ -25,6 +25,27 @@ def _bench_fit():
 
 
 bf = _bench_fit()
+from engine.state import state     # the per-run state (engine/state.py): the same object bf (and any copy of it) uses
+
+
+class _Globals:
+    """vars(bf) for the self-tests' save / patch / restore tables, with the per-run state fields read and written on state."""
+    def __getitem__(self, k):
+        return getattr(state, k) if k in state.FIELDS else vars(bf)[k]
+
+    def __setitem__(self, k, v):
+        if k in state.FIELDS:
+            setattr(state, k, v)
+        else:
+            vars(bf)[k] = v
+
+    def update(self, d=(), **kw):
+        for k, v in dict(d, **kw).items():
+            self[k] = v
+
+
+def bf_globals():
+    return _Globals()
 
 
 def _counter(names):

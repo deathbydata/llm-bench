@@ -1,6 +1,6 @@
 """Engine self-tests: live recorder, lenient second score, call log (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import os
 import recorder
@@ -14,22 +14,22 @@ def selftest_recorder():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.REC, bf.http)
+    saved = (state.REC, bf.http)
     d = tempfile.mkdtemp(prefix="rec-selftest-")
     try:
         path = os.path.join(d, "live", "x.jsonl")
-        bf.REC = recorder.Recorder(path)
-        bf.REC.run_start(stamp="s", model="m", ctx=1, tests=["tools"])
-        bf.REC.module_start("tools", len(bf.TOOL_CASES), "cases", True)
+        state.REC = recorder.Recorder(path)
+        state.REC.run_start(stamp="s", model="m", ctx=1, tests=["tools"])
+        state.REC.module_start("tools", len(bf.TOOL_CASES), "cases", True)
         reply = {"choices": [{"message": {"content": "", "reasoning_content": "thinking", "tool_calls": [
                      {"id": "c1", "function": {"name": "count_matches", "arguments": "{\"pattern\": \"x\"}"}}]}, "finish_reason": "tool_calls"}],
                  "usage": {"prompt_tokens": 50, "completion_tokens": 7}, "timings": {"prompt_per_second": 900.0, "predicted_per_second": 20.0}}
         bf.http = lambda method, p, body=None, timeout=None: reply
         bf.test_tools()
-        bf.REC.tool_result("t", {"a": 1}, "x" * 5000, valid=False)
-        bf.REC.module_end("tools", "ok", "h", 1.0)
-        bf.REC.run_end("ok")
-        bf.REC.f.close()
+        state.REC.tool_result("t", {"a": 1}, "x" * 5000, valid=False)
+        state.REC.module_end("tools", "ok", "h", 1.0)
+        state.REC.run_end("ok")
+        state.REC.f.close()
         evs = [json.loads(l) for l in open(path, encoding="utf-8")]
         kinds = [e["ev"] for e in evs]
         chk(evs[0].get("v") == 1 and evs[0]["ev"] == "run_start", "first line carries v=1")
@@ -51,10 +51,10 @@ def selftest_recorder():
         r3 = recorder.Recorder(os.path.join(d, "z.jsonl"), warn=warns.append)
         r3.f.close(); r3.ev("a"); r3.ev("b")
         chk(len(warns) == 2, f"each failure warns once: {warns}")
-        bf.REC = recorder.NullRecorder()
-        chk(bf.REC.request([], None, 1) == 0 and bf.REC.problem("x") == 0, "null recorder is a no-op")
+        state.REC = recorder.NullRecorder()
+        chk(state.REC.request([], None, 1) == 0 and state.REC.problem("x") == 0, "null recorder is a no-op")
     finally:
-        bf.REC, bf.http = saved
+        state.REC, bf.http = saved
         shutil.rmtree(d, ignore_errors=True)
     return fails
 

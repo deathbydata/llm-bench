@@ -31,6 +31,7 @@ from datetime import datetime
 
 import bench_fit as bf
 import recorder
+from engine.state import state
 import sast_cases
 
 PARAMS = ("prefix", "temperature", "top_p", "repeat_penalty", "reasoning")      # also the search order
@@ -186,8 +187,8 @@ class Server:
 
 def measure_once(seed):
     """One pass over tools, sqli and agent with the settings currently active in bench_fit; fractions and tok/s."""
-    rec = bf.REC = SpeedRec()
-    bf.SAMPLING_SEED = seed
+    rec = state.REC = SpeedRec()
+    state.SAMPLING_SEED = seed
     try:
         rec.module = "tools"
         t = bf.test_tools()
@@ -198,7 +199,7 @@ def measure_once(seed):
     except Exception as e:
         raise TrialFailed(bf.req_label(e)[:200])
     finally:
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
     if rec.errors:
         raise TrialFailed(f"{len(rec.errors)} request(s) failed: {rec.errors[0]}")
     c = cases()
@@ -215,9 +216,9 @@ def activate(setting, mcfg):
     for k in ("top_p", "repeat_penalty"):
         if setting[k] is not None:
             extra[k] = setting[k]
-    bf.TEMPERATURE = setting["temperature"]
-    bf.SAMPLING_EXTRA = {k: extra[k] for k in bf.SAMPLING_KEYS[1:] if k in extra}
-    bf.SYSTEM_PREFIX = bf.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
+    state.TEMPERATURE = setting["temperature"]
+    state.SAMPLING_EXTRA = {k: extra[k] for k in bf.SAMPLING_KEYS[1:] if k in extra}
+    state.SYSTEM_PREFIX = bf.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
 
 
 def run_tune(cfg, name, ctx, params, nseeds, out=print):
@@ -244,7 +245,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
     def say(msg):
         out(f"[{datetime.now():%H:%M:%S}] {msg}")
 
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC)
+    saved = state.snapshot("TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC")
     server = Server(cfg, mcfg, ctx, base + ".log", say)
     measured, order, verdicts = {}, [], []
     st = {"i": 0, "fails": 0}
@@ -338,7 +339,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
         try:
             server.stop()
         finally:
-            bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC = saved
+            state.restore(saved)
             # ---- result: stated only as far as the evidence goes
             changed = [v["param"] for v in verdicts if v["changed"]]
             prof = bf.check_sampling(mcfg.get("sampling") or {})

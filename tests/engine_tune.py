@@ -2,6 +2,7 @@
 import _engine
 import tune as tn
 import bench_fit as bf
+from _engine import state
 import json
 import os
 import sys
@@ -16,8 +17,9 @@ def selftest():
         if not c:
             fails.append(m)
     names = ("RESULTS", "start_server", "wait_ready", "stop_server", "port_in_use", "test_tools", "test_code", "test_agent", "CALLS_ON",
-             "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC", "free_ram_gb")
+             "free_ram_gb")
     saved = {n: getattr(bf, n) for n in names}
+    saved_state = state.snapshot("TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC")
     d = tempfile.mkdtemp(prefix="tune-selftest-")
     try:
         model = os.path.join(d, "m.gguf")
@@ -72,7 +74,7 @@ def selftest():
             return (None, e) if e else (1.0, None)
 
         def active():
-            return {"prefix": bf.SYSTEM_PREFIX, "temperature": bf.TEMPERATURE, "extra": dict(bf.SAMPLING_EXTRA), "seed": bf.SAMPLING_SEED,
+            return {"prefix": state.SYSTEM_PREFIX, "temperature": state.TEMPERATURE, "extra": dict(state.SAMPLING_EXTRA), "seed": state.SAMPLING_SEED,
                     "reasoning": env["starts"][-1]}
 
         def scripted():     # (tools_ok, sqli_tp, sqli_clean_ok, agent_score) for the active setting; may raise
@@ -80,7 +82,7 @@ def selftest():
 
         def test_tools():
             env["seen"].append(active())
-            bf.REC.response(1, {"timings": {"predicted_n": 100, "predicted_per_second": 25.0}}, 4.0)
+            state.REC.response(1, {"timings": {"predicted_n": 100, "predicted_per_second": 25.0}}, 4.0)
             return {"tools_ok": scripted()[0], "tools_total": 10, "tool_fails": []}
 
         def test_code(setname, store):
@@ -129,7 +131,7 @@ def selftest():
             and env["seen"][11]["extra"] == {"top_k": 20, "repeat_penalty": 1.0} and env["seen"][2]["temperature"] == 0.1, "settings reach bench_fit's request globals (profile top_k kept)")
         chk(len(lines) > 12 and sum(l.startswith("[") and "] trial " in l and "score" in l for l in lines) == 10 and any(l.lstrip().startswith("1  baseline") for l in lines), "one console line per trial and a summary table")
         chk(sorted(os.listdir(bf.RESULTS)) == ["tune"], f"no rows in results/*.json, no history.csv, no call log: {os.listdir(bf.RESULTS)}")
-        chk((bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX) == (saved["TEMPERATURE"], saved["SAMPLING_EXTRA"], saved["SYSTEM_PREFIX"]), "bench_fit globals restored")
+        chk((state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX) == (saved_state["TEMPERATURE"], saved_state["SAMPLING_EXTRA"], saved_state["SYSTEM_PREFIX"]), "bench_fit globals restored")
 
         # 2. win rule both ways, top_p not skipped once temperature > 0, incumbent carried forward, budget winner -> args line
         def script2(s):
@@ -171,7 +173,7 @@ def selftest():
         # 4. failures: a load failure and a request error are recorded and the search continues
         def script4(s):
             if s["temperature"] == 0.3:
-                bf.REC.problem("error", "POST /v1/chat/completions: HTTP 500")
+                state.REC.problem("error", "POST /v1/chat/completions: HTTP 500")
             return (8, 7, 4, 3)
         code, evs, lines = run(script4, load_err=lambda b: "server exited (code 1) during load: out of memory" if b == "0" else None)
         te = {(x["param"], x["value"]): x for x in evs if x["ev"] == "trial_end"}
@@ -220,6 +222,7 @@ def selftest():
     finally:
         for n, v in saved.items():
             setattr(bf, n, v)
+        state.restore(saved_state)
         shutil.rmtree(d, ignore_errors=True)
     return fails
 

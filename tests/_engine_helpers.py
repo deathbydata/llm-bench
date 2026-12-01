@@ -1,16 +1,16 @@
 """Helpers shared by several engine self-test files (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import re
 
 _RBUDGET_STATE = ("RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN")
 
 def _rbudget_save():
     """Every thinking-budget global main() and run_one set: self-tests that call them restore these (_rbudget_restore)."""
-    return {k: vars(bf)[k] for k in _RBUDGET_STATE}
+    return state.snapshot(*_RBUDGET_STATE)
 
 def _rbudget_restore(saved):
-    vars(bf).update(saved)
+    state.restore(saved)
     bf._RBUDGET_SLOT.update(key=None, val=None)
 
 def _logfix_strip(old, new):

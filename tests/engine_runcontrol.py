@@ -1,6 +1,6 @@
 """Engine self-tests: hold between requests, end test and force end (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import inspect
 import json
 import os
@@ -24,7 +24,7 @@ def selftest_endtest():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.module, bf.KEYS.source)
     d = tempfile.mkdtemp(prefix="endtest-selftest-")
     live, recs = os.path.join(d, "live"), []
     os.makedirs(live, exist_ok=True)
@@ -35,7 +35,7 @@ def selftest_endtest():
         with open(jl, encoding="utf-8") as f:
             return [e for e in (json.loads(x) for x in f if x.strip()) if e["ev"] in kinds]
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, d, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, d, False
         bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.source = 5.0, 0.05, None
         sent, on_send, st = [], {}, {"tc_forced": False}
         def stub(method, path, body, timeout, box=None):
@@ -72,8 +72,8 @@ def selftest_endtest():
                        if bf.KEYS.module in ("gen", "prefill") else {})}
         bf._http_once = stub
         def new_run(rid):           # what run_one does at the start of a recorded run
-            bf.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
-            recs.append(bf.REC)
+            state.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(state.REC)
             bf._hold_start(os.path.join(live, rid + ".hold"))
             return os.path.join(live, rid + ".jsonl")
         def run(steps):
@@ -87,7 +87,7 @@ def selftest_endtest():
                                           and b["messages"][-1] == {"role": "user", "content": text})
         # 0) no file: the same bodies and row keys as an unrecorded run
         bf._hold_start(None)
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         row_n, _ = run([hard])
         base = json.dumps(sent)
         jl = new_run("e0")
@@ -115,7 +115,7 @@ def selftest_endtest():
         chk(not os.path.exists(os.path.join(live, "e1.endtest")), "hard: .endtest deleted when the module ends")
         # 1b) the ended row counts its forced final as the module's own at a turn cap of 3 does
         bf._hold_start(None)
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         rc, _ = run([("hard", lambda: bf.test_hard(16384, False, "20260101-000000", "m", 1, max_turns=3))])
         ks = ("hard_turns", "hard_calls", "hard_invalid", "hard_forced_final", "hard_finished", "hard_prompt_tokens_total")
         chk([row.get(k) for k in ks] == [rc.get(k) for k in ks], f"hard: ended at 4 = turn cap 3: {[(k, row.get(k), rc.get(k)) for k in ks]}")
@@ -343,7 +343,7 @@ def selftest_endtest():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
+        (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
          bf.KEYS.module, bf.KEYS.source) = saved
         bf._hold_start(None)
         for r in recs:
@@ -363,11 +363,11 @@ def selftest_hold():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.module, bf.KEYS.source)
     d = tempfile.mkdtemp(prefix="hold-selftest-")
     live, recs = os.path.join(d, "live"), []
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, d, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, d, False
         bf.HOLD_MAX_S, bf.HOLD_POLL_S, bf.KEYS.source = 5.0, 0.05, None
         sent, times, on_send = [], [], {}
         def plen(body):
@@ -389,8 +389,8 @@ def selftest_hold():
             return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
         bf._http_once = stub
         def new_run(rid):           # what run_one does at the start of a recorded run
-            bf.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
-            recs.append(bf.REC)
+            state.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(state.REC)
             bf._hold_start(os.path.join(live, rid + ".hold"))
             return os.path.join(live, rid + ".hold"), os.path.join(live, rid + ".jsonl")
         def events(jl, kinds=("hold", "release")):
@@ -448,7 +448,7 @@ def selftest_hold():
         t3 = timed(chat_req)
         chk(t3 >= 0.3 and len(events(jl)) == 4, f"max hold: a file deleted and made again holds again: {t3:.2f}")
         # 4) a one-shot module and /tokenize never wait
-        bf.HOLD["stuck"] = None
+        state.HOLD["stuck"] = None
         n0 = len(events(jl))
         bf.KEYS.module = "tools"
         t4 = timed(chat_req)
@@ -480,7 +480,7 @@ def selftest_hold():
         chk(got and [e["ev"] for e in ev] == ["hold", "release"] and "held_s" in ev[1] and ev[1]["auto"] is False,
             f"Ctrl+C during a hold: propagates, release recorded: {got} {ev}")
         # direct: held seconds come out of scanplus's own and level seconds, and out of juiceshop's seconds
-        bf.HOLD.update(held={"scanplus": 10.0, "juiceshop": 5.0}, parts={2: 6.0, 3: 4.0})
+        state.HOLD.update(held={"scanplus": 10.0, "juiceshop": 5.0}, parts={2: 6.0, 3: 4.0})
         res = {"scanplus_s": 100, "scan_s": 100, "scanplus_l1_s": 20, "scanplus_l2_s": 40, "scanplus_l3_s": 30}
         bf._hold_adjust("scanplus", res, ({}, {}))
         chk(res == {"scanplus_s": 90, "scan_s": 90, "scanplus_l1_s": 20, "scanplus_l2_s": 34, "scanplus_l3_s": 26, "scanplus_held_s": 10},
@@ -492,7 +492,7 @@ def selftest_hold():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
+        (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, bf.HOLD_MAX_S, bf.HOLD_POLL_S,
          bf.KEYS.module, bf.KEYS.source) = saved
         bf._hold_start(None)
         for r in recs:

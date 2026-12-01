@@ -1,6 +1,6 @@
 """Engine self-tests: model profile, remote endpoint request path and run flow, --send-reasoning (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import csv
 import glob
 import inspect
@@ -21,11 +21,11 @@ def selftest_profile():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf._http_once)
+    saved = (state.CLI_SAMPLING, state.NO_PROFILE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMPERATURE, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.RECORD, bf._http_once)
     saved_rb = _rbudget_save()      # run_one sets the thinking budget's globals
     d = tempfile.mkdtemp(prefix="profile-selftest-")
     try:
-        bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_SEED, bf.REC = {}, False, 42, recorder.NullRecorder()
+        state.CLI_SAMPLING, state.NO_PROFILE, state.SAMPLING_SEED, state.REC = {}, False, 42, recorder.NullRecorder()
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25],
                "models": {"plain": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096]},
                           "prof": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096],
@@ -37,10 +37,10 @@ def selftest_profile():
                         "seed": seed if temperature > 0 else None})
         # fingerprint
         chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "no profile, no flags: config_fp identical to the earlier formula")
-        bf.CLI_SAMPLING = {"temperature": 0.6}
+        state.CLI_SAMPLING = {"temperature": 0.6}
         chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.6, 42), "--temp only: config_fp identical to the earlier formula")
         chk(bf.profile_of(prof)[0]["temperature"] == 0.6 and bf.profile_of(prof)[0]["top_p"] == 0.8, "flag beats profile, per value")
-        bf.CLI_SAMPLING = {}
+        state.CLI_SAMPLING = {}
         fp_prof = bf.config_fp(cfg, prof, 4096)
         chk(fp_prof not in (old_fp(prof, 0.7, 42), old_fp(plain, 0.0, 42)), "profile changes config_fp")
         eff, prefix, used = bf.profile_of(prof)
@@ -50,11 +50,11 @@ def selftest_profile():
             "profile_of: defaults without a profile")
         chk(bf.config_fp(cfg, dict(prof, system_prefix="You are R."), 4096) != fp_prof, "prefix text is part of config_fp")
         chk(bf.config_fp(cfg, dict(prof, sampling={"temperature": 0.7, "top_p": 0.9, "top_k": 20}), 4096) != fp_prof, "sampling value is part of config_fp")
-        bf.CLI_SAMPLING = {"min_p": 0.05}
+        state.CLI_SAMPLING = {"min_p": 0.05}
         chk(bf.config_fp(cfg, plain, 4096) != old_fp(plain, 0.0, 42) and bf.profile_of(plain)[2] is False, "a sampling flag changes config_fp; profile stays False")
-        bf.CLI_SAMPLING, bf.NO_PROFILE = {}, True
+        state.CLI_SAMPLING, state.NO_PROFILE = {}, True
         chk(bf.config_fp(cfg, prof, 4096) == old_fp(prof, 0.0, 42) and bf.profile_of(prof) == bf.profile_of(plain), "--no-profile: profile ignored, earlier fingerprint")
-        bf.NO_PROFILE = False
+        state.NO_PROFILE = False
         # validation
         chk(bf.check_sampling({"top_k": 40.0, "temperature": 1, "min_p": None}) == {"temperature": 1, "top_k": 40}, "check_sampling: order, nulls dropped, top_k int")
         for bad in ({"temp": 1}, {"temperature": 2.1}, {"top_p": -0.1}, {"top_k": 1.5}, {"top_k": 1001}, {"min_p": 1.5}, {"repeat_penalty": 3.5},
@@ -76,7 +76,7 @@ def selftest_profile():
         class Rec(recorder.NullRecorder):
             def request(self, messages, tools=None, max_tokens=None):
                 logged.append(messages); return 1
-        bf.REC = Rec()
+        state.REC = Rec()
         msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}]
         bf.activate_profile(plain)
         bf.chat(msgs, 50)
@@ -99,8 +99,8 @@ def selftest_profile():
         chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "with_prefix" not in src,
             "module fingerprints still hash the original chat() source")
         # row and run_start (the model file is absent, so run_one stops before any server start)
-        bf.RESULTS, bf.RECORD, bf.REC = d, True, recorder.NullRecorder()
-        bf.CLI_SAMPLING = {"repeat_penalty": 1.1}
+        bf.RESULTS, state.RECORD, state.REC = d, True, recorder.NullRecorder()
+        state.CLI_SAMPLING = {"repeat_penalty": 1.1}
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "prof", prof, 4096, "20260101-000000", ["gen"], 1)
@@ -110,11 +110,11 @@ def selftest_profile():
         ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
         chk(ev["ev"] == "run_start" and ev["sampling"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1}
             and ev["system_prefix"] == "You are Q." and ev["profile"] is True and ev["temperature"] == 0.7, f"run_start carries them too: {ev}")
-        bf.CLI_SAMPLING = {}
+        state.CLI_SAMPLING = {}
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "plain", plain, 4096, "20260101-000001", ["gen"], 1)
         chk((row["temperature"], row["top_p"], row["profile"], row["system_prefix"], row["system_prefix_fp"]) == (0.0, None, False, "", "")
-            and row["config_fp"] == old_fp(plain, 0.0, 42) and bf.SAMPLING_EXTRA == {} and bf.SYSTEM_PREFIX == "", "unprofiled row: defaults, earlier fingerprint")
+            and row["config_fp"] == old_fp(plain, 0.0, 42) and state.SAMPLING_EXTRA == {} and state.SYSTEM_PREFIX == "", "unprofiled row: defaults, earlier fingerprint")
         chk(set(bf.SAMPLING_KEYS[1:]) | {"profile", "system_prefix_fp"} <= set(bf.HIST_COLS), "history.csv has the new columns")
         lines = []
         cpath = os.path.join(d, "cfg.json")
@@ -126,7 +126,7 @@ def selftest_profile():
     except Exception as e:
         fails.append(f"raised: {e!r}")
     finally:
-        bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf._http_once = saved
+        state.CLI_SAMPLING, state.NO_PROFILE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMPERATURE, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.RECORD, bf._http_once = saved
         _rbudget_restore(saved_rb)
         shutil.rmtree(d, ignore_errors=True)
     return fails
@@ -140,7 +140,7 @@ def selftest_remote():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.BASE, bf.REMOTE_SLEEP, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC, bf.REMOTE)
+    saved = (bf.BASE, bf.REMOTE_SLEEP, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.SEND_REASONING, state.REC, state.REMOTE)
     env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-91f3"
     saved_env = os.environ.get(env)
     seen, queue, slept, probs = [], [], [], []
@@ -167,18 +167,18 @@ def selftest_remote():
             probs.append(f"{kind} {text}"); return 0
     try:
         bf.BASE = f"http://127.0.0.1:{port}"
-        bf.TEMPERATURE, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC = 0.0, "", 42, False, Rec()
+        state.TEMPERATURE, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.SEND_REASONING, state.REC = 0.0, "", 42, False, Rec()
         bf.REMOTE_SLEEP = slept.append
         msgs = [{"role": "user", "content": "hi"}]
         # no remote target: the local request, byte for byte
-        bf.SAMPLING_EXTRA = {}
+        state.SAMPLING_EXTRA = {}
         bf.set_remote(None)
         bf.chat(msgs, 50)
         want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
         chk(seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
             and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
         # remote target
-        bf.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+        state.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
         bf.set_remote({"endpoint": f"http://127.0.0.1:{port}/api/v9/", "api_model": "m-test", "api_key_env": env,
                     "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]})
         os.environ[env] = key
@@ -280,9 +280,9 @@ def selftest_remote():
     except Exception as e:
         fails.append(f"raised: {str(e).replace(key, '<KEY>')!r}")
     finally:
-        bf.BASE, bf.REMOTE_SLEEP, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC, saved_remote = saved
+        bf.BASE, bf.REMOTE_SLEEP, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.SEND_REASONING, state.REC, saved_remote = saved
         bf.set_remote(None)
-        vars(bf)["REMOTE"] = saved_remote
+        state.REMOTE = saved_remote
         if saved_env is None:
             os.environ.pop(env, None)
         else:
@@ -301,7 +301,7 @@ def selftest_remote_run():
     def chk(c, m):
         if not c:
             fails.append(m)
-    g = vars(bf)
+    g = _engine.bf_globals()
     names = ("BASE", "RESULTS", "CALLS_ON", "RECORD", "R", "REC", "REMOTE", "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX",
              "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
              "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "CURRENT_ROW", "start_server", "wait_ready", "stop_server", "port_in_use",
@@ -419,7 +419,7 @@ def selftest_remote_run():
         chk(not hw, f"run flow: no llama-server start / health / VRAM / RAM call: {hw}")
         chk(seen[n0:] and all(m == "POST" and p == "/v1x/chat/completions" for m, p, _b in seen[n0:]),
             f"run flow: every request went to <endpoint>/chat/completions: {sorted({(m, p) for m, p, _b in seen[n0:]})}")
-        chk(bf.REMOTE is None, "run flow: remote target cleared after the run")
+        chk(state.REMOTE is None, "run flow: remote target cleared after the run")
         hist = os.path.join(g["RESULTS"], "history.csv")
         rows = list(csv.DictReader(open(hist, newline="", encoding="utf-8"))) if os.path.isfile(hist) else []
         h = rows[-1] if rows else {}
@@ -440,7 +440,7 @@ def selftest_remote_run():
             f"run flow: prefill skipped with the reason: {r2.get('module_status')}")
         # an error inside the run: the remote target is cleared
         r3 = bf.run_one(cfg, "rm", rm, 4096, "st", ["bogus"], 1)
-        chk(bf.REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {bf.REMOTE!r} {r3.get('error')!r}")
+        chk(state.REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {state.REMOTE!r} {r3.get('error')!r}")
         chk({m: bf.module_fp(m, lcfg) for m in fmods} == mf0, "run flow: module fingerprints unchanged by a remote run")
         # a key with a trailing newline: the run fails before any request and no file gets any part of the key
         g["RECORD"], n1 = saved["RECORD"], len(seen)
@@ -479,11 +479,11 @@ def selftest_reasoning():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.SEND_REASONING, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf.CLI_SAMPLING, bf.NO_PROFILE, bf._http_once, bf.KEYS.module)
+    saved = (state.SEND_REASONING, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.RECORD, state.CLI_SAMPLING, state.NO_PROFILE, bf._http_once, bf.KEYS.module)
     saved_rb = _rbudget_save()      # run_one sets the thinking budget's globals
     d = tempfile.mkdtemp(prefix="reasoning-selftest-")
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.CLI_SAMPLING, bf.NO_PROFILE = 0.0, {}, "", 42, recorder.NullRecorder(), {}, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, state.CLI_SAMPLING, state.NO_PROFILE = 0.0, {}, "", 42, recorder.NullRecorder(), {}, False
         sent, replies = [], []
         bf._http_once = lambda method, path, body, timeout, box=None: sent.append(json.loads(json.dumps(body))) or replies.pop(0)
         tc = lambda i, name="list_hosts", args="{}": {"id": i, "type": "function", "function": {"name": name, "arguments": args}}
@@ -507,7 +507,7 @@ def selftest_reasoning():
             turn(msgs, rep('{"done": true}', "think-5"))
             return msgs
         # ---- off: exactly today's requests
-        bf.SEND_REASONING = False
+        state.SEND_REASONING = False
         bf.KEYS.module = "agent"
         del sent[:]
         m0 = convo()
@@ -521,7 +521,7 @@ def selftest_reasoning():
         want = {"messages": probe, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False, "tools": bf.TOOLS, "tool_choice": "auto"}
         chk(json.dumps(seen[0]) == json.dumps(want) and seen[0]["messages"] is probe, "off: the request body is byte-identical and the caller's list is passed through untouched")
         # ---- on
-        bf.SEND_REASONING = True
+        state.SEND_REASONING = True
         bf._REASONING.update(module=None, n=0, first=None, turns={})
         del sent[:]
         m1 = convo()
@@ -580,17 +580,17 @@ def selftest_reasoning():
             f"on: a turn whose arguments the history replaced with {{}} keeps its reasoning: {asst(sent[0])}")
         chk(bf._turn_key({"content": "c", "tool_calls": [tc("a1", "x", '{"a": 1}')]}) == json.dumps(["c", [["a1", "x", '{"a": 1}']]], sort_keys=True),
             "on: a turn with valid arguments keeps its exact key")
-        bf.SYSTEM_PREFIX = "PFX"
+        state.SYSTEM_PREFIX = "PFX"
         m6 = [{"role": "user", "content": "no system message"}]
         turn(m6, rep("", "E", [tc("a1")]))
         del sent[:]
         replies.append(rep("x"))
         bf.chat(m6, 100, tools=bf.TOOLS)
         chk(sent[0]["messages"][0] == {"role": "system", "content": "PFX"} and asst(sent[0]) == [("E", "")], "on: works together with an inserted system prefix (positions refer to the caller's list)")
-        bf.SYSTEM_PREFIX = ""
+        state.SYSTEM_PREFIX = ""
         # the real agent test, stubbed server: off sends nothing back, on sends the first turn's reasoning with the second request
         for flag in (False, True):
-            bf.SEND_REASONING = flag
+            state.SEND_REASONING = flag
             bf._REASONING.update(module=None, n=0, first=None, turns={})
             bf.KEYS.module = "agent"
             del sent[:]
@@ -605,17 +605,17 @@ def selftest_reasoning():
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25], "models": {"m": {"path": os.path.join(d, "m.gguf"), "args": [], "ctx": [4096]}}}
         mc = cfg["models"]["m"]
         old = bf._fp({"model": bf._file_sig(mc["path"]), "mmproj": None, "args": bf.server_args(cfg, mc, 4096), "server": (bf._file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": 0.0, "seed": None})
-        bf.SEND_REASONING = False
+        state.SEND_REASONING = False
         f_off, mf_off = bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
-        bf.SEND_REASONING = True
+        state.SEND_REASONING = True
         f_on, mf_on = bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
         chk(f_off == old and f_on != old and mf_on == mf_off, "config_fp: unchanged without the flag, different with it; module fingerprints do not depend on it")
-        bf.RESULTS, bf.RECORD, bf.REC = d, True, recorder.NullRecorder()
+        bf.RESULTS, state.RECORD, state.REC = d, True, recorder.NullRecorder()
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "m", mc, 4096, "20260101-000000", ["gen"], 1)
         ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
         chk(row["send_reasoning"] is True and row["config_fp"] == f_on and ev["send_reasoning"] is True, "row and run_start record send_reasoning")
-        bf.SEND_REASONING = False
+        state.SEND_REASONING = False
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "m", mc, 4096, "20260101-000001", ["gen"], 1)
         chk(row["send_reasoning"] is False and row["config_fp"] == old and "send_reasoning" in bf.HIST_COLS, "without the flag: send_reasoning false, earlier fingerprint")
@@ -632,7 +632,7 @@ def selftest_reasoning():
                 out[m] = cap[0]
             return out
         allm = ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")
-        bf.FORCE_JSON = False
+        state.FORCE_JSON = False
         b_off, fj_off, mfj_off = bodies(), bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in allm}
         chk(all(b == plain for b in b_off.values()) and fj_off == old, f"--force-json off: no response_format anywhere, config_fp as before: {b_off['sast']}")
         def valid(v, s):         # the subset of JSON schema findings_schema uses
@@ -643,7 +643,7 @@ def selftest_reasoning():
                 return isinstance(v, list) and all(valid(x, s["items"]) for x in v)
             return isinstance(v, str) if t == "string" else (isinstance(v, int) and not isinstance(v, bool)) if t == "integer" else False
         try:
-            bf.FORCE_JSON = True
+            state.FORCE_JSON = True
             b_on, fj_on, mfj_on = bodies(), bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in allm}
             for s in ("sast", "sqli", "xss"):
                 rf = b_on[s].get("response_format") or {}
@@ -665,13 +665,13 @@ def selftest_reasoning():
             chk(row.get("force_json") is True and row["config_fp"] == fj_on and ev.get("force_json") is True and "force_json" in bf.HIST_COLS,
                 "row and run_start record force_json")
         finally:
-            bf.FORCE_JSON = False
+            state.FORCE_JSON = False
         chk(bf.build_parser().parse_args(["--force-json"]).force_json is True and bf.build_parser().parse_args([]).force_json is False, "--force-json is off by default")
     except Exception as e:
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
     finally:
-        bf.SEND_REASONING, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf.CLI_SAMPLING, bf.NO_PROFILE, bf._http_once, bf.KEYS.module = saved
+        state.SEND_REASONING, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.RECORD, state.CLI_SAMPLING, state.NO_PROFILE, bf._http_once, bf.KEYS.module = saved
         _rbudget_restore(saved_rb)
         bf._REASONING.update(module=None, n=0, first=None, turns={})
         shutil.rmtree(d, ignore_errors=True)

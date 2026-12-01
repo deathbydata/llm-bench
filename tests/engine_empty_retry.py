@@ -1,6 +1,6 @@
 """Engine self-tests: empty-reply retries (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import inspect
 import json
 import os
@@ -25,16 +25,16 @@ def selftest_empty_retry():
         count[0] += 1
         if not c:
             fails.append(m)
-    saved = (bf.EMPTY_RETRIES, bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK,
-             bf.TUNE_RUN, bf.REMOTE, bf.FORCE_JSON, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK,
+             state.TUNE_RUN, state.REMOTE, state.FORCE_JSON, bf.KEYS.module, bf.KEYS.source)
     saved_rb = _rbudget_save()
     d = tempfile.mkdtemp(prefix="emptyretry-selftest-")
     recs = []
     try:
-        bf.EMPTY_RETRIES, bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TUNE_RUN, bf.REMOTE, bf.FORCE_JSON = bf.EMPTY_RETRIES_DEFAULT, True, bf.CONTINUE_MAX_DEFAULT, 1, False, None, False
-        bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FORK = {"top_p": 0.9}, "", 0.0, None
-        vars(bf).update(RBUDGET_ADD=None, RBUDGET_CTX=None)
-        bf.KEYS.source, bf.KEYS.module, bf.REC = None, "hard", recorder.NullRecorder()
+        state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TUNE_RUN, state.REMOTE, state.FORCE_JSON = bf.EMPTY_RETRIES_DEFAULT, True, bf.CONTINUE_MAX_DEFAULT, 1, False, None, False
+        state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMPERATURE, state.FORK = {"top_p": 0.9}, "", 0.0, None
+        state.RBUDGET_ADD, state.RBUDGET_CTX = None, None
+        bf.KEYS.source, bf.KEYS.module, state.REC = None, "hard", recorder.NullRecorder()
         bf._hold_start(None)
         sent, replies, hook = [], [], {}
         CALLS = [{"id": "c1", "type": "function", "function": {"name": "read_log", "arguments": "{}"}}]
@@ -95,19 +95,19 @@ def selftest_empty_retry():
         for mod in ("agent", "scan", "scanplus", "juiceshop"):
             r, m = ask(["", ("", "tool_calls", CALLS)], module=mod)
             chk(len(sent) == 2 and bf.EMPTY_N == {mod: 1}, f"module {mod}: retried")
-        bf.EMPTY_RETRIES = 0
+        state.EMPTY_RETRIES = 0
         r, m = ask(["", "never"])
         chk(len(sent) == 1 and not bf.EMPTY_N, "empty_retries 0: not retried (today's behaviour)")
-        bf.EMPTY_RETRIES = 5
+        state.EMPTY_RETRIES = 5
         r, m = ask(["", "", "", "", "", "", "never"])
         chk(len(sent) == 6 and bf.EMPTY_N == {"hard": 5}, f"empty_retries 5: five retries: {len(sent)}")
-        bf.EMPTY_RETRIES = 1
+        state.EMPTY_RETRIES = 1
         r, m = ask(["", "", "never"])
         chk(len(sent) == 2 and bf.EMPTY_N == {"hard": 1}, "empty_retries 1: one retry")
-        bf.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
-        bf.TUNE_RUN = True
+        state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+        state.TUNE_RUN = True
         r, m = ask(["", "never"])
-        bf.TUNE_RUN = False
+        state.TUNE_RUN = False
         chk(len(sent) == 1, "a tune trial is not retried")
         bf.SIG["end"]["hard"] = 3
         r, m = ask(["", "never"])
@@ -122,16 +122,16 @@ def selftest_empty_retry():
                 self.rep = rep
             def route(self, body, rec):
                 return body, self.rep
-        bf.FORK = _Fork(reply(""))
+        state.FORK = _Fork(reply(""))
         r, m = ask(["never"])
         chk(len(sent) == 0 and not bf.EMPTY_N and m.get("content") == "", "a fork's replayed empty reply is not retried")
-        bf.FORK = _Fork(None)
+        state.FORK = _Fork(None)
         r, m = ask(["", ("", "tool_calls", CALLS)])
-        bf.FORK = None
+        state.FORK = None
         chk(len(sent) == 2 and bf.EMPTY_N == {"hard": 1}, "a fork's live request is retried")
-        bf.REMOTE = {"endpoint": "https://api.example.com/v1"}
+        state.REMOTE = {"endpoint": "https://api.example.com/v1"}
         r, m = ask(["", ("", "tool_calls", CALLS)])
-        bf.REMOTE = None
+        state.REMOTE = None
         chk(len(sent) == 2 and bf.EMPTY_N == {"hard": 1}, "a remote endpoint: retried too")
         # 5) a failing retry keeps the empty reply; a user's stop propagates; then continuation acts on the reply returned
         with contextlib.redirect_stdout(io.StringIO()):
@@ -148,14 +148,14 @@ def selftest_empty_retry():
             and sent[2]["messages"] == MSGS + [{"role": "assistant", "content": "half"}, {"role": "user", "content": bf.CONTINUE_PROMPT}],
             f"retry first, then continuation of the reply returned: {len(sent)} {m}")
         # 6) system prefix, thinking budget: the retry is the test request as sent (the prefix once, the same per-request limit)
-        bf.SYSTEM_PREFIX = "PFX"
+        state.SYSTEM_PREFIX = "PFX"
         bf.KEYS.module, sent[:], replies[:] = "hard", [], ["", ("", "tool_calls", CALLS), "never"]
         bf.msg_of(bf.chat(MSGS, 100, tools=TOOLS))
-        bf.SYSTEM_PREFIX = ""
+        state.SYSTEM_PREFIX = ""
         chk(len(sent) == 2 and same() and sent[0]["messages"][0] == {"role": "system", "content": "PFX\n\ns"}, "a system prefix: sent once on the retry too")
-        vars(bf).update(RBUDGET_ADD=4096, RBUDGET_CTX=None)
+        state.RBUDGET_ADD, state.RBUDGET_CTX = 4096, None
         r, m = ask(["", "", ("", "tool_calls", CALLS)])
-        vars(bf).update(RBUDGET_ADD=None)
+        state.RBUDGET_ADD = None
         chk(len(sent) == 3 and same() and sent[0].get("reasoning_budget_tokens") == 1024 and sent[0]["max_tokens"] == 100,
             f"the thinking budget: every retry carries the per-request limit: {[s.get('reasoning_budget_tokens') for s in sent]}")
         # 7) settings.json, empty_setup, run_settings, config_fp
@@ -178,22 +178,22 @@ def selftest_empty_retry():
         with contextlib.redirect_stdout(io.StringIO()):
             g = [bf.empty_setup(sp), bf.empty_setup(sp, parent={"empty_retries": 0}), bf.empty_setup(sp, parent={}), bf.empty_setup(sp, parent=None),
                  bf.empty_setup(sp, parent={"empty_retries": 9}), bf.empty_setup(sp, parent={"empty_retries": True})]
-        chk(g == [4, 0, 4, 4, 4, 4] and bf.EMPTY_RETRIES == 4 and 'empty_setup(parent=getattr(a, "fork_empty", None))' in inspect.getsource(bf._main),
+        chk(g == [4, 0, 4, 4, 4, 4] and state.EMPTY_RETRIES == 4 and 'empty_setup(parent=getattr(a, "fork_empty", None))' in inspect.getsource(bf._main),
             f"empty_setup: settings.json; a fork's recorded parent value beats it; a bad one is ignored: {g}")
-        bf.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+        state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
         st = []
         for v in (bf.EMPTY_RETRIES_DEFAULT, 0, 3):
-            bf.EMPTY_RETRIES = v
+            state.EMPTY_RETRIES = v
             st.append(bf.run_settings(False, 1).get("empty_retries", "absent"))
-        bf.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+        state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
         chk(st == ["absent", 0, 3], f"run_settings: empty_retries only when not the default: {st}")
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
         ents = ({"path": os.path.join(d, "m.gguf"), "ctx": [4096]}, {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]})
         fps = {}
         for v in (bf.EMPTY_RETRIES_DEFAULT, 1, 5, 0):
-            bf.EMPTY_RETRIES = v
+            state.EMPTY_RETRIES = v
             fps[v] = [bf.config_fp(cfg, e, 4096) for e in ents]
-        bf.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+        state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
         chk(fps[2] == fps[1] == fps[5] and fps[0][0] != fps[2][0] and fps[0][1] != fps[2][1], "config_fp: a key only with empty_retries 0")
         # 8) forks take the parent's recorded value (forkplay.take_settings -> a.fork_empty)
         dflt = bf.build_parser().parse_args([])
@@ -221,10 +221,10 @@ def selftest_empty_retry():
         chk(not any("empty_retr" in k for k in row), f"no retry: no row field at all: {row}")
         # 10) a recording: each retry its own request '<label> empty retry <n>' (nothing new recorded), an empty_retry event before
         #     each, the counter not advanced, every reply recorded once, the reply returned under the last retry, then continuation
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
-        recs.append(bf.REC)
+        state.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(state.REC)
         bf._hold_start(os.path.join(d, "live", "r1.hold"))
-        vars(bf).update(RBUDGET_ADD=4096, RBUDGET_CTX=None)
+        state.RBUDGET_ADD, state.RBUDGET_CTX = 4096, None
         del sent[:]
         replies[:] = ["", ("", "tool_calls", CALLS), "", None, "  ", ("ok", "tool_calls", CALLS), "", ("half", "length"), (" done", "stop"),
                       "", RuntimeError("HTTP 500: boom")]
@@ -240,7 +240,7 @@ def selftest_empty_retry():
         row, status = {}, {}
         with contextlib.redirect_stdout(io.StringIO()):
             bf.run_modules([("hard", rec_step)], row, status, {}, [])
-        vars(bf).update(RBUDGET_ADD=None)
+        state.RBUDGET_ADD = None
         with open(os.path.join(d, "live", "r1.jsonl"), encoding="utf-8") as f:
             evs = [json.loads(x) for x in f if x.strip()]
         rq, rs = [e for e in evs if e["ev"] == "request"], [e for e in evs if e["ev"] == "response"]
@@ -281,8 +281,8 @@ def selftest_empty_retry():
             except forkplay.ForkError as e:
                 chk("empty-reply retry" in str(e) and f"(request {of})" in str(e), f"a fork at a retry refused, naming the request it retried: {e}")
         # 12) Force end while a retry is in flight (polled as for any request): the empty reply and the retry recorded, the module force-ended
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
-        recs.append(bf.REC)
+        state.REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
+        recs.append(state.REC)
         hp = os.path.join(d, "live", "r2.hold")
         bf._hold_start(hp)
         def kill():
@@ -300,7 +300,7 @@ def selftest_empty_retry():
             and [e["ev"] for e in evs if e["ev"] in ("request", "response", "force_end", "empty_retry")] == ["request", "response", "empty_retry", "request", "force_end"]
             and not bf.EMPTY_REDIRECT and not bf.FINAL_REASK_DONE, f"Force end during a retry: the module force-ended: {status} {[e['ev'] for e in evs]}")
         bf._hold_start(None)
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         # 13) every module fingerprint, the example entries' config_fp and a whole run without an empty reply as at _EMPTY_BASE
         b0 = os.path.join(d, "base")
         try:
@@ -341,8 +341,8 @@ def selftest_empty_retry():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        (bf.EMPTY_RETRIES, bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK,
-         bf.TUNE_RUN, bf.REMOTE, bf.FORCE_JSON, bf.KEYS.module, bf.KEYS.source) = saved
+        (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK,
+         state.TUNE_RUN, state.REMOTE, state.FORCE_JSON, bf.KEYS.module, bf.KEYS.source) = saved
         _rbudget_restore(saved_rb)
         bf._hold_start(None)
         bf.SIG["end"].clear()

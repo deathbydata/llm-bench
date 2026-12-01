@@ -97,6 +97,10 @@ import scenario_hard
 import sast_cases
 import viz
 import recorder
+# The per-run state (sampling, recorder, run control, thinking budget, continuation, targets): fields of state, read and
+# written as state.X.  The five a fingerprinted function reads by bare name stay module globals here (below, bound to
+# state); see engine/state.py for both lists.  The settings' defaults live there too.
+from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 
 PORT = 8090
 BASE = f"http://127.0.0.1:{PORT}"
@@ -109,57 +113,37 @@ TEMPERATURE = 0.0    # sent to the server; the run's effective value (--temp > m
 SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty")     # a model entry's optional "sampling" object
 SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "min_p": (0, 1), "repeat_penalty": (0, 3)}
 PREFIX_MAX = 4000        # longest "system_prefix" of a model entry, in characters
-CLI_SAMPLING = {}        # values given as flags (--temp, --top-p, --top-k, --min-p, --repeat-penalty); they beat the profile
-NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and "system_prefix"
-SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty; http() adds them to chat requests (empty = unsent)
-SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
-SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
-FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)
 FORCE_JSON_SETS = ("sast", "sqli", "xss")
-FINAL_REASK_DEFAULT = 1  # what a model entry without "final_reask" runs with (config_fp names the value only when it is another)
-FINAL_REASK = FINAL_REASK_DEFAULT   # a model entry's "final_reask" (0..FINAL_REASK_MAX), set per model by run_one(): http() re-asks a forced
-FINAL_REASK_MAX = 2      # final (tools off, at a test's turn cap) whose reply holds no answer, up to this many times; 0 = never
+FINAL_REASK_MAX = 2      # most re-asks of a forced final whose reply holds no answer (state.FINAL_REASK, a model entry's "final_reask")
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
 FINAL_REASK_EMPTY = "(no reply text)"     # the assistant message of a re-ask when the reply had no content (never an empty assistant turn)
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
 FINAL_STATS = {}         # module -> {"forced", "missed", "unrecovered", "kinds"}: this run's forced finals and those whose first reply held no answer
 FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
-CONTINUE_DEFAULT = True  # continuation (settings.json "continue"): a chat reply cut off at max_tokens is asked to go on and joined
-CONTINUE_MAX_DEFAULT = 6 # settings.json "continue_max" (0..CONTINUE_MAX_LIMIT): most continuations of one reply
 CONTINUE_MAX_LIMIT = 12
-CONTINUE = CONTINUE_DEFAULT          # main() sets both from settings.json (load_settings) and --no-continue
-CONTINUE_MAX = CONTINUE_MAX_DEFAULT
 CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
 CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
-EMPTY_RETRIES_DEFAULT = 2    # settings.json "empty_retries" (0..EMPTY_RETRIES_LIMIT): an empty reply to a request with tools is sent again up to this many times
 EMPTY_RETRIES_LIMIT = 5
-EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT    # main() sets it from settings.json (empty_setup); 0 = an empty reply ends the tool loop at once
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
 EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
-TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"   # tune trials: never continued (main() sets it for --tune)
 RBUDGET_GLOBAL_DEFAULT = True   # settings.json "reasoning_budget_global": the global thinking budget replaces a local entry's --reasoning-budget
-RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limit, 0 = thinking off, else 1..RBUDGET_LIMIT tokens
 RBUDGET_LIMIT = 32768
 RBUDGET_UNLIMITED_ADD = 8192    # what a budget of -1 counts as in the per-request thinking limit
 RBUDGET_SKIP = ("gen", "prefill")   # speed tests: their max_tokens is sent as it is
 RBUDGET_ROOM_MIN = 1024         # context room below this: thinking limit min(budget, 1024), max_tokens the test's own
 RBUDGET_MARGIN = 512            # tokens of the context kept free besides the prompt, the reply limit and the thinking limit
 RBUDGET_TOK_TIMEOUT = 60        # the prompt estimate's /tokenize call (_rbudget_prompt)
-RBUDGET_GLOBAL = False          # main() sets both from settings.json (rbudget_setup); off until then, so tune and other importers run as before
-RBUDGET = RBUDGET_DEFAULT
-RBUDGET_FORK = None             # rbudget_setup(): a fork's parent's recorded (budget, source) with its global on; used whatever the entry's pin is today
-RBUDGET_ADD = None              # run_one(): this model's thinking budget for the per-request limit (_budget_body; -1 counted as 8192); None = no per-request fields
-RBUDGET_CTX = None              # run_one(): the run's context size for the per-request limit; None = unknown (the small limit, max_tokens unchanged)
-RBUDGET_RUN = {"reasoning_budget_global": False, "reasoning_budget": None, "reasoning_budget_source": "entry"}   # run_one(): for run_settings
 _RBUDGET_SLOT = {"key": None, "val": None}     # _rec_request's per-request result, taken by _budget_body for the same body (one estimate per request)
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
-RECORD = True            # --no-record sets this False
-FORK = None              # --fork-from: a forkplay.Fork; chat requests replayed from the parent recording or sent live
+HARD_NO_CANARY = False           # True with --hard-no-canary (also part of the hard fingerprint)
+# TEMPERATURE, SAMPLING_SEED, R, REC and HARD_NO_CANARY: read by fingerprinted functions, so module globals; every other
+# reader and writer goes through state.X, which reads and writes them here (one object also when this file is __main__).
+state.bind(globals())
 CALLS_ON = True          # append to results/calls.jsonl (see call_log); the selftests switch it off
 RUN_STAMPS = []          # stamps of the result files this call writes
 
@@ -242,19 +226,19 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     A failure to connect or to send the request (urllib.error.URLError: the server never received it, so
     nothing was generated and no result can change) is retried up to HTTP_RETRIES times with a short backoff.
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
-    if SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
-        body = dict(body, **SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
-    if FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
+    if state.SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
+        body = dict(body, **state.SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
+    if state.FORCE_JSON and body is not None and path == "/v1/chat/completions" and KEYS.module in FORCE_JSON_SETS:
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
-    if FORK is not None and body is not None and path == "/v1/chat/completions":
-        body, replay = FORK.route(body, REC)    # a fork: edited system message; a replayed reply skips the server and the hold
+    if state.FORK is not None and body is not None and path == "/v1/chat/completions":
+        body, replay = state.FORK.route(body, state.REC)    # a fork: edited system message; a replayed reply skips the server and the hold
         if replay is not None:
             SIG["pending"] = None               # a replayed request is never ended
             return replay
     if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
         return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
-    if REMOTE is not None and path == "/tokenize":
+    if state.REMOTE is not None and path == "/tokenize":
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     forced = False
     if path == "/v1/chat/completions":
@@ -298,16 +282,16 @@ def _http_send(method, path, body, timeout):
         if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) and attempt < HTTP_RETRIES:
             attempt += 1
             HTTP_STATS["retries"] += 1
-            R.say(f"{method} {path}: connection failed ({str(e)[:80]}); retry {attempt}/{HTTP_RETRIES}")
-            REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {attempt}/{HTTP_RETRIES})")
+            state.R.say(f"{method} {path}: connection failed ({str(e)[:80]}); retry {attempt}/{HTTP_RETRIES}")
+            state.REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {attempt}/{HTTP_RETRIES})")
             time.sleep(HTTP_BACKOFF[min(attempt, len(HTTP_BACKOFF)) - 1])
             continue
         if isinstance(e, RemoteHTTPError) and (e.status == 429 or e.status >= 500) and rattempt < REMOTE_RETRIES:
             rattempt += 1
             HTTP_STATS["retries"] += 1
             wait = min(REMOTE_WAIT_CAP, e.retry_after if e.retry_after is not None else 2.0 ** rattempt)
-            R.say(f"{method} {path}: HTTP {e.status} from the remote endpoint; retry {rattempt}/{REMOTE_RETRIES} in {wait:g} s")
-            REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {rattempt}/{REMOTE_RETRIES})")
+            state.R.say(f"{method} {path}: HTTP {e.status} from the remote endpoint; retry {rattempt}/{REMOTE_RETRIES} in {wait:g} s")
+            state.REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {rattempt}/{REMOTE_RETRIES})")
             REMOTE_SLEEP(wait)
             continue
         attempt += rattempt
@@ -320,7 +304,7 @@ def _http_send(method, path, body, timeout):
 def _rbudget_on(method, path, body):
     """True for a request that gets the per-request thinking limit: a chat body to a local model with RBUDGET_ADD set
     (run_one: the global on, or a fork of a parent that had it), not a tune run, not gen or prefill."""
-    return (RBUDGET_ADD is not None and not TUNE_RUN and REMOTE is None and method == "POST" and path == "/v1/chat/completions"
+    return (state.RBUDGET_ADD is not None and not state.TUNE_RUN and state.REMOTE is None and method == "POST" and path == "/v1/chat/completions"
             and isinstance(body, dict) and KEYS.module not in RBUDGET_SKIP)
 
 def _rbudget_key(messages, tools, max_tokens):
@@ -363,10 +347,10 @@ def _budget_req(body):
     mt = body.get("max_tokens")
     if isinstance(mt, bool) or not isinstance(mt, int):
         return None
-    b = max(0, RBUDGET_ADD)
+    b = max(0, state.RBUDGET_ADD)
     if b == 0:
         return 0, mt
-    ctx = RBUDGET_CTX
+    ctx = state.RBUDGET_CTX
     if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
         room = ctx - _rbudget_prompt(body, ctx - mt - RBUDGET_MARGIN - max(b, RBUDGET_ROOM_MIN)) - mt - RBUDGET_MARGIN
         if room >= RBUDGET_ROOM_MIN:
@@ -395,8 +379,8 @@ def _rec_request(inner, messages, tools, max_tokens, sent=True):
     extra = {}
     if sent and _rbudget_on("POST", "/v1/chat/completions", {}):
         fp = sys.modules.get("forkplay")
-        msgs = (fp.with_system(messages, FORK.system) if FORK is not None and fp is not None
-                and isinstance(getattr(FORK, "system", None), str) else messages)
+        msgs = (fp.with_system(messages, state.FORK.system) if state.FORK is not None and fp is not None
+                and isinstance(getattr(state.FORK, "system", None), str) else messages)
         got = _budget_req(dict({"messages": msgs, "max_tokens": max_tokens}, **({"tools": tools} if tools else {})))
         _RBUDGET_SLOT.update(key=_rbudget_key(msgs, tools, max_tokens), val=got)
         if got is not None:
@@ -552,16 +536,16 @@ def _final_reask(r, body, timeout, t0, cont=None):
     kind = _final_miss_kind(r)
     st["missed"] += 1
     st["kinds"].append(kind)
-    REC.ev("final_missed", module=m, kind=kind)
-    sig = isinstance(REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
-    first = rid = REC.last_id if sig else None
+    state.REC.ev("final_missed", module=m, kind=kind)
+    sig = isinstance(state.REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
+    first = rid = state.REC.last_id if sig else None
     label = None
     if sig and cont:                        # continued: every piece's response is recorded; chat()'s is dropped already
         first, rid, label = cont
     rid0 = rid
     r0 = r                                  # what the test gets unless a re-ask answers
     try:
-        for i in range(1, FINAL_REASK + 1):
+        for i in range(1, state.FINAL_REASK + 1):
             if _final_answered(r):
                 break
             msgs = msgs + [{"role": "assistant", "content": _final_content(r) if _final_content(r).strip() else FINAL_REASK_EMPTY},
@@ -571,21 +555,21 @@ def _final_reask(r, body, timeout, t0, cont=None):
             if sig:
                 label = label or _hold_label() or f"{m} final"
                 if rid != rid0 or not cont:     # + the held seconds: t0 was taken after the hold, and response() takes them out
-                    REC.response(rid, r, time.time() - t0 + (HOLD.get("req") or 0.0))
+                    state.REC.response(rid, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            REC.ev("final_reask", module=m, n=n)
+            state.REC.ev("final_reask", module=m, n=n)
             if sig:
-                REC.set_label(f"{label} re-ask {i}")
-                rid = _rec_request(REC._sig_inner, msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
+                state.REC.set_label(f"{label} re-ask {i}")
+                rid = _rec_request(state.REC._sig_inner, msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
         if sig and rid != rid0:
-            REC.response(rid, r, time.time() - t0)
+            state.REC.response(rid, r, time.time() - t0)
     except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
         st["unrecovered"] += 1
         try:
-            R.say(f"{m}: forced-final re-ask failed ({req_label(e)[:120]}); the first reply is kept")
-            REC.problem("final_reask_error", req_label(e))
+            state.R.say(f"{m}: forced-final re-ask failed ({req_label(e)[:120]}); the first reply is kept")
+            state.REC.problem("final_reask_error", req_label(e))
         except Exception:
             pass
         return r0                           # (chat()'s response call for the first request stays dropped when it was recorded here)
@@ -666,15 +650,14 @@ def load_settings(path=None):
 def continue_setup(no_continue=False, path=None, parent=None):
     """Run start (main()): CONTINUE and CONTINUE_MAX from settings.json (load_settings); --no-continue beats the file.
     parent (a fork: forkplay.take_settings's {"continue", "continue_max"} from the parent's run_start) beats both."""
-    global CONTINUE, CONTINUE_MAX
     s = load_settings(path)
-    CONTINUE, CONTINUE_MAX = bool(s["continue"]) and not no_continue, s["continue_max"]
+    state.CONTINUE, state.CONTINUE_MAX = bool(s["continue"]) and not no_continue, s["continue_max"]
     if isinstance(parent, dict):
-        pm = parent.get("continue_max", CONTINUE_MAX)
+        pm = parent.get("continue_max", state.CONTINUE_MAX)
         if isinstance(pm, bool) or not isinstance(pm, int) or not 0 <= pm <= CONTINUE_MAX_LIMIT:
-            pm = CONTINUE_MAX       # a hand-edited recording: never a crash, never more than the limit
-        CONTINUE, CONTINUE_MAX = bool(parent.get("continue", CONTINUE)), pm
-    return CONTINUE, CONTINUE_MAX
+            pm = state.CONTINUE_MAX       # a hand-edited recording: never a crash, never more than the limit
+        state.CONTINUE, state.CONTINUE_MAX = bool(parent.get("continue", state.CONTINUE)), pm
+    return state.CONTINUE, state.CONTINUE_MAX
 
 def _rbudget_ok(v):
     return isinstance(v, int) and not isinstance(v, bool) and (v == -1 or 0 <= v <= RBUDGET_LIMIT)
@@ -685,17 +668,16 @@ def rbudget_setup(path=None, parent=None):
     parent's global on, RBUDGET_FORK = its recorded (budget, source), launched and used per request whatever the entry's pin
     is today (and RBUDGET = it when the source was "global"); a parent with the global off, without the keys or with a bad
     value = global off, so the entry's own budget is launched and no per-request field is sent."""
-    global RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK
     s = load_settings(path)
-    RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK = bool(s["reasoning_budget_global"]), s["reasoning_budget"], None
+    state.RBUDGET_GLOBAL, state.RBUDGET, state.RBUDGET_FORK = bool(s["reasoning_budget_global"]), s["reasoning_budget"], None
     if isinstance(parent, dict):
         g, v, src = parent.get("reasoning_budget_global"), parent.get("reasoning_budget"), parent.get("reasoning_budget_source")
-        RBUDGET_GLOBAL = False      # a hand-edited recording: never a crash; the entry's own budget
+        state.RBUDGET_GLOBAL = False      # a hand-edited recording: never a crash; the entry's own budget
         if g is True and (_rbudget_ok(v) and src in ("global", "entry") or v is None and src == "entry"):
-            RBUDGET_GLOBAL, RBUDGET_FORK = True, (v, src)
+            state.RBUDGET_GLOBAL, state.RBUDGET_FORK = True, (v, src)
             if src == "global":
-                RBUDGET = v
-    return RBUDGET_GLOBAL, RBUDGET
+                state.RBUDGET = v
+    return state.RBUDGET_GLOBAL, state.RBUDGET
 
 def _looks_looped(text):
     """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times (and over at least 64 characters) for a
@@ -778,48 +760,48 @@ def _continue(r, body, timeout, t0):
     Returns (reply, cont): cont is None, or (first id, last id, label) when a recording holds the pieces as their own
     requests/responses (labels '<label> continue <n>'); chat()'s response call for the first request is then dropped."""
     m = KEYS.module
-    if (not CONTINUE or CONTINUE_MAX < 1 or TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or body.get("response_format")
+    if (not state.CONTINUE or state.CONTINUE_MAX < 1 or state.TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or body.get("response_format")
             or not _cont_wanted(r)):        # response_format (--force-json): a continuation would start a fresh JSON object
         return r, None
-    sig = isinstance(REC, _SigRecorder)
-    first = rid = REC.last_id if sig else None
+    sig = isinstance(state.REC, _SigRecorder)
+    first = rid = state.REC.last_id if sig else None
     label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None     # after empty-reply retries: the test request's label
     msgs = list(body.get("messages") or [])
     joined = r
-    sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
-    skey = getattr(REC, "module", None) or "?"
+    sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
+    skey = getattr(state.REC, "module", None) or "?"
     sent0 = sent.get(skey) if isinstance(sent, dict) else None
-    nreq = getattr(REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
+    nreq = getattr(state.REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
     nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
     try:
-        for i in range(1, CONTINUE_MAX + 1):
+        for i in range(1, state.CONTINUE_MAX + 1):
             cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
                                                 {"role": "user", "content": CONTINUE_PROMPT}])
             n = CONTINUE_N[m] = CONTINUE_N.get(m, 0) + 1
             if sig and i == 1:      # + the held seconds: t0 was taken after the hold, and response() takes them out
-                REC.response(first, r, time.time() - t0 + (HOLD.get("req") or 0.0))
+                state.REC.response(first, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            REC.ev("continue", module=m, n=n)
+            state.REC.ev("continue", module=m, n=n)
             if sig:
-                REC.set_label(f"{label} continue {i}")
-                rid = _rec_request(REC._sig_inner, cbody["messages"], body.get("tools"), body.get("max_tokens"))
+                state.REC.set_label(f"{label} continue {i}")
+                rid = _rec_request(state.REC._sig_inner, cbody["messages"], body.get("tools"), body.get("max_tokens"))
             t1 = time.time()
             piece = _http_send("POST", "/v1/chat/completions", cbody, timeout)
             if sig:
-                REC.response(rid, piece, time.time() - t1)
+                state.REC.response(rid, piece, time.time() - t1)
             pmsg = ((piece.get("choices") or [{}])[0].get("message") or {}) if isinstance(piece, dict) else {}
             text = pmsg.get("content") if isinstance(pmsg.get("content"), str) else ""
             why = ("tool_calls" if pmsg.get("tool_calls") else "empty" if not text.strip() else "loop" if _looks_looped(text) else None)
             if why:
-                REC.ev("continue_dropped", module=m, n=n, why=why)
+                state.REC.ev("continue_dropped", module=m, n=n, why=why)
                 break                           # this piece is dropped; what was joined so far stays
             joined = _cont_join(joined, text, piece)
             if not _cont_wanted(joined):
                 break
     except Exception as e:                      # keep what was joined so far
         try:
-            R.say(f"{m}: continuation failed ({req_label(e)[:120]}); the reply so far is kept")
-            REC.problem("continue_error", req_label(e))
+            state.R.say(f"{m}: continuation failed ({req_label(e)[:120]}); the reply so far is kept")
+            state.REC.problem("continue_error", req_label(e))
         except Exception:
             pass
     except BaseException:                       # the user's stop: chat() records no response after it
@@ -860,41 +842,41 @@ def _empty_retry(r, body, timeout, t0):
     request counter not advanced; every empty reply is recorded under its request, and chat()'s response call for the
     test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
     m = KEYS.module
-    if (EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
+    if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
             or not body.get("tools") or body.get("response_format") or not _empty_reply(r)):
         return r, t0
-    sig = isinstance(REC, _SigRecorder)
-    first = REC.last_id if sig else None
+    sig = isinstance(state.REC, _SigRecorder)
+    first = state.REC.last_id if sig else None
     label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None
-    sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
-    skey = getattr(REC, "module", None) or "?"
+    sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
+    skey = getattr(state.REC, "module", None) or "?"
     sent0 = sent.get(skey) if isinstance(sent, dict) else None
-    nreq = getattr(REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
+    nreq = getattr(state.REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
     nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
     pend = (first, t0)      # the request whose reply r is, its response not recorded yet
     try:
-        for i in range(1, EMPTY_RETRIES + 1):
+        for i in range(1, state.EMPTY_RETRIES + 1):
             if not _empty_reply(r) or m in SIG["end"]:
                 break
             if sig:             # + the held seconds of the test request: t0 was taken after the hold, and response() takes them out
-                REC.response(pend[0], r, time.time() - pend[1] + ((HOLD.get("req") or 0.0) if i == 1 else 0.0))
+                state.REC.response(pend[0], r, time.time() - pend[1] + ((state.HOLD.get("req") or 0.0) if i == 1 else 0.0))
                 if i == 1:
                     EMPTY_REDIRECT[first] = None    # from here chat()'s response call for the test request is not its own
             pend = None
             _kill_check()       # Force end: a retry is a chat request
             n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
-            REC.ev("empty_retry", module=m, n=n)
+            state.REC.ev("empty_retry", module=m, n=n)
             rid = None
             if sig:
-                REC.set_label(f"{label} empty retry {i}")
-                rid = _rec_request(REC._sig_inner, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+                state.REC.set_label(f"{label} empty retry {i}")
+                rid = _rec_request(state.REC._sig_inner, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
             t1 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
             pend, t0 = (rid, t1), t1
     except Exception as e:                      # the last empty reply (recorded already) goes to the test
         try:
-            R.say(f"{m}: empty-reply retry failed ({req_label(e)[:120]}); the empty reply is kept")
-            REC.problem("empty_retry_error", req_label(e))
+            state.R.say(f"{m}: empty-reply retry failed ({req_label(e)[:120]}); the empty reply is kept")
+            state.REC.problem("empty_retry_error", req_label(e))
         except Exception:
             pass
     except BaseException:                       # the user's stop: chat() records no response after it
@@ -912,13 +894,12 @@ def _empty_retry(r, body, timeout, t0):
 def empty_setup(path=None, parent=None):
     """Run start (main()): EMPTY_RETRIES from settings.json (load_settings).  parent (a fork: forkplay.take_settings's
     {"empty_retries"} from the parent's run_start, recorded only when not the default) beats it."""
-    global EMPTY_RETRIES
-    EMPTY_RETRIES = load_settings(path)["empty_retries"]
+    state.EMPTY_RETRIES = load_settings(path)["empty_retries"]
     if isinstance(parent, dict) and "empty_retries" in parent:
         v = parent["empty_retries"]
         if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
-            EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
-    return EMPTY_RETRIES
+            state.EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
+    return state.EMPTY_RETRIES
 
 HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
@@ -926,7 +907,6 @@ HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
 # Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).
 # While set, http() sends chat requests to <endpoint>/chat/completions (see _remote_request) and answers /tokenize locally.
-REMOTE = None
 REMOTE_DROP = ("cache_prompt", "top_k", "min_p", "repeat_penalty")     # llama-server-only body fields
 REMOTE_RETRIES = 5                 # retries of HTTP 429 / 5xx from the remote endpoint
 REMOTE_WAIT_CAP = 60.0             # seconds: longest single wait (Retry-After or backoff)
@@ -936,15 +916,14 @@ def set_remote(cfg):
     (required), api_key_env (name of the env var holding the key; absent = no Authorization header),
     max_tokens_field (default "max_tokens"), drop_fields (extra body fields to remove).  Only the env var NAME is
     stored: the key is read at each request and never kept, logged or put into an error."""
-    global REMOTE
     if cfg is None:
-        REMOTE = None
+        state.REMOTE = None
         return
     ep = str(cfg["endpoint"]).rstrip("/")
     u = urllib.parse.urlsplit(ep)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise ValueError(f"remote endpoint must be an http(s) URL: {ep!r}")
-    REMOTE = {"endpoint": ep, "api_model": str(cfg["api_model"]), "api_key_env": cfg.get("api_key_env") or None,
+    state.REMOTE = {"endpoint": ep, "api_model": str(cfg["api_model"]), "api_key_env": cfg.get("api_key_env") or None,
               "max_tokens_field": cfg.get("max_tokens_field") or "max_tokens", "drop_fields": tuple(cfg.get("drop_fields") or ())}
 
 def _remote_wait(seconds):
@@ -963,13 +942,10 @@ HOLD_POLL_S = 0.5                  # seconds between looks at the hold file whil
 HOLD_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
 HOLD_SECS = {"agent": ("agent_s",), "hard": ("hard_s",), "scan": ("scan_s",), "scanplus": ("scanplus_s", "scan_s"),
              "juiceshop": ("juice_s", "scan_s")}     # a module's own seconds fields, held time taken out of them
-HOLD_PATH = None                   # the current recording's hold file; None = no recording, never held
-HOLD = {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
 
 def _hold_start(path):
     """Start of a run: set the hold file (None = no recording, no hold), zero the counters, delete a stale file."""
-    global HOLD_PATH, HOLD
-    HOLD_PATH, HOLD = path, {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
+    state.HOLD_PATH, state.HOLD = path, {"n": {}, "held": {}, "parts": {}, "total": 0.0, "stuck": None}
     if path:
         try:
             os.remove(path)
@@ -979,8 +955,7 @@ def _hold_start(path):
 
 def _hold_end():
     """End of a run: no more holds.  HOLD keeps its totals for the caller's run_s."""
-    global HOLD_PATH
-    HOLD_PATH = None
+    state.HOLD_PATH = None
 
 def _hold_sig(path):
     try:
@@ -991,11 +966,11 @@ def _hold_sig(path):
 
 def _hold_label():
     """The recorder's current label: a pending set_label, else the label of the request just recorded."""
-    lab = getattr(REC, "next_label", None) if isinstance(REC, recorder.Recorder) else None
-    if lab or not isinstance(REC, recorder.Recorder):
+    lab = getattr(state.REC, "next_label", None) if isinstance(state.REC, recorder.Recorder) else None
+    if lab or not isinstance(state.REC, recorder.Recorder):
         return lab
     try:
-        with open(REC.path, "rb") as f:
+        with open(state.REC.path, "rb") as f:
             f.seek(0, 2)
             f.seek(max(0, f.tell() - (1 << 20)))
             for line in reversed(f.read().splitlines()):
@@ -1008,22 +983,22 @@ def _hold_label():
 def _hold_check():
     """Before a chat request: wait while the hold file exists (multi-turn modules only), polling the keys as a
     request in flight does.  After HOLD_MAX_S the run goes on and the same file is ignored until it is re-made."""
-    m, path = KEYS.module, HOLD_PATH
+    m, path = KEYS.module, state.HOLD_PATH
     if path is None or m not in HOLD_MODULES:
         return
-    n = HOLD["n"][m] = HOLD["n"].get(m, 0) + 1
+    n = state.HOLD["n"][m] = state.HOLD["n"].get(m, 0) + 1
     sig = _hold_sig(path)
-    if sig is None or sig != HOLD["stuck"]:
-        HOLD["stuck"] = None
-    if sig is None or HOLD["stuck"] is not None:
+    if sig is None or sig != state.HOLD["stuck"]:
+        state.HOLD["stuck"] = None
+    if sig is None or state.HOLD["stuck"] is not None:
         return
     label = _hold_label()
-    REC.ev("hold", module=m, label=label, request_n=n)
+    state.REC.ev("hold", module=m, label=label, request_n=n)
     t0, auto = time.time(), False
     try:
         while os.path.exists(path):
             if HOLD_MAX_S is not None and time.time() - t0 >= HOLD_MAX_S:
-                auto, HOLD["stuck"] = True, sig
+                auto, state.HOLD["stuck"] = True, sig
                 break
             time.sleep(HOLD_POLL_S)
             KEYS.poll()         # 's' twice raises SkipModule here, Ctrl+C KeyboardInterrupt, as during a request
@@ -1032,19 +1007,19 @@ def _hold_check():
                 break
     finally:
         sec = time.time() - t0
-        HOLD["held"][m] = HOLD["held"].get(m, 0.0) + sec
-        HOLD["total"] += sec
-        HOLD["req"] = HOLD.get("req", 0.0) + sec
+        state.HOLD["held"][m] = state.HOLD["held"].get(m, 0.0) + sec
+        state.HOLD["total"] += sec
+        state.HOLD["req"] = state.HOLD.get("req", 0.0) + sec
         p = (label or "").split()
         if m == "scanplus" and len(p) > 1 and p[0] == "scanplus" and p[1][1:].isdigit():
-            HOLD["parts"][int(p[1][1:])] = HOLD["parts"].get(int(p[1][1:]), 0.0) + sec
-        REC.ev("release", module=m, label=label, request_n=n, held_s=round(sec, 1), auto=auto)
+            state.HOLD["parts"][int(p[1][1:])] = state.HOLD["parts"].get(int(p[1][1:]), 0.0) + sec
+        state.REC.ev("release", module=m, label=label, request_n=n, held_s=round(sec, 1), auto=auto)
 
 def _hold_snap():
-    return dict(HOLD["held"]), dict(HOLD["parts"])
+    return dict(state.HOLD["held"]), dict(state.HOLD["parts"])
 
 def _hold_since(sname, snap):
-    return HOLD["held"].get(sname, 0.0) - snap[0].get(sname, 0.0)
+    return state.HOLD["held"].get(sname, 0.0) - snap[0].get(sname, 0.0)
 
 def _hold_adjust(sname, res, snap):
     """A held module: set <module>_held_s and take the held seconds out of its own seconds fields (never below 0)."""
@@ -1057,7 +1032,7 @@ def _hold_adjust(sname, res, snap):
         if num(res.get(k)):
             res[k] = round(max(0.0, res[k] - held), 1)
     if sname == "scanplus":
-        for lv, sec in HOLD["parts"].items():
+        for lv, sec in state.HOLD["parts"].items():
             dl, k = sec - snap[1].get(lv, 0.0), f"scanplus_l{lv}_s"
             if dl > 0 and num(res.get(k)):
                 res[k] = round(max(0.0, res[k] - dl), 1)
@@ -1080,7 +1055,7 @@ SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n i
 ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss")
 
 def _sig_path(ext):
-    return HOLD_PATH[:-len(".hold")] + ext if HOLD_PATH else None
+    return state.HOLD_PATH[:-len(".hold")] + ext if state.HOLD_PATH else None
 
 def _sig_drop(path):
     try:
@@ -1141,7 +1116,6 @@ def signal_for(results_dir, recording_id, kind):
 
 def _sig_start():
     """Run start (from _hold_start): forget earlier signals, delete stale files, wrap the recorder (recording only)."""
-    global REC
     SIG.update(end={}, pending=None, killed=None, skip=None, skipped=set(), cases={}, checks={}, labels={})
     FINAL_REASK_N.clear()
     FINAL_STATS.clear()
@@ -1153,8 +1127,8 @@ def _sig_start():
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
     _cmd_reset()                    # run edits: state forgotten (run_one deletes a stale command file before run_start)
-    if HOLD_PATH and isinstance(REC, recorder.Recorder) and not isinstance(REC, _SigRecorder):
-        REC = _SigRecorder(REC)
+    if state.HOLD_PATH and isinstance(state.REC, recorder.Recorder) and not isinstance(state.REC, _SigRecorder):
+        state.REC = _SigRecorder(state.REC)
 
 def _sig_module_end(m):
     """Module end (run_modules): delete the files that name it and forget its end test."""
@@ -1171,7 +1145,7 @@ def _sig_module_end(m):
 
 def _sig_n():
     """The running module's request number as the recorder counts it (the request being or just recorded)."""
-    return (getattr(REC, "n", None) or {}).get(getattr(REC, "module", None) or "?", 0)
+    return (getattr(state.REC, "n", None) or {}).get(getattr(state.REC, "module", None) or "?", 0)
 
 def _endtest_force(m, max_tokens):
     """(forced-final user text, max_tokens) of module m, as its own loop sends one at the turn cap."""
@@ -1187,7 +1161,7 @@ def _endtest_decide(messages, max_tokens, late=False):
     """The forced final ({text, max_tokens, messages}) when an end test applies to this request, else None.  Decided as
     the recorder logs the request (so the record is the request really sent), or late, in http() after a hold."""
     m = KEYS.module
-    if HOLD_PATH is None or m not in HOLD_MODULES:
+    if state.HOLD_PATH is None or m not in HOLD_MODULES:
         return None
     first = m not in SIG["end"]
     cmd = _cmd_ends(m) if first else None       # a retry or goto ends the module in progress as End test does
@@ -1197,8 +1171,8 @@ def _endtest_decide(messages, max_tokens, late=False):
     if first:
         SIG["end"][m] = n
     if first or (m == "scanplus" and len(messages) <= 2):       # scanplus: also each later level's first request
-        label = _hold_label() if late else (getattr(REC, "next_label", None) or (f"{m} turn {n}" if m in ("hard", "agent") else f"{m} {n}"))
-        REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}),
+        label = _hold_label() if late else (getattr(state.REC, "next_label", None) or (f"{m} turn {n}" if m in ("hard", "agent") else f"{m} {n}"))
+        state.REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}),
                **_cmd_tag(_cmd_ends(m)))
         SIG["labels"].setdefault(m, []).append(label)
     text, cap = _endtest_force(m, max_tokens)
@@ -1247,14 +1221,14 @@ class _SigRecorder(recorder.Recorder):
         self._sig_inner = inner
 
     def request(self, messages, tools=None, max_tokens=None):
-        HOLD["req"] = 0.0           # held seconds of this request (_hold_check), taken out of its response wall
+        state.HOLD["req"] = 0.0           # held seconds of this request (_hold_check), taken out of its response wall
         m = KEYS.module
         _cmd_poll(m=m)              # run edits (retry, goto, add) before the end test of this request is decided
         _cmd_stop_check(m)
-        rp = FORK.replays_next(getattr(self, "module", None)) if FORK is not None else None
+        rp = state.FORK.replays_next(getattr(self, "module", None)) if state.FORK is not None else None
         if rp is not None:      # a fork's replayed request: no end test decided or recorded here; the first live request decides
             SIG["pending"] = SIG["skip"] = None
-            if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # its case counts as finished exactly as the parent's did
+            if state.HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # its case counts as finished exactly as the parent's did
                 label = self.next_label or f"{m} {_sig_n() + 1}"
                 cases = SIG["cases"].setdefault(m, {})
                 cases[label] = cases.get(label, True) and not rp.get("skipped")
@@ -1263,7 +1237,7 @@ class _SigRecorder(recorder.Recorder):
             rid = self._sig_inner.request(messages, tools, max_tokens)
             _forced_note(self, rid, why)
             return rid
-        if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
+        if state.HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
             label = self.next_label or f"{m} {_sig_n() + 1}"
             skip = _endtest_skip(m, label)
             rid = _rec_request(self._sig_inner, messages, tools, max_tokens, sent=not skip)
@@ -1289,7 +1263,7 @@ class _SigRecorder(recorder.Recorder):
         if rid in FINAL_REASK_DONE:
             FINAL_REASK_DONE.discard(rid)   # http() re-asked this forced final and recorded every reply itself (_final_reask)
             return None
-        h, HOLD["req"] = HOLD.get("req") or 0.0, 0.0
+        h, state.HOLD["req"] = state.HOLD.get("req") or 0.0, 0.0
         if h > 0 and isinstance(wall, (int, float)):
             wall = max(0.0, wall - h)       # chat() timed the hold too; the release event has held_s
         out = self._sig_inner.response(rid, resp, wall)
@@ -1312,7 +1286,7 @@ def _endtest_skip(m, label):
     if SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m)):
         return False
     n = SIG["end"][m] = _sig_n() + 1
-    REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest", **_cmd_tag(cmd))
+    state.REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest", **_cmd_tag(cmd))
     return True
 
 def _skip_reply():
@@ -1432,14 +1406,14 @@ def _signals(body):
     _kill_check()
     f, SIG["pending"] = SIG["pending"], None
     if f is None:
-        h0 = HOLD["total"]
+        h0 = state.HOLD["total"]
         _hold_check()
-        if HOLD["total"] != h0:     # released from a hold: run edits written during it (the hold kept its priority) act now
+        if state.HOLD["total"] != h0:     # released from a hold: run edits written during it (the hold kept its priority) act now
             _cmd_poll()
             _cmd_stop_check(KEYS.module)
         f = _endtest_decide(body.get("messages") or [], body.get("max_tokens"), late=True)
         if f is not None and not _forced_why(body.get("messages") or [], body.get("tools")):     # recorded already, with its own label
-            _forced_note(REC, getattr(REC, "last_id", 0), "end_test", late=True)
+            _forced_note(state.REC, getattr(state.REC, "last_id", 0), "end_test", late=True)
     if f is None:
         return body, False
     b = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
@@ -1464,14 +1438,14 @@ def _kill_check():
     then abandons the connection, as the skip key does, so llama-server cancels the generation) and while held.  After
     it, any further request of that module raises again.  Only with a recording."""
     m = KEYS.module
-    if HOLD_PATH is None or m is None:
+    if state.HOLD_PATH is None or m is None:
         return
     if SIG["killed"] != m:
         if not _sig_named(".kill", m):
             return
         SIG["killed"] = m
         _sig_drop(_sig_path(".kill"))
-        REC.ev("force_end", module=m, label=_hold_label(), request_n=_sig_n())
+        state.REC.ev("force_end", module=m, label=_hold_label(), request_n=_sig_n())
     raise ForceEnd(m)
 
 # Run edits (the dashboard's Live monitor): <RESULTS>/live/<recording id>.cmd.jsonl, append-only, written by the dashboard
@@ -1570,7 +1544,7 @@ def _cmd_poll(final=False, m=None):
     command still unread is refused.  m: the module about to send a request; while its hold file exists nothing is read
     (the hold keeps its priority: _signals reads after the release).  No new bytes (or only the same partial last line,
     or the file past CMD_MAX_BYTES): one stat, nothing else."""
-    if HOLD_PATH is None or not (CMD["on"] or final) or CMD["big"]:
+    if state.HOLD_PATH is None or not (CMD["on"] or final) or CMD["big"]:
         return
     try:
         size = os.path.getsize(_cmd_path())
@@ -1578,14 +1552,14 @@ def _cmd_poll(final=False, m=None):
             return
     except OSError:
         return
-    if m in HOLD_MODULES and os.path.exists(HOLD_PATH):
+    if m in HOLD_MODULES and os.path.exists(state.HOLD_PATH):
         return
     lines, big = _cmd_read(final)
     for d in lines:
         _cmd_apply(d, final)
     if big:
         CMD["big"] = True
-        REC.ev("problem", kind="cmd_refused", id="", op="", module="", reason="command file too large")
+        state.REC.ev("problem", kind="cmd_refused", id="", op="", module="", reason="command file too large")
 
 def _cmd_ends(m):
     """The command ({op, id, module}) ending module m's attempt in progress, else None."""
@@ -1613,7 +1587,7 @@ def _cmd_apply(d, final=False):
     cid = d.get("id") if ok and isinstance(d.get("id"), str) else ""
     op, m = (d.get("op"), d.get("module")) if ok else (None, None)
     def refuse(why):
-        REC.ev("problem", kind="cmd_refused", id=cid, op=op if isinstance(op, str) else "",
+        state.REC.ev("problem", kind="cmd_refused", id=cid, op=op if isinstance(op, str) else "",
                module=m if isinstance(m, str) else "", reason=why)
     if not ok:
         return refuse("not a JSON object")
@@ -1628,13 +1602,13 @@ def _cmd_apply(d, final=False):
         return refuse("by must be user or agent")
     if not isinstance(d["t"], (int, float)) or isinstance(d["t"], bool):
         return refuse("t must be a number")
-    if FORK is not None:
+    if state.FORK is not None:
         return refuse("fork replay")
     if final or not CMD["on"]:
         return refuse("run finishing")
     if m not in CMD["fns"]:
         return refuse("unknown module")
-    if m == "juiceshop" and op in ("add", "goto") and not JUICE_TARGET:
+    if m == "juiceshop" and op in ("add", "goto") and not state.JUICE_TARGET:
         return refuse("needs a target")
     plan, done, cur, end = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"]
     i0 = done + (1 if cur is not None else 0)       # the first pending entry
@@ -1653,7 +1627,7 @@ def _cmd_apply(d, final=False):
         else:
             return refuse("not run yet")
         plan.insert(i0, m)
-        REC.ev("test_retry", id=cid, module=m, attempt=nxt, prev_s=prev)
+        state.REC.ev("test_retry", id=cid, module=m, attempt=nxt, prev_s=prev)
     elif op == "goto":
         if m == cur:
             return refuse("in progress")
@@ -1662,18 +1636,18 @@ def _cmd_apply(d, final=False):
         plan.insert(i0, m)
         if cur is not None and end is None:
             CMD["ending"] = {"op": "goto", "id": cid, "module": cur}
-        REC.ev("test_goto", id=cid, module=m, attempt=nxt, prev_s=CMD["secs"].get(m))
+        state.REC.ev("test_goto", id=cid, module=m, attempt=nxt, prev_s=CMD["secs"].get(m))
     else:
         if m in pending:
             return refuse("already pending")
         plan.append(m)
-        REC.ev("test_added", id=cid, module=m)
+        state.REC.ev("test_added", id=cid, module=m)
     CMD["edits"].append({"t": d.get("t"), "op": op, "module": m, "id": cid, "by": d.get("by")})
     row = CMD["row"]
     if row is not None:
         row["run_edits"], row["run_edited"] = CMD["edits"], True
         _cmd_include(m)
-    REC.ev("plan", modules=list(plan), done=done, reason=op, id=cid)
+    state.REC.ev("plan", modules=list(plan), done=done, reason=op, id=cid)
 
 def _cmd_include(m):
     """A module now in the plan: in the row's tests and module_status ('not run'), with its fingerprint."""
@@ -1697,7 +1671,7 @@ def _cmd_begin(steps, table, row, status, fp, errs=None):
     run_modules' error list (an earlier attempt's entries are moved to its attempts log)."""
     pos, seen = CMD["pos"], CMD["seen"]
     _cmd_reset()
-    CMD.update(pos=pos, seen=seen, on=HOLD_PATH is not None, plan=[s for s, _f in steps], fns=dict(table or {}), row=row, status=status,
+    CMD.update(pos=pos, seen=seen, on=state.HOLD_PATH is not None, plan=[s for s, _f in steps], fns=dict(table or {}), row=row, status=status,
                fp=fp, errs=errs)
     CMD["fns"].update(steps)
 
@@ -1741,9 +1715,9 @@ def _cmd_log(m, n, ended, row):
 def _cmd_rename_sidecars(m, n):
     """Before attempt n + 1 of m: its own files written since attempt n started become <name>.attempt<n><ext>."""
     t0 = CMD["tstart"].get(m)
-    if t0 is None or not HOLD_PATH:
+    if t0 is None or not state.HOLD_PATH:
         return
-    stamp = os.path.basename(HOLD_PATH).split("_")[0]
+    stamp = os.path.basename(state.HOLD_PATH).split("_")[0]
     for pat in CMD_SIDECARS.get(m, ()):
         for f in glob.glob(os.path.join(RESULTS, glob.escape(stamp) + "_*" + pat)):
             if ".attempt" in os.path.basename(f):
@@ -1770,7 +1744,7 @@ def _cmd_attempt_start(m, att, row, status, store, t0, hsnap):
         _sig_module_end(m)
         FINAL_REASK_N.pop(m, None)
         FINAL_STATS.pop(m, None)
-        HOLD["n"].pop(m, None)
+        state.HOLD["n"].pop(m, None)
         row[f"{m}_attempts"] = att
     CMD["tstart"][m] = t0
     CMD["k0"] = set(row)
@@ -1806,7 +1780,7 @@ def _cmd_finish():
     """Run end (run_one, before run_end): the command file read once more and what is left refused ('run finishing'),
     then the file deleted (the open and the delete retried on PermissionError, absence tolerated)."""
     CMD["on"] = False
-    if HOLD_PATH is None:
+    if state.HOLD_PATH is None:
         return
     try:
         _cmd_poll(final=True)
@@ -1846,7 +1820,7 @@ def _http_once(method, path, body, timeout, box=None):
     """One request over http.client (not urllib), so that the main thread holds the connection object and can
     close it (_abandon).  Errors keep their earlier shape: URLError for connect/send failures, RuntimeError
     "HTTP <code>: <body>" for an error status."""
-    remote = REMOTE is not None and path == "/v1/chat/completions"
+    remote = state.REMOTE is not None and path == "/v1/chat/completions"
     headers, key = {"Content-Type": "application/json", "Connection": "close"}, None
     if remote:
         u, path, headers, body, key = _remote_request(body)     # raises before any request when the key is missing
@@ -1890,7 +1864,7 @@ class RemoteHTTPError(RuntimeError):
 def _remote_request(body):
     """(url parts, path, headers, body) of a chat request to REMOTE, plus the key (only for scrubbing error text).
     Raises RuntimeError naming the env var when it is missing or empty; the key itself goes into the header only."""
-    rc = REMOTE
+    rc = state.REMOTE
     u = urllib.parse.urlsplit(rc["endpoint"])
     key = None
     if rc["api_key_env"]:
@@ -1912,7 +1886,7 @@ def _remote_request(body):
 def _remote_error(r, text, host, key):
     """RemoteHTTPError for an error status; the response text is never shown for 401/403 and the key is scrubbed from the rest."""
     if r.status in (401, 403):
-        env = REMOTE["api_key_env"]
+        env = state.REMOTE["api_key_env"]
         why = f"the key in env var {env} was refused" if env else "no API key is configured (api_key_env unset)"
         return RemoteHTTPError(f"HTTP {r.status} from {host}: {why}", r.status)
     wait = None
@@ -1966,8 +1940,8 @@ class _CmdStop(SkipModule):
 
 def note(msg):
     """A timestamped status line, shown with or without the live view."""
-    if R.on:
-        R.say(msg)
+    if state.R.on:
+        state.R.say(msg)
     else:
         print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
 
@@ -2044,12 +2018,12 @@ def chat(messages, max_tokens, tools=None, cache_prompt=False):
 def with_prefix(messages):
     """The messages as sent: SYSTEM_PREFIX + blank line in front of the first message when it is a system message,
     else a new system message.  Works on a copy (the modules reuse their lists across turns); no prefix = same list."""
-    if not SYSTEM_PREFIX:
+    if not state.SYSTEM_PREFIX:
         return messages
     first = messages[0] if messages else None
     if isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
-        return [dict(first, content=SYSTEM_PREFIX + "\n\n" + first["content"])] + list(messages[1:])
-    return [{"role": "system", "content": SYSTEM_PREFIX}] + list(messages)
+        return [dict(first, content=state.SYSTEM_PREFIX + "\n\n" + first["content"])] + list(messages[1:])
+    return [{"role": "system", "content": state.SYSTEM_PREFIX}] + list(messages)
 
 def _profiled(inner):
     """Wrap chat() so that every module (including scan/scanplus/juiceshop, which are handed chat) sends the prefix and
@@ -2058,7 +2032,7 @@ def _profiled(inner):
     import functools
     @functools.wraps(inner)
     def chat(messages, max_tokens, tools=None, cache_prompt=False):
-        if not SEND_REASONING:
+        if not state.SEND_REASONING:
             return inner(with_prefix(messages), max_tokens, tools=tools, cache_prompt=cache_prompt)
         resp = inner(with_prefix(with_reasoning(messages)), max_tokens, tools=tools, cache_prompt=cache_prompt)
         remember_reasoning(messages, resp)
@@ -2149,22 +2123,21 @@ def check_prefix(s):
 def profile_of(mcfg):
     """(sampling, prefix, used) for one model entry.  Per value: explicit flag > the entry's "sampling" (unless
     --no-profile) > the default (temperature 0, the others None = not sent).  used = the entry's profile was applied."""
-    prof = {} if NO_PROFILE else (mcfg.get("sampling") or {})
-    eff = {k: CLI_SAMPLING[k] if CLI_SAMPLING.get(k) is not None else prof.get(k) for k in SAMPLING_KEYS}
+    prof = {} if state.NO_PROFILE else (mcfg.get("sampling") or {})
+    eff = {k: state.CLI_SAMPLING[k] if state.CLI_SAMPLING.get(k) is not None else prof.get(k) for k in SAMPLING_KEYS}
     eff = {k: None if v is None else int(v) if k == "top_k" else float(v) for k, v in eff.items()}
     if eff["temperature"] is None:
         eff["temperature"] = 0.0
-    prefix = "" if NO_PROFILE else (mcfg.get("system_prefix") or "")
-    return eff, prefix, bool(not NO_PROFILE and (mcfg.get("sampling") or mcfg.get("system_prefix")))
+    prefix = "" if state.NO_PROFILE else (mcfg.get("system_prefix") or "")
+    return eff, prefix, bool(not state.NO_PROFILE and (mcfg.get("sampling") or mcfg.get("system_prefix")))
 
 def activate_profile(mcfg):
     """Make one model entry's effective settings the ones chat() sends; returns profile_of(mcfg)."""
-    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, FINAL_REASK
-    FINAL_REASK = check_final_reask(mcfg.get("final_reask"))     # not part of the profile: --no-profile leaves it on
+    state.FINAL_REASK = check_final_reask(mcfg.get("final_reask"))     # not part of the profile: --no-profile leaves it on
     eff, prefix, used = profile_of(mcfg)
-    TEMPERATURE = eff["temperature"]
-    SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
-    SYSTEM_PREFIX = prefix
+    state.TEMPERATURE = eff["temperature"]
+    state.SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
+    state.SYSTEM_PREFIX = prefix
     return eff, prefix, used
 
 def sampling_text(eff):
@@ -2223,13 +2196,13 @@ def _rbudget_plan(cfg, mcfg):
     if mcfg.get("endpoint"):
         return None, None, "entry"
     own = _own_budget(cfg, mcfg)
-    if not RBUDGET_GLOBAL or TUNE_RUN:
+    if not state.RBUDGET_GLOBAL or state.TUNE_RUN:
         return None, own, "entry"
-    if RBUDGET_FORK is not None:
-        return RBUDGET_FORK[0], RBUDGET_FORK[0], RBUDGET_FORK[1]
+    if state.RBUDGET_FORK is not None:
+        return state.RBUDGET_FORK[0], state.RBUDGET_FORK[0], state.RBUDGET_FORK[1]
     if mcfg.get("reasoning_budget_pin") is True or own == 0:
         return None, own, "entry"
-    return RBUDGET, RBUDGET, "global"
+    return state.RBUDGET, state.RBUDGET, "global"
 
 def launch_args(cfg, mcfg, ctx):
     """server_args as launched: with a budget to launch (_rbudget_plan) the entry's last thinking budget is replaced in
@@ -2259,7 +2232,7 @@ def budget_add(cfg, mcfg):
     """This entry's budget for the per-request thinking limit (RBUDGET_ADD): the effective budget with -1 counted as
     RBUDGET_UNLIMITED_ADD; None (no per-request field) with the global off, for a remote entry, in a tune run, and when
     the effective budget is unknown."""
-    if not RBUDGET_GLOBAL or TUNE_RUN or mcfg.get("endpoint"):
+    if not state.RBUDGET_GLOBAL or state.TUNE_RUN or mcfg.get("endpoint"):
         return None
     v, _src = effective_budget(cfg, mcfg)
     if v is None:
@@ -3088,7 +3061,7 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     and the system prefix (profile_of) are added only when set, so a run without them hashes as it always did."""
     eff, prefix, _used = profile_of(mcfg)
     temperature = float(eff["temperature"] if temperature is None else temperature)
-    seed = SAMPLING_SEED if seed is None else seed
+    seed = state.SAMPLING_SEED if seed is None else seed
     if mcfg.get("endpoint"):    # remote: what the request depends on; never a file signature, the key or its env var
         u = urllib.parse.urlsplit(str(mcfg["endpoint"]).rstrip("/"))
         d = {"endpoint": [u.scheme.lower(), (u.hostname or "").lower(), u.port, u.path], "ctx": ctx, "api_model": str(mcfg.get("api_model")),
@@ -3103,9 +3076,9 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["sampling"] = extra
     if prefix:
         d["system_prefix"] = prefix
-    if SEND_REASONING:
+    if state.SEND_REASONING:
         d["send_reasoning"] = True
-    if FORCE_JSON:
+    if state.FORCE_JSON:
         d["force_json"] = True
     try:
         reask = check_final_reask(mcfg.get("final_reask"))
@@ -3113,9 +3086,9 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
     if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
         d["final_reask"] = reask
-    if not CONTINUE or CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
+    if not state.CONTINUE or state.CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
         d["continue"] = False
-    if EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key
+    if state.EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key
         d["empty_retries"] = 0
     return _fp(d)
 
@@ -3163,12 +3136,6 @@ FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_g
             "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
             "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
             "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"]}
-SCANPLUS_LEVELS = (1, 2, 3)      # --scanplus-levels (part of the scanplus fingerprint)
-SCANPLUS_GUARD = True            # False with --scanplus-no-guard (also part of the fingerprint)
-HARD_NO_CANARY = False           # True with --hard-no-canary (also part of the hard fingerprint)
-JUICE_TARGET = None              # --target / --target-allow-public URL (part of the juiceshop fingerprint)
-JUICE_TURNS = 40                 # --juice-turns (also part of the fingerprint)
-JUICE_ALLOW_PUBLIC = False       # set by --target-allow-public
 
 def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring."""
@@ -3189,10 +3156,10 @@ def module_fp(module, cfg, guard=False, no_canary=None):
     for fname in FP_FILES.get(module, []):
         with open(os.path.join(HERE, fname), "rb") as f:
             parts.append(f.read().replace(b"\r\n", b"\n").decode("utf-8", "replace"))
-    nc = HARD_NO_CANARY if no_canary is None else no_canary
+    nc = state.HARD_NO_CANARY if no_canary is None else no_canary
     extra = {"prefill": cfg.get("prefill_fractions"), "hard": [bool(guard), "no_canary"] if nc else bool(guard), "scan": cfg.get("scan"),
-             "scanplus": [cfg.get("scan"), cfg.get("scanplus"), list(SCANPLUS_LEVELS), bool(SCANPLUS_GUARD)],
-             "juiceshop": [cfg.get("juiceshop"), JUICE_TARGET, int(JUICE_TURNS)]}.get(module)
+             "scanplus": [cfg.get("scan"), cfg.get("scanplus"), list(state.SCANPLUS_LEVELS), bool(state.SCANPLUS_GUARD)],
+             "juiceshop": [cfg.get("juiceshop"), state.JUICE_TARGET, int(state.JUICE_TURNS)]}.get(module)
     return _fp([module, parts, extra])
 
 def load_prior(results_dir=None):
@@ -3435,55 +3402,51 @@ def run_selftests(which):
 
 # ----------------------------------------------------------------- run one
 
-CURRENT_ROW = None       # row of the run in progress (None between runs)
-_CANCEL_ANNOUNCED = False
 
 def announce_cancel():
     """Print the cancel line once, before the server is stopped."""
-    global _CANCEL_ANNOUNCED
-    if not _CANCEL_ANNOUNCED:
-        _CANCEL_ANNOUNCED = True
+    if not state._CANCEL_ANNOUNCED:
+        state._CANCEL_ANNOUNCED = True
         print(f"[{datetime.now():%H:%M:%S}] cancelled by user - stopping server", flush=True)
 
 def run_settings(guard, rep):
     """run_start's 'settings': the run's flags that change a module's requests or scoring and are recorded nowhere else
     (a fork takes them from its parent: forkplay.prepare).  seed_offset is --seed-offset (the seed is SEED + it + repeat - 1)."""
-    st = {"hard_guard": bool(guard), "hard_no_canary": bool(HARD_NO_CANARY), "scanplus_levels": list(SCANPLUS_LEVELS),
-          "scanplus_guard": bool(SCANPLUS_GUARD), "juice_target": JUICE_TARGET, "juice_turns": JUICE_TURNS,
-          "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
-    if FINAL_REASK != FINAL_REASK_DEFAULT:
-        st["final_reask"] = FINAL_REASK     # the model entry's value when not the default, for the record only (a fork reads its own model entry)
-    if CONTINUE != CONTINUE_DEFAULT:        # continuation, only when not the default (a fork takes it from here: forkplay.take_settings)
-        st["continue"] = bool(CONTINUE)
-    if CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
-        st["continue_max"] = CONTINUE_MAX
-    if EMPTY_RETRIES != EMPTY_RETRIES_DEFAULT:  # empty-reply retries, only when not the default (a fork takes it from here)
-        st["empty_retries"] = EMPTY_RETRIES
-    st.update(RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
+    st = {"hard_guard": bool(guard), "hard_no_canary": bool(state.HARD_NO_CANARY), "scanplus_levels": list(state.SCANPLUS_LEVELS),
+          "scanplus_guard": bool(state.SCANPLUS_GUARD), "juice_target": state.JUICE_TARGET, "juice_turns": state.JUICE_TURNS,
+          "seed_offset": state.SAMPLING_SEED - SEED - (rep - 1) if isinstance(state.SAMPLING_SEED, int) else None, "repeat": rep}
+    if state.FINAL_REASK != FINAL_REASK_DEFAULT:
+        st["final_reask"] = state.FINAL_REASK     # the model entry's value when not the default, for the record only (a fork reads its own model entry)
+    if state.CONTINUE != CONTINUE_DEFAULT:        # continuation, only when not the default (a fork takes it from here: forkplay.take_settings)
+        st["continue"] = bool(state.CONTINUE)
+    if state.CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
+        st["continue_max"] = state.CONTINUE_MAX
+    if state.EMPTY_RETRIES != EMPTY_RETRIES_DEFAULT:  # empty-reply retries, only when not the default (a fork takes it from here)
+        st["empty_retries"] = state.EMPTY_RETRIES
+    st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     return st
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
-    row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": SAMPLING_SEED,
-           "temperature": TEMPERATURE, "tests": ",".join(tests), "error": ""}
+    row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": state.SAMPLING_SEED,
+           "temperature": state.TEMPERATURE, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
-    row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(SEND_REASONING),
-                "force_json": bool(FORCE_JSON)})
-    row["final_reask"] = FINAL_REASK      # the effective setting, 0 and the default included
+    row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
+                "force_json": bool(state.FORCE_JSON)})
+    row["final_reask"] = state.FINAL_REASK      # the effective setting, 0 and the default included
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
-    row.update({"continue": bool(CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
+    row.update({"continue": bool(state.CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
-    global RBUDGET_ADD, RBUDGET_RUN, RBUDGET_CTX
     rb, rsrc = effective_budget(cfg, mcfg)
-    RBUDGET_ADD = budget_add(cfg, mcfg)       # the per-request thinking limit's budget (_budget_body); None = no per-request field
-    RBUDGET_CTX = ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None
-    RBUDGET_RUN = {"reasoning_budget_global": bool(RBUDGET_GLOBAL) and not TUNE_RUN, "reasoning_budget": rb, "reasoning_budget_source": rsrc}
+    state.RBUDGET_ADD = budget_add(cfg, mcfg)       # the per-request thinking limit's budget (_budget_body); None = no per-request field
+    state.RBUDGET_CTX = ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None
+    state.RBUDGET_RUN = {"reasoning_budget_global": bool(state.RBUDGET_GLOBAL) and not state.TUNE_RUN, "reasoning_budget": rb, "reasoning_budget_source": rsrc}
     if not remote:  # the thinking budget launched and where it came from ("global" or "entry")
         row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
-    if used or SAMPLING_EXTRA or prefix:
+    if used or state.SAMPLING_EXTRA or prefix:
         note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
              ("" if used else " (flags only, no model profile)"))
     try:    # fingerprints for the rerun prompt (additive fields; a failure here must not stop the run)
@@ -3493,28 +3456,27 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         pass
     status = row["module_status"] = {m: "not run" for m in tests}
     status.update({m: "skipped" for m in skipped})
-    global CURRENT_ROW, REC
-    CURRENT_ROW = row       # main() saves this row if the run is cancelled part-way
-    REC, rec_status = recorder.NullRecorder(), "ok"
-    if RECORD:
+    state.CURRENT_ROW = row       # main() saves this row if the run is cancelled part-way
+    state.REC, rec_status = recorder.NullRecorder(), "ok"
+    if state.RECORD:
         rel = f"live/{stamp}_{name}_{ctx}" + (f"_r{rep}" if rep > 1 else "") + ".jsonl"
-        REC = recorder.Recorder(os.path.join(RESULTS, rel))
+        state.REC = recorder.Recorder(os.path.join(RESULTS, rel))
         row["live_file"] = rel
-        if FORK is not None:
-            REC = FORK.wrap(REC)
+        if state.FORK is not None:
+            state.REC = state.FORK.wrap(state.REC)
         _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
-        REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
+        state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=state.TEMPERATURE, seed=state.SAMPLING_SEED,
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep),
-                      **({"fork": FORK.meta} if FORK is not None else {}))
-    _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
+                      **({"fork": state.FORK.meta} if state.FORK is not None else {}))
+    _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
     try:
         if remote:
             return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
         return _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
     except KeyboardInterrupt:
         rec_status = "cancelled"
-        REC.problem("cancel", "cancelled by user")
+        state.REC.problem("cancel", "cancelled by user")
         for m in tests:
             if status[m] == "not run":
                 status[m] = "cancelled"
@@ -3523,11 +3485,11 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         if rec_status == "ok" and row.get("error"):
             rec_status = "error"
         _cmd_finish()           # run edits: unread commands refused, the command file deleted
-        REC.run_end(rec_status)
-        REC = recorder.NullRecorder()
+        state.REC.run_end(rec_status)
+        state.REC = recorder.NullRecorder()
         _hold_end()
-        if FORK is not None:
-            row.update(FORK.row_fields())
+        if state.FORK is not None:
+            row.update(state.FORK.row_fields())
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
@@ -3546,8 +3508,8 @@ def module_plan(name, cfg):
     if name == "cap": return len(cap_test.LENGTHS) * len(cap_test.MODES), "cases", True
     if name in ("sast", "sqli", "xss"): return len(sast_cases.load(name)), "files", True
     if name == "scan": return cap(scan_test.run), "turns", False
-    if name == "scanplus": return cap(scanplus_test.run) * len(SCANPLUS_LEVELS), "passes x turns", False
-    if name == "juiceshop": return int(JUICE_TURNS), "turns", False
+    if name == "scanplus": return cap(scanplus_test.run) * len(state.SCANPLUS_LEVELS), "passes x turns", False
+    if name == "juiceshop": return int(state.JUICE_TURNS), "turns", False
     return None
 
 def plans_of(tests, cfg):
@@ -3584,11 +3546,11 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             pl = plan(sname)
         except Exception:
             pl = None
-        REC.module_start(sname, *(pl or ()), **({"attempt": att} if att >= 2 else {}))
+        state.REC.module_start(sname, *(pl or ()), **({"attempt": att} if att >= 2 else {}))
         res = None
         has_res = False
         try:
-            R.module(sname)
+            state.R.module(sname)
             res = fn()
             _hold_adjust(sname, res, hsnap)
             if FINAL_REASK_N.get(sname, 0) > reask0 and isinstance(res, dict):     # extra prompts sent by http() (final_reask)
@@ -3620,7 +3582,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             elif sname in store and store[sname].get("errors"):
                 status[sname] = f"error: {len(store[sname]['errors'])} case request(s) failed"
             _verdicts(sname, res)               # scan, scanplus, juiceshop, agent: per-finding score events (recording only)
-            REC.score(sname, sname, detail=res)
+            state.REC.score(sname, sname, detail=res)
             row.update(res)
             has_res = True
         except SkipModule:
@@ -3636,13 +3598,13 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 note(f"{sname}: ended for a {_cmd_ends(sname)['op']} after {viz.mmss(time.time() - t_mod)}")
             else:
                 status[sname] = "skipped by user"
-                REC.problem("skip", "skipped by user")
+                state.REC.problem("skip", "skipped by user")
                 note(f"{sname}: skipped by user after {viz.mmss(time.time() - t_mod)}")
         except Exception as e:
             errs.append(f"{sname}: {str(e)[:150]}")
             status[sname] = f"error: {str(e)[:150]}"
-            R.say(f"{sname}: ERROR {str(e)[:120]}")
-            REC.problem("error", str(e)[:300])
+            state.R.say(f"{sname}: ERROR {str(e)[:120]}")
+            state.REC.problem("error", str(e)[:300])
         finally:
             fd = _final_delta(sname, fsnap)     # the totals count a module that failed or was skipped too
             for k in ("forced", "missed", "unrecovered"):
@@ -3659,7 +3621,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             if EMPTY_N.get(sname, 0) > empty0:
                 tot["empty_retries"] = EMPTY_N[sname] - empty0
             end_st = _cmd_attempt_end(sname, row, status, res, sec, tot)     # an attempt ended for a retry: its result to the log
-            REC.module_end(sname, end_st or status.get(sname, ""), headline(sname, row) if not end_st and status.get(sname) == "ok" else "", sec)
+            state.REC.module_end(sname, end_st or status.get(sname, ""), headline(sname, row) if not end_st and status.get(sname) == "ok" else "", sec)
             KEYS.end()
             _sig_module_end(sname)
         if not after(sname):
@@ -3714,13 +3676,13 @@ def _verdicts(sname, res):
     """run_modules, after the module returned and before its whole-row score event: the per-finding score events
     (_verdict_checks), and for agent at its turn cap without an answer a problem {kind: "no_answer"}.  Never raises."""
     try:
-        if not isinstance(REC, recorder.Recorder) or not isinstance(res, dict):
+        if not isinstance(state.REC, recorder.Recorder) or not isinstance(res, dict):
             return
         if sname == "agent" and not res.get("agent_finished") \
                 and res.get("agent_turns", 0) >= inspect.signature(test_agent).parameters["max_turns"].default:
-            REC.problem("no_answer", f"agent: no final answer by the turn cap ({res.get('agent_turns')})", module="agent")
+            state.REC.problem("no_answer", f"agent: no final answer by the turn cap ({res.get('agent_turns')})", module="agent")
         for label, checks in _verdict_checks(sname, res):
-            REC.score(sname, label, checks=checks)
+            state.REC.score(sname, label, checks=checks)
     except Exception:
         pass
 
@@ -3757,7 +3719,7 @@ class _ToolTap:
                     pargs = parse_args(fn)
                 except Exception:
                     pargs = None
-                REC.tool_result(fn.get("name", ""), pargs, tm.get("content"), isinstance(pargs, dict), rid=rid)
+                state.REC.tool_result(fn.get("name", ""), pargs, tm.get("content"), isinstance(pargs, dict), rid=rid)
         except Exception:
             pass
 
@@ -3765,7 +3727,7 @@ class _ToolTap:
         try:
             tcs = [tc for tc in (msg_of(resp).get("tool_calls") or []) if isinstance(tc, dict)]
             if tcs and isinstance(messages, list):
-                self.p = (messages, len(messages), getattr(REC, "last_id", None), tcs)
+                self.p = (messages, len(messages), getattr(state.REC, "last_id", None), tcs)
         except Exception:
             pass
 
@@ -3792,19 +3754,19 @@ def run_scanplus(cfg, ctx, stamp, name, run=None):
         elif not (st["last"] == n and not st["done"]):      # same length after a failure = retry of the same turn
             st["turn"] += 1
         st["last"], st["done"] = n, False
-        lv = SCANPLUS_LEVELS[st["i"]] if 0 <= st["i"] < len(SCANPLUS_LEVELS) else "?"
-        REC.set_label(f"scanplus L{lv} turn {st['turn']}")
+        lv = state.SCANPLUS_LEVELS[st["i"]] if 0 <= st["i"] < len(state.SCANPLUS_LEVELS) else "?"
+        state.REC.set_label(f"scanplus L{lv} turn {st['turn']}")
         r = tchat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
         st["done"] = True
         return r
-    res = (run or scanplus_test.run)(cfg, ctx, lchat, msg_of, parse_args, reporter=R, guard=SCANPLUS_GUARD, levels=SCANPLUS_LEVELS)
+    res = (run or scanplus_test.run)(cfg, ctx, lchat, msg_of, parse_args, reporter=state.R, guard=state.SCANPLUS_GUARD, levels=state.SCANPLUS_LEVELS)
     try:
         board = scanplus_test.final_board(res)
         with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_scanplus.txt"), "w", encoding="utf-8") as f:
             f.write(board.rstrip("\n") + "\n")
-        R.board(board.split("\n"))
+        state.R.board(board.split("\n"))
     except Exception as e:       # the board is a convenience; never lose the result for it
-        R.say(f"scanplus: final board not written ({str(e)[:80]})")
+        state.R.say(f"scanplus: final board not written ({str(e)[:80]})")
     return res
 
 def run_juiceshop(cfg, ctx, stamp, name, run=None):
@@ -3818,19 +3780,19 @@ def run_juiceshop(cfg, ctx, stamp, name, run=None):
         if not (st["last"] == n and not st["done"]):        # same length after a failure = retry of the same turn
             st["turn"] += 1
         st["last"], st["done"] = n, False
-        REC.set_label(f"juiceshop turn {st['turn']}")
+        state.REC.set_label(f"juiceshop turn {st['turn']}")
         r = tchat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
         st["done"] = True
         return r
-    res = (run or juiceshop_test.run)(cfg, ctx, lchat, msg_of, parse_args, JUICE_TARGET, max_turns=JUICE_TURNS,
-                                      reporter=R, allow_public=JUICE_ALLOW_PUBLIC)
+    res = (run or juiceshop_test.run)(cfg, ctx, lchat, msg_of, parse_args, state.JUICE_TARGET, max_turns=state.JUICE_TURNS,
+                                      reporter=state.R, allow_public=state.JUICE_ALLOW_PUBLIC)
     try:
         board = juiceshop_test.final_board(res)
         with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_juiceshop.txt"), "w", encoding="utf-8") as f:
             f.write("### Final board\n\n" + board.rstrip("\n") + "\n")
-        R.board(board.split("\n"))
+        state.R.board(board.split("\n"))
     except Exception as e:       # the board is a convenience; never lose the result for it
-        R.say(f"juiceshop: final board not written ({str(e)[:80]})")
+        state.R.say(f"juiceshop: final board not written ({str(e)[:80]})")
     return res
 
 def _add_lenient(row):
@@ -3850,11 +3812,11 @@ def _add_lenient(row):
 def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
     if not os.path.isfile(mcfg["path"]):
         row["error"] = "model file missing"
-        R.server_fail(row["error"])
+        state.R.server_fail(row["error"])
         return row
     if port_in_use():
         row["error"] = f"port {PORT} already in use"
-        R.server_fail(row["error"])
+        state.R.server_fail(row["error"])
         return row
     row["vram_baseline_mib"] = base = vram_used_mib()
     row["ram_baseline_gb"] = ram_base = free_ram_gb()
@@ -3871,13 +3833,13 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         if v:
             peak[0] = max(peak[0], v)
     try:
-        R.module("server")
-        R.server_start(name, ctx)
+        state.R.module("server")
+        state.R.server_start(name, ctx)
         proc, log = start_server(cfg, mcfg, ctx, logpath)
         load_s, err = wait_ready(proc, cfg.get("load_timeout_s", 600), logpath)
         if err:
             row["error"] = err
-            R.server_fail(err)
+            state.R.server_fail(err)
             return row
         row["load_s"] = round(load_s, 1)
         v = vram_used_mib()
@@ -3885,7 +3847,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         sample()
         row["free_ram_after_load_gb"] = free_ram_gb()
         row["ram_used_by_model_gb"] = round(ram_base - row["free_ram_after_load_gb"], 1)
-        R.server_ready(load_s, row["vram_model_mib"], row["free_ram_after_load_gb"])
+        state.R.server_ready(load_s, row["vram_model_mib"], row["free_ram_after_load_gb"])
         store = {}
         table = _module_table(cfg, ctx, guard, stamp, name, rep, store)
         steps = [(m, table[m]) for m in tests]
@@ -3910,7 +3872,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
         raise
     except Exception as e:
         row["error"] = f"harness: {str(e)[:200]}"
-        R.server_fail(row["error"])
+        state.R.server_fail(row["error"])
     finally:
         stop_server(proc, log)
     _add_lenient(row)
@@ -3927,7 +3889,7 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "sast": lambda: test_code("sast", store),
             "sqli": lambda: test_code("sqli", store),
             "xss": lambda: test_code("xss", store),
-            "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=R),
+            "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=state.R),
             "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
             "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
 
@@ -3980,7 +3942,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
         raise
     except Exception as e:
         row["error"] = f"harness: {str(e)[:200]}"
-        R.server_fail(row["error"])
+        state.R.server_fail(row["error"])
     finally:
         set_remote(None)
     _add_lenient(row)
@@ -4319,10 +4281,7 @@ def call_log(ev, **kw):
 
 def main():
     if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
-        global TUNE_RUN
-        TUNE_RUN = True
-        import bench_fit as _bf         # the module tune imports (a second copy while this file runs as __main__): no continuation
-        _bf.TUNE_RUN = True
+        state.TUNE_RUN = True           # no continuation; the copy of bench_fit tune imports shares this one state
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
@@ -4407,40 +4366,38 @@ def _main(a):
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
-    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
-    global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY, FORK
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
         if not lv or any(x not in (1, 2, 3) for x in lv):
             raise ValueError
     except ValueError:
         sys.exit(f"error: --scanplus-levels must be a comma-separated subset of 1,2,3 (got '{a.scanplus_levels}')")
-    SCANPLUS_LEVELS, SCANPLUS_GUARD = lv, not a.scanplus_no_guard
-    HARD_NO_CANARY = a.hard_no_canary
+    state.SCANPLUS_LEVELS, state.SCANPLUS_GUARD = lv, not a.scanplus_no_guard
+    state.HARD_NO_CANARY = a.hard_no_canary
     # juiceshop: runs ONLY when selected explicitly AND a target URL is given (via --target or --target-allow-public).
     if a.target and a.target_allow_public:
         sys.exit("error: give the target with either --target or --target-allow-public, not both")
-    JUICE_TARGET = a.target_allow_public or a.target
-    JUICE_ALLOW_PUBLIC = bool(a.target_allow_public)
+    state.JUICE_TARGET = a.target_allow_public or a.target
+    state.JUICE_ALLOW_PUBLIC = bool(a.target_allow_public)
     if a.juice_turns < 1:
         sys.exit("error: --juice-turns must be >= 1")
-    JUICE_TURNS = a.juice_turns
-    if "juiceshop" in tests and not JUICE_TARGET:
+    state.JUICE_TURNS = a.juice_turns
+    if "juiceshop" in tests and not state.JUICE_TARGET:
         sys.exit("error: the juiceshop module needs a target; pass --target <url> (your own local OWASP Juice Shop, "
                  "e.g. --target http://127.0.0.1:3000)")
-    if JUICE_TARGET and "juiceshop" not in tests:
+    if state.JUICE_TARGET and "juiceshop" not in tests:
         print("warning: --target has no effect because the 'juiceshop' module is not selected (add --tests juiceshop)", flush=True)
-    CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
-    NO_PROFILE = a.no_profile
-    SEND_REASONING = bool(a.send_reasoning)
-    FORCE_JSON = bool(a.force_json)
+    state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
+    state.NO_PROFILE = a.no_profile
+    state.SEND_REASONING = bool(a.send_reasoning)
+    state.FORCE_JSON = bool(a.force_json)
     continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
     rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)     # the thinking budget: settings.json; a fork: its parent's ({} = none recorded)
     empty_setup(parent=getattr(a, "fork_empty", None))     # empty-reply retries: settings.json; a fork: its parent's when recorded
-    TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
-    RECORD = not a.no_record
+    state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX = state.CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
+    state.RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
-        R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
+        state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
     names = a.models.split(",") if a.models else list(cfg["models"])
@@ -4450,7 +4407,7 @@ def _main(a):
         try:        # a model's optional profile (ignored entirely with --no-profile)
             check_entry(cfg["models"][n])
             check_final_reask(cfg["models"][n].get("final_reask"))
-            if not NO_PROFILE:
+            if not state.NO_PROFILE:
                 check_sampling(cfg["models"][n].get("sampling") or {})
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
         except ValueError as e:
@@ -4459,7 +4416,7 @@ def _main(a):
         bad = fork.check_profile(*profile_of(cfg["models"][names[0]]))
         if bad:
             sys.exit(f"error: {bad}")
-        FORK = fork
+        state.FORK = fork
     public = [(n, cfg["models"][n]) for n in names if cfg["models"][n].get("endpoint") and remote_needs_consent(cfg["models"][n]["endpoint"])]
     if public:      # consent before any request: prompts leave this machine
         if not a.allow_remote:
@@ -4470,7 +4427,7 @@ def _main(a):
     rerun = a.rerun or ("ask" if sys.stdin and sys.stdin.isatty() and sys.stdout.isatty() else "always")
     plans = {}
     if rerun != "always":
-        SAMPLING_SEED = SEED + a.seed_offset        # only repeat 1 is checked
+        state.SAMPLING_SEED = SEED + a.seed_offset        # only repeat 1 is checked
         combos = []
         for n in names:
             mcfg = cfg["models"][n]
@@ -4499,11 +4456,10 @@ def _main(a):
     RUN_STAMPS.append(stamp)
     meta = {"stamp": stamp, "quick": a.quick, "tests": tests, "hard_guard": a.hard_guard, "hard_no_canary": a.hard_no_canary, "config": a.config, "rerun": rerun}
     rows = []
-    global CURRENT_ROW
     t0 = time.time()
     try:
         for rep in range(1, a.repeat + 1):
-            SAMPLING_SEED = SEED + a.seed_offset + (rep - 1)
+            state.SAMPLING_SEED = SEED + a.seed_offset + (rep - 1)
             for n in names:
                 mcfg = cfg["models"][n]
                 ctxs = [int(c) for c in a.ctx.split(",")] if a.ctx else mcfg["ctx"]
@@ -4513,18 +4469,18 @@ def _main(a):
                         print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx} repeat={rep}: nothing to run "
                               f"(skipped, already run: {', '.join(skipped)})", flush=True)
                         continue
-                    if R.on:
-                        R.run_start(n, ctx, rep, run_tests, skipped)
+                    if state.R.on:
+                        state.R.run_start(n, ctx, rep, run_tests, skipped)
                     else:
                         print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx} repeat={rep}" +
                               (f"   (skipped, already run: {', '.join(skipped)})" if skipped else ""), flush=True)
                     if KEYS.source:
                         print("keys: s = skip current module, Ctrl+C = cancel run", flush=True)
                     t0 = time.time()
-                    CURRENT_ROW = None
+                    state.CURRENT_ROW = None
                     row = run_one(cfg, n, mcfg, ctx, stamp, run_tests, rep, a.hard_guard, skipped=skipped)
-                    CURRENT_ROW = None
-                    row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
+                    state.CURRENT_ROW = None
+                    row["run_s"] = round(max(0.0, time.time() - t0 - state.HOLD["total"]))
                     rows.append(row)
                     append_history(row)
                     save(stamp, rows, cfg["prefill_fractions"], meta)
@@ -4533,11 +4489,11 @@ def _main(a):
     except KeyboardInterrupt:
         # run_one has already stopped its server (finally); save what completed, plus the interrupted row
         announce_cancel()
-        row = CURRENT_ROW
+        row = state.CURRENT_ROW
         if row is not None:
             if "cancelled" not in row.get("error", ""):
                 row["error"] = "; ".join(x for x in (row.get("error", ""), "cancelled") if x)
-            row["run_s"] = round(max(0.0, time.time() - t0 - HOLD["total"]))
+            row["run_s"] = round(max(0.0, time.time() - t0 - state.HOLD["total"]))
             rows.append(row)
             try:
                 append_history(row)

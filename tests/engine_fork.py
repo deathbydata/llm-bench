@@ -1,6 +1,6 @@
 """Engine self-tests: fork a run from its recording (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import inspect
 import json
 import os
@@ -16,6 +16,7 @@ D, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, D)
 os.chdir(D)
 import bench_fit as b
+S = getattr(b, "state", b)     # the per-run state (engine/state.py); an older tree: its module globals
 sent = []
 def stub(method, path, body, timeout, box=None):
     if path == "/tokenize":
@@ -29,11 +30,11 @@ def stub(method, path, body, timeout, box=None):
                "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
     return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
 b._http_once, b.RESULTS, b.KEYS.source = stub, T, None
-b.REC = b.recorder.Recorder(os.path.join(T, "live", "n.jsonl"))
+S.REC = b.recorder.Recorder(os.path.join(T, "live", "n.jsonl"))
 row, st, errs = {}, {}, []
 with contextlib.redirect_stdout(io.StringIO()):
     b.run_modules([("hard", lambda: b.test_hard(16384, False, "s", "m", 1, max_turns=4)), ("tools", b.test_tools)], row, st, {}, errs)
-b.REC.f.close()
+S.REC.f.close()
 cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
 mc = cfg["models"][next(iter(cfg["models"]))]
 print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
@@ -45,6 +46,7 @@ D, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, D)
 os.chdir(D)
 import bench_fit as b
+S = getattr(b, "state", b)     # the per-run state (engine/state.py); an older tree: its module globals
 sent = []
 def stub(method, path, body, timeout, box=None):
     if path == "/tokenize":
@@ -60,8 +62,8 @@ def stub(method, path, body, timeout, box=None):
 def fake(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
     b.run_modules([("hard", lambda: b.test_hard(16384, guard, stamp, name, rep, max_turns=4)), ("tools", b.test_tools)], row, status, {}, [])
     return row
-b._http_once, b._run_one, b.RESULTS, b.RECORD, b.KEYS.source = stub, fake, T, True, None
-b.SAMPLING_SEED = b.SEED + 1        # as main() sets it for repeat 2
+b._http_once, b._run_one, b.RESULTS, S.RECORD, b.KEYS.source = stub, fake, T, True, None
+S.SAMPLING_SEED = b.SEED + 1        # as main() sets it for repeat 2
 cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
 name = next(iter(cfg["models"]))
 mc = cfg["models"][name]
@@ -80,13 +82,13 @@ def selftest_fork():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source)
-    saved_cont = (bf.CONTINUE, bf.CONTINUE_MAX)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source)
+    saved_cont = (state.CONTINUE, state.CONTINUE_MAX)
     saved_rb = _rbudget_save()      # main() and run_one set the thinking budget's globals
     d = tempfile.mkdtemp(prefix="fork-selftest-")
     live, EDITED = os.path.join(d, "live"), "EDITED system prompt"
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.RESULTS, bf.SEND_REASONING, bf.FORK, bf.KEYS.source = 0.0, {}, "", 42, d, False, None, None
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, bf.RESULTS, state.SEND_REASONING, state.FORK, bf.KEYS.source = 0.0, {}, "", 42, d, False, None, None
         os.makedirs(os.path.join(d, "forks"))
         sysf = os.path.join(d, "forks", "s.txt")
         with open(sysf, "w", encoding="utf-8") as f:
@@ -117,7 +119,7 @@ def selftest_fork():
                 msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
             else:
                 msg = {"content": '{"findings": []}'}
-            if bf.SEND_REASONING:
+            if state.SEND_REASONING:
                 msg["reasoning_content"] = f"thinking {t}"
             return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20},
                     "timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
@@ -137,11 +139,11 @@ def selftest_fork():
             with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
                 return [json.loads(x) for x in f if x.strip()]
         def run(rid, module, fork=None, endtest=False, hold=False):
-            bf.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            state.REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
             if fork is not None:
-                bf.FORK = fork
-                bf.REC = bf.FORK.wrap(bf.REC)
-            bf.REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(bf.SEND_REASONING),
+                state.FORK = fork
+                state.REC = state.FORK.wrap(state.REC)
+            state.REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(state.SEND_REASONING),
                           force_json=False, **({"fork": fork.meta} if fork else {}))
             hold = hold or endtest
             if hold:        # what run_one does with a recording (continuation pieces recorded as their own requests)
@@ -155,9 +157,9 @@ def selftest_fork():
                 with contextlib.redirect_stdout(io.StringIO()):
                     bf.run_modules(steps[module](), row, st, {}, errs)
             finally:
-                bf.REC.run_end("ok")
-                bf.REC.f.close()
-                bf.REC, bf.FORK = recorder.NullRecorder(), None
+                state.REC.run_end("ok")
+                state.REC.f.close()
+                state.REC, state.FORK = recorder.NullRecorder(), None
                 if hold:
                     bf._hold_start(None)
             if fork is not None:
@@ -195,12 +197,12 @@ def selftest_fork():
             and fm.get("parent_system_sha256") == forkplay.sha256(psent[0]["messages"][0]["content"]), f"hard fork: run_start carries the fork metadata: {fm}")
         chk(all(k in bf.HIST_COLS for k in row if k.startswith("fork")) and "fork_diverged" in bf.HIST_COLS, "fork fields in HIST_COLS")
         src = inspect.getsource(bf.run_one)
-        chk("FORK.wrap(REC)" in src and '"fork": FORK.meta' in src and "FORK.row_fields()" in src, "run_one wraps the recorder, records fork metadata and row fields")
+        chk("state.FORK.wrap(state.REC)" in src and '"fork": state.FORK.meta' in src and "state.FORK.row_fields()" in src, "run_one wraps the recorder, records fork metadata and row fields")
         # 2) the same with --send-reasoning: live request 4 carries turns 1-3's reasoning exactly as the parent's did
-        bf.SEND_REASONING = True
+        state.SEND_REASONING = True
         _p2, _s2, _e2, psent2 = run("phr", "hard")
         _r2, _st2, _fe2, fsent2 = fork_of("phr", 4, "fhr", "hard")
-        bf.SEND_REASONING = False
+        state.SEND_REASONING = False
         chk(fsent2 and fsent2[0]["messages"][1:] == psent2[3]["messages"][1:] and sum("reasoning_content" in m for m in fsent2[0]["messages"]) == 3,
             "send-reasoning fork: live request 4 carries the reasoning of turns 1-3 as the parent's request 4")
         # 3) agent, continue, fork at request 2
@@ -256,7 +258,7 @@ def selftest_fork():
         # 7d) continuation in the parent (pieces recorded as their own requests '<label> continue <n>'): a fork after continued
         #     replies replays them joined and reaches the parent's next request; a fork at a continued request continues it
         #     live; a fork at a piece is refused
-        bf.CONTINUE, bf.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
+        state.CONTINUE, state.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
         script.update({1: [("t1 plain.", "stop")], 2: [("t2 first half, ", "length"), ("t2 second half.", "stop")],
                        3: [("t3 a, ", "length"), ("t3 b, ", "length"), ("t3 c.", "stop")],
                        4: [("t4 x, ", "length"), ("t4 y, ", "length"), ("", "stop")], 5: [("t5 done.", "stop")]})
@@ -295,7 +297,7 @@ def selftest_fork():
         except forkplay.ForkError as e:
             chk("continuation piece" in str(e) and f"(request {tq[1]['id']})" in str(e), f"a fork at a continuation piece: refused: {e}")
         script.clear()
-        bf.CONTINUE, bf.CONTINUE_MAX = saved_cont
+        state.CONTINUE, state.CONTINUE_MAX = saved_cont
         # 8) CLI: a clipped reply is refused before any request; the argument checks
         with open(os.path.join(live, "pclip.jsonl"), "w", encoding="utf-8") as f:
             for e in ev:
@@ -389,7 +391,7 @@ def selftest_fork():
             reask1 = r1.pop("final_reask", None)     # the one row field added since: the effective final_reask (default 1, no settings key)
             totals1 = [r1.pop(k, None) for k in ("final_forced", "final_missed", "final_unrecovered")]     # and the forced-final run totals
             cont1 = (r1.pop("continue", None), r1.pop("continuations", None))     # and the continuation setting and count (on, none sent)
-            for k in bf.RBUDGET_RUN:
+            for k in state.RBUDGET_RUN:
                 r1.pop(k, None)                         # and the thinking budget's fields (selftest_rbudget)
                 (st1 or {}).pop(k, None)
             chk(cont1 == (True, 0), f"settings: the row gains continue true, continuations 0: {cont1}")
@@ -433,8 +435,8 @@ def selftest_fork():
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-800:]}")
     finally:
-        (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source) = saved
-        bf.CONTINUE, bf.CONTINUE_MAX = saved_cont
+        (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source) = saved
+        state.CONTINUE, state.CONTINUE_MAX = saved_cont
         _rbudget_restore(saved_rb)
         shutil.rmtree(d, ignore_errors=True)
     return fails

@@ -1,6 +1,6 @@
 """Engine self-tests: final re-ask of a forced final without an answer (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import inspect
 import json
 import os
@@ -19,11 +19,11 @@ def selftest_final_reask():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source)
+    saved = (state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source)
     d = tempfile.mkdtemp(prefix="reask-selftest-")
     recs = []
     try:
-        bf.SAMPLING_EXTRA, bf.FORK, bf.KEYS.source, bf.KEYS.module, bf.REC = {"top_p": 0.9}, None, None, "hard", recorder.NullRecorder()
+        state.SAMPLING_EXTRA, state.FORK, bf.KEYS.source, bf.KEYS.module, state.REC = {"top_p": 0.9}, None, None, "hard", recorder.NullRecorder()
         bf._hold_start(None)
         sent, replies = [], []
         def stub(method, path, body, timeout, box=None):
@@ -37,7 +37,7 @@ def selftest_final_reask():
         BAD = "<tool_call><function=read_log><parameter=host>web01</parameter></function></tool_call>"
         GOOD = 'Final answer: {"attacker_ip": "203.0.113.77"}'
         def ask(setting, rs, last=None, **kw):
-            bf.FINAL_REASK = setting
+            state.FINAL_REASK = setting
             del sent[:]
             replies[:] = rs
             bf.FINAL_REASK_N.clear()
@@ -70,7 +70,7 @@ def selftest_final_reask():
                 return {fn.mod + "_final": bf.msg_of(bf.http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": text}], "max_tokens": 4000}))["content"]}
             return fn
         def two(setting, rs, texts):
-            bf.FINAL_REASK = setting
+            state.FINAL_REASK = setting
             bf.FINAL_REASK_N.clear()
             bf.FINAL_STATS.clear()
             del sent[:]
@@ -208,15 +208,15 @@ def selftest_final_reask():
         del sent[:]
         replies[:] = [calls[0], BAD, "never"]
         bf.FINAL_REASK_N.clear()
-        dflt = bf.FINAL_REASK
+        dflt = state.FINAL_REASK
         got = bf.http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": scenario_hard.HARD_FORCE}], "max_tokens": 4000})["choices"][0]["message"]["content"]
         chk(dflt == 1 == bf.FINAL_REASK_DEFAULT and len(sent) == 2 and got == calls[0] and bf.FINAL_REASK_N == {"hard": 1}, f"default: on, one re-ask: {dflt} {len(sent)}")
-        bf.SAMPLING_EXTRA = {"top_p": 0.9}
+        state.SAMPLING_EXTRA = {"top_p": 0.9}
         # 5) a recording: both requests and both replies are events, one final_reask event; the row gets the module's count
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
-        recs.append(bf.REC)
+        state.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(state.REC)
         bf._hold_start(os.path.join(d, "live", "r1.hold"))
-        bf.FINAL_REASK, bf.SYSTEM_PREFIX, bf.TEMPERATURE = 2, "", 0.0
+        state.FINAL_REASK, state.SYSTEM_PREFIX, state.TEMPERATURE = 2, "", 0.0
         del sent[:]
         replies[:] = [BAD, GOOD]
         msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}, {"role": "user", "content": scenario_hard.HARD_FORCE}]
@@ -238,7 +238,7 @@ def selftest_final_reask():
             f"recorded run: one final_missed event, the row's miss fields: {row}")
         # 5b) recorded, the re-ask no better / failing: chat() gets the first reply; every reply recorded once; a problem event
         for rs, want in (([BAD, "notes"], [(3, BAD), (4, "notes")]), ([BAD, RuntimeError("HTTP 500: boom")], [(5, BAD)])):
-            bf.FINAL_REASK = 1
+            state.FINAL_REASK = 1
             del sent[:]
             replies[:] = rs
             with contextlib.redirect_stdout(io.StringIO()):
@@ -249,7 +249,7 @@ def selftest_final_reask():
             chk(got == BAD and len(sent) == 2 and new == want and not bf.FINAL_REASK_DONE, f"recorded, re-ask without an answer: the first reply to the test, replies recorded once: {got!r} {new}")
         pr = [e for e in evs2 if e["ev"] == "problem"]
         chk([e["kind"] for e in pr] == ["final_reask_error"] and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 6, f"recorded: a failed re-ask is a final_reask_error problem: {pr}")
-        bf.FINAL_REASK = 2
+        state.FINAL_REASK = 2
         # an end test's module is not re-asked
         bf.SIG["end"]["hard"], bf.KEYS.module = 3, "hard"
         del sent[:]
@@ -283,17 +283,17 @@ def selftest_final_reask():
         chk(all(bad(v) for v in (3, -1, "1", True, 1.0, [1])) and [bf.check_final_reask(v) for v in (None, 0, 1, 2)] == [1, 0, 1, 2],
             "final_reask: only integers 0..2 pass")
         bf.activate_profile(dict(plain, final_reask=2))
-        on = (bf.FINAL_REASK, bf.run_settings(False, 1).get("final_reask"))
+        on = (state.FINAL_REASK, bf.run_settings(False, 1).get("final_reask"))
         bf.activate_profile(dict(plain, final_reask=0))
-        off = (bf.FINAL_REASK, bf.run_settings(False, 1).get("final_reask"))
+        off = (state.FINAL_REASK, bf.run_settings(False, 1).get("final_reask"))
         bf.activate_profile(plain)
-        chk(on == (2, 2) and off == (0, 0) and bf.FINAL_REASK == 1 and "final_reask" not in bf.run_settings(False, 1),
+        chk(on == (2, 2) and off == (0, 0) and state.FINAL_REASK == 1 and "final_reask" not in bf.run_settings(False, 1),
             "activate_profile sets it per model; a model without it runs with 1 and adds no settings key")
     except Exception as e:
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.KEYS.module, bf.KEYS.source = saved
+        state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, bf.KEYS.module, bf.KEYS.source = saved
         bf._hold_start(None)
         for r in recs:
             try:

@@ -1,6 +1,6 @@
 """Engine self-tests: module selection, fingerprints, rerun prompt, --list-models (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import os
 import re
@@ -220,7 +220,7 @@ def selftest_rerun():
         lines = []
         chk(bf.list_models(os.path.join(d, "nope.json"), lines.append) is False and "models.example.json" in lines[0], "list_models without config")
         # end to end: everything already run -> main() must not start a server and must write no row
-        saved = (bf.RESULTS, bf.start_server, bf.R, bf.TEMPERATURE, bf.SAMPLING_SEED, sys.argv)
+        saved = (bf.RESULTS, bf.start_server, state.R, state.TEMPERATURE, state.SAMPLING_SEED, sys.argv)
         saved_rb = _rbudget_save()        # main() reads settings.json (rbudget_setup): not left on for the later self-tests
         bf.CALLS_ON = False
         saved_src, saved_poll = bf.KEYS.source, getattr(scan_test, "POLL", None)
@@ -228,7 +228,7 @@ def selftest_rerun():
         try:
             bf.RESULTS = res
             bf.start_server = lambda *a, **k: started.append(a) or (_ for _ in ()).throw(RuntimeError("server must not start"))
-            bf.TEMPERATURE, bf.SAMPLING_SEED = 0.0, bf.SEED
+            state.TEMPERATURE, state.SAMPLING_SEED = 0.0, bf.SEED
             before = sorted(os.listdir(res))
             buf, code = io.StringIO(), 0
             for extra, want_code in (([], 0), (["--list-models"], 0)):
@@ -244,7 +244,7 @@ def selftest_rerun():
             chk("Nothing to run" in buf.getvalue(), f"all-skipped message missing: {buf.getvalue()[-300:]!r}")
             chk(sorted(os.listdir(res)) == before, "all modules skipped: no result file may be written")
         finally:
-            bf.RESULTS, bf.start_server, bf.R, bf.TEMPERATURE, bf.SAMPLING_SEED, sys.argv = saved
+            bf.RESULTS, bf.start_server, state.R, state.TEMPERATURE, state.SAMPLING_SEED, sys.argv = saved
             _rbudget_restore(saved_rb)
             bf.CALLS_ON = True
             bf.KEYS.source, scan_test.POLL = saved_src, saved_poll

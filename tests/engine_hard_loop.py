@@ -1,6 +1,6 @@
 """Engine self-tests: hard loop (budget, digest compaction, forced final), scan report table, history.csv migration (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import os
 import recorder
@@ -16,11 +16,11 @@ def selftest_hard_loop():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once)
     saved_rb = _rbudget_save()      # main() sets the thinking budget's globals
     d = tempfile.mkdtemp(prefix="hardloop-selftest-")
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
         sent = []
         def plen(body):
             n = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or [])) for m in body["messages"])
@@ -69,8 +69,8 @@ def selftest_hard_loop():
         del sent[:]
         live = os.path.join(d, "live", "h1")
         os.makedirs(os.path.dirname(live), exist_ok=True)
-        bf.REC = recorder.Recorder(live + ".jsonl")
-        bf.REC.module_start("hard")
+        state.REC = recorder.Recorder(live + ".jsonl")
+        state.REC.module_start("hard")
         bf._hold_start(live + ".hold")
         bf.KEYS.module = "hard"
         try:
@@ -79,8 +79,8 @@ def selftest_hard_loop():
         finally:
             bf._hold_start(None)
             bf.KEYS.module = None
-            getattr(bf.REC, "f", None) and bf.REC.f.close()
-            bf.REC = recorder.NullRecorder()
+            getattr(state.REC, "f", None) and state.REC.f.close()
+            state.REC = recorder.NullRecorder()
         with open(live + ".jsonl", encoding="utf-8") as f:
             evs = [json.loads(x) for x in f if x.strip()]
         rq, cps, ff = ([e for e in evs if e["ev"] == k] for k in ("request", "compact", "forced_final"))
@@ -229,7 +229,7 @@ def selftest_hard_loop():
         import traceback
         fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")
     finally:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once = saved
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once = saved
         _rbudget_restore(saved_rb)
         shutil.rmtree(d, ignore_errors=True)
     return fails

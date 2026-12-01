@@ -1,7 +1,7 @@
 """Engine self-tests: continuation of a reply cut at max_tokens (moved from bench_fit.py)."""
 import _engine
 from _engine_helpers import _overlay_deliberate
-from _engine import bf
+from _engine import bf, state
 import inspect
 import json
 import os
@@ -38,14 +38,14 @@ def selftest_continue():
         if not c:
             fails.append(m)
     import builtins, forkplay
-    saved = (bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.TUNE_RUN,
-             bf.KEYS.module, bf.KEYS.source, bf.FORCE_JSON, bf.HOLD_MAX_S, bf.HOLD_POLL_S)
+    saved = (state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, state.TUNE_RUN,
+             bf.KEYS.module, bf.KEYS.source, state.FORCE_JSON, bf.HOLD_MAX_S, bf.HOLD_POLL_S)
     d = tempfile.mkdtemp(prefix="continue-selftest-")
     recs = []
     try:
-        bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TUNE_RUN = True, bf.CONTINUE_MAX_DEFAULT, 1, False
-        bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FORK = {"top_p": 0.9}, "", 0.0, None
-        bf.KEYS.source, bf.KEYS.module, bf.REC = None, "hard", recorder.NullRecorder()
+        state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TUNE_RUN = True, bf.CONTINUE_MAX_DEFAULT, 1, False
+        state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMPERATURE, state.FORK = {"top_p": 0.9}, "", 0.0, None
+        bf.KEYS.source, bf.KEYS.module, state.REC = None, "hard", recorder.NullRecorder()
         bf._hold_start(None)
         sent, replies = [], []
         CALLS = [{"id": "c1", "type": "function", "function": {"name": "read_log", "arguments": "{}"}}]
@@ -90,22 +90,22 @@ def selftest_continue():
             and all({k: v for k, v in s.items() if k != "messages"} == {k: v for k, v in sent[0].items() if k != "messages"} for s in sent)
             and sent[0]["top_p"] == 0.9, "a continuation is the same body plus the reply so far and CONTINUE_PROMPT")
         # 1b) a system prefix: the continuation carries the prefixed system message as sent, the prefix once
-        bf.SYSTEM_PREFIX = "PFX"
+        state.SYSTEM_PREFIX = "PFX"
         bf.KEYS.module, sent[:], replies[:] = "hard", [], [("half", "length"), (" done", "stop"), "never"]
         got = bf.msg_of(bf.chat(MSGS, 100)).get("content")
-        bf.SYSTEM_PREFIX = ""
+        state.SYSTEM_PREFIX = ""
         sm = [{"role": "system", "content": "PFX\n\ns"}, MSGS[1]]
         chk(got == "half done" and len(sent) == 2 and sent[0]["messages"] == sm and sent[1]["messages"] == sm + tail("half"),
             f"a system prefix: sent once on the continuation too: {[s['messages'][0] for s in sent]}")
         # 2) at most CONTINUE_MAX continuations of one reply (default 6); 0 = none
-        bf.CONTINUE_MAX = 2
+        state.CONTINUE_MAX = 2
         r, got = ask([("a", "length"), ("b", "length"), ("c", "length"), "never"])
         chk(got == "abc" and len(sent) == 3 and fin(r) == "length" and toks(r) == 30 and bf.CONTINUE_N == {"hard": 2},
             f"continue_max 2: three requests, still cut: {len(sent)} {got!r}")
-        bf.CONTINUE_MAX = 0
+        state.CONTINUE_MAX = 0
         r, got = ask([("a", "length"), "never"])
         chk(got == "a" and len(sent) == 1 and not bf.CONTINUE_N, "continue_max 0: not continued")
-        bf.CONTINUE_MAX = bf.CONTINUE_MAX_DEFAULT
+        state.CONTINUE_MAX = bf.CONTINUE_MAX_DEFAULT
         parts = [f"part {i}. " for i in range(10)]
         r, got = ask([(p, "length") for p in parts] + ["never"])
         chk(len(sent) == 7 and got == "".join(parts[:7]) and toks(r) == 70 and bf.CONTINUE_N == {"hard": 6}, f"the default: six continuations: {len(sent)}")
@@ -164,26 +164,26 @@ def selftest_continue():
                 self.rep = rep
             def route(self, body, rec):
                 return body, self.rep
-        bf.FORK = _Fork(reply("half", "length"))
+        state.FORK = _Fork(reply("half", "length"))
         r, got = ask(["never"])
         chk(len(sent) == 0 and got == "half" and not bf.CONTINUE_N, "a fork's replayed reply is not continued")
-        bf.FORK = _Fork(None)
+        state.FORK = _Fork(None)
         r, got = ask([("half", "length"), (" done", "stop")])
         chk(len(sent) == 2 and got == "half done", "a fork's live request is continued")
-        bf.FORK = None
-        bf.TUNE_RUN = True
+        state.FORK = None
+        state.TUNE_RUN = True
         r, got = ask([("half", "length"), "never"])
         chk(len(sent) == 1 and got == "half" and not bf.CONTINUE_N, "a tune trial is not continued")
-        bf.TUNE_RUN = False
+        state.TUNE_RUN = False
         bf.SIG["end"]["hard"] = 3
         r, got = ask([("half", "length"), "never"])
         chk(len(sent) == 1, "a module ended by the user is not continued")
         bf.SIG["end"].clear()
         r, got = ask([("half", "length"), "never"], response_format={"type": "json_object"})
         chk(len(sent) == 1 and got == "half" and not bf.CONTINUE_N, "a request with response_format is not continued")
-        bf.FORCE_JSON = True
+        state.FORCE_JSON = True
         r, got = ask([('{"findings": [{"cwe": "CWE-89", "li', "length"), "never"], module="sast")
-        bf.FORCE_JSON = False
+        state.FORCE_JSON = False
         chk(len(sent) == 1 and "response_format" in sent[0] and not bf.CONTINUE_N, "--force-json (sast): a cut reply is not continued")
         # 6) a continuation that fails keeps what was joined (never raises); a user's stop propagates
         with contextlib.redirect_stdout(io.StringIO()):
@@ -206,16 +206,16 @@ def selftest_continue():
                 self.evs.append(dict(kw, ev=ev))
         for bad, why in ((("x", "stop", CALLS), "tool_calls"), (("", "stop"), "empty"), (("  ", "length"), "empty"), ((None, "length"), "empty"),
                          (("64" * 300, "length"), "loop")):
-            bf.REC = _EvRec()
+            state.REC = _EvRec()
             r, got = ask([("one ", "length"), bad, "never"])
             chk(got == "one " and len(sent) == 2 and fin(r) == "length" and toks(r) == 10 and "tool_calls" not in bf.msg_of(r),
                 f"a piece {str(bad[0])[:10]!r} {bad[1]} {'calls' if len(bad) > 2 else ''} is dropped: {got!r} {len(sent)}")
-            chk([e for e in bf.REC.evs if e["ev"] == "continue_dropped"] == [{"ev": "continue_dropped", "module": "hard", "n": 1, "why": why}],
-                f"a dropped piece is a continue_dropped event ({why}): {bf.REC.evs}")
-        bf.REC = _EvRec()
+            chk([e for e in state.REC.evs if e["ev"] == "continue_dropped"] == [{"ev": "continue_dropped", "module": "hard", "n": 1, "why": why}],
+                f"a dropped piece is a continue_dropped event ({why}): {state.REC.evs}")
+        state.REC = _EvRec()
         ask([("one ", "length"), (" two", "stop")])
-        chk(not [e for e in bf.REC.evs if e["ev"] == "continue_dropped"], "a joined piece: no continue_dropped event")
-        bf.REC = recorder.NullRecorder()
+        chk(not [e for e in state.REC.evs if e["ev"] == "continue_dropped"], "a joined piece: no continue_dropped event")
+        state.REC = recorder.NullRecorder()
         # 8) a continued forced final, then the re-ask; and a continued forced final that answers is not re-asked
         BAD = "I will read one more log before answering, then call read_log on web01 and"
         GOOD = 'Final answer: {"attacker_ip": "203.0.113.77"}'
@@ -229,7 +229,7 @@ def selftest_continue():
         chk(got == 'Final: {"attacker_ip": "203.0.113.77"}' and len(sent) == 2 and not bf.FINAL_REASK_N
             and bf.FINAL_STATS["hard"] == {"forced": 1, "missed": 0, "unrecovered": 0, "kinds": []}, f"a continued forced final with an answer: no re-ask: {bf.FINAL_STATS}")
         # 9) --no-continue, settings.json (continue_setup / load_settings)
-        bf.CONTINUE = False
+        state.CONTINUE = False
         r, got = ask([("half", "length"), "never"])
         chk(len(sent) == 1 and got == "half" and not bf.CONTINUE_N, "continuation off: not continued")
         chk(bf.build_parser().parse_args(["--no-continue"]).no_continue is True and bf.build_parser().parse_args([]).no_continue is False, "--no-continue flag")
@@ -244,7 +244,7 @@ def selftest_continue():
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 got = bf.continue_setup(no, sp)
-            chk(got == (bf.CONTINUE, bf.CONTINUE_MAX), "continue_setup sets the globals")
+            chk(got == (state.CONTINUE, state.CONTINUE_MAX), "continue_setup sets the globals")
             return got, [x for x in out.getvalue().splitlines() if x.strip()]
         chk(load(None) == ((True, 6), []) and load(None, True) == ((False, 6), []), "no settings.json: on, 6, silent; --no-continue: off")
         chk(load('{"continue": false}') == ((False, 6), []), "settings.json continue false: off")
@@ -318,7 +318,7 @@ def selftest_continue():
             f"continue_setup: a fork's parent values beat settings.json and --no-continue: {g1} {g2} {g3}")
         chk(bf.SETTINGS_PATH == os.path.join(bf.HERE, "settings.json") and bf.SETTINGS_MAX_BYTES == 65536 and (bf.CONTINUE_DEFAULT, bf.CONTINUE_MAX_DEFAULT, bf.CONTINUE_MAX_LIMIT) == (True, 6, 12),
             "settings.json in the repo root, 64 KB, defaults on and 6, limit 12")
-        bf.CONTINUE, bf.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
+        state.CONTINUE, state.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
         # 10) row fields through run_modules, the report line, history.csv columns
         def step(mod):
             def fn():
@@ -343,12 +343,12 @@ def selftest_continue():
             and "continued replies" not in bf.report_md([dict(row, model="m", ctx=4096, tests="hard", error="")], []),
             f"nothing continued: continuations 0, no module field, no report line: {row}")
         src = inspect.getsource(bf.run_one)
-        chk('"continue": bool(CONTINUE), "continuations": 0' in src and {"continue", "continuations"} <= set(bf.HIST_COLS),
+        chk('"continue": bool(state.CONTINUE), "continuations": 0' in src and {"continue", "continuations"} <= set(bf.HIST_COLS),
             "run_one: every row has continue and continuations; history.csv has both columns")
         # 11) a recording: every piece its own request/response, labels '<label> continue <n>', a continue event per
         #     continuation, the next request records the joined reply, then the re-ask, a continue_error problem
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
-        recs.append(bf.REC)
+        state.REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(state.REC)
         bf._hold_start(os.path.join(d, "live", "r1.hold"))
         del sent[:]
         J1 = "first half," + " second half."
@@ -389,15 +389,15 @@ def selftest_continue():
         chk(len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 8, f"recorded run: a failed continuation is a continue_error problem: {pr}")
         chk(not bf.FINAL_REASK_DONE, "recorded run: nothing left to drop")
         # 11b) a 1 s hold before a continued reply and before a re-asked forced final: the first reply (0.5 s) records its own time
-        bf.REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
-        recs.append(bf.REC)
+        state.REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
+        recs.append(state.REC)
         hp = os.path.join(d, "live", "r2.hold")
         bf._hold_start(hp)
         bf.HOLD_MAX_S, bf.HOLD_POLL_S = 1.0, 0.1
         def held(rs, msgs):
             with open(hp, "w") as f:
                 f.write("x")
-            bf.HOLD["stuck"] = None
+            state.HOLD["stuck"] = None
             del sent[:]
             replies[:] = rs
             return bf.msg_of(bf.chat(msgs, 100))["content"]
@@ -420,35 +420,35 @@ def selftest_continue():
             and all(0.35 <= walls[i] <= 0.9 for i in (1, 3)) and not bf.FINAL_REASK_DONE,
             f"a held request: the continued (1) and the re-asked (3) first reply record their own 0.5 s: {walls} held {held_s} {out}")
         bf._hold_start(None)
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         # 12) config_fp: on (the default) hashes exactly as before the setting existed; off is a variant
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
         plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}
         remote = {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]}
         src = inspect.getsource(bf.config_fp)
-        a, b = src.index("    if not CONTINUE"), src.index("    return _fp(d)")
+        a, b = src.index("    if not state.CONTINUE"), src.index("    return _fp(d)")
         ns = {}
         exec(src[:a] + src[b:], vars(bf), ns)
         old_fp = ns["config_fp"]
         on = [bf.config_fp(cfg, e, 4096) for e in (plain, remote)]
         chk("CONTINUE" not in src[:a] + src[b:] and on == [old_fp(cfg, e, 4096) for e in (plain, remote)], "config_fp: continuation on adds no key")
-        bf.CONTINUE = False
+        state.CONTINUE = False
         off = [bf.config_fp(cfg, e, 4096) for e in (plain, remote)]
-        bf.CONTINUE = True
+        state.CONTINUE = True
         chk(off[0] != on[0] and off[1] != on[1] and [bf.config_fp(cfg, e, 4096) for e in (plain, remote)] == on, "config_fp: continuation off is a variant")
-        bf.CONTINUE_MAX = 0
+        state.CONTINUE_MAX = 0
         zero = [bf.config_fp(cfg, e, 4096) for e in (plain, remote)]
-        bf.CONTINUE_MAX = 3
+        state.CONTINUE_MAX = 3
         three = [bf.config_fp(cfg, e, 4096) for e in (plain, remote)]
-        bf.CONTINUE_MAX = bf.CONTINUE_MAX_DEFAULT
+        state.CONTINUE_MAX = bf.CONTINUE_MAX_DEFAULT
         chk(zero == off and three == on, "config_fp: continue_max 0 hashes as continuation off; another continue_max as on")
         # run_start settings: continue / continue_max only when not the default
         st0 = bf.run_settings(False, 1)
-        bf.CONTINUE = False
+        state.CONTINUE = False
         st1 = bf.run_settings(False, 1)
-        bf.CONTINUE, bf.CONTINUE_MAX = True, 3
+        state.CONTINUE, state.CONTINUE_MAX = True, 3
         st2 = bf.run_settings(False, 1)
-        bf.CONTINUE, bf.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
+        state.CONTINUE, state.CONTINUE_MAX = True, bf.CONTINUE_MAX_DEFAULT
         chk(not {"continue", "continue_max"} & set(st0) and st1.get("continue") is False and "continue_max" not in st1
             and st2.get("continue_max") == 3 and "continue" not in st2, f"run_settings: continue / continue_max only when not the default: {st1} {st2}")
         # 13) every module fingerprint, and the example entries' config_fp, as at _CONT_FP_BASE (develop before continuation)
@@ -475,8 +475,8 @@ def selftest_continue():
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
-        (bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.REC, bf._http_once, bf.FORK, bf.TUNE_RUN,
-         bf.KEYS.module, bf.KEYS.source, bf.FORCE_JSON, bf.HOLD_MAX_S, bf.HOLD_POLL_S) = saved
+        (state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, state.TUNE_RUN,
+         bf.KEYS.module, bf.KEYS.source, state.FORCE_JSON, bf.HOLD_MAX_S, bf.HOLD_POLL_S) = saved
         vars(bf).pop("open", None)     # (9: load_settings's open replaced for the retry check)
         bf._hold_start(None)
         bf.SIG["end"].clear()

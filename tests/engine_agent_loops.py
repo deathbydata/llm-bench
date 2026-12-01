@@ -1,6 +1,6 @@
 """Engine self-tests: tools follow-up after a look-up call, unparseable tool-call arguments (moved from bench_fit.py)."""
 import _engine
-from _engine import bf
+from _engine import bf, state
 import json
 import os
 import recorder
@@ -17,7 +17,7 @@ def selftest_tools_discovery():
     def chk(c, m):
         if not c:
             fails.append(m)
-    saved = (bf.REC, bf.http, bf.SYSTEM_PREFIX, bf.SEND_REASONING)
+    saved = (state.REC, bf.http, state.SYSTEM_PREFIX, state.SEND_REASONING)
     def rep(name, args):
         return {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
                 "name": name, "arguments": json.dumps(args)}}]}, "finish_reason": "tool_calls"}],
@@ -34,23 +34,23 @@ def selftest_tools_discovery():
         return bf.test_tools(), sent
     def first_ok(sent):     # (f): the first request of each case, byte for byte as sent before the follow-up change
         want = [json.dumps({"messages": [{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},
-                {"role": "user", "content": c[0]}], "temperature": bf.TEMPERATURE, "seed": bf.SAMPLING_SEED, "stream": False,
+                {"role": "user", "content": c[0]}], "temperature": state.TEMPERATURE, "seed": state.SAMPLING_SEED, "stream": False,
                 "max_tokens": 2048, "cache_prompt": False, "tools": bf.TOOLS, "tool_choice": "auto"}) for c in bf.TOOL_CASES]
         return [json.dumps(b) for b in sent if len(b["messages"]) == 2] == want
     d = tempfile.mkdtemp(prefix="tools-disc-selftest-")
     try:
-        bf.SYSTEM_PREFIX, bf.SEND_REASONING = "", False
-        bf.REC = recorder.NullRecorder()
+        state.SYSTEM_PREFIX, state.SEND_REASONING = "", False
+        state.REC = recorder.NullRecorder()
         r, sent = run({})                                                                   # (a)
         chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (10, 10, 0, 10),
             f"(a) all right first: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
         chk(first_ok(sent), "(f) first request bodies unchanged (all right)")
-        bf.REC = recorder.Recorder(os.path.join(d, "x.jsonl"))
-        bf.REC.run_start(stamp="s", model="m", ctx=1, tests=["tools"])
-        bf.REC.module_start("tools", len(bf.TOOL_CASES), "cases", True)
+        state.REC = recorder.Recorder(os.path.join(d, "x.jsonl"))
+        state.REC.run_start(stamp="s", model="m", ctx=1, tests=["tools"])
+        state.REC.module_start("tools", len(bf.TOOL_CASES), "cases", True)
         lh = ("list_hosts", {})
         r, sent = run({8: [lh, bf.TOOL_CASES[7][1:]], 9: [lh, bf.TOOL_CASES[8][1:]]})            # (b)
-        bf.REC.f.close()
+        state.REC.f.close()
         chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (8, 10, 2, 12),
             f"(b) discovery then right: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
         chk(first_ok(sent), "(f) first request bodies unchanged (discovery run)")
@@ -64,7 +64,7 @@ def selftest_tools_discovery():
         sc = {e["label"]: [c["id"] for c in e["checks"]] for e in evs if e["ev"] == "score"}
         chk(len(sc) == 10 and "reached" in sc.get("tools 8", []) and "reached" in sc.get("tools 9", [])
             and all("reached" not in v for k, v in sc.items() if k not in ("tools 8", "tools 9")), f"(b) 'reached' check only on follow-up cases: {sc}")
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
         r, sent = run({7: [lh, ("search_logs", {"host": "web01", "pattern": "nope"})]})      # (c)
         chk((r.get("tools_ok"), r.get("tools_reached"), r.get("tools_discovery"), len(sent)) == (9, 9, 1, 11),
             f"(c) discovery then wrong: {r.get('tools_ok')}/{r.get('tools_reached')}/{r.get('tools_discovery')}, {len(sent)} requests")
@@ -92,7 +92,7 @@ def selftest_tools_discovery():
             "(g) the second follow-up's history carries the call the model just made, not the first again")
         chk(all(h in bf.MockTools().data for h in ("web01", "db01", "ws-fin-03")), "mock scenario has every tools-case host")
     finally:
-        bf.REC, bf.http, bf.SYSTEM_PREFIX, bf.SEND_REASONING = saved
+        state.REC, bf.http, state.SYSTEM_PREFIX, state.SEND_REASONING = saved
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
@@ -101,7 +101,7 @@ def _drive_bad_args(loop, raw):
     is one tool call with arguments `raw` (None: valid arguments), the second a valid call, the third a final answer.
     No port and no target (scan/scanplus get a fake Target and tools).  Returns (requests sent, loop result, replies)."""
     import contextlib, io, shutil, tempfile
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once)
+    saved = (state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once)
     name, good = {"agent": ("list_hosts", {}), "hard": ("list_hosts", {}), "scan": ("http_get", {"path": "/"}),
                   "scanplus": ("http_request", {"path": "/"})}[loop]
     sent, given = [], []
@@ -140,7 +140,7 @@ def _drive_bad_args(loop, raw):
     msaved = {k: getattr(mod, k) for k in fakes} if mod else {}
     d = tempfile.mkdtemp(prefix="badargs-selftest-")
     try:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
         bf._http_once = stub
         for k in msaved:
             setattr(mod, k, fakes[k])
@@ -154,7 +154,7 @@ def _drive_bad_args(loop, raw):
             else:
                 out = scanplus_test._one_pass({}, 16384, 1, fchat, bf.msg_of, bf.parse_args, 8, None, True)[0]
     finally:
-        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once = saved
+        state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.REC, bf.RESULTS, state.SEND_REASONING, bf._http_once = saved
         for k, v in msaved.items():
             setattr(mod, k, v)
         shutil.rmtree(d, ignore_errors=True)
