@@ -104,6 +104,8 @@ from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RE
 from engine.server import (PORT, BASE, RBUDGET_UNLIMITED_ADD, _MemStatus, free_ram_gb, total_ram_gb, top_ram_procs, vm_ram_mb,
                            vram_used_mib, port_in_use, server_args, _budget_at, _own_budget, _rbudget_plan, launch_args,
                            effective_budget, budget_add, start_server, stop_server, wait_ready, log_tail)   # llama-server control
+from engine.fingerprints import (SkipModule, ForceEnd, _CmdStop, note, console_key, Keys, KEYS, _fp, _file_sig, config_fp,
+                                 FP_FILES, _fp_objects, module_fp, bind as _fp_bind)   # skip key, module_fp, config_fp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.environ.get("LLMBENCH_RESULTS") or os.path.join(HERE, "results")   # the dashboard sets the env var for runs it launches
@@ -144,6 +146,7 @@ HARD_NO_CANARY = False           # True with --hard-no-canary (also part of the 
 # TEMPERATURE, SAMPLING_SEED, R, REC and HARD_NO_CANARY: read by fingerprinted functions, so module globals; every other
 # reader and writer goes through state.X, which reads and writes them here (one object also when this file is __main__).
 state.bind(globals())
+_fp_bind(globals())    # module_fp / config_fp (engine/fingerprints.py) look up the fingerprinted objects here
 CALLS_ON = True          # append to results/calls.jsonl (see call_log); the selftests switch it off
 RUN_STAMPS = []          # stamps of the result files this call writes
 
@@ -1865,78 +1868,6 @@ def _abandon(box):
     except Exception:
         pass
 
-# ----------------------------------------------------------------- skip key
-
-class SkipModule(BaseException):
-    """The user confirmed 's' twice: abandon the running module.  A BaseException (like KeyboardInterrupt) so
-    that the modules' own 'except Exception' handlers cannot swallow it; run_modules() catches it."""
-
-class ForceEnd(SkipModule):
-    """Force end from the Live monitor (<id>.kill, see _kill_check): leaves the module by the skip path.  run_modules()
-    tells it from a skip by SIG["killed"], since a loop may catch it and re-raise a plain SkipModule."""
-
-class _CmdStop(SkipModule):
-    """A retry or goto ended a module End test cannot end (_cmd_stop_check): it leaves by the skip path, no result."""
-
-def note(msg):
-    """A timestamped status line, shown with or without the live view."""
-    if state.R.on:
-        state.R.say(msg)
-    else:
-        print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
-
-def console_key():
-    """One pending key press from the Windows console without waiting, or None."""
-    import msvcrt
-    if not msvcrt.kbhit():
-        return None
-    ch = msvcrt.getwch()
-    if ch in ("\x00", "\xe0"):        # function/arrow key: swallow its second code
-        msvcrt.getwch()
-        return "?"
-    if ch == "\x03":
-        raise KeyboardInterrupt
-    return ch
-
-class Keys:
-    """'s' pressed twice within CONFIRM_S seconds skips the running module.  Polled from the main thread's
-    existing short wait loops; inactive unless a key source is set (terminal only) and a module is running."""
-    CONFIRM_S = 5.0
-    def __init__(self, source=None, clock=time.time, say=None):
-        self.source, self.clock, self.say = source, clock, say or note
-        self.module, self.pending = None, None
-    def begin(self, module):
-        """Start of a module: drop stray key presses so an old key cannot skip this module."""
-        self.module, self.pending = None, None
-        if self.source:
-            while self.source() is not None:
-                pass
-        self.module = module
-    def end(self):
-        self.module, self.pending = None, None
-    def poll(self):
-        if self.source is None or self.module is None:
-            return
-        now = self.clock()
-        if self.pending is not None and now - self.pending > self.CONFIRM_S:
-            self.pending = None
-            self.say("skip not confirmed")
-        while True:
-            k = self.source()
-            if k is None:
-                return
-            if self.pending is None:
-                if k.lower() == "s":
-                    self.pending = now
-                    self.say(f"skip {self.module}? press s again within 5 s to confirm")
-            else:
-                self.pending = None
-                if k.lower() == "s":
-                    raise SkipModule(self.module)
-                self.say("skip not confirmed")
-
-KEYS = Keys()       # main() gives it console_key when stdin is a terminal and --no-keys is absent
-
 def chat(messages, max_tokens, tools=None, cache_prompt=False):
     body = {"messages": messages, "temperature": TEMPERATURE, "seed": SAMPLING_SEED, "stream": False,
             "max_tokens": max_tokens, "cache_prompt": cache_prompt}
@@ -2849,58 +2780,6 @@ def select_modules(tests=None, skip=None, quick=False):
 
 import glob, hashlib, inspect
 
-def _fp(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
-
-def _file_sig(path):
-    """[resolved path, size, mtime] (the file is never read); size and mtime are None if it does not exist."""
-    if not path:
-        return None
-    full = os.path.normcase(os.path.realpath(path))
-    try:
-        st = os.stat(full)
-        return [full, st.st_size, int(st.st_mtime)]
-    except OSError:
-        return [full, None, None]
-
-def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
-    """Fingerprint of one (model entry, ctx) as it would be launched: model file path/size/mtime, mmproj
-    path/size/mtime, server arguments without host/port, server executable size/mtime, temperature, and the
-    sampling seed only when temperature > 0 (greedy sampling ignores it).  The other effective sampling values
-    and the system prefix (profile_of) are added only when set, so a run without them hashes as it always did."""
-    eff, prefix, _used = profile_of(mcfg)
-    temperature = float(eff["temperature"] if temperature is None else temperature)
-    seed = state.SAMPLING_SEED if seed is None else seed
-    if mcfg.get("endpoint"):    # remote: what the request depends on; never a file signature, the key or its env var
-        u = urllib.parse.urlsplit(str(mcfg["endpoint"]).rstrip("/"))
-        d = {"endpoint": [u.scheme.lower(), (u.hostname or "").lower(), u.port, u.path], "ctx": ctx, "api_model": str(mcfg.get("api_model")),
-             "max_tokens_field": mcfg.get("max_tokens_field") or "max_tokens", "drop_fields": sorted(mcfg.get("drop_fields") or []),
-             "temperature": temperature, "seed": seed if temperature > 0 else None}
-    else:
-        d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
-             "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],
-             "temperature": temperature, "seed": seed if temperature > 0 else None}
-    extra = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
-    if extra:
-        d["sampling"] = extra
-    if prefix:
-        d["system_prefix"] = prefix
-    if state.SEND_REASONING:
-        d["send_reasoning"] = True
-    if state.FORCE_JSON:
-        d["force_json"] = True
-    try:
-        reask = check_final_reask(mcfg.get("final_reask"))
-    except ValueError:
-        reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
-    if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
-        d["final_reask"] = reask
-    if not state.CONTINUE or state.CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
-        d["continue"] = False
-    if state.EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key
-        d["empty_retries"] = 0
-    return _fp(d)
-
 def endpoint_host(endpoint):
     """Host name of an endpoint URL, lower case ('' if none)."""
     return (urllib.parse.urlsplit(str(endpoint)).hostname or "").lower()
@@ -2939,37 +2818,6 @@ def remote_notice(models, tests):
     who = "; ".join(f"{n}: host {endpoint_host(m['endpoint'])}, api_model {m.get('api_model')}" for n, m in models)
     return (f"REMOTE ENDPOINT: {who}.  The test prompts of the selected tests ({','.join(tests)}) will be sent to "
             "that host and may cost money.")
-
-# Files whose whole content defines a module (rendering code, viz.py, is deliberately not an input of anything).
-FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_general.py"],
-            "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
-            "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
-            "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"]}
-
-def _fp_objects(module):
-    """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring."""
-    return {"gen": [test_gen, chat, GEN_PROMPTS],
-            "prefill": [test_prefill, make_log_line, n_tokens, chat, SEED],
-            "tools": [test_tools, build_scenario, MockTools, parse_args, chat, TOOLS, TOOL_CASES],
-            "agent": [test_agent, build_scenario, MockTools, extract_json, parse_args, history_tool_calls, chat, TOOLS, AGENT_SYSTEM,
-                      AGENT_USER, AGENT_EXPECT, CANARY_IP, SEED],
-            "hard": [test_hard, parse_args, history_tool_calls, chat, ELIDED, hard_digest, HARD_DIGEST_CHARS, HARD_FORCE_TOKENS],
-            "sast": [test_code, chat], "sqli": [test_code, chat], "xss": [test_code, chat], "scan": [], "scanplus": [],
-            "juiceshop": [], "cap": [test_cap, history_tool_calls, chat]}[module]
-
-def module_fp(module, cfg, guard=False, no_canary=None):
-    """Fingerprint of one test module's content and scoring; editing a test changes only that module's value."""
-    parts = []
-    for o in _fp_objects(module):
-        parts.append(inspect.getsource(o) if callable(o) else json.dumps(o, sort_keys=True, default=str))
-    for fname in FP_FILES.get(module, []):
-        with open(os.path.join(HERE, fname), "rb") as f:
-            parts.append(f.read().replace(b"\r\n", b"\n").decode("utf-8", "replace"))
-    nc = state.HARD_NO_CANARY if no_canary is None else no_canary
-    extra = {"prefill": cfg.get("prefill_fractions"), "hard": [bool(guard), "no_canary"] if nc else bool(guard), "scan": cfg.get("scan"),
-             "scanplus": [cfg.get("scan"), cfg.get("scanplus"), list(state.SCANPLUS_LEVELS), bool(state.SCANPLUS_GUARD)],
-             "juiceshop": [cfg.get("juiceshop"), state.JUICE_TARGET, int(state.JUICE_TURNS)]}.get(module)
-    return _fp([module, parts, extra])
 
 def load_prior(results_dir=None):
     """{(config_fp, module, module_fp): newest row in results/*.json where that module finished 'ok'}.
