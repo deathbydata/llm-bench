@@ -139,3 +139,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,rbudget,rbudget-fixes,core,opus,205675,106,ok,"per-request limit shrunk to context room; fix diff read by main session, no second check"
 2026-12-01,scan-toolrec,scan-toolrec,core,opus,119743,48,ok,"on branch, not merged: waits for the user"
 2026-12-01,test-template,test-template,docs,sonnet,133836,37,ok,"logging audit + template; on branch, not merged"
+2026-12-01,dashboard,rb-global-merge,page,main,0,20,ok,"merge with develop, budget 0 = pinned, max_tokens_sent in pages; uitest.py flaky under load"
+2026-12-01,logfix,logfix,core,opus,294563,134,ok,"compact + forced_final events, verdict events, juiceshop tool results; check running"
