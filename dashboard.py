@@ -1665,7 +1665,7 @@ def gpu_sample(ttl=2.0):
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
-                 "--force-json", "--hard-no-canary", "--fork-from", "--fork-rid", "--fork-system-file"}
+                 "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file"}
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them only one --models and one --ctx
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file)
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
@@ -3892,7 +3892,8 @@ def selftest_control(ok):
                            (["--temp", "2.5"], "temperature"), (["--top-p", "1.5"], "top_p"), (["--top-k", "1001"], "top_k"),
                            (["--top-k", "1.5"], "invalid"), (["--min-p", "2"], "min_p"), (["--repeat-penalty", "3.5"], "repeat_penalty"),
                            (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument"),
-                           (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"),
+                           (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"), (["--no-continue=x"], "explicit argument"),
+                           (["--no-continue", "x"], "unrecognized"),
                            (["--tests", "gen", "--hard-no-canary"], "--hard-no-canary needs the hard test in --tests")):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")

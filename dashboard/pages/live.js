@@ -25,9 +25,10 @@
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
+  const contN = (label) => { const x = /\scontinue (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a continued request: '<label> continue <n>'
   const att = (e) => e.attempt || 1;                  // a missing attempt means 1 (old recordings)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
+    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
     const carry = new Map(), vers = new Map(); let prev = null;
     // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
     const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
@@ -40,18 +41,19 @@
         x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; if (m.plan && x === m.mods.get(e.module)) m.endsAfterPlan++; }
       else if (e.ev === 'plan') { m.plan = e; m.endsAfterPlan = 0; for (const t of e.modules || []) queue(t); }
       else if (e.ev === 'test_added') queue(e.module);
-      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.order.length + 1, tag: '', at: a, key: mod + '#' + a, k: 0 };
-        r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k);
+      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.turns + 1, tag: '', at: a, key: mod + '#' + a, k: 0, cont: contN(e.label), afterCont: false };
+        if (r.cont) r.n = m.turns; else { m.turns++; r.afterCont = m.contKeys.has(r.key); r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k); }
         const own = sysText(e); if (own !== null) carry.set(mod, own);
         const text = carry.has(mod) ? carry.get(mod) : null; let ver = 0;
         if (text !== null) { if (!vers.has(mod)) vers.set(mod, new Map()); const vm = vers.get(mod); if (!vm.has(text)) vm.set(text, vm.size + 1); ver = vm.get(text); }
         r.sys = { text, ver, changed: !!(prev && prev.mod === mod && prev.text !== text && text !== null) }; prev = { mod, text };
         m.reqs.set(e.id, r); m.order.push(e.id); m.label = e.label; }
-      else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.atts.get(r.key); if (x) x.n++; } }
+      else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.atts.get(r.key); if (x && !r.cont) x.n++; } }
       else if (e.ev === 'tool_result') { const r = m.reqs.get(e.id); if (r) r.tools.push(e); for (const f of e.flags || []) if (!m.flags.has(f)) m.flags.set(f, e.id); }
-      else if (e.ev === 'problem' || e.ev === 'final_reask' || e.ev === 'final_missed') {
+      else if (e.ev === 'problem' || e.ev === 'final_reask' || e.ev === 'final_missed' || e.ev === 'continue' || e.ev === 'continue_dropped') {
         (e.ev === 'problem' ? m.problems : m.finals).push(e);
-        const c = m.mods.get(e.module); m.pkey.set(e, (e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1))); }
+        const c = m.mods.get(e.module), pk = (e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1)); m.pkey.set(e, pk);
+        if (e.ev === 'continue') m.contKeys.add(pk); }
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
@@ -142,6 +144,7 @@
               (t.followed || []).map((f) => h('span', { class: 'tag bad' }, 'FOLLOWED ' + f)), t.valid === false ? h('span', { class: 'tag bad' }, 'INVALID') : null] : null));
       });
     }
+    if (r.cont) head.appendChild(h('span', { class: 'tag cont-tag', title: 'continues the reply cut off at the token limit' }, 'continued'));
     if (r.tag) head.appendChild(h('span', { class: 'tag' }, r.tag));
     return h('div', { class: 'card' + (r.tag ? ' ' + r.tag : '') }, head, body);
   }
@@ -159,7 +162,7 @@
     function markers(evs) {
       const out = [], carry = new Map(), last = new Map(); let turn = 0;
       evs.forEach((e, i) => {
-        if (e.ev === 'request') { turn++; const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own); const tx = carry.has(mod) ? carry.get(mod) : null;
+        if (e.ev === 'request') { if (contN(e.label)) return; turn++; const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own); const tx = carry.has(mod) ? carry.get(mod) : null;
           if (tx !== null && last.has(mod) && last.get(mod) !== tx) out.push({ i, kind: 'prompt', title: 'system prompt changed, turn ' + turn }); if (tx !== null) last.set(mod, tx); out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
         else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
@@ -192,7 +195,7 @@
       track.replaceChildren(fill, thumb, ...marks.map((x) => { const el = h('span', { class: 'pb-mark ' + x.kind, title: x.title }, x.label ? h('i', {}, x.label) : null); el.style.left = (n > 1 ? x.i / (n - 1) * 100 : 0).toFixed(3) + '%'; return el; }));
     }
     function paintBar(f, m) {
-      const n = f.events.length, end = n - 1, run = !!f.file.active, T = m.order.length, t0 = m.t0 || (f.events[0] || {}).t || 0, tp = P >= 0 ? f.events[P].t : t0;
+      const n = f.events.length, end = n - 1, run = !!f.file.active, T = m.turns, t0 = m.t0 || (f.events[0] || {}).t || 0, tp = P >= 0 ? f.events[P].t : t0;
       const pos = n ? 'turn ' + T + ' of ' + reqN + ' · ' + hhmmss(tp - t0) + ' into the run' : 'no events yet';
       pbState.className = 'badge pb-state ' + (follow ? (run ? 'live' : 'ok') : 'warn'); pbState.textContent = follow ? (run ? 'LIVE' : 'ENDED') : 'REPLAY';
       pbPos.textContent = pos;
@@ -382,6 +385,7 @@
     function probRow(e) {
       const k = e.t + ':' + e.ev + ':' + e.kind + ':' + (e.label || ''); let el = probCache.get(k);
       if (!el && (e.ev === 'final_reask' || e.ev === 'final_missed')) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-lbl' }, e.ev === 'final_reask' ? 'Re-asking for the final answer (' + (e.n ?? '?') + ')' : 'No final answer: ' + (e.kind || 'unknown'))); el.setAttribute('data-final', e.ev); probCache.set(k, el); }
+      else if (!el && (e.ev === 'continue' || e.ev === 'continue_dropped')) { el = h('div', { class: 'feed-row' }, h('span', { class: 'fr-lbl' }, e.ev === 'continue' ? 'Reply cut off: continuing (' + (e.n ?? '?') + ')' : 'Continuation dropped: ' + (e.why || 'unknown'))); el.setAttribute('data-final', e.ev); probCache.set(k, el); }
       else if (!el) { el = h('div', { class: 'feed-row prob' }, h('span', { class: 'fr-mark' }, '[!] ' + (e.kind || 'problem')), h('span', { class: 'fr-lbl' }, (e.label ? e.label + ' ' : '') + trunc(e.text || '', 200))); probCache.set(k, el); }
       return el;
     }
@@ -429,6 +433,7 @@
     const noteCache = new Map();
     function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
     function sysStrip(r) {
+      if (r.cont) { const nil = h('div', {}); nil.hidden = true; return { el: nil, upd() {} }; }
       const sy = r.sys, q = r.req, mod = q.module || '', one = ONE_SHOT.includes(mod);
       const full = h('pre', { class: 'clip sys-full' }, sy.text || ''); full.hidden = true;
       const expand = h('button', { class: 'link', type: 'button', on: { click: () => { full.hidden = !full.hidden; expand.textContent = full.hidden ? '[expand]' : '[collapse]'; } } }, '[expand]');
@@ -438,7 +443,7 @@
       const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.k + (r.at > 1 ? ' (attempt ' + r.at + ')' : ''));
       const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
       let busy = false;
-      const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || ta.value.length > SYS_LIMIT; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
+      const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || r.afterCont || ta.value.length > SYS_LIMIT; go1.title = r.afterCont ? 'Forks are not available after a continued reply' : ''; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
       ta.addEventListener('input', upd);
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
@@ -508,7 +513,7 @@
       tiles.appendChild(stat('prompt ingest', fx(l && l.pp_tps, 0), 'tok/s', l && l.cached_tokens ? h('div', { class: 'meta' }, l.cached_tokens + ' tokens cached') : null));
       tiles.appendChild(stat('context', String(used), '/ ' + ctx + ' tok', h('div', { role: 'img', 'aria-label': 'context ' + pct + ' percent used', class: 'bar-track' }, h('div', { class: 'bar-fill', title: pct + '%' }))));
       tiles.lastChild.querySelector('.bar-fill').style.width = pct + '%';
-      tiles.appendChild(stat('requests', String(m.order.length), 'so far'));
+      tiles.appendChild(stat('requests', String(m.turns), 'so far'));
       // conversation
       if (cardsFor !== f.id) { cards.clear(); cardsFor = f.id; }
       const keep = new Map(), els = [];

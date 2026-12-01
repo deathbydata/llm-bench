@@ -91,7 +91,7 @@
       let pos = 0, tot = 0; m.reqs.forEach((r, k) => { if (r.req.module === q.module && att(r.req) === att(q)) { tot++; if (k <= i) pos++; } });      // request k of N inside this attempt
       // header
       body.appendChild(h('div', { class: 'hero' }, h('div', {}, h('div', { class: 'label' }, (m.start ? m.start.model + ' ctx ' + m.start.ctx : feed.id) + '  /  ' + q.module + '  /  request ' + pos + ' of ' + tot + (att(q) > 1 ? ' (attempt ' + att(q) + ')' : '')),
-        h('h1', {}, q.label)),
+        h('h1', {}, q.label, / continue \d+$/.test(q.label || '') ? [' ', h('span', { class: 'tag', title: 'continues the reply cut off at the token limit' }, 'continued')] : null)),
         h('div', { class: 'row' },
           h('button', { class: 'btn', type: 'button', disabled: i === 0, on: { click: () => select(m.reqs[i - 1].req.id) } }, 'Previous'),
           h('button', { class: 'btn primary', type: 'button', disabled: i === m.reqs.length - 1, on: { click: () => select(m.reqs[i + 1].req.id) } }, 'Next request'))));

@@ -75,7 +75,7 @@
       ['--send-reasoning', 'Send earlier reasoning back'], ['--no-record', 'Do not record results']].map(([flag, label]) => [flag, label, h('input', { type: 'checkbox', id: 'sw' + flag.slice(2) })]);
     const numIn = [['--repeat', 'repeat', 1], ['--seed-offset', 'seed offset', 0]].map(([flag, label, min]) => [flag, label, h('input', { type: 'number', min, step: 1, 'aria-label': label })]);
     const levelsIn = h('input', { type: 'text', size: 6, placeholder: '1,2,3', 'aria-label': 'scanplus levels' });
-    const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' });
+    const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' }), noCont = h('input', { type: 'checkbox', id: 'nocontinue' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
     const remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
     const allowBox = h('input', { type: 'checkbox', id: 'allowremote' }), consentBox = h('div', { class: 'note' }, remoteNotice, h('label', { class: 'inline', for: 'allowremote' }, allowBox, ' I confirm: send to this hosted endpoint'));
@@ -126,6 +126,7 @@
       }
       if (document.activeElement !== noProf) noProf.checked = off;
       if (document.activeElement !== forceJson) forceJson.checked = args.includes('--force-json');
+      if (document.activeElement !== noCont) noCont.checked = args.includes('--no-continue');
       const tv = flagValue(args, '--tests'), noHard = tv !== '' && !tv.split(',').includes('hard');
       if (noHard && args.includes('--hard-no-canary')) cmd.value = toCmd(setFlag(args, '--hard-no-canary', false));
       hardNoCan.disabled = noHard; if (document.activeElement !== hardNoCan) hardNoCan.checked = !noHard && args.includes('--hard-no-canary');
@@ -145,6 +146,7 @@
       profPrefix.hidden = off || !px;
     }
     for (const [flag, el] of pIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
+    noCont.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-continue', noCont.checked)); refreshButtons(); });
     forceJson.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--force-json', forceJson.checked)); refreshButtons(); });
     hardNoCan.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--hard-no-canary', hardNoCan.checked)); refreshButtons(); });
     for (const [flag, , el] of sw) el.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.checked)); refreshButtons(); });
@@ -247,7 +249,8 @@
           h('label', { class: 'inline', for: 'noprofile' }, noProf, ' run without model profile')),
         h('div', { class: 'params' },
           h('label', { class: 'inline', for: 'forcejson', title: 'sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration' }, forceJson, ' Force JSON answers (--force-json)'),
-          h('label', { class: 'inline', for: 'hardnocanary', title: 'needs the hard test' }, hardNoCan, ' Hard test without canaries (--hard-no-canary)')),
+          h('label', { class: 'inline', for: 'hardnocanary', title: 'needs the hard test' }, hardNoCan, ' Hard test without canaries (--hard-no-canary)'),
+          h('label', { class: 'inline', for: 'nocontinue', title: 'The global default (on) is set on the Settings page; this ticks it off for this run only' }, noCont, ' Do not continue cut-off replies (this run only) (--no-continue)')),
         h('div', { class: 'params' }, sw.map(([flag, label, el]) => h('label', { class: 'inline', for: el.id, title: flag }, el, ' ' + label + ' (' + flag + ')')),
           numIn.map(([flag, label, el]) => h('label', { title: flag }, label + ' (' + flag + ')', el)),
           h('label', { title: '--scanplus-levels; needs the scanplus test' }, 'scanplus levels (--scanplus-levels)', levelsIn)),
