@@ -309,8 +309,30 @@
     const rcHard = rcBtn('Hard stop', 'End the whole run now', 'danger', () => hardStop()), rcWhy = h('span', { class: 'rc-hint hs-why' });
     rcHard.hidden = true; rcWhy.hidden = true; dat(rcHard, 'cmd', 'hard-stop');
     const hardKind = () => { const i = rcInfo.v; return !i || !i.control ? '' : i.queue && i.queue.running ? 'queue' : i.active ? 'launch' : 'terminal'; };
+    // what the stop would end, from the queue's running item (/api/queue: args) or the active call (/api/calls: start.argv); null while unknown
+    const argVal = (a, f) => { const i = a.indexOf(f); if (i >= 0 && i + 1 < a.length) return String(a[i + 1]); const p = a.find((x) => String(x).startsWith(f + '=')); return p ? String(p).slice(f.length + 1) : ''; };
+    function hardTarget(kind) {
+      const t = rcInfo.tgt; if (!t || t.kind !== kind || !Array.isArray(t.args)) return null;
+      const list = (f) => argVal(t.args, f).split(',').map((x) => x.trim()).filter(Boolean);
+      return { models: list('--models'), ctx: list('--ctx'), tests: list('--tests') };
+    }
+    const hardText = (g) => g ? [g.models.join(', '), g.ctx.length ? 'at ' + g.ctx.join(', ') : '', g.tests.length ? '(' + g.tests.join(', ') + ')' : ''].filter(Boolean).join(' ') : '';
+    function hardMismatch(kind) {     // true only when the thing to stop is known and is not the recording on screen
+      const g = hardTarget(kind), rs = rcF && rcF.events.find((e) => e.ev === 'run_start'); if (!g || !rs) return false;
+      if (g.models.length && rs.model != null && !g.models.includes(String(rs.model))) return true;
+      return !!(g.ctx.length && rs.ctx != null && !g.ctx.includes(String(rs.ctx)));
+    }
+    async function hardLoad() {       // best effort: a failure leaves the target unknown, and the stop works as before
+      rcInfo.tgt = null; const i = rcInfo.v, k = hardKind();
+      try {
+        if (k === 'queue') { const r = await B.ctl.api('/api/queue'); const it = r.ok && (r.j.items || []).find((x) => x.id === i.queue.running); if (it && Array.isArray(it.args)) rcInfo.tgt = { kind: k, args: it.args }; }
+        else if (k === 'launch') { const r = await B.ctl.api('/api/calls'); const c = r.ok && (r.j.calls || []).find((x) => x.id === i.active); if (c && c.start && Array.isArray(c.start.argv)) rcInfo.tgt = { kind: k, args: c.start.argv }; }
+      } catch (e) { /* unknown */ }
+    }
     async function hardStop() {
-      const kind = hardKind(); if (rcBusy || (kind !== 'queue' && kind !== 'launch') || !confirm('Stop the whole run now? The queue will be paused.')) return;
+      const kind = hardKind(); if (rcBusy || (kind !== 'queue' && kind !== 'launch') || hardMismatch(kind)) return;
+      const what = hardText(hardTarget(kind));
+      if (!confirm('Stop the whole run now?' + (what ? ' ' + what + '.' : kind === 'launch' && rcInfo.v.active ? ' Call ' + rcInfo.v.active + '.' : '') + (kind === 'queue' ? ' The queue will be paused.' : ''))) return;
       rcBusy = true; rcMsg.textContent = '';
       try {
         if (!B.ctl.token) await B.ctl.info();
@@ -382,16 +404,16 @@
     function paintRun(f) {
       rcF = f; const live = !!(f.file && f.file.active); rcStrip.hidden = !live; if (!live) { rcCmds.hidden = true; cmdSig = ''; return; }
       const now = Date.now();
-      if (!rcInfo.busy && now - rcInfo.t > 5000) { rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (rcF === f) paintRun(f); }); }
+      if (!rcInfo.busy && now - rcInfo.t > 5000) { rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then(async (r) => { rcInfo.v = r.ok ? r.j : null; await hardLoad(); }).catch(() => { rcInfo.v = null; rcInfo.tgt = null; }).then(() => { rcInfo.busy = false; if (rcF === f) paintRun(f); }); }
       const ok = !!(rcInfo.v && rcInfo.v.control), cur = rcCur(f), held = !!f.held, g = gate(f);
       rcHeld.hidden = !held; if (held) { let ht = 0; for (let i = f.events.length - 1; i >= 0; i--) if (f.events[i].ev === 'hold') { ht = f.events[i].t; break; } rcHeld.textContent = ht ? 'HELD ' + mmss(now / 1000 - ht) : 'HELD'; } rcHold.textContent = held ? 'Release' : 'Hold run';
       rcHold.title = held ? 'Let the held run continue' : 'Pause the run before its next request';
       rcEnd.textContent = f.ending ? 'ending ' + f.ending + '…' : 'End test';
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
-      const hk = hardKind(); rcHard.hidden = !g.show; rcHard.disabled = rcBusy || (hk !== 'queue' && hk !== 'launch');
-      rcWhy.hidden = hk !== 'terminal'; rcWhy.textContent = hk === 'terminal' ? 'this run was started outside the dashboard; it can only be ended test by test' : '';
-      rcHard.title = hk === 'terminal' ? rcWhy.textContent : !ok ? 'control is not available' : 'End the whole run now' + (hk === 'queue' ? ' (pauses the queue, then cancels the running item)' : '');
+      const hk = hardKind(), mm = hardMismatch(hk); rcHard.hidden = !g.show; rcHard.disabled = rcBusy || mm || (hk !== 'queue' && hk !== 'launch');
+      rcWhy.textContent = hk === 'terminal' ? 'this run was started outside the dashboard; it can only be ended test by test' : mm ? 'the run on screen is not the one the queue is running' : ''; rcWhy.hidden = !rcWhy.textContent;
+      rcHard.title = rcWhy.textContent ? rcWhy.textContent : !ok ? 'control is not available' : 'End the whole run now' + (hk === 'queue' ? ' (pauses the queue, then cancels the running item)' : '');
       rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
       rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored';
       const pend = lastM ? lastM.pend : new Set(), opts = ((rcInfo.v && rcInfo.v.tests) || []).filter((t) => !pend.has(t)), osig = opts.join(',');
@@ -501,7 +523,7 @@
       go('launch');
     }
     const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
-    function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
+    function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then(async (r) => { rcInfo.v = r.ok ? r.j : null; await hardLoad(); }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
     const noteCache = new Map();
     function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || '') + ':' + (e.id || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
     function sysStrip(r) {

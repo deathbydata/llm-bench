@@ -529,9 +529,12 @@ def main():
         # ---------------- hard stop and Duplicate on a live run (the control calls are stubbed in the page)
         write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
         STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };
+          window.__queue = { items: [{ id: 'q1', args: ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha,beta'] }] }; window.__calls = { calls: [{ id: 'c1', start: { argv: ['--models', 'beta', '--ctx=4096', '--tests', 'alpha'] } }] };
           window.__info = { control: true, token: 't', models: [], tests: ['alpha'], active: null, queue: { running: null }, fork_caps: [] };
           window.__stored = []; const si = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { window.__stored.push([k, v]); return si.call(this, k, v); };
           const of = window.fetch; window.fetch = (u, o) => { u = String(u);
+            if (/\/api\/queue$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__queue), { status: 200 }));
+            if (/\/api\/calls$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__calls), { status: 200 }));
             if (u.includes('/api/control/info')) return Promise.resolve(new Response(JSON.stringify(window.__info), { status: 200 }));
             if (o && o.method === 'POST' && /\/api\/control\/(queue\/(pause|cancel)|stop)$/.test(u)) { window.__posts.push(u.replace(/^.*\/api\/control\//, ''));
               const bad = window.__fail && u.endsWith(window.__fail); return Promise.resolve(new Response(JSON.stringify(bad ? { error: 'boom' } : { message: 'stopped it' }), { status: bad ? 500 : 200 })); }
@@ -544,7 +547,7 @@ def main():
         ev("window.__info = Object.assign({}, window.__info)")
         ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: a queue item enables the button, the reason is hidden")
         ev(HS + ".click()")
-        ok(until("window.__posts.length === 2 && /paused; the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause", "queue/cancel"] and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."],
+        ok(until("window.__posts.length === 2 && /paused; the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause", "queue/cancel"] and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha, beta). The queue will be paused."],
            f"hard stop: queue item is paused, then cancelled, after the confirm: {ev('window.__posts')} {ev('window.__ask')} {ev(MSG)!r}")
         ev("window.__posts = []; window.__fail = 'queue/cancel'")
         ev(HS + ".click()")
@@ -556,6 +559,25 @@ def main():
         ok(until(f"!{HS}.disabled && {HS}.title === 'End the whole run now'", 14), "hard stop: a dashboard launch keeps the button enabled")
         ev(HS + ".click()")
         ok(until("window.__posts.length === 1 && /stopped it/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["stop"], f"hard stop: a dashboard launch is ended with stop: {ev('window.__posts')}")
+        ev("window.__ask = []; window.__info.active = 'c1'; window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
+        ev("window.__posts = []; window.__calls.calls[0].start.argv = ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha']")
+        ok(until(f"!{HS}.disabled", 14), "hard stop: a dashboard launch on the same model and ctx stays enabled")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha)."], f"hard stop: the launch confirm names model, ctx and tests: {ev('window.__ask')}")
+        # the queue runs another model: the button is disabled with the reason, nothing is posted
+        ev("window.__posts = []; window.__ask = []; window.__info.queue.running = 'q1'; window.__queue.items[0].args = ['--models', 'other', '--ctx', '4096', '--tests', 'alpha']")
+        ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"{HS}.disabled && !document.querySelector('.hs-why').hidden && document.querySelector('.hs-why').textContent === 'the run on screen is not the one the queue is running'", 14), "hard stop: a different model disables the button with the reason")
+        ev(HS + ".click()"); time.sleep(0.5)
+        ok(ev("window.__posts") == [] and ev("window.__ask") == [], "hard stop: a disabled button posts nothing and asks nothing")
+        ev("window.__queue.items[0].args = ['--models', 'beta', '--ctx', '8192', '--tests', 'alpha']"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"{HS}.disabled && /not the one the queue is running/.test(document.querySelector('.hs-why').textContent)", 14), "hard stop: a different ctx disables the button with the reason")
+        # data missing: the queue item cannot be found, so today's behaviour holds and the confirm names only what is known
+        ev("window.__queue.items = []"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: no queue item data falls back to an enabled button")
+        ev(HS + ".click()")
+        ok(until("window.__ask.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."], f"hard stop: fallback confirm: {ev('window.__ask')}")
+        ev("window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
         ok(ev("[...document.querySelectorAll('.rc-strip .btn')].map((b) => b.textContent).filter((t) => /^(End test|Force end)/.test(t)).length") == 2, "hard stop: End test and Force end are still there")
         ev("[...document.querySelectorAll('.hero button.link')].find((b) => b.textContent === 'Duplicate').click()")
         ok(until("location.hash.includes('tab=launch')", 8), f"duplicate: opens the Launch page: {ev('location.hash')}")

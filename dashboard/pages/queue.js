@@ -51,7 +51,7 @@
 
   // one-line outcome of a result row: the per-test headline
   const SCORES = [['tools', 'tools', 'tools_ok', 'tools_total', 10], ['agent', 'agent', 'agent_score', null, 4], ['hard', 'hard', 'hard_score', 'hard_max', 10], ['scan', 'scan', 'scan_found', 'scan_total', 0],
-    ['scanplus', 'scan+', 'scanplus_found', 'scanplus_total', 0], ['juiceshop', 'juice', 'juice_solved', 'juice_total', 0]];
+    ['scanplus', 'scan+', 'scanplus_found', 'scanplus_total', 0], ['juiceshop', 'juice', 'juice_solved', 'juice_total', 0], ['cap', 'cap', 'cap_score', 'cap_total', 0]];
   function headline(r) {
     const out = [], mods = r.modules || [], n = (k) => (typeof r[k] === 'number' && isFinite(r[k]) ? r[k] : null);
     for (const [m, label, k, tk, dflt] of SCORES) {
@@ -66,7 +66,7 @@
   function stoppedIn(r) {   // the module a user stop ended, when the result row says so
     const ms = r && r.module_status;
     if (!ms || typeof ms !== 'object') return '';
-    return Object.keys(ms).find((k) => ms[k] !== 'ok' && /user|force|stop/i.test(String(ms[k]))) || '';
+    return Object.keys(ms).find((k) => ms[k] === 'cancelled' || (ms[k] !== 'ok' && /user|force|stop/i.test(String(ms[k])))) || '';
   }
 
   // opts.fill(args, label): put an argument list into the Launch command field
