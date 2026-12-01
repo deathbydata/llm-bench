@@ -2640,8 +2640,8 @@ class Control:
         if any(flags.count(f) != 1 for f in FORK_FLAGS):
             raise ValueError("--fork-from, --fork-rid and --fork-system-file go together, once each")
         other = [f for f in flags if f not in FORK_FLAGS]
-        if any(f not in ("--models", "--ctx") for f in other) or len(other) != len(set(other)):
-            raise ValueError("a fork takes its settings from the parent recording: besides the fork flags only one --models and one --ctx are allowed")
+        if any(f not in ("--models", "--ctx", "--allow-remote") for f in other) or len(other) != len(set(other)):
+            raise ValueError("a fork takes its settings from the parent recording: besides the fork flags only one --models and one --ctx (and --allow-remote for a hosted endpoint) are allowed")
         if not isinstance(ns.fork_from, str) or not LIVE_ID_RE.fullmatch(ns.fork_from):
             raise ValueError("--fork-from must be a live recording id")
         raw = ""
@@ -2672,8 +2672,10 @@ class Control:
         then launch bench_fit --fork-from (or, while the run queue blocks manual launches, add it to the front of the queue).
         Returns (http code, json); ValueError -> 400, OSError -> 500."""
         import secrets
-        if set(body) - {"recording", "rid", "system"}:
-            raise ValueError("unknown field (only recording, rid and system are accepted)")
+        if set(body) - {"recording", "rid", "system", "allow_remote"}:
+            raise ValueError("unknown field (only recording, rid, system and allow_remote are accepted)")
+        if "allow_remote" in body and body["allow_remote"] is not True:      # the user's consent for this one fork: true or absent
+            raise ValueError("allow_remote must be true or absent")
         fid, rid, text = body.get("recording"), body.get("rid"), body.get("system")
         if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid) or fid not in results.live_files():
             return 404, {"error": "no such recording"}
@@ -2714,6 +2716,8 @@ class Control:
                 pass
             raise
         args = ["--fork-from", fid, "--fork-rid", str(rid), "--fork-system-file", path, "--models", model, "--ctx", str(int(ctx))]
+        if body.get("allow_remote") is True:        # launch() refuses the flag unless the model is a hosted endpoint that needs consent
+            args.append("--allow-remote")
 
         def drop():
             try:
@@ -5077,14 +5081,15 @@ def selftest_fork(ok):
     child = os.path.join(tmp, "qchild.py")
     open(child, "w").write(QUEUE_CHILD)
     cfgp = os.path.join(tmp, "models.json")
-    json.dump({"models": {"okm": {"ctx": [4096], "path": "okm"}, "other": {"ctx": [4096], "path": "o"}}}, open(cfgp, "w"))
+    json.dump({"models": {"okm": {"ctx": [4096], "path": "okm"}, "other": {"ctx": [4096], "path": "o"},
+                          "pub": {"ctx": [4096], "endpoint": "https://api.example.com/v1", "api_model": "big-1"}}}, open(cfgp, "w"))
     qpath = os.path.join(tmp, "q", "run-queue.json")
     os.makedirs(os.path.dirname(qpath))
     res = os.path.join(tmp, "res")
     live, forks = os.path.join(res, "live"), os.path.join(res, "forks")
     os.makedirs(live)
     now = time.time()
-    for name, model, ended in (("act", "okm", False), ("done", "okm", True), ("gone", "nomodel", False)):
+    for name, model, ended in (("act", "okm", False), ("done", "okm", True), ("gone", "nomodel", False), ("rem", "pub", True)):
         evs = [{"ev": "run_start", "t": now - 5, "model": model, "ctx": 4096}, {"ev": "module_start", "t": now - 4, "module": "hard"},
                {"ev": "request", "t": now - 3, "id": 0}, {"ev": "request", "t": now - 2, "id": 3}] + ([{"ev": "run_end", "t": now - 1, "status": "ok"}] if ended else [])
         with open(os.path.join(live, name + ".jsonl"), "w") as f:
@@ -5176,6 +5181,24 @@ def selftest_fork(ok):
         ok(r.get("argv") == want + fixed and spawned == [[sys.executable, child, *want, *fixed]] and isinstance(r.get("id"), str),
            f"fork: the child is started with exactly the fork argv ({r.get('argv')} {spawned})")
         ok(wait(lambda: not ctl.active()), "fork: the child finished")
+        # a hosted endpoint: refused with the consent notice until this one fork carries allow_remote true
+        for bad in (False, 1, "true", None):
+            c, r = fk(allow_remote=bad)
+            ok(c == 400 and "allow_remote" in r["error"] and sorted(os.listdir(forks)) == files, f"fork: allow_remote {bad!r} -> 400, no file ({c} {r})")
+        c, r = fk(recording="rem")
+        ok(c == 400 and "Tick the confirmation" in r["error"] and "api.example.com" in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
+           f"fork: a hosted-endpoint recording without consent -> 400 with the notice, no file, nothing started ({c} {r})")
+        c, r = fk(allow_remote=True)
+        ok(c == 400 and "--allow-remote" in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
+           f"fork: allow_remote on a local model -> 400, no file ({c} {r})")
+        c, r = fk(recording="rem", allow_remote=True)
+        ok(c == 200 and r.get("argv", [])[:11] == ["--fork-from", "rem", "--fork-rid", "3", "--fork-system-file", os.path.join(forks, r.get("fork_file", "?")),
+                                                    "--models", "pub", "--ctx", "4096", "--allow-remote"] and len(spawned) == 2,
+           f"fork: a hosted-endpoint recording with consent starts with --allow-remote ({c} {r})")
+        ctl.stop()                                  # the test child idles for a model it does not know
+        ok(wait(lambda: not ctl.active()), "fork: the hosted-endpoint child was stopped")
+        os.remove(os.path.join(forks, r["fork_file"])) if c == 200 else None
+        del spawned[1:]
         # a 409 from the launch path removes the prompt file again
         ctl.active = lambda: True
         c, r = fk(system="busy")

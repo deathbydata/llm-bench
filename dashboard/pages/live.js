@@ -543,14 +543,18 @@
       const jumpTo = (id) => { const c = cards.get(id); if (!c) return; c.strip.openEd(); c.strip.el.scrollIntoView({ block: 'center' }); };
       const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); msg.textContent = 'copied'; } catch (e) { ta.select(); msg.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
       ta.addEventListener('input', upd);
+      // a hosted endpoint needs the user's consent for each fork: the tick box appears when the server asks for it and is cleared after every send
+      const remBox = h('input', { type: 'checkbox' }), remWrap = h('label', { class: 'rc-hint fork-remote' }, remBox, ' Send this fork to the hosted endpoint named above (it may cost money)');
+      remWrap.hidden = true;
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
         busy = true; upd(); msg.textContent = 'sending...';
         let out = [];
         try {
           if (!B.ctl.token) await B.ctl.info();
-          const x = await B.ctl.api('/api/control/fork', { recording: feedId(), rid: q.id, system: ta.value });
+          const x = await B.ctl.api('/api/control/fork', Object.assign({ recording: feedId(), rid: q.id, system: ta.value }, remBox.checked ? { allow_remote: true } : {}));
           const j = x.j || {};
+          remBox.checked = false; remWrap.hidden = !(j.error && /Tick the confirmation/.test(String(j.error)));
           if (j.error) out = [String(j.error)];
           else if (j.queued) out = ['Fork added to the front of the queue ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open the Queue')];
           else if (j.id !== undefined && x.ok) out = ['Fork started ', h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: '' }) } }, 'open the Live monitor')];
@@ -562,7 +566,7 @@
         h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
         mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
         one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
-        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', cancel, ' ', msg), why);
+        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', cancel, ' ', msg), remWrap, why);
       ed.hidden = true;
       const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
         h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
