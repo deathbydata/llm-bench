@@ -31,6 +31,7 @@ from datetime import datetime
 
 import bench_fit as bf
 import recorder
+import engine.server as srv     # llama-server start, wait, stop (engine/server.py)
 from engine.state import state
 import sast_cases
 
@@ -164,16 +165,16 @@ class Server:
         if not os.path.isfile(self.mcfg["path"]):
             raise TrialFailed("model file missing")
         t0 = time.time()
-        while bf.port_in_use() and was and time.time() - t0 < PORT_WAIT_S:
+        while srv.port_in_use() and was and time.time() - t0 < PORT_WAIT_S:
             time.sleep(0.5)
-        if bf.port_in_use():
-            raise TrialFailed(f"port {bf.PORT} already in use")
+        if srv.port_in_use():
+            raise TrialFailed(f"port {srv.PORT} already in use")
         m = dict(self.mcfg, args=with_budget(list(self.mcfg.get("args") or []), budget))
-        self.say(f"server: loading (reasoning budget {fmt_value('reasoning', budget)}), free RAM {bf.free_ram_gb()} GB")
+        self.say(f"server: loading (reasoning budget {fmt_value('reasoning', budget)}), free RAM {srv.free_ram_gb()} GB")
         self.starts += 1
-        self.proc, self.log = bf.start_server(self.cfg, m, self.ctx, self.logpath)
+        self.proc, self.log = srv.start_server(self.cfg, m, self.ctx, self.logpath)
         self.budget = budget
-        load_s, err = bf.wait_ready(self.proc, self.cfg.get("load_timeout_s", 600), self.logpath)
+        load_s, err = srv.wait_ready(self.proc, self.cfg.get("load_timeout_s", 600), self.logpath)
         if err:
             self.stop()
             raise TrialFailed(err)
@@ -182,7 +183,7 @@ class Server:
     def stop(self):
         proc, log, self.proc, self.log = self.proc, self.log, None, None
         if proc is not None or log is not None:
-            bf.stop_server(proc, log)
+            srv.stop_server(proc, log)
 
 
 def measure_once(seed):

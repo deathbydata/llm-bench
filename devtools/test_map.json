@@ -1,6 +1,8 @@
 {
   "rules": [
     {"match": "bench_fit.py", "tests": ["bench"]},
+    {"match": "engine/*.py", "tests": ["bench"]},
+    {"match": "engine/server.py", "tests": ["engine-tune"]},
     {"match": "nl2cmd.py", "tests": ["bench"]},
     {"match": "tests/engine_agent_loops.py", "tests": ["engine-agent-loops"]},
     {"match": "tests/engine_cap.py", "tests": ["engine-cap"]},

@@ -2,6 +2,7 @@
 import _engine
 import tune as tn
 import bench_fit as bf
+import engine.server as srv     # tune.py starts and stops the server through engine.server: its stubs go there
 from _engine import state
 import json
 import os
@@ -16,9 +17,10 @@ def selftest():
     def chk(c, m):
         if not c:
             fails.append(m)
-    names = ("RESULTS", "start_server", "wait_ready", "stop_server", "port_in_use", "test_tools", "test_code", "test_agent", "CALLS_ON",
-             "free_ram_gb")
+    names = ("RESULTS", "test_tools", "test_code", "test_agent", "CALLS_ON")
+    srv_names = ("start_server", "wait_ready", "stop_server", "port_in_use", "free_ram_gb")
     saved = {n: getattr(bf, n) for n in names}
+    saved_srv = {n: getattr(srv, n) for n in srv_names}
     saved_state = state.snapshot("TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC")
     d = tempfile.mkdtemp(prefix="tune-selftest-")
     try:
@@ -90,8 +92,8 @@ def selftest():
 
         def test_agent():
             return {"agent_score": scripted()[3], "agent_turns": 3}
-        bf.start_server, bf.stop_server, bf.wait_ready, bf.port_in_use = start_server, stop_server, wait_ready, lambda: False
-        bf.test_tools, bf.test_code, bf.test_agent, bf.free_ram_gb = test_tools, test_code, test_agent, lambda: 16.0
+        srv.start_server, srv.stop_server, srv.wait_ready, srv.port_in_use = start_server, stop_server, wait_ready, lambda: False
+        bf.test_tools, bf.test_code, bf.test_agent, srv.free_ram_gb = test_tools, test_code, test_agent, lambda: 16.0
 
         def run(script, model_name="m", params=tn.PARAMS, seeds=3, load_err=None):
             env.update(script=script, starts=[], stops=0, load_err=load_err, seen=[], running=None)
@@ -222,6 +224,8 @@ def selftest():
     finally:
         for n, v in saved.items():
             setattr(bf, n, v)
+        for n, v in saved_srv.items():
+            setattr(srv, n, v)
         state.restore(saved_state)
         shutil.rmtree(d, ignore_errors=True)
     return fails
