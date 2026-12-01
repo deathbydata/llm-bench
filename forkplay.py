@@ -7,6 +7,8 @@ recording ("replayed") or by the live model, decided in the request layer (bench
   single   (one-shot modules): only the request at the fork point goes live; every other one is replayed.
 In every chat request sent or recorded, the system message is the edited text.  Non-chat requests always go live.
 Continuation pieces ('<label> continue <n>') are not test requests: a continued reply is replayed joined, never continued again.
+Empty-reply retries ('<label> empty retry <n>') are not test requests either: the test request is replayed with its last
+retry's reply (then joined with its continuation pieces), never retried again.
 """
 import copy, hashlib, json, os, re, sys
 
@@ -17,13 +19,19 @@ SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss")
 SYSTEM_MAX = 20000
 _ID = re.compile(r"[A-Za-z0-9._-]+")
 # What this replayer can fork exactly (docs/contracts/fork.md); the dashboard reads it.  "fork_after_reask" is not built.
-CAPS = ("fork_after_continue",)
+CAPS = ("fork_after_continue", "fork_after_empty_retry")
 _PIECE = re.compile(r" continue \d+$")     # bench_fit._continue's label of a continuation piece: '<label> continue <n>'
+_RETRY = re.compile(r" empty retry \d+$")  # bench_fit._empty_retry's label of a retry: '<label> empty retry <n>'
 
 
 def is_piece(e):
     """True for a recorded request that is a continuation piece (not a request the test made)."""
     return isinstance(e.get("label"), str) and bool(_PIECE.search(e["label"]))
+
+
+def is_retry(e):
+    """True for a recorded request that is an empty-reply retry (not a request the test made)."""
+    return isinstance(e.get("label"), str) and bool(_RETRY.search(e["label"]))
 
 
 class ForkError(ValueError):
@@ -141,6 +149,10 @@ def load(path, rid, rec_id=None):
         of = next((e.get("id") for e in reversed(evs[:at]) if e.get("ev") == "request" and same(e) and not is_piece(e)), None)
         raise ForkError(f"request {rid} ({p.label}) is a continuation piece, not a request the test made; fork from the request it "
                         f"continued{f' (request {of})' if of is not None else ''}")
+    if is_retry(target):
+        of = next((e.get("id") for e in reversed(evs[:at]) if e.get("ev") == "request" and same(e) and not is_piece(e) and not is_retry(e)), None)
+        raise ForkError(f"request {rid} ({p.label}) is an empty-reply retry, not a request the test made; fork from the request it "
+                        f"retried{f' (request {of})' if of is not None else ''}")
     if any(e.get("ev") == "final_reask" and same(e) for e in evs[:at]):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
         raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
@@ -149,8 +161,10 @@ def load(path, rid, rec_id=None):
     # Continuation (bench_fit._continue): each piece is its own recorded request ('<label> continue <n>', after a continue
     # {module, n} event) that the test never made.  Pieces are left out of the request list and joined into the reply of
     # the test request they follow; a piece followed by a continue_dropped event (written right after that piece's reply)
-    # ends the join and is left out.
-    pieces, dropped, cur, last = {}, set(), None, None
+    # ends the join and is left out.  Empty-reply retries (bench_fit._empty_retry: '<label> empty retry <n>', after an
+    # empty_retry event) are left out too: the test request's reply is its last retry's that has one (a replacement), and
+    # its continuation pieces, which follow the retries, join onto that.
+    pieces, retries, dropped, cur, last = {}, {}, set(), None, None
     for e in evs:
         kind = e.get("ev") if isinstance(e, dict) else None
         if kind not in ("request", "continue_dropped") or not same(e):
@@ -162,9 +176,13 @@ def load(path, rid, rec_id=None):
             last = e.get("id")
             if cur is not None:
                 pieces.setdefault(cur, []).append(last)
+        elif is_retry(e):
+            last = None
+            if cur is not None:
+                retries.setdefault(cur, []).append(e.get("id"))
         else:
             cur, last = e.get("id"), None
-    mod = [e for e in reqs_all if e.get("module") == p.module and att(e) == p.attempt and not is_piece(e)]
+    mod = [e for e in reqs_all if e.get("module") == p.module and att(e) == p.attempt and not is_piece(e) and not is_retry(e)]
     p.k = next(i for i, e in enumerate(mod, 1) if e.get("id") == rid)
     p.first_system = next((m.get("content") or "" for m in (mod[0].get("new_messages") or [])
                            if isinstance(m, dict) and m.get("role") == "system"), None)     # the parent's first request, as its flags made it
@@ -182,10 +200,13 @@ def load(path, rid, rec_id=None):
         if any(len(ev.get(k) or "") >= recorder.MAX_TEXT for k in ("content", "reasoning")):
             raise ForkError(f"the reply to request {i} was clipped at the recorder's {recorder.MAX_TEXT} characters; the fork cannot be exact")
     for i in replay:
-        ev = resps.get(mod[i].get("id"))
+        ev, eid = resps.get(mod[i].get("id")), mod[i].get("id")
+        for rid_ in retries.get(mod[i].get("id"), []):   # retried empty replies: the test got the last retry's reply that came
+            if rid_ in resps:
+                ev, eid = resps[rid_], rid_
         if ev is None:
             continue        # no recorded reply (the request failed): it goes live
-        clipped(ev, mod[i].get("id"))
+        clipped(ev, eid)
         resp = rebuild(ev, i + 1, mod[i + 1] if i + 1 < len(mod) else None)
         for pid in pieces.get(mod[i].get("id"), []):     # the reply the test saw: the kept pieces joined in order
             pev = resps.get(pid)
@@ -256,9 +277,12 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
             "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat"),
             "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max"),
             "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
-            "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin")}
+            "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin"),
+            "empty_retries": (None, "settings.json empty_retries")}
 # run_settings records continue / continue_max only when not bench_fit.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
 CONTINUE_DEFAULTS = {"continue": True, "continue_max": 6}
+# run_settings records empty_retries only when not bench_fit.EMPTY_RETRIES_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.
+EMPTY_DEFAULTS = {"empty_retries": 2}
 # The thinking budget's keys (always recorded since the global budget): a.fork_rbudget, applied by bench_fit.rbudget_setup.
 RBUDGET_KEYS = ("reasoning_budget_global", "reasoning_budget", "reasoning_budget_source")
 # The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
@@ -279,7 +303,7 @@ def _cli_setting(a, key):
         return a.target_allow_public or a.target
     if key == "continue":
         return not getattr(a, "no_continue", False)
-    if key == "continue_max" or key in RBUDGET_KEYS:
+    if key == "continue_max" or key in RBUDGET_KEYS or key in EMPTY_DEFAULTS:
         return None         # no flag: settings.json only, so never a contradiction
     return getattr(a, key)
 
@@ -309,6 +333,8 @@ def take_settings(a, st, module, defaults):
             a.fork_continue = dict(getattr(a, "fork_continue", None) or {}, **{key: pv})
         elif key in RBUDGET_KEYS:      # the parent's thinking budget; none recorded = the entry's own (bench_fit main passes {})
             a.fork_rbudget = dict(getattr(a, "fork_rbudget", None) or {}, **{key: pv})
+        elif key in EMPTY_DEFAULTS:    # the parent's empty-reply retries; none recorded = settings.json decides
+            a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, **{key: pv})
         else:
             setattr(a, key, pv)
 
@@ -492,7 +518,7 @@ def selftest():
         chk(got == [1, 2, True, True, 1], f"a fork at or after a re-asked forced final is refused; before it, and in another module, allowed: {got}")
         # a parent that continued replies cut at max_tokens (bench_fit._continue: a continue event, then the piece as its own
         # request '<label> continue <n>'): pieces are not test requests; a continued reply is replayed joined
-        chk(CAPS == ("fork_after_continue",), f"CAPS: {CAPS}")
+        chk(CAPS == ("fork_after_continue", "fork_after_empty_retry"), f"CAPS: {CAPS}")
         def rp(c, fin="stop", gt=5):
             return {"choices": [{"message": {"content": c}, "finish_reason": fin}], "usage": {"prompt_tokens": 9, "completion_tokens": gt}}
         def piece(r, label, n, resp, drop=None):
