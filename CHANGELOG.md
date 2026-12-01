@@ -38,6 +38,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ### Fixed
 
 - Dashboard: slow Model performance, Leaderboard and Launch data are cached, including while a run is recording
+- Live monitor and Inspector: a reasoning block now expands in full ("Show all (N characters)", kept open across refreshes) instead of cutting after a few lines; reasoning stored at the 20,000-character recorder cap says so.
 
 ## 0.5.0 - 2026-11-30
 
