@@ -42,11 +42,47 @@ def _conv_key(messages):
     return _sig(first), _sig(messages[-1]) if messages else None
 
 
+MAX_COMPACT = 200      # changed messages listed in one compact event (the sums count all of them)
+
+
+def _text(m):
+    c = m.get("content") if isinstance(m, dict) else None
+    return c if isinstance(c, str) else "" if c is None else json.dumps(c, default=str)
+
+
+def _fsig(m):
+    """What compaction detection keeps of one sent message: role, tool_call_id, content length and hash (never the text)."""
+    c = _text(m)
+    return (m.get("role"), m.get("tool_call_id"), len(c), hash(c)) if isinstance(m, dict) else (None, None, len(c), hash(c))
+
+
+def _compaction(prev, sigs, messages):
+    """The compact event's fields when messages continue the conversation whose sent-message identities are prev and some
+    earlier tool results now carry other content (the tests elide old tool results in place: hard, scanplus, juiceshop);
+    else None.  Any other difference in the earlier messages (another role or tool_call_id, a changed non-tool message)
+    is not claimed as a compaction.  No test drops messages, so a shorter list is always a new conversation."""
+    if not prev or len(sigs) < len(prev):
+        return None
+    changed = []
+    for i, (a, b) in enumerate(zip(prev, sigs)):
+        if a == b:
+            continue
+        if a[:2] != b[:2] or b[0] != "tool":
+            return None
+        changed.append((i, a[2], b[2]))
+    if not changed:
+        return None
+    return {"changed": [{"index": i, "role": "tool", "before_len": x, "after_len": y, "content": _clip(_text(messages[i]), MAX_TEXT)}
+                        for i, x, y in changed[:MAX_COMPACT]],
+            "n_changed": len(changed), "chars_before": sum(x for _i, x, _y in changed), "chars_after": sum(y for _i, _x, y in changed)}
+
+
 class Recorder:
     def __init__(self, path, warn=lambda s: print(s, file=sys.stderr, flush=True)):
         self.path, self.warn, self.f = path, warn, None
         self.module, self.n = "", {}              # current module, request counter per module
-        self.sent = {}                            # module -> (messages in its last request, first-user identity, last-message identity)
+        self.sent = {}                            # module -> (messages in its last request, first-user identity, last-message identity,
+                                                  #            _fsig of each sent message, for compaction detection)
         self.next_label, self.last_id, self.rid = None, 0, 0
         self.attempt, self.rid_attempt = {}, {}   # module -> its attempt, request id -> its attempt (both only when >= 2; the last 256 ids)
         self._failed = self._first = False
@@ -147,7 +183,19 @@ class Recorder:
             start = 0
         elif len(messages) == prev[0]:
             start = len(messages) if key[1] == prev[2] else 0
-        self.sent[m] = (len(messages), key[0], key[1])
+        # A compaction (old tool results elided in place) is its own event, and the request still records only what is new.
+        comp = sigs = None
+        try:
+            sigs = [_fsig(x) for x in messages]
+            if prev is not None and key[0] == prev[1] and len(prev) > 3:
+                comp = _compaction(prev[3], sigs, messages)
+                if comp is not None and len(messages) == prev[0]:
+                    start = len(messages)               # the same turn sent again after a compaction: nothing new
+        except Exception:                               # detection only: the request is recorded as before
+            comp = None
+        self.sent[m] = (len(messages), key[0], key[1], sigs)
+        if comp is not None:
+            self.ev("compact", id=self.rid, module=m, **comp)
         names = [(t.get("function") or {}).get("name") for t in (tools or [])]
         self.ev("request", id=self.rid, module=m, label=label, n_messages=len(messages),
                 new_messages=[_msg(x) for x in messages[start:]], tools=names, max_tokens=max_tokens)
@@ -275,6 +323,54 @@ def selftest():
         for e in q[6:11]:
             rebuilt += e["new_messages"]
         chk([m.get("role") for m in rebuilt] == [m["role"] for m in msgs], "replaying a conversation's new_messages gives back its message list")
+        allq = [json.loads(l) for l in open(path, encoding="utf-8")]
+        cp = [e for e in allq if e["ev"] == "compact"]
+        nxt = allq[allq.index(cp[0]) + 1] if cp else {}
+        chk(len(cp) == 1 and cp[0]["id"] == q[9]["id"] and cp[0]["module"] == "agent" and nxt.get("ev") == "request" and nxt.get("id") == q[9]["id"]
+            and cp[0]["changed"] == [{"index": 3, "role": "tool", "before_len": 5, "after_len": 8, "content": "[elided]"}]
+            and (cp[0]["n_changed"], cp[0]["chars_before"], cp[0]["chars_after"]) == (1, 5, 8),
+            f"one compact event, just before the request that first carries the elided result; none for new cases, conversations or passes: {cp}")
+        # compaction: a retry of the same turn after eliding (also the last message) records nothing new; another attempt,
+        # a changed non-tool message and a new conversation are no compaction; the list is capped
+        p = os.path.join(d, "live", "compact.jsonl")
+        r = Recorder(p)
+        r.module_start("hard")
+        L = [sysm, {"role": "user", "content": "Go."}, {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+             {"role": "tool", "tool_call_id": "a", "content": "x" * 50}, {"role": "assistant", "content": "", "tool_calls": [{"id": "b"}]},
+             {"role": "tool", "tool_call_id": "b", "content": "y" * 30}]
+        r.request(L, None, 1)
+        L[3] = dict(L[3], content="[e]")
+        r.request(L, None, 1)                                   # 1: same length, an old result elided (the hard ctx-error retry)
+        L[5] = dict(L[5], content="[e]")
+        r.request(L, None, 1)                                   # 2: same length, the last message elided
+        r.request(L, None, 1)                                   # an identical retry: nothing
+        L2 = L + [{"role": "assistant", "content": "z"}]
+        L2[4] = dict(L2[4], content="changed")
+        r.request(L2, None, 1)                                  # an assistant message changed: not a compaction
+        r.module_start("hard", attempt=2)
+        r.request(L, None, 1)                                   # a new attempt: recorded in full, no compaction
+        r.module_start("scanplus")
+        big = [sysm, {"role": "user", "content": "Level 1"}]
+        for i in range(250):
+            big += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]}, {"role": "tool", "tool_call_id": f"c{i}", "content": "r" * 20}]
+        r.request(big, None, 1)
+        for x in big:
+            if x["role"] == "tool":
+                x["content"] = "[older tool result elided to save context]"
+        r.request(big + [{"role": "user", "content": "final"}], None, 1)
+        r.request([sysm, {"role": "user", "content": "Level 1"}], None, 1)      # the next pass (same first message, shorter)
+        r.f.close()
+        with open(p, encoding="utf-8") as fh:
+            q = [json.loads(l) for l in fh]
+        cps = [e for e in q if e["ev"] == "compact"]
+        rq = [(e["id"], len(e["new_messages"])) for e in q if e["ev"] == "request"]
+        chk(rq == [(1, 6), (2, 0), (3, 0), (4, 0), (5, 1), (6, 6), (7, 502), (8, 1), (9, 2)], f"after a compaction only new messages are recorded: {rq}")
+        chk([(e["id"], [(c["index"], c["before_len"], c["after_len"]) for c in e["changed"]]) for e in cps[:2]] == [(2, [(3, 50, 3)]), (3, [(5, 30, 3)])]
+            and len(cps) == 3 and cps[2]["id"] == 8 and cps[2]["module"] == "scanplus" and len(cps[2]["changed"]) == MAX_COMPACT
+            and cps[2]["n_changed"] == 250 and cps[2]["chars_before"] == 5000 and cps[2]["chars_after"] == 250 * len("[older tool result elided to save context]") and cps[2]["changed"][0]["index"] == 3
+            and cps[1].get("attempt") is None and all(e.get("attempt") is None for e in cps),
+            f"compact events: same-length retries, capped list, none for a changed assistant message, an attempt or a pass: {[(e['id'], e.get('n_changed')) for e in cps]}")
+        chk(all(len(v) == 4 and all(len(s) == 4 for s in v[3]) for v in r.sent.values()), "the recorder keeps a 4-item identity per sent message, not its text")
 
         def load(p):
             with open(p, encoding="utf-8") as fh:
