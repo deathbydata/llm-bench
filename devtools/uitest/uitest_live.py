@@ -21,6 +21,7 @@ def free_port():
 DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
+CONT = "20260107-100000_eta_4096"
 
 
 def turn(rid, module, label, t, tool=False, dt=0.5, system=None, attempt=None):
@@ -119,12 +120,29 @@ def feed_rec(res):
     return len(ev), mid
 
 
+def cont_rec(res):
+    """alpha: turn 1 cut off and continued (a 'continue 1' request), a dropped continuation, turn 2 after the continuation, one problem"""
+    t0 = time.time() - 3000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "eta", "ctx": 4096, "stamp": "s7", "tests": ["alpha"], "plans": {"alpha": [2, "turns", False]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "alpha", "total": 2, "unit": "turns", "bounded": False}]
+    ev += turn(1, "alpha", "alpha q01", t0 + 2, system="You are the alpha agent.")
+    ev.append({"t": t0 + 3, "ev": "continue", "module": "alpha", "n": 2})
+    ev += turn(2, "alpha", "alpha q01 continue 2", t0 + 3.2)
+    ev.append({"t": t0 + 4, "ev": "continue_dropped", "module": "alpha", "n": 3, "why": "no overlap"})
+    ev += turn(3, "alpha", "alpha q02", t0 + 5)
+    ev.append({"t": t0 + 6, "ev": "problem", "kind": "slow", "module": "alpha", "label": "alpha q02", "text": "turn was slow"})
+    ev.append({"t": t0 + 7, "ev": "module_end", "module": "alpha", "status": "ok", "headline": "alpha fine", "seconds": 6.0})
+    ev.append({"t": t0 + 8, "ev": "run_end", "status": "ok"})
+    write(res, CONT, ev)
+
+
 def main():
     hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
     res = os.path.join(tmp, "res"); os.makedirs(os.path.join(res, "live"))
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
+    cont_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -366,6 +384,18 @@ def main():
         ok(goto(base2 + f"/#tab=live&lf={FORK}", "document.querySelectorAll('.pipeline .chip').length === 1") and until("document.querySelector('.rc-hint') && /fork/.test(document.querySelector('.rc-hint').textContent)", 10)
            and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
         srv2.shutdown(); srv2.server_close()
+
+        # ---------------- continued replies
+        ok(goto(base + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
+        fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
+        ok(sorted(fl) == ["Continuation dropped: no overlap", "Reply cut off: continuing (2)"], f"continue: both events render as feed lines: {fl}")
+        ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1, "continue: the continue events are not problems (one problem row)")
+        ok("2 / 2 turns" in ev("document.querySelector('.feed-sec[data-test=alpha]').textContent"), "continue: the section counts turns, not continued requests")
+        tags = ev("[...document.querySelectorAll('.col-main .card')].map((c) => [c.querySelector('b').textContent, !!c.querySelector('.cont-tag')])")
+        ok(tags == [["alpha q02", False], ["alpha q01 continue 2", True], ["alpha q01", False]], f"continue: only the continued request has the continued tag: {tags}")
+        ok(ev("(() => { const e = [...document.querySelectorAll('.tiles .stat')].find((x) => /requests/.test(x.textContent)); return e ? e.querySelector('.v').textContent : ''; })()").startswith("2 "), "continue: the requests tile counts turns")
+        forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
+        ok(forks == [["Fork from turn 2", True, "Forks are not available after a continued reply"], ["Fork from turn 1", False, ""]], f"continue: fork disabled after a continued reply: {forks}")
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")

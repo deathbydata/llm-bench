@@ -154,6 +154,8 @@
     const out = [];
     if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
     if (r.force_json === true) out.push(h('span', { class: 'badge', title: 'sast, sqli and xss answers were constrained to a JSON schema' }, 'JSON'));
+    if (r.continue === false) out.push(h('span', { class: 'badge', title: 'Continuation was off for this run; not comparable with runs where it was on' }, 'NO CONTINUE'));
+    if (typeof r.continuations === 'number' && r.continuations > 0) out.push(h('span', { class: 'tag', title: r.continuations + ' replies were cut off at the token limit and continued' }, 'continued ' + r.continuations));
     if (r.hard_no_canary === true) out.push(h('span', { class: 'badge', title: 'hard test run without canaries' }, 'NO CANARY'));
     if (r.hard_approx || r.scanplus_approx) {
       const nl = String.fromCharCode(10), tl = [];

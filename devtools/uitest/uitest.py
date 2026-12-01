@@ -86,8 +86,9 @@ def main():
     old = {"time": "2026-01-01T10:00:00", "model": "m-old", "ctx": 8192, "repeat": 1, "gen_tps": 20.0, "tools_ok": 9, "error": ""}
     new = {"time": "2026-01-01T11:00:00", "model": "alpha", "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.7, "top_p": 0.8, "top_k": 20,
            "min_p": None, "repeat_penalty": None, "profile": True, "system_prefix": "You are Q.\nLine two.", "system_prefix_fp": "0123456789ab",
-           "tests": "gen", "config_fp": "abc123def456", "module_status": {"gen": "ok"}, "module_fps": {"gen": "x"}, "gen_tps": 30.0, "error": ""}
+           "tests": "gen", "config_fp": "abc123def456", "module_status": {"gen": "ok"}, "module_fps": {"gen": "x"}, "gen_tps": 30.0, "error": "", "continue": True, "continuations": 3, "gen_continuations": 3}
     plain = dict(new, time="2026-01-01T12:00:00", model="beta", top_p=None, top_k=None, profile=False, system_prefix="", system_prefix_fp="", temperature=0.0)
+    plain.update({"continue": False, "continuations": 0}); plain.pop("gen_continuations")
     json.dump({"meta": {}, "rows": [old, new, plain]}, open(os.path.join(res, "20260101-100000.json"), "w"))
     for fid, st in (("20260101-100000_alpha_4096", {"temperature": 0.7, "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": None},
                                                     "system_prefix": "You are Q.", "profile": True}),
@@ -161,6 +162,10 @@ def main():
         ev("document.querySelector('#noprofile').click()")
         ok(ev(cmdq + ".value").endswith("--no-profile") and ev(ph) == ["default 0", "not sent", "not sent", "not sent", "not sent"] and ev("document.querySelector('pre.prefix').hidden") is True,
            f"launch: checkbox adds --no-profile, placeholders fall back, prefix hidden: {ev(cmdq + '.value')}")
+        ev("document.querySelector('#nocontinue').click()")
+        ok(ev(cmdq + ".value").endswith("--no-continue") and ev("document.querySelector('#nocontinue').checked") is True, f"launch: tick box adds --no-continue: {ev(cmdq + '.value')}")
+        ev("document.querySelector('#nocontinue').click()")
+        ok("--no-continue" not in ev(cmdq + ".value"), "launch: unticking removes --no-continue")
         ev("document.querySelector('#noprofile').click()")
         ok("--no-profile" not in ev(cmdq + ".value"), "launch: unchecking removes --no-profile")
         ev(f"({SET})({cmdq}, 'llmbench --models beta --top-p=0.95 --min-p 0.05 --no-profile')")
@@ -174,6 +179,13 @@ def main():
         ok("temperature 0.7, top-p 0.8, top-k 20" in t and "applied" in t and "yes (20 chars)" in t and "Rendering failed" not in t, "detail: sampling, profile applied, prefix length")
         ok(ev("[...document.querySelectorAll('details pre')].some((p) => p.textContent === 'You are Q.\\nLine two.')"), "detail: prefix text shown")
         ok(not ev("[...document.querySelectorAll('summary')].some((s) => /^(top_p|top_k|profile|system_prefix)/.test(s.textContent))"), "detail: new fields are not listed as stray module values")
+        badges = lambda: ev("[...document.querySelectorAll('#main h2 .badge, #main h2 .tag')].map((e) => e.textContent + '|' + e.title)")
+        t = goto(b_ro + "/#tab=detail&run=20260101-100000-1", "/Configuration/.test(document.querySelector('#main').innerText)")
+        ok(badges() == ["continued 3|3 replies were cut off at the token limit and continued"] and "Continued replies" in t, f"detail: continued 3 tag and the per-module count: {badges()}")
+        t = goto(b_ro + "/#tab=detail&run=20260101-100000-2", "/Configuration/.test(document.querySelector('#main').innerText)")
+        ok(badges() == ["NO CONTINUE|Continuation was off for this run; not comparable with runs where it was on"] and "Continued replies" not in t, f"detail: NO CONTINUE badge, no tag for zero continuations: {badges()}")
+        t = goto(b_ro + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
+        ok(badges() == [], f"detail: an old row without the fields has neither: {badges()}")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("not recorded" in t and "Rendering failed" not in t and "m-old" in t, "detail: an old run without the fields renders")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-2", "/Configuration/.test(document.querySelector('#main').innerText)")
