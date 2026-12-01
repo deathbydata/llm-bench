@@ -622,7 +622,18 @@
     readHash(); render();
     load().then(() => { const p = pages.get(S.tab); if (p && p.needsRuns) render(); });
   }
-  window.Bench = { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  // the thinking budget a run will use, one read-only line per model (info.models[].reasoning_effective, live from the settings)
+  function budgetLines(models) {
+    const out = [];
+    for (const m of models || []) {
+      const e = m.reasoning_effective || {}, v = e.value === null || e.value === undefined ? null : e.value;
+      const t = v === null ? 'none' : (v === -1 ? 'no limit' : v + ' tokens') + (e.source === 'global' ? ' (global setting)' : m.reasoning_pin ? ' (pinned on this model)' : " (this model's own setting)");
+      out.push(h('div', { class: 'meta' }, 'Thinking budget' + (models.length > 1 ? ' for ' + m.name : '') + ': ' + t + ' '));
+    }
+    if (out.length) out[out.length - 1].append(h('button', { class: 'link', type: 'button', on: { click: () => go('settings') } }, 'change in Settings'));
+    return out;
+  }
+  window.Bench = { h, budgetLines, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

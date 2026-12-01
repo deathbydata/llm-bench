@@ -77,7 +77,7 @@
     const levelsIn = h('input', { type: 'text', size: 6, placeholder: '1,2,3', 'aria-label': 'scanplus levels' });
     const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' }), noCont = h('input', { type: 'checkbox', id: 'nocontinue' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
-    const remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
+    const budgetBox = h('div', { class: 'budget-lines' }), remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
     const allowBox = h('input', { type: 'checkbox', id: 'allowremote' }), consentBox = h('div', { class: 'note' }, remoteNotice, h('label', { class: 'inline', for: 'allowremote' }, allowBox, ' I confirm: send to this hosted endpoint'));
     consentBox.hidden = true; let lastModels = null, remoteBlock = '';
     function selectedModels(args) {       // models the command names; none named means all models
@@ -117,6 +117,7 @@
     function syncParams() {
       const args = cmdArgs(cmd.value), names = flagValue(args, '--models').split(',').filter(Boolean), off = args.includes('--no-profile');
       const m = info && names.length === 1 ? info.models.find((x) => x.name === names[0]) : null;
+      budgetBox.replaceChildren(...B.budgetLines(selectedModels(args).filter((x) => !x.remote)));
       remoteNote.textContent = m && m.remote ? 'Hosted endpoint: top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. Context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.' : '';
       const prof = m && !off ? (m.sampling || {}) : {};
       for (const [key, , flag] of B.SAMPLING) {
@@ -255,7 +256,7 @@
           numIn.map(([flag, label, el]) => h('label', { title: flag }, label + ' (' + flag + ')', el)),
           h('label', { title: '--scanplus-levels; needs the scanplus test' }, 'scanplus levels (--scanplus-levels)', levelsIn)),
         h('div', { class: 'hint' }, 'Force JSON: sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration. No canaries: needs the hard test.'),
-        profNote, remoteNote, profPrefix,
+        profNote, remoteNote, budgetBox, profPrefix,
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
           run, queueBtn, frontBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),

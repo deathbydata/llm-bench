@@ -1674,7 +1674,7 @@ CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields",
-                  "final_reask")
+                  "final_reask", "reasoning_budget_pin")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"
 CFG_USERINFO_RE = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)?[^/?#]*@")   # a user name / password before the host
@@ -1700,6 +1700,12 @@ SETTINGS_SCHEMA = (
      "help": "When a reply is cut off at the token limit, ask the model to carry on. Applies to all tests.", "group": "Test behaviour"},
     {"key": "continue_max", "type": "int", "default": 6, "min": 0, "max": 12, "label": "Most continuations per reply",
      "help": "How many times one reply may be continued before it is taken as it is.", "group": "Test behaviour"},
+    {"key": "reasoning_budget_global", "type": "bool", "default": True, "label": "Use one thinking budget for all models",
+     "help": "On: every local model runs with the budget below, whatever its own entry says (entries marked as pinned keep theirs). Off: each model entry's own --reasoning-budget applies.",
+     "group": "Test behaviour"},
+    {"key": "reasoning_budget", "type": "int", "default": 8192, "min": -1, "max": 32768, "label": "Thinking budget (tokens per reply)",
+     "help": "How many tokens a model may spend thinking before each reply. -1 = no limit, 0 = thinking off. Thinking cut at the budget can end mid-sentence.",
+     "group": "Test behaviour"},
 )
 SETTINGS_FILE = "settings.json"
 SETTINGS_MAX_BYTES = 64 * 1024
@@ -2264,6 +2270,10 @@ class Control:
                     bench_fit.check_final_reask(v)
                 except ValueError as x:
                     bad = str(x)
+            elif k == "reasoning_budget_pin":   # strict bool; null = absent = false, dropped
+                if v is None:
+                    continue
+                bad = None if isinstance(v, bool) else "reasoning_budget_pin must be true or false"
             if bad:
                 errs.append(bad)
             else:
@@ -2532,6 +2542,23 @@ class Control:
                 m["reasoning"] = tune.budget_of([str(x) for x in m["args"]])
             except (ValueError, TypeError):
                 m["tune_trials"], m["reasoning"] = None, None
+        vals = self.settings_view(False)["values"]       # live: read from the file on every call
+        ents = self.entries()
+        for m in models:
+            a = [str(x) for x in m["args"]]
+            own = None
+            for i in range(len(a) - 2, -1, -1):
+                if a[i] == "--reasoning-budget":
+                    try:
+                        own = int(a[i + 1])
+                    except ValueError:
+                        pass
+                    break
+            m["reasoning_entry"], m["reasoning_pin"] = own, (ents.get(m["name"]) or {}).get("reasoning_budget_pin") is True
+            if vals["reasoning_budget_global"] and not m["reasoning_pin"] and not m["remote"]:
+                m["reasoning_effective"] = {"value": vals["reasoning_budget"], "source": "global"}
+            else:
+                m["reasoning_effective"] = {"value": own, "source": "entry" if own is not None else "none"}
         return {"control": self.enabled, "token": self.token, "models": models, "tests": list(bench_fit.MODULES),
                 "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy(),
                 "port_busy_scan": self.port_busy(SCAN_PORT),
@@ -3856,6 +3883,26 @@ def selftest_control(ok):
         ok(inf["tune"]["params"] == ["prefix", "temperature", "top_p", "repeat_penalty", "reasoning"] and inf["tune"]["cases"]["tools"] == 10 and inf["tune"]["cases"]["sqli"] == 13
            and inf["tune"]["cases"]["agent"] == 4 and gm["tune_trials"] == {"prefix": 1, "temperature": 3, "top_p": 4, "repeat_penalty": 3, "reasoning": 3}
            and gm["reasoning"] is None and inf["active_kind"] is None, f"control info: tune parameters, case counts and per-model trial counts ({gm.get('tune_trials')})")
+        # thinking budget per model: global / entry / none, live from the settings file
+        cfg_keep, sp_keep, spt = open(cfgp, encoding="utf-8").read(), ctl.settings_path, os.path.join(tmp, "rb-settings.json")
+        try:
+            ctl.settings_path = spt
+            json.dump({"models": {"own": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "1024"]}, "pin": {"ctx": [2048], "path": "x", "reasoning_budget_pin": True, "args": ["--reasoning-budget", "2048"]},
+                                  "bare": {"ctx": [2048], "path": "x"}, "rem": {"ctx": [2048], "endpoint": "https://a.example/v1", "api_model": "m"}}}, open(cfgp, "w"))
+            rm = {x["name"]: x for x in ctl.info()["models"]}
+            ok(rm["own"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["own"]["reasoning_entry"] == 1024 and rm["own"]["reasoning_pin"] is False
+               and rm["bare"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["bare"]["reasoning_entry"] is None,
+               f"control info: global on (default) -> the global value, source global ({rm['own']['reasoning_effective']})")
+            ok(rm["pin"]["reasoning_effective"] == {"value": 2048, "source": "entry"} and rm["pin"]["reasoning_pin"] is True
+               and rm["rem"]["reasoning_effective"] == {"value": None, "source": "none"}, "control info: a pinned entry keeps its own value (source entry); a remote endpoint has none")
+            with open(spt, "w") as f:
+                json.dump({"reasoning_budget_global": False}, f)
+            rm = {x["name"]: x for x in ctl.info()["models"]}
+            ok(rm["own"]["reasoning_effective"] == {"value": 1024, "source": "entry"} and rm["bare"]["reasoning_effective"] == {"value": None, "source": "none"},
+               "control info: global off (read live from the file) -> the entry's own value, or none")
+        finally:
+            ctl.settings_path = sp_keep
+            open(cfgp, "w", encoding="utf-8").write(cfg_keep)
         ok(rcall(base1, "/api/tune")[2]["files"] == [], "tune list is empty without a tune folder")
         os.makedirs(os.path.join(tmp, "tune"))
         now = time.time()
@@ -5381,6 +5428,8 @@ def selftest_config_editor(ok):
                 ("sampling out of range", "save-entry", dict(name="v1", entry={**V, "sampling": {"temperature": 99}}), "temperature"),
                 *((f"final_reask {fr!r}", "save-entry", dict(name="v1", entry={**V, "final_reask": fr}), "final_reask must be an integer from 0 to 2")
                   for fr in (3, -1, True, "1", 1.5)),
+                *((f"reasoning_budget_pin {pv!r}", "save-entry", dict(name="v1", entry={**V, "reasoning_budget_pin": pv}), "reasoning_budget_pin must be true or false")
+                  for pv in (1, 0, "true", 1.5, [True])),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
                 ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
@@ -5418,6 +5467,9 @@ def selftest_config_editor(ok):
         mm = {m["name"]: m for m in r2.get("models") or []}
         ok(c == 200 and c2 == 200 and disk()[1]["models"].get("mm") == {**V, "mmproj": mmp} and mm.get("mm", {}).get("problems") == []
            and mm.get("mm2", {}).get("problems") == ["mmproj file not found"], f"config editor: mmproj is saved; a missing mmproj file is a problem, not a refusal ({c} {c2} {mm.get('mm2')})")
+        pins = [post("save-entry", name=f"pin{pv}", entry={**V, "reasoning_budget_pin": pv}) for pv in (True, False)]
+        ok([c for c, _ in pins] == [200] * 2 and disk()[1]["models"].get("pinTrue") == {**V, "reasoning_budget_pin": True}
+           and disk()[1]["models"].get("pinFalse") == {**V, "reasoning_budget_pin": False}, f"config editor: reasoning_budget_pin true and false are saved as given ({[(c, r.get('error')) for c, r in pins]})")
         frs = [post("save-entry", name=f"fr{fr}", entry={**V, "final_reask": fr}) for fr in (0, 1, 2)]
         mm = {m["name"]: m for m in frs[-1][1].get("models") or []}
         ok([c for c, _ in frs] == [200] * 3 and all(disk()[1]["models"].get(f"fr{fr}") == {**V, "final_reask": fr} and mm.get(f"fr{fr}", {}).get("problems") == []
@@ -5596,12 +5648,14 @@ def selftest_settings(ok):
         ok(c == 200 and v.get("exists") is False and v.get("etag") == "" and v.get("values") == DEF and v.get("stored") == {} and v.get("unknown") == []
            and v.get("problems") == [] and v.get("writable") is True and v.get("path") == "settings.json" and v.get("schema") == [dict(r) for r in SETTINGS_SCHEMA],
            f"settings: GET without a file gives the defaults, exists false, etag '' ({c} {v})")
-        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
+        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max", "reasoning_budget_global", "reasoning_budget"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
            and v["schema"][0].get("default") is True and v["schema"][1].get("default") == 6, "settings: the schema rows as defined")
+        ok(v["values"].get("reasoning_budget_global") is True and v["values"].get("reasoning_budget") == 8192 and v["schema"][3].get("min") == -1 and v["schema"][3].get("max") == 32768,
+           "settings: the thinking budget rows default to on and 8192, range -1..32768")
         # ---- the first save creates the file exactly
         c, v = save({"continue": False})
         ok(c == 200 and disk() == expect({"continue": False}) and v.get("etag") == etag() and v.get("exists") is True
-           and v.get("values") == {"continue": False, "continue_max": 6} and v.get("stored") == {"continue": False} and leftovers() == [],
+           and v.get("values") == {**DEF, "continue": False, "continue_max": 6} and v.get("stored") == {"continue": False} and leftovers() == [],
            f"settings: a save writes exactly the expected JSON and answers like the GET ({c} {v})")
         c, v = save({"continue_max": 6})
         ok(c == 200 and disk() == expect({"continue": False, "continue_max": 6}), "settings: a key not sent keeps its value; a default value is still written")
@@ -5623,6 +5677,15 @@ def selftest_settings(ok):
                                                   {"values": {"continue": True}})]
         ok([c for c, _ in got] == [400] * 4 and "unknown field: path" in (got[0][1].get("error") or "") and disk() == raw0,
            f"settings: an extra body field, values not an object, or a missing etag is 400 ({[(c, r.get('error')) for c, r in got]})")
+        # ---- the thinking budget: -1, 0, 8192 and 32768 save; -2, 32769, a bool and a float are refused
+        good = [save({"reasoning_budget": n}) for n in (-1, 0, 8192, 32768)]
+        ok(all(c == 200 and r.get("values", {}).get("reasoning_budget") == n for (c, r), n in zip(good, (-1, 0, 8192, 32768))),
+           f"settings: reasoning_budget -1, 0, 8192 and 32768 are saved ({[(c, r.get('error')) for c, r in good]})")
+        raw1 = disk()
+        got = [save({"reasoning_budget": n}) for n in (-2, 32769, True, 1.5)] + [save({"reasoning_budget_global": 1})]
+        ok(all(c == 400 for c, _ in got) and "from -1 to 32768" in (got[0][1].get("error") or "") and disk() == raw1,
+           f"settings: reasoning_budget -2, 32769, a bool or a float, and a non-bool global are 400, nothing written ({[(c, r.get('error')) for c, r in got]})")
+        put(raw0)
         # ---- unknown and invalid stored keys
         put(json.dumps({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 99}).encode("utf-8"))
         c, v = req(0, R)
@@ -5631,7 +5694,7 @@ def selftest_settings(ok):
            f"settings: invalid stored values are reported and use their defaults; unknown keys are listed ({v.get('problems')} {v.get('unknown')})")
         c, v = save({"continue_max": 0})
         ok(c == 200 and disk() == expect({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 0})
-           and v.get("values") == {"continue": True, "continue_max": 0} and len(v.get("problems") or []) == 1,
+           and v.get("values") == {**DEF, "continue": True, "continue_max": 0} and len(v.get("problems") or []) == 1,
            f"settings: unknown stored keys (and a stored value not sent) survive a save ({c} {disk()!r})")
         # ---- a corrupt file, a JSON array, an oversize file: defaults + a problem, repaired by a save with their etag
         for what, raw in (("corrupt", b'{"continue": false,'), ("JSON array", b"[1, 2]"), ("oversize", b'{"continue": false, "pad": "' + b"x" * 70000 + b'"}'),
@@ -5702,7 +5765,7 @@ def selftest_settings(ok):
         ck = f"{COOKIE}={sid}"
         c0, v0 = req(2, R)
         c1, v1 = req(2, R, cookie=ck)
-        ok(good and c0 == 403 and v0.get("error") == LOGIN_REASON and c1 == 200 and v1.get("writable") is False and v1.get("values") == {"continue": False, "continue_max": 6},
+        ok(good and c0 == 403 and v0.get("error") == LOGIN_REASON and c1 == 200 and v1.get("writable") is False and v1.get("values") == {**DEF, "continue": False, "continue_max": 6},
            f"settings: a locked LAN client cannot read; an unlocked one reads with writable false ({c0} {c1})")
         lan = [req(2, W, {"etag": etag(), "values": {"continue": True}}, ctl.token, cookie) for cookie in (None, ck)]
         ok(all(c == 403 and r.get("error") == CFG_LOCAL for c, r in lan) and disk() == raw0,

@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Global thinking budget on the Settings page (8192 tokens by default, switchable), shown on the Launch page and Query builder; model entries can pin their own.
 - Settings page for global parameters (`settings.json`): continuation of cut-off replies, on by default.
 - Dashboard: the Launch page and Query builder have a "Do not continue cut-off replies" tick box (`--no-continue`); the Live monitor shows continuation feed lines and a "continued" tag on continued requests (not counted as turns; no forks after one), and run rows get "continued N" and NO CONTINUE badges.
 - Continuation: a chat reply cut at the token cap is continued and joined (up to `continue_max`, default 6), on by default for every test except `gen`, `prefill` and `cap`; `--no-continue` or `settings.json` switches it off. Test fingerprints are unchanged; `config_fp` changes only when it is off. Row fields `continue`, `continuations`, `<module>_continuations`; recorder events `continue`, `continue_dropped`. Forks from a point after a continued reply are refused.

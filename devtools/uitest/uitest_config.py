@@ -186,6 +186,12 @@ def main():
             click(BTN("Save"))
             ok(wait_file(lambda m, rv=rv: (m["qa"].get("final_reask") == int(rv)) if rv != "1" else ("final_reask" not in m["qa"])), f"re-ask: choice {rv} saved as {'the key final_reask' if rv != '1' else 'no key'}: {read_models()['qa']}")
             until("document.querySelector('.ce-chg summary').textContent === '0 changes'")
+        ok("reasoning_budget_pin" not in read_models()["qa"], "pin: unticked leaves the key out of the file")
+        for tick in (True, False):
+            ev(f"(() => {{ const e = document.querySelector('[aria-label=\"keep own thinking budget\"]'); e.checked = {J(tick)}; e.dispatchEvent(new Event('change', {{bubbles: true}})); }})()")
+            click(BTN("Save"))
+            ok(wait_file(lambda m, tick=tick: (m["qa"].get("reasoning_budget_pin") is True) if tick else ("reasoning_budget_pin" not in m["qa"])), f"pin: {'ticked saves true' if tick else 'unticked omits the key'}: {read_models()['qa']}")
+            until("document.querySelector('.ce-chg summary').textContent === '0 changes'")
         click(BTN("Backups"))
         ok(ev("document.querySelectorAll('.ce-backup').length") >= 1 and "Restore" in ev("document.querySelector('.ce-backups').innerText"), "backups: panel lists a backup with Restore")
         nb1 = ev("document.querySelectorAll('.ce-backup').length")

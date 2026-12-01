@@ -89,6 +89,7 @@ Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan`
 
 ## Settings (CONTROL > Settings; needs `--control`)
 - Holds the global parameters kept in `settings.json` next to the dashboard (for example whether continuation applies to all tests, on by default). The page is built from the list of settings the server reports, grouped by topic; each row shows its help text, its default and a "changed from default" mark.
+- The thinking budget is a global setting (on by default, 8192 tokens; -1 = no limit, 0 = thinking off): when on, every local model uses it instead of its entry's own `--reasoning-budget`. The Launch page and Query builder show the budget each selected model will use and where it comes from.
 - Nothing is saved until Save is pressed. "Reset to defaults" changes the form only. Changes apply from the next run that starts; a run in progress keeps the settings it started with.
 - Settings can be saved only on the PC that runs the dashboard; other devices see the values read-only. If the file changed meanwhile, the page reloads the values and keeps your edits as pending.
 - A second section, Run queue, shows the queue settings (the same ones as on the Queue page) and saves them through the queue.

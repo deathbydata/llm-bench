@@ -15,7 +15,7 @@
   const NEG = /^-(\d+\.?\d*|\.\d+)$/;
   const CTX_MIN = 512, CTX_MAX = 2000000, QUICK = [8192, 16384, 32768, 65536];
   const SAMP = [['temperature', 'temperature', '0 to 2, often 0 to 1'], ['top_p', 'top_p', '0 to 1'], ['top_k', 'top_k', 'whole number, 0 = off'], ['min_p', 'min_p', '0 to 1'], ['repeat_penalty', 'repeat_penalty', '1 = off, usually 1 to 1.3']];
-  const MANAGED = ['path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'mmproj', 'ctx', 'args', 'sampling', 'system_prefix', 'final_reask'];
+  const MANAGED = ['path', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'mmproj', 'ctx', 'args', 'sampling', 'system_prefix', 'final_reask', 'reasoning_budget_pin'];
   const HOSTED = 'Hosted endpoints';
   const BLOCKED = "Editing is only possible on the PC that runs the dashboard";
   let KEEP = null;      // unsaved edits kept while the person visits another page
@@ -47,7 +47,7 @@
     const extra = {}; for (const k of Object.keys(e)) if (!MANAGED.includes(k)) extra[k] = e[k];
     return { name, kind: e.endpoint !== undefined ? 'remote' : 'local', path: e.path || '', mmproj: e.mmproj || '', endpoint: e.endpoint || '', api_model: e.api_model || '', api_key_env: e.api_key_env || '',
       max_tokens_field: e.max_tokens_field || '', drop_fields: (e.drop_fields || []).join(', '), ctx: (e.ctx || []).slice(), rows: rowsOf(e.args || []), raw: false, rawText: '', hadArgs: 'args' in e,
-      samp, prefix: e.system_prefix || '', reask: e.final_reask === undefined || e.final_reask === null ? '1' : String(e.final_reask), extra };
+      samp, prefix: e.system_prefix || '', reask: e.final_reask === undefined || e.final_reask === null ? '1' : String(e.final_reask), pin: e.reasoning_budget_pin === true, extra };
   }
   const blank = () => toDraft('', { ctx: [32768], path: '' });
   function curTokens(d) { return d.raw ? (d.rawText === '' ? [] : d.rawText.split(/\r?\n/)) : tokensOf(d.rows); }
@@ -67,6 +67,7 @@
     const s = {}; for (const [k] of SAMP) if (d.samp[k].trim() !== '') s[k] = Number(d.samp[k]);
     if (Object.keys(s).length) e.sampling = s;
     if (d.prefix !== '') e.system_prefix = d.prefix;
+    if (d.pin) e.reasoning_budget_pin = true;     // absent means false
     if (d.reask !== '1') e.final_reask = Number(d.reask);    // absent means 1, so the default is never written
     return e;
   }
@@ -108,6 +109,7 @@
     }
     for (const [k] of SAMP) one(k, o.samp[k].trim(), c.samp[k].trim());
     one('re-ask forced final', o.reask, c.reask);
+    one('keep own thinking budget', String(!!o.pin), String(!!c.pin));
     if (o.prefix !== c.prefix) out.push('system prefix: ' + o.prefix.length + ' -> ' + c.prefix.length + ' characters');
     return out;
   }
@@ -223,7 +225,7 @@
       if (m) {
         d = toDraft(m.name, m.entry); o = clone(d);
         if (mine) {      // re-apply the fields the person changed
-          const fields = ['name', 'kind', 'path', 'mmproj', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'ctx', 'prefix', 'reask'];
+          const fields = ['name', 'kind', 'path', 'mmproj', 'endpoint', 'api_model', 'api_key_env', 'max_tokens_field', 'drop_fields', 'ctx', 'prefix', 'reask', 'pin'];
           for (const k of fields) if (JSON.stringify(mine[k]) !== JSON.stringify(was[k])) d[k] = mine[k];
           if (curTokens(mine).join('\n') !== curTokens(was).join('\n')) { d.rows = clone(mine.raw ? rowsOf(curTokens(mine)) : mine.rows); d.raw = false; }
           for (const [k] of SAMP) if (mine.samp[k] !== was.samp[k]) d.samp[k] = mine.samp[k];
@@ -308,6 +310,9 @@
       const reaskSel = h('select', { 'aria-label': 're-ask forced final' }, ...[['0', '0 (off)'], ['1', '1 (default)'], ['2', '2']].map(([v, l]) => h('option', { value: v }, l)));
       reaskSel.value = d.reask; reaskSel.addEventListener('change', () => { d.reask = reaskSel.value; derive(); });
       const secReask = sec('Re-ask forced final', field('Re-ask forced final', 'How many times a forced final answer is asked again when the model gives none. Default 1; the key is only written when you change it.', reaskSel));
+      const pinBox = h('input', { type: 'checkbox', 'aria-label': 'keep own thinking budget' });
+      pinBox.checked = !!d.pin; pinBox.addEventListener('change', () => { d.pin = pinBox.checked; derive(); });
+      const secPin = sec('Thinking budget', field("Keep this model's own thinking budget (ignore the global setting)", "Ticked: this entry's own --reasoning-budget is used even when the global thinking budget is on. Only written when ticked.", pinBox));
       // info about the saved entry
       const infoBox = h('div', { class: 'ce-info' });
       // action bar
@@ -384,7 +389,7 @@
       ui = { setMsg, derive };
 
       editor.onkeydown = (e) => { if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) { e.preventDefault(); if (!bSave.disabled) doSave(); } };
-      editor.replaceChildren(h('div', { class: 'ce-edhead' }, h('span', { class: 'label' }, isNew ? 'New entry' : 'Editing'), h('span', { class: 'mono' }, isNew ? '' : sel)), infoBox, secName, secRun, secCtx, secArgs, secSamp, secPre, secReask, bar);
+      editor.replaceChildren(h('div', { class: 'ce-edhead' }, h('span', { class: 'label' }, isNew ? 'New entry' : 'Editing'), h('span', { class: 'mono' }, isNew ? '' : sel)), infoBox, secName, secRun, secCtx, secArgs, secSamp, secPre, secReask, secPin, bar);
       editor.scrollTop = 0; paintKind(); paintCtx(); paintArgs(); setMsg(msg, false); derive();
     }
 
