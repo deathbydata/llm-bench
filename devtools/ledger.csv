@@ -112,3 +112,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,settings,settings-core,core,opus,97459,33,ok,"on branch, independent check not done"
 2026-12-01,settings,settings-page,page,sonnet,93843,23,ok,"on branch, waits for settings-core"
 2026-12-01,retry,rec-attempt-check,check,opus,116881,34,ok,safe to merge; merged
+2026-12-01,settings,settings-check,check,opus,119905,48,ok,safe to merge; merged
