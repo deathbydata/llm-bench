@@ -678,7 +678,75 @@
     return cmdFromRun(Object.assign({}, st.sampling || {}, { model: st.model, ctx: st.ctx, modules: st.tests || [], profile: st.profile, temperature: st.temperature, seed: st.seed, repeat: s.repeat, hard_guard: s.hard_guard, hard_no_canary: s.hard_no_canary,
       force_json: st.force_json, send_reasoning: st.send_reasoning, 'continue': s['continue'], scanplus_levels: Array.isArray(sl) ? sl.join(',') : sl }), models);
   }
-  window.Bench = { h, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  // ---- design kit helpers (docs/design.md): terminal-style lists, classes k-* in app.css
+  const scoreTone = (x, y) => ({ cls: x === 0 ? 'sc-bad' : 'sc-ok', pass: y > 0 && x === y });      // one rule for score colour: red only at zero; pass = full marks (Live monitor section headers only)
+  const GLYPHS = { ok: ['[ok]', 'ok'], failed: ['[!!]', 'fail'], timed_out: ['[!!]', 'fail'], interrupted: ['[!!]', 'fail'], cancelled: ['[--]', 'warn'], skipped: ['[--]', 'warn'], paused: ['[--]', 'warn'],
+    running: ['[>]', 'ok'], waiting: ['[..]', 'dim'] };
+  function glyph(state) { const [t, c] = GLYPHS[state] || GLYPHS.failed; return h('span', { class: 'k-glyph k-' + c }, t); }
+  const tags = (list) => h('span', { class: 'k-tags' }, list.map((t) => h('span', { class: 'k-tag' }, t)));
+  // parts: {label, x, y} score (red at x === 0, else green) | {text, tone: ok|zero|fail|warn|dim, title, clamp, pre (dim prefix)} | plain string (dim); joined by a dim dot
+  function resultText(parts) {
+    const out = [];
+    for (const p of parts.filter(Boolean)) {
+      if (out.length) out.push(h('span', { class: 'k-dim' }, ' · '));
+      const o = typeof p === 'string' ? { text: p, tone: 'dim' } : p;
+      const text = o.label !== undefined ? o.label + ' ' + o.x + (o.y ? '/' + o.y : '') : o.text;
+      const tone = o.label !== undefined ? (scoreTone(o.x, o.y).cls === 'sc-bad' ? 'zero' : 'ok') : (o.tone || 'dim');
+      if (o.pre) out.push(h('span', { class: 'k-dim' }, o.pre));
+      out.push(h('span', { class: 'k-' + tone + (o.clamp ? ' k-clamp' : ''), title: o.title || false }, text));
+    }
+    return h('span', {}, out);
+  }
+  // each spec: {href} link | {click} button | {off: 'why'} quiet disabled form
+  function rowActions({ replay, relaunch, detail }) {
+    const one = (label, spec, pri, offText) => {
+      spec = spec || {};
+      if (spec.href) return h('a', { class: 'k-act' + (pri ? ' k-pri' : ''), href: spec.href }, label);
+      if (spec.click) return h('button', { class: 'k-act' + (pri ? ' k-pri' : ''), type: 'button', on: { click: spec.click } }, label);
+      return offText ? h('span', { class: 'k-act k-off', title: spec.off || false }, offText) : h('button', { class: 'k-act', type: 'button', disabled: true, title: spec.off || false }, label);
+    };
+    return h('span', { class: 'k-acts' }, one('Replay', replay, true, 'no replay'), one('Relaunch', relaunch, false, ''), one('Detail', detail, false, 'no detail'));
+  }
+  const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  function dayLabel(ts) {
+    const d = new Date(ts * 1000), now = new Date(), y = new Date(now.getTime() - 86400000);
+    return dayKey(d) === dayKey(now) ? 'TODAY' : dayKey(d) === dayKey(y) ? 'YESTERDAY' : dayKey(d);
+  }
+  // options: [[key, label], ...]; the returned element has update(options, current) to change labels and the selected chip in place
+  function filterChips(options, current, onPick) {
+    const els = new Map(), box = h('span', { class: 'k-chips' });
+    function update(opts, cur) {
+      for (const [k, label] of opts) {
+        let b = els.get(k);
+        if (!b) { b = h('button', { class: 'k-chip', type: 'button', on: { click: () => onPick(k) } }); els.set(k, b); box.append(b); }
+        if (b.textContent !== label) b.textContent = label;
+        b.classList.toggle('k-on', cur === k); b.setAttribute('aria-pressed', String(cur === k));
+      }
+    }
+    update(options, current); box.update = update;
+    return box;
+  }
+  // In-place keyed list. items: array; key(item) -> id; sig(item) -> string (a row's children are rebuilt only when it changes); build(item) -> children; update(rowEl, item) optional, runs every pass;
+  // group(item) -> label puts a k-day label before each new group (label nodes are cached). Rows are reordered with insertBefore, never replaceChildren, so a poll does not move the page.
+  function keyedList(container, items, { key, sig, build, update, group, rowClass }) {
+    const st = container._kl || (container._kl = { rows: new Map(), days: new Map() }), want = [], seen = new Set();
+    let last = null;
+    for (const it of items) {
+      if (group) { const g = group(it); if (g !== last) { last = g; if (!st.days.has(g)) st.days.set(g, h('div', { class: 'k-day' }, g)); want.push(st.days.get(g)); } }
+      const k = key(it), s = sig ? sig(it) : '';
+      let e = st.rows.get(k);
+      if (!e) { e = { el: h('div', { class: rowClass || 'k-row' }), sig: null }; st.rows.set(k, e); }
+      if (e.sig !== s) { e.el.replaceChildren(...[].concat(build(it))); e.sig = s; }
+      if (update) update(e.el, it);
+      seen.add(k); want.push(e.el);
+    }
+    for (const k of [...st.rows.keys()]) if (!seen.has(k)) st.rows.delete(k);
+    let ref = container.firstChild;
+    for (const n of want) { if (n === ref) ref = ref.nextSibling; else container.insertBefore(n, ref); }
+    while (ref) { const nx = ref.nextSibling; container.removeChild(ref); ref = nx; }
+    return want.length;
+  }
+  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

@@ -37,6 +37,7 @@ Add `--control` to the dashboard command to launch and queue runs from the brows
 | [Scoring and results](docs/scoring-and-results.md) | Result files, test versions, lenient scores, summary score maths, the Compare page and badges on runs. |
 | [Dashboard](docs/dashboard.md) | Starting it, the Live monitor, Runs, Compare, Model performance, Leaderboard, the Docs page, deleting runs, `--lan`, Query builder and Launch. |
 | [Run control](docs/run-control.md) | The run queue, hold / end test / force end, and forking a run with an edited system prompt. |
+| [Design kit](docs/design.md) | Dashboard tokens, glyphs, colour rules, the `k-` list classes and `Bench` helpers, and which pages use them. |
 | [Developing](docs/developing.md) | Where the build process, self-tests and branches live. |
 | [Architecture](docs/architecture.md) | How the engine and the web application fit together today, the target structure, and the migration order. |
 

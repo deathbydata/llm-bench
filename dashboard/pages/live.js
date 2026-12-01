@@ -4,7 +4,7 @@
   const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, reasoningNode, msgNode, liveFeed } = B;
   const MAX_CARDS = 50, MAX_ROWS = 300;
   // The one rule for a section's summative score colour and PASS badge: green at every level but zero (red); PASS only at full marks.
-  const scoreTone = (x, y) => ({ cls: x === 0 ? 'sc-bad' : 'sc-ok', pass: y > 0 && x === y });
+  const scoreTone = B.scoreTone;
   // Whole-row detail fields [score, max] per module with a pass mark; speed-only modules (gen, prefill) have none.
   const DETAIL = { hard: ['hard_score', 10], tools: ['tools_ok', 10], agent: ['agent_score', 4], scan: ['scan_found', 'scan_total'], scanplus: ['scanplus_found', 'scanplus_total'], cap: ['cap_score', 'cap_total'], juiceshop: ['juice_solved', 'juice_total'] };
   const CASE_SETS = ['tools', 'cap', 'sast', 'sqli', 'xss'];
