@@ -432,8 +432,9 @@
     }
     // ---- system prompt strip and fork editor (BETA)
     const ONE_SHOT = ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'], SYS_LIMIT = 20000;
+    let curM = null;
     const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
-    function ensureInfo() { const now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; }); }
+    function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
     const noteCache = new Map();
     function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
     function sysStrip(r) {
@@ -447,7 +448,30 @@
       const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.k + (r.at > 1 ? ' (attempt ' + r.at + ')' : ''));
       const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
       let busy = false;
-      const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || r.afterCont || ta.value.length > SYS_LIMIT; go1.title = r.afterCont ? 'Forks are not available after a continued reply' : ''; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
+      const why = h('div', { class: 'rc-hint fork-why' }); why.setAttribute('role', 'status'); why.hidden = true;
+      const lastBtn = h('button', { class: 'link', type: 'button', on: { click: () => jumpTo(lastId) } });
+      let lastId = null;
+      const forkState = () => {
+        const len = ta.value.length;
+        if (curM && curM.start && curM.start.fork) return { ok: false, reason: 'This run is itself a fork replay; fork from the original run.' };
+        if (!ctlOk()) return { ok: false, reason: 'Forking needs control: start the dashboard with --control.' };
+        if (r.afterCont) return { ok: false, cont: true, reason: 'Forking is not available from this turn: an earlier reply in this test was cut off and continued, and a fork cannot replay that yet. Pick a turn before the continued reply.' };
+        if (len > SYS_LIMIT) return { ok: false, reason: 'The prompt is too long (' + len.toLocaleString('en-US') + ' of ' + SYS_LIMIT.toLocaleString('en-US') + ' characters).' };
+        if (!ta.value.trim()) return { ok: false, reason: 'The prompt is empty; write the new system prompt first.' };
+        if (ta.value === (sy.text || '')) return { ok: false, reason: 'Change the prompt text first.' };
+        return { ok: true, reason: '' };
+      };
+      const upd = () => {
+        cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters';
+        const fs = forkState();
+        go1.disabled = busy || !fs.ok; go1.title = fs.reason;
+        why.hidden = fs.ok; why.replaceChildren(fs.reason);
+        lastId = null;
+        if (fs.cont && curM) { let best = null; for (const x of curM.reqs.values()) if (!x.cont && !x.afterCont && x.key === r.key && (!best || x.k > best.k)) best = x; if (best) { lastId = best.req.id; lastBtn.textContent = 'The last turn you can fork from here is turn ' + best.k + '.'; why.append(' ', lastBtn); } }
+        edit.disabled = false; edit.title = 'Edit this system prompt' + (ctlOk() ? ' and start a new run from this turn' : ' (forking needs control)');
+      };
+      const jumpTo = (id) => { const c = cards.get(id); if (!c) return; c.strip.openEd(); c.strip.el.scrollIntoView({ block: 'center' }); };
+      const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); msg.textContent = 'copied'; } catch (e) { ta.select(); msg.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
       ta.addEventListener('input', upd);
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
@@ -468,20 +492,20 @@
         h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
         mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
         one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
-        ta, h('div', {}, cnt, ' ', go1, ' ', cancel, ' ', msg));
+        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', cancel, ' ', msg), why);
       ed.hidden = true;
       const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
         h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
         sy.text === null ? null : [h('span', { class: 'sys-text' }, trunc(sy.text.replace(/\s+/g, ' '), 100)), expand], edit), full, ed);
       upd();
-      return { el, upd };
+      return { el, upd, openEd() { ed.hidden = false; } };
     }
     function paint(f) {
       const n = f.events.length;
       if (f.id !== curId) { curId = f.id; extra = 0; follow = true; stopPlay(); mkSig = ''; }
       reindex(f);
       if (follow || P > n - 1) { P = n - 1; follow = true; }
-      const m = derive(follow ? f.events : f.events.slice(0, P + 1)), st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
+      const m = derive(follow ? f.events : f.events.slice(0, P + 1)); curM = m; const st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
       bar.hidden = false;
       const now = Date.now() / 1000, elapsed = (m.end ? m.t1 : active ? now : m.t1) - (m.t0 || m.t1);
       hero.textContent = '';
