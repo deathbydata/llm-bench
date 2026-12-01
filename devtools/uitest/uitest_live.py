@@ -22,6 +22,9 @@ DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 CONT = "20260107-100000_eta_4096"
+RSN = "20260108-100000_theta_4096"
+R6 = ("six thousand chars of thinking " * 300)[:5960] + "END-SIX-THOUSAND-MARK-ZZZ-0123456789ab"[:40].ljust(40, "x")
+R20 = ("w" * 19960) + "END-TWENTY-THOUSAND-MARK-ZZZ-01234567"[:40].ljust(40, "x")
 
 
 def turn(rid, module, label, t, tool=False, dt=0.5, system=None, attempt=None):
@@ -136,6 +139,18 @@ def cont_rec(res):
     write(res, CONT, ev)
 
 
+def reason_rec(res):
+    """three requests: reasoning of 6,000 chars, exactly 20,000 chars (the recorder cap), and a short one"""
+    t0 = time.time() - 30
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "theta", "ctx": 4096, "stamp": "s8", "tests": ["alpha"], "plans": {"alpha": [3, "turns", False]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "alpha", "total": 3, "unit": "turns", "bounded": False}]
+    for i, r in enumerate((R6, R20), 1):
+        te = turn(i, "alpha", f"alpha q{i:02d}", t0 + 2 + 3 * i)
+        te[1]["reasoning"] = r
+        ev += te
+    write(res, RSN, ev)
+
+
 def main():
     hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
@@ -143,6 +158,7 @@ def main():
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
+    reason_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -396,6 +412,27 @@ def main():
         ok(ev("(() => { const e = [...document.querySelectorAll('.tiles .stat')].find((x) => /requests/.test(x.textContent)); return e ? e.querySelector('.v').textContent : ''; })()").startswith("2 "), "continue: the requests tile counts turns")
         forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
         ok(forks == [["Fork from turn 2", True, "Forks are not available after a continued reply"], ["Fork from turn 1", False, ""]], f"continue: fork disabled after a continued reply: {forks}")
+
+        # ---------------- reasoning blocks expand in full
+        ok(goto(base + f"/#tab=live&lf={RSN}", "document.querySelectorAll('.col-main .card').length === 2"), "reasoning: page loads with two request cards")
+        RB = "(l) => [...document.querySelectorAll('.col-main .card')].find((c) => c.querySelector('b').textContent === l).querySelector('.reason')"
+        info = lambda l: ev(f"(() => {{ const r = ({RB})('{l}'), pre = r.querySelector('pre'), b = r.querySelector('button'); return [pre.textContent.length, b ? b.textContent : null, r.textContent.includes('stored text was cut at 20,000 characters')]; }})()")
+        a6, a20 = info("alpha q01"), info("alpha q02")
+        ok(a6[0] < 1000 and a6[1] == "Show all (6,000 characters)" and a6[2] is False, f"reasoning: 6,000-char text is collapsed with the toggle and count: {a6}")
+        ok(a20[0] < 1000 and a20[1] == "Show all (20,000 characters)" and a20[2] is True, f"reasoning: 20,000-char text is collapsed, shows the cap note: {a20}")
+        ev(f"({RB})('alpha q01').querySelector('button').click()")
+        full = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return [t.length, t.slice(-40)]; }})()")
+        ok(full == [6000, R6[-40:]], f"reasoning: expanding shows the whole text (length and last 40 chars): {full[0]}")
+        ev(f"({RB})('alpha q02').querySelector('button').click()")
+        full2 = ev(f"(() => {{ const t = ({RB})('alpha q02').querySelector('pre').textContent; return [t.length, t.slice(-40)]; }})()")
+        ok(full2 == [20000, R20[-40:]], f"reasoning: 20,000-char text expands in full: {full2[0]}")
+        ok(info("alpha q01")[2] is False, "reasoning: the cap note does not show on the 6,000-char text")
+        t1 = time.time() - 5
+        write(res, RSN, turn(3, "alpha", "alpha q03", t1), mode="a")
+        ok(until("document.querySelectorAll('.col-main .card').length === 3", 15), "reasoning: the next feed poll appends a third card")
+        time.sleep(2.5)
+        full3 = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return t.length; }})()")
+        ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")

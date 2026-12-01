@@ -1,7 +1,7 @@
 'use strict';
 /* Live monitor: follows the newest active run (or the newest finished one).  Polls via Bench.liveFeed every 2 s. */
 (function (B) {
-  const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, msgNode, liveFeed } = B;
+  const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, reasoningNode, msgNode, liveFeed } = B;
   const MAX_CARDS = 50, MAX_ROWS = 300;
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
@@ -134,7 +134,7 @@
     const body = [];
     for (const m of q.new_messages || []) body.push(B.msgNode(m, 12));
     if (p) {
-      if (p.reasoning) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, clipText(p.reasoning, 6))));
+      if (p.reasoning) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, reasoningNode(p.reasoning, 'l:' + feedId() + ':' + q.id, 6))));
       if (p.content) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'ANSWER'), clipText(p.content, 12)));
       (p.tool_calls || []).forEach((c, i) => {
         const t = r.tools[i];

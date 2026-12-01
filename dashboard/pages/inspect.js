@@ -1,7 +1,7 @@
 'use strict';
 /* Request inspector: one request of a recorded run - prompt, response, and why it scored the way it did. */
 (function (B) {
-  const { h, S, trunc, emptyState, clipText, msgNode, liveFeed, saveHash, mark, getJSON } = B;
+  const { h, S, trunc, emptyState, clipText, reasoningNode, msgNode, liveFeed, saveHash, mark, getJSON } = B;
   const CODE = new Set(['sast', 'sqli', 'xss']);
   // The submitted file of a code-review case, in full: the prompt numbers every line ("12: code"), and the scoring
   // refers to those numbers, so they are shown as a gutter.  Lines the model reported are marked (text + class).
@@ -119,7 +119,7 @@
       else {
         resp.appendChild(h('div', { class: 'row meta' }, 'in ' + (p.prompt_tokens ?? '-') + ' tok', 'out ' + (p.gen_tokens ?? '-') + ' tok', 'prefill ' + fx(p.pp_tps, 0) + ' tok/s',
           'gen ' + fx(p.tg_tps, 1) + ' tok/s', fx(p.wall_s, 1) + ' s', 'stop: ' + (p.finish_reason || '-'), p.cached_tokens ? p.cached_tokens + ' cached' : ''));
-        if (p.reasoning) resp.appendChild(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, clipText(p.reasoning, 12))));
+        if (p.reasoning) resp.appendChild(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, reasoningNode(p.reasoning, 'i:' + feed.id + ':' + q.id, 12))));
         if (p.content) resp.appendChild(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'ANSWER'), clipText(p.content, 40)));
         (p.tool_calls || []).forEach((c, k) => {
           const t = cur.tools[k];
