@@ -671,7 +671,13 @@
     if (off) a.push('--seed-offset', String(off));
     return { args: a, cmd: ctl.toCmd(a), notes };
   }
-  window.Bench = { h, budgetLines, cmdFromRun, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  // the same for a run still going (no result row yet): a run_start event, mapped to the row shape cmdFromRun reads
+  function cmdFromStart(st, models) {
+    const s = st.settings || {}, sl = s.scanplus_levels;
+    return cmdFromRun(Object.assign({}, st.sampling || {}, { model: st.model, ctx: st.ctx, modules: st.tests || [], profile: st.profile, temperature: st.temperature, seed: st.seed, repeat: s.repeat, hard_guard: s.hard_guard, hard_no_canary: s.hard_no_canary,
+      force_json: st.force_json, send_reasoning: st.send_reasoning, 'continue': s['continue'], scanplus_levels: Array.isArray(sl) ? sl.join(',') : sl }), models);
+  }
+  window.Bench = { h, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

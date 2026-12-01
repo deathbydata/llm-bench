@@ -570,3 +570,4 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .feed-sec .fs-pass { margin-right: 0; }
 .feed-sec .fs-pass[hidden], .feed-sec .fs-sc[hidden] { display: none; }
 .feed-sec .fs-feed { margin-left: auto; }
+.rc-strip .hs-why { flex-basis: 100%; }
