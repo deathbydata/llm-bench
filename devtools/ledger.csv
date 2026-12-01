@@ -115,3 +115,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,settings,settings-check,check,opus,119905,48,ok,safe to merge; merged
 2026-12-01,retry,retry-cmd,core,opus,180184,79,ok,"on branch, check pending"
 2026-12-01,retry,retry-reads,core,opus,155461,76,ok,"on branch, check pending"
+2026-12-01,retry,retry-check,check,opus,180269,57,ok,safe to merge; one fault fixed; merged
