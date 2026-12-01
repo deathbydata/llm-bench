@@ -134,6 +134,7 @@ CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
 CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
+SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"   # tune trials: never continued (main() sets it for --tune)
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
@@ -472,14 +473,18 @@ def _final_reask(r, body, timeout, t0, cont=None):
 
 def load_settings(path=None):
     """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12}.
-    A missing file gives the defaults silently; bad JSON, a non-object or a bad value gives the default for what is bad and
-    one warning line; never raises.  Unknown keys are ignored (the dashboard stores others there)."""
+    A missing file gives the defaults silently; an unreadable file, one over SETTINGS_MAX_BYTES, bad JSON, a non-object or a
+    bad value gives the default for what is bad and one warning line; never raises.  Unknown keys are ignored (the dashboard
+    stores others there)."""
     out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        with open(path, "rb") as f:
+            raw = f.read(SETTINGS_MAX_BYTES + 1)
+        if len(raw) > SETTINGS_MAX_BYTES:
+            raise ValueError(f"larger than {SETTINGS_MAX_BYTES // 1024} KB")
+        d = json.loads(raw.decode("utf-8"))
     except FileNotFoundError:
         return out
     except Exception as e:
@@ -502,6 +507,13 @@ def load_settings(path=None):
     if bad:
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
+
+def continue_setup(no_continue=False, path=None):
+    """Run start (main()): CONTINUE and CONTINUE_MAX from settings.json (load_settings); --no-continue beats the file."""
+    global CONTINUE, CONTINUE_MAX
+    s = load_settings(path)
+    CONTINUE, CONTINUE_MAX = bool(s["continue"]) and not no_continue, s["continue_max"]
+    return CONTINUE, CONTINUE_MAX
 
 def _looks_looped(text):
     """True when the last ~400 characters of text are one unit of 1-40 characters repeated at least 8 times (a model
@@ -567,6 +579,9 @@ def _continue(r, body, timeout, t0):
     label = (_hold_label() or str(m)) if sig else None
     msgs = list(body.get("messages") or [])
     joined = r
+    sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
+    skey = getattr(REC, "module", None) or "?"
+    sent0 = sent.get(skey) if isinstance(sent, dict) else None
     try:
         for i in range(1, CONTINUE_MAX + 1):
             cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
@@ -599,6 +614,9 @@ def _continue(r, body, timeout, t0):
     except BaseException:                       # the user's stop: chat() records no response after it
         FINAL_REASK_DONE.discard(first)
         raise
+    finally:        # the conversation goes on from body's messages, not the continuation prompt: its next request records the joined reply
+        if sent0 is not None:
+            sent[skey] = sent0
     return joined, ((first, rid, label) if sig and rid != first else None)
 
 HTTP_RETRIES = 3
@@ -4496,6 +4514,338 @@ def selftest_final_reask():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+_CONT_FP_BASE = "dbcf33d"    # develop when continuation was added: every module fingerprint and an entry's config_fp hash the same here
+_CONT_FP_SCRIPT = '''import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fit as b
+cfg = json.load(open(os.path.join(sys.argv[1], "models.example.json"), encoding="utf-8"))
+def cf(e):
+    c = e.get("ctx")
+    try:
+        return b.config_fp(cfg, e, c[0] if isinstance(c, list) and c else c if isinstance(c, int) else 4096)
+    except Exception as x:
+        return "error " + type(x).__name__
+print(json.dumps({"modules": {m: b.module_fp(m, cfg) for m in b.MODULES},
+                  "config": {n: cf(e) for n, e in sorted((cfg.get("models") or {}).items()) if isinstance(e, dict)}}))
+'''
+
+def selftest_continue():
+    """Continuation (settings.json "continue"/"continue_max", --no-continue): http() continues a chat reply cut at max_tokens
+    and joins the pieces (summed completion_tokens, the last piece's finish_reason), up to CONTINUE_MAX; never a loop tail, a
+    complete JSON answer, a tool-call or empty reply, gen/prefill/cap, a fork's replayed reply or a tune trial; a failing,
+    tool-call, empty or looping piece ends it; then the forced-final re-ask; recording, row fields, report line, settings
+    file, config_fp, and every module fingerprint (and an entry's config_fp) as at _CONT_FP_BASE."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile
+    fails, count = [], [0]
+    def chk(c, m):
+        count[0] += 1
+        if not c:
+            fails.append(m)
+    global CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN
+    saved = (CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN,
+             KEYS.module, KEYS.source)
+    d = tempfile.mkdtemp(prefix="continue-selftest-")
+    recs = []
+    try:
+        CONTINUE, CONTINUE_MAX, FINAL_REASK, TUNE_RUN = True, CONTINUE_MAX_DEFAULT, 1, False
+        SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORK = {"top_p": 0.9}, "", 0.0, None
+        KEYS.source, KEYS.module, REC = None, "hard", recorder.NullRecorder()
+        _hold_start(None)
+        sent, replies = [], []
+        CALLS = [{"id": "c1", "type": "function", "function": {"name": "read_log", "arguments": "{}"}}]
+        def reply(x, fin="stop", calls=None):
+            msg = {"role": "assistant", "content": x}
+            if calls:
+                msg["tool_calls"] = calls
+            return {"choices": [{"message": msg, "finish_reason": fin}], "usage": {"prompt_tokens": 50, "completion_tokens": 10}}
+        def stub(method, path, body, timeout, box=None):
+            sent.append(json.loads(json.dumps(body)))
+            x = replies.pop(0)
+            if isinstance(x, BaseException):
+                raise x
+            return reply(*x) if isinstance(x, tuple) else reply(x)
+        _http_once = stub
+        MSGS = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+        def ask(rs, module="hard", last=None, **kw):
+            KEYS.module = module
+            del sent[:]
+            replies[:] = rs
+            CONTINUE_N.clear()
+            FINAL_REASK_N.clear()
+            FINAL_STATS.clear()
+            msgs = MSGS + ([{"role": "user", "content": last}] if last else [])
+            r = http("POST", "/v1/chat/completions", dict({"messages": msgs, "max_tokens": 100}, **kw))
+            return r, msg_of(r).get("content")
+        def tail(c):
+            return [{"role": "assistant", "content": c}, {"role": "user", "content": CONTINUE_PROMPT}]
+        fin = lambda r: r["choices"][0]["finish_reason"]
+        toks = lambda r: r["usage"]["completion_tokens"]
+        # 1) a cut answer is continued until a piece ends: joined by concatenation, tokens summed, the last finish_reason
+        CUT = '{"findings": [{"cwe": "CWE-89", "line": 12, "description": "user input reaches the qu'
+        P2, P3 = 'ery string"}, {"cwe": "CWE-79", "line": 30, "desc', 'ription": "echoed"}]}'
+        r, got = ask([(CUT, "length"), (P2, "length"), (P3, "stop"), "never"])
+        chk(got == CUT + P2 + P3 and len(sent) == 3 and fin(r) == "stop" and toks(r) == 30 and r["usage"]["prompt_tokens"] == 50
+            and CONTINUE_N == {"hard": 2} and json.loads(got)["findings"][1]["cwe"] == "CWE-79",
+            f"cut answer: continued twice, joined, 30 tokens, finish stop: {len(sent)} {got!r} {r.get('usage')} {CONTINUE_N}")
+        chk(len(sent) == 3 and sent[1]["messages"] == MSGS + tail(CUT) and sent[2]["messages"] == MSGS + tail(CUT + P2)
+            and all({k: v for k, v in s.items() if k != "messages"} == {k: v for k, v in sent[0].items() if k != "messages"} for s in sent)
+            and sent[0]["top_p"] == 0.9, "a continuation is the same body plus the reply so far and CONTINUE_PROMPT")
+        # 2) at most CONTINUE_MAX continuations of one reply (default 6); 0 = none
+        CONTINUE_MAX = 2
+        r, got = ask([("a", "length"), ("b", "length"), ("c", "length"), "never"])
+        chk(got == "abc" and len(sent) == 3 and fin(r) == "length" and toks(r) == 30 and CONTINUE_N == {"hard": 2},
+            f"continue_max 2: three requests, still cut: {len(sent)} {got!r}")
+        CONTINUE_MAX = 0
+        r, got = ask([("a", "length"), "never"])
+        chk(got == "a" and len(sent) == 1 and not CONTINUE_N, "continue_max 0: not continued")
+        CONTINUE_MAX = CONTINUE_MAX_DEFAULT
+        parts = [f"part {i}. " for i in range(10)]
+        r, got = ask([(p, "length") for p in parts] + ["never"])
+        chk(len(sent) == 7 and got == "".join(parts[:7]) and toks(r) == 70 and CONTINUE_N == {"hard": 6}, f"the default: six continuations: {len(sent)}")
+        # 3) a repetition loop is not continued; _looks_looped
+        FIND = ('{"findings": [' + ", ".join(f'{{"cwe": "CWE-{79 + i}", "line": {i * 7}, "description": "input reaches sink {i}"}}' for i in range(20))
+                + ', {"cwe": "CWE-22", "line": 99, "description": "a path built from the requ')
+        chk(_looks_looped("64" * 300) and _looks_looped("Answer: " + "64" * 300) and _looks_looped("x" * 50 + "<|channel>" * 60)
+            and _looks_looped("<|channel>" * 8) and not _looks_looped(FIND) and not _looks_looped(CUT) and not _looks_looped("")
+            and not _looks_looped(None) and not _looks_looped("ab" * 3) and not _looks_looped("".join(parts)),
+            "_looks_looped: 6464... and <|channel>... tails; not a findings list cut mid-string")
+        for c in ("Answer: " + "64" * 300, "<|channel>" * 80):
+            r, got = ask([(c, "length"), "never"])
+            chk(len(sent) == 1 and got == c and not CONTINUE_N, f"a loop tail is not continued: {c[-20:]!r}")
+        # 4) a complete answer (a parseable JSON object) is not continued; a findings list cut mid-way is
+        for c in ('{"findings": []}', 'Final answer: {"attacker_ip": "203.0.113.77"} and some notes that ran on and on'):
+            r, got = ask([(c, "length"), "never"])
+            chk(len(sent) == 1 and got == c and not CONTINUE_N, f"a complete JSON answer is not continued: {c[:30]!r}")
+        r, got = ask([(FIND, "length"), ('est"}]}', "stop"), "never"])
+        chk(len(sent) == 2 and got == FIND + 'est"}]}' and len(json.loads(got)["findings"]) == 21, f"a findings list cut mid-string is continued: {len(sent)}")
+        chk(_cont_complete('{"a": 1}') and _cont_complete('x {"a": {"b": 2}} y') and not _cont_complete('{"findings": [{"a": 1}, {"b": ')
+            and not _cont_complete("no json") and not _cont_complete("[1, 2]") and not _cont_complete(None), "_cont_complete: the JSON at the first '{' is a whole object")
+        # 5) never: tool calls, empty content, another finish_reason, gen / prefill / cap, a fork's replayed reply, a tune trial
+        r, got = ask([("I will call", "length", CALLS), "never"])
+        chk(len(sent) == 1 and msg_of(r).get("tool_calls") == CALLS and not CONTINUE_N, "a reply with tool calls is not continued")
+        for c in ("", "  \n", None):
+            r, got = ask([(c, "length"), "never"])
+            chk(len(sent) == 1 and got == c and not CONTINUE_N, f"empty content is not continued: {c!r}")
+        r, got = ask([("half", "stop"), "never"])
+        chk(len(sent) == 1 and got == "half", "finish_reason stop: not continued")
+        for m in CONTINUE_SKIP:
+            r, got = ask([("half", "length"), "never"], module=m)
+            chk(len(sent) == 1 and got == "half" and not CONTINUE_N, f"module {m}: not continued")
+        chk(set(CONTINUE_SKIP) == {"gen", "prefill", "cap"}, "the modules never continued: gen, prefill, cap")
+        r, got = ask([("half", "length"), (" done", "stop")], module="sast")
+        chk(len(sent) == 2 and got == "half done" and CONTINUE_N == {"sast": 1}, "another module (sast) is continued")
+        class _Fork:
+            def __init__(self, rep):
+                self.rep = rep
+            def route(self, body, rec):
+                return body, self.rep
+        FORK = _Fork(reply("half", "length"))
+        r, got = ask(["never"])
+        chk(len(sent) == 0 and got == "half" and not CONTINUE_N, "a fork's replayed reply is not continued")
+        FORK = _Fork(None)
+        r, got = ask([("half", "length"), (" done", "stop")])
+        chk(len(sent) == 2 and got == "half done", "a fork's live request is continued")
+        FORK = None
+        TUNE_RUN = True
+        r, got = ask([("half", "length"), "never"])
+        chk(len(sent) == 1 and got == "half" and not CONTINUE_N, "a tune trial is not continued")
+        TUNE_RUN = False
+        SIG["end"]["hard"] = 3
+        r, got = ask([("half", "length"), "never"])
+        chk(len(sent) == 1, "a module ended by the user is not continued")
+        SIG["end"].clear()
+        # 6) a continuation that fails keeps what was joined (never raises); a user's stop propagates
+        with contextlib.redirect_stdout(io.StringIO()):
+            r, got = ask([("one ", "length"), RuntimeError("HTTP 400: the request exceeds the available context size")])
+        chk(got == "one " and len(sent) == 2 and fin(r) == "length" and toks(r) == 10 and CONTINUE_N == {"hard": 1}, f"a failing continuation: the reply kept: {got!r}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            r, got = ask([("one ", "length"), ("two ", "length"), RuntimeError("HTTP 500: boom")])
+        chk(got == "one two " and len(sent) == 3 and toks(r) == 20, f"the second continuation fails: what was joined is kept: {got!r}")
+        for stop in (SkipModule("hard"), ForceEnd("hard"), KeyboardInterrupt()):
+            try:
+                ask([("one ", "length"), stop])
+                chk(False, f"a continuation ended by {type(stop).__name__} must raise it")
+            except BaseException as e:
+                chk(e is stop and not FINAL_REASK_DONE, f"a user's stop during a continuation propagates: {e!r}")
+        # 7) a piece with tool calls, empty or looping content is dropped and ends it
+        for bad in (("x", "stop", CALLS), ("", "stop"), ("  ", "length"), (None, "length"), ("64" * 300, "length")):
+            r, got = ask([("one ", "length"), bad, "never"])
+            chk(got == "one " and len(sent) == 2 and fin(r) == "length" and toks(r) == 10 and "tool_calls" not in msg_of(r),
+                f"a piece {str(bad[0])[:10]!r} {bad[1]} {'calls' if len(bad) > 2 else ''} is dropped: {got!r} {len(sent)}")
+        # 8) a continued forced final, then the re-ask; and a continued forced final that answers is not re-asked
+        BAD = "I will read one more log before answering, then call read_log on web01 and"
+        GOOD = 'Final answer: {"attacker_ip": "203.0.113.77"}'
+        HF = [{"role": "user", "content": scenario_hard.HARD_FORCE}]
+        r, got = ask([(BAD, "length"), (" look.", "stop"), GOOD, "never"], last=scenario_hard.HARD_FORCE)
+        chk(got == GOOD and len(sent) == 3 and sent[1]["messages"] == MSGS + HF + tail(BAD)
+            and sent[2]["messages"] == MSGS + HF + [{"role": "assistant", "content": BAD + " look."}, {"role": "user", "content": FINAL_REASK_PROMPT}]
+            and CONTINUE_N == {"hard": 1} and FINAL_REASK_N == {"hard": 1} and FINAL_STATS["hard"]["missed"] == 1,
+            f"continued, then re-asked with the joined reply: {len(sent)} {got!r} {FINAL_STATS}")
+        r, got = ask([('Final: {"attacker_ip": "203.0', "length"), ('.113.77"}', "stop"), "never"], last=scenario_hard.HARD_FORCE)
+        chk(got == 'Final: {"attacker_ip": "203.0.113.77"}' and len(sent) == 2 and not FINAL_REASK_N
+            and FINAL_STATS["hard"] == {"forced": 1, "missed": 0, "unrecovered": 0, "kinds": []}, f"a continued forced final with an answer: no re-ask: {FINAL_STATS}")
+        # 9) --no-continue, settings.json (continue_setup / load_settings)
+        CONTINUE = False
+        r, got = ask([("half", "length"), "never"])
+        chk(len(sent) == 1 and got == "half" and not CONTINUE_N, "continuation off: not continued")
+        chk(build_parser().parse_args(["--no-continue"]).no_continue is True and build_parser().parse_args([]).no_continue is False, "--no-continue flag")
+        sp = os.path.join(d, "settings.json")
+        def load(text=None, no=False):
+            if text is None:
+                if os.path.exists(sp):
+                    os.remove(sp)
+            else:
+                with open(sp, "wb") as f:
+                    f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = continue_setup(no, sp)
+            chk(got == (CONTINUE, CONTINUE_MAX), "continue_setup sets the globals")
+            return got, [x for x in out.getvalue().splitlines() if x.strip()]
+        chk(load(None) == ((True, 6), []) and load(None, True) == ((False, 6), []), "no settings.json: on, 6, silent; --no-continue: off")
+        chk(load('{"continue": false}') == ((False, 6), []), "settings.json continue false: off")
+        chk(load('{"continue": true, "continue_max": 3, "theme": "dark", "x": [1]}') == ((True, 3), []), "settings.json: continue_max 3, unknown keys ignored")
+        chk(load('{"continue": true}', True) == ((False, 6), []), "--no-continue beats settings.json")
+        chk(load('{"continue_max": 0}')[0] == (True, 0) and load('{"continue_max": 12}')[0] == (True, 12), "continue_max 0 and 12 are valid")
+        for text in ('{"continue": fal', "", "[1, 2]", '"x"', "NaN", '{"continue": "no", "continue_max": 3.0}', '{"continue": 0, "continue_max": true}',
+                     '{"continue_max": 13}', '{"continue_max": -1}', '{"continue_max": NaN}', '{"continue": NaN}', b'{"continue": "\xff\xfe"}',
+                     json.dumps({"continue": False, "pad": "x" * 70000})):
+            got, lines = load(text)
+            chk(got == (True, 6) and len(lines) == 1 and lines[0].startswith("warning: settings.json"), f"bad settings.json {str(text)[:30]!r}: defaults, one warning: {got} {lines}")
+        got, lines = load(json.dumps({"continue": False, "pad": "x" * 70000}))
+        chk("64 KB" in lines[0], f"over 64 KB: said so: {lines}")
+        exact = '{"continue": false, "pad": "' + "x" * (SETTINGS_MAX_BYTES - 30) + '"}'
+        chk(len(exact) == SETTINGS_MAX_BYTES and load(exact) == ((False, 6), []), "a settings.json of exactly 64 KB is read")
+        got, lines = load('{"continue": false, "continue_max": 99}')
+        chk(got == (False, 6) and len(lines) == 1, f"one bad key: its default, the other kept, one warning: {got} {lines}")
+        os.remove(sp)
+        os.mkdir(sp)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = load_settings(sp)
+        chk(got == {"continue": True, "continue_max": 6} and len(out.getvalue().strip().splitlines()) == 1, f"an unreadable settings.json (a folder): defaults, one warning: {got}")
+        os.rmdir(sp)
+        chk(SETTINGS_PATH == os.path.join(HERE, "settings.json") and SETTINGS_MAX_BYTES == 65536 and (CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, CONTINUE_MAX_LIMIT) == (True, 6, 12),
+            "settings.json in the repo root, 64 KB, defaults on and 6, limit 12")
+        CONTINUE, CONTINUE_MAX = True, CONTINUE_MAX_DEFAULT
+        # 10) row fields through run_modules, the report line, history.csv columns
+        def step(mod):
+            def fn():
+                KEYS.module = mod
+                return {mod + "_x": msg_of(http("POST", "/v1/chat/completions", {"messages": MSGS, "max_tokens": 100}))["content"]}
+            return (mod, fn)
+        del sent[:]
+        replies[:] = [("h", "length"), (" done", "stop"), ("s", "length"), ("1", "length"), ("2", "stop")]
+        row, status = {"continue": True, "continuations": 0}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([step("hard"), step("scan")], row, status, {}, [])
+        chk(row.get("hard_x") == "h done" and row.get("scan_x") == "s12" and row.get("hard_continuations") == 1 and row.get("scan_continuations") == 2
+            and row.get("continuations") == 3 and len(sent) == 5, f"row: per-module continuations and the run total: {row}")
+        line = continued_line(dict(row, model="m", ctx=4096))
+        chk(line == "m ctx=4096: continued replies: hard 1, scan 2"
+            and line in report_md([dict(row, model="m", ctx=4096, tests="hard,scan", error="")], []).split("\n"), f"report line: {line!r}")
+        replies[:] = [("h", "stop")]
+        row, status = {"continue": True, "continuations": 0}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([step("hard")], row, status, {}, [])
+        chk(row.get("continuations") == 0 and not any(k.endswith("_continuations") for k in row)
+            and "continued replies" not in report_md([dict(row, model="m", ctx=4096, tests="hard", error="")], []),
+            f"nothing continued: continuations 0, no module field, no report line: {row}")
+        src = inspect.getsource(run_one)
+        chk('"continue": bool(CONTINUE), "continuations": 0' in src and {"continue", "continuations"} <= set(HIST_COLS),
+            "run_one: every row has continue and continuations; history.csv has both columns")
+        # 11) a recording: every piece its own request/response, labels '<label> continue <n>', a continue event per
+        #     continuation, the next request records the joined reply, then the re-ask, a continue_error problem
+        REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(REC)
+        _hold_start(os.path.join(d, "live", "r1.hold"))
+        del sent[:]
+        J1 = "first half," + " second half."
+        replies[:] = [("first half,", "length"), (" second half.", "stop"), ("ok", "stop"),
+                      (BAD, "length"), (" look.", "stop"), GOOD,
+                      ("one ", "length"), RuntimeError("HTTP 500: boom")]
+        out = {}
+        def rec_step():
+            out["a"] = msg_of(chat(MSGS, 100))["content"]
+            out["b"] = msg_of(chat(MSGS + [{"role": "assistant", "content": J1}, {"role": "user", "content": "next"}, {"role": "user", "content": "more"}], 100))["content"]
+            out["c"] = msg_of(chat(MSGS + HF, 100))["content"]
+            out["d"] = msg_of(chat([{"role": "user", "content": "other"}], 100))["content"]
+            return {"hard_x": 1}
+        row, status = {"continue": True, "continuations": 0}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("hard", rec_step)], row, status, {}, [])
+        with open(os.path.join(d, "live", "r1.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        rq, rs = [e for e in evs if e["ev"] == "request"], [e for e in evs if e["ev"] == "response"]
+        chk(out == {"a": J1, "b": "ok", "c": GOOD, "d": "one "} and len(sent) == 8 and status.get("hard") == "ok"
+            and row.get("hard_continuations") == 3 and row.get("continuations") == 3, f"recorded run: the test gets the joined replies: {out} {row}")
+        chk([e["id"] for e in rq] == list(range(1, 9)) and [(e["id"], e["content"]) for e in rs] == [
+            (1, "first half,"), (2, " second half."), (3, "ok"), (4, BAD), (5, " look."), (6, GOOD), (7, "one ")],
+            f"recorded run: one request per piece, every reply recorded once: {[(e['id'], e['content']) for e in rs]}")
+        lab = {e["id"]: e["label"] for e in rq}
+        chk(lab[2] == f"{lab[1]} continue 1" and lab[5] == f"{lab[4]} continue 1" and lab[6] == f"{lab[4]} re-ask 1" and lab[8] == f"{lab[7]} continue 1",
+            f"recorded run: labels '<label> continue <n>' and the re-ask's: {lab}")
+        chk(rq[1]["new_messages"] == tail("first half,") and rq[2]["new_messages"][0] == {"role": "assistant", "content": J1}
+            and len(rq[2]["new_messages"]) == 3 and rq[5]["new_messages"] == [{"role": "assistant", "content": BAD + " look."}, {"role": "user", "content": FINAL_REASK_PROMPT}],
+            f"recorded run: the next request and the re-ask record the joined reply: {rq[2]['new_messages']} {rq[5]['new_messages']}")
+        chk([(e["module"], e["n"]) for e in evs if e["ev"] == "continue"] == [("hard", 1), ("hard", 2), ("hard", 3)]
+            and [e["n"] for e in evs if e["ev"] == "final_reask"] == [1], "recorded run: a continue event {module, n} per continuation")
+        pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "continue_error"]
+        chk(len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 8, f"recorded run: a failed continuation is a continue_error problem: {pr}")
+        chk(not FINAL_REASK_DONE, "recorded run: nothing left to drop")
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        # 12) config_fp: on (the default) hashes exactly as before the setting existed; off is a variant
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
+        plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}
+        remote = {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]}
+        src = inspect.getsource(config_fp)
+        a, b = src.index("    if not CONTINUE:"), src.index("    return _fp(d)")
+        ns = {}
+        exec(src[:a] + src[b:], globals(), ns)
+        old_fp = ns["config_fp"]
+        on = [config_fp(cfg, e, 4096) for e in (plain, remote)]
+        chk("CONTINUE" not in src[:a] + src[b:] and on == [old_fp(cfg, e, 4096) for e in (plain, remote)], "config_fp: continuation on adds no key")
+        CONTINUE = False
+        off = [config_fp(cfg, e, 4096) for e in (plain, remote)]
+        CONTINUE = True
+        chk(off[0] != on[0] and off[1] != on[1] and [config_fp(cfg, e, 4096) for e in (plain, remote)] == on, "config_fp: continuation off is a variant")
+        # 13) every module fingerprint, and the example entries' config_fp, as at _CONT_FP_BASE (develop before continuation)
+        b0 = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", _CONT_FP_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b0)
+        except Exception as e:
+            b0 = None
+            print(f"  (continuation: fingerprint comparison skipped: no git archive of {_CONT_FP_BASE}: {e})")
+        if b0:
+            outs = []
+            for src_dir in (b0, HERE):
+                p = subprocess.run([sys.executable, "-c", _CONT_FP_SCRIPT, src_dir], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            f0, f1 = outs
+            chk("error" not in f0 and "error" not in f1, f"fingerprint script: {f0.get('error')} {f1.get('error')}")
+            chk(len(f0.get("modules") or {}) == len(MODULES) and f0.get("modules") == f1.get("modules"),
+                f"every module fingerprint as at {_CONT_FP_BASE}: {sorted(m for m in (f0.get('modules') or {}) if (f1.get('modules') or {}).get(m) != f0['modules'][m])}")
+            chk(f0.get("config") and f0.get("config") == f1.get("config"), f"the example entries' config_fp as at {_CONT_FP_BASE}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN,
+         KEYS.module, KEYS.source) = saved
+        _hold_start(None)
+        SIG["end"].clear()
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    selftest_continue.checks = count[0]
+    return fails
+
 _CAP_FP_BASE = "97da01a"     # develop when the cap module was added: every module it has must hash the same here
 _CAP_FP_SCRIPT = '''import json, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -5445,6 +5795,10 @@ def run_selftests(which):
         f = selftest_final_reask()
         print(f"final_reask (re-ask a forced final without an answer): {'ok' if not f else 'FAILED'}")
         bad += [f"final_reask: {x}" for x in f]
+        f = selftest_continue()
+        print(f"continuation (a reply cut at max_tokens continued and joined, settings.json): {'ok' if not f else 'FAILED'} "
+              f"({getattr(selftest_continue, 'checks', 0)} checks)")
+        bad += [f"continue: {x}" for x in f]
         f = selftest_cap()
         print(f"cap (turn-cap adherence: six fixed conversations, own re-asks): {'ok' if not f else 'FAILED'}")
         bad += [f"cap: {x}" for x in f]
@@ -6292,7 +6646,7 @@ def _main(a):
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
-    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, CONTINUE, CONTINUE_MAX
+    global CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON
     global SAMPLING_SEED, TEMPERATURE, R, RECORD, SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, HARD_NO_CANARY, FORK
     try:
         lv = tuple(sorted({int(x) for x in a.scanplus_levels.split(",") if x.strip()}))
@@ -6319,8 +6673,7 @@ def _main(a):
     NO_PROFILE = a.no_profile
     SEND_REASONING = bool(a.send_reasoning)
     FORCE_JSON = bool(a.force_json)
-    gset = load_settings()              # settings.json (optional): continuation; --no-continue beats it
-    CONTINUE, CONTINUE_MAX = bool(gset["continue"]) and not a.no_continue, gset["continue_max"]
+    continue_setup(a.no_continue)       # settings.json (optional): continuation; --no-continue beats it
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
