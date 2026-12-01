@@ -17,6 +17,7 @@
     spng: { label: 'scanplus no guard', args: ['--scanplus-no-guard'] },
     norec: { label: 'no record', args: ['--no-record'] },
     nocan: { label: 'no canaries', args: ['--hard-no-canary'] },
+    nocont: { label: 'no continue', args: ['--no-continue'] },
     fjson: { label: 'force json', args: ['--force-json'] },
     seed: { label: 'seed offset', num: 0, min: 0, whole: true, flag: '--seed-offset' },
     sendr: { label: 'send reasoning', args: ['--send-reasoning'] },

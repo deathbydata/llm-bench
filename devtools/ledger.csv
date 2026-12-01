@@ -116,3 +116,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,retry,retry-cmd,core,opus,180184,79,ok,"on branch, check pending"
 2026-12-01,retry,retry-reads,core,opus,155461,76,ok,"on branch, check pending"
 2026-12-01,retry,retry-check,check,opus,180269,57,ok,safe to merge; one fault fixed; merged
+2026-12-01,retry,retry-pages,page,sonnet,204894,67,ok,merged by the gap-restart script
+2026-12-01,continuation,continuation,build,opus,0,0,redo,stopped by user for usage limit; WIP commit 5bb3edd
+2026-12-01,continuation,continuation-finish,build,opus,153588,60,ok,
+2026-12-01,continuation,continuation-check,check,opus,181508,51,ok,1 high 5 medium
+2026-12-01,continuation,continuation-fixes,build,opus,160730,77,ok,
+2026-12-01,continuation,continuation-recheck,check,opus,145577,46,ok,4 findings fixed inline by main session
+2026-12-01,efficiency,qctl,build,sonnet,62451,10,ok,
+2026-12-01,continue,continue-ui,page,sonnet,120775,46,ok,

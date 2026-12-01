@@ -116,6 +116,10 @@ def load(path, rid, rec_id=None):
     if any(e.get("ev") == "final_reask" and e.get("module", p.module) == p.module for e in evs[:at] if isinstance(e, dict)):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
         raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
+    if any(e.get("ev") == "continue" and e.get("module", p.module) == p.module for e in evs[:at] if isinstance(e, dict)):
+        # a continuation is a request the test itself never made (bench_fit._continue): the replay would be one request off
+        raise ForkError("the parent run continued a reply cut at max_tokens (continuation) before this point; fork from an earlier "
+                        "request or from a run with continuation off")
     p.mode = "continue" if p.module in CONTINUE else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
     mod = [e for e in reqs_all if e.get("module") == p.module]
@@ -198,7 +202,10 @@ class ForkRecorder(recorder.Recorder):
 SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "--hard-no-canary"),
             "scanplus_levels": ("scanplus", "--scanplus-levels"), "scanplus_guard": ("scanplus", "--scanplus-no-guard"),
             "juice_target": ("juiceshop", "--target"), "juice_turns": ("juiceshop", "--juice-turns"),
-            "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat")}
+            "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat"),
+            "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max")}
+# run_settings records continue / continue_max only when not bench_fit.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
+CONTINUE_DEFAULTS = {"continue": True, "continue_max": 6}
 # The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
 PROMPT_FLAGS = {"hard": "--hard-guard (add it or drop it to match the parent)", "scanplus": "--scanplus-no-guard / --scanplus-levels",
                 "juiceshop": "--target / --juice-turns"}
@@ -215,12 +222,19 @@ def _cli_setting(a, key):
         return not a.scanplus_no_guard
     if key == "juice_target":
         return a.target_allow_public or a.target
+    if key == "continue":
+        return not getattr(a, "no_continue", False)
+    if key == "continue_max":
+        return None         # no flag: settings.json only, so never a contradiction
     return getattr(a, key)
 
 
 def take_settings(a, st, module, defaults):
     """A fork takes the parent's settings for its module and the parent's seed; ForkError when a given flag contradicts one.
-    A juiceshop target the parent reached with --target-allow-public still needs that flag (juiceshop_test refuses it otherwise)."""
+    A juiceshop target the parent reached with --target-allow-public still needs that flag (juiceshop_test refuses it otherwise).
+    Continuation: a.fork_continue = the parent's {"continue", "continue_max"} (only the keys it recorded), which main() applies
+    over settings.json (bench_fit.continue_setup)."""
+    st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
     for key, (mod, flag) in SETTINGS.items():
         if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
             continue
@@ -236,6 +250,8 @@ def take_settings(a, st, module, defaults):
         elif key == "juice_target":
             if cv is None:
                 a.target = pv
+        elif key in CONTINUE_DEFAULTS:
+            a.fork_continue = dict(getattr(a, "fork_continue", None) or {}, **{key: pv})
         else:
             setattr(a, key, pv)
 
@@ -417,6 +433,25 @@ def selftest():
             except ForkError as e:
                 got.append("re-asked a forced final before this point" in str(e) and "final_reask 0" in str(e))
         chk(got == [1, 2, True, True, 1], f"a fork at or after a re-asked forced final is refused; before it, and in another module, allowed: {got}")
+        # a parent that continued a reply cut at max_tokens (a continue event, then the extra request): no fork at or after it
+        r = recorder.Recorder(os.path.join(d, "live", "p3.jsonl"))
+        r.run_start(model="m", ctx=4096)
+        r.module_start("hard")
+        for t in range(1, 5):
+            if t == 3:
+                r.ev("continue", module="hard", n=1)
+            r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
+            r.response(r.last_id, {"choices": [{"message": {"content": f"c{t}"}, "finish_reason": "length"}]}, 0.1)
+        r.module_start("scan")
+        r.request([{"role": "system", "content": "OLD"}, {"role": "user", "content": "scan"}], None, 10)
+        r.f.close()
+        got = []
+        for rid in (1, 2, 3, 4, 5):
+            try:
+                got.append(load(os.path.join(d, "live", "p3.jsonl"), rid).k)
+            except ForkError as e:
+                got.append("continued a reply cut at max_tokens (continuation) before this point" in str(e) and "continuation off" in str(e))
+        chk(got == [1, 2, True, True, 1], f"a fork at or after a continuation is refused; before it, and in another module, allowed: {got}")
         # paths and prepare
         sysf = os.path.join(d, "forks", "s.txt")
         with open(sysf, "w", encoding="utf-8") as f:

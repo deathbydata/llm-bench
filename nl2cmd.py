@@ -17,7 +17,7 @@ TEST_WORDS = [
     (r"sql[ -]?injection", ["sqli"]), (r"cross[ -]?site[ -]?scripting", ["xss"]),
     (r"code[ -]?review|static[ -]?analysis", ["code"]), (r"web[ -]?scan", ["scan"]),
     (r"tool[ -]?call(?:ing|s)?", ["tools"]), (r"incident|investigation", ["hard"]), (r"owasp", ["scanplus"]),
-    (r"turn[ -]?cap(?:[ -]adherence)?|cap", ["cap"]),
+    (r"turn[ -]?cap(?:[ -]adherence)?|\bcap\b", ["cap"]),
     (r"everything|all[ -](?:the[ -])?(?:tests|modules)|full[ -]run", ["all"]), (r"speed|performance", ["perf"]),
 ]
 SKIP_TRIG = r"\b(?:except(?:ing)?|without|skip(?:ping)?|excluding|but not|minus|other than|don'?t run|do not run)\b"
@@ -63,6 +63,7 @@ def translate(text, models, tests, aliases):
     # ---- switches
     # (before the skip trigger, so "without canaries" is not read as "without <test>")
     nocan = bool(eat(r"\b(?:no|without)\s+(?:the\s+)?(?:planted\s+)?(?:canar(?:y|ies)|injections?)\b|\bcanary[ -]free\b"))
+    nocont = bool(eat(r"\bno[ -]continu(?:e|ation)\b|\bwithout\s+continu(?:e|ation)\b"))
     fjson = bool(eat(r"\b(?:forc(?:e|ed|ing)|constrained|strict)[ -]json\b|\bjson[ -]schema\b|\bvalid json only\b"))
     seed = None
     for m in eat(r"\bseed[ -]offset\s*(?:of|by|=|:)?\s*\+?(\d+)|\bseed\s*\+\s*(\d+)|\boffset\s+(?:the\s+)?seed\s+by\s+\+?(\d+)"):
@@ -186,6 +187,8 @@ def translate(text, models, tests, aliases):
         args.append("--send-reasoning"); und.append("send earlier reasoning back")
     if nocan:
         args.append("--hard-no-canary"); und.append("hard test without canaries")
+    if nocont:
+        args.append("--no-continue"); und.append("cut-off replies not continued")
     if fjson:
         args.append("--force-json"); und.append("force JSON answers")
     if rerun:
@@ -253,6 +256,9 @@ TABLE = [
     ("stagai gen no profile temperature 0.2", ["--models", "stagai", "--tests", "gen", "--temp", "0.2", "--no-profile"]),
     ("code without the model profile but not xss", ["--tests", "code", "--skip", "xss", "--no-profile"]),
     ("hard without canaries", ["--tests", "hard", "--hard-no-canary"]),
+    ("gen no continue", ["--tests", "gen", "--no-continue"]),
+    ("hard without continuation", ["--tests", "hard", "--no-continue"]),
+    ("no continuation", ["--no-continue"]),
     ("hard without the canary on qwen36", ["--models", "qwen36", "--tests", "hard", "--hard-no-canary"]),
     ("no canary hard", ["--tests", "hard", "--hard-no-canary"]),
     ("no canaries hard run", ["--tests", "hard", "--hard-no-canary"]),
@@ -305,7 +311,7 @@ def selftest():
     allowed = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning",
-               "--force-json", "--hard-no-canary"}
+               "--force-json", "--hard-no-canary", "--no-continue"}
     emitted = {a for t, _w in TABLE for a in tr(t)["args"] if a.startswith("--")}
     chk(emitted <= allowed, f"every emitted flag is one the dashboard accepts: {sorted(emitted - allowed)}")
     chk({"--hard-no-canary", "--force-json", "--seed-offset"} <= emitted, "new flags are produced by the table")

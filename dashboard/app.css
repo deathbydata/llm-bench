@@ -559,3 +559,9 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .st-ctl input.st-switch { width: 18px; height: 18px; accent-color: var(--accent); }
 .st-lab { font-size: 13px; color: var(--soft); }
 .st-row { padding-left: 2px; }
+.rc-add { display: inline-flex; gap: 4px; align-items: center; }
+.rc-cmds { margin: 0 0 6px; padding: 4px 10px; font-size: .9em; }
+.rc-cmds[hidden] { display: none; }
+.rc-cmds ul { margin: 2px 0; }
+.tile-act { margin-top: 2px; font-size: .85em; }
+.tile-act[hidden], .feed-sec .fs-at[hidden] { display: none; }

@@ -78,6 +78,12 @@
       ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
       ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
+    if (Array.isArray(r.run_edits) && r.run_edits.length) {      // retry, go to and add commands accepted during the run
+      out.appendChild(h('h3', {}, 'Run edits'));
+      out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Operation', 'Test', 'By'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, r.run_edits.map((x) => h('tr', {}, h('td', {}, typeof x.t === 'number' ? fmtTime(new Date(x.t * 1000).toISOString().slice(0, 19)) : ''), h('td', {}, String(x.op || '')), h('td', {}, String(x.module || '')), h('td', {}, String(x.by || ''))))))));
+      out.appendChild(h('p', { class: 'note' }, 'The run was edited while it ran. Scores use the last attempt of each test; earlier attempts are listed under their test and are not counted.'));
+    }
     const SD = [['scan_scoring_v', 'Scan scoring version'], ['hard_scoring_v', 'Hard scoring version'], ['scanplus_scoring_v', 'Scan+ scoring version'], ['hard_max_turns', 'Hard turn cap'], ['scan_max_turns', 'Scan turn cap'], ['scanplus_max_turns', 'Scan+ turn cap'], ['hard_forced_final', 'Hard forced final answer'], ['scan_forced_final', 'Scan forced final answer'], ['scanplus_forced_finals', 'Scan+ forced final answers'], ['hard_digests', 'Hard digests'], ['hard_digests_dropped', 'Hard digests dropped'], ['scanplus_class_offlist', 'Scan+ classes off the list'], ['scan_banner_field_credit', 'Scan banner field credit'], ['scan_hidden_field_credit', 'Scan hidden field credit']];
     const sdRows = SD.filter(([k]) => r[k] !== undefined && r[k] !== null && r[k] !== '').map(([k, l]) => [l, typeof r[k] === 'object' ? JSON.stringify(r[k]) : String(r[k])]);
     if (r.hard_approx) { sdRows.push(['Approximate hard scores', r.hard_approx_note || 'yes']); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => sdRows.push(['Original ' + k.slice(5, -9), String(r[k])])); }
@@ -120,6 +126,8 @@
         if (parts.length) fRows.push([modLabel(q), parts.join(', ')]); });
       out.appendChild(h('h3', {}, 'Forced final answers')); out.appendChild(kvList(fRows));
     }
+    const contRows = Object.keys(r).map((k) => [/^(.+)_continuations$/.exec(k), r[k]]).filter(([m, v]) => m && Number(v) > 0).map(([m, v]) => [modLabel(m[1]), String(v)]);
+    if (Number(r.continuations) > 0 || contRows.length) { out.appendChild(h('h3', {}, 'Continued replies')); out.appendChild(kvList([['continuations', String(r.continuations ?? 0)]].concat(contRows))); }
     if (r.system_prefix) out.appendChild(h('details', {}, h('summary', {}, 'System prefix sent in front of every system prompt (' + String(r.system_prefix).length + ' chars)'), pre(String(r.system_prefix))));
     const sc = r.scores;
     if (sc && r.status === 'ok' && typeof sc.total === 'number') {
@@ -133,23 +141,30 @@
       out.appendChild(h('p', { class: 'note' }, 'Weighted by scoring.json (see Compare > Scoreboard for the weights). A total over few domains is not comparable with one over many. Speed is not part of any score.'));
     }
     // metrics by module
-    const shown = new Set(['force_json', 'hard_no_canary', 'tools_reached', 'tools_discovery', 'tools_lenient', 'agent_score_lenient', 'lenient_v', 'lenient_error', 'hard_reprompts', 'hard_error_original', 'scan_partial_error', ...['sast', 'sqli', 'xss'].flatMap((m) => ['tp', 'fp', 'parse_fail'].map((f) => m + '_' + f + '_lenient')), 'scores', 'reasoning', 'ranks', 'fork', 'fork_of', 'fork_rid', 'fork_request_n', 'fork_module', 'fork_label', 'fork_mode', 'fork_diverged', 'fork_system_sha256', 'fork_parent_system_sha256', 'fork_live_from_request', ...Object.keys(r).filter((k) => /_(ended_by_user|ended_at|cases_planned|force_ended|held_s)$/.test(k)), 'send_reasoning', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'profile', 'system_prefix', 'system_prefix_fp', 'id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb', 'remote', 'endpoint_host', 'api_model', 'speed_estimated', 'hard_approx', 'hard_approx_note', 'scanplus_approx', 'scanplus_approx_note', 'scanplus_error_original', 'scanplus_status_note', 'scanplus_replayed_levels', 'scan_partial', 'scan_error', 'agent_calls_truncated', 'hard_calls_truncated', 'scan_calls_truncated', 'scanplus_calls_truncated', 'scanplus_l1_partial', 'scanplus_l1_forced_final', 'scanplus_l1_turns', 'scanplus_l1_error', 'scanplus_l2_partial', 'scanplus_l2_forced_final', 'scanplus_l2_turns', 'scanplus_l2_error', 'scanplus_l3_partial', 'scanplus_l3_forced_final', 'scanplus_l3_turns', 'scanplus_l3_error', 'scan_scoring_v', 'hard_scoring_v', 'scanplus_scoring_v', 'hard_max_turns', 'scanplus_max_turns', 'scan_max_turns', 'hard_forced_final', 'scan_forced_final', 'scanplus_forced_finals', 'hard_digests', 'hard_digests_dropped', 'scanplus_class_offlist', 'scan_banner_field_credit', 'scan_hidden_field_credit']);
+    const shown = new Set(['continue', 'continuations', 'force_json', 'hard_no_canary', 'tools_reached', 'tools_discovery', 'tools_lenient', 'agent_score_lenient', 'lenient_v', 'lenient_error', 'hard_reprompts', 'hard_error_original', 'scan_partial_error', ...['sast', 'sqli', 'xss'].flatMap((m) => ['tp', 'fp', 'parse_fail'].map((f) => m + '_' + f + '_lenient')), 'scores', 'reasoning', 'ranks', 'fork', 'fork_of', 'fork_rid', 'fork_request_n', 'fork_module', 'fork_label', 'fork_mode', 'fork_diverged', 'fork_system_sha256', 'fork_parent_system_sha256', 'fork_live_from_request', ...Object.keys(r).filter((k) => /_(ended_by_user|ended_at|cases_planned|force_ended|held_s)$/.test(k)), 'send_reasoning', 'top_p', 'top_k', 'min_p', 'repeat_penalty', 'profile', 'system_prefix', 'system_prefix_fp', 'id', 'stamp', 'file', 'status', 'modules', 'config', 'ts', 'run_meta', 'time', 'model', 'ctx', 'error', 'tests', 'config_fp', 'module_fps', 'module_status', 'seed', 'temperature', 'repeat', 'prefill', 'ram_top_procs', 'ram_vm_mb', 'remote', 'endpoint_host', 'api_model', 'speed_estimated', 'hard_approx', 'hard_approx_note', 'scanplus_approx', 'scanplus_approx_note', 'scanplus_error_original', 'scanplus_status_note', 'scanplus_replayed_levels', 'scan_partial', 'scan_error', 'agent_calls_truncated', 'hard_calls_truncated', 'scan_calls_truncated', 'scanplus_calls_truncated', 'scanplus_l1_partial', 'scanplus_l1_forced_final', 'scanplus_l1_turns', 'scanplus_l1_error', 'scanplus_l2_partial', 'scanplus_l2_forced_final', 'scanplus_l2_turns', 'scanplus_l2_error', 'scanplus_l3_partial', 'scanplus_l3_forced_final', 'scanplus_l3_turns', 'scanplus_l3_error', 'scan_scoring_v', 'hard_scoring_v', 'scanplus_scoring_v', 'hard_max_turns', 'scanplus_max_turns', 'scan_max_turns', 'hard_forced_final', 'scan_forced_final', 'scanplus_forced_finals', 'hard_digests', 'hard_digests_dropped', 'scanplus_class_offlist', 'scan_banner_field_credit', 'scan_hidden_field_credit']);
     const numeric = S.metrics.filter((m) => num(r, m.key) !== undefined && m.module !== 'system');
     const byMod = new Map();
     for (const m of numeric) { if (!byMod.has(m.module)) byMod.set(m.module, []); byMod.get(m.module).push(m); shown.add(m.key); }
     const others = new Map();
     for (const k of Object.keys(r)) {
-      if (shown.has(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total') continue;
+      if (shown.has(k) || /_continuations$/.test(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total' || k === 'run_edits' || k === 'run_edited' || /_attempts(_log)?$/.test(k)) continue;
       const mod = k.includes('_') ? k.split('_', 1)[0] : 'other';
       if (!others.has(mod)) others.set(mod, []); others.get(mod).push(k);
     }
-    const allMods = [...new Set([...byMod.keys(), ...others.keys()])].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
+    const retried = Object.keys(r).filter((k) => /_attempts_log$/.test(k) && Array.isArray(r[k]) && r[k].length).map((k) => k.slice(0, -13));
+    const allMods = [...new Set([...byMod.keys(), ...others.keys(), ...retried])].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
     out.appendChild(h('h2', {}, 'Results by module'));
     if (!allMods.length) out.appendChild(emptyState('No module results in this row.'));
     for (const mod of allMods) {
       const rowsEl = (byMod.get(mod) || []).map((m) => h('tr', {}, h('td', {}, m.label), h('td', { class: 'num' }, fmt(m.key, num(r, m.key)) + (m.max && !isBool(m.key) && m.max !== 1 ? ' / ' + m.max : '')), h('td', { class: 'dim mono' }, m.key)));
       out.appendChild(h('h3', {}, modLabel(mod) + (r.module_status && r.module_status[mod] ? ' - ' + r.module_status[mod] : '')));
       if (rowsEl.length) out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, rowsEl))));
+      if (retried.includes(mod)) {       // the plain fields above are the last attempt; the earlier ones were never counted
+        const log = r[mod + '_attempts_log'], fields = (a) => Object.entries(a).filter(([k, v]) => !['attempt', 'ended', 's'].includes(k) && v !== null && typeof v !== 'object').map(([k, v]) => k + ' ' + valText(v)).join(', ');
+        out.appendChild(h('h4', {}, 'Earlier attempts (not scored)'));
+        out.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'attempts-log' }, h('thead', {}, h('tr', {}, ['Attempt', 'How it ended', 'Scores', 'Seconds'].map((x) => h('th', {}, x)))),
+          h('tbody', {}, log.map((a) => h('tr', {}, h('td', {}, String(a.attempt ?? '')), h('td', {}, String(a.ended || '')), h('td', {}, fields(a)), h('td', { class: 'num' }, typeof a.s === 'number' ? a.s.toFixed(0) : '')))))));
+      }
       for (const k of (others.get(mod) || [])) {
         const v = r[k], t = valText(v);
         out.appendChild(h('details', {}, h('summary', {}, k + (Array.isArray(v) ? ' (' + v.length + ' items)' : typeof v === 'string' ? ' (' + v.length + ' chars)' : '')), pre(t)));
