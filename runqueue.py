@@ -43,6 +43,9 @@ Operations (thread-safe; each returns the queue state dict or raises ValueError;
   req fields for add: args (required), note, time_limit_min, min_free_ram_gb, added_by; edit: the same without added_by.
   move `to`: "top", "bottom", "up", "down" or an index among the waiting items.  edit/remove/move: waiting items only.
   cancel_running() during the wait before a load-failure retry records that item cancelled.
+  extend_running(id, add_min, reason, ext_id) adds minutes to the running item's time limit (capped at 1440) and records
+  {id: ext_id, min, reason, t} in its limit_extensions; the same ext_id twice extends once.  running_item() -> a copy
+  of the item the runner holds now (adopted included), or None.
 Runner: start() / stop() run tick() on a background thread every tick_s; tick() does one non-blocking step.
   close() stops the runner and releases the lock file; the object is then broken and writes nothing more.
   holds_slot() is true while an item of the queue is starting or running (adopted ones included).
@@ -69,8 +72,9 @@ SETTINGS_RANGE = {"min_free_ram_gb": (0, 1024), "settle_s": (0, 3600), "precheck
 ADD_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb", "added_by"))
 EDIT_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb"))
 ITEM_KEYS = ("id", "added_by", "added_t", "args", "note", "time_limit_min", "min_free_ram_gb", "state", "reason", "error",
-             "attempts", "call_id", "pid", "proc_created", "argv", "started_t", "ended_t")
+             "attempts", "call_id", "pid", "proc_created", "argv", "started_t", "ended_t", "limit_extensions")
 NOTE_MAX = 500
+EXT_MAX = 200                # limit_extensions entries kept on one item
 PRECHECK_RETRY_S = 15
 BENCH_PORT = 8090
 BLOCK_PORTS = (8090, 18080)
@@ -138,8 +142,13 @@ def _check_stored(it, i):
         v = it.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != v):
             raise ValueError(f"item {i} {k} must be a number or null")
+    ext = it.get("limit_extensions")
+    if ext is None:                        # queue files written before limit extensions existed
+        ext = []
+    if not isinstance(ext, list) or len(ext) > EXT_MAX or not all(isinstance(x, dict) and isinstance(x.get("id"), str) for x in ext):
+        raise ValueError(f"item {i}: limit_extensions must be a list of objects with an id")
     out = {k: it.get(k) for k in ITEM_KEYS}
-    out.update(note=note, attempts=att)
+    out.update(note=note, attempts=att, limit_extensions=ext)
     return out
 
 
@@ -547,7 +556,7 @@ class RunQueue:
     def _new_item(self, d, f):
         it = {k: None for k in ITEM_KEYS}
         it.update(id=time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6], added_by="user", added_t=self._clock(),
-                  note="", time_limit_min=d["settings"]["default_time_limit_min"], state="waiting", attempts=0)
+                  note="", time_limit_min=d["settings"]["default_time_limit_min"], state="waiting", attempts=0, limit_extensions=[])
         it.update(f)
         return it
 
@@ -675,6 +684,52 @@ class RunQueue:
             self._kill(h)
         # still starting (no handle yet): the runner kills it as soon as spawn returns
         return self.state()
+
+    def running_item(self):
+        """A copy of the item the runner holds now (adopted included), or None."""
+        with self._lock:
+            it = _find(self._data, self._cur) if self._cur is not None else None
+            return copy.deepcopy(it) if it is not None else None
+
+    def extend_running(self, item_id, add_min, reason, ext_id):
+        """Add add_min minutes to the time limit of the item running now: the in-memory deadline moves by the minutes
+        actually added and the new time_limit_min is saved, so adoption after a restart agrees.  The total is capped at
+        1440 (then fewer minutes are added and the result says capped).  {id: ext_id, min, reason, t} goes into the
+        item's limit_extensions; a second call with the same ext_id changes nothing (result "already": true).
+        Raises ValueError for anything but the running, not killed item, or bad values; OSError if the save fails
+        (then nothing changed)."""
+        _num(add_min, 1, 1440, "add_min", integer=True)
+        if not isinstance(ext_id, str) or not 1 <= len(ext_id) <= 100:
+            raise ValueError("ext_id must be text of 1 to 100 characters")
+        if not isinstance(reason, str) or len(reason) > NOTE_MAX:
+            raise ValueError(f"reason must be text of at most {NOTE_MAX} characters")
+        with self._lock:
+            if self.broken:
+                raise ValueError(f"{self.broken}; reset the queue to start fresh")
+            if self._cur is None or item_id != self._cur:
+                raise ValueError(f"item {item_id} is not the item running now")
+            if self._killed or self._cancel or self._timed_out:
+                raise ValueError(f"item {item_id} is being stopped; its time limit is not extended")
+            cur = _find(self._data, item_id)
+            if cur is None or cur["state"] != "running":
+                raise ValueError(f"item {item_id} is {cur['state'] if cur else 'gone'}; only a running item can be extended")
+            exts = list(cur.get("limit_extensions") or [])
+            old = cur["time_limit_min"]
+            if any(x.get("id") == ext_id for x in exts):
+                return {"id": item_id, "added_min": 0, "time_limit_min": old, "capped": False, "already": True}
+            if len(exts) >= EXT_MAX:
+                raise ValueError(f"item {item_id} already has {EXT_MAX} time-limit extensions")
+            new = _num(min(1440, old + add_min), 1, 1440, "time_limit_min", integer=True)
+            capped = new < old + add_min
+            d = copy.deepcopy(self._data)
+            x = _find(d, item_id)
+            x["time_limit_min"] = new
+            x["limit_extensions"] = exts + [{"id": ext_id, "min": new - old, "t": self._clock(),
+                                             "reason": reason + (f" (capped at 1440 min; {new - old} of {add_min} min added)" if capped else "")}]
+            self._commit(d)
+            if self._deadline is not None:
+                self._deadline += (new - old) * 60
+            return {"id": item_id, "added_min": new - old, "time_limit_min": new, "capped": capped, "already": False}
 
     # -------------------------------------------------- runner
     def start(self):
@@ -1689,8 +1744,67 @@ def selftest():
                 msg = "wrong: " + repr(ex2)
             chk("folder" in msg, f"reset_dir: reset on a folder path is a clear ValueError: {msg[:120]}")
 
+        def t_extend():
+            ex = Env("extend")
+            ex.q.set_settings({"paused": False, "settle_s": 0})
+            j = ex.add("m1", time_limit_min=10)
+            k = ex.add("m2", time_limit_min=10)
+            ex.adv(0)
+            chk(ex.q.running_item()["id"] == j and ex.st(j)["limit_extensions"] == [], "extend: a new item has no extensions")
+            dl = ex.q._deadline
+            r = ex.q.extend_running(j, 30, "retry hard", "c1")
+            chk(r == {"id": j, "added_min": 30, "time_limit_min": 40, "capped": False, "already": False}
+                and ex.q._deadline == dl + 30 * 60, f"extend: the deadline moves by exactly the minutes {r}")
+            with open(ex.path, encoding="utf-8") as f:
+                stored = _find(json.load(f), j)
+            chk(stored["time_limit_min"] == 40 and [(x["id"], x["min"], x["reason"]) for x in stored["limit_extensions"]] == [("c1", 30, "retry hard")],
+                f"extend: the stored limit and limit_extensions are saved {stored.get('limit_extensions')}")
+            r = ex.q.extend_running(j, 30, "retry hard", "c1")
+            chk(r["already"] and r["added_min"] == 0 and ex.q._deadline == dl + 30 * 60 and ex.st(j)["time_limit_min"] == 40
+                and len(ex.st(j)["limit_extensions"]) == 1, "extend: the same id twice extends once")
+            for name, fn in (("a waiting item", lambda: ex.q.extend_running(k, 5, "x", "c2")),
+                             ("another item's id", lambda: ex.q.extend_running("nope", 5, "x", "c2")),
+                             ("0 minutes", lambda: ex.q.extend_running(j, 0, "x", "c2")),
+                             ("1.5 minutes", lambda: ex.q.extend_running(j, 1.5, "x", "c2")),
+                             ("no ext id", lambda: ex.q.extend_running(j, 5, "x", ""))):
+                chk(raises(fn), f"extend: refused for {name}")
+            chk(ex.st(j)["time_limit_min"] == 40 and ex.st(k)["time_limit_min"] == 10 and ex.q._deadline == dl + 30 * 60,
+                "extend: the refusals changed nothing")
+            r = ex.q.extend_running(j, 1440, "add sast", "c3")
+            chk(r["capped"] and r["time_limit_min"] == 1440 and r["added_min"] == 1400 and ex.q._deadline == dl + 1430 * 60
+                and "capped at 1440" in ex.st(j)["limit_extensions"][-1]["reason"] and ex.st(j)["limit_extensions"][-1]["min"] == 1400,
+                f"extend: a sum over 1440 extends to 1440 and says so {r}")
+            r = ex.q.extend_running(j, 5, "goto", "c4")
+            chk(r["added_min"] == 0 and r["capped"] and ex.st(j)["time_limit_min"] == 1440, "extend: at 1440 already adds nothing, still recorded")
+            ex.q._killed = True
+            chk(raises(lambda: ex.q.extend_running(j, 5, "x", "c5")), "extend: refused for a killed item")
+            ex.q._killed = False
+            # adoption after a restart uses the extended limit
+            p6 = child()
+            iid = saved("rs-ext", "running", p6.pid, process_created(p6.pid), started=1000.0 - 90 * 60 + 10)
+            r1 = Env("rs-ext")
+            r1.q.extend_running(iid, 20, "retry", "e1")
+            r1.q.close()
+            r2 = Env("rs-ext")
+            r2.q.resume()
+            r2.adv(5 + 19 * 60)
+            early = not r2.pid_kills and r2.st(iid)["state"] == "running" and r2.st(iid)["time_limit_min"] == 110
+            r2.adv(70)
+            chk(early and r2.pid_kills == [p6.pid] and r2.st(iid)["state"] == "timed_out",
+                "extend: adoption after a restart uses the extended limit")
+            # an old queue file without limit_extensions still loads
+            os.makedirs(os.path.join(root, "oldfile"))
+            op = os.path.join(root, "oldfile", "q.json")
+            old_item = {"id": "o1", "added_by": "user", "added_t": 1.0, "args": ["--model", "m"], "note": "", "time_limit_min": 90,
+                        "min_free_ram_gb": None, "state": "ok", "reason": None, "error": None, "attempts": 1, "call_id": None,
+                        "pid": None, "proc_created": None, "argv": None, "started_t": 1.0, "ended_t": 2.0}
+            with open(op, "w", encoding="utf-8") as f:
+                json.dump({"version": VERSION, "settings": dict(SETTINGS_DEFAULT), "items": [old_item]}, f)
+            ol = Env("oldfile")
+            chk(not ol.q.state()["broken"] and ol.st("o1")["limit_extensions"] == [], f"extend: an old queue file without the key loads ({ol.q.state()['broken']})")
+
         for fn in (t_lock, t_spawn_fail, t_kill_retry, t_poll_raises, t_validate_raises, t_oversize, t_restart_runner,
-                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_check_error, t_reset_dir):
+                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_check_error, t_reset_dir, t_extend):
             try:
                 fn()
             except Exception as ex2:
