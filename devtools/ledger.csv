@@ -133,3 +133,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,rb-global,rb-global-dash,page,sonnet,114913,47,ok,on branch; waits for the harness half
 2026-12-01,retry,retry-align,page,sonnet,93339,39,ok,
 2026-12-01,fork,fork-reason,page,sonnet,73911,25,ok,
+2026-12-01,dashboard,scrub-tools,page,main,0,9,ok,"done in the main session, no agent: 3-line page fix plus one fixture line"
+2026-12-01,rbudget,rbudget,core,opus,208353,112,redo,"check found 2 high: context overflow in long tests, budget-0 entry got thinking"
+2026-12-01,rbudget,rbudget-check,check,opus,229062,67,ok,
+2026-12-01,rbudget,rbudget-fixes,core,opus,205675,106,ok,"per-request limit shrunk to context room; fix diff read by main session, no second check"
