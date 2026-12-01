@@ -92,6 +92,7 @@ def finished(res):
         for i in range(1, n + 1):
             rid += 1
             ev += turn(rid, mod, f"{mod} q{i:02d}", t, tool=i % 3 == 0, system="You are the alpha agent." if mod == "alpha" and i == 1 else None)
+            if mod == "beta" and i == 6: ev.pop()      # like scanplus: a tool call with no tool_result event; the scrubber still marks it
             t += 3.0 if rid == 6 else 1.6
             if mod == "alpha" and i == 5:
                 ev.append({"t": t, "ev": "problem", "kind": "no-tool-call", "module": mod, "label": f"{mod} q{i:02d}", "text": "the model answered without calling a tool"}); t += 0.5
