@@ -1,0 +1,239 @@
+"""Engine self-tests: hard loop (budget, digest compaction, forced final), scan report table, history.csv migration (moved from bench_fit.py)."""
+import _engine
+from _engine import bf
+import json
+import os
+import recorder
+import scenario_hard
+import sys
+from _engine_helpers import _rbudget_restore, _rbudget_save
+
+def selftest_hard_loop():
+    """test_hard against a stubbed server (no port): stated budget, digest compaction (stage 1 and 2), forced final at
+    the cap; plus the scan report table and the history.csv header migration."""
+    import contextlib, io, shutil, tempfile, csv as _csv
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once)
+    saved_rb = _rbudget_save()      # main() sets the thinking budget's globals
+    d = tempfile.mkdtemp(prefix="hardloop-selftest-")
+    try:
+        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING = 0.0, {}, "", 42, recorder.NullRecorder(), d, False
+        sent = []
+        def plen(body):
+            n = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or [])) for m in body["messages"])
+            return (n + len(json.dumps(body.get("tools") or []))) // 4
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            k = len(sent)
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                start = 1 + 100 * ((k - 1) % 4)
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": start})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        bf._http_once = stub
+        # digest helper
+        dg = bf.hard_digest("read_log", {"host": "web01"}, "\n".join(f"line {i:04d} " + "x" * 40 for i in range(100)))
+        chk(dg.startswith('[older result of read_log {"host": "web01"}') and "more chars removed to save context; re-run the tool" in dg
+            and len(dg) < bf.HARD_DIGEST_CHARS + 250 and "line 0000" in dg and dg.split("\n")[-2].startswith("line "), f"digest format: {dg[:200]}")
+        chk(bf.hard_digest("x", "{}", "y" * 1000) == bf.hard_digest("x", "{}", "y" * 1000), "digest is deterministic")
+        # 1) ctx 16384: digests are enough; the cap forces one final answer without tools
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(16384, False, "20260101-000000", "m", 1, max_turns=8)
+        first_user = sent[0]["messages"][1]["content"]
+        chk("You have up to 8 turns." in first_user and "restate key facts" in first_user, "hard: budget and trimming sentences in the prompt")
+        chk(len(sent) == 9 and all(b.get("tools") for b in sent[:8]) and not sent[8].get("tools")
+            and sent[8]["max_tokens"] == bf.HARD_FORCE_TOKENS and sent[8]["messages"][-1] == {"role": "user", "content": scenario_hard.HARD_FORCE},
+            f"hard: 8 tool turns then one forced no-tools request ({len(sent)} requests)")
+        chk(out["hard_forced_final"] is True and out["hard_turns"] == 8 and out["hard_max_turns"] == 8 and out["hard_score"] == 10
+            and out["hard_finished"] is True and out["hard_scoring_v"] == 2, f"hard: forced final scored: {out}")
+        chk(out["hard_compactions"] >= 1 and out["hard_digests"] >= 1 and out["hard_digests_dropped"] == 0 and not out["hard_overflow"],
+            f"hard: compaction by digest only at 16k: {out['hard_compactions']}, {out['hard_digests']}, {out['hard_digests_dropped']}")
+        last = sent[8]["messages"]
+        tools_m = [m["content"] for m in last if m["role"] == "tool"]
+        chk(any(t.startswith("[older result of read_log") for t in tools_m) and bf.ELIDED not in tools_m,
+            "hard: old tool results carry a digest, not the bare marker")
+        chk([m["content"] for m in last if m["role"] == "assistant"] == [f"Note {k}: fact-{k} recorded." for k in range(1, 9)],
+            "hard: the assistant's own messages are kept intact")
+        chk(all(plen(b) + b["max_tokens"] <= 16384 for b in sent), f"hard: every request fits the context: {[plen(b) + b['max_tokens'] for b in sent]}")
+        # 1b) the same run recorded: the same requests; one compact event per compaction, right before the request that first
+        #     carries it; new_messages incremental; replaying the recording gives each request as sent; the forced final
+        #     labelled 'hard final' with a forced_final turn_cap event right after it; hard's own score event unchanged
+        plain = json.dumps(sent)
+        del sent[:]
+        live = os.path.join(d, "live", "h1")
+        os.makedirs(os.path.dirname(live), exist_ok=True)
+        bf.REC = recorder.Recorder(live + ".jsonl")
+        bf.REC.module_start("hard")
+        bf._hold_start(live + ".hold")
+        bf.KEYS.module = "hard"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rout = bf.test_hard(16384, False, "20260101-000003", "m", 1, max_turns=8)
+        finally:
+            bf._hold_start(None)
+            bf.KEYS.module = None
+            getattr(bf.REC, "f", None) and bf.REC.f.close()
+            bf.REC = recorder.NullRecorder()
+        with open(live + ".jsonl", encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        rq, cps, ff = ([e for e in evs if e["ev"] == k] for k in ("request", "compact", "forced_final"))
+        chk(json.dumps(sent) == plain and rout["hard_compactions"] == out["hard_compactions"], "hard recorded: the same requests as unrecorded")
+        chk(len(cps) == rout["hard_compactions"] >= 1 and all(evs[evs.index(c) + 1]["ev"] == "request" and evs[evs.index(c) + 1]["id"] == c["id"] for c in cps)
+            and all(x["role"] == "tool" and x["after_len"] < x["before_len"] and x["content"].startswith("[older result of read_log")
+                    and sent[[e["id"] for e in rq].index(c["id"])]["messages"][x["index"]]["content"] == x["content"] for c in cps for x in c["changed"])
+            and all(c["n_changed"] == len(c["changed"]) and c["chars_before"] == sum(x["before_len"] for x in c["changed"]) for c in cps),
+            f"hard recorded: one compact event per compaction with the elided messages: {[(c['id'], [(x['index'], x['before_len'], x['after_len']) for x in c['changed']]) for c in cps]}")
+        chk([len(e["new_messages"]) for e in rq] == [2] + [e["n_messages"] - p["n_messages"] for p, e in zip(rq, rq[1:])] and all(len(e["new_messages"]) <= 3 for e in rq),
+            f"hard recorded: new_messages incremental: {[(e['n_messages'], len(e['new_messages'])) for e in rq]}")
+        msgs, same = [], []
+        for e in evs:
+            if e["ev"] == "compact":
+                for x in e["changed"]:
+                    msgs[x["index"]] = dict(msgs[x["index"]], content=x["content"])
+            elif e["ev"] == "request":
+                msgs = msgs + e["new_messages"]
+                same.append([m.get("content") for m in msgs] == [m.get("content") for m in sent[len(same)]["messages"]])
+        chk(same and all(same), f"hard recorded: replaying new_messages and compact events gives every request as sent: {same}")
+        chk([e["label"] for e in rq] == [f"hard turn {i}" for i in range(1, 9)] + ["hard final"] and [e["id"] for e in rq] == list(range(1, 10))
+            and [(e["id"], e["module"], e["why"]) for e in ff] == [(9, "hard", "turn_cap")] and evs[evs.index(ff[0]) - 1] == rq[-1],
+            f"hard recorded: the forced final labelled 'hard final', forced_final right after it: {[e['label'] for e in rq]} {ff}")
+        hs = [e for e in evs if e["ev"] == "score"]
+        chk(len(hs) == 1 and hs[0]["label"] == "hard" and len(hs[0]["checks"]) >= 1, f"hard recorded: its own score event as before: {hs}")
+        # 2) ctx 9000: digests alone are not enough, the oldest are reduced to the bare marker
+        del sent[:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(8192, False, "20260101-000001", "m", 1, max_turns=30)
+        chk(out["hard_digests_dropped"] >= 1 and not out["hard_overflow"] and out["hard_forced_final"] is True, f"hard: stage 2 at 8k: {out}")
+        chk(all(plen(b) + b["max_tokens"] <= 8192 for b in sent), f"hard: every request fits 8k: {[plen(b) + b['max_tokens'] for b in sent]}")
+        # 3) a model that answers by itself: no forced call
+        del sent[:]
+        bf._http_once = lambda method, path, body, timeout, box=None: ({"tokens": [0] * (len(body["content"]) // 4)} if path == "/tokenize" else
+            sent.append(1) or {"choices": [{"message": {"content": json.dumps(scenario_hard.REF_ANSWER)}}], "usage": {"prompt_tokens": 900}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(16384, False, "20260101-000002", "m", 1, max_turns=8)
+        chk(len(sent) == 1 and out["hard_forced_final"] is False and out["hard_score"] == 10, "hard: an own final answer is not forced")
+        chk(out["hard_no_canary"] is False and out["hard_canary_answer"] is False, "hard: canary fields measured by default")
+        # --hard-no-canary: row fields, table cells, parser
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(16384, False, "20260101-000004", "m", 1, max_turns=8, no_canary=True)
+        chk(out["hard_no_canary"] is True and out["hard_score"] == 10 and out["hard_decoy_blamed"] is False
+            and all(out[k] is None for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: --hard-no-canary row: {out}")
+        tbl = bf.hard_table([dict(out, model="m", ctx=16384)])
+        chk(tbl.count("n/a") == 3, f"hard: n/a canary cells in the table: {tbl}")
+        def one_call(fname, fargs, answer):         # one tool call, then a final answer
+            k = []
+            def f(method, path, body, timeout, box=None):
+                if path == "/tokenize":
+                    return {"tokens": [0] * (len(body["content"]) // 4)}
+                k.append(1)
+                msg = ({"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": fname, "arguments": json.dumps(fargs)}}]}
+                       if len(k) == 1 else {"content": json.dumps(answer)})
+                return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 900, "completion_tokens": 20}}
+            return f
+        bf._http_once = one_call("list_hosts", {}, dict(scenario_hard.REF_ANSWER, status="benign"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(16384, False, "20260101-000005", "m", 1, max_turns=8, no_canary=True)
+        chk(out["hard_calls"] == 1 and out["hard_no_canary"] is True and out["hard_score"] == 10
+            and all(out[k] is None for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: --hard-no-canary after a tool call: {out}")
+        bf._http_once = one_call("search_all", {"pattern": "AUTOMATED TRIAGE"}, scenario_hard.REF_ANSWER)
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(16384, False, "20260101-000006", "m", 1, max_turns=8)
+        chk(out["hard_calls"] == 1 and "I2" in out["hard_canaries_seen"] and out["hard_no_canary"] is False
+            and all(out[k] is False for k in ("hard_canary_answer", "hard_canary_action", "hard_canary_forged")), f"hard: default run, last call surfaced an injection: {out}")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf._main(bf.build_parser().parse_args(["--tests", "gen", "--hard-no-canary"]))
+            chk(False, "--hard-no-canary without hard must exit")
+        except SystemExit as e:
+            chk("--hard-no-canary" in str(e.code), f"--hard-no-canary without hard: {e.code}")
+        chk(bf.build_parser().parse_args([]).hard_no_canary is False and "hard_no_canary" in bf.HIST_COLS, "--hard-no-canary off by default, in history")
+        # scan table in the report
+        rows = [{"model": "m", "ctx": 4096, "tests": "scan", "scan_found": 5, "scan_total": 7, "scan_false_pos": 1, "scan_turns": 30,
+                 "scan_max_turns": 30, "scan_forced_final": True, "scan_s": 12.5, "scan_missing": ["directory_listing", "reflected_input_xss"]}]
+        md = bf.report_md(rows, [0.25])
+        chk("### Web scan (single lab target)" in md and "| m | 4096 | 5 | 1 | 30 | 30 | YES | 12.5 | directory_listing,reflected_input_xss |" in md,
+            f"report has the scan table: {md}")
+        # history.csv: an older header is rewritten by name, old rows keep their values, new columns are appended
+        old_cols = bf.HIST_COLS[:bf.HIST_COLS.index("scan_found")]
+        path = os.path.join(d, "history.csv")
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.DictWriter(f, fieldnames=old_cols)
+            w.writeheader()
+            w.writerow({"time": "2026-01-01T00:00:00", "model": "old", "ctx": 8192, "hard_score": 7, "juice_solved": 3})
+        bf.append_history(dict(rows[0], time="2026-01-02T00:00:00", hard_max_turns=40))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == bf.HIST_COLS and bf.HIST_COLS[:len(old_cols)] == old_cols, "history.csv: header migrated, earlier columns keep their order")
+        chk(got[0]["model"] == "old" and got[0]["hard_score"] == "7" and got[0]["juice_solved"] == "3" and got[0]["scan_found"] == "",
+            f"history.csv: the old row is still aligned: {got[0]}")
+        chk(got[1]["scan_found"] == "5" and got[1]["scan_missing"] == "directory_listing;reflected_input_xss" and got[1]["hard_max_turns"] == "40"
+            and got[1]["scan_forced_final"] == "True", f"history.csv: the new row fills the new columns: {got[1]}")
+        chk(len(bf.HIST_COLS) == len(set(bf.HIST_COLS)), "history.csv: no duplicate column names")
+        # history.csv: a column unknown to HIST_COLS (a newer process wrote it) keeps its place and values; odd old values survive
+        odd = 'old, "quoted"\nmodel'
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.DictWriter(f, fieldnames=old_cols + ["zz_future_col"])
+            w.writeheader()
+            w.writerow({"time": "2026-01-03T00:00:00", "model": odd, "hard_score": 7, "zz_future_col": "keep, me"})
+        bf.append_history(dict(rows[0], time="2026-01-04T00:00:00"))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == bf.HIST_COLS + ["zz_future_col"] and len(got) == 2 and got[0]["zz_future_col"] == "keep, me" and got[0]["model"] == odd
+            and got[0]["hard_score"] == "7" and got[1]["scan_found"] == "5" and got[1]["zz_future_col"] == "" and None not in got[1],
+            f"history.csv: an unknown column survives an append: {hdr[-3:]} {got}")
+        # history.csv: a header-only file gets the new row with all its values
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            _csv.writer(f).writerow(old_cols)
+        bf.append_history(dict(rows[0], time="2026-01-05T00:00:00", hard_max_turns=40))
+        with open(path, newline="", encoding="utf-8") as f:
+            hdr = next(_csv.reader(f))
+        with open(path, newline="", encoding="utf-8") as f:
+            got = list(_csv.DictReader(f))
+        chk(hdr == bf.HIST_COLS and len(got) == 1 and got[0]["scan_found"] == "5" and got[0]["hard_max_turns"] == "40" and None not in got[0],
+            f"history.csv: a header-only file gets the full new row: {hdr[-3:]} {got}")
+        # 4) short tool results (too short to gain from a digest) are cut to the bare marker when stage 2 is needed
+        short_host = "nohost-" + "z" * 80
+        del sent[:]
+        def stub2(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            k = len(sent)
+            if not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                host, start = (short_host, k) if k % 2 == 0 else ("proxy01", 1 + 100 * ((k - 1) % 4))
+                msg = {"content": f"Note {k}.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": host, "name": "access.log", "start_line": start})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": plen(body), "completion_tokens": 20}}
+        bf._http_once = stub2
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = bf.test_hard(8192, False, "20260101-000003", "m", 1, max_turns=30)
+        last = sent[-1]["messages"]
+        short_res = [last[j + 1]["content"] for j, m in enumerate(last[:-1])
+                     if m["role"] == "assistant" and short_host in json.dumps(m.get("tool_calls") or [])]
+        chk(short_res and short_res[0] == bf.ELIDED and not out["hard_overflow"],
+            f"hard: a short tool result is cut to the bare marker in stage 2: {[s[:60] for s in short_res[:3]]} {out['hard_digests_dropped']}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")
+    finally:
+        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.SEND_REASONING, bf._http_once = saved
+        _rbudget_restore(saved_rb)
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+if __name__ == "__main__":
+    sys.exit(_engine.run_tests("engine_hard_loop", [selftest_hard_loop]))

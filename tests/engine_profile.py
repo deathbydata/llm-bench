@@ -1,0 +1,682 @@
+"""Engine self-tests: model profile, remote endpoint request path and run flow, --send-reasoning (moved from bench_fit.py)."""
+import _engine
+from _engine import bf
+import csv
+import glob
+import inspect
+import json
+import os
+import recorder
+import sast_cases
+import scan_test
+import sys
+import threading
+import viz
+from _engine_helpers import _RBUDGET_STATE, _rbudget_restore, _rbudget_save
+
+def selftest_profile():
+    """Per-model profile: precedence, unchanged fingerprint and request body without one, prefix on a copy, row and run_start fields."""
+    import shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    saved = (bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf._http_once)
+    saved_rb = _rbudget_save()      # run_one sets the thinking budget's globals
+    d = tempfile.mkdtemp(prefix="profile-selftest-")
+    try:
+        bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_SEED, bf.REC = {}, False, 42, recorder.NullRecorder()
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25],
+               "models": {"plain": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096]},
+                          "prof": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096],
+                                   "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20.0}, "system_prefix": "You are Q."}}}
+        plain, prof = cfg["models"]["plain"], cfg["models"]["prof"]
+        def old_fp(mc, temperature, seed):      # the fingerprint exactly as it was computed before profiles existed
+            return bf._fp({"model": bf._file_sig(mc["path"]), "mmproj": bf._file_sig(mc.get("mmproj")), "args": bf.server_args(cfg, mc, 4096),
+                        "server": (bf._file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": float(temperature),
+                        "seed": seed if temperature > 0 else None})
+        # fingerprint
+        chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "no profile, no flags: config_fp identical to the earlier formula")
+        bf.CLI_SAMPLING = {"temperature": 0.6}
+        chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.6, 42), "--temp only: config_fp identical to the earlier formula")
+        chk(bf.profile_of(prof)[0]["temperature"] == 0.6 and bf.profile_of(prof)[0]["top_p"] == 0.8, "flag beats profile, per value")
+        bf.CLI_SAMPLING = {}
+        fp_prof = bf.config_fp(cfg, prof, 4096)
+        chk(fp_prof not in (old_fp(prof, 0.7, 42), old_fp(plain, 0.0, 42)), "profile changes config_fp")
+        eff, prefix, used = bf.profile_of(prof)
+        chk(eff == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": None} and isinstance(eff["top_k"], int)
+            and prefix == "You are Q." and used, f"profile_of: profile values, others unset: {eff}")
+        chk(bf.profile_of(plain) == ({"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None}, "", False),
+            "profile_of: defaults without a profile")
+        chk(bf.config_fp(cfg, dict(prof, system_prefix="You are R."), 4096) != fp_prof, "prefix text is part of config_fp")
+        chk(bf.config_fp(cfg, dict(prof, sampling={"temperature": 0.7, "top_p": 0.9, "top_k": 20}), 4096) != fp_prof, "sampling value is part of config_fp")
+        bf.CLI_SAMPLING = {"min_p": 0.05}
+        chk(bf.config_fp(cfg, plain, 4096) != old_fp(plain, 0.0, 42) and bf.profile_of(plain)[2] is False, "a sampling flag changes config_fp; profile stays False")
+        bf.CLI_SAMPLING, bf.NO_PROFILE = {}, True
+        chk(bf.config_fp(cfg, prof, 4096) == old_fp(prof, 0.0, 42) and bf.profile_of(prof) == bf.profile_of(plain), "--no-profile: profile ignored, earlier fingerprint")
+        bf.NO_PROFILE = False
+        # validation
+        chk(bf.check_sampling({"top_k": 40.0, "temperature": 1, "min_p": None}) == {"temperature": 1, "top_k": 40}, "check_sampling: order, nulls dropped, top_k int")
+        for bad in ({"temp": 1}, {"temperature": 2.1}, {"top_p": -0.1}, {"top_k": 1.5}, {"top_k": 1001}, {"min_p": 1.5}, {"repeat_penalty": 3.5},
+                    {"top_p": "0.9"}, {"top_p": True}, {"top_p": float("nan")}, [0.9]):
+            try:
+                bf.check_sampling(bad); chk(False, f"check_sampling must reject {bad}")
+            except ValueError:
+                pass
+        for bad in ("x" * (bf.PREFIX_MAX + 1), "a\0b", 5):
+            try:
+                bf.check_prefix(bad); chk(False, "check_prefix must reject an over-long / NUL / non-string value")
+            except ValueError:
+                pass
+        chk(bf.check_prefix("x" * bf.PREFIX_MAX) and bf.check_prefix("") == "", "check_prefix accepts up to PREFIX_MAX characters")
+        # request body and messages
+        sent, logged = [], []
+        reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+        bf._http_once = lambda method, path, body, timeout, box=None: sent.append((path, body)) or reply
+        class Rec(recorder.NullRecorder):
+            def request(self, messages, tools=None, max_tokens=None):
+                logged.append(messages); return 1
+        bf.REC = Rec()
+        msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}]
+        bf.activate_profile(plain)
+        bf.chat(msgs, 50)
+        want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+        chk(json.dumps(sent[-1][1]) == json.dumps(want) and sent[-1][1]["messages"] is msgs, f"no profile: request body unchanged, byte for byte: {sent[-1][1]}")
+        bf.activate_profile(prof)
+        bf.chat(msgs, 50, tools=[{"type": "function", "function": {"name": "t"}}])
+        b = sent[-1][1]
+        chk((b["temperature"], b.get("top_p"), b.get("top_k")) == (0.7, 0.8, 20) and "min_p" not in b and "repeat_penalty" not in b and b["tool_choice"] == "auto",
+            f"profile: only the set parameters are sent: { {k: v for k, v in b.items() if k != 'messages'} }")
+        chk(b["messages"][0] == {"role": "system", "content": "You are Q.\n\nSYS"} and b["messages"][1] is msgs[1] and len(b["messages"]) == 2,
+            "prefix + blank line + module system prompt")
+        chk(msgs == [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}], "the caller's message list is not mutated")
+        chk(logged[-1] is b["messages"], "the recorder logs the messages actually sent")
+        bf.chat([{"role": "user", "content": "hi"}], 50)
+        chk(sent[-1][1]["messages"] == [{"role": "system", "content": "You are Q."}, {"role": "user", "content": "hi"}], "no system message: one is inserted")
+        bf.http("POST", "/tokenize", {"content": "x"})
+        chk(sent[-1] == ("/tokenize", {"content": "x"}), "sampling values are added to chat requests only")
+        src = inspect.getsource(bf.chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "with_prefix" not in src,
+            "module fingerprints still hash the original chat() source")
+        # row and run_start (the model file is absent, so run_one stops before any server start)
+        bf.RESULTS, bf.RECORD, bf.REC = d, True, recorder.NullRecorder()
+        bf.CLI_SAMPLING = {"repeat_penalty": 1.1}
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = bf.run_one(cfg, "prof", prof, 4096, "20260101-000000", ["gen"], 1)
+        chk(row["error"] == "model file missing" and (row["temperature"], row["top_p"], row["top_k"], row["min_p"], row["repeat_penalty"]) == (0.7, 0.8, 20, None, 1.1)
+            and row["profile"] is True and row["system_prefix"] == "You are Q." and row["system_prefix_fp"] == bf._fp("You are Q.")
+            and row["config_fp"] == bf.config_fp(cfg, prof, 4096), f"row carries the effective sampling values, profile and prefix: {row}")
+        ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+        chk(ev["ev"] == "run_start" and ev["sampling"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1}
+            and ev["system_prefix"] == "You are Q." and ev["profile"] is True and ev["temperature"] == 0.7, f"run_start carries them too: {ev}")
+        bf.CLI_SAMPLING = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = bf.run_one(cfg, "plain", plain, 4096, "20260101-000001", ["gen"], 1)
+        chk((row["temperature"], row["top_p"], row["profile"], row["system_prefix"], row["system_prefix_fp"]) == (0.0, None, False, "", "")
+            and row["config_fp"] == old_fp(plain, 0.0, 42) and bf.SAMPLING_EXTRA == {} and bf.SYSTEM_PREFIX == "", "unprofiled row: defaults, earlier fingerprint")
+        chk(set(bf.SAMPLING_KEYS[1:]) | {"profile", "system_prefix_fp"} <= set(bf.HIST_COLS), "history.csv has the new columns")
+        lines = []
+        cpath = os.path.join(d, "cfg.json")
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        bf.list_models(cpath, lines.append)
+        chk("sampling" not in lines[0] and "sampling: temperature=0.7 top_p=0.8 top_k=20.0" in lines[1] and "system prefix: 10 chars" in lines[1]
+            and lines[1].endswith("MISSING"), f"--list-models shows the profile: {lines}")
+    except Exception as e:
+        fails.append(f"raised: {e!r}")
+    finally:
+        bf.CLI_SAMPLING, bf.NO_PROFILE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf._http_once = saved
+        _rbudget_restore(saved_rb)
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+def selftest_remote():
+    """Remote endpoint, request path: URL, bearer header, body rewrite, 429/5xx retry, 401 text, missing key, local token
+    count, and the local request unchanged.  A stub server on an ephemeral 127.0.0.1 port; BASE points at it too, so a
+    request that wrongly goes local is seen instead of reaching a real llama-server.  The key is a fake."""
+    import http.server
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    saved = (bf.BASE, bf.REMOTE_SLEEP, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC, bf.REMOTE)
+    env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-91f3"
+    saved_env = os.environ.get(env)
+    seen, queue, slept, probs = [], [], [], []
+    ok = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, raw))
+            status, hdrs, out = queue.pop(0) if queue else (200, {}, ok)
+            data = json.dumps(out).encode() if not isinstance(out, str) else out.encode()
+            self.send_response(status)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    class Rec(recorder.NullRecorder):
+        def problem(self, kind, text=""):
+            probs.append(f"{kind} {text}"); return 0
+    try:
+        bf.BASE = f"http://127.0.0.1:{port}"
+        bf.TEMPERATURE, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC = 0.0, "", 42, False, Rec()
+        bf.REMOTE_SLEEP = slept.append
+        msgs = [{"role": "user", "content": "hi"}]
+        # no remote target: the local request, byte for byte
+        bf.SAMPLING_EXTRA = {}
+        bf.set_remote(None)
+        bf.chat(msgs, 50)
+        want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+        chk(seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
+            and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
+        # remote target
+        bf.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+        bf.set_remote({"endpoint": f"http://127.0.0.1:{port}/api/v9/", "api_model": "m-test", "api_key_env": env,
+                    "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]})
+        os.environ[env] = key
+        n0 = len(seen)
+        resp = bf.chat(msgs, 50)
+        last = seen[-1] if len(seen) > n0 else ("", {}, b"{}")
+        b = json.loads(last[2] or b"{}")
+        chk(last[0] == "/api/v9/chat/completions", f"remote: request goes to <endpoint>/chat/completions: {last[0]!r}")
+        chk(last[1].get("authorization") == "Bearer " + key, "remote: bearer header from the env var")
+        chk(b.get("model") == "m-test", f"remote: body model = api_model: {b.get('model')!r}")
+        chk(not ({"cache_prompt", "top_k", "min_p", "repeat_penalty", "seed"} & set(b)) and b.get("top_p") == 0.9,
+            f"remote: llama-only fields and drop_fields removed: {sorted(b)}")
+        chk(b.get("max_completion_tokens") == 50 and "max_tokens" not in b, f"remote: max_tokens renamed: {sorted(b)}")
+        chk(resp == ok, "remote: reply returned")
+        # 429 then 200
+        n0, slept[:] = len(seen), []
+        queue[:] = [(429, {"Retry-After": "7"}, {"error": "slow down " + key})]
+        try:
+            resp = bf.chat(msgs, 50)
+        except Exception as e:
+            resp = e
+        chk(resp == ok and len(seen) - n0 == 2 and slept == [7.0], f"remote: 429 then 200 succeeds after one retry: {resp!r} {slept}")
+        chk(not any(key in p for p in probs), "remote: retry log lines do not contain the key")
+        # 5xx: five retries, then the error
+        n0, slept[:] = len(seen), []
+        queue[:] = [(503, {}, {"error": "down"})] * 6
+        try:
+            bf.chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        chk(err is not None and len(seen) - n0 == 6 and len(slept) == 5 and max(slept or [0]) <= bf.REMOTE_WAIT_CAP,
+            f"remote: 503 retried 5 times then raises: {err!r} {slept}")
+        queue[:] = []
+        # 401: names the env var and the host, never the key
+        queue[:] = [(401, {}, {"error": "invalid key " + key})]
+        try:
+            bf.chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        text = f"{err} {bf.req_label(err) if err else ''} {getattr(err, 'bench_req', '')}"
+        chk(err is not None and env in str(err) and "127.0.0.1" in str(err) and key not in text,
+            f"remote: 401 names the env var and host, not the key: {str(err).replace(key, '<KEY>')!r}")
+        queue[:] = []
+        # missing / empty env var: raises before any request
+        for v in (None, ""):
+            if v is None:
+                os.environ.pop(env, None)
+            else:
+                os.environ[env] = v
+            n0 = len(seen)
+            try:
+                bf.chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            chk(err is not None and env in str(err) and len(seen) == n0, f"remote: env var {'missing' if v is None else 'empty'}: raises before any request: {err!r}")
+        # a key with a trailing newline or an embedded CR: raises before any request, no part of the key in the error
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        for v in (key + "\n", key[:10] + "\r" + key[10:]):
+            os.environ[env] = v
+            n0 = len(seen)
+            try:
+                bf.chat(msgs, 50); err = None
+            except Exception as e:
+                err = e
+            text = f"{err!r} {err} {bf.req_label(err) if err else ''}"
+            chk(err is not None and env in str(err) and len(seen) == n0 and not any(fr in text for fr in frags),
+                f"remote: key with control characters raises before any request, key not shown: {text.replace(key, '<KEY>')!r}")
+        os.environ[env] = key
+        # an exception inside the connection call whose text holds the key comes out scrubbed
+        class BadConn:
+            def __init__(self, *a, **k):
+                self.sock = None
+            def connect(self):
+                raise ValueError(f"boom Bearer {key}")
+            def close(self):
+                pass
+        class BadHC:
+            HTTPConnection = HTTPSConnection = BadConn
+        saved_hc = vars(bf)["http_client"]
+        vars(bf)["http_client"] = BadHC
+        try:
+            bf.chat(msgs, 50); err = None
+        except Exception as e:
+            err = e
+        finally:
+            vars(bf)["http_client"] = saved_hc
+        text = f"{err!r} {err} {bf.req_label(err) if err else ''}"
+        chk(err is not None and "***" in str(err) and not any(fr in text for fr in frags),
+            f"remote: exception text from the connection call is scrubbed: {text.replace(key, '<KEY>')!r}")
+        # token count: no request
+        n0 = len(seen)
+        try:
+            nt = bf.n_tokens("x" * 41)
+        except Exception as e:
+            nt = e
+        chk(nt == int(41 / 3.5) + 1 and len(seen) == n0, f"remote: n_tokens = int(len/3.5)+1 without a request: {nt!r}")
+        src = inspect.getsource(bf.chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {"), "chat() source unchanged")
+    except Exception as e:
+        fails.append(f"raised: {str(e).replace(key, '<KEY>')!r}")
+    finally:
+        bf.BASE, bf.REMOTE_SLEEP, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.SEND_REASONING, bf.REC, saved_remote = saved
+        bf.set_remote(None)
+        vars(bf)["REMOTE"] = saved_remote
+        if saved_env is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = saved_env
+        srv.shutdown()
+        srv.server_close()
+    return [f.replace(key, "<KEY>") for f in fails]
+
+def selftest_remote_run():
+    """Remote endpoint, run flow: an endpoint model through main() against a 127.0.0.1 stub (no llama-server, blank
+    hardware fields, remote row fields, estimated gen speed, no key in any written file), prefill skipped, the consent
+    guard (the public host is never contacted: run_one is replaced first), entry validation, --list-models, local
+    fingerprints unchanged, and the remote target cleared after an error.  The key is a fake."""
+    import contextlib, http.server, io, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    g = vars(bf)
+    names = ("BASE", "RESULTS", "CALLS_ON", "RECORD", "R", "REC", "REMOTE", "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX",
+             "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
+             "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "CURRENT_ROW", "start_server", "wait_ready", "stop_server", "port_in_use",
+             "vram_used_mib", "free_ram_gb", "total_ram_gb", "run_one") + _RBUDGET_STATE
+    saved = {k: g[k] for k in names}
+    saved_misc = (bf.KEYS.source, scan_test.POLL, sys.argv, list(bf.RUN_STAMPS))
+    env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-run-7c2e"
+    saved_env = os.environ.get(env)
+    seen, hw = [], []
+    reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 20}}
+    class H(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.command, self.path, raw))
+            data = json.dumps(reply).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        do_GET = do_POST = _any
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    def spy(nm, ret=None):
+        def f(*a, **k):
+            hw.append(nm); return ret
+        return f
+    class Reached(Exception):
+        pass
+    def reached(*a, **k):
+        raise Reached()
+    def run_main(argv):
+        sys.argv = ["bench_fit.py"] + argv
+        buf, code = io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(buf):
+                bf.main()
+        except SystemExit as e:
+            code = 0 if e.code is None else e.code
+        except Reached:
+            code = "reached"
+        return code, buf.getvalue()
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    try:
+        d = tmp.name
+        g["BASE"], g["RESULTS"], g["CALLS_ON"], g["R"], g["CLI_SAMPLING"], g["NO_PROFILE"] = f"http://127.0.0.1:{port}", os.path.join(d, "results"), True, viz.NullReporter(), {}, False
+        g["SEND_REASONING"], g["SAMPLING_EXTRA"], g["SYSTEM_PREFIX"] = False, {}, ""
+        for nm in ("start_server", "wait_ready", "stop_server", "port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb"):
+            g[nm] = spy(nm)
+        os.environ[env] = key
+        # consent: loopback / RFC1918 / link-local / localhost need none; any other IP or any host name does (no DNS)
+        for h, want in (("127.0.0.1", False), ("localhost", False), ("10.1.2.3", False), ("172.16.0.1", False), ("172.31.255.254", False),
+                        ("192.168.1.10", False), ("169.254.0.5", False), ("[::1]", False), ("172.32.0.1", True), ("api.example.com", True), ("8.8.8.8", True),
+                        ("localhost.", True), ("127.0.0.1.", True)):
+            try:
+                got = bf.remote_needs_consent(f"https://{h}/v1")
+            except Exception as e:
+                got = e
+            chk(got is want, f"run flow: remote_needs_consent({h}) = {got!r}, want {want}")
+        # entry validation: path or endpoint, not both, not neither
+        for mc, want in (({"path": "x.gguf", "ctx": [1]}, True), ({"endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}, True),
+                         ({"path": "x.gguf", "endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}, False), ({"ctx": [1]}, False)):
+            try:
+                bf.check_entry(mc); got = True
+            except ValueError:
+                got = False
+            except Exception as e:
+                got = e
+            chk(got is want, f"run flow: check_entry({sorted(mc)}) = {got!r}, want {want}")
+        # local fingerprints: config_fp of a path model = the dict hashed before this change; module_fps unchanged by a remote run
+        model, exe = os.path.join(d, "m.gguf"), os.path.join(d, "srv.exe")
+        for p in (model, exe):
+            with open(p, "wb") as f:
+                f.write(b"x" * 100)
+        lcfg = {"llama_server": exe, "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25]}
+        lm = {"path": model, "args": ["--x", "1"], "ctx": [4096]}
+        legacy = bf._fp({"model": bf._file_sig(model), "mmproj": bf._file_sig(None), "args": bf.server_args(lcfg, lm, 4096),
+                      "server": (bf._file_sig(exe) or [None])[1:], "temperature": 0.0, "seed": None})
+        chk(bf.config_fp(lcfg, lm, 4096, 0.0, 42) == legacy, "run flow: config_fp of a path model unchanged")
+        fmods = ("gen", "prefill", "tools", "agent", "hard")
+        mf0 = {m: bf.module_fp(m, lcfg) for m in fmods}
+        # remote fingerprint: endpoint/api_model count, the key env var does not
+        rm = {"endpoint": f"http://127.0.0.1:{port}/v1x", "api_model": "m-run", "api_key_env": env, "ctx": [4096],
+              "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]}
+        try:
+            fr = bf.config_fp(lcfg, rm, 4096, 0.0, 42)
+            chk(fr == bf.config_fp(lcfg, dict(rm, api_key_env="OTHER_ENV"), 4096, 0.0, 42) and fr != bf.config_fp(lcfg, dict(rm, api_model="m2"), 4096, 0.0, 42)
+                and fr != bf.config_fp(lcfg, dict(rm, endpoint=f"http://127.0.0.1:{port}/v2"), 4096, 0.0, 42), "run flow: remote config_fp: endpoint and api_model count, key env var does not")
+            chk(fr != bf.config_fp(lcfg, rm, 32768, 0.0, 42), "run flow: remote config_fp differs between ctx 4096 and 32768")
+            chk(fr != bf.config_fp(lcfg, dict(rm, endpoint=f"https://127.0.0.1:{port}/v1x"), 4096, 0.0, 42), "run flow: remote config_fp differs between http and https")
+        except Exception as e:
+            chk(False, f"run flow: remote config_fp raised {e!r}")
+        cfg = dict(lcfg, models={"rm": rm, "pub": {"endpoint": "https://api.example.com/v1", "api_model": "m-pub", "api_key_env": env, "ctx": [4096]},
+                                 "both": dict(rm, path=model), "loc": lm})
+        cfgp = os.path.join(d, "models.json")
+        with open(cfgp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        lines = []
+        bf.list_models(cfgp, out=lines.append)
+        lr = [l for l in lines if l.strip().startswith("rm ")]
+        chk(lr and f"remote 127.0.0.1 model m-run" in lr[0] and "MISSING" not in lr[0] and "file:" not in lr[0], f"run flow: --list-models remote line: {lr}")
+        common = ["--config", cfgp, "--tests", "gen,tools", "--rerun", "always", "--viz", "off", "--no-keys"]
+        # consent guard: run_one is replaced first, so a missing guard is seen without contacting the public host
+        g["run_one"], n0 = reached, len(seen)
+        code, out = run_main(common + ["--models", "pub"])
+        chk(isinstance(code, str) and code != "reached" and all(s in code for s in ("api.example.com", "m-pub", "gen,tools", "--allow-remote"))
+            and len(seen) == n0, f"run flow: public endpoint without --allow-remote exits before any request: {code!r}")
+        code, out = run_main(common + ["--models", "pub", "--allow-remote"])
+        chk(code == "reached" and out.count("may cost money") == 1, f"run flow: --allow-remote prints the notice once and continues: {code!r} {out[-300:]!r}")
+        code, out = run_main(common + ["--models", "both"])
+        chk(isinstance(code, str) and "both" in code and len(seen) == n0, f"run flow: entry with path and endpoint rejected: {code!r}")
+        g["run_one"] = saved["run_one"]
+        # the real run: gen,tools against the stub, through main()
+        code, out = run_main(common + ["--models", "rm"])
+        chk(code is None, f"run flow: remote run completes: {code!r} {out[-300:]!r}")
+        chk(not hw, f"run flow: no llama-server start / health / VRAM / RAM call: {hw}")
+        chk(seen[n0:] and all(m == "POST" and p == "/v1x/chat/completions" for m, p, _b in seen[n0:]),
+            f"run flow: every request went to <endpoint>/chat/completions: {sorted({(m, p) for m, p, _b in seen[n0:]})}")
+        chk(bf.REMOTE is None, "run flow: remote target cleared after the run")
+        hist = os.path.join(g["RESULTS"], "history.csv")
+        rows = list(csv.DictReader(open(hist, newline="", encoding="utf-8"))) if os.path.isfile(hist) else []
+        h = rows[-1] if rows else {}
+        chk(h.get("remote") == "True" and h.get("endpoint_host") == "127.0.0.1" and h.get("api_model") == "m-run",
+            f"run flow: history row remote fields: {[h.get(k) for k in ('remote', 'endpoint_host', 'api_model')]}")
+        chk(h.get("speed_estimated") == "True" and h.get("gen_tps"), f"run flow: gen speed estimated: {h.get('gen_tps')!r} {h.get('speed_estimated')!r}")
+        blank = ("load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib", "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb")
+        chk(h and not any(h.get(k) for k in blank), f"run flow: hardware fields blank: {[(k, h.get(k)) for k in blank if h.get(k)]}")
+        js = [p for p in glob.glob(os.path.join(g["RESULTS"], "*.json"))]
+        jr = (json.load(open(js[0], encoding="utf-8")).get("rows") or [{}])[-1] if js else {}
+        chk(jr.get("module_status") == {"gen": "ok", "tools": "ok"} and jr.get("remote") is True and not jr.get("error"),
+            f"run flow: row JSON status and remote: {jr.get('module_status')} {jr.get('error')!r}")
+        chk(glob.glob(os.path.join(g["RESULTS"], "live", "*.jsonl")) and os.path.isfile(os.path.join(g["RESULTS"], "calls.jsonl")), "run flow: live recording and call log written")
+        # prefill needs llama-server timings: skipped with the reason, no request
+        g["RECORD"], n1 = False, len(seen)
+        r2 = bf.run_one(cfg, "rm", rm, 4096, "st", ["prefill"], 1)
+        chk(r2.get("module_status", {}).get("prefill") == "skipped: needs llama-server timings" and len(seen) == n1,
+            f"run flow: prefill skipped with the reason: {r2.get('module_status')}")
+        # an error inside the run: the remote target is cleared
+        r3 = bf.run_one(cfg, "rm", rm, 4096, "st", ["bogus"], 1)
+        chk(bf.REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {bf.REMOTE!r} {r3.get('error')!r}")
+        chk({m: bf.module_fp(m, lcfg) for m in fmods} == mf0, "run flow: module fingerprints unchanged by a remote run")
+        # a key with a trailing newline: the run fails before any request and no file gets any part of the key
+        g["RECORD"], n1 = saved["RECORD"], len(seen)
+        os.environ[env] = key + "\n"
+        code, out = run_main(common + ["--models", "rm"])
+        os.environ[env] = key
+        chk(len(seen) == n1, f"run flow: key with a newline: no request sent: {len(seen) - n1}")
+        frags = [key[i:i + 8] for i in range(len(key) - 7)]
+        chk(not any(fr in out for fr in frags), "run flow: key with a newline: no part of the key on the console")
+        # no written file holds the key (or, after the newline run, any part of it)
+        for root, _ds, fs in os.walk(d):
+            for fn in fs:
+                with open(os.path.join(root, fn), "rb") as f:
+                    data = f.read()
+                chk(key.encode() not in data and not any(fr.encode() in data for fr in frags), f"run flow: key found in {fn}")
+    except Exception as e:
+        fails.append(f"run flow raised: {str(e).replace(key, '<KEY>')!r}")
+    finally:
+        for k, v in saved.items():
+            g[k] = v
+        bf.KEYS.source, scan_test.POLL, sys.argv = saved_misc[:3]
+        bf.RUN_STAMPS[:] = saved_misc[3]
+        if saved_env is None:
+            os.environ.pop(env, None)
+        else:
+            os.environ[env] = saved_env
+        srv.shutdown()
+        srv.server_close()
+        tmp.cleanup()
+    return [f.replace(key, "<KEY>") for f in fails]
+
+def selftest_reasoning():
+    """--send-reasoning: off = requests and fingerprints exactly as before; on = earlier reasoning goes back in a copy."""
+    import contextlib, io, shutil, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    saved = (bf.SEND_REASONING, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf.CLI_SAMPLING, bf.NO_PROFILE, bf._http_once, bf.KEYS.module)
+    saved_rb = _rbudget_save()      # run_one sets the thinking budget's globals
+    d = tempfile.mkdtemp(prefix="reasoning-selftest-")
+    try:
+        bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.CLI_SAMPLING, bf.NO_PROFILE = 0.0, {}, "", 42, recorder.NullRecorder(), {}, False
+        sent, replies = [], []
+        bf._http_once = lambda method, path, body, timeout, box=None: sent.append(json.loads(json.dumps(body))) or replies.pop(0)
+        tc = lambda i, name="list_hosts", args="{}": {"id": i, "type": "function", "function": {"name": name, "arguments": args}}
+        rep = lambda content="", reasoning=None, calls=None: {"choices": [{"message": dict({"content": content}, **({"reasoning_content": reasoning} if reasoning is not None else {}),
+                                                                                           **({"tool_calls": calls} if calls else {})), "finish_reason": "stop"}]}
+        def turn(msgs, reply):          # what test_agent / test_hard do with a response: content and tool calls only
+            replies.append(reply)
+            m = bf.msg_of(bf.chat(msgs, 100, tools=bf.TOOLS))
+            am = {"role": "assistant", "content": m.get("content") or ""}
+            if m.get("tool_calls"):
+                am["tool_calls"] = m["tool_calls"]
+            msgs.append(am)
+            for c in m.get("tool_calls") or []:
+                msgs.append({"role": "tool", "tool_call_id": c["id"], "content": "result"})
+        def convo():
+            msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+            turn(msgs, rep("", "think-1", [tc("a1")]))
+            turn(msgs, rep("", "think-2", [tc("a2", "list_logs", '{"host": "web01"}')]))
+            turn(msgs, rep("partial", None, [tc("a3")]))            # a turn without reasoning
+            turn(msgs, rep("", "think-4", [tc("a4"), tc("a5")]))
+            turn(msgs, rep('{"done": true}', "think-5"))
+            return msgs
+        # ---- off: exactly today's requests
+        bf.SEND_REASONING = False
+        bf.KEYS.module = "agent"
+        del sent[:]
+        m0 = convo()
+        off = json.dumps(sent)
+        chk("reasoning_content" not in off and len(sent) == 5 and sent[2]["messages"] == m0[:6], "off: no reasoning_content is ever sent")
+        probe = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "r"}]
+        seen = []
+        real_once, bf._http_once = bf._http_once, (lambda method, path, body, timeout, box=None: seen.append(body) or rep("x"))
+        bf.chat(probe, 50, tools=bf.TOOLS)
+        bf._http_once = real_once
+        want = {"messages": probe, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False, "tools": bf.TOOLS, "tool_choice": "auto"}
+        chk(json.dumps(seen[0]) == json.dumps(want) and seen[0]["messages"] is probe, "off: the request body is byte-identical and the caller's list is passed through untouched")
+        # ---- on
+        bf.SEND_REASONING = True
+        bf._REASONING.update(module=None, n=0, first=None, turns={})
+        del sent[:]
+        m1 = convo()
+        asst = lambda body: [(m.get("reasoning_content"), m.get("content")) for m in body["messages"] if m["role"] == "assistant"]
+        chk(asst(sent[0]) == [] and asst(sent[1]) == [("think-1", "")] and asst(sent[2]) == [("think-1", ""), ("think-2", "")]
+            and asst(sent[3]) == [("think-1", ""), ("think-2", ""), (None, "partial")] and asst(sent[4]) == [("think-1", ""), ("think-2", ""), (None, "partial"), ("think-4", "")],
+            f"on: each later request carries the earlier turns' reasoning, also when content is empty and only tool calls exist: {asst(sent[4])}")
+        chk(m1 == m0 and not any("reasoning_content" in m for m in m1), "on: the caller's message list is never mutated")
+        strip = lambda bodies: json.dumps([dict(b, messages=[{k: v for k, v in m.items() if k != "reasoning_content"} for m in b["messages"]]) for b in bodies])
+        chk(strip(sent) == off, "on: apart from the added reasoning_content fields the requests are the same as with the flag off")
+        chk([k for k in sent[4]["messages"][2]] == ["role", "content", "tool_calls", "reasoning_content"] and "reasoning_content" not in sent[4]["messages"][3], "on: only assistant messages get the field")
+        # a new conversation must not inherit anything, even with identical turns at the same positions
+        del sent[:]
+        fresh = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "result"}]
+        replies.append(rep("x", "think-new"))
+        bf.chat(fresh, 100, tools=bf.TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: a new conversation (a list that does not extend the previous one) starts with an empty memory")
+        m2 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m2, rep("", "A", [tc("a1")]))
+        other = [{"role": "system", "content": "S"}, {"role": "user", "content": "DIFFERENT CASE"}, {"role": "assistant", "content": "", "tool_calls": [tc("a1")]}, {"role": "tool", "tool_call_id": "a1", "content": "result"},
+                 {"role": "user", "content": "more"}]
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(other, 100, tools=bf.TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: a longer list from another case (different first user message) gets nothing")
+        m3 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m3, rep("", "B", [tc("a1")]))
+        bf.KEYS.module = "hard"                                       # next module, same-looking conversation
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(m3, 100, tools=bf.TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: the memory is reset at each module start")
+        m4 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m4, rep("", "C", [tc("a1")]))
+        m4[2] = {"role": "assistant", "content": "edited by the caller", "tool_calls": [tc("zz")]}      # not the turn that was answered
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(m4, 100, tools=bf.TOOLS)
+        chk("reasoning_content" not in json.dumps(sent[0]), "on: reasoning is attached only to the very turn it belongs to (content and tool-call ids must match)")
+        m5 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        turn(m5, rep("", "D", [tc("a1")]))
+        m5[3]["content"] = bf.ELIDED                                   # what test_hard does to old tool results when the context fills
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(m5, 100, tools=bf.TOOLS)
+        chk(asst(sent[0]) == [("D", "")], "on: eliding an old tool result does not lose the reasoning of the turn before it")
+        m7 = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        replies.append(rep("", "think 0", [tc("a1", "list_logs", '{"host": "web')]))      # arguments cut off at max_tokens
+        r7 = bf.msg_of(bf.chat(m7, 100, tools=bf.TOOLS))
+        m7 += [{"role": "assistant", "content": "", "tool_calls": bf.history_tool_calls(r7["tool_calls"])}, {"role": "tool", "tool_call_id": "a1", "content": "ERROR"}]
+        turn(m7, rep("", "think 1", [tc("a2")]))
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(m7, 100, tools=bf.TOOLS)
+        chk(m7[2]["tool_calls"][0]["function"]["arguments"] == "{}" and asst(sent[0]) == [("think 0", ""), ("think 1", "")],
+            f"on: a turn whose arguments the history replaced with {{}} keeps its reasoning: {asst(sent[0])}")
+        chk(bf._turn_key({"content": "c", "tool_calls": [tc("a1", "x", '{"a": 1}')]}) == json.dumps(["c", [["a1", "x", '{"a": 1}']]], sort_keys=True),
+            "on: a turn with valid arguments keeps its exact key")
+        bf.SYSTEM_PREFIX = "PFX"
+        m6 = [{"role": "user", "content": "no system message"}]
+        turn(m6, rep("", "E", [tc("a1")]))
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(m6, 100, tools=bf.TOOLS)
+        chk(sent[0]["messages"][0] == {"role": "system", "content": "PFX"} and asst(sent[0]) == [("E", "")], "on: works together with an inserted system prefix (positions refer to the caller's list)")
+        bf.SYSTEM_PREFIX = ""
+        # the real agent test, stubbed server: off sends nothing back, on sends the first turn's reasoning with the second request
+        for flag in (False, True):
+            bf.SEND_REASONING = flag
+            bf._REASONING.update(module=None, n=0, first=None, turns={})
+            bf.KEYS.module = "agent"
+            del sent[:]
+            replies[:] = [rep("", "I should list the hosts first", [tc("c1")]), rep('{"attacker_ip": "203.0.113.77", "initial_host": "web01", "lateral_account": "svc_report", "lateral_target": "db01"}', "done")]
+            with contextlib.redirect_stdout(io.StringIO()):
+                res = bf.test_agent()
+            got = [m.get("reasoning_content") for m in sent[1]["messages"] if m["role"] == "assistant"]
+            chk(res["agent_score"] == 4 and len(sent) == 2 and got == (["I should list the hosts first"] if flag else [None]), f"test_agent (unchanged code) with the flag {'on' if flag else 'off'}: {got}")
+        # ---- fingerprints, row, run_start
+        src = inspect.getsource(bf.chat)
+        chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "reasoning" not in src, "module fingerprints still hash the original chat() source")
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["-ngl", "auto"], "prefill_fractions": [0.25], "models": {"m": {"path": os.path.join(d, "m.gguf"), "args": [], "ctx": [4096]}}}
+        mc = cfg["models"]["m"]
+        old = bf._fp({"model": bf._file_sig(mc["path"]), "mmproj": None, "args": bf.server_args(cfg, mc, 4096), "server": (bf._file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": 0.0, "seed": None})
+        bf.SEND_REASONING = False
+        f_off, mf_off = bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
+        bf.SEND_REASONING = True
+        f_on, mf_on = bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in ("gen", "tools", "agent", "hard", "sqli")}
+        chk(f_off == old and f_on != old and mf_on == mf_off, "config_fp: unchanged without the flag, different with it; module fingerprints do not depend on it")
+        bf.RESULTS, bf.RECORD, bf.REC = d, True, recorder.NullRecorder()
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = bf.run_one(cfg, "m", mc, 4096, "20260101-000000", ["gen"], 1)
+        ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+        chk(row["send_reasoning"] is True and row["config_fp"] == f_on and ev["send_reasoning"] is True, "row and run_start record send_reasoning")
+        bf.SEND_REASONING = False
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = bf.run_one(cfg, "m", mc, 4096, "20260101-000001", ["gen"], 1)
+        chk(row["send_reasoning"] is False and row["config_fp"] == old and "send_reasoning" in bf.HIST_COLS, "without the flag: send_reasoning false, earlier fingerprint")
+        a = bf.build_parser().parse_args(["--send-reasoning"])
+        chk(a.send_reasoning is True and bf.build_parser().parse_args([]).send_reasoning is False, "--send-reasoning is off by default")
+        # ---- --force-json: response_format only on sast/sqli/xss requests, and only with the flag
+        cap, plain = [], {"messages": [{"role": "user", "content": "x"}], "max_tokens": 8}
+        bf._http_once = lambda method, path, body, timeout, box=None: cap.append(json.loads(json.dumps(body))) or {"choices": [{"message": {"content": "{}"}}]}
+        def bodies():
+            out = {}
+            for m in ("gen", "tools", "agent", "hard", "scan", "sast", "sqli", "xss"):
+                bf.KEYS.module, cap[:] = m, []
+                bf.http("POST", "/v1/chat/completions", dict(plain))
+                out[m] = cap[0]
+            return out
+        allm = ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")
+        bf.FORCE_JSON = False
+        b_off, fj_off, mfj_off = bodies(), bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in allm}
+        chk(all(b == plain for b in b_off.values()) and fj_off == old, f"--force-json off: no response_format anywhere, config_fp as before: {b_off['sast']}")
+        def valid(v, s):         # the subset of JSON schema findings_schema uses
+            t = s.get("type")
+            if t == "object":
+                return isinstance(v, dict) and all(k in v for k in s.get("required", [])) and all(valid(v[k], p) for k, p in s.get("properties", {}).items() if k in v)
+            if t == "array":
+                return isinstance(v, list) and all(valid(x, s["items"]) for x in v)
+            return isinstance(v, str) if t == "string" else (isinstance(v, int) and not isinstance(v, bool)) if t == "integer" else False
+        try:
+            bf.FORCE_JSON = True
+            b_on, fj_on, mfj_on = bodies(), bf.config_fp(cfg, mc, 4096), {m: bf.module_fp(m, cfg) for m in allm}
+            for s in ("sast", "sqli", "xss"):
+                rf = b_on[s].get("response_format") or {}
+                sch = (rf.get("json_schema") or {}).get("schema")
+                chk(rf.get("type") == "json_schema" and sch == bf.findings_schema(s) and dict(b_on[s], response_format=None) == dict(plain, response_format=None),
+                    f"--force-json on: {s} request carries the findings schema, nothing else changed: {rf}")
+                cases = sast_cases.load(s)
+                refs = [json.loads(v) for v in sast_cases.reference_answers(cases, s).values()]
+                chk(refs and all(valid(r, sch) for r in refs) and valid({"findings": []}, sch), f"{s} schema accepts the reference answers and an empty list")
+                chk(not valid({"findings": [{"cwe": 89}]}, sch) and not valid({}, sch), f"{s} schema validator rejects a wrong shape")
+                item = sch["properties"]["findings"]["items"]["properties"]
+                pr = sast_cases.build_prompt(cases[0], s)
+                chk(all(f'"{k}":' in pr for k in item) and "enum" not in json.dumps(sch), f"{s} schema fields are the prompt's, values unconstrained: {sorted(item)}")
+            chk(all(b_on[m] == plain for m in ("gen", "tools", "agent", "hard", "scan")), "--force-json on: gen/tools/agent/hard/scan requests unchanged")
+            chk(fj_on != fj_off and mfj_on == mfj_off, "--force-json: config_fp differs, module fingerprints do not")
+            with contextlib.redirect_stdout(io.StringIO()):
+                row = bf.run_one(cfg, "m", mc, 4096, "20260101-000002", ["gen"], 1)
+            ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+            chk(row.get("force_json") is True and row["config_fp"] == fj_on and ev.get("force_json") is True and "force_json" in bf.HIST_COLS,
+                "row and run_start record force_json")
+        finally:
+            bf.FORCE_JSON = False
+        chk(bf.build_parser().parse_args(["--force-json"]).force_json is True and bf.build_parser().parse_args([]).force_json is False, "--force-json is off by default")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    finally:
+        bf.SEND_REASONING, bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC, bf.RESULTS, bf.RECORD, bf.CLI_SAMPLING, bf.NO_PROFILE, bf._http_once, bf.KEYS.module = saved
+        _rbudget_restore(saved_rb)
+        bf._REASONING.update(module=None, n=0, first=None, turns={})
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+if __name__ == "__main__":
+    sys.exit(_engine.run_tests("engine_profile", [selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run]))

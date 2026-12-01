@@ -1,0 +1,572 @@
+"""Engine self-tests: thinking budget (moved from bench_fit.py)."""
+import _engine
+from _engine import bf
+import inspect
+import json
+import os
+import recorder
+import scenario_hard
+import sys
+import urllib
+from _engine_helpers import _logfix_strip, _rbudget_restore, _rbudget_save
+
+_RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
+_RBUDGET_FP_SCRIPT = '''import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fit as b
+if hasattr(b, "rbudget_setup"):
+    b.RBUDGET_GLOBAL, b.RBUDGET = sys.argv[2] == "on", int(sys.argv[3])
+cfg = json.load(open(os.path.join(sys.argv[1], "models.example.json"), encoding="utf-8"))
+def cf(e):
+    c = e.get("ctx")
+    try:
+        return b.config_fp(cfg, e, c[0] if isinstance(c, list) and c else c if isinstance(c, int) else 4096)
+    except Exception as x:
+        return "error " + type(x).__name__
+print(json.dumps({"modules": {m: b.module_fp(m, cfg) for m in b.MODULES},
+                  "config": {n: cf(e) for n, e in sorted((cfg.get("models") or {}).items()) if isinstance(e, dict)}}))
+'''
+_RBUDGET_DEV_SCRIPT = r'''
+import contextlib, io, json, os, sys
+D, T, MODE = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent, launched = [], []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+class P:
+    def poll(self):
+        return None
+def popen(cmd, **kw):
+    launched.append(list(cmd))
+    return P()
+def table(cfg, ctx, guard, stamp, name, rep, store):
+    return {"hard": lambda: b.test_hard(ctx, guard, stamp, name, rep, max_turns=4), "tools": b.test_tools}
+os.makedirs(T, exist_ok=True)
+mp = os.path.join(T, "m.gguf")
+open(mp, "w").close()
+os.utime(mp, (1700000000, 1700000000))     # config_fp hashes the model file's mtime: the same in every process
+b._http_once, b.RESULTS, b.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
+b.port_in_use, b.vram_used_mib, b.free_ram_gb, b.total_ram_gb = (lambda: False), (lambda: 1000), (lambda: 10.0), (lambda: 32.0)
+b.top_ram_procs, b.vm_ram_mb = (lambda n=5: []), (lambda: None)
+b.subprocess.Popen = popen                 # the real start_server builds the command; nothing is started
+b.wait_ready, b.stop_server = (lambda proc, t, lp: (1.0, None)), (lambda proc, log: log and log.close())
+if hasattr(b, "rbudget_setup"):
+    sp = os.path.join(T, "settings.json")
+    with open(sp, "w", encoding="utf-8") as f:
+        json.dump({"reasoning_budget_global": MODE == "on"}, f)
+    with contextlib.redirect_stdout(io.StringIO()):
+        b.rbudget_setup(path=sp)
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+name = next(iter(cfg["models"]))
+mc = dict(cfg["models"][name], path=mp)
+with contextlib.redirect_stdout(io.StringIO()):
+    row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 1)
+evs = [json.loads(x) for x in open(os.path.join(T, row["live_file"]), encoding="utf-8") if x.strip()]
+print(json.dumps({"sent": sent, "row": row, "events": evs, "launched": launched}, default=str))
+'''
+
+def selftest_rbudget():
+    """The global thinking budget (settings.json "reasoning_budget_global"/"reasoning_budget"): settings parsing; launch args
+    replaced (also the '=' form), appended (also after a bare flag), pinned, an entry's own 0, global off, tune; the
+    per-request thinking limit shrunk to the context room (reasoning_budget_tokens, max_tokens raised by it) for chat
+    requests (not gen, prefill, remote, tune, a fork's replay), computed once per request across a continuation, a
+    forced-final re-ask and an HTTP retry; the real test_hard near a full context; budget 0 and -1; the recording
+    (max_tokens_sent, reasoning_budget_sent, numbering, labels); row fields, HIST_COLS, run_settings; forks; config_fp and
+    every module fingerprint as at _RBUDGET_BASE with the global on, off and at another value; a run with the global off
+    identical to _RBUDGET_BASE, and with it on only max_tokens, launch args and the new fields differ."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile, forkplay
+    fails, count = [], [0]
+    def chk(c, m):
+        count[0] += 1
+        if not c:
+            fails.append(m)
+    saved = (bf.RBUDGET_GLOBAL, bf.RBUDGET, bf.RBUDGET_ADD, bf.RBUDGET_RUN, bf.TUNE_RUN, bf.REMOTE, bf.REC, bf._http_once, bf.FORK, bf.CONTINUE, bf.CONTINUE_MAX,
+             bf.FINAL_REASK, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FORCE_JSON, bf.HTTP_BACKOFF, bf.KEYS.module, bf.KEYS.source, bf.HTTP_STATS.get("retries"))
+    saved_rb, saved_res = _rbudget_save(), bf.RESULTS
+    popen0 = subprocess.Popen
+    d = tempfile.mkdtemp(prefix="rbudget-selftest-")
+    recs = []
+    try:
+        bf.TUNE_RUN, bf.REMOTE, bf.FORK, bf.CONTINUE, bf.CONTINUE_MAX, bf.FINAL_REASK = False, None, None, False, bf.CONTINUE_MAX_DEFAULT, 0
+        bf.RBUDGET_CTX, bf.RBUDGET_FORK = None, None
+        bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FORCE_JSON, bf.HTTP_BACKOFF = {}, "", 0.0, False, (0.01, 0.01, 0.01)
+        bf.KEYS.source, bf.REC = None, recorder.NullRecorder()
+        bf._hold_start(None)
+        # 1) settings.json: defaults on and 8192; -1, 0 and 32768 valid; a bad value is its key's default with one warning line
+        sp = os.path.join(d, "settings.json")
+        def load(text=None):
+            if text is None:
+                if os.path.exists(sp):
+                    os.remove(sp)
+            else:
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = bf.rbudget_setup(sp)
+            chk(got == (bf.RBUDGET_GLOBAL, bf.RBUDGET), "rbudget_setup sets the globals")
+            return got, [x for x in out.getvalue().splitlines() if x.strip()]
+        chk(load(None) == ((True, 8192), []) and (bf.RBUDGET_GLOBAL_DEFAULT, bf.RBUDGET_DEFAULT, bf.RBUDGET_LIMIT) == (True, 8192, 32768),
+            "no settings.json: global on, 8192, silent")
+        chk(load('{"reasoning_budget_global": false, "reasoning_budget": 1024, "continue": false}') == ((False, 1024), []), "settings.json: off, 1024")
+        chk([load(json.dumps({"reasoning_budget": v}))[0] for v in (-1, 0, 32768)] == [(True, -1), (True, 0), (True, 32768)], "-1, 0 and 32768 are valid")
+        for text in ('{"reasoning_budget": true}', '{"reasoning_budget": false}', '{"reasoning_budget": 32769}', '{"reasoning_budget": -2}',
+                     '{"reasoning_budget": 1.5}', '{"reasoning_budget": "8192"}', '{"reasoning_budget": null}', '{"reasoning_budget_global": 1}',
+                     '{"reasoning_budget_global": "yes"}', '{"reasoning_budget_global": null}'):
+            got, lines = load(text)
+            chk(got == (True, 8192) and len(lines) == 1 and lines[0].startswith("warning: settings.json") and "reasoning_budget" in lines[0],
+                f"bad settings.json {text}: the default, one warning: {got} {lines}")
+        got, lines = load('{"reasoning_budget_global": false, "reasoning_budget": true}')
+        chk(got == (False, 8192) and len(lines) == 1, f"one bad key: its default, the other kept, one warning: {got} {lines}")
+        got, lines = load('{"reasoning_budget_global": 0, "reasoning_budget": 99999, "continue_max": 99}')
+        chk(got == (True, 8192) and len(lines) == 1 and "continue_max" in lines[0], f"several bad keys: one warning line: {lines}")
+        chk(load('{"reasoning_budget": 2048}')[0] == (True, 2048) and bf.load_settings(os.path.join(d, "none.json")) ==
+            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2}, "load_settings: the new keys' defaults")
+        # 2) launch args, effective budget, the added tokens; start_server launches launch_args; check_entry
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["--jinja"], "models": {}}
+        e_has = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "1024", "--reasoning-budget-message", "Done.", "--reasoning", "on"]}
+        e_two = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "1024"]}
+        e_none = {"path": os.path.join(d, "m.gguf"), "args": ["-ngl", "99"]}
+        e_pin = dict(e_has, reasoning_budget_pin=True)
+        e_rem = {"endpoint": "https://api.example.com/v1", "api_model": "m", "max_tokens_field": "max_completion_tokens"}
+        sa = lambda e: bf.server_args(cfg, e, 4096)
+        bf.RBUDGET_GLOBAL, bf.RBUDGET = True, 8192
+        chk(bf.launch_args(cfg, e_has, 4096) == ["--jinja", "--reasoning-budget", "8192", "--reasoning-budget-message", "Done.", "--reasoning", "on", "-c", "4096"]
+            and sa(e_has)[2] == "1024", f"global on: the entry's budget replaced, the message and --reasoning kept: {bf.launch_args(cfg, e_has, 4096)}")
+        chk(bf.launch_args(cfg, e_two, 4096) == ["--jinja", "--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "8192", "-c", "4096"],
+            f"global on: the value after the last --reasoning-budget replaced: {bf.launch_args(cfg, e_two, 4096)}")
+        chk(bf.launch_args(cfg, e_none, 4096) == ["--jinja", "-ngl", "99", "--reasoning-budget", "8192", "-c", "4096"],
+            f"global on, no budget in the entry: appended before -c: {bf.launch_args(cfg, e_none, 4096)}")
+        chk(bf.launch_args(cfg, e_pin, 4096) == sa(e_pin) and bf.effective_budget(cfg, e_pin) == (1024, "entry") and bf.budget_add(cfg, e_pin) == 1024,
+            "a pinned entry keeps its own budget, and that is added to max_tokens")
+        chk([bf.effective_budget(cfg, e) for e in (e_has, e_two, e_none, e_rem)] == [(8192, "global")] * 3 + [(None, "entry")]
+            and [bf.budget_add(cfg, e) for e in (e_has, e_none, e_rem)] == [8192, 8192, None], "global on: effective budget and the per-request budget")
+        chk(bf.launch_args(cfg, e_has, 4096) is not sa(e_has) and sa(e_has) == ["--jinja"] + e_has["args"] + ["-c", "4096"], "server_args unchanged (the entry's own)")
+        launched = []
+        def popen(cmd, **kw):
+            launched.append(list(cmd))
+            return None
+        subprocess.Popen = popen
+        try:
+            proc, log = bf.start_server(cfg, e_has, 4096, os.path.join(d, "srv.log"))
+            log.close()
+        finally:
+            subprocess.Popen = popen0
+        chk(len(launched) == 1 and launched[0][3:-4] == bf.launch_args(cfg, e_has, 4096) and launched[0][:3] == [cfg["llama_server"], "-m", e_has["path"]],
+            f"start_server launches launch_args (stub Popen): {launched}")
+        bf.RBUDGET = 0
+        chk(bf.launch_args(cfg, e_has, 4096)[2] == "0" and bf.budget_add(cfg, e_has) == 0, "budget 0: launched as 0, nothing added")
+        bf.RBUDGET = -1
+        chk(bf.launch_args(cfg, e_has, 4096)[2] == "-1" and bf.budget_add(cfg, e_has) == bf.RBUDGET_UNLIMITED_ADD == 8192, "budget -1: launched as -1, 8192 added")
+        chk(bf.budget_add(cfg, dict(e_pin, args=["--reasoning-budget", "-1"])) == 8192 and bf.budget_add(cfg, dict(e_none, reasoning_budget_pin=True)) is None,
+            "a pinned -1 counts 8192; a pinned entry without a budget sends no per-request field")
+        bf.RBUDGET = 8192
+        # b) an entry whose own budget is 0 stays off (pinned): launch args unchanged, effective 0, source entry
+        e_zero = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "0", "-ngl", "99"]}
+        e_zeq = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget=0"]}
+        chk(bf.launch_args(cfg, e_zero, 4096) == sa(e_zero) and bf.effective_budget(cfg, e_zero) == (0, "entry") and bf.budget_add(cfg, e_zero) == 0
+            and bf.launch_args(cfg, e_zeq, 4096) == sa(e_zeq) and bf.effective_budget(cfg, e_zeq) == (0, "entry"),
+            f"an entry with its own budget 0 is pinned: {bf.launch_args(cfg, e_zero, 4096)} {bf.effective_budget(cfg, e_zero)}")
+        # d) '--reasoning-budget=<n>' replaced in place and read; a bare '--reasoning-budget' last never overwrites -c
+        e_eq = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget=1024", "-ngl", "99"]}
+        e_bare = {"path": os.path.join(d, "m.gguf"), "args": ["-ngl", "99", "--reasoning-budget"]}
+        e_bare2 = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "--jinja"]}
+        chk(bf.launch_args(cfg, e_eq, 4096) == ["--jinja", "--reasoning-budget=8192", "-ngl", "99", "-c", "4096"]
+            and bf.effective_budget(cfg, e_eq) == (8192, "global") and bf.effective_budget(cfg, dict(e_eq, reasoning_budget_pin=True)) == (1024, "entry")
+            and bf.launch_args(cfg, dict(e_eq, reasoning_budget_pin=True), 4096) == sa(e_eq), f"the '=' form: replaced in place, read when pinned: {bf.launch_args(cfg, e_eq, 4096)}")
+        chk(bf.launch_args(cfg, e_bare, 4096) == ["--jinja", "-ngl", "99", "--reasoning-budget", "--reasoning-budget", "8192", "-c", "4096"]
+            and bf.launch_args(cfg, e_bare2, 4096)[-4:] == ["--reasoning-budget", "8192", "-c", "4096"] and bf.launch_args(cfg, e_bare2, 4096)[1:3] == ["--reasoning-budget", "--jinja"]
+            and bf.effective_budget(cfg, dict(e_bare, reasoning_budget_pin=True)) == (None, "entry"),
+            f"a bare --reasoning-budget: the entry's args left alone, the global appended before -c: {bf.launch_args(cfg, e_bare, 4096)}")
+        bf.RBUDGET = -1
+        chk(bf.launch_args(cfg, e_eq, 4096)[1] == "--reasoning-budget=-1" and bf._own_budget(cfg, {"args": ["--reasoning-budget", "-1"]}) == -1, "the '=' form at -1")
+        bf.RBUDGET = 8192
+        bf.TUNE_RUN = True
+        chk(bf.launch_args(cfg, e_has, 4096) == sa(e_has) and bf.launch_args(cfg, e_none, 4096) == sa(e_none) and bf.budget_add(cfg, e_has) is None
+            and bf.effective_budget(cfg, e_has) == (1024, "entry"), "a tune run: launch args are its own, nothing added")
+        bf.TUNE_RUN = False
+        bf.RBUDGET_GLOBAL = False
+        chk(all(bf.launch_args(cfg, e, 4096) == sa(e) for e in (e_has, e_two, e_none, e_pin, e_eq, e_bare)) and bf.budget_add(cfg, e_has) is None
+            and [bf.effective_budget(cfg, e) for e in (e_has, e_none, e_eq)] == [(1024, "entry"), (None, "entry"), (1024, "entry")],
+            "global off: the entry's own args, no per-request field")
+        bad_pin = []
+        for v in (True, False, "yes", 1):
+            try:
+                bf.check_entry(dict(e_has, reasoning_budget_pin=v))
+                bad_pin.append(None)
+            except ValueError as e:
+                bad_pin.append(str(e))
+        chk(bad_pin[:2] == [None, None] and all(x and "reasoning_budget_pin" in x for x in bad_pin[2:]), f"check_entry: reasoning_budget_pin bool only: {bad_pin}")
+        # 3) the max_tokens sent: + the budget for chat requests of the non-speed modules, once per request
+        bf.RBUDGET_GLOBAL, bf.RBUDGET = True, 8192
+        bf.RBUDGET_ADD = bf.budget_add(cfg, e_has)
+        bf.RBUDGET_CTX = 32768
+        sent, replies, toks, tokfail = [], [], [], [False]
+        def reply(x, fin="stop"):
+            return {"choices": [{"message": {"role": "assistant", "content": x}, "finish_reason": fin}], "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":         # the prompt estimate: one token per 3 characters; never a recorded or counted request
+                toks.append(body["content"])
+                if tokfail[0]:
+                    raise RuntimeError("HTTP 500: tokenize failed")
+                return {"tokens": [0] * (len(body["content"]) // 3)}
+            sent.append(json.loads(json.dumps(body)))
+            x = replies.pop(0) if replies else "ok"
+            if isinstance(x, BaseException):
+                raise x
+            return reply(*x) if isinstance(x, tuple) else reply(x)
+        bf._http_once = stub
+        MSGS = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+        HF = [{"role": "user", "content": scenario_hard.HARD_FORCE}]
+        BAD, GOOD = "I will read one more log before answering, then call read_log on web01 and", 'Final answer: {"attacker_ip": "203.0.113.77"}'
+        def ask(module, mt=100, rs=(), msgs=None, **kw):
+            bf.KEYS.module = module
+            del sent[:]
+            replies[:] = list(rs)
+            bf.CONTINUE_N.clear()
+            bf.FINAL_REASK_N.clear()
+            bf.FINAL_STATS.clear()
+            body = dict({"messages": msgs or MSGS, "max_tokens": mt}, **kw)
+            del toks[:]
+            r = bf.http("POST", "/v1/chat/completions", body)
+            chk(body["max_tokens"] == mt and "reasoning_budget_tokens" not in body, f"{module}: the caller's body is not changed")
+            return [b.get("max_tokens") for b in sent], bf.msg_of(r).get("content")
+        rbt = lambda: [b.get("reasoning_budget_tokens") for b in sent]
+        chk([ask(m)[0] for m in ("hard", "tools", "agent", "sast", "cap")] == [[8292]] * 5 and rbt() == [8192] and not toks,
+            "hard, tools, agent, sast, cap: thinking limit 8192, max_tokens + 8192 (a short prompt: no /tokenize call)")
+        chk(ask("tools", tools=bf.TOOLS, tool_choice="auto")[0] == [8292] and rbt() == [8192], "a request with tools: + 8192")
+        chk([ask(m, 300)[0] for m in ("gen", "prefill")] == [[300], [300]] and rbt() == [None], "gen and prefill: max_tokens as the test sends it, no limit")
+        # a) the per-request limit shrinks to the room left: room = ctx - prompt estimate - max_tokens - 512
+        bf.RBUDGET_CTX = 16384
+        BIG = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 30000}]     # 10,000 stub tokens
+        del toks[:]
+        est_big = bf._rbudget_prompt({"messages": BIG})
+        room = 16384 - est_big - 100 - 512
+        chk(est_big == len("s\n" + "x" * 30000) // 3 + 17 and len(toks) == 1, f"the prompt estimate: /tokenize of the text + 8 a message + 1: {est_big}")
+        got = ask("hard", msgs=BIG)
+        chk(got[0] == [100 + room] and rbt() == [room] and len(toks) == 1 and 1024 <= room < 8192,
+            f"a long prompt: the limit shrinks to the room ({room}), one /tokenize: {got} {rbt()} {len(toks)}")
+        chk(est_big + sent[0]["max_tokens"] == 16384 - 512, "a long prompt: prompt + max_tokens sent leave the margin free")
+        got = ask("hard", 5000, msgs=BIG)
+        chk(got[0] == [5000] and rbt() == [1024], f"room under 1024: limit min(budget, 1024), max_tokens the test's own: {got} {rbt()}")
+        bf.RBUDGET_CTX = None
+        chk(ask("hard", msgs=BIG)[0] == [100] and rbt() == [1024] and not toks, "context unknown: limit 1024, max_tokens the test's own, no /tokenize")
+        bf.RBUDGET_CTX, tokfail[0] = 16384, True
+        got = ask("hard", msgs=BIG)
+        fb = int(len("s\n" + "x" * 30000) / 3.5) + 1 + 17
+        chk(got[0] == [100 + 16384 - fb - 612] and len(toks) == 1, f"/tokenize fails: characters / 3.5: {got} (estimate {fb})")
+        tokfail[0] = False
+        bf.CONTINUE = True
+        got = ask("hard", msgs=BIG, rs=[(" ".join(f"w{i}" for i in range(150)), "length"), (" second", "length"), (" half.", "stop")])
+        lims = rbt()
+        chk(len(sent) == 3 and len(toks) == 3 and lims[0] > lims[1] > lims[2] >= 1024 and all(b["max_tokens"] == 100 + x for b, x in zip(sent, lims)),
+            f"a continued long reply: each piece computed once from its own body: {got[0]} {lims} {len(toks)}")
+        bf.CONTINUE, bf.FINAL_REASK = False, 1
+        got = ask("hard", 4000, msgs=BIG[:1] + [{"role": "user", "content": "x" * 24000}] + HF, rs=[BAD, GOOD])
+        chk(len(sent) == 2 and len(toks) == 2 and rbt()[0] > rbt()[1] and all(b["max_tokens"] == 4000 + x for b, x in zip(sent, rbt())),
+            f"a long forced final's re-ask: computed once each from its own body: {got[0]} {rbt()} {len(toks)}")
+        bf.FINAL_REASK = 0
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = ask("hard", msgs=BIG, rs=[urllib.error.URLError("refused"), "ok"])
+        chk(got[0] == [100 + room] * 2 and rbt() == [room] * 2 and len(toks) == 1, f"a retried long request: one estimate, the same body: {got} {len(toks)}")
+        bf.RBUDGET_ADD = 200
+        chk(ask("hard", 5000, msgs=BIG)[0] == [5000] and rbt() == [200] and ask("hard", msgs=BIG)[0] == [300] and rbt() == [200],
+            "a budget under 1024: the limit is the budget")
+        bf.RBUDGET_ADD, bf.RBUDGET_CTX = bf.budget_add(cfg, e_has), 32768
+        bf.CONTINUE = True
+        got = ask("hard", rs=[("first half,", "length"), (" second", "length"), (" half.", "stop")])
+        chk(got == ([8292, 8292, 8292], "first half, second half.") and sent[1]["messages"][-1]["content"] == bf.CONTINUE_PROMPT,
+            f"a continued reply: every piece + 8192 once: {got}")
+        bf.CONTINUE, bf.FINAL_REASK = False, 1
+        got = ask("hard", 4000, rs=[BAD, GOOD], msgs=MSGS + HF)
+        chk(got == ([12192, 12192], GOOD) and sent[1]["messages"][-1]["content"] == bf.FINAL_REASK_PROMPT, f"a forced-final re-ask: + 8192 once: {got}")
+        bf.CONTINUE = True
+        got = ask("hard", 4000, rs=[(BAD, "length"), (" look.", "stop"), GOOD], msgs=MSGS + HF)
+        chk(got == ([12192, 12192, 12192], GOOD), f"a continued forced final, then its re-ask: + 8192 once each: {got}")
+        bf.CONTINUE, bf.FINAL_REASK = False, 0
+        r0 = bf.HTTP_STATS.get("retries", 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = ask("hard", rs=[urllib.error.URLError("refused"), urllib.error.URLError("refused"), "ok"])
+        chk(got == ([8292, 8292, 8292], "ok") and bf.HTTP_STATS.get("retries", 0) == r0 + 2, f"HTTP retries: + 8192 once: {got}")
+        chk(bf._budget_body("POST", "/tokenize", {"content": "x", "max_tokens": 5}) == {"content": "x", "max_tokens": 5}
+            and bf._budget_body("POST", "/v1/chat/completions", {"max_tokens": True}) == {"max_tokens": True}
+            and bf._budget_body("POST", "/v1/chat/completions", {"messages": []}) == {"messages": []}, "only a chat body with an integer max_tokens")
+        bf.TUNE_RUN = True
+        chk(ask("hard")[0] == [100], "a tune run: nothing added")
+        bf.TUNE_RUN = False
+        class Replay:
+            def route(self, body, rec):
+                return body, reply("replayed")
+        bf.FORK = Replay()
+        chk(ask("hard") == ([], "replayed"), "a fork's replayed request: not sent, nothing added")
+        bf.FORK = None
+        bf.REMOTE = {"endpoint": "https://api.example.com/v1", "api_model": "m", "api_key_env": None, "max_tokens_field": "max_completion_tokens", "drop_fields": ()}
+        def rstub(method, path, body, timeout, box=None):
+            sent.append(bf._remote_request(body)[3])
+            return reply("ok")
+        bf._http_once = rstub
+        got = ask("hard")
+        chk(got[0] == [None] and sent[0].get("max_completion_tokens") == 100 and not any("reasoning_budget" in k for k in sent[0]) and not toks,
+            f"a remote endpoint: max_tokens_field as the test's value, no thinking limit: {sent}")
+        bf.REMOTE, bf._http_once = None, stub
+        for v, want, lim in ((0, 100, 0), (-1, 8292, 8192), (4096, 4196, 4096)):
+            bf.RBUDGET = v
+            bf.RBUDGET_ADD = bf.budget_add(cfg, e_has)
+            chk(ask("hard")[0] == [want] and rbt() == [lim], f"budget {v}: max_tokens {want}, limit {lim}: {rbt()}")
+        bf.RBUDGET_CTX = 16384
+        bf.RBUDGET, bf.RBUDGET_ADD = 0, 0
+        chk(ask("hard", msgs=BIG)[0] == [100] and rbt() == [0] and not toks, "budget 0 and a long prompt: limit 0, nothing added, no /tokenize")
+        bf.RBUDGET, bf.RBUDGET_CTX = 8192, 32768
+        bf.RBUDGET_ADD = bf.budget_add(cfg, e_pin)
+        chk(bf.RBUDGET_ADD == 1024 and ask("hard")[0] == [1124] and rbt() == [1024], "a pinned entry: its own budget per request")
+        bf.RBUDGET_GLOBAL = False
+        bf.RBUDGET_ADD = bf.budget_add(cfg, e_has)
+        chk(bf.RBUDGET_ADD is None and ask("hard")[0] == [100] and rbt() == [None] and ask("hard", msgs=BIG)[0] == [100] and not toks,
+            "global off: nothing added, no limit, no /tokenize")
+        # 4) the recording: max_tokens is the test's, max_tokens_sent the value sent; numbering and labels as with the global off
+        def rec_run(add, tag, m0=MSGS):
+            bf.REC = recorder.Recorder(os.path.join(d, "live", tag + ".jsonl"))
+            recs.append(bf.REC)
+            bf._hold_start(os.path.join(d, "live", tag + ".hold"))
+            bf.RBUDGET_ADD, bf.CONTINUE, bf.FINAL_REASK = add, True, 1
+            del sent[:], toks[:]
+            replies[:] = [("first half,", "length"), (" second half.", "stop"), BAD, GOOD, "fast"]
+            def hard_step():
+                bf.msg_of(bf.chat(m0, 100))
+                bf.msg_of(bf.chat(m0 + [{"role": "assistant", "content": "x"}] + HF, 4000))
+                return {"hard_x": 1}
+            def gen_step():
+                bf.msg_of(bf.chat([{"role": "user", "content": "count"}], 300))
+                return {"gen_x": 1}
+            row, status = {"continue": True, "continuations": 0}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_modules([("hard", hard_step), ("gen", gen_step)], row, status, {}, [])
+            bf._hold_start(None)
+            bf.REC.f and bf.REC.f.close()
+            ev_ok = "ev" not in bf.REC.__dict__
+            bf.REC = recorder.NullRecorder()
+            with open(os.path.join(d, "live", tag + ".jsonl"), encoding="utf-8") as f:
+                evs = [json.loads(x) for x in f if x.strip()]
+            return evs, [b["max_tokens"] for b in sent], ev_ok
+        bf.RBUDGET_GLOBAL = True
+        evs_on, mts_on, ok_on = rec_run(8192, "on")
+        tok_on = len(toks)
+        evs_off, mts_off, ok_off = rec_run(None, "off")
+        bf.RBUDGET_CTX = 16384
+        evs_big, mts_big, ok_big = rec_run(8192, "big", BIG)
+        sent_big, tok_big = list(sent), len(toks)
+        bf.RBUDGET_GLOBAL, bf.RBUDGET_CTX = False, 32768
+        rq_on = [e for e in evs_on if e["ev"] == "request"]
+        rq_off = [e for e in evs_off if e["ev"] == "request"]
+        rq_big = [e for e in evs_big if e["ev"] == "request"]
+        chk(mts_on == [8292, 8292, 12192, 12192, 300] and mts_off == [100, 100, 4000, 4000, 300], f"recorded run: sent {mts_on} / off {mts_off}")
+        chk([(e["max_tokens"], e.get("max_tokens_sent"), e.get("reasoning_budget_sent")) for e in rq_on]
+            == [(100, 8292, 8192), (100, 8292, 8192), (4000, 12192, 8192), (4000, 12192, 8192), (300, None, None)] and tok_on == 0,
+            f"recorded run: max_tokens the test's, max_tokens_sent when it differs, reasoning_budget_sent: {[(e['max_tokens'], e.get('max_tokens_sent')) for e in rq_on]}")
+        chk(not any("max_tokens_sent" in e or "reasoning_budget_sent" in e for e in evs_off) and ok_on and ok_off and ok_big,
+            "global off: no max_tokens_sent or reasoning_budget_sent; the recorder's ev left as it was")
+        chk(len(rq_big) == 5 and tok_big == 4 and [(e.get("max_tokens_sent") or e["max_tokens"], e.get("reasoning_budget_sent")) for e in rq_big]
+            == [(b["max_tokens"], b.get("reasoning_budget_tokens")) for b in sent_big] and all(isinstance(e.get("reasoning_budget_sent"), int) for e in rq_big[:4]),
+            f"a recorded long run: one /tokenize a request ({tok_big} for 4), the recorded values are the ones sent: "
+            f"{[(e.get('max_tokens_sent'), e.get('reasoning_budget_sent')) for e in rq_big]} {[(b['max_tokens'], b.get('reasoning_budget_tokens')) for b in sent_big]}")
+        strip = lambda evs: [{k: v for k, v in e.items() if k not in ("t", "wall_s", "max_tokens_sent", "reasoning_budget_sent", "held_s", "seconds")} for e in evs]
+        chk([e["id"] for e in rq_on] == list(range(1, 6)) and strip(evs_on) == strip(evs_off),
+            f"recorded run: no extra request; ids, labels and every event as with the global off: {[e.get('label') for e in rq_on]}")
+        # 4b) a) the real test_hard near a full context (stub server, 3 characters a token): no request asks for more than the
+        # context, no thinking limit under min(budget, 1024), and the early turns get the whole 8192
+        hsent = []
+        def own_est(body):
+            keep, bf._http_once = bf._http_once, (lambda m, p, b, t, box=None: {"tokens": [0] * (len(b["content"]) // 3)})
+            try:
+                return bf._rbudget_prompt(body)
+            finally:
+                bf._http_once = keep
+        def hstub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 3)}
+            b = json.loads(json.dumps(body))
+            hsent.append(b)
+            t = 1 + sum(1 for m in b["messages"] if m.get("role") == "assistant")
+            msg = ({"content": json.dumps(scenario_hard.REF_ANSWER)} if not b.get("tools") else
+                   {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+                    "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]})
+            return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": own_est(b), "completion_tokens": 20}}
+        bf._http_once, bf.RESULTS, bf.KEYS.module = hstub, d, "hard"
+        bf.RBUDGET_GLOBAL, bf.RBUDGET_ADD = True, 8192
+        for hctx in (32768, 16384):
+            del hsent[:]
+            bf.RBUDGET_CTX = hctx
+            with contextlib.redirect_stdout(io.StringIO()):
+                hout = bf.test_hard(hctx, False, "20260101-000000", "m", 1)
+            rows = [(own_est(b), b["max_tokens"], b.get("reasoning_budget_tokens")) for b in hsent]
+            chk(len(rows) > 20 and hout.get("hard_compactions", 0) > 0 and not hout.get("hard_overflow"), f"hard at {hctx}: a long run that compacts: {len(rows)} requests")
+            chk(not [r for r in rows if r[0] + r[1] > hctx], f"hard at {hctx}: no request asks for prompt + max_tokens beyond the context: {[r for r in rows if r[0] + r[1] > hctx][:3]}")
+            chk(all(isinstance(r[2], int) and r[2] >= 1024 and r[1] in (3000 + r[2], 3000, bf.HARD_FORCE_TOKENS + r[2], bf.HARD_FORCE_TOKENS) for r in rows),
+                f"hard at {hctx}: every limit at least min(8192, 1024), max_tokens the test's + the limit or its own: {rows[-3:]}")
+            chk(rows[0][2] == 8192 and rows[0][1] == 11192 and (hctx == 16384 or rows[3][2] == 8192), f"hard at {hctx}: the early turns get the whole 8192: {rows[:4]}")
+            chk(hctx == 32768 or any(1024 < r[2] < 8192 for r in rows) and any(r[2] == 1024 and r[1] == 3000 for r in rows),
+                f"hard at {hctx}: the limit shrinks, and near a full context it is 1024 on max_tokens 3000: {sorted(set(r[2] for r in rows))[:6]}")
+        bf._http_once, bf.KEYS.module = stub, "hard"
+        bf.RBUDGET_GLOBAL, bf.RBUDGET_CTX = False, 32768
+        bf.RBUDGET_ADD = bf.budget_add(cfg, e_has)
+        # 5) row fields, HIST_COLS, run_settings
+        src = inspect.getsource(bf.run_one)
+        chk({"reasoning_budget", "reasoning_budget_source"} <= set(bf.HIST_COLS) and "if not remote:" in src
+            and "row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)" in src and "launch_args(cfg, mcfg, ctx)" in src,
+            "run_one: the row fields for a local model only; HIST_COLS; run_start.server_args = launch_args")
+        bf.RBUDGET_RUN = {"reasoning_budget_global": True, "reasoning_budget": 8192, "reasoning_budget_source": "global"}
+        st = bf.run_settings(False, 1)
+        chk({k: st.get(k) for k in bf.RBUDGET_RUN} == bf.RBUDGET_RUN, f"run_settings carries the budget: {st}")
+        # 6) forks: the parent's values; a parent without them runs with the entry's own budget and nothing added
+        dflt = bf.build_parser().parse_args([])
+        fa, fb, fc, fd = (bf.build_parser().parse_args([]) for _ in range(4))
+        forkplay.take_settings(fa, {"reasoning_budget_global": True, "reasoning_budget": 4096, "reasoning_budget_source": "global", "repeat": 1}, "hard", dflt)
+        forkplay.take_settings(fb, {"reasoning_budget_global": True, "reasoning_budget": 1024, "reasoning_budget_source": "entry"}, "hard", dflt)
+        forkplay.take_settings(fc, {"reasoning_budget_global": False, "reasoning_budget": None, "reasoning_budget_source": "entry"}, "hard", dflt)
+        forkplay.take_settings(fd, {"seed_offset": 0, "repeat": 1}, "hard", dflt)
+        chk(fa.fork_rbudget == {"reasoning_budget_global": True, "reasoning_budget": 4096, "reasoning_budget_source": "global"}
+            and fc.fork_rbudget == {"reasoning_budget_global": False, "reasoning_budget_source": "entry"} and getattr(fd, "fork_rbudget", None) is None
+            and set(forkplay.RBUDGET_KEYS) <= set(forkplay.SETTINGS), f"take_settings: a.fork_rbudget = the parent's recorded keys: {fa.fork_rbudget} {fc.fork_rbudget}")
+        with open(sp, "w", encoding="utf-8") as f:
+            f.write('{"reasoning_budget_global": true, "reasoning_budget": 2048}')
+        res, effs, old = [], [], None
+        with contextlib.redirect_stdout(io.StringIO()):
+            for parent in (fa.fork_rbudget, fb.fork_rbudget, fc.fork_rbudget, {}, {"reasoning_budget_global": True, "reasoning_budget": "x", "reasoning_budget_source": "global"}, None):
+                bf.rbudget_setup(sp, parent=parent)
+                res.append((bf.RBUDGET_GLOBAL, bf.RBUDGET, bf.launch_args(cfg, e_has, 4096)[2], bf.budget_add(cfg, e_has), bf.budget_add(cfg, e_pin)))
+                effs.append((bf.effective_budget(cfg, e_has), bf.effective_budget(cfg, e_pin), bf.launch_args(cfg, e_pin, 4096)[2], bf.launch_args(cfg, e_zero, 4096)[2]))
+                if parent == {}:        # c) a parent recorded before the global budget: no per-request field at all
+                    bf.RBUDGET_ADD = bf.budget_add(cfg, e_has)
+                    old = (ask("hard")[0], rbt(), ask("hard", msgs=BIG)[0], rbt(), len(toks))
+        chk(res == [(True, 4096, "4096", 4096, 4096), (True, 2048, "1024", 1024, 1024), (False, 2048, "1024", None, None), (False, 2048, "1024", None, None),
+                    (False, 2048, "1024", None, None), (True, 2048, "2048", 2048, 1024)],
+            f"rbudget_setup: a fork's parent beats settings.json and the pin; a parent without the keys = the entry's own, no per-request field: {res}")
+        chk(effs[:2] == [((4096, "global"), (4096, "global"), "4096", "4096"), ((1024, "entry"), (1024, "entry"), "1024", "1024")]
+            and effs[5] == ((2048, "global"), (1024, "entry"), "1024", "0"),
+            f"c) a fork uses its parent's recorded budget and source whatever the entry's pin (or own 0) is today: {effs}")
+        chk(old == ([100], [None], [100], [None], 0), f"c) a fork of a parent without the keys: max_tokens the test's own, no reasoning_budget_tokens: {old}")
+        chk(bf.RBUDGET_FORK is None, "rbudget_setup without a parent clears the fork's budget")
+        chk('rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)' in inspect.getsource(bf._main),
+            "main: a fork without recorded keys passes {}")
+        bf.RBUDGET_GLOBAL, bf.RBUDGET = False, bf.RBUDGET_DEFAULT
+        # 7) config_fp: no key, no change (in process: on, off, another value, a pin; and the fingerprints against _RBUDGET_BASE)
+        fps = []
+        for g, v in ((True, 8192), (False, 8192), (True, 1024), (True, -1)):
+            bf.RBUDGET_GLOBAL, bf.RBUDGET = g, v
+            fps.append([bf.config_fp(cfg, e, 4096) for e in (e_has, e_none, e_rem)] + [bf.config_fp(cfg, e_pin, 4096)])
+        bf.RBUDGET_GLOBAL, bf.RBUDGET = False, bf.RBUDGET_DEFAULT
+        chk(all(x == fps[0] for x in fps) and fps[0][3] == fps[0][0] and "RBUDGET" not in inspect.getsource(bf.config_fp),
+            "config_fp: the same with the global on, off, at 1024 and -1, and with a pin")
+        b0 = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _RBUDGET_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b0)
+        except Exception as e:
+            b0 = None
+            print(f"  (thinking budget: develop comparison skipped: no git archive of {_RBUDGET_BASE}: {e})")
+        if b0:
+            outs = []
+            for src_dir, g, v in ((b0, "off", 8192), (bf.HERE, "on", 8192), (bf.HERE, "off", 8192), (bf.HERE, "on", 2048)):
+                p = subprocess.run([sys.executable, "-c", _RBUDGET_FP_SCRIPT, src_dir, g, str(v)], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            chk(not any("error" in o for o in outs), f"fingerprint script: {[o.get('error') for o in outs]}")
+            chk(len(outs[0].get("modules") or {}) == len(bf.MODULES) and all(o.get("modules") == outs[0]["modules"] for o in outs[1:]),
+                f"every module fingerprint as at {_RBUDGET_BASE} with the global on, off and at 2048")
+            chk(outs[0].get("config") and all(o.get("config") == outs[0]["config"] for o in outs[1:]),
+                f"the example entries' config_fp as at {_RBUDGET_BASE} with the global on, off and at 2048")
+            # 8) a whole run (run_one, stub server and http) with the global off is identical to develop; on, only the budget differs
+            def untime(v, drop=()):
+                if isinstance(v, dict):
+                    return {k: untime(x, drop) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s") and k not in drop}
+                if isinstance(v, list):
+                    return [untime(x, drop) for x in v]
+                return v
+            runs, tdir = [], os.path.join(d, "cmp")
+            for src_dir, mode in ((b0, "off"), (bf.HERE, "off"), (bf.HERE, "on")):
+                shutil.rmtree(tdir, ignore_errors=True)
+                p = subprocess.run([sys.executable, "-c", _RBUDGET_DEV_SCRIPT, src_dir, tdir, mode], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                runs.append(untime(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            o0, o1, o2 = runs
+            chk(not any("error" in o for o in runs), f"develop run script: {[o.get('error') for o in runs]}")
+            new = tuple(bf.RBUDGET_RUN)
+            nb = lambda o: untime(o, new)
+            chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "global off: request bodies identical to develop")
+            chk(o0.get("launched") and o0.get("launched") == o1.get("launched") and "1024" in o1["launched"][0], f"global off: launch command identical to develop: {o1.get('launched')}")
+            r0, r1 = nb(o0).get("row") or {}, nb(o1).get("row") or {}
+            chk(r0 and r0 == r1, f"global off: row identical to develop apart from the new fields: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            chk((o1.get("row") or {}).get("reasoning_budget") == 1024 and o1["row"].get("reasoning_budget_source") == "entry", f"global off: row fields 1024, entry: {o1.get('row', {}).get('reasoning_budget')}")
+            e0, e1 = _logfix_strip(nb(o0).get("events") or [], nb(o1).get("events") or [])     # (and the recording-events contract's additions)
+            chk(e0 and e0 == e1, f"global off: recording identical to develop apart from run_start settings' new keys: {[(x, y) for x, y in zip(e0, e1) if x != y][:1]}")
+            row2 = o2.get("row") or {}
+            l2 = (o2.get("launched") or [[]])[0]
+            rs2 = next((e for e in o2.get("events") or [] if e.get("ev") == "run_start"), {})
+            chk(row2.get("reasoning_budget") == 8192 and row2.get("reasoning_budget_source") == "global" and row2.get("config_fp") == (o0.get("row") or {}).get("config_fp")
+                and {k: (rs2.get("settings") or {}).get(k) for k in new} == {"reasoning_budget_global": True, "reasoning_budget": 8192, "reasoning_budget_source": "global"},
+                f"global on: row 8192 global, run_start settings, config_fp as at develop: {row2.get('reasoning_budget')} {rs2.get('settings')}")
+            want = list(o0["launched"][0])
+            want[max(i for i, x in enumerate(want) if x == "--reasoning-budget") + 1] = "8192"
+            chk(l2 and l2 == want and rs2.get("server_args") == l2[3:-4],
+                f"global on: launched with 8192; run_start.server_args is what was launched: {l2}")
+            s0, s2 = o0.get("sent") or [], o2.get("sent") or []
+            chk(o1.get("sent") and not any("reasoning_budget_tokens" in b for b in o1["sent"]), "global off: no reasoning_budget_tokens in any body")
+            def limit_ok(b0_, b2):      # the run is at ctx 4096: the limit shrinks to the room, or 1024 with max_tokens the test's own
+                lim, mt = b2.get("reasoning_budget_tokens"), b0_["max_tokens"]
+                return (isinstance(lim, int) and 1024 <= lim <= 8192 and b2["max_tokens"] in (mt + lim, mt) and (b2["max_tokens"] == mt + lim or lim == 1024)
+                        and {k: v for k, v in b2.items() if k != "reasoning_budget_tokens"} == dict(b0_, max_tokens=b2["max_tokens"]))
+            def est4(b):                # the prompt estimate with the run script's tokenizer (4 characters a token)
+                keep, bf._http_once = bf._http_once, (lambda m, p, body, t, box=None: {"tokens": [0] * (len(body["content"]) // 4)})
+                try:
+                    return bf._rbudget_prompt(b)
+                finally:
+                    bf._http_once = keep
+            chk(len(s2) == len(s0) and all(limit_ok(b0_, b2) for b0_, b2 in zip(s0, s2))
+                and all(est4(b) + b["max_tokens"] <= 4096 - 512 for b0_, b in zip(s0, s2) if b["max_tokens"] != b0_["max_tokens"]),
+                f"global on: every request as at develop with a thinking limit, max_tokens raised only by a limit that fits ctx 4096: "
+                f"{[(b['max_tokens'], b.get('reasoning_budget_tokens'), est4(b)) for b in s2]}")
+            rq2 = [e for e in o2.get("events") or [] if e.get("ev") == "request"]
+            chk(rq2 and len(rq2) == len(s2) and all((e.get("max_tokens_sent") or e.get("max_tokens"), e.get("reasoning_budget_sent")) == (b["max_tokens"], b["reasoning_budget_tokens"])
+                                                    and e.get("max_tokens_sent") != e.get("max_tokens") for e, b in zip(rq2, s2))
+                and _logfix_strip([], nb(dict(o2, events=[{k: v for k, v in e.items() if k not in ("max_tokens_sent", "reasoning_budget_sent", "server_args")}
+                                                          for e in o2.get("events") or []]))["events"])[1]
+                == [{k: v for k, v in e.items() if k != "server_args"} for e in e0],
+                "global on: the recording as at develop apart from max_tokens_sent, reasoning_budget_sent, server_args and the settings keys")
+            cp1, cp2 = ([e for e in o.get("events") or [] if e.get("ev") in ("compact", "forced_final")] for o in (o1, o2))
+            chk(cp1 and cp1 == cp2 and {e["ev"] for e in cp1} == {"compact", "forced_final"},
+                f"global on: compact and forced_final events as with the global off (the request wrapper passes them through): {len(cp1)} {len(cp2)}")
+            chk(nb(o2).get("row") == r0, f"global on: the row as at develop apart from the new fields: {sorted(k for k in set(r0) | set(nb(o2).get('row') or {}) if r0.get(k) != (nb(o2).get('row') or {}).get(k))}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        subprocess.Popen = popen0
+        (bf.RBUDGET_GLOBAL, bf.RBUDGET, bf.RBUDGET_ADD, bf.RBUDGET_RUN, bf.TUNE_RUN, bf.REMOTE, bf.REC, bf._http_once, bf.FORK, bf.CONTINUE, bf.CONTINUE_MAX,
+         bf.FINAL_REASK, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.TEMPERATURE, bf.FORCE_JSON, bf.HTTP_BACKOFF, bf.KEYS.module, bf.KEYS.source, r0_) = saved
+        bf.HTTP_STATS["retries"] = r0_ if r0_ is not None else bf.HTTP_STATS.get("retries", 0)
+        _rbudget_restore(saved_rb)
+        bf.RESULTS = saved_res
+        bf._hold_start(None)
+        bf.SIG["end"].clear()
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    selftest_rbudget.checks = count[0]
+    return fails
+
+
+if __name__ == "__main__":
+    sys.exit(_engine.run_tests("engine_rbudget", [selftest_rbudget]))
