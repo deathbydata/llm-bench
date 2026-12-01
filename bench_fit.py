@@ -4160,8 +4160,9 @@ def selftest_fork():
     def chk(c, m):
         if not c:
             fails.append(m)
-    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, CONTINUE, CONTINUE_MAX
     saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source)
+    saved_cont = (CONTINUE, CONTINUE_MAX)
     saved_rb = _rbudget_save()      # main() and run_one set the thinking budget's globals
     d = tempfile.mkdtemp(prefix="fork-selftest-")
     live, EDITED = os.path.join(d, "live"), "EDITED system prompt"
@@ -4171,11 +4172,18 @@ def selftest_fork():
         sysf = os.path.join(d, "forks", "s.txt")
         with open(sysf, "w", encoding="utf-8") as f:
             f.write(EDITED)
-        sent, wrong = [], set()
+        sent, wrong, script, seen = [], set(), {}, []
         def stub(method, path, body, timeout, box=None):
             if path == "/tokenize":
                 return {"tokens": [0] * (len(body["content"]) // 4)}
             sent.append(json.loads(json.dumps(body)))
+            if script and KEYS.module == "hard":    # 7d: turn t's reply in pieces; a continuation gets the piece after the text so far
+                ms = body["messages"]
+                parts = script[1 + sum(1 for m in ms if m.get("role") == "user" and str(m.get("content")).startswith("next "))]
+                i = 0 if ms[-1].get("content") != CONTINUE_PROMPT else next(
+                    j for j in range(1, len(parts) + 1) if "".join(x for x, _f in parts[:j]) == ms[-2]["content"])
+                return {"choices": [{"message": {"content": parts[i][0]}, "finish_reason": parts[i][1]}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 20}, "timings": {"prompt_per_second": 500.0, "predicted_per_second": 20.0}}
             t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
             user = next((m["content"] for m in body["messages"] if m.get("role") == "user"), "")
             tc = lambda i, name, args: {"id": i, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
@@ -4198,10 +4206,18 @@ def selftest_fork():
         steps = {"hard": lambda: [("hard", lambda: test_hard(16384, False, "s", "m", 1, max_turns=5))], "agent": lambda: [("agent", lambda: test_agent(max_turns=6))],
                  "hardg": lambda: [("hard", lambda: test_hard(16384, True, "s", "m", 1, max_turns=5))],
                  "tools": lambda: [("tools", test_tools)], "sqli": lambda: [("sqli", lambda: test_code("sqli", {}))]}
+        def cont_step():        # 7d: a five-turn loop on chat(), keeping the replies the test received
+            msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "task"}]
+            for t in range(1, 6):
+                c = msg_of(chat(msgs, 100))["content"]
+                seen.append(c)
+                msgs = msgs + [{"role": "assistant", "content": c}, {"role": "user", "content": f"next {t}"}]
+            return {"hard_x": 1}
+        steps["hardc"] = lambda: [("hard", cont_step)]
         def events(rid):
             with open(os.path.join(live, rid + ".jsonl"), encoding="utf-8") as f:
                 return [json.loads(x) for x in f if x.strip()]
-        def run(rid, module, fork=None, endtest=False):
+        def run(rid, module, fork=None, endtest=False, hold=False):
             global REC, FORK
             REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
             if fork is not None:
@@ -4209,8 +4225,10 @@ def selftest_fork():
                 REC = FORK.wrap(REC)
             REC.run_start(model="m", ctx=16384, sampling={"temperature": 0.0}, system_prefix="", profile=False, send_reasoning=bool(SEND_REASONING),
                           force_json=False, **({"fork": fork.meta} if fork else {}))
-            if endtest:     # what run_one does with a recording, then a .endtest there from the first request on
+            hold = hold or endtest
+            if hold:        # what run_one does with a recording (continuation pieces recorded as their own requests)
                 _hold_start(os.path.join(live, rid + ".hold"))
+            if endtest:     # then a .endtest there from the first request on
                 with open(os.path.join(live, rid + ".endtest"), "w", encoding="utf-8") as f:
                     f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": steps[module]()[0][0]}) + "\n")
             del sent[:]
@@ -4222,7 +4240,7 @@ def selftest_fork():
                 REC.run_end("ok")
                 REC.f.close()
                 REC, FORK = recorder.NullRecorder(), None
-                if endtest:
+                if hold:
                     _hold_start(None)
             if fork is not None:
                 row.update(fork.row_fields())
@@ -4317,6 +4335,49 @@ def selftest_fork():
             and row.get("fork_replayed_requests") == 9, f"one-shot fork end test: only case 5 skipped, end_test at 5: {ee} {sk} {len(fsent)}")
         chk(row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 9 and row.get("tools_cases_planned") == 10,
             f"one-shot fork end test: the 9 replayed cases count as finished: {row.get('tools_ended_at')} {row.get('tools_cases_planned')}")
+        # 7d) continuation in the parent (pieces recorded as their own requests '<label> continue <n>'): a fork after continued
+        #     replies replays them joined and reaches the parent's next request; a fork at a continued request continues it
+        #     live; a fork at a piece is refused
+        CONTINUE, CONTINUE_MAX = True, CONTINUE_MAX_DEFAULT
+        script.update({1: [("t1 plain.", "stop")], 2: [("t2 first half, ", "length"), ("t2 second half.", "stop")],
+                       3: [("t3 a, ", "length"), ("t3 b, ", "length"), ("t3 c.", "stop")],
+                       4: [("t4 x, ", "length"), ("t4 y, ", "length"), ("", "stop")], 5: [("t5 done.", "stop")]})
+        del seen[:]
+        _r, pst, pcev, pcsent = run("pc", "hardc", hold=True)
+        pseen, seen[:] = list(seen), []
+        pcq = reqs(pcev)
+        tq = [e for e in pcq if not forkplay.is_piece(e)]
+        chk(pst.get("hard") == "ok" and pseen == ["t1 plain.", "t2 first half, t2 second half.", "t3 a, t3 b, t3 c.", "t4 x, t4 y, ", "t5 done."]
+            and len(pcsent) == len(pcq) == 10 and len(tq) == 5 and [e["label"] for e in pcq if forkplay.is_piece(e)]
+            == ["hard turn 2 continue 1", "hard turn 3 continue 1", "hard turn 3 continue 2", "hard turn 4 continue 1", "hard turn 4 continue 2"]
+            and [e["why"] for e in pcev if e["ev"] == "continue_dropped"] == ["empty"], f"continuation parent: {pst} {pseen} {[e['label'] for e in pcq]}")
+        pcp = os.path.join(live, "pc.jsonl")
+        fk = forkplay.Fork(forkplay.load(pcp, tq[4]["id"], "pc"), EDITED)
+        row, st, fev, fsent = run("fc5", "hardc", fk, hold=True)
+        fseen, seen[:] = list(seen), []
+        fq = reqs(fev)
+        fr = {e["id"]: e for e in fev if e["ev"] == "response"}
+        chk(fseen == pseen and len(fsent) == 1 and fsent[0]["messages"][1:] == pcsent[-1]["messages"][1:] and fsent[0]["messages"][0]["content"] == EDITED
+            and row.get("fork_replayed_requests") == 4 and row.get("fork_request_n") == 5 and "fork_diverged" not in row and st.get("hard") == "ok",
+            f"fork after continued replies: the test receives the joined replies and reaches the parent's turn 5: {fseen} {len(fsent)} {row}")
+        chk([(e["id"], e["label"]) for e in fq] == [(i, f"hard turn {i}") for i in range(1, 6)] and not any(e["ev"] in ("continue", "continue_dropped") for e in fev)
+            and [(fr[i]["content"], fr[i]["finish_reason"], fr[i]["gen_tokens"]) for i in (2, 3, 4)]
+            == [(pseen[1], "stop", 40), (pseen[2], "stop", 60), (pseen[3], "length", 40)],
+            f"fork after continued replies: its recording numbers test requests only, the replayed replies joined, never continued again: {[(e['id'], e['label']) for e in fq]}")
+        fk = forkplay.Fork(forkplay.load(pcp, tq[1]["id"], "pc"), EDITED)
+        row, st, fev, fsent = run("fc2", "hardc", fk, hold=True)
+        fseen, seen[:] = list(seen), []
+        chk(fseen == pseen and [b["messages"][1:] for b in fsent] == [b["messages"][1:] for b in pcsent[1:]]
+            and all(b["messages"][0] == {"role": "system", "content": EDITED} for b in fsent) and row.get("fork_replayed_requests") == 1
+            and [e["label"] for e in reqs(fev)] == [e["label"] for e in pcq] and len([e for e in fev if e["ev"] == "continue"]) == 5,
+            f"fork at the continued request: it and its continuation go live (edited system message), as the parent's: {len(fsent)} {[e['label'] for e in reqs(fev)]}")
+        try:
+            forkplay.load(pcp, pcq[2]["id"], "pc")
+            chk(False, "a fork at a continuation piece should be refused")
+        except forkplay.ForkError as e:
+            chk("continuation piece" in str(e) and f"(request {tq[1]['id']})" in str(e), f"a fork at a continuation piece: refused: {e}")
+        script.clear()
+        CONTINUE, CONTINUE_MAX = saved_cont
         # 8) CLI: a clipped reply is refused before any request; the argument checks
         with open(os.path.join(live, "pclip.jsonl"), "w", encoding="utf-8") as f:
             for e in ev:
@@ -4454,6 +4515,7 @@ def selftest_fork():
         fails.append(f"raised: {e!r} {traceback.format_exc()[-800:]}")
     finally:
         (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, FORK, KEYS.module, KEYS.source) = saved
+        CONTINUE, CONTINUE_MAX = saved_cont
         _rbudget_restore(saved_rb)
         shutil.rmtree(d, ignore_errors=True)
     return fails

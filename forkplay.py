@@ -6,6 +6,7 @@ recording ("replayed") or by the live model, decided in the request layer (bench
            re-executes its own tool calls on the recorded replies and so rebuilds its tool and target state.
   single   (one-shot modules): only the request at the fork point goes live; every other one is replayed.
 In every chat request sent or recorded, the system message is the edited text.  Non-chat requests always go live.
+Continuation pieces ('<label> continue <n>') are not test requests: a continued reply is replayed joined, never continued again.
 """
 import copy, hashlib, json, os, re, sys
 
@@ -15,6 +16,14 @@ CONTINUE = ("agent", "hard", "scan", "scanplus", "juiceshop")
 SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss")
 SYSTEM_MAX = 20000
 _ID = re.compile(r"[A-Za-z0-9._-]+")
+# What this replayer can fork exactly (docs/contracts/fork.md); the dashboard reads it.  "fork_after_reask" is not built.
+CAPS = ("fork_after_continue",)
+_PIECE = re.compile(r" continue \d+$")     # bench_fit._continue's label of a continuation piece: '<label> continue <n>'
+
+
+def is_piece(e):
+    """True for a recorded request that is a continuation piece (not a request the test made)."""
+    return isinstance(e.get("label"), str) and bool(_PIECE.search(e["label"]))
 
 
 class ForkError(ValueError):
@@ -89,6 +98,18 @@ def rebuild(ev, n, nxt=None):
     return {"choices": [{"index": 0, "message": msg, "finish_reason": ev.get("finish_reason")}], "usage": usage, "timings": tim}
 
 
+def join(resp, ev):
+    """resp (rebuilt) with a recorded continuation piece's response ev appended as bench_fit._cont_join joins it: content
+    concatenated, the piece's finish_reason, completion tokens summed (when both are counts); everything else the first reply's."""
+    ch = resp["choices"][0]
+    ch["message"]["content"] = (ch["message"].get("content") or "") + (ev.get("content") or "")
+    ch["finish_reason"] = ev.get("finish_reason")
+    u = resp.get("usage") or {}
+    if isinstance(u.get("completion_tokens"), int) and isinstance(ev.get("gen_tokens"), int):
+        u["completion_tokens"] += ev["gen_tokens"]
+    return resp
+
+
 class Plan:
     pass
 
@@ -114,17 +135,36 @@ def load(path, rid, rec_id=None):
         raise ForkError(f"request {rid} belongs to module {p.module!r}, which cannot be forked")
     att = lambda e: e.get("attempt") if type(e.get("attempt")) is int and e.get("attempt") >= 1 else 1     # missing = 1
     p.attempt = att(target)         # a module run more than once (a retry): the fork follows this attempt's requests only
+    same = lambda e: isinstance(e, dict) and e.get("module", p.module) == p.module and att(e) == p.attempt
     at = next(i for i, e in enumerate(evs) if e is target)
-    if any(e.get("ev") == "final_reask" and e.get("module", p.module) == p.module and att(e) == p.attempt for e in evs[:at] if isinstance(e, dict)):
+    if is_piece(target):
+        of = next((e.get("id") for e in reversed(evs[:at]) if e.get("ev") == "request" and same(e) and not is_piece(e)), None)
+        raise ForkError(f"request {rid} ({p.label}) is a continuation piece, not a request the test made; fork from the request it "
+                        f"continued{f' (request {of})' if of is not None else ''}")
+    if any(e.get("ev") == "final_reask" and same(e) for e in evs[:at]):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
         raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
-    if any(e.get("ev") == "continue" and e.get("module", p.module) == p.module and att(e) == p.attempt for e in evs[:at] if isinstance(e, dict)):
-        # a continuation is a request the test itself never made (bench_fit._continue): the replay would be one request off
-        raise ForkError("the parent run continued a reply cut at max_tokens (continuation) before this point; fork from an earlier "
-                        "request or from a run with continuation off")
     p.mode = "continue" if p.module in CONTINUE else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
-    mod = [e for e in reqs_all if e.get("module") == p.module and att(e) == p.attempt]
+    # Continuation (bench_fit._continue): each piece is its own recorded request ('<label> continue <n>', after a continue
+    # {module, n} event) that the test never made.  Pieces are left out of the request list and joined into the reply of
+    # the test request they follow; a piece followed by a continue_dropped event (written right after that piece's reply)
+    # ends the join and is left out.
+    pieces, dropped, cur, last = {}, set(), None, None
+    for e in evs:
+        kind = e.get("ev") if isinstance(e, dict) else None
+        if kind not in ("request", "continue_dropped") or not same(e):
+            continue
+        if kind == "continue_dropped":
+            if last is not None:
+                dropped.add(last)
+        elif is_piece(e):
+            last = e.get("id")
+            if cur is not None:
+                pieces.setdefault(cur, []).append(last)
+        else:
+            cur, last = e.get("id"), None
+    mod = [e for e in reqs_all if e.get("module") == p.module and att(e) == p.attempt and not is_piece(e)]
     p.k = next(i for i, e in enumerate(mod, 1) if e.get("id") == rid)
     p.first_system = next((m.get("content") or "" for m in (mod[0].get("new_messages") or [])
                            if isinstance(m, dict) and m.get("role") == "system"), None)     # the parent's first request, as its flags made it
@@ -138,13 +178,22 @@ def load(path, rid, rec_id=None):
     replay = range(p.k - 1) if p.mode == "continue" else [i for i in range(len(mod)) if i != p.k - 1]
     skipped = {e.get("rid") for e in evs if e.get("ev") == "skipped"}     # one-shot requests the parent's end test skipped
     p.reqs = [{"id": e.get("id"), "n_messages": e.get("n_messages"), "resp": None, "skipped": e.get("id") in skipped} for e in mod]
+    def clipped(ev, i):
+        if any(len(ev.get(k) or "") >= recorder.MAX_TEXT for k in ("content", "reasoning")):
+            raise ForkError(f"the reply to request {i} was clipped at the recorder's {recorder.MAX_TEXT} characters; the fork cannot be exact")
     for i in replay:
         ev = resps.get(mod[i].get("id"))
         if ev is None:
             continue        # no recorded reply (the request failed): it goes live
-        if any(len(ev.get(k) or "") >= recorder.MAX_TEXT for k in ("content", "reasoning")):
-            raise ForkError(f"the reply to request {mod[i].get('id')} was clipped at the recorder's {recorder.MAX_TEXT} characters; the fork cannot be exact")
-        p.reqs[i]["resp"] = rebuild(ev, i + 1, mod[i + 1] if i + 1 < len(mod) else None)
+        clipped(ev, mod[i].get("id"))
+        resp = rebuild(ev, i + 1, mod[i + 1] if i + 1 < len(mod) else None)
+        for pid in pieces.get(mod[i].get("id"), []):     # the reply the test saw: the kept pieces joined in order
+            pev = resps.get(pid)
+            if pev is None or pid in dropped or pev.get("tool_calls") or not (pev.get("content") or "").strip():
+                break       # a failed piece (continue_error) or a dropped one (tool calls, empty, loop): what was joined stays
+            clipped(pev, pid)
+            join(resp, pev)
+        p.reqs[i]["resp"] = resp
     return p
 
 
@@ -441,8 +490,62 @@ def selftest():
             except ForkError as e:
                 got.append("re-asked a forced final before this point" in str(e) and "final_reask 0" in str(e))
         chk(got == [1, 2, True, True, 1], f"a fork at or after a re-asked forced final is refused; before it, and in another module, allowed: {got}")
-        # a parent that continued a reply cut at max_tokens (a continue event, then the extra request): no fork at or after it
-        r = recorder.Recorder(os.path.join(d, "live", "p3.jsonl"))
+        # a parent that continued replies cut at max_tokens (bench_fit._continue: a continue event, then the piece as its own
+        # request '<label> continue <n>'): pieces are not test requests; a continued reply is replayed joined
+        chk(CAPS == ("fork_after_continue",), f"CAPS: {CAPS}")
+        def rp(c, fin="stop", gt=5):
+            return {"choices": [{"message": {"content": c}, "finish_reason": fin}], "usage": {"prompt_tokens": 9, "completion_tokens": gt}}
+        def piece(r, label, n, resp, drop=None):
+            r.ev("continue", module=r.module, n=n)
+            r.set_label(f"{label} continue {n}")
+            r.request([{"role": "system", "content": "OLD"}, {"role": "user", "content": "go on"}], None, 10)
+            r.response(r.last_id, resp, 0.1)
+            if drop:
+                r.ev("continue_dropped", module=r.module, n=n, why=drop)
+            return r.last_id
+        def turn(r, t, resp):
+            r.set_label(f"hard turn {t}")
+            r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
+            r.response(r.last_id, resp, 0.1)
+            return r.last_id
+        p3 = os.path.join(d, "live", "p3.jsonl")
+        r = recorder.Recorder(p3)
+        r.run_start(model="m", ctx=4096)
+        r.module_start("hard")
+        ids = {1: turn(r, 1, rp("c1"))}
+        ids[2] = turn(r, 2, rp("a2", "length", 7))                  # one continuation
+        ids["2.1"] = piece(r, "hard turn 2", 1, rp(" b2", "stop", 3))
+        ids[3] = turn(r, 3, rp("a3", "length"))                     # two continuations of one reply
+        piece(r, "hard turn 3", 1, rp(" b3", "length"))
+        piece(r, "hard turn 3", 2, rp(" c3", "stop"))
+        ids[4] = turn(r, 4, rp("a4", "length"))                     # the second piece dropped (a loop: only the event says so)
+        piece(r, "hard turn 4", 1, rp(" b4", "length"))
+        piece(r, "hard turn 4", 2, rp(" LOOP", "length"), drop="loop")
+        ids[5] = turn(r, 5, rp("c5"))
+        r.module_start("scan")
+        r.request([{"role": "system", "content": "OLD"}, {"role": "user", "content": "scan"}], None, 10)
+        sc = r.last_id
+        r.f.close()
+        p = load(p3, ids[5])
+        got = [(x["resp"]["choices"][0]["message"]["content"], x["resp"]["choices"][0]["finish_reason"], x["resp"]["usage"]["completion_tokens"])
+               for x in p.reqs[:4]]
+        chk((p.k, len(p.reqs), p.reqs[4]["resp"]) == (5, 5, None) and got == [("c1", "stop", 5), ("a2 b2", "stop", 10), ("a3 b3 c3", "stop", 15), ("a4 b4", "length", 10)],
+            f"continued replies replayed joined (pieces in order, the dropped one left out, tokens summed, the last kept finish): {(p.k, len(p.reqs))} {got}")
+        pl = Player(p)
+        nx = [pl.next(n) for n in (2, 3, 4, 5, 6)]
+        chk([x[0] is not None for x in nx] == [True] * 4 + [False] and not pl.diverged and pl.replayed == 4,
+            f"the player counts test requests only: {[x[0] is not None for x in nx]} {pl.diverged}")
+        p2c = load(p3, ids[2])
+        chk((p2c.k, len(p2c.reqs), p2c.reqs[1]["resp"], p2c.reqs[0]["resp"]["choices"][0]["message"]["content"]) == (2, 5, None, "c1"),
+            "a fork at the continued request itself: it goes live (its continuation then runs live)")
+        try:
+            load(p3, ids["2.1"])
+            chk(False, "a fork at a continuation piece should fail")
+        except ForkError as e:
+            chk("continuation piece" in str(e) and f"(request {ids[2]})" in str(e), f"a continuation piece refused: {e}")
+        chk(load(p3, sc).k == 1, "another module after a continuation: unaffected")
+        # a continue event with no piece requests (a recording without the hold wrapper): the recorded reply is already joined
+        r = recorder.Recorder(os.path.join(d, "live", "p3b.jsonl"))
         r.run_start(model="m", ctx=4096)
         r.module_start("hard")
         for t in range(1, 5):
@@ -450,16 +553,24 @@ def selftest():
                 r.ev("continue", module="hard", n=1)
             r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
             r.response(r.last_id, {"choices": [{"message": {"content": f"c{t}"}, "finish_reason": "length"}]}, 0.1)
-        r.module_start("scan")
-        r.request([{"role": "system", "content": "OLD"}, {"role": "user", "content": "scan"}], None, 10)
         r.f.close()
-        got = []
-        for rid in (1, 2, 3, 4, 5):
-            try:
-                got.append(load(os.path.join(d, "live", "p3.jsonl"), rid).k)
-            except ForkError as e:
-                got.append("continued a reply cut at max_tokens (continuation) before this point" in str(e) and "continuation off" in str(e))
-        chk(got == [1, 2, True, True, 1], f"a fork at or after a continuation is refused; before it, and in another module, allowed: {got}")
+        p3b = load(os.path.join(d, "live", "p3b.jsonl"), 4)
+        chk(p3b.k == 4 and p3b.reqs[2]["resp"]["choices"][0]["message"]["content"] == "c3", "a continue event without pieces: forkable, the reply as recorded")
+        # continuation in attempt 1 (its piece dropped), fork in attempt 2 (its own continuation joined)
+        r = recorder.Recorder(os.path.join(d, "live", "p3a.jsonl"))
+        r.run_start(model="m", ctx=4096)
+        r.module_start("hard", attempt=1)
+        turn(r, 1, rp("x", "length"))
+        piece(r, "hard turn 1", 1, rp(" X", "length"), drop="loop")
+        r.module_start("hard", attempt=2)
+        turn(r, 1, rp("y", "length"))
+        piece(r, "hard turn 1", 2, rp(" z", "stop"))
+        turn(r, 2, rp("w"))
+        a2 = turn(r, 3, rp("v"))
+        r.f.close()
+        pa2 = load(os.path.join(d, "live", "p3a.jsonl"), a2)
+        chk((pa2.attempt, pa2.k, len(pa2.reqs)) == (2, 3, 3) and [x["resp"] and x["resp"]["choices"][0]["message"]["content"] for x in pa2.reqs] == ["y z", "w", None],
+            f"continuation in attempt 1, fork in attempt 2: attempt 2's requests and joined replies only: {(pa2.attempt, pa2.k, len(pa2.reqs))}")
         # a module run twice (a retry): a fork from a request of attempt 2 replays attempt 2's replies only
         pa = os.path.join(d, "live", "p4.jsonl")
         r = recorder.Recorder(pa)
