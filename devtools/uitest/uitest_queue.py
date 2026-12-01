@@ -243,6 +243,24 @@ def main():
         ok(ev(f"{FR}.every((r) => /Replay|no replay/.test(r.innerText) && /Relaunch/.test(r.innerText) && /Detail|no detail/.test(r.innerText))"), f"finished: every row has Replay/Relaunch/Detail (or the dim text): {ev(FR + '.map((r) => r.children[7].innerText)')}")
         ok(ev(f"(() => {{ const r = {FR}.find((x) => x.children[0].innerText === '[ok]'); const c = (e) => getComputedStyle(e).color; return c(r.children[0]) === c(document.querySelector('.k-ok')) && !/PASS/i.test(document.querySelector('#main').innerText); }})()"), "finished: [ok] glyph is green and there are no PASS badges")
         ok(ev(f"(() => {{ const r = {FR}.find((x) => x.children[0].innerText === '[--]'); const c = (e) => getComputedStyle(e).color; return c(r.children[0]) === c(r.children[5].firstElementChild); }})()"), "finished: [--] glyph and 'stopped by you' result are both amber")
+        # result rows: the fixtures write none, so /api/calls and /api/runs are stubbed in the page (the throttled reload picks them up)
+        oks = [i for i in items() if i["state"] == "ok" and i.get("call_id")]; cx = [i for i in items() if i["state"] == "cancelled" and i.get("call_id")]
+        ok(bool(oks) and bool(cx), f"result text: an ok item and a cancelled item have a call_id: {[(i['state'], i.get('call_id')) for i in items()]}")
+        if oks and cx:
+            RR = {"calls": [{"id": oks[0]["call_id"], "end": {"stamps": ["R1"]}}, {"id": cx[0]["call_id"], "end": {"stamps": ["R2"]}}],
+                  "rows": [{"id": "R1-okm", "status": "ok", "modules": ["tools", "hard", "cap"], "tools_ok": 7, "tools_total": 10, "hard_score": 0, "hard_max": 10, "cap_score": 3, "cap_total": 5, "gen_tps": 12.5},
+                           {"id": "R2-slow", "status": "cancelled", "modules": ["tools", "hard"], "tools_ok": 4, "tools_total": 10, "module_status": {"tools": "ok", "hard": "cancelled"}}]}
+            ev("(() => { const of = window.__qfetch = window.fetch, R = " + json.dumps(RR) + "; window.fetch = (u, o) => { u = String(u); const j = (b) => Promise.resolve(new Response(JSON.stringify(b), { status: 200 }));"
+               " if (u.includes('/api/calls')) return j({ calls: R.calls }); if (u.includes('/api/runs')) return j({ rows: R.rows }); return of(u, o); }; })()")
+            ok(until(f"{FR}.some((r) => /cap 3.5/.test(r.innerText))", 40), f"result text: the cap test is in the headline: {ev(FR + '.map((r) => r.children[5].innerText)')}")
+            okt = ev(f"{FR}.find((r) => /cap 3/.test(r.innerText)).children[5].innerText")
+            ok(all(x in okt for x in ("tools 7/10", "hard 0/10", "cap 3/5", "12.5 tok/s")), f"result text: tools, hard, cap and speed parts: {okt!r}")
+            cls = ev(f"[...{FR}.find((r) => /cap 3/.test(r.innerText)).children[5].querySelectorAll('span')].filter((s) => /^(tools|hard|cap) /.test(s.textContent)).map((s) => [s.textContent, s.className, getComputedStyle(s).color])")
+            kc = {t: (c, col) for t, c, col in cls}
+            ok(kc.get("hard 0/10", ("",))[0] == "k-zero" and kc.get("tools 7/10", ("",))[0] == "k-ok" and kc.get("cap 3/5", ("",))[0] == "k-ok" and kc["hard 0/10"][1] != kc["tools 7/10"][1], f"result text: a 0/10 part is red (k-zero), non-zero parts green (k-ok) with different colours: {cls}")
+            ct = ev(f"{FR}.find((r) => r.children[0].innerText === '[--]').children[5].innerText")
+            ok("stopped by you in hard" in ct and "tools 4/10" in ct, f"result text: a cancelled run names the module it was stopped in: {ct!r}")
+            ev("window.fetch = window.__qfetch")
         ok(ev("getComputedStyle(document.querySelector('.qflist')).overflowY") == "visible", "finished: the list has no scroll box of its own")
         chips = ev("[...document.querySelectorAll('.k-chip')].map((c) => c.textContent)")
         ok(chips == ["all", "ok 3", "failed 0", "stopped 1"], f"finished: filter chips with counts: {chips}")
@@ -270,7 +288,7 @@ def main():
         ctl.queue._edit(fill_)
         post("/api/control/queue/settings", {"keep_finished": 100})
         until(f"{FR}.length === 20")
-        ok(ev(f"{FR}.length") == 20 and until("!!" + BTN("Show 20 more")), f"finished: first page is 20 rows with a Show 20 more button: {ev(FR + '.length')}")
+        ok(until(f"{FR}.length === 20") and until("!!" + BTN("Show 20 more")), f"finished: first page is 20 rows with a Show 20 more button: {ev(FR + '.length')}")
         ev(f"window.__row = {FR}[2]")
         click(BTN("Show 20 more"))
         ok(until(f"{FR}.length === 28") and ev(f"window.__row === {FR}[2]") and not ev("[...document.querySelectorAll('button')].some((b) => /^Show \\d+ more$/.test(b.textContent) && !b.parentElement.hidden)"), f"finished: Show more adds the rest, earlier rows keep their node: {ev(FR + '.length')}")
