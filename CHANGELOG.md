@@ -22,6 +22,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Fixed
 
+- `juiceshop`: the scoreboard read (preflight and final) is no longer cut off at 28 KB, so Juice Shop 20.5 (a 68 KB `GET /api/Challenges/`) is no longer reported unreachable. The juiceshop fingerprint changes; no earlier juiceshop results exist.
 - Live monitor: a module's done count no longer rises after the module ends (per-finding scores); a re-asked final answer counts as part of its request, not as a turn.
 - Launch page: thinking budget lines are shown only for models named in the command.
 

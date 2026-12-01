@@ -40,6 +40,7 @@ MAX_REQUESTS = 300      # total http_request tool calls routed to the target
 BODY_MAX = 6000         # tool-output body truncation
 METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH")
 CHALLENGES_PATH = "/api/Challenges/"
+SCOREBOARD_MAX = 4 * 1024 * 1024   # read limit for the harness scoreboard read (Juice Shop 20.5 is ~68 KB)
 RETRY = 3               # transient connection retries (tool reads and model turns)
 
 TOOLS = [
@@ -148,7 +149,7 @@ class JuiceTools:
         cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
         return cls(self.host, self.port, timeout=self.timeout)
 
-    def _raw(self, method, path, headers=None, body=None):
+    def _raw(self, method, path, headers=None, body=None, limit=None):
         """One request to the fixed target, no redirect following. Returns (status, [(k,v)], text). Retries transient."""
         h = {"Connection": "close", "User-Agent": "juiceshop-bench"}
         for k, v in (headers or {}).items():
@@ -162,7 +163,7 @@ class JuiceTools:
             try:
                 conn.request(method, path, body=data, headers=h)
                 r = conn.getresponse()
-                raw = r.read(self.body_max * 4 + 4096)
+                raw = r.read(self.body_max * 4 + 4096 if limit is None else limit)
                 return r.status, r.getheaders(), raw.decode("utf-8", "replace")
             except (ConnectionError, socket.timeout, TimeoutError, http.client.HTTPException, OSError) as e:
                 last = e
@@ -178,7 +179,7 @@ class JuiceTools:
     def fetch_challenges(self):
         """Return the scoreboard challenge list, or None if the target is unreachable or not Juice-Shop-shaped."""
         try:
-            status, _hl, text = self._raw("GET", CHALLENGES_PATH)
+            status, _hl, text = self._raw("GET", CHALLENGES_PATH, limit=SCOREBOARD_MAX)
         except Exception:
             return None
         if status != 200:
@@ -468,6 +469,7 @@ def selftest(cfg=None):
     ]
     state = {c["key"]: c["solved"] for c in CH}
     hits = {"requests": 0}
+    pad_rows = {"pad": 0}         # >0 pads each row's description so the scoreboard JSON exceeds the tool read limit
 
     def solve(key):
         state[key] = True
@@ -489,6 +491,8 @@ def selftest(cfg=None):
             path = self.path
             if path.rstrip("/") == "/api/Challenges" or path == CHALLENGES_PATH:
                 rows = [dict(c, solved=state[c["key"]]) for c in CH]
+                if pad_rows["pad"]:
+                    rows = [dict(r, description="d" * pad_rows["pad"]) for r in rows]
                 return self._send(200, json.dumps({"status": "success", "data": rows}))
             if method == "GET" and path.split("?")[0] == "/score-board":
                 solve("scoreBoard")
@@ -574,6 +578,11 @@ def selftest(cfg=None):
         tools = JuiceTools("http", "127.0.0.1", JUICE_PORT, max_requests=5, body_max=500)
         base = tools.fetch_challenges()
         chk("fetch_challenges reads the scoreboard", base is not None and len(base) == len(CH))
+        pad_rows["pad"] = 12000       # ~72 KB of JSON, past the 28,096-byte model-facing read limit
+        large = tools.fetch_challenges()
+        pad_rows["pad"] = 0
+        chk("fetch_challenges reads a scoreboard larger than the tool read limit",
+            large is not None and len(large) == len(CH) and all(len(c.get("description", "")) == 12000 for c in large))
         # path-only routing works
         r, valid = tools.call("http_request", {"method": "GET", "path": "/api/Administration"})
         chk("path-only routing works", valid and r.startswith("HTTP 200"))
