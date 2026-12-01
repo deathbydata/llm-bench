@@ -57,7 +57,8 @@
   function readHash() {
     const p = new URLSearchParams(location.hash.replace(/^#/, ''));
     const list = (k) => (p.get(k) || '').split(',').filter(Boolean);
-    const tab = p.get('tab');
+    const tab = p.get('tab') === 'queue' ? 'launch' : p.get('tab');      // the Queue page moved into Launch
+    S.toQueue = p.get('tab') === 'queue';
     S.tab = pages.has(tab) ? tab : 'live';
     S.doc = (p.get('doc') || '').slice(0, 80);
     S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';

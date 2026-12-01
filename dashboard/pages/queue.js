@@ -1,15 +1,17 @@
 'use strict';
-/* Queue page: benchmark runs started one at a time. Polls /api/queue every 2 s while visible; every action posts to /api/control/queue/*.
-   The add form and the settings are built once so typing survives a poll; the status and the tables are rebuilt when the queue changes. */
+/* Queue and Finished panels, mounted by the Launch page (B.queuePanels). There is no Queue page any more: #tab=queue is redirected to Launch.
+   Polls /api/queue every 2 s while the Launch page is open; every action posts to /api/control/queue/*.
+   The status, running and waiting panels are rebuilt when the queue changes; the Finished list is updated IN PLACE, row by row keyed by item id,
+   and has no scroll box of its own, so a poll never moves the page. */
 (function (B) {
-  const { h, fmtTime, go, onLeave, ctl } = B;
+  const { h, go, onLeave, ctl } = B;
   const { cmdArgs, toCmd } = ctl;
-  const OUT = { ok: 'ok', failed: 'err', timed_out: 'warn', cancelled: 'cancelled', skipped: 'skipped', interrupted: 'interrupted' };
   const LABEL = { timed_out: 'timed out', interrupted: 'interrupted (dashboard restart)' };
-  const stLabel = (s) => (LABEL[s] || s || '').toUpperCase();
   const FINISHED = ['ok', 'failed', 'timed_out', 'cancelled', 'skipped', 'interrupted'];
   const HIDDEN = 'hidden until unlocked';
+  const PAGE = 20;
   const extMin = (it) => (it.limit_extensions || []).reduce((a, x) => a + (Number(x && x.min) || 0), 0);      // minutes added to the limit when a test was retried or added
+  const limitMin = (it) => (it.time_limit_min || 0) + extMin(it);
   const argText = (a) => toCmd(a || []).replace(/^llmbench ?/, '');
   const val = (a, f) => { const i = (a || []).indexOf(f); if (i >= 0 && i + 1 < a.length) return a[i + 1]; const p = (a || []).find((x) => x.startsWith(f + '=')); return p ? p.slice(f.length + 1) : ''; };
   function parts(a) {       // models, ctx, tests and the remaining flags of an argument list
@@ -20,38 +22,85 @@
       if (/^--(models|ctx|tests)=/.test(a[i])) continue;
       rest.push(a[i]);
     }
-    return { models: val(a, '--models') || 'all', ctx: val(a, '--ctx') || '-', tests: val(a, '--tests') || 'all', flags: argText(rest) };
+    return { models: val(a, '--models') || 'all', ctx: val(a, '--ctx') || '-', tests: val(a, '--tests') || 'all', rest };
   }
-  const when = (t) => (t ? fmtTime(new Date(t * 1000).toISOString().slice(0, 19)) : '-');
+  const FLAG_TAG = { '--hard-no-canary': 'no canary', '--no-continue': 'no continue', '--no-profile': 'no profile', '--quick': 'quick', '--force-json': 'force json' };
+  function tagsOf(p) {      // test names, then the other flags as tags
+    if (!p) return [];
+    const t = p.tests.split(',').filter(Boolean), out = t.length ? t : ['all'];
+    for (let i = 0; i < p.rest.length; i++) {
+      const f = p.rest[i];
+      if (!f.startsWith('--')) continue;
+      if (FLAG_TAG[f]) { out.push(FLAG_TAG[f]); continue; }
+      const v = p.rest[i + 1] && !p.rest[i + 1].startsWith('--') ? p.rest[++i] : '';
+      out.push(f.slice(2) + (v ? ' ' + v : ''));
+    }
+    return out;
+  }
   const dur = (s) => {
     if (typeof s !== 'number' || !(s >= 0)) return '-';
     const t = Math.round(s), sec = String(t % 60).padStart(2, '0');
     return t >= 3600 ? Math.floor(t / 3600) + ':' + String(Math.floor(t % 3600 / 60)).padStart(2, '0') + ':' + sec : Math.floor(t / 60) + ':' + sec;
   };
-  const clamp = (text, cls) => h('div', { class: 'clamp2 ' + (cls || ''), title: text }, text);
+  const hm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  function dayLabel(t) {
+    const d = new Date(t * 1000), now = new Date(), y = new Date(now.getTime() - 86400000);
+    return dayKey(d) === dayKey(now) ? 'TODAY' : dayKey(d) === dayKey(y) ? 'YESTERDAY' : dayKey(d);
+  }
+  const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
   const num = (s) => { const n = parseFloat(s); return Number.isFinite(n) && String(s).trim() !== '' ? n : null; };
+  const tags = (list) => h('span', { class: 'qtags' }, list.map((t) => h('span', { class: 'qtag' }, t)));
+  const lim = (m) => (m ? (m >= 60 && m % 60 === 0 ? m / 60 + ' h' : m + ' m') : '-');
+  const hours = (m) => (m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60 ? String(m % 60).padStart(2, '0') + ' m' : '').trim() : m + ' m');
+  const cls = (c, t, title) => h('span', { class: c, title: title || false }, t);
+  const finCat = (it) => (it.state === 'ok' ? 'ok' : it.state === 'cancelled' ? 'stopped' : 'failed');
+  const GLYPH = (it) => (it.state === 'ok' ? ['[ok]', 'ok'] : it.state === 'cancelled' || it.state === 'skipped' ? ['[--]', 'warn'] : ['[!!]', 'fail']);
 
-  function view() {
-    let q = null, live = [], liveT = 0, info = null, busy = false, lfNext = 0, lfId = '', cur = '', editId = null, tickEl = null, sig = '';
+  // one-line outcome of a result row: the per-test headline
+  const SCORES = [['tools', 'tools', 'tools_ok', 'tools_total', 10], ['agent', 'agent', 'agent_score', null, 4], ['hard', 'hard', 'hard_score', 'hard_max', 10], ['scan', 'scan', 'scan_found', 'scan_total', 0],
+    ['scanplus', 'scan+', 'scanplus_found', 'scanplus_total', 0], ['juiceshop', 'juice', 'juice_solved', 'juice_total', 0]];
+  function headline(r) {
+    const out = [], mods = r.modules || [], n = (k) => (typeof r[k] === 'number' && isFinite(r[k]) ? r[k] : null);
+    for (const [m, label, k, tk, dflt] of SCORES) {
+      if (mods.length && !mods.includes(m)) continue;
+      const v = n(k); if (v === null) continue;
+      const t = (tk && n(tk)) || dflt;
+      out.push([label + ' ' + v + (t ? '/' + t : ''), v === 0 ? 'fail' : 'ok']);
+    }
+    for (const m of ['sast', 'sqli', 'xss']) if ((!mods.length || mods.includes(m)) && n(m + '_f1') !== null) out.push([m + ' F1 ' + n(m + '_f1').toFixed(2), n(m + '_f1') === 0 ? 'fail' : 'ok']);
+    return { scores: out.slice(0, 4), tps: n('gen_tps') };
+  }
+  function stoppedIn(r) {   // the module a user stop ended, when the result row says so
+    const ms = r && r.module_status;
+    if (!ms || typeof ms !== 'object') return '';
+    return Object.keys(ms).find((k) => ms[k] !== 'ok' && /user|force|stop/i.test(String(ms[k]))) || '';
+  }
+
+  // opts.fill(args, label): put an argument list into the Launch command field
+  function build(opts) {
+    let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '';
+    let live = [], liveT = 0, calls = [], runRows = [], resT = 0, filter = 'all', shown = PAGE;
     const nowS = () => Date.now() / 1000;
-    const status = h('div', { class: 'panel' }), running = h('div', { class: 'panel' }), waiting = h('div', { class: 'panel' }), finished = h('div', { class: 'panel' });
     const msg = h('div', { class: 'note' });
+    const status = h('div', {}), running = h('div', {}), waiting = h('div', {});
     const why = () => (info ? (info.control ? '' : (info.reason || 'read-only: restart with --control to launch runs')) : 'loading...');
-    const btn = (label, fn, cls, title) => { const b = h('button', { class: cls === 'link' ? 'link' : 'btn ' + (cls || ''), type: 'button', title: title || why(), on: { click: fn } }, label); b.disabled = !!why() || !!title; return b; };
+    const btn = (label, fn, c, title) => { const b = h('button', { class: c === 'link' ? 'link' : 'btn ' + (c || ''), type: 'button', title: title || why(), on: { click: fn } }, label); b.disabled = !!why() || !!title; return b; };
+    const linkBtn = (label, fn, c, title) => { const b = h('button', { class: 'link ' + (c || ''), type: 'button', title: title || false, on: { click: fn } }, label); if (title) b.disabled = true; return b; };
     async function post(path, body) {
       const r = await ctl.api('/api/control/queue/' + path, body || {});
       if (!r.ok) { msg.textContent = r.j.error || ('HTTP ' + r.status); return null; }
       msg.textContent = ''; q = r.j; paint(true); return r.j;
     }
 
-    // add form (built once)
-    const fArgs = h('input', { type: 'text', class: 'wide mono', placeholder: '--models qwen --tests hard   (same syntax as the Launch command box)', 'aria-label': 'arguments' });
+    // add form and settings (built once)
+    const fArgs = h('input', { type: 'text', class: 'wide mono', placeholder: '--models qwen --tests hard   (same syntax as the command box above)', 'aria-label': 'arguments' });
     const fNote = h('input', { type: 'text', class: 'wide', placeholder: 'note (optional)', 'aria-label': 'note' });
     const fTime = h('input', { type: 'number', min: 1, step: 1, 'aria-label': 'time limit (minutes)' });
     const fRam = h('input', { type: 'number', min: 0, step: 0.5, placeholder: 'default', 'aria-label': 'RAM override (GB)' });
     const fFront = h('input', { type: 'checkbox', id: 'qfront' });
     const fMsg = h('div', { class: 'note' });
-    const fAdd = h('button', { class: 'btn primary', type: 'button', on: { click: async () => {
+    const fAdd = h('button', { class: 'btn', type: 'button', on: { click: async () => {
       fMsg.textContent = '';
       const args = cmdArgs(fArgs.value);
       if (!args.length) { fMsg.textContent = 'type the arguments first'; return; }
@@ -61,19 +110,17 @@
       const r = await ctl.api('/api/control/queue/add', body);
       if (!r.ok) { fMsg.textContent = r.j.error || ('HTTP ' + r.status); return; }
       q = r.j; paint(true); fArgs.value = ''; fNote.value = ''; fMsg.textContent = 'added';
-    } } }, 'Add to queue');
-    const form = h('div', { class: 'panel' }, h('div', { class: 'label' }, 'add an item'), fArgs, fNote,
+    } } }, 'Add item');
+    const form = h('details', { class: 'qdet qadd' }, h('summary', {}, 'add an item with a time limit'), fArgs, fNote,
       h('div', { class: 'toolbar2' }, h('label', {}, 'time limit (min) ', fTime), h('label', {}, 'RAM override (GB, optional) ', fRam),
         h('label', { class: 'inline', for: 'qfront' }, fFront, ' add to front'), fAdd), fMsg);
-
-    // settings (collapsed, built once)
     const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept']];
     const sIn = new Map(SET.map(([k, l]) => [k, h('input', { type: 'number', step: 'any', 'aria-label': l })]));
     const sSave = h('button', { class: 'btn', type: 'button', on: { click: async () => {
       const body = {}; for (const [k] of SET) { const n = num(sIn.get(k).value); if (n !== null) body[k] = n; }
       if (await post('settings', body)) fillSettings(true);
     } } }, 'Save');
-    const settings = h('details', { class: 'panel' }, h('summary', {}, 'settings'), h('div', { class: 'params' }, SET.map(([k, l]) => h('label', {}, l, sIn.get(k)))), sSave);
+    const settings = h('details', { class: 'qdet qset' }, h('summary', {}, 'queue settings'), h('div', { class: 'qsetgrid' }, SET.map(([k, l]) => h('label', {}, l, sIn.get(k)))), sSave);
     function fillSettings(force) {
       const s = q && q.settings || {};
       for (const [k] of SET) { const el = sIn.get(k); if (s[k] !== undefined && (force || document.activeElement !== el)) el.value = s[k]; }
@@ -81,13 +128,13 @@
     }
     const roWrap = () => { sSave.disabled = fAdd.disabled = !!why(); sSave.title = fAdd.title = why(); };
 
+    // ------------------------------------------------------------ queue panel
     function paintStatus() {
       const items = q.items || [], now = nowS();
-      const ws = items.filter((i) => i.state === 'waiting');
-      const nWait = ws.length, nDone = items.filter((i) => FINISHED.includes(i.state)).length;
+      const ws = items.filter((i) => i.state === 'waiting'), run = items.find((i) => i.id === q.current);
       const nb = typeof q.not_before === 'number' && q.not_before > now ? Math.ceil(q.not_before - now) : 0;
-      const state = q.broken ? 'BROKEN' : q.paused ? 'PAUSED' : q.current ? 'RUNNING' : (q.waiting_on || nWait) ? 'WAITING' : 'IDLE';
-      const badge = h('span', { class: 'badge ' + (q.broken ? 'err' : q.paused ? 'warn' : q.current ? 'live' : state === 'WAITING' ? 'warn' : '') }, state);
+      const state = q.broken ? 'broken' : q.paused ? 'paused' : q.current ? 'running' : (q.waiting_on || ws.length) ? 'waiting' : 'idle';
+      const c = state === 'running' ? 'ok' : state === 'broken' ? 'fail' : state === 'idle' ? 'dim' : 'warn';
       const why2 = q.broken ? q.broken : q.paused ? (q.paused_reason || '') : '';
       let wait = '';
       if (!q.paused && !q.current && q.waiting_on) {
@@ -98,149 +145,191 @@
         wait = 'Next item (' + who + ') is held: ' + rsT + '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.';
       } else if (!q.paused && !q.current && nb) wait = 'Next start in about ' + nb + ' s';
       const retryWait = !!(nb && ws[0] && ws[0].attempts > 0);
-      const cancelOk = !!q.current || retryWait;
+      const total = ws.reduce((a, i) => a + limitMin(i), 0) + (run ? limitMin(run) : 0);
       const restart = q.paused && items.some((i) => i.state === 'interrupted' && !items.some((o) => o !== i && FINISHED.includes(o.state) && (o.ended_t || 0) > (i.ended_t || 0)));
-      status.replaceChildren(h('div', { class: 'label' }, 'queue'),
-        h('div', { class: 'toolbar2' }, badge, h('span', {}, why2), h('span', { class: 'meta' }, wait),
-          h('span', { class: 'meta' }, nWait + ' waiting, ' + (q.current ? 1 : 0) + ' running, ' + nDone + ' finished' + (q.runner_alive === false ? ', runner not alive' : '')),
-          q.paused ? btn('Resume', () => post('resume')) : btn('Pause', () => post('pause')),
-          btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '', why() ? '' : (cancelOk ? '' : 'nothing is running')),
-          btn('Clear finished', () => post('clear-finished')),
-          q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null),
-        restart ? h('div', { class: 'note' }, 'The queue was paused by a dashboard restart. Press Resume to continue.') : '',
-        q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : '');
-    }
-
-    async function liveFile(callId) {       // the live recording of a call id, or null
-      const files = (await B.getJSON('/api/live')).files || [];
-      return files.find((x) => x.call_id === callId) || null;
+      fill(status, 
+        h('div', { class: 'qhead' },
+          h('div', { class: 'qheadl' }, h('span', { class: 'label' }, 'queue'), h('span', { class: 'qstate ' + c }, '[' + state + ']'),
+            h('span', { class: 'note' }, (q.current ? 1 : 0) + ' running · ' + ws.length + ' waiting' + (total ? ' · about ' + hours(total) + ' of limits' : '') + (q.runner_alive === false ? ' · runner not alive' : ''))),
+          h('div', { class: 'qheadr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '') : null,
+            q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null,
+            q.paused ? btn('Resume', () => post('resume'), 'primary') : btn('Pause', () => post('pause')))),
+        why2 ? h('div', { class: 'note' }, why2) : null, wait ? h('div', { class: 'note' }, wait) : null,
+        restart ? h('div', { class: 'note' }, 'The queue was paused by a dashboard restart. Press Resume to continue.') : null,
+        q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : null);
     }
     async function pollModule(item) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
       try {
-        const f = await liveFile(item.call_id);
+        const f = ((await B.getJSON('/api/live')).files || []).find((x) => x.call_id === item.call_id);
         if (!f) return;
         if (f.id !== lfId) { lfId = f.id; lfNext = 0; cur = ''; }
         const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + lfNext);
         for (const e of d.events || []) if (e.ev === 'module_start') cur = e.module;
         if (d.events && d.events.length) lfNext = d.next;
-        const el = document.getElementById('qmod'); if (el) el.textContent = cur || '-';
+        const el = document.getElementById('qmod'); if (el) el.textContent = cur ? 'now: ' + cur : '';
       } catch (e) { /* the live feed is optional */ }
-    }
-    let resT = 0, calls = [], runRows = [];
-    async function loadResults() {          // calls and runs, at most every 10 s, only while Finished has items with a call_id
-      if (!(q.items || []).some((i) => i.call_id && FINISHED.includes(i.state)) || Date.now() - resT < 10000) return;
-      resT = Date.now();
-      try { calls = (await B.getJSON('/api/calls')).calls || []; } catch (e) { /* optional */ }
-      try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
-    }
-    function resultCell(it) {               // run detail links for the result files the item's call wrote
-      if (!it.call_id) return '-';
-      const c = calls.find((x) => x.id === it.call_id);
-      const stamps = (c && c.end && c.end.stamps) || [];
-      const rs = runRows.filter((r) => stamps.some((st) => String(r.id).startsWith(st) || String(r.file || '').includes(st)));
-      if (!rs.length) return h('span', { class: 'dim', title: it.state === 'cancelled' ? 'cancelled before a result was written' : 'no result file for this call' }, 'no result');
-      return rs.map((r) => h('button', { class: 'link', type: 'button', title: r.id, on: { click: () => go('detail', { run: r.id }) } }, rs.length === 1 ? 'run detail' : r.model + ' ' + r.ctx));
     }
     function paintRunning() {
       const it = q.current && (q.items || []).find((i) => i.id === q.current);
-      tickEl = null;
-      if (!it) { running.replaceChildren(h('div', { class: 'label' }, 'running'), h('div', { class: 'dim' }, 'nothing running')); return; }
-      const p = parts(it.args);
-      tickEl = h('b', {}, '');
-      tickEl._upd = () => { tickEl.textContent = it.started_t ? dur(Date.now() / 1000 - it.started_t) : '-'; };
+      tickEl = barEl = lineEl = null;
+      if (!it) { fill(running, ); return; }
+      const p = parts(it.args), lm = limitMin(it);
+      barEl = h('i', {}); lineEl = h('div', { class: 'note' });
+      const fillArgs = () => (it.args ? opts.fill(it.args, 'queue item ' + (p ? p.models : '')) : null);
+      tickEl = { _upd() {
+        const el = it.started_t ? Date.now() / 1000 - it.started_t : null;
+        lineEl.textContent = el === null ? '' : 'running ' + dur(el) + (lm ? ' of a ' + lm + ' min limit' : '');
+        barEl.style.width = el !== null && lm ? Math.min(100, Math.max(1, el / (lm * 60) * 100)) + '%' : '0%';
+      } };
       tickEl._upd();
-      running.replaceChildren(h('div', { class: 'label' }, 'running'),
-        h('div', { class: 'chips' }, h('span', { class: 'badge live' }, it.state.toUpperCase()), q.adopted ? h('span', { class: 'tag' }, 'adopted after restart') : null, p ? [h('span', { class: 'tag' }, 'models ' + p.models), h('span', { class: 'tag' }, 'ctx ' + p.ctx), h('span', { class: 'tag' }, 'tests ' + p.tests), p.flags ? h('span', { class: 'tag' }, p.flags) : null] : h('span', { class: 'dim' }, HIDDEN)),
-        it.note ? h('div', {}, it.note) : null,
-        h('div', { class: 'toolbar2' }, h('span', {}, 'added by ', h('b', {}, it.added_by || '-')), h('span', {}, 'started ', h('b', {}, when(it.started_t))), h('span', {}, 'elapsed ', tickEl),
-          h('span', {}, 'limit ', h('b', {}, it.time_limit_min ? it.time_limit_min + ' min' : '-'), extMin(it) ? ' (+' + extMin(it) + ' for retry)' : ''), h('span', {}, 'attempt ', h('b', {}, String(it.attempts || 1))),
-          h('span', {}, 'module ', h('b', { id: 'qmod' }, cur || '-')),
-          it.call_id ? h('button', { class: 'link', type: 'button', on: { click: () => go('live', lfId ? { lf: lfId } : {}) } }, 'open Live monitor') : null));
+      fill(running, h('div', { class: 'qrun' },
+        h('div', { class: 'qrunrow' },
+          h('div', { class: 'qrunl' }, h('span', { class: 'ok' }, '[>]'), p ? [h('b', { class: 'bright' }, p.models), h('span', { class: 'dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'dim' }, HIDDEN),
+            h('span', { class: 'muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'dim' }, 'adopted after restart') : null),
+          h('div', { class: 'qacts' }, it.call_id ? h('a', { class: 'link pri', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
+            linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, 'link'))),
+        it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'qbar' }, barEl), lineEl));
       if (it.call_id) pollModule(it);
     }
-
-    const th = (...x) => h('thead', {}, h('tr', {}, x.map((t) => h('th', {}, t))));
-    const argCell = (it) => { const p = parts(it.args); return p ? [p.models, p.ctx, p.tests, p.flags] : [HIDDEN, '', '', '']; };
     function paintWaiting() {
       const ws = (q.items || []).filter((i) => i.state === 'waiting');
       const rows = ws.map((it, idx) => {
-        const p = parts(it.args), a = argCell(it);
+        const p = parts(it.args);
         if (editId === it.id) {
-          const eA = h('input', { type: 'text', class: 'wide mono', value: argText(it.args) }), eN = h('input', { type: 'text', value: it.note || '' });
-          const eT = h('input', { type: 'number', min: 1, value: it.time_limit_min || '' }), eR = h('input', { type: 'number', min: 0, step: 0.5, value: it.min_free_ram_gb == null ? '' : it.min_free_ram_gb });
-          return h('tr', {}, h('td', {}, String(idx + 1)), h('td', { colspan: 4 }, eA), h('td', {}, eN), h('td', {}, eT), h('td', {}, eR), h('td', {}, it.added_by || '-'),
-            h('td', {}, btn('Save', async () => {
+          const eA = h('input', { type: 'text', class: 'wide mono', value: argText(it.args), 'aria-label': 'edit arguments' }), eN = h('input', { type: 'text', value: it.note || '', 'aria-label': 'edit note' });
+          const eT = h('input', { type: 'number', min: 1, value: it.time_limit_min || '', 'aria-label': 'edit time limit (min)' }), eR = h('input', { type: 'number', min: 0, step: 0.5, value: it.min_free_ram_gb == null ? '' : it.min_free_ram_gb, 'aria-label': 'edit RAM (GB)' });
+          return h('div', { class: 'qedit' }, h('span', { class: 'dim' }, String(idx + 1)), h('div', { class: 'qeditf' }, eA, h('div', { class: 'toolbar2' }, h('label', {}, 'note ', eN), h('label', {}, 'limit (min) ', eT), h('label', {}, 'RAM (GB) ', eR))),
+            h('span', { class: 'qacts' }, btn('save', async () => {
               const body = { id: it.id, args: cmdArgs(eA.value), note: eN.value.trim() };
               if (num(eT.value) !== null) body.time_limit_min = num(eT.value);
               if (num(eR.value) !== null) body.min_free_ram_gb = num(eR.value);
               if (await post('edit', body)) { editId = null; paint(true); }
-            }, 'link'), ' ', btn('Cancel', () => { editId = null; paint(true); }, 'link', '')));
+            }, 'link'), btn('cancel', () => { editId = null; paint(true); }, 'link', '')));
         }
-        return h('tr', {}, h('td', {}, String(idx + 1), idx === 0 ? h('span', { class: 'tag' }, 'next') : null), h('td', {}, a[0]), h('td', {}, a[1]), h('td', {}, a[2]), h('td', { class: 'mono' }, a[3]),
-          h('td', {}, it.note || (p ? '' : HIDDEN), it.attempts > 0 ? h('span', { class: 'tag', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null), h('td', {}, it.time_limit_min ? String(it.time_limit_min) : '-'), h('td', {}, it.min_free_ram_gb == null ? '-' : String(it.min_free_ram_gb)), h('td', {}, it.added_by || '-'),
-          h('td', { class: 'qact' }, btn('Up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), ' ', btn('Down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'), ' ',
-            btn('To top', () => post('move', { id: it.id, position: 0 }), 'link', idx ? '' : 'already first'), ' ', btn('Edit', () => { editId = it.id; paint(true); }, 'link', p ? '' : HIDDEN), ' ',
-            btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link'), ' ', btn('Remove', () => post('remove', { id: it.id }), 'link')));
+        const tg = tagsOf(p); if (it.min_free_ram_gb != null) tg.push('ram ' + it.min_free_ram_gb + ' GB');
+        return h('div', { class: 'qrow' }, h('span', { class: 'dim' }, String(idx + 1)),
+          h('div', { class: 'qmodel' }, h('b', { class: 'bright' }, p ? p.models : HIDDEN), idx === 0 ? h('span', { class: 'qtag' }, 'next') : null,
+            it.attempts > 0 ? h('span', { class: 'qtag warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null, it.note ? h('div', { class: 'note' }, it.note) : null),
+          h('span', { class: 'dim' }, p ? p.ctx : ''), tags(tg), h('span', { class: 'dim', title: it.time_limit_min ? it.time_limit_min + ' min' : '' }, lim(it.time_limit_min)),
+          h('span', { class: 'qacts' }, btn('up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), btn('down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'),
+            btn('to top', () => post('move', { id: it.id, position: 0 }), 'link', idx ? '' : 'already first'), btn('edit', () => { editId = it.id; paint(true); }, 'link', p ? '' : HIDDEN),
+            btn('duplicate', () => post('duplicate', { id: it.id, front: false }), 'link'), btn('remove', () => post('remove', { id: it.id }), 'link')));
       });
-      waiting.replaceChildren(h('div', { class: 'label' }, 'waiting'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('#', 'Models', 'Ctx', 'Tests', 'Flags', 'Note', 'Limit (min)', 'RAM (GB)', 'Added by', ''), h('tbody', {}, rows))) : h('div', { class: 'dim' }, 'nothing waiting'), (q.items || []).length ? '' : h('div', { class: 'dim' }, 'Nothing queued. Add an item below or use Add to queue on the Launch page.'));
-    }
-    let finLz = null;
-    function paintFinished() {
-      const fs = (q.items || []).filter((i) => FINISHED.includes(i.state)).sort((a, b) => (b.ended_t || b.added_t || 0) - (a.ended_t || a.added_t || 0));
-      const keep = q.settings && q.settings.keep_finished;
-      const detail = (it) => {
-        const l = [];
-        if (it.error) l.push(clamp(it.error, 'qerr'));
-        if (it.reason && it.reason !== it.error) l.push(clamp(it.reason, 'qreason'));
-        if (!l.length) return it.state === 'cancelled' ? 'cancelled by request' : (it.args ? '' : HIDDEN);
-        return l;
-      };
-      const rowFor = (it) => {
-        const a = argCell(it), f = it.call_id ? live.find((x) => x.call_id === it.call_id) : null;
-        const open = f ? h('button', { class: 'link', type: 'button', title: f.id, on: { click: () => go('live', { lf: f.id }) } }, 'open')
-          : (() => { const b = h('button', { class: 'link', type: 'button', title: 'no recording for this run' }, 'open'); b.disabled = true; return b; })();
-        return h('tr', {}, h('td', {}, h('span', { class: 'badge ' + (OUT[it.state] || '') }, stLabel(it.state))), h('td', {}, detail(it)), h('td', {}, a[0]), h('td', {}, a[1]), h('td', {}, a[2]),
-          h('td', {}, when(it.started_t)), h('td', {}, when(it.ended_t)), h('td', {}, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'), h('td', {}, it.attempts > 1 ? String(it.attempts) : ''),
-          h('td', {}, it.note ? clamp(it.note) : ''),
-          h('td', {}, it.argv ? h('code', { title: it.argv.join(' ') }, argText(it.argv)) : h('span', { class: 'dim' }, HIDDEN)),
-          h('td', {}, it.call_id ? open : '-'), h('td', { class: 'qres' }, resultCell(it)),
-          h('td', {}, btn('Duplicate', () => post('duplicate', { id: it.id, front: false }), 'link')));
-      };
-      if (finLz) finLz.destroy();
-      const fbody = h('tbody', {}), rows = fs; finLz = B.lazyRows(fbody, fs, rowFor, { batch: 60, key: 'queue-finished' });
-      finished.replaceChildren(h('div', { class: 'label' }, 'finished'), rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'queue' }, th('Outcome', 'Reason', 'Models', 'Ctx', 'Tests', 'Started', 'Ended', 'Duration', 'Attempts', 'Note', 'Command', 'Run', 'Result', ''), fbody), finLz.foot) : h('div', { class: 'dim' }, 'nothing finished yet'),
-        keep ? h('div', { class: 'dim qcap' }, 'showing the last ' + keep + '; older items are dropped') : '');
+      fill(waiting, h('div', { class: 'label qsub' }, 'waiting'), rows.length ? rows : h('div', { class: 'dim' }, 'nothing waiting'));
     }
     function paint(force) {
       if (!q) return;
-      const s = JSON.stringify([q, info && info.control, live.map((x) => x.id), Math.floor(nowS() / 5), calls.length, runRows.length]);
-      if (!force && s === sig) return;
-      if (!force && editId) return;      // do not wipe an inline edit
-      sig = s; paintStatus(); paintRunning(); paintWaiting(); paintFinished(); fillSettings(false); roWrap();
+      const nb = typeof q.not_before === 'number' && q.not_before > nowS();
+      const s = JSON.stringify([q, info && info.control, nb ? Math.floor(nowS() / 5) : 0]);
+      if (!force && s === sig) { paintFinished(); return; }
+      if (!force && editId) { paintFinished(); return; }      // do not wipe an inline edit
+      sig = s;
+      try { paintStatus(); paintRunning(); paintWaiting(); fillSettings(false); roWrap(); paintFinished(); } catch (e) { msg.textContent = "queue paint failed: " + (e && e.message || e); }
+    }
+
+    // ------------------------------------------------------------ finished panel (in place)
+    const rowsOf = (it) => {      // the result rows the item's call wrote
+      if (!it.call_id) return [];
+      const c = calls.find((x) => x.id === it.call_id), stamps = (c && c.end && c.end.stamps) || [];
+      return runRows.filter((r) => stamps.some((st) => String(r.id).startsWith(st) || String(r.file || '').includes(st)));
+    };
+    const lfOf = (it, r) => {     // recording id of the item, or ''
+      const f = it.call_id ? live.find((x) => x.call_id === it.call_id) : null;
+      if (f) return f.id;
+      const id = r && typeof r.live_file === 'string' && r.live_file.endsWith('.jsonl') ? r.live_file.split('/').pop().slice(0, -6) : '';
+      return id && live.some((x) => x.id === id) ? id : '';
+    };
+    function resultNodes(it, r) {
+      const out = [];
+      if (it.state === 'ok' || it.state === 'cancelled') {
+        if (it.state === 'cancelled') { const m = stoppedIn(r); out.push(cls('warn', 'stopped by you' + (m ? ' in ' + m : ''))); }
+        const hl = r ? headline(r) : null;
+        if (hl) {
+          hl.scores.forEach(([t, c], i) => { if (out.length) out.push(cls('dim', ' · ')); out.push(cls(c, t)); });
+          if (hl.tps !== null && it.state === 'ok') { if (out.length) out.push(cls('dim', ' · ')); out.push(cls('dim', hl.tps.toFixed(1) + ' tok/s')); }
+        }
+        if (!out.length) out.push(cls('dim', it.state === 'ok' ? 'no result' : 'cancelled before a result was written', it.state === 'ok' ? 'no result file for this call' : false));
+      } else {
+        const t = it.error || it.reason || LABEL[it.state] || it.state;
+        out.push(cls('fail qclamp', t, t));
+        if (it.state !== 'failed' && (it.error || it.reason) && LABEL[it.state]) out.unshift(cls('dim', LABEL[it.state] + ': '));
+      }
+      return out;
+    }
+    function rowKey(it, r, lf) {
+      return JSON.stringify([it.state, it.ended_t, it.started_t, it.args, it.error, it.reason, it.call_id, it.attempts, r && [r.id, r.live_file], lf, r && headline(r), r && stoppedIn(r), !!r]);
+    }
+    function buildRow(it, r, lf) {
+      const p = parts(it.args), [g, gc] = GLYPH(it);
+      const relaunch = r ? h('a', { class: 'link', href: '#tab=launch&from=' + encodeURIComponent(r.id) }, 'Relaunch')
+        : linkBtn('Relaunch', () => opts.fill(it.args, 'queue item ' + (p ? p.models : '')), '', it.args ? '' : HIDDEN);
+      return [h('span', { class: gc }, g), h('span', { class: 'muted' }, it.ended_t ? hm(it.ended_t) : '-'), h('b', { class: 'bright qm', title: p ? p.models : '' }, p ? p.models : HIDDEN),
+        h('span', { class: 'dim' }, p ? p.ctx : ''), tags(tagsOf(p)), h('span', { class: 'qres' }, resultNodes(it, r)),
+        h('span', { class: 'muted qtook' }, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
+        h('span', { class: 'qacts' }, lf ? h('a', { class: 'link pri', href: '#tab=live&lf=' + encodeURIComponent(lf) }, 'Replay') : cls('link dim qnone', 'no replay', 'no recording was made'),
+          relaunch, r ? h('a', { class: 'link', href: '#tab=detail&run=' + encodeURIComponent(r.id) }, 'Detail') : cls('link dim qnone', 'no detail', 'no result file for this call'))];
+    }
+    const fin = { rows: new Map(), days: new Map() };
+    const chipEls = new Map(['all', 'ok', 'failed', 'stopped'].map((k) => [k, h('button', { class: 'qchip', type: 'button', on: { click: () => { filter = k; shown = PAGE; paintFinished(true); } } })]));
+    const finCount = h('span', { class: 'note' }), finList = h('div', { class: 'qflist' }), finNone = h('div', { class: 'dim' }, 'nothing finished yet');
+    const more = h('button', { class: 'btn', type: 'button', on: { click: () => { shown += PAGE; paintFinished(true); } } }), moreBox = h('div', { class: 'qmore' }, more);
+    const clearBtn = h('button', { class: 'link', type: 'button', on: { click: () => post('clear-finished') } }, 'Clear finished');
+    const finHead = h('div', { class: 'qfrow qfcols' }, ['', 'Ended', 'Model', 'Ctx', 'Tests', 'Result', 'Took', ''].map((t, i) => h('span', { class: i === 6 ? 'qtook' : '' }, t)));
+    const finished = h('div', { class: 'panel qp qfin' }, h('div', { class: 'qhead' }, h('div', { class: 'qheadl' }, h('span', { class: 'label' }, 'finished'), finCount, clearBtn),
+      h('div', { class: 'qheadr' }, [...chipEls.values()])), finHead, finList, finNone, moreBox);
+    function paintFinished(force) {
+      if (!q) return;
+      const all = (q.items || []).filter((i) => FINISHED.includes(i.state)).sort((a, b) => (b.ended_t || b.added_t || 0) - (a.ended_t || a.added_t || 0));
+      const cnt = { all: all.length, ok: 0, failed: 0, stopped: 0 };
+      for (const i of all) cnt[finCat(i)]++;
+      const today = all.filter((i) => i.ended_t && dayLabel(i.ended_t) === 'TODAY').length;
+      finCount.textContent = today + ' today';
+      for (const [k, el] of chipEls) { const t = k === 'all' ? 'all' : k + ' ' + cnt[k]; if (el.textContent !== t) el.textContent = t; el.classList.toggle('on', filter === k); }
+      const vis = all.filter((i) => filter === 'all' || finCat(i) === filter), page = vis.slice(0, shown);
+      finNone.hidden = !!all.length; finHead.hidden = !all.length;
+      const want = []; let lastDay = null; const seen = new Set();
+      for (const it of page) {
+        const dl = it.ended_t ? dayLabel(it.ended_t) : 'EARLIER';
+        if (dl !== lastDay) { lastDay = dl; if (!fin.days.has(dl)) fin.days.set(dl, h('div', { class: 'qday' }, dl)); want.push(fin.days.get(dl)); }
+        const r = rowsOf(it)[0] || null, lf = lfOf(it, r), s = rowKey(it, r, lf);
+        let e = fin.rows.get(it.id);
+        if (!e) { e = { el: h('div', { class: 'qfrow' }), sig: '' }; fin.rows.set(it.id, e); }
+        if (e.sig !== s) { e.el.replaceChildren(...buildRow(it, r, lf)); e.sig = s; }
+        seen.add(it.id); want.push(e.el);
+      }
+      for (const id of [...fin.rows.keys()]) if (!seen.has(id)) fin.rows.delete(id);
+      let ref = finList.firstChild;
+      for (const n of want) { if (n === ref) ref = ref.nextSibling; else finList.insertBefore(n, ref); }
+      while (ref) { const nx = ref.nextSibling; finList.removeChild(ref); ref = nx; }
+      const left = vis.length - page.length;
+      moreBox.hidden = left <= 0; more.textContent = 'Show ' + PAGE + ' more';
+    }
+
+    // ------------------------------------------------------------ polling
+    async function loadResults() {          // calls, runs and recordings, only while Finished has items with a call_id
+      if (!(q.items || []).some((i) => i.call_id && FINISHED.includes(i.state))) return;
+      if (Date.now() - liveT > 5000) { liveT = Date.now(); try { live = (await B.getJSON('/api/live')).files || []; } catch (e) { /* no recordings */ } }
+      if (Date.now() - resT < 10000) return;
+      resT = Date.now();
+      try { calls = (await B.getJSON('/api/calls')).calls || []; } catch (e) { /* optional */ }
+      try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
     }
     async function tick() {
       if (busy) return; busy = true;
       try {
         const i = await ctl.info(); if (i.ok) info = i.j;
         const r = await ctl.api('/api/queue');
-        if (r.status === 404) { q = null; sig = ''; for (const p of [running, waiting, finished]) p.replaceChildren(); status.replaceChildren(h('div', { class: 'label' }, 'queue'), h('div', { class: 'dim' }, 'The run queue is not available (start the dashboard with --control).')); }
-        else if (r.ok) {
-          q = r.j;
-          if ((q.items || []).some((i) => i.call_id && FINISHED.includes(i.state)) && Date.now() - liveT > 5000) {
-            liveT = Date.now();
-            try { live = (await B.getJSON('/api/live')).files || []; } catch (e) { /* no recordings */ }
-          }
-          await loadResults();
-          paint(false);
-        }
+        if (r.status === 404) { q = null; sig = ''; fill(running, ); fill(waiting, ); finished.hidden = true; fill(status, h('div', { class: 'label' }, 'queue'), h('div', { class: 'dim' }, 'The run queue is not available (start the dashboard with --control).')); }
+        else if (r.ok) { q = r.j; finished.hidden = false; await loadResults(); paint(false); }
         else msg.textContent = r.j.error || ('HTTP ' + r.status);
-      } catch (e) { msg.textContent = 'poll failed: ' + (e && e.message || e); }
+      } catch (e) { msg.textContent = 'queue poll failed: ' + (e && e.message || e); }
       busy = false;
     }
     const clock = setInterval(() => { if (tickEl && tickEl._upd) tickEl._upd(); }, 1000), timer = setInterval(tick, 2000);
-    status.replaceChildren(h('div', { class: 'dim' }, 'loading...'));
+    fill(status, h('div', { class: 'dim' }, 'loading...'));
     tick(); onLeave(() => { clearInterval(timer); clearInterval(clock); });
-    return h('div', {}, status, msg, running, waiting, finished, form, settings);
+    const queuePanel = h('div', { class: 'panel qp', id: 'queue-panel' }, status, running, waiting, msg, form, settings);
+    return { queuePanel, finished };
   }
-  B.register({ id: 'queue', order: 1.2, group: 'CONTROL', code: 'QU', label: 'Queue', view });
+  B.queuePanels = build;
 })(window.Bench);

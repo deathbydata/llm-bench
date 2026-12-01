@@ -29,8 +29,8 @@
     const cmd = h('input', { type: 'text', class: 'wide mono', 'aria-label': 'llmbench command (editable)' });
     const skipBox = h('input', { type: 'checkbox', id: 'skipdone' });
     const understood = h('div', { class: 'chips' }), ignored = h('div', { class: 'note' }), notes = h('div', { class: 'note' });
-    const msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
-    const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run');
+    const fromNote = h('div', { class: 'note qfrom' }), msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
+    const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run now');
     const queueBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to queue');
     const frontBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Add to front of queue');
     const stop = h('button', { class: 'btn', type: 'button' }, 'Stop');
@@ -190,7 +190,7 @@
       const r = await api('/api/control/queue/add', body);
       if (!r.ok) { msg.textContent = r.j.error || 'HTTP ' + r.status; return; }
       const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
-      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open Queue page'));
+      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => { const e = document.getElementById('queue-panel'); if (e) e.scrollIntoView(); } } }, 'show queue'));
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
     frontBtn.addEventListener('click', () => addToQueue(true));
@@ -249,20 +249,31 @@
     if (d0) { box.value = d0.box || ''; cmd.value = d0.cmd || ''; skipBox.checked = !!d0.skip; }
     if (pre) cmd.value = pre;      // sent from the Query builder
     let fromId = S.tab === 'launch' ? S.f.from : '';      // #tab=launch&from=<run id>: fill the command that repeats that run (a date here is the Runs filter, not a run)
+    function setFrom(label) {
+      fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
+      fromNote.hidden = !label;
+    }
+    setFrom('');
+    function fillArgs(args, label) {      // from the queue panels: put an argument list into the command field
+      box.value = ''; skipBox.checked = false; cmd.value = toCmd(args); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = '';
+      setFrom(label); refreshButtons(); cmd.scrollIntoView({ block: 'center' });
+    }
     function fillFromRun() {
       if (!fromId || !info || !B.S.loaded) return;
       const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
       if (!r) { if (!/^\d{4}-\d\d-\d\d$/.test(id)) msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
       box.value = ''; skipBox.checked = false; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
-      msg.textContent = 'filled from run ' + id + ' (review the command; repeat count is not copied)';
+      setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
       B.S.f.from = ''; B.saveHash(); refreshButtons();
     }
+    const qp = B.queuePanels({ fill: fillArgs });
+    if (S.toQueue) { S.toQueue = false; setTimeout(() => { const e = document.getElementById('queue-panel'); if (e) e.scrollIntoView(); B.saveHash(); }, 250); }
     tick(); timer = setInterval(tick, 2000); onLeave(() => clearInterval(timer));
 
     return h('div', {},
       h('div', { class: 'panel launch' }, h('div', { class: 'label' }, 'request'), box,
-        h('div', { class: 'label' }, 'command (editable; this is what runs)'), cmd, understood, ignored, notes,
+        h('div', { class: 'label' }, 'command (editable; this is what runs)'), cmd, understood, ignored, notes, fromNote,
         h('div', { class: 'label' }, 'models'), modelChips, h('div', { class: 'label' }, 'tests'), testChips,
         h('div', { class: 'label' }, 'parameters (a field writes its flag into the command; empty = model profile, else default)'),
         h('div', { class: 'params' }, B.SAMPLING.map(([, label, flag]) => h('label', {}, label, pIn.get(flag))),
@@ -278,7 +289,8 @@
         profNote, remoteNote, budgetBox, profPrefix,
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
-          run, queueBtn, frontBtn, stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
+          h('span', { class: 'qbtns' }, h('span', { class: 'qbtnrow' }, run, queueBtn), frontBtn), stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
+      qp.queuePanel, qp.finished,
       h('div', { class: 'panel' }, conTitle, con),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'history'), filter, hist));
   }
