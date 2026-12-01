@@ -540,6 +540,8 @@ def _looks_looped(text):
             continue
         s = tail[-k:]
         if s[n:] == s[:-n]:
+            if not s.strip() and (tail[-400:].strip() or len(tail) < 400):
+                continue        # whitespace only (JSON indentation at the cut): a loop only when 400 characters of it
             return True
     return False
 
