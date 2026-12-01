@@ -112,17 +112,19 @@ def load(path, rid, rec_id=None):
     p.rid, p.module, p.label = rid, target.get("module"), target.get("label")
     if p.module not in CONTINUE + SINGLE:
         raise ForkError(f"request {rid} belongs to module {p.module!r}, which cannot be forked")
+    att = lambda e: e.get("attempt") if type(e.get("attempt")) is int and e.get("attempt") >= 1 else 1     # missing = 1
+    p.attempt = att(target)         # a module run more than once (a retry): the fork follows this attempt's requests only
     at = next(i for i, e in enumerate(evs) if e is target)
-    if any(e.get("ev") == "final_reask" and e.get("module", p.module) == p.module for e in evs[:at] if isinstance(e, dict)):
+    if any(e.get("ev") == "final_reask" and e.get("module", p.module) == p.module and att(e) == p.attempt for e in evs[:at] if isinstance(e, dict)):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
         raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
-    if any(e.get("ev") == "continue" and e.get("module", p.module) == p.module for e in evs[:at] if isinstance(e, dict)):
+    if any(e.get("ev") == "continue" and e.get("module", p.module) == p.module and att(e) == p.attempt for e in evs[:at] if isinstance(e, dict)):
         # a continuation is a request the test itself never made (bench_fit._continue): the replay would be one request off
         raise ForkError("the parent run continued a reply cut at max_tokens (continuation) before this point; fork from an earlier "
                         "request or from a run with continuation off")
     p.mode = "continue" if p.module in CONTINUE else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
-    mod = [e for e in reqs_all if e.get("module") == p.module]
+    mod = [e for e in reqs_all if e.get("module") == p.module and att(e) == p.attempt]
     p.k = next(i for i, e in enumerate(mod, 1) if e.get("id") == rid)
     p.first_system = next((m.get("content") or "" for m in (mod[0].get("new_messages") or [])
                            if isinstance(m, dict) and m.get("role") == "system"), None)     # the parent's first request, as its flags made it
@@ -452,6 +454,24 @@ def selftest():
             except ForkError as e:
                 got.append("continued a reply cut at max_tokens (continuation) before this point" in str(e) and "continuation off" in str(e))
         chk(got == [1, 2, True, True, 1], f"a fork at or after a continuation is refused; before it, and in another module, allowed: {got}")
+        # a module run twice (a retry): a fork from a request of attempt 2 replays attempt 2's replies only
+        pa = os.path.join(d, "live", "p4.jsonl")
+        r = recorder.Recorder(pa)
+        r.run_start(model="m", ctx=4096)
+        for a, n in ((1, 3), (2, 3)):
+            r.module_start("hard", attempt=a)
+            if a == 1:
+                r.ev("final_reask", module="hard", n=1)     # attempt 1's re-ask does not block a fork in attempt 2
+            for t in range(1, n + 1):
+                r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
+                r.response(r.last_id, {"choices": [{"message": {"content": f"a{a}c{t}"}, "finish_reason": "stop"}]}, 0.1)
+        r.f.close()
+        p4 = load(pa, 5)
+        pl4 = Player(p4)
+        got = [pl4.next(n) for n in (2, 3, 4)]
+        chk((p4.attempt, p4.k, len(p4.reqs)) == (2, 2, 3) and got[0][0]["choices"][0]["message"]["content"] == "a2c1" and got[0][1] is None
+            and got[1][0] is None and got[2][0] is None and pl4.replayed == 1,
+            f"fork in attempt 2: k, reqs and replies of attempt 2 only: {(p4.attempt, p4.k, len(p4.reqs))} {[g[0] and g[0]['choices'][0]['message']['content'] for g in got]}")
         # paths and prepare
         sysf = os.path.join(d, "forks", "s.txt")
         with open(sysf, "w", encoding="utf-8") as f:

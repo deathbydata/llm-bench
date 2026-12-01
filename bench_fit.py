@@ -853,6 +853,9 @@ def _sig_who(ext):
     found, d = _sig_parse(path)
     if not found:
         return None, None
+    if d is not None and _cmd_sig_stale(d):     # written for an earlier attempt of a retried module: deleted, ignored
+        _sig_drop(path)
+        return None, None
     return path, (str(d.get("module") or "") if d is not None else "")
 
 def _sig_named(ext, m):
@@ -892,6 +895,7 @@ def _sig_start():
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
+    _cmd_reset()                    # run edits: state forgotten (run_one deletes a stale command file before run_start)
     if HOLD_PATH and isinstance(REC, recorder.Recorder) and not isinstance(REC, _SigRecorder):
         REC = _SigRecorder(REC)
 
@@ -929,14 +933,16 @@ def _endtest_decide(messages, max_tokens, late=False):
     if HOLD_PATH is None or m not in HOLD_MODULES:
         return None
     first = m not in SIG["end"]
-    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m)):     # Force end wins
+    cmd = _cmd_ends(m) if first else None       # a retry or goto ends the module in progress as End test does
+    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m))):     # Force end wins
         return None
     n = _sig_n() + (0 if late else 1)
     if first:
         SIG["end"][m] = n
     if first or (m == "scanplus" and len(messages) <= 2):       # scanplus: also each later level's first request
         label = _hold_label() if late else (getattr(REC, "next_label", None) or (f"{m} turn {n}" if m in ("hard", "agent") else f"{m} {n}"))
-        REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}))
+        REC.ev("end_test", module=m, label=label, request_n=n, mode="forced_final", **({"late": True} if late else {}),
+               **_cmd_tag(_cmd_ends(m)))
         SIG["labels"].setdefault(m, []).append(label)
     text, cap = _endtest_force(m, max_tokens)
     return {"text": text, "max_tokens": cap, "messages": list(messages) + [{"role": "user", "content": text}]}
@@ -951,6 +957,8 @@ class _SigRecorder(recorder.Recorder):
     def request(self, messages, tools=None, max_tokens=None):
         HOLD["req"] = 0.0           # held seconds of this request (_hold_check), taken out of its response wall
         m = KEYS.module
+        _cmd_poll(m=m)              # run edits (retry, goto, add) before the end test of this request is decided
+        _cmd_stop_check(m)
         rp = FORK.replays_next(getattr(self, "module", None)) if FORK is not None else None
         if rp is not None:      # a fork's replayed request: no end test decided or recorded here; the first live request decides
             SIG["pending"] = SIG["skip"] = None
@@ -995,10 +1003,11 @@ def _endtest_skip(m, label):
     .endtest naming it is there now (then end_test is recorded once).  Force end wins, as for the multi-turn modules."""
     if m in SIG["end"]:
         return True
-    if SIG["killed"] == m or _sig_named(".kill", m) or not _sig_named(".endtest", m):
+    cmd = _cmd_ends(m)              # a retry or goto ends the module in progress as End test does
+    if SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m)):
         return False
     n = SIG["end"][m] = _sig_n() + 1
-    REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest")
+    REC.ev("end_test", module=m, label=label, request_n=n, mode="skip_rest", **_cmd_tag(cmd))
     return True
 
 def _skip_reply():
@@ -1118,7 +1127,11 @@ def _signals(body):
     _kill_check()
     f, SIG["pending"] = SIG["pending"], None
     if f is None:
+        h0 = HOLD["total"]
         _hold_check()
+        if HOLD["total"] != h0:     # released from a hold: run edits written during it (the hold kept its priority) act now
+            _cmd_poll()
+            _cmd_stop_check(KEYS.module)
         f = _endtest_decide(body.get("messages") or [], body.get("max_tokens"), late=True)
     if f is None:
         return body, False
@@ -1153,6 +1166,370 @@ def _kill_check():
         _sig_drop(_sig_path(".kill"))
         REC.ev("force_end", module=m, label=_hold_label(), request_n=_sig_n())
     raise ForceEnd(m)
+
+# Run edits (the dashboard's Live monitor): <RESULTS>/live/<recording id>.cmd.jsonl, append-only, written by the dashboard
+# only, one JSON object a line: {"id", "t", "by": "user"|"agent", "op": "retry"|"goto"|"add", "module"}.  Read where hold
+# and End test are checked (each chat request as it is recorded, after a hold, between modules); a partial last line is
+# left for the next read.  retry M: M in progress ends this attempt as End test ends a module (the attempt's result goes
+# to <M>_attempts_log, not to the row) and runs again next; M finished runs again after the module in progress.  goto M:
+# the module in progress ends as End test ends it (its result kept) and M runs next.  add M: M at the end of the plan.
+# A module End test cannot end (cap) leaves at its next request by the skip path (_CmdStop: no result).  Every command is
+# acknowledged by an event carrying its id (test_retry, test_goto, test_added; problem cmd_refused) and every accepted one
+# by a plan event.  Hold and Force end keep their priority.  Only with a recording, never in a fork run.
+CMD_OPS = ("retry", "goto", "add")
+CMD_FIELDS = ("id", "t", "by", "op", "module")
+CMD_SIDECARS = {"hard": ("_hard.json", "_hard.txt", "_hard_r*.json", "_hard_r*.txt"), "scanplus": ("_scanplus.txt",),
+                "juiceshop": ("_juiceshop.txt",)}      # a module's own files, renamed <name>.attempt<N><ext> before its next attempt
+CMD = {}
+
+def _cmd_reset():
+    """Run start (_sig_start): no plan, no command read yet."""
+    CMD.clear()
+    CMD.update(on=False, pos=0, plan=[], done=0, cur=None, fns={}, started={}, secs={}, tstart={}, last_end={}, keys={},
+               log={}, ending=None, row=None, status=None, fp=None, edits=[], added=[], t0=None, hsnap=None, st0=None,
+               k0=set(), store_att={}, errs=None, e0=0, errs_of={}, st_end={}, tot={}, seen=-1, big=False)
+
+_cmd_reset()
+
+CMD_MAX_BYTES = 64 * 1024           # the most of a command file the harness reads (the dashboard writes at most this)
+CMD_RETRY = (3, 0.2)                # the final open and the delete: tries and seconds apart on PermissionError
+
+def _cmd_path():
+    return _sig_path(".cmd.jsonl")
+
+def _cmd_drop(path):
+    """Delete the command file: absent is fine; a PermissionError (the dashboard has it open a moment) is retried."""
+    if not path:
+        return
+    for i in range(CMD_RETRY[0]):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if i + 1 < CMD_RETRY[0]:
+                time.sleep(CMD_RETRY[1])
+        except OSError:
+            return
+
+def _cmd_sig_stale(d):
+    """An .endtest/.kill file (dict d) written before the attempt in progress started, in attempt 2 or later of a module:
+    it was meant for an earlier attempt (the files carry no attempt), so _sig_who deletes and ignores it."""
+    m, t0, t = CMD.get("cur"), CMD.get("t0"), d.get("t")
+    return (m is not None and t0 is not None and CMD["started"].get(m, 0) >= 2 and isinstance(t, (int, float))
+            and not isinstance(t, bool) and t < t0)
+
+def _cmd_read(final=False):
+    """(the command lines appended since the last read, parsed (None = not JSON), blank lines left out; True when the
+    file has grown past CMD_MAX_BYTES, read no further).  A last line without its newline yet is not consumed.  final:
+    the run's last read, the open retried on PermissionError."""
+    path = _cmd_path()
+    if path is None:
+        return [], False
+    data = None
+    for i in range(CMD_RETRY[0] if final else 1):
+        try:
+            with open(path, "rb") as f:
+                f.seek(CMD["pos"])
+                data = f.read(max(0, CMD_MAX_BYTES - CMD["pos"]))
+                CMD["seen"] = os.fstat(f.fileno()).st_size
+            break
+        except PermissionError:     # the dashboard has it open a moment: at run end try again, else at the next check
+            if final and i + 1 < CMD_RETRY[0]:
+                time.sleep(CMD_RETRY[1])
+        except OSError:             # missing
+            return [], False
+    if data is None:
+        return [], False
+    big = CMD["seen"] > CMD_MAX_BYTES
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], big
+    CMD["pos"] += end + 1
+    out = []
+    for raw in data[:end].split(b"\n"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            out.append(json.loads(raw.decode("utf-8-sig")))
+        except Exception:
+            out.append(None)
+    return out, big
+
+def _cmd_poll(final=False, m=None):
+    """Read and apply the new commands (a recording only, while run_modules runs); final: the run is finishing, every
+    command still unread is refused.  m: the module about to send a request; while its hold file exists nothing is read
+    (the hold keeps its priority: _signals reads after the release).  No new bytes (or only the same partial last line,
+    or the file past CMD_MAX_BYTES): one stat, nothing else."""
+    if HOLD_PATH is None or not (CMD["on"] or final) or CMD["big"]:
+        return
+    try:
+        size = os.path.getsize(_cmd_path())
+        if size <= CMD["pos"] or size == CMD["seen"]:
+            return
+    except OSError:
+        return
+    if m in HOLD_MODULES and os.path.exists(HOLD_PATH):
+        return
+    lines, big = _cmd_read(final)
+    for d in lines:
+        _cmd_apply(d, final)
+    if big:
+        CMD["big"] = True
+        REC.ev("problem", kind="cmd_refused", id="", op="", module="", reason="command file too large")
+
+def _cmd_ends(m):
+    """The command ({op, id, module}) ending module m's attempt in progress, else None."""
+    e = CMD.get("ending")
+    return e if e and e["module"] == m and CMD.get("cur") == m else None
+
+def _cmd_tag(cmd):
+    """The end_test event's extra fields when a command ended the module."""
+    return {"op": cmd["op"], "id": cmd["id"]} if cmd else {}
+
+def _cmd_stop_check(m):
+    """Before a request: a module End test cannot end (cap), ended by a retry or goto, leaves now."""
+    if m is not None and m not in HOLD_MODULES and m not in ENDTEST_ONESHOT and _cmd_ends(m):
+        raise _CmdStop(m)
+
+def _cmd_elapsed():
+    """Seconds of the attempt in progress, held time left out."""
+    if CMD["t0"] is None or CMD["cur"] is None:
+        return None
+    return round(max(0.0, time.time() - CMD["t0"] - _hold_since(CMD["cur"], CMD["hsnap"] or ({}, {}))), 1)
+
+def _cmd_apply(d, final=False):
+    """One command line: refused (problem cmd_refused) or applied to the plan and acknowledged."""
+    ok = isinstance(d, dict)
+    cid = d.get("id") if ok and isinstance(d.get("id"), str) else ""
+    op, m = (d.get("op"), d.get("module")) if ok else (None, None)
+    def refuse(why):
+        REC.ev("problem", kind="cmd_refused", id=cid, op=op if isinstance(op, str) else "",
+               module=m if isinstance(m, str) else "", reason=why)
+    if not ok:
+        return refuse("not a JSON object")
+    miss = [k for k in CMD_FIELDS if k not in d]
+    if miss:
+        return refuse("missing " + ", ".join(miss))
+    if not isinstance(d["id"], str) or not isinstance(m, str) or not m:
+        return refuse("id and module must be strings")
+    if op not in CMD_OPS:
+        return refuse("unknown op")
+    if d["by"] not in ("user", "agent"):
+        return refuse("by must be user or agent")
+    if not isinstance(d["t"], (int, float)) or isinstance(d["t"], bool):
+        return refuse("t must be a number")
+    if FORK is not None:
+        return refuse("fork replay")
+    if final or not CMD["on"]:
+        return refuse("run finishing")
+    if m not in CMD["fns"]:
+        return refuse("unknown module")
+    if m == "juiceshop" and op in ("add", "goto") and not JUICE_TARGET:
+        return refuse("needs a target")
+    plan, done, cur, end = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"]
+    i0 = done + (1 if cur is not None else 0)       # the first pending entry
+    pending = plan[i0:]
+    nxt = CMD["started"].get(m, 0) + 1
+    if op == "retry":
+        if m == cur:
+            if end and end["op"] == "retry":
+                return refuse("already ending for a retry")
+            CMD["ending"] = {"op": "retry", "id": cid, "module": m}
+            prev = _cmd_elapsed()
+        elif m in plan[:done]:
+            if m in pending:
+                return refuse("already pending")
+            prev = CMD["secs"].get(m)
+        else:
+            return refuse("not run yet")
+        plan.insert(i0, m)
+        REC.ev("test_retry", id=cid, module=m, attempt=nxt, prev_s=prev)
+    elif op == "goto":
+        if m == cur:
+            return refuse("in progress")
+        if m in pending:
+            del plan[i0 + pending.index(m)]
+        plan.insert(i0, m)
+        if cur is not None and end is None:
+            CMD["ending"] = {"op": "goto", "id": cid, "module": cur}
+        REC.ev("test_goto", id=cid, module=m, attempt=nxt, prev_s=CMD["secs"].get(m))
+    else:
+        if m in pending:
+            return refuse("already pending")
+        plan.append(m)
+        REC.ev("test_added", id=cid, module=m)
+    CMD["edits"].append({"t": d.get("t"), "op": op, "module": m, "id": cid, "by": d.get("by")})
+    row = CMD["row"]
+    if row is not None:
+        row["run_edits"], row["run_edited"] = CMD["edits"], True
+        _cmd_include(m)
+    REC.ev("plan", modules=list(plan), done=done, reason=op, id=cid)
+
+def _cmd_include(m):
+    """A module now in the plan: in the row's tests and module_status ('not run'), with its fingerprint."""
+    row, status = CMD["row"], CMD["status"]
+    ts = [x for x in str(row.get("tests") or "").split(",") if x]
+    if m not in ts:
+        row["tests"] = ",".join(ts + [m])
+        if m not in CMD["added"]:
+            CMD["added"].append(m)
+    if status is not None and m not in status:
+        status[m] = "not run"
+    fps = row.get("module_fps")
+    if isinstance(fps, dict) and m not in fps and CMD["fp"] is not None:
+        try:
+            fps[m] = CMD["fp"](m)
+        except Exception:
+            pass
+
+def _cmd_begin(steps, table, row, status, fp, errs=None):
+    """run_modules start: the plan is the steps; table (name -> function) names the modules a command may add; errs is
+    run_modules' error list (an earlier attempt's entries are moved to its attempts log)."""
+    pos, seen = CMD["pos"], CMD["seen"]
+    _cmd_reset()
+    CMD.update(pos=pos, seen=seen, on=HOLD_PATH is not None, plan=[s for s, _f in steps], fns=dict(table or {}), row=row, status=status,
+               fp=fp, errs=errs)
+    CMD["fns"].update(steps)
+
+def _cmd_next():
+    """run_modules, between modules: the commands so far, then (module, function, attempt) to run next; None = done."""
+    CMD["cur"] = None
+    _cmd_poll()
+    if CMD["done"] >= len(CMD["plan"]):
+        CMD["on"] = False           # the run is finishing: later commands are refused (_cmd_finish)
+        return None
+    m = CMD["plan"][CMD["done"]]
+    CMD["cur"] = m
+    att = CMD["started"][m] = CMD["started"].get(m, 0) + 1
+    return m, CMD["fns"][m], att
+
+def _cmd_log(m, n, ended, row):
+    """Attempt n of m into <m>_attempts_log: its scalar fields, taken off the row; its status and errors (taken out of
+    run_modules' error list, so row["error"] describes last attempts only); its forced-final and continuation counts
+    taken back out of the run totals."""
+    keys = CMD["keys"].pop(m, {})
+    fields = {}
+    for k, v in keys.items():
+        if k in row and row[k] == v:
+            row.pop(k)
+        if v is None or isinstance(v, (str, int, float, bool)):
+            fields[k] = v
+    err, errs = CMD["errs_of"].pop(m, []), CMD["errs"]
+    if errs is not None:
+        for x in err:
+            i = next((i for i, y in enumerate(errs) if y is x), None)
+            if i is not None:
+                del errs[i]
+    for k, v in (CMD["tot"].pop(m, None) or {}).items():
+        if v:
+            row[k] = (row.get(k) or 0) - v
+    lg = CMD["log"].setdefault(m, [])
+    lg.append({"attempt": n, "ended": ended, "s": CMD["secs"].get(m), "status": CMD["st_end"].pop(m, None) or "",
+               "error": "; ".join(err), "fields": fields})
+    row[f"{m}_attempts_log"] = lg
+
+def _cmd_rename_sidecars(m, n):
+    """Before attempt n + 1 of m: its own files written since attempt n started become <name>.attempt<n><ext>."""
+    t0 = CMD["tstart"].get(m)
+    if t0 is None or not HOLD_PATH:
+        return
+    stamp = os.path.basename(HOLD_PATH).split("_")[0]
+    for pat in CMD_SIDECARS.get(m, ()):
+        for f in glob.glob(os.path.join(RESULTS, glob.escape(stamp) + "_*" + pat)):
+            if ".attempt" in os.path.basename(f):
+                continue
+            try:
+                if os.path.getmtime(f) < t0 - 1.0:
+                    continue
+                root, ext = os.path.splitext(f)
+                os.replace(f, f"{root}.attempt{n}{ext}")
+            except OSError:
+                pass
+
+def _cmd_attempt_start(m, att, row, status, store, t0, hsnap):
+    """run_modules, as an attempt starts.  Attempt >= 2: the previous attempt's fields go to the attempts log (unless a
+    retry already moved them), its files and sast/sqli/xss set are kept apart, and the module's signal state and the
+    request layer's counters start over, so an End test or Force end of an earlier attempt ends nothing now."""
+    CMD.update(t0=t0, hsnap=hsnap, st0=status.get(m), ending=None)
+    if att >= 2:
+        if m in CMD["keys"]:
+            _cmd_log(m, att - 1, CMD["last_end"].get(m, "finished"), row)
+        _cmd_rename_sidecars(m, att - 1)
+        if m in store:
+            CMD["store_att"].setdefault(att - 1, {})[m] = store.pop(m)
+        _sig_module_end(m)
+        FINAL_REASK_N.pop(m, None)
+        FINAL_STATS.pop(m, None)
+        HOLD["n"].pop(m, None)
+        row[f"{m}_attempts"] = att
+    CMD["tstart"][m] = t0
+    CMD["k0"] = set(row)
+    CMD["e0"] = len(CMD["errs"]) if CMD["errs"] is not None else 0
+
+def _cmd_attempt_end(m, row, status, res, sec, tot=None):
+    """run_modules, as an attempt ends (before module_end): the fields it put on the row, its status, its errors and its
+    share of the run totals (tot) are remembered; an attempt ended for a retry moves them to the attempts log and gives
+    its status back.  Returns module_end's status for that attempt ('retried by user'), else None."""
+    if CMD["cur"] != m:
+        return None
+    skip = {"final_forced", "final_missed", "final_unrecovered", "continuations", "tests", "run_edits", "run_edited",
+            f"{m}_attempts", f"{m}_attempts_log"}
+    k0 = CMD["k0"]
+    CMD["keys"][m] = {k: row[k] for k in row if k not in skip and (k not in k0 or (isinstance(res, dict) and k in res))}
+    CMD["secs"][m] = round(sec, 1)
+    CMD["errs_of"][m] = list(CMD["errs"][CMD["e0"]:]) if CMD["errs"] is not None else []
+    CMD["st_end"][m] = status.get(m)
+    CMD["tot"][m] = dict(tot or {})
+    end = _cmd_ends(m)
+    CMD.update(ending=None, cur=None, done=CMD["done"] + 1)
+    CMD["last_end"][m] = end["op"] if end else "finished"
+    if end is None or end["op"] != "retry":
+        return None
+    _cmd_log(m, CMD["started"][m], "retry", row)
+    if CMD["st0"] is None:
+        status.pop(m, None)
+    else:
+        status[m] = CMD["st0"]
+    return "retried by user"
+
+def _cmd_finish():
+    """Run end (run_one, before run_end): the command file read once more and what is left refused ('run finishing'),
+    then the file deleted (the open and the delete retried on PermissionError, absence tolerated)."""
+    CMD["on"] = False
+    if HOLD_PATH is None:
+        return
+    try:
+        _cmd_poll(final=True)
+    except Exception:
+        pass
+    _cmd_drop(_cmd_path())
+
+def _cmd_drop_stale(rec_path):
+    """Run start (run_one, before run_start): the command file of the recording at rec_path left from an earlier run."""
+    _cmd_drop(rec_path[:-len(".jsonl")] + ".cmd.jsonl")
+
+def _cmd_row_end(row, status, tests):
+    """Run end (run_one, after the tests string is rebuilt): modules added by a command stay in it."""
+    extra = [m for m in CMD["added"] if m not in tests]
+    if not extra:
+        return
+    for m in extra:
+        if status.get(m) == "not run":
+            status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
+    row["tests"] = ",".join(m for m in list(tests) + extra if status.get(m) not in ("skipped by user", "force-ended by user")) or "none"
+
+def _cmd_sast_attempts(path, name, ctx):
+    """After the run's sast json (path) is written: the sets of earlier attempts, in <name>.attempt<N>.json beside it."""
+    root, ext = os.path.splitext(path)
+    for n, sets in sorted(CMD["store_att"].items()):
+        try:
+            with open(f"{root}.attempt{n}{ext}", "w", encoding="utf-8") as f:
+                json.dump({"model": name, "ctx": ctx, "sets": sets}, f, indent=1)
+        except OSError:
+            pass
 
 def req_label(e):
     """'POST /tokenize: <error>' for an exception raised by http(), else 'TypeName: <error>'."""
@@ -1276,6 +1653,9 @@ class SkipModule(BaseException):
 class ForceEnd(SkipModule):
     """Force end from the Live monitor (<id>.kill, see _kill_check): leaves the module by the skip path.  run_modules()
     tells it from a skip by SIG["killed"], since a loop may catch it and re-raise a plain SkipModule."""
+
+class _CmdStop(SkipModule):
+    """A retry or goto ended a module End test cannot end (_cmd_stop_check): it leaves by the skip path, no result."""
 
 def note(msg):
     """A timestamped status line, shown with or without the live view."""
@@ -4113,6 +4493,495 @@ def selftest_endtest():
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
+_RUNEDIT_BASE = "17576b1"     # develop when run edits were finished: a run with no command must match it (selftest_runedit)
+_RUNEDIT_DEV_SCRIPT = r'''
+import contextlib, io, json, os, sys
+D, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent = []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+class P:
+    def poll(self):
+        return None
+def table(cfg, ctx, guard, stamp, name, rep, store):
+    return {"hard": lambda: b.test_hard(ctx, guard, stamp, name, rep, max_turns=4), "tools": b.test_tools}
+os.makedirs(T, exist_ok=True)
+mp = os.path.join(T, "m.gguf")
+open(mp, "w").close()
+b._http_once, b.RESULTS, b.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
+b.port_in_use, b.vram_used_mib, b.free_ram_gb, b.total_ram_gb = (lambda: False), (lambda: 1000), (lambda: 10.0), (lambda: 32.0)
+b.top_ram_procs, b.vm_ram_mb = (lambda n=5: []), (lambda: None)
+b.start_server, b.wait_ready, b.stop_server = (lambda cfg, mcfg, ctx, logpath: (P(), None)), (lambda proc, t, lp: (1.0, None)), (lambda proc, log: None)
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+name = next(iter(cfg["models"]))
+mc = dict(cfg["models"][name], path=mp)
+with contextlib.redirect_stdout(io.StringIO()):
+    row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 1)
+evs = [json.loads(x) for x in open(os.path.join(T, row["live_file"]), encoding="utf-8") if x.strip()]
+print(json.dumps({"sent": sent, "row": row, "events": evs}, default=str))
+'''
+
+def selftest_runedit():
+    """Run edits (<RESULTS>/live/<id>.cmd.jsonl), from the dashboard's Live monitor: retry of the module in progress and of
+    a finished one, goto forward and back, add; refusals (pending, unknown, bad or partial lines, fork, run finishing);
+    Force end in attempt 1 then a normal attempt 2; the attempts fields, run_edits, plan events, earlier attempts' files
+    renamed; with no command the same requests, row and recording; fingerprints unchanged.  Then whole runs through
+    run_one (stubbed server): an errored attempt then a passing retry, the totals, tools' lenient score, --repeat, a stale
+    .endtest, the run edges, command validation, juiceshop with no target, and a no-command run against develop's code."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile
+    fails = []
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    global TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S, FORK
+    saved = (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S,
+             FORK, KEYS.module, KEYS.source)
+    g = globals()
+    orig = {k: g[k] for k in ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server",
+                              "wait_ready", "stop_server", "_module_table", "_cmd_read", "RECORD", "CURRENT_ROW", "JUICE_TARGET", "FINAL_REASK")}
+    d = tempfile.mkdtemp(prefix="runedit-selftest-")
+    live, recs, stamp = os.path.join(d, "live"), [], "20260101-000000"
+    os.makedirs(live, exist_ok=True)
+    def cmd(rid, op=None, module=None, cid=None, raw=None, by="user"):
+        with open(os.path.join(live, rid + ".cmd.jsonl"), "a", encoding="utf-8", newline="") as f:
+            f.write(raw if raw is not None else json.dumps({"id": cid, "t": time.time(), "by": by, "op": op, "module": module}) + "\n")
+    def events(jl, kinds=None):
+        with open(jl, encoding="utf-8") as f:
+            return [e for e in (json.loads(x) for x in f if x.strip()) if kinds is None or e["ev"] in kinds]
+    cfg = {"prefill_fractions": [0.25, 0.5], "scan": {}, "scanplus": {}, "juiceshop": {}}
+    fps0 = {m: module_fp(m, cfg) for m in MODULES}
+    try:
+        TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, RESULTS, SEND_REASONING = 0.0, {}, "", 42, d, False
+        HOLD_MAX_S, HOLD_POLL_S, KEYS.source, FORK = 5.0, 0.05, None, None
+        sent, on_send = [], {}
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append((KEYS.module, json.loads(json.dumps(body))))
+            k = len(sent)
+            if k in on_send:
+                on_send.pop(k)(box)
+            k = len(body["messages"])       # the reply depends on the conversation only, so an attempt 2 repeats attempt 1
+            case = next((c for c in TOOL_CASES if c[0] == body["messages"][-1].get("content")), None) if KEYS.module == "tools" else None
+            if KEYS.module == "tools":      # tools: attempt 1 makes the right call, a later attempt none
+                msg = ({"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": case[1], "arguments": json.dumps(case[2])}}]}
+                       if case and CMD["started"].get("tools", 1) == 1 else {"content": "no idea"})
+            elif KEYS.module != "hard":
+                msg = {"content": '{"answer": "done"}'}
+            elif not body.get("tools"):
+                msg = {"content": json.dumps(scenario_hard.REF_ANSWER)}
+            else:
+                msg = {"content": f"Note {k}: fact-{k} recorded.", "tool_calls": [{"id": f"t{k}", "type": "function", "function": {
+                    "name": "read_log", "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((k - 1) % 4)})}}]}
+            return {"choices": [{"message": msg, "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+        _http_once = stub
+        def new_run(rid):           # what run_one does at the start of a recorded run
+            global REC
+            REC = recorder.Recorder(os.path.join(live, rid + ".jsonl"))
+            recs.append(REC)
+            _hold_start(os.path.join(live, rid + ".hold"))
+            return os.path.join(live, rid + ".jsonl")
+        def run(steps, table=None, row=None):
+            del sent[:]
+            row, status = ({} if row is None else row), {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules(steps, row, status, {}, [], table=table)
+            return row, status
+        def fake(name, n=2):        # n requests; <name>_n counts the replies with content (an ended one-shot's are empty)
+            def fn():
+                got = [msg_of(chat([{"role": "user", "content": f"{name} case {i}"}], 50)).get("content") for i in range(n)]
+                return {f"{name}_n": sum(1 for c in got if c), f"{name}_list": [1, 2]}
+            return fn
+        hard = ("hard", lambda: test_hard(16384, False, stamp, "m", 1, max_turns=6))
+        mods = lambda: [m for m, _b in sent]
+        ends = lambda jl: [(e["module"], e["status"]) for e in events(jl, ("module_end",))]
+        untimed = lambda v: {k: x for k, x in v.items() if not k.endswith("_s")} if isinstance(v, dict) else v
+        norm = lambda jl: [{k: untimed(v) for k, v in e.items() if k not in ("t", "wall_s", "seconds")} for e in events(jl)]
+        new_keys = ("attempt", "op")
+        # 0) no command: the bodies of an unrecorded run; a blank line and a partial last line change nothing either
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        row_n, _ = run([hard, ("gen", fake("gen"))])
+        base = json.dumps(sent)
+        jl_a = new_run(f"{stamp}_m_n1")
+        row_a, st_a = run([hard, ("gen", fake("gen"))])
+        bodies_a = json.dumps(sent)
+        jl_b = new_run(f"{stamp}_m_n2")
+        cmd(f"{stamp}_m_n2", raw='\n{"id": "z", "t": 1, "by": "user", "op": "add"')
+        row_b, st_b = run([hard, ("gen", fake("gen"))])
+        ev_a = norm(jl_a)
+        chk(bodies_a == base and json.dumps(sent) == base and sorted(row_a) == sorted(row_n) == sorted(row_b) and st_a == st_b
+            and len(json.loads(base)) == 9, f"no command: the same bodies and row keys ({len(sent)} requests, {st_a})")
+        chk(ev_a == norm(jl_b) and not [e for e in ev_a if any(k in e for k in new_keys) or e["ev"] in ("plan", "test_retry", "test_goto", "test_added")
+                                         or e.get("kind") == "cmd_refused"]
+            and not [k for k in row_a if "attempt" in k or k.startswith("run_edit")],
+            f"no command: the same recording, no new event or field: {[(x, y) for x, y in zip(ev_a, norm(jl_b)) if x != y][:1]} {len(ev_a)} {len(norm(jl_b))}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            _cmd_finish()
+        chk(len(norm(jl_b)) == len(ev_a) and not os.path.exists(os.path.join(live, f"{stamp}_m_n2.cmd.jsonl")),
+            "run end: a partial line is not acted on, the command file is deleted")
+        # 1) retry of the module in progress (hard): request 4 is the forced final, the attempt goes to the log, attempt 2 runs in full
+        rid = f"{stamp}_m_r1"
+        jl = new_run(rid)
+        on_send[3] = lambda box: cmd(rid, "retry", "hard", "c1")
+        row, status = run([hard])
+        chk(mods() == ["hard"] * 11 and not sent[3][1].get("tools") and all(b.get("tools") for _m, b in sent[4:10])
+            and json.dumps([b for _m, b in sent[4:]]) == json.dumps([b for _m, b in json.loads(base)[:7]]),
+            f"retry in progress: 3 requests, the forced final, then attempt 2 as a fresh run ({len(sent)} requests)")
+        lg = row.get("hard_attempts_log") or [{}]
+        chk(status.get("hard") == "ok" and row.get("hard_attempts") == 2 and "hard_ended_by_user" not in row
+            and row.get("hard_score") == row_a.get("hard_score") and len(lg) == 1 and lg[0].get("attempt") == 1 and lg[0].get("ended") == "retry"
+            and isinstance(lg[0].get("s"), (int, float)) and (lg[0].get("fields") or {}).get("hard_ended_by_user") is True
+            and lg[0]["fields"].get("hard_ended_at") == 4 and "hard_score" in lg[0]["fields"]
+            and not [v for v in lg[0]["fields"].values() if isinstance(v, (list, dict))],
+            f"retry in progress: row is attempt 2, attempt 1 in the log: {status} {row.get('hard_attempts')} {lg}")
+        chk([(e["id"], e["op"], e["module"], e["by"]) for e in row.get("run_edits") or []] == [("c1", "retry", "hard", "user")]
+            and row.get("run_edited") is True, f"run_edits: {row.get('run_edits')}")
+        ev = events(jl)
+        tr, pl = [e for e in ev if e["ev"] == "test_retry"], [e for e in ev if e["ev"] == "plan"]
+        et = [e for e in ev if e["ev"] == "end_test"]
+        chk(len(tr) == 1 and tr[0]["id"] == "c1" and tr[0]["module"] == "hard" and tr[0]["attempt"] == 2 and isinstance(tr[0]["prev_s"], float)
+            and [(p["modules"], p["done"], p["reason"], p["id"]) for p in pl] == [(["hard", "hard"], 0, "retry", "c1")]
+            and len(et) == 1 and et[0]["request_n"] == 4 and et[0].get("op") == "retry" and et[0].get("id") == "c1",
+            f"retry in progress: test_retry, plan and end_test events: {tr} {pl} {et}")
+        ms = [e.get("attempt") for e in ev if e["ev"] == "module_start"]
+        rq2 = [e for e in ev if e["ev"] == "request"][4:]
+        sc = [e for e in ev if e["ev"] == "score" and e.get("label") == "hard"]
+        chk(ms == [None, 2] and ends(jl) == [("hard", "retried by user"), ("hard", "ok")] and len(rq2) == 7
+            and all(e.get("attempt") == 2 for e in rq2) and rq2[0]["label"] == "hard turn 1"
+            and [e.get("attempt") for e in sc] == [None] * (len(sc) // 2) + [2] * (len(sc) // 2) and sc, f"retry in progress: attempt 2 stamped, labels restart: {ms} {ends(jl)} "
+            f"{[e['label'] for e in rq2[:2]]} {len(rq2)} {[e.get('attempt') for e in rq2]} {[e.get('attempt') for e in sc]}")
+        hp = os.path.join(d, f"{stamp}_m_16384_hard")
+        chk(all(os.path.exists(hp + x) for x in (".json", ".txt", ".attempt1.json", ".attempt1.txt")), f"hard files of attempt 1 renamed: {sorted(os.listdir(d))}")
+        with open(hp + ".attempt1.json", encoding="utf-8") as f:
+            a1 = json.load(f)
+        with open(hp + ".json", encoding="utf-8") as f:
+            a2 = json.load(f)
+        chk(len(a1.get("turns") or []) < len(a2.get("turns") or []), f"attempt 1's hard file is the shorter run: {len(a1.get('turns') or [])} {len(a2.get('turns') or [])}")
+        # 2) Force end in attempt 1 (a retry read at request 3, .kill while it is in flight): attempt 2 runs normally
+        rid = f"{stamp}_m_r2"
+        jl = new_run(rid)
+        st = {}
+        def kill_in_flight(box):
+            st["box"] = box
+            with open(os.path.join(live, rid + ".kill"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": time.time(), "by": "dashboard", "module": "hard"}) + "\n")
+            t = time.time()
+            while not (box or {}).get("dead") and time.time() - t < 5:
+                time.sleep(0.02)
+        on_send[2], on_send[3] = (lambda box: cmd(rid, "retry", "hard", "c2")), kill_in_flight
+        row, status = run([hard])
+        lg = row.get("hard_attempts_log") or [{}]
+        chk(len(sent) == 10 and status.get("hard") == "ok" and "hard_force_ended" not in row and isinstance(row.get("hard_score"), (int, float))
+            and lg[0].get("ended") == "retry" and (lg[0].get("fields") or {}).get("hard_force_ended") is True
+            and ends(jl) == [("hard", "retried by user"), ("hard", "ok")] and len(events(jl, ("force_end",))) == 1,
+            f"Force end in attempt 1, attempt 2 normal: {len(sent)} requests {status} {lg} {ends(jl)}")
+        # 3) retry of a finished module: runs again after the module in progress
+        rid = f"{stamp}_m_r3"
+        jl = new_run(rid)
+        on_send[3] = lambda box: cmd(rid, "retry", "gen", "c3")
+        row, status = run([("gen", fake("gen")), ("prefill", fake("prefill")), ("cap", fake("cap"))])
+        ev = events(jl)
+        tr, pl = [e for e in ev if e["ev"] == "test_retry"], [e for e in ev if e["ev"] == "plan"]
+        me = [e for e in ev if e["ev"] == "module_end"]
+        lg = row.get("gen_attempts_log") or [{}]
+        chk(mods() == ["gen", "gen", "prefill", "prefill", "gen", "gen", "cap", "cap"] and row.get("gen_attempts") == 2 and row.get("gen_n") == 2
+            and row.get("gen_list") == [1, 2] and lg == [{"attempt": 1, "ended": "finished", "s": me[0]["seconds"], "status": "ok", "error": "",
+                                                          "fields": {"gen_n": 2}}]
+            and all(status.get(m) == "ok" for m in ("gen", "prefill", "cap")),
+            f"retry of a finished module: run again after prefill: {mods()} {row.get('gen_attempts')} {lg} {status}")
+        chk(len(tr) == 1 and tr[0]["attempt"] == 2 and tr[0]["prev_s"] == me[0]["seconds"]
+            and [(p["modules"], p["done"]) for p in pl] == [(["gen", "prefill", "gen", "cap"], 1)],
+            f"retry of a finished module: test_retry and plan: {tr} {pl}")
+        # 4) goto forward (gen in progress -> cap; prefill skipped over stays) and back (cap in progress -> gen, a new attempt)
+        rid = f"{stamp}_m_g1"
+        jl = new_run(rid)
+        on_send[1] = lambda box: cmd(rid, "goto", "cap", "g1")
+        on_send[2] = lambda box: cmd(rid, "goto", "gen", "g2")
+        row, status = run([("gen", fake("gen", 3)), ("prefill", fake("prefill", 3)), ("cap", fake("cap", 3)), ("sqli", fake("sqli", 3))])
+        ev = events(jl)
+        tg, pl = [e for e in ev if e["ev"] == "test_goto"], [e for e in ev if e["ev"] == "plan"]
+        lg = row.get("gen_attempts_log") or [{}]
+        chk(mods() == ["gen", "cap"] + ["gen"] * 3 + ["prefill"] * 3 + ["sqli"] * 3
+            and [(p["modules"], p["done"], p["reason"]) for p in pl] == [(["gen", "cap", "prefill", "sqli"], 0, "goto"),
+                                                                         (["gen", "cap", "gen", "prefill", "sqli"], 1, "goto")],
+            f"goto forward and back: run order and plan events: {mods()} {[(p['modules'], p['done']) for p in pl]}")
+        chk([(e["id"], e["module"], e["attempt"]) for e in tg] == [("g1", "cap", 1), ("g2", "gen", 2)] and tg[0]["prev_s"] is None
+            and isinstance(tg[1]["prev_s"], (int, float)), f"goto: test_goto events: {tg}")
+        chk(status.get("cap") == "skipped by user" and not [k for k in row if k.startswith("cap_")] and status.get("gen") == "ok"
+            and row.get("gen_n") == 3 and "gen_ended_by_user" not in row and lg[0].get("ended") == "goto"
+            and lg[0]["fields"].get("gen_n") == 1 and lg[0]["fields"].get("gen_ended_by_user") is True and lg[0]["fields"].get("gen_ended_at") == 1
+            and ends(jl) == [("gen", "ok"), ("cap", "skipped by user"), ("gen", "ok"), ("prefill", "ok"), ("sqli", "ok")],
+            f"goto: gen ended as End test ends it (kept, then logged), cap stopped as a skip: {status} {lg} {ends(jl)}")
+        # 5) add; refusals: add of a pending module, unknown module, bad JSON, missing fields; blank line skipped; a partial
+        #    last line read once complete
+        rid = f"{stamp}_m_a1"
+        jl = new_run(rid)
+        def lines(box):
+            cmd(rid, "add", "sqli", "a1")
+            cmd(rid, "add", "prefill", "a2")
+            cmd(rid, "retry", "nosuch", "u1")
+            cmd(rid, raw="not json\n\n" + json.dumps({"id": "x1", "op": "add"}) + "\n")
+            cmd(rid, raw=json.dumps({"id": "p1", "t": 1.0, "by": "agent", "op": "add", "module": "cap"}))
+        on_send[1] = lines
+        on_send[2] = lambda box: cmd(rid, raw="\n")
+        table = {m: fake(m) for m in ("gen", "prefill", "sqli", "cap")}
+        row, status = run([("gen", table["gen"]), ("prefill", table["prefill"])], table=table, row={"tests": "gen,prefill"})
+        ev = events(jl)
+        rf = [(e["id"], e["op"], e["module"], e["reason"]) for e in ev if e.get("kind") == "cmd_refused"]
+        chk(rf == [("a2", "add", "prefill", "already pending"), ("u1", "retry", "nosuch", "unknown module"),
+                   ("", "", "", "not a JSON object"), ("x1", "add", "", "missing t, by, module")], f"refusals: {rf}")
+        chk([e["id"] for e in ev if e["ev"] == "test_added"] == ["a1", "p1"] and mods() == ["gen", "gen", "prefill", "prefill", "sqli", "sqli", "cap", "cap"]
+            and [p["modules"] for p in ev if p["ev"] == "plan"][-1] == ["gen", "prefill", "sqli", "cap"]
+            and row.get("tests") == "gen,prefill,sqli,cap" and status.get("sqli") == status.get("cap") == "ok"
+            and [(e["id"], e["by"]) for e in row.get("run_edits") or []] == [("a1", "user"), ("p1", "agent")],
+            f"add: appended, in tests and run_edits: {mods()} {row.get('tests')} {row.get('run_edits')}")
+        cmd(rid, "add", "gen", "f1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            _cmd_finish()
+        rf = [(e["id"], e["reason"]) for e in events(jl) if e.get("kind") == "cmd_refused"]
+        chk(rf[-1:] == [("f1", "run finishing")] and not os.path.exists(os.path.join(live, rid + ".cmd.jsonl")),
+            f"a command at run end: refused, the file deleted: {rf}")
+        # 6) a fork run refuses every command
+        jl = new_run(f"{stamp}_m_f1")
+        _cmd_begin([("gen", fake("gen"))], None, {}, {}, None)
+        FORK = object()
+        _cmd_apply({"id": "k1", "t": 1.0, "by": "user", "op": "add", "module": "gen"})
+        FORK = None
+        rf = [(e["id"], e["reason"]) for e in events(jl) if e.get("kind") == "cmd_refused"]
+        chk(rf == [("k1", "fork replay")], f"fork run: refused: {rf}")
+        # 7) fingerprints: no run-edit code in any module's, and the same values after the runs above
+        own = (run_modules, _cmd_apply, _cmd_poll, _cmd_attempt_start, _cmd_attempt_end, _endtest_decide, _endtest_skip, _signals)
+        chk({m: module_fp(m, cfg) for m in MODULES} == fps0 and not any(o in _fp_objects(m) for m in MODULES for o in own),
+            "module fingerprints unchanged")
+        # 8) whole runs through run_one (server start, hardware probes and the module table stubbed: no scan, scanplus or
+        #    juiceshop module ever starts, no port is bound)
+        cfg1 = json.load(open(os.path.join(HERE, "models.example.json"), encoding="utf-8"))
+        mname = next(iter(cfg1["models"]))
+        mpath = os.path.join(d, "m.gguf")
+        open(mpath, "w").close()
+        mc1 = dict(cfg1["models"][mname], path=mpath)
+        class _P:
+            def poll(self):
+                return None
+        tbl, hooks = {}, {}
+        def table_of(cfg_, ctx, guard, stamp_, name, rep, store):
+            t = {m: fake(m) for m in MODULES}       # scan, scanplus, juiceshop: stand-ins that only chat
+            t.update(tools=test_tools, hard=lambda: test_hard(ctx, guard, stamp_, name, rep, max_turns=4))
+            t.update(tbl)
+            return t
+        def stop_stub(proc, log):
+            if "stop" in hooks:
+                hooks.pop("stop")()
+        g.update(port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                 top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                 wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=stop_stub, _module_table=table_of, RECORD=True)
+        rid_of = lambda st, rep=1: f"{st}_{mname}_4096" + (f"_r{rep}" if rep > 1 else "")
+        def whole(st, tests, rep=1):
+            del sent[:]
+            with contextlib.redirect_stdout(io.StringIO()):
+                row = run_one(cfg1, mname, mc1, 4096, st, list(tests), rep)
+            return row, os.path.join(d, row["live_file"])
+        refused = lambda jl: [(e["id"], e["op"], e["module"], e["reason"]) for e in events(jl) if e.get("kind") == "cmd_refused"]
+        tot_ok = lambda row: all(row.get(k) == sum(row.get(f"{m}_{k}") or 0 for m in MODULES)
+                                 for k in ("final_forced", "final_missed", "final_unrecovered", "continuations"))
+        # 8a) cap errors in attempt 1, a retry (read while gen runs) passes: no error left on the row; hard retried after it
+        #     finished: the totals count its last attempt only (e)
+        st8 = "20260102-000001"
+        calls = []
+        def cap_flaky():
+            calls.append(1)
+            chat([{"role": "user", "content": f"cap {len(calls)}"}], 50)
+            if len(calls) == 1:
+                raise RuntimeError("cap boom")
+            return {"cap_score": 5}
+        def gen_cmds():
+            cmd(rid_of(st8), "retry", "cap", "e1")
+            cmd(rid_of(st8), "retry", "hard", "e2")
+            return fake("gen")()
+        tbl.update(cap=cap_flaky, gen=gen_cmds)
+        row, jl = whole(st8, ["cap", "hard", "gen"])
+        lg = row.get("cap_attempts_log") or [{}]
+        re_ = [e["status"] for e in events(jl, ("run_end",))]
+        chk(row.get("error") == "" and row["module_status"].get("cap") == "ok" and row.get("cap_score") == 5 and row.get("cap_attempts") == 2
+            and re_ == ["ok"] and lg[0].get("status") == "error: cap boom" and "cap boom" in (lg[0].get("error") or ""),
+            f"errored attempt then a passing retry: no error on the row, the log holds it: {row.get('error')!r} {row['module_status']} {re_} {lg}")
+        hl = row.get("hard_attempts_log") or [{}]
+        chk(row.get("hard_attempts") == 2 and row.get("final_forced") == row.get("hard_final_forced") == 1
+            and (hl[0].get("fields") or {}).get("hard_final_forced") == 1 and tot_ok(row),
+            f"totals describe last attempts: {[(k, row.get(k)) for k in row if 'final_' in k or 'continuations' in k]}")
+        # 8b) retry of tools in progress (read before request 4): tools_lenient describes attempt 2 (no right call there)
+        tbl.clear()
+        st8 = "20260102-000002"
+        on_send[3] = lambda box: cmd(rid_of(st8), "retry", "tools", "t1")
+        row, jl = whole(st8, ["tools"])
+        lg = row.get("tools_attempts_log") or [{}]
+        chk(row.get("tools_attempts") == 2 and row.get("tools_ok") == 0 and row.get("tools_lenient") == 0 and "lenient_error" not in row
+            and (lg[0].get("fields") or {}).get("tools_ok") == 3 and row["module_status"].get("tools") == "ok",
+            f"retry of tools in progress: lenient of attempt 2: {row.get('tools_ok')} {row.get('tools_lenient')} {row.get('lenient_error')} {lg}")
+        # 8c) --repeat 2: a command in repeat 2 acts there; one written to repeat 1's file then is never read
+        st8 = "20260102-000003"
+        row1, jl1 = whole(st8, ["gen", "cap"], 1)
+        def rep2(box):
+            cmd(rid_of(st8, 2), "retry", "gen", "r2")
+            cmd(rid_of(st8, 1), "add", "sqli", "r1")
+        on_send[1] = rep2
+        row2, jl2 = whole(st8, ["gen", "cap"], 2)
+        chk("run_edits" not in row1 and row2.get("gen_attempts") == 2 and [e["id"] for e in row2.get("run_edits") or []] == ["r2"]
+            and "sqli" not in row2.get("tests", "") and not os.path.exists(os.path.join(live, rid_of(st8, 2) + ".cmd.jsonl"))
+            and [e["id"] for e in events(jl2, ("test_retry",))] == ["r2"] and not refused(jl2),
+            f"--repeat 2: the command acts in its repeat only: {row2.get('run_edits')} {row2.get('tests')} {refused(jl2)}")
+        # 8d) an .endtest written for attempt 1 (its t before attempt 2 started) ends nothing in attempt 2; a fresh one does
+        st8 = "20260102-000004"
+        row0, _jl = whole(st8, ["hard"])
+        n_hard = len(sent)
+        st8, t1 = "20260102-000005", {}
+        def endtest_file(t):
+            with open(os.path.join(live, rid_of(st8) + ".endtest"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": t, "by": "dashboard", "module": "hard"}) + "\n")
+        on_send[1] = lambda box: t1.update(t=time.time())
+        on_send[2] = lambda box: cmd(rid_of(st8), "retry", "hard", "h1")
+        on_send[4] = lambda box: endtest_file(t1["t"])      # attempt 2's first request
+        row, jl = whole(st8, ["hard"])
+        chk(len(sent) == 3 + n_hard and "hard_ended_by_user" not in row and row.get("hard_attempts") == 2
+            and len(events(jl, ("end_test",))) == 1 and not os.path.exists(os.path.join(live, rid_of(st8) + ".endtest")),
+            f"stale .endtest from attempt 1: deleted, attempt 2 runs in full: {len(sent)} vs 3 + {n_hard} {len(events(jl, ('end_test',)))}")
+        st8 = "20260102-000006"
+        on_send[2] = lambda box: cmd(rid_of(st8), "retry", "hard", "h2")
+        on_send[4] = lambda box: endtest_file(time.time())
+        row, jl = whole(st8, ["hard"])
+        chk(row.get("hard_ended_by_user") is True and len(events(jl, ("end_test",))) == 2,
+            f"a fresh .endtest in attempt 2 ends it: {row.get('hard_ended_by_user')} {len(sent)}")
+        # 8e) run edges: a stale command file is deleted before run_start; a command left at run end is refused before
+        #     run_end; the delete is retried while the file is open elsewhere
+        st8 = "20260102-000007"
+        cmd(rid_of(st8), "add", "cap", "s1")
+        held = {}
+        def at_stop():
+            cmd(rid_of(st8), "add", "cap", "f1")
+            held["f"] = open(os.path.join(live, rid_of(st8) + ".cmd.jsonl"), "rb")
+            threading.Timer(0.15, held["f"].close).start()     # the first delete fails, a retry 0.2 s later succeeds
+        hooks["stop"] = at_stop
+        row, jl = whole(st8, ["gen"])
+        ev = events(jl)
+        ix = [i for i, e in enumerate(ev) if e.get("kind") == "cmd_refused" or e["ev"] == "run_end"]
+        chk(refused(jl) == [("f1", "add", "cap", "run finishing")] and [ev[i]["ev"] for i in ix] == ["problem", "run_end"]
+            and "run_edits" not in row and not os.path.exists(os.path.join(live, rid_of(st8) + ".cmd.jsonl")),
+            f"run edges: stale file gone, a late command refused before run_end, file deleted though held: {refused(jl)} {[ev[i]['ev'] for i in ix]}")
+        _cmd_drop(os.path.join(live, "absent.cmd.jsonl"))
+        # 8f) validation: by and t; a partial last line read once while its length is unchanged; past 64 KB one refusal
+        st8 = "20260102-000008"
+        reads, cr0 = [], _cmd_read
+        def counted(final=False):
+            reads.append(1)
+            return cr0(final)
+        g["_cmd_read"] = counted
+        def gen_bad():
+            p = os.path.join(live, rid_of(st8) + ".cmd.jsonl")
+            cmd(rid_of(st8), "add", "cap", "b1", by="robot")
+            cmd(rid_of(st8), raw=json.dumps({"id": "b2", "t": "now", "by": "user", "op": "add", "module": "cap"}) + "\n")
+            cmd(rid_of(st8), raw=json.dumps({"id": "b3", "t": True, "by": "agent", "op": "add", "module": "cap"}) + "\n")
+            cmd(rid_of(st8), raw=json.dumps({"id": "p1", "t": 1.0, "by": "user", "op": "add", "module": "cap"}))
+            chat([{"role": "user", "content": "gen 0"}], 50)
+            n0 = len(reads)
+            for i in range(3):
+                chat([{"role": "user", "content": f"gen {i + 1}"}], 50)
+            hooks["partial"] = len(reads) - n0
+            cmd(rid_of(st8), raw="\n")
+            chat([{"role": "user", "content": "gen 4"}], 50)
+            cmd(rid_of(st8), raw=" " * (CMD_MAX_BYTES - os.path.getsize(p) - 2) + "\n" + json.dumps(
+                {"id": "x1", "t": 1.0, "by": "user", "op": "add", "module": "sqli"}) + "\n")
+            chat([{"role": "user", "content": "gen 5"}], 50)
+            cmd(rid_of(st8), "add", "xss", "x2")
+            chat([{"role": "user", "content": "gen 6"}], 50)
+            return {"gen_n": 1}
+        tbl.update(gen=gen_bad)
+        try:
+            row, jl = whole(st8, ["gen"])
+        finally:
+            g["_cmd_read"] = cr0
+        chk(refused(jl) == [("b1", "add", "cap", "by must be user or agent"), ("b2", "add", "cap", "t must be a number"),
+                            ("b3", "add", "cap", "t must be a number"), ("", "", "", "command file too large")]
+            and [e["id"] for e in row.get("run_edits") or []] == ["p1"] and row.get("tests") == "gen,cap" and hooks.get("partial") == 0,
+            f"validation, partial line, 64 KB: {refused(jl)} {row.get('run_edits')} {row.get('tests')} partial reads {hooks.get('partial')}")
+        # 8g) juiceshop with no target: add and goto refused at acceptance; with a target, added and run (a stand-in)
+        st8 = "20260102-000009"
+        def gen_js():
+            cmd(rid_of(st8), "add", "juiceshop", "j1")
+            cmd(rid_of(st8), "goto", "juiceshop", "j2")
+            return fake("gen")()
+        tbl.clear()
+        tbl.update(gen=gen_js)
+        row, jl = whole(st8, ["gen"])
+        chk(refused(jl) == [("j1", "add", "juiceshop", "needs a target"), ("j2", "goto", "juiceshop", "needs a target")]
+            and "juiceshop" not in row.get("tests", "") and "run_edits" not in row, f"juiceshop with no target: {refused(jl)} {row.get('tests')}")
+        st8 = "20260102-000010"
+        g["JUICE_TARGET"] = "http://127.0.0.1:3000"
+        try:
+            row, jl = whole(st8, ["gen"])
+        finally:
+            g["JUICE_TARGET"] = orig["JUICE_TARGET"]
+        chk(not refused(jl) and row.get("tests") == "gen,juiceshop" and row["module_status"].get("juiceshop") == "ok"
+            and "juiceshop" in [m for m, _b in sent], f"juiceshop with a target: added and run: {refused(jl)} {row.get('tests')} {row['module_status']}")
+        tbl.clear()
+        # 8h) a run with no command: requests, row and recording as on develop (_RUNEDIT_BASE), each in its own process,
+        #     every time field removed at every level
+        base_dir = os.path.join(d, "dev")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", _RUNEDIT_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(base_dir)
+        except Exception as e:
+            base_dir = None
+            print(f"  (run edits: develop comparison skipped: no git archive of {_RUNEDIT_BASE}: {e})")
+        if base_dir:
+            def untime(v):
+                if isinstance(v, dict):
+                    return {k: untime(x) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s")}
+                if isinstance(v, list):
+                    return [untime(x) for x in v]
+                return v
+            outs, tdir = [], os.path.join(d, "cmp")
+            for src_dir in (base_dir, HERE):
+                shutil.rmtree(tdir, ignore_errors=True)
+                p = subprocess.run([sys.executable, "-c", _RUNEDIT_DEV_SCRIPT, src_dir, tdir], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(untime(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            o0, o1 = outs
+            chk("error" not in o0 and "error" not in o1, f"develop comparison script: {o0.get('error')} {o1.get('error')}")
+            chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "no command: request bodies identical to develop")
+            chk(o0.get("row") and o0.get("row") == o1.get("row"),
+                f"no command: row identical to develop: {sorted(k for k in set(o0.get('row') or {}) | set(o1.get('row') or {}) if (o0.get('row') or {}).get(k) != (o1.get('row') or {}).get(k))}")
+            e0, e1 = o0.get("events") or [], o1.get("events") or []
+            chk(e0 and e0 == e1, f"no command: recording identical to develop: {len(e0)} {len(e1)} {[(x, y) for x, y in zip(e0, e1) if x != y][:1]}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, SAMPLING_SEED, REC, RESULTS, SEND_REASONING, _http_once, HOLD_MAX_S, HOLD_POLL_S,
+         FORK, KEYS.module, KEYS.source) = saved
+        g.update(orig)
+        _hold_start(None)
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
 def selftest_hold():
     """Hold between requests (<RESULTS>/live/<id>.hold): a held hard run waits before its next request, records hold and
     release, sends the same bodies and leaves the held time out of its seconds; maximum hold, other modules and paths,
@@ -5995,6 +6864,9 @@ def run_selftests(which):
         f = selftest_endtest()
         print(f"end test and force end (live/<id>.endtest, .kill): {'ok' if not f else 'FAILED'}")
         bad += [f"endtest: {x}" for x in f]
+        f = selftest_runedit()
+        print(f"run edits: retry, goto, add (live/<id>.cmd.jsonl): {'ok' if not f else 'FAILED'}")
+        bad += [f"runedit: {x}" for x in f]
         f = selftest_fork()
         print(f"fork a run from its recording (--fork-from): {'ok' if not f else 'FAILED'}")
         bad += [f"fork: {x}" for x in f]
@@ -6088,6 +6960,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         row["live_file"] = rel
         if FORK is not None:
             REC = FORK.wrap(REC)
+        _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep),
@@ -6107,6 +6980,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     finally:
         if rec_status == "ok" and row.get("error"):
             rec_status = "error"
+        _cmd_finish()           # run edits: unread commands refused, the command file deleted
         REC.run_end(rec_status)
         REC = recorder.NullRecorder()
         _hold_end()
@@ -6117,6 +6991,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
         if {"skipped by user", "force-ended by user"} & set(status.values()):    # keep skipped and force-ended modules out of the result tables
             row["tests"] = ",".join(m for m in tests if status[m] not in ("skipped by user", "force-ended by user")) or "none"
+        _cmd_row_end(row, status, tests)    # run edits: modules a command added stay in the tests string
 
 def module_plan(name, cfg):
     """(total, unit, bounded) a module will do, for the live progress tiles; bounded False = total is only a turn cap."""
@@ -6142,14 +7017,22 @@ def plans_of(tests, cfg):
             pass
     return {m: p for m, p in out.items() if p}
 
-def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=lambda sname: None):
+def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=lambda sname: None, table=None, fp=None):
     """Run the module functions in order, filling row/status/errs.  A module skipped by the user (SkipModule)
-    leaves its fields blank, sets no error, and the next module runs.  after(name) False stops the loop."""
+    leaves its fields blank, sets no error, and the next module runs.  after(name) False stops the loop.
+    The order can change while the run goes (run edits, _cmd_apply): table names the modules a command may add (name ->
+    function), fp(name) their fingerprint."""
     for k in ("forced", "missed", "unrecovered"):
         row.setdefault(f"final_{k}", 0)     # run totals, always on the row
-    for sname, fn in steps:
+    _cmd_begin(steps, table, row, status, fp, errs)
+    while True:
+        nxt = _cmd_next()
+        if nxt is None:
+            break
+        sname, fn, att = nxt
         t_mod = time.time()
         hsnap = _hold_snap()
+        _cmd_attempt_start(sname, att, row, status, store, t_mod, hsnap)
         reask0 = FINAL_REASK_N.get(sname, 0)
         cont0 = CONTINUE_N.get(sname, 0)
         fsnap = _final_snap(sname)
@@ -6158,7 +7041,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             pl = plan(sname)
         except Exception:
             pl = None
-        REC.module_start(sname, *(pl or ()))
+        REC.module_start(sname, *(pl or ()), **({"attempt": att} if att >= 2 else {}))
+        res = None
         try:
             R.module(sname)
             res = fn()
@@ -6199,6 +7083,9 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 if sname == "hard":     # its per-run file says "skipped": mark it force-ended
                     _hard_file_force_ended(t_mod)
                 note(f"{sname}: force-ended by user after {viz.mmss(time.time() - t_mod)}")
+            elif _cmd_ends(sname):          # a retry or goto stopped a module End test cannot end: no result, as a skip
+                status[sname] = "skipped by user"
+                note(f"{sname}: ended for a {_cmd_ends(sname)['op']} after {viz.mmss(time.time() - t_mod)}")
             else:
                 status[sname] = "skipped by user"
                 REC.problem("skip", "skipped by user")
@@ -6214,7 +7101,11 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 row[f"final_{k}"] = (row.get(f"final_{k}") or 0) + fd[k]
             if CONTINUE_N.get(sname, 0) > cont0:     # the run total counts a module that failed or was skipped too
                 row["continuations"] = (row.get("continuations") or 0) + CONTINUE_N[sname] - cont0
-            REC.module_end(sname, status.get(sname, ""), headline(sname, row) if status.get(sname) == "ok" else "", max(0.0, time.time() - t_mod - _hold_since(sname, hsnap)))
+            sec = max(0.0, time.time() - t_mod - _hold_since(sname, hsnap))
+            tot = {f"final_{k}": fd[k] for k in ("forced", "missed", "unrecovered")}
+            tot["continuations"] = CONTINUE_N.get(sname, 0) - cont0
+            end_st = _cmd_attempt_end(sname, row, status, res, sec, tot)     # an attempt ended for a retry: its result to the log
+            REC.module_end(sname, end_st or status.get(sname, ""), headline(sname, row) if not end_st and status.get(sname) == "ok" else "", sec)
             KEYS.end()
             _sig_module_end(sname)
         if not after(sname):
@@ -6334,10 +7225,12 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
                 errs.append(f"server died during {sname}")
                 return False
             return True
-        run_modules(steps, row, status, store, errs, after, lambda n: module_plan(n, cfg))
+        run_modules(steps, row, status, store, errs, after, lambda n: module_plan(n, cfg), table=table,
+                    fp=lambda n: module_fp(n, cfg, guard))
         if store:
             with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
                 json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)
+        _cmd_sast_attempts(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), name, ctx)
         row["vram_peak_mib"] = peak[0]
         row["free_ram_end_gb"] = free_ram_gb()
         row["error"] = "; ".join(errs)
@@ -6404,10 +7297,12 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
                 status[m] = REMOTE_SKIP[m]
                 note(f"{m}: {REMOTE_SKIP[m]}")
         steps = [(m, table[m]) for m in tests if m not in REMOTE_SKIP]
-        run_modules(steps, row, status, store, errs, plan=lambda n: module_plan(n, cfg))
+        run_modules(steps, row, status, store, errs, plan=lambda n: module_plan(n, cfg),
+                    table={m: f for m, f in table.items() if m not in REMOTE_SKIP}, fp=lambda n: module_fp(n, cfg, guard))
         if store:
             with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
                 json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)
+        _cmd_sast_attempts(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), name, ctx)
         row["error"] = "; ".join(errs)
     except KeyboardInterrupt:
         announce_cancel()
