@@ -20,6 +20,12 @@ Plan: `docs/architecture.md` (proposed by the dashboard session on 2026-12-01; a
 
 **Related.** "Evaluate other agent harnesses" below needs the same separation: a recording proxy and scorers that do not care who drives the model are engine parts with a contract, not dashboard features.
 
+## Saved system prompts as named versions (noted 2026-12-01, not started)
+
+Save edited system prompts under a name with numbered versions; load them in the Live monitor's fork editor, manage them on a Prompts page, later launch a run with one. The user chose the scope on 2026-12-01 and asked for the plan to be logged, not built.
+
+Plan: [`plans/saved-prompts.md`](plans/saved-prompts.md) (the `plans/` folder is on this PC only; it is not tracked by git). Owner: the dashboard session.
+
 ## Evaluate other agent harnesses (noted 2026-11-30, not started)
 
 **Goal.** Run a third-party agent harness (a coding or security agent set up in a sandbox) against our inference endpoint and see how it performs, with the same visibility we have for our own test loops.
