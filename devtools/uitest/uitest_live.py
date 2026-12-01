@@ -74,8 +74,8 @@ def retry_rec(res):
     now = time.time()      # an old-style recording (no attempt, no plan) and a fork replay
     write(res, OLD, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "eps", "ctx": 4096, "stamp": "s5", "tests": ["gen"], "plans": {"gen": [5, "cases", True]}},
                      {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
-    write(res, FORK, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "zeta", "ctx": 4096, "stamp": "s6", "tests": ["gen"], "plans": {"gen": [5, "cases", True]},
-                       "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
+    write(res, FORK, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "zeta", "ctx": 4096, "stamp": "s6", "tests": ["alpha"], "plans": {"alpha": [5, "turns", False]},
+                       "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "alpha", "total": 5, "unit": "turns", "bounded": False}] + turn(1, "alpha", "alpha q01", now - 8, dt=0.2, system="You are the alpha agent."))
 
 
 def write(res, name, evs, mode="w"):
@@ -406,10 +406,10 @@ def main():
         ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.pipeline .chip').length === 2") and ev(Q(".rc-strip") + ".hidden") is True and ev("document.querySelectorAll('.tile-act:not([hidden])').length") == 0, "finished run: run controls and per-test buttons are hidden")
         ok(goto(base2 + f"/#tab=live&lf={FORK}", "document.querySelectorAll('.pipeline .chip').length === 1") and until("document.querySelector('.rc-hint') && /fork/.test(document.querySelector('.rc-hint').textContent)", 10)
            and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
-        srv2.shutdown(); srv2.server_close()
+        ok(until("document.querySelector('.col-main .sys-editor .fork-why') && /itself a fork replay/.test(document.querySelector('.col-main .sys-editor .fork-why').textContent)", 10), "fork replay: the editor says it is a fork replay")
 
         # ---------------- continued replies
-        ok(goto(base + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
         fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
         ok(sorted(fl) == ["Continuation dropped: no overlap", "Reply cut off: continuing (2)"], f"continue: both events render as feed lines: {fl}")
         ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1, "continue: the continue events are not problems (one problem row)")
@@ -418,7 +418,20 @@ def main():
         ok(tags == [["alpha q02", False], ["alpha q01 continue 2", True], ["alpha q01", False]], f"continue: only the continued request has the continued tag: {tags}")
         ok(ev("(() => { const e = [...document.querySelectorAll('.tiles .stat')].find((x) => /requests/.test(x.textContent)); return e ? e.querySelector('.v').textContent : ''; })()").startswith("2 "), "continue: the requests tile counts turns")
         forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
-        ok(forks == [["Fork from turn 2", True, "Forks are not available after a continued reply"], ["Fork from turn 1", False, ""]], f"continue: fork disabled after a continued reply: {forks}")
+        ok(forks[0][:2] == ["Fork from turn 2", True] and forks[0][2].startswith("Forking is not available from this turn") and forks[1] == ["Fork from turn 1", True, "Change the prompt text first."], f"continue: fork disabled after a continued reply, tooltip kept: {forks}")
+        WHY = "(n) => [...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn ' + n)).querySelector('.fork-why')"
+        wt = lambda n: ev(f"(({WHY})({n})).textContent")
+        ok("a fork cannot replay that yet" in wt(2) and "The last turn you can fork from here is turn 1." in wt(2) and ev(f"(({WHY})(2)).getAttribute('role')") == "status" and ev(f"(({WHY})(2)).hidden") is False, f"continue: visible reason and last forkable turn: {wt(2)!r}")
+        ok(wt(1) == "Change the prompt text first.", f"continue: unchanged prompt reason before editing: {wt(1)!r}")
+        TA = "(n) => [...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn ' + n)).querySelector('textarea')"
+        ev(f"(() => {{ const t = ({TA})(1); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({WHY})(1)).hidden") is True and ev(f"(({WHY})(1)).textContent") == "" and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 1').disabled") is False, "continue: reason disappears and Fork enables after an edit")
+        ev(f"(() => {{ const t = ({TA})(1); t.value = 'x'.repeat(20001); t.dispatchEvent(new Event('input')); }})()")
+        ok("too long (20,001 of 20,000" in wt(1), f"continue: too-long reason: {wt(1)!r}")
+        ev(f"(() => {{ const t = ({TA})(2); t.value += ' more'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({TA})(2)).readOnly") is False and ev(f"(({TA})(2)).disabled") is False and ev("[...document.querySelectorAll('.col-main .sys-editor')].filter((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Copy')).length") == 2 and "a fork cannot replay" in wt(2), "continue: disabled Fork keeps an editable textarea and a Copy button")
+
+        srv2.shutdown(); srv2.server_close()
 
         # ---------------- reasoning blocks expand in full
         ok(goto(base + f"/#tab=live&lf={RSN}", "document.querySelectorAll('.col-main .card').length === 2"), "reasoning: page loads with two request cards")

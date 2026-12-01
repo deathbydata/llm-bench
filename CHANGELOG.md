@@ -38,6 +38,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Fixed
 
+- Live monitor: the fork editor says in plain words under the Fork button why Fork is unavailable (no control, fork replay, turn after a continued reply with the last forkable turn, unchanged, empty or too long prompt), and has a Copy button.
 - Dashboard: slow Model performance, Leaderboard and Launch data are cached, including while a run is recording
 - Live monitor and Inspector: a reasoning block now expands in full ("Show all (N characters)", kept open across refreshes) instead of cutting after a few lines; reasoning stored at the 20,000-character recorder cap says so.
 
