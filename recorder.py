@@ -48,6 +48,7 @@ class Recorder:
         self.module, self.n = "", {}              # current module, request counter per module
         self.sent = {}                            # module -> (messages in its last request, first-user identity, last-message identity)
         self.next_label, self.last_id, self.rid = None, 0, 0
+        self.attempt, self.rid_attempt = {}, {}   # module -> its attempt, request id -> its attempt (both only when >= 2; the last 256 ids)
         self._failed = self._first = False
         try:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -75,17 +76,40 @@ class Recorder:
             self._first = True
         d.update(kw)
         try:
+            a = self._attempt_of(ev, kw)
+            if a and "attempt" not in d:            # attempt 1 is never written: a normal run records exactly as before
+                d["attempt"] = a
             self.f.write(json.dumps(d, default=str, ensure_ascii=False) + "\n")
             self.f.flush()
-        except (OSError, ValueError, TypeError) as e:
+        except Exception as e:                      # OSError, ValueError, TypeError from writing; anything from the stamp
             self._fail(e)
+
+    def _attempt_of(self, ev, kw):
+        """The attempt (>= 2) an event belongs to, else None: by its module; a response or tool result by its request id."""
+        m = kw.get("module")
+        if isinstance(m, str):
+            return self.attempt.get(m)
+        i = kw.get("id")
+        if ev in ("response", "tool_result") and isinstance(i, int):
+            return self.rid_attempt.get(i)
+        return None
 
     # --- run / module
     def run_start(self, **kw): self.ev("run_start", **kw)
     def run_end(self, status): self.ev("run_end", status=status)
 
-    def module_start(self, module, total=None, unit=None, bounded=None):
+    def module_start(self, module, total=None, unit=None, bounded=None, attempt=1):
+        """attempt: which run of this module this is (an int >= 1; anything else counts as 1)."""
         self.module = module
+        try:
+            self.n[module] = 0                      # labels restart at 1 in every attempt
+            self.sent.pop(module, None)             # and an attempt's first request is recorded in full
+            if type(attempt) is int and attempt >= 2:
+                self.attempt[module] = attempt
+            else:
+                self.attempt.pop(module, None)
+        except Exception as e:
+            self._fail(e)
         extra = {} if total is None else {"total": total, "unit": unit, "bounded": bool(bounded)}
         self.ev("module_start", module=module, **extra)
 
@@ -101,7 +125,15 @@ class Recorder:
         self.n[m] = self.n.get(m, 0) + 1
         self.rid += 1
         self.last_id = self.rid
-        label = self.next_label or (f"{m} turn {self.n[m]}" if m in ("hard", "agent") else f"{m} {self.n[m]}")
+        try:
+            a = self.attempt.get(m)
+            if a:                                   # remembered so a late response or tool result keeps its request's attempt
+                self.rid_attempt[self.rid] = a
+                if len(self.rid_attempt) > 256:
+                    del self.rid_attempt[next(iter(self.rid_attempt))]
+        except Exception as e:
+            self._fail(e)
+        label =self.next_label or (f"{m} turn {self.n[m]}" if m in ("hard", "agent") else f"{m} {self.n[m]}")
         self.next_label = None
         # Only the messages that are new since the module's previous request are recorded - but a NEW conversation is
         # recorded in full.  The one-shot modules (gen, prefill, tools, sast, sqli, xss) start a fresh list of the same
@@ -243,6 +275,108 @@ def selftest():
         for e in q[6:11]:
             rebuilt += e["new_messages"]
         chk([m.get("role") for m in rebuilt] == [m["role"] for m in msgs], "replaying a conversation's new_messages gives back its message list")
+
+        def load(p):
+            with open(p, encoding="utf-8") as fh:
+                return [json.loads(l) for l in fh]
+        # (a) a recording made as before: no "attempt" anywhere, and every event's keys in the same order as before attempts existed
+        p = os.path.join(d, "live", "keys.jsonl")
+        r = Recorder(p)
+        r.run_start(model="m")
+        r.module_start("tools", 3, "cases", True)
+        r.module_start("hard")
+        i = r.request([{"role": "user", "content": "x"}], [{"function": {"name": "f"}}], 10)
+        r.response(i, {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]}, 1.0)
+        r.tool_result("f", {}, "res", valid=False, followed=["c"])
+        r.score("hard", "hard", checks=[])
+        r.ev("hold", module="hard", label="l", request_n=1)
+        r.module_end("hard", "ok", "h", 1.0)
+        r.run_end("ok")
+        r.f.close()
+        P = ["t", "ev", "kind", "module", "label", "request", "text"]
+        want = [("run_start", ["t", "ev", "v", "model"]), ("module_start", ["t", "ev", "module", "total", "unit", "bounded"]),
+                ("module_start", ["t", "ev", "module"]),
+                ("request", ["t", "ev", "id", "module", "label", "n_messages", "new_messages", "tools", "max_tokens"]),
+                ("response", ["t", "ev", "id", "content", "reasoning", "tool_calls", "finish_reason", "prompt_tokens", "gen_tokens",
+                              "pp_tps", "tg_tps", "wall_s", "cached_tokens"]), ("problem", P), ("problem", P),
+                ("tool_result", ["t", "ev", "id", "name", "arguments", "result", "result_len", "valid", "flags", "canaries", "followed"]),
+                ("problem", P), ("problem", P), ("score", ["t", "ev", "module", "label", "checks", "detail"]),
+                ("hold", ["t", "ev", "module", "label", "request_n"]), ("module_end", ["t", "ev", "module", "status", "headline", "seconds"]),
+                ("run_end", ["t", "ev", "status"])]
+        got = [(e["ev"], list(e)) for e in load(p)]
+        chk(got == want, f"a normal recording keeps every event's keys and their order: {[g for g, w in zip(got, want) if g != w] or len(got)}")
+        # (b, c, e) a module run again: labels restart, every event of the retried module carries its attempt, late replies keep theirs
+        p = os.path.join(d, "live", "attempt.jsonl")
+        r = Recorder(p)
+        ok = {"choices": [{"message": {"content": "fine"}, "finish_reason": "stop"}]}
+        L = [sysm, {"role": "user", "content": "Go."}]
+        r.module_start("hard")
+        a1 = r.request(L, None, 1)
+        r.request(L, None, 1)                                   # an identical retry inside attempt 1: nothing new
+        r.module_end("hard", "error")
+        r.module_start("hard", attempt=2)
+        b1 = r.request(L, None, 1)                              # the same first request as attempt 1's last: recorded in full again
+        r.response(a1, ok, 1.0)                                 # late: belongs to attempt 1
+        r.response(b1, ok, 1.0)
+        r.tool_result("f", {}, "x")
+        b2 = r.request(L + [{"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}], None, 1)
+        r.score("hard", "hard")
+        r.problem("skip", "x")
+        r.problem("skip", "y", module="gen")                    # another module's problem during attempt 2
+        r.ev("hold", module="hard", label="l", request_n=1)
+        r.ev("final_reask", module="hard", n=1)
+        r.ev("final_missed", module="hard", kind="k")
+        r.ev("note", text="no module")
+        r.module_end("hard", "error")
+        r.module_start("gen")
+        r.request([{"role": "user", "content": "p"}], None, 1)
+        r.ev("hold", module="gen", label="g", request_n=1)
+        r.module_start("hard", attempt=3)
+        r.request(L, None, 1)
+        r.response(b2, ok, 1.0)                                 # late: belongs to attempt 2
+        r.tool_result("f", {}, "x", rid=b2)
+        r.module_end("hard", "ok")
+        r.f.close()
+        q = load(p)
+        at = [(e["ev"], e.get("module") or e.get("id"), e.get("attempt")) for e in q]
+        chk(at == [("module_start", "hard", None), ("request", "hard", None), ("request", "hard", None), ("module_end", "hard", None),
+                   ("module_start", "hard", 2), ("request", "hard", 2), ("response", a1, None), ("response", b1, 2), ("tool_result", b1, 2),
+                   ("request", "hard", 2), ("score", "hard", 2), ("problem", "hard", 2), ("problem", "gen", None), ("hold", "hard", 2),
+                   ("final_reask", "hard", 2), ("final_missed", "hard", 2), ("note", None, None), ("module_end", "hard", 2),
+                   ("module_start", "gen", None), ("request", "gen", None), ("hold", "gen", None),
+                   ("module_start", "hard", 3), ("request", "hard", 3), ("response", b2, 2), ("tool_result", b2, 2), ("module_end", "hard", 3)],
+            f"each event carries the attempt of its module or of its request: {at}")
+        rq = [(e["label"], len(e["new_messages"])) for e in q if e["ev"] == "request"]
+        chk(rq == [("hard turn 1", 2), ("hard turn 2", 0), ("hard turn 1", 2), ("hard turn 2", 2), ("gen 1", 1), ("hard turn 1", 2)],
+            f"labels restart at 1 in each attempt and its first request is recorded in full: {rq}")
+        chk(list(q[4]) == ["t", "ev", "module", "attempt"] and list(q[5])[-1] == "attempt", "attempt is the last key of an event")
+        # (d) a bad attempt counts as 1
+        p = os.path.join(d, "live", "bad.jsonl")
+        r = Recorder(p)
+        for v in (0, -1, "2", None, 2.5, True):
+            r.module_start("x", attempt=2)
+            r.module_start("x", attempt=v)
+            r.request([{"role": "user", "content": "p"}], None, 1)
+            r.ev("hold", module="x")
+        r.f.close()
+        q = load(p)
+        chk([e.get("attempt") for e in q] == [2, None, None, None] * 6 and {e["label"] for e in q if e["ev"] == "request"} == {"x 1"},
+            f"attempt 0, -1, '2', None, 2.5 and True count as 1: {[e.get('attempt') for e in q]}")
+        # (g) only the last 256 request ids are kept (an older late reply gets no stamp, never a wrong one); a caller's attempt wins
+        p = os.path.join(d, "live", "window.jsonl")
+        r = Recorder(p)
+        r.module_start("hard", attempt=2)
+        ids = [r.request([{"role": "user", "content": "p"}], None, 1) for _ in range(300)]
+        r.response(ids[0], ok, 1.0)
+        r.response(ids[-256], ok, 1.0)
+        r.ev("hold", module="hard", attempt=9)
+        r.f.close()
+        q = [e.get("attempt") for e in load(p) if e["ev"] != "request"]
+        chk(len(r.rid_attempt) == 256 and min(r.rid_attempt) == ids[-256] and q == [2, None, 2, 9],
+            f"the last 256 request ids keep their attempt, older ones none; a caller's attempt wins: {len(r.rid_attempt)} {q}")
+        # (f) the do-nothing recorder takes the keyword
+        chk(NullRecorder().module_start("m", 3, "cases", True, attempt=2) == 0 and NullRecorder().module_start("m", attempt=2) == 0,
+            "NullRecorder accepts attempt")
     except Exception as e:
         fails.append(f"raised: {e!r}")
     finally:
