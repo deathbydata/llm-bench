@@ -3,6 +3,23 @@
 (function (B) {
   const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, reasoningNode, msgNode, liveFeed } = B;
   const MAX_CARDS = 50, MAX_ROWS = 300;
+  // The one rule for a section's summative score colour and PASS badge: green at every level but zero (red); PASS only at full marks.
+  const scoreTone = (x, y) => ({ cls: x === 0 ? 'sc-bad' : 'sc-ok', pass: y > 0 && x === y });
+  // Whole-row detail fields [score, max] per module with a pass mark; speed-only modules (gen, prefill) have none.
+  const DETAIL = { hard: ['hard_score', 10], tools: ['tools_ok', 10], agent: ['agent_score', 4], scan: ['scan_found', 'scan_total'], scanplus: ['scanplus_found', 'scanplus_total'], cap: ['cap_score', 'cap_total'], juiceshop: ['juice_solved', 'juice_total'] };
+  const CASE_SETS = ['tools', 'cap', 'sast', 'sqli', 'xss'];
+  function secScore(name, scores, total) {      // scores: Map label -> score event of this module attempt; -> {x, y} or null
+    const fin = scores.get(name), d = fin && fin.detail && DETAIL[name] ? DETAIL[name] : null;
+    if (d) { const g = (k) => (typeof k === 'number' ? k : fin.detail[k]); if (typeof g(d[0]) === 'number' && typeof g(d[1]) === 'number') return { x: g(d[0]), y: g(d[1]) }; }
+    const ev = [...scores.values()].filter((e) => Array.isArray(e.checks) && e.checks.length);
+    if (name === 'hard') { const e = scores.get('hard'); return e && Array.isArray(e.checks) && e.checks.length ? { x: e.checks.filter((k) => k && k.ok !== false).length, y: e.checks.length } : null; }
+    if (CASE_SETS.includes(name)) { const mine = ev.filter((e) => e.label !== name); return mine.length ? { x: mine.filter((e) => e.checks.every((k) => k && k.ok !== false)).length, y: Math.max(typeof total === 'number' ? total : 0, mine.length) } : null; }
+    if (name === 'scan' || name === 'scanplus' || name === 'agent') {
+      const mine = ev.filter((e) => e.label !== name && !/ checks$/.test(e.label)); if (!mine.length) return null;
+      return { x: mine.filter((e) => e.checks[0].ok !== false).length, y: name === 'agent' ? 4 : mine.length };
+    }
+    return null;
+  }
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
   const hhmmss = (s) => { s = Math.max(0, Math.round(s)); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':'); };
@@ -365,14 +382,24 @@
     const tiles_ = new Map();       // module name -> tile (see makeTile)
     if (!REDUCED) { const t = setInterval(() => { frame = FRAMES[(FRAMES.indexOf(frame) + 1) % 4]; for (const e of root.querySelectorAll('.spin')) e.textContent = frame; }, 125); B.onLeave(() => clearInterval(t)); }
     // feed section headers (updated in place) and one-line rows of one-shot tests
+    const store_ = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) { /* ignore */ } return null; };
+    const folded = new Set(); try { for (const k of JSON.parse(store_('livefold') || '[]')) folded.add(k); } catch (e) { /* ignore */ }      // folded sections, per run and module, kept for the browser session
+    let fullFeed = false; try { fullFeed = localStorage.getItem('livefeed') === 'full'; } catch (e) { /* ignore */ }
+    const feedTog = h('button', { class: 'link fs-feed', type: 'button', on: { click: () => { fullFeed = !fullFeed; try { localStorage.setItem('livefeed', fullFeed ? 'full' : 'minimal'); } catch (e) { /* ignore */ } refresh(); } } });
     const openMods = new Set(), openRows = new Set(), secCache = new Map(), rowCache = new Map(), probCache = new Map();
     function feedSec(key, name) {
       let c = secCache.get(key); if (c) return c;
       const nm = h('b', {}, name), al = h('span', { class: 'fs-at tag' }), pg = h('span', { class: 'fs-pg' }), tm = h('span', { class: 'fs-tm' }), st = h('span', { class: 'fs-st' });
+      const sc = h('span', { class: 'fs-sc' }), pb = h('span', { class: 'badge ok fs-pass' }, 'PASS'); sc.hidden = true; pb.hidden = true;
+      const fd = h('button', { class: 'link fs-fold', type: 'button', on: { click: () => { const fk = curId + '|' + key; if (folded.has(fk)) folded.delete(fk); else folded.add(fk); store_('livefold', JSON.stringify([...folded])); refresh(); } } });
       const tg = h('button', { class: 'link', type: 'button', on: { click: () => { if (openMods.has(key)) openMods.delete(key); else openMods.add(key); refresh(); } } }); tg.hidden = true; al.hidden = true;
-      const el = h('div', { class: 'feed-sec' }, nm, al, pg, tm, st, tg); el.setAttribute('data-test', name);
+      const el = h('div', { class: 'feed-sec' }, nm, al, pg, sc, pb, tm, st, tg, fd); el.setAttribute('data-test', name);
       const set = (n, v) => { if (n.textContent !== v) n.textContent = v; };
-      c = { el, upd(state, prog, time, status, tog, atl) {
+      c = { el, fold(isF) { set(fd, isF ? 'unfold' : 'fold'); fd.setAttribute('aria-expanded', String(!isF)); },
+        score(v, ended) {      // v: {x, y} or null
+          sc.hidden = !v; if (!v) { pb.hidden = true; return; }
+          const t = scoreTone(v.x, v.y); set(sc, v.x + '/' + v.y); const cls = 'fs-sc ' + t.cls; if (sc.className !== cls) sc.className = cls; pb.hidden = !(ended && t.pass);
+        }, upd(state, prog, time, status, tog, atl) {
         set(al, atl || ''); al.hidden = !atl;
         const cls = 'feed-sec fs-' + state; if (el.className !== cls) el.className = cls;
         set(pg, prog.trim()); set(tm, time); set(st, status || (state === 'waiting' ? 'waiting' : state === 'running' ? 'running' : ''));
@@ -383,12 +410,12 @@
     function rowFor(m, id, sc, open) {
       const r = m.reqs.get(id), q = r.req, p = r.resp;
       const tot = sc && Array.isArray(sc.checks) ? sc.checks.length : 0, bad = tot ? sc.checks.filter((k) => k && k.ok === false).length : 0;
-      const mark = !sc ? (p ? '' : '...') : !tot ? 'scored' : bad ? 'fail ' + (tot - bad) + '/' + tot : 'pass ' + tot + '/' + tot;
+      const res = !tot ? '' : tot === 1 ? (bad ? 'fail' : 'pass') : (tot - bad) + '/' + tot, mark = p ? '-' : '...';
       const secs_ = p ? (typeof p.wall_s === 'number' ? p.wall_s : p.t - q.t) : null;
-      const sig = mark + '|' + (p ? 1 : 0) + '|' + open + '|' + (p ? p.gen_tokens : '');
+      const sig = mark + '|' + res + '|' + bad + '|' + (p ? 1 : 0) + '|' + open + '|' + (p ? p.gen_tokens : '');
       const old = rowCache.get(id); if (old && old.sig === sig) return old.el;
-      const el = h('div', { class: 'feed-row' + (bad ? ' bad' : mark.startsWith('pass') ? ' good' : '') }, h('span', { class: 'fr-mark' }, mark || '-'), h('span', { class: 'fr-lbl' }, q.label || ''),
-        h('span', { class: 'dim' }, secs_ === null || !isFinite(secs_) ? '' : fx(secs_, 1) + ' s'), h('span', { class: 'dim' }, p && p.gen_tokens != null ? p.gen_tokens + ' tok' : ''),
+      const el = h('div', { class: 'feed-row' }, h('span', { class: 'fr-mark' }, mark), h('span', { class: 'fr-lbl' }, q.label || ''),
+        h('span', { class: 'dim' }, secs_ === null || !isFinite(secs_) ? '' : fx(secs_, 1) + ' s'), h('span', { class: 'dim' }, p && p.gen_tokens != null ? p.gen_tokens + ' tok' : ''), h('span', { class: 'fr-res ' + (bad ? 'bad' : 'good') }, res),
         h('button', { class: 'link', type: 'button', on: { click: () => { if (openRows.has(id)) openRows.delete(id); else openRows.add(id); refresh(); } } }, open ? 'hide' : 'expand'));
       el.setAttribute('data-case', q.label || '');
       rowCache.set(id, { sig, el }); return el;
@@ -575,16 +602,18 @@
         // events: the harness verdict step writes per-finding scores after the module returns (scan, scanplus, juiceshop, agent, prefill depths), which would inflate them.
         const done = Math.max(x.n || 0, x.unit === 'cases' || x.unit === 'files' ? q.nsc : 0), tot = typeof x.total === 'number' ? x.total : null;
         const secs_ = x.t0 === undefined ? null : ended && typeof x.seconds === 'number' ? x.seconds : ((active ? now : m.t1) - x.t0);
-        const hasTog = (earlier || (one && ended)) && q.ids.length > 0, collapsed = hasTog && !openMods.has(q.key);
+        const hasTog = !fullFeed && (earlier || (one && ended)) && q.ids.length > 0, collapsed = hasTog && !openMods.has(q.key), isF = folded.has(curId + '|' + q.key);
         hs.upd(x.t0 === undefined && x.state === 'queued' ? 'waiting' : x.state, x.t0 === undefined && !x.n ? (tot !== null ? '0 / ' + tot : '') + ' ' + (x.unit || '') : (tot !== null ? done + ' / ' + tot : String(done)) + ' ' + (x.unit || ''),
           secs_ === null ? '' : mmss(secs_), ended ? (x.status || '') + (x.headline ? ' - ' + x.headline : '') : '', hasTog ? (collapsed ? 'show ' + q.ids.length + (one ? ' cases' : ' requests') : 'hide ' + (one ? 'cases' : 'requests')) : null, earlier ? 'attempt ' + x.attempt + ' (retried, not scored)' : x.attempt > 1 ? 'attempt ' + x.attempt : '');
         hs.el.setAttribute('data-attempt', String(x.attempt || 1));
+        hs.fold(isF); hs.score(secScore(x.name, q.scores, x.total), x.state === 'done');
+        if (els.length === 0) { feedTog.textContent = fullFeed ? 'minimal' : 'full feed'; feedTog.setAttribute('aria-pressed', String(fullFeed)); if (feedTog.parentNode !== hs.el) hs.el.appendChild(feedTog); }
         els.push(hs.el);
-        if (collapsed) continue;
+        if (collapsed || isF) continue;
         for (const pr of q.probs.slice().reverse()) els.push(probRow(pr));
         for (let i = q.ids.length - 1; i >= 0; i--) {
           const id = q.ids[i];
-          if (one) {
+          if (one && !fullFeed) {
             if (budgetR-- <= 0) { cut = true; break; }
             if (m.fin.has(id)) els.push(noteEl(m.fin.get(id)));
             els.push(rowFor(m, id, q.scores.get(m.reqs.get(id).req.label), openRows.has(id)));

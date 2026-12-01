@@ -565,3 +565,8 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .rc-cmds ul { margin: 2px 0; }
 .tile-act { margin-top: 2px; font-size: .85em; }
 .tile-act[hidden], .feed-sec .fs-at[hidden] { display: none; }
+.feed-row .fr-res.good, .feed-sec .fs-sc.sc-ok { color: var(--accent); }
+.feed-row .fr-res.bad, .feed-sec .fs-sc.sc-bad { color: var(--fail); }
+.feed-sec .fs-pass { margin-right: 0; }
+.feed-sec .fs-pass[hidden], .feed-sec .fs-sc[hidden] { display: none; }
+.feed-sec .fs-feed { margin-left: auto; }
