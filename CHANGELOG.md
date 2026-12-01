@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Dashboard: a launch or queued run can now take `--target <url>` and `--juice-turns` (1..200) for the `juiceshop` test. The target is checked when the run is submitted and must be loopback or private; `--target-allow-public` stays command-line only.
 - Empty replies: in `agent`, `hard`, `scan`, `scanplus` and `juiceshop`, a reply with no tool call and no text is sent again up to two more times, so a tool loop ends on empty replies only after three in a row. `settings.json` key `empty_retries` (0..5, default 2; 0 = as before). Recorded as `<label> empty retry <n>` requests, `empty_retry` events and `<module>_empty_retries`. Forks skip the retries (`fork_after_empty_retry`). Contract in `docs/contracts/empty-retry.md`. No fingerprint change.
 - Launch page now holds the run queue: the running item, the waiting list and a rebuilt Finished list (grouped by day, filter chips, Replay, Relaunch and Detail on every row; it scrolls with the page and updates in place). The Queue page is gone from the navigation; old `#tab=queue` links open Launch. "Add to front of queue" sits under Run now and Add to queue.
 - Relaunch and Duplicate: Runs rows, Finished rows and the Live monitor open Launch filled with that run's command (`#tab=launch&rerun=<run id>`). Launch keeps its draft across tab changes and reloads.

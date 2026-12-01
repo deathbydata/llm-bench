@@ -1669,7 +1669,8 @@ def gpu_sample(ttl=2.0):
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
-                 "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file"}
+                 "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file",
+                 "--target", "--juice-turns"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them only one --models and one --ctx
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file)
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
@@ -2608,7 +2609,17 @@ class Control:
         mods = bench_fit.select_modules(ns.tests, ns.skip, ns.quick)          # ValueError names the valid modules
         if ns.hard_no_canary and "hard" not in mods:
             raise ValueError("--hard-no-canary needs the hard test in --tests")
-        sel = [models[n] for n in dict.fromkeys(ns.models.split(",") if ns.models else names)]   # no --models = every model
+        if "juiceshop" in mods and not ns.target:
+            raise ValueError("the juiceshop test needs --target <url> (your own local or private Juice Shop, e.g. http://10.10.10.10:3000)")
+        if ns.target:
+            import juiceshop_test
+            try:
+                juiceshop_test.resolve_target(ns.target)        # GuardError for a bad or public target
+            except Exception as e:
+                raise ValueError(str(e))
+        if not (1 <= ns.juice_turns <= 200):
+            raise ValueError("--juice-turns must be 1..200")
+        sel =[models[n] for n in dict.fromkeys(ns.models.split(",") if ns.models else names)]   # no --models = every model
         remote = [m for m in sel if m["remote"]]
         for m in remote:
             if m.get("remote_error"):
@@ -3960,12 +3971,22 @@ def selftest_control(ok):
                            (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument"),
                            (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"), (["--no-continue=x"], "explicit argument"),
                            (["--no-continue", "x"], "unrecognized"),
-                           (["--tests", "gen", "--hard-no-canary"], "--hard-no-canary needs the hard test in --tests")):
+                           (["--tests", "gen", "--hard-no-canary"], "--hard-no-canary needs the hard test in --tests"),
+                           (["--models", "good", "--tests", "juiceshop"], "needs --target"),
+                           (["--models", "good", "--tests", "juiceshop", "--target", "http://8.8.8.8:3000"], "refusing target"),
+                           (["--models", "good", "--tests", "juiceshop", "--target", "ftp://10.10.10.10"], "http(s) url"),
+                           (["--models", "good", "--tests", "juiceshop", "--target", "http://10.10.10.10:3000", "--juice-turns", "0"], "1..200"),
+                           (["--models", "good", "--tests", "juiceshop", "--target-allow-public", "http://8.8.8.8:3000"], "not allowed")):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
         ok(ctl.validate(["--models", "good", "--tests", "cap"]).modules == ["cap"] and ctl.validate(["--models", "good", "--tests", "hard,cap,sast"]).modules == ["hard", "cap", "sast"],
            "validate: --tests cap is accepted, after hard")
+        try:
+            jv = ctl.validate(["--models", "good", "--target", "http://10.10.10.10:3000", "--tests", "juiceshop"]).modules
+        except ValueError as e:
+            jv = str(e)
+        ok(jv == ["juiceshop"], f"validate: juiceshop with a private --target is accepted ({jv})")
         # real launch of the dummy; shell metacharacters are literal argv
         sentence = "hard & calc.exe | echo $(boom) `x` > out.txt"
         c, _, r = call(base1, L, {"args": ["--models", weird, "--tests", "gen"], "text": sentence})
@@ -4173,7 +4194,7 @@ def selftest_remote_control(ok):
         c, r = launch("--models", "priv", "--tests", "gen,scan")
         ok(c == 409 and "8090" in r["error"] and "18080" in r["error"], f"remote: remote-only with scan refused while 8090 is busy ({c} {r})")
         busy.clear(); busy.add(SCAN_PORT)
-        c, r = launch("--models", "priv", "--tests", "juiceshop")
+        c, r = launch("--models", "priv", "--tests", "juiceshop", "--target", "http://10.10.10.10:3000")
         ok(c == 409 and r["error"].startswith("port 18080"), f"remote: remote-only with juiceshop refused while 18080 is busy ({c} {r})")
         busy.clear(); busy.add(BENCH_PORT)
         c, r = launch("--models", "loc,priv", "--tests", "gen")
