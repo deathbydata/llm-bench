@@ -133,6 +133,11 @@ CONTINUE_MAX = CONTINUE_MAX_DEFAULT
 CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
 CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
+EMPTY_RETRIES_DEFAULT = 2    # settings.json "empty_retries" (0..EMPTY_RETRIES_LIMIT): an empty reply to a request with tools is sent again up to this many times
+EMPTY_RETRIES_LIMIT = 5
+EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT    # main() sets it from settings.json (empty_setup); 0 = an empty reply ends the tool loop at once
+EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
+EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"   # tune trials: never continued (main() sets it for --tune)
@@ -259,6 +264,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if forced:
         return _endtest_reply(r)
     if method == "POST" and path == "/v1/chat/completions" and body is not None:
+        r, t0 = _empty_retry(r, body, timeout, t0)     # an empty reply to a request with tools is sent again (settings.json "empty_retries")
         r, cont = _continue(r, body, timeout, t0)     # a reply cut at max_tokens is continued and joined (settings.json "continue")
         return _final_reask(r, body, timeout, t0, cont)     # a forced final without an answer is counted and, with "final_reask" > 0, asked again
     return r
@@ -594,12 +600,12 @@ def _final_reask(r, body, timeout, t0, cont=None):
 
 def load_settings(path=None):
     """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12,
-    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768}.
+    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768, "empty_retries": int 0..5}.
     A missing file gives the defaults silently; an unreadable file, one over SETTINGS_MAX_BYTES, bad JSON, a non-object or a
     bad value gives the default for what is bad and one warning line; never raises.  Unknown keys are ignored (the dashboard
     stores others there)."""
     out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT,
-           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT}
+           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT, "empty_retries": EMPTY_RETRIES_DEFAULT}
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
@@ -647,6 +653,12 @@ def load_settings(path=None):
             out["reasoning_budget"] = v
         else:
             bad.append(f"reasoning_budget must be -1 or an integer from 0 to {RBUDGET_LIMIT} (got {v!r:.40})")
+    if "empty_retries" in d:
+        v = d["empty_retries"]
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
+            out["empty_retries"] = v
+        else:
+            bad.append(f"empty_retries must be an integer from 0 to {EMPTY_RETRIES_LIMIT} (got {v!r:.40})")
     if bad:
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
@@ -771,7 +783,7 @@ def _continue(r, body, timeout, t0):
         return r, None
     sig = isinstance(REC, _SigRecorder)
     first = rid = REC.last_id if sig else None
-    label = (_hold_label() or str(m)) if sig else None
+    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None     # after empty-reply retries: the test request's label
     msgs = list(body.get("messages") or [])
     joined = r
     sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
@@ -819,6 +831,94 @@ def _continue(r, body, timeout, t0):
         if nreq0 is not None:       # and continuation requests do not count: the next request gets the label it would have had
             nreq[skey] = nreq0
     return joined, ((first, rid, label) if sig and rid != first else None)
+
+_EMPTY_LABEL = re.compile(r" empty retry \d+$")     # _empty_retry's label of a retry: '<label> empty retry <n>'
+EMPTY_REDIRECT = {}      # test request id -> (its last retry's id, the time that retry was sent), or None: _SigRecorder.response
+                         # records chat()'s response call for the test request under that retry, or drops it (None)
+
+def _empty_reply(r):
+    """True when chat reply r is empty: no tool calls and content None, "" or whitespace (reasoning alone is empty).
+    An error reply (an "error" key, no choices) or anything unreadable is not."""
+    try:
+        if not isinstance(r, dict) or r.get("error") is not None:
+            return False
+        msg = r["choices"][0].get("message")
+        c = msg.get("content")
+        return not msg.get("tool_calls") and (c is None or isinstance(c, str) and not c.strip())
+    except Exception:
+        return False
+
+def _empty_retry(r, body, timeout, t0):
+    """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
+    a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
+    body, up to EMPTY_RETRIES times, until a reply is not empty; the test gets that reply, or the last empty one, so an
+    empty reply ends its tool loop only after 1 + EMPTY_RETRIES of them in a row.  Never for a request without tools (a
+    forced final: _final_reask's), in a tune trial, in a module ended by the user, or with response_format (as _continue);
+    a fork's replayed reply, a skipped one-shot request and an End test's forced final never get here.  A retry that
+    fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
+    Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
+    request counter not advanced; every empty reply is recorded under its request, and chat()'s response call for the
+    test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
+    m = KEYS.module
+    if (EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
+            or not body.get("tools") or body.get("response_format") or not _empty_reply(r)):
+        return r, t0
+    sig = isinstance(REC, _SigRecorder)
+    first = REC.last_id if sig else None
+    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None
+    sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
+    skey = getattr(REC, "module", None) or "?"
+    sent0 = sent.get(skey) if isinstance(sent, dict) else None
+    nreq = getattr(REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
+    nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
+    pend = (first, t0)      # the request whose reply r is, its response not recorded yet
+    try:
+        for i in range(1, EMPTY_RETRIES + 1):
+            if not _empty_reply(r) or m in SIG["end"]:
+                break
+            if sig:             # + the held seconds of the test request: t0 was taken after the hold, and response() takes them out
+                REC.response(pend[0], r, time.time() - pend[1] + ((HOLD.get("req") or 0.0) if i == 1 else 0.0))
+                if i == 1:
+                    EMPTY_REDIRECT[first] = None    # from here chat()'s response call for the test request is not its own
+            pend = None
+            _kill_check()       # Force end: a retry is a chat request
+            n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
+            REC.ev("empty_retry", module=m, n=n)
+            rid = None
+            if sig:
+                REC.set_label(f"{label} empty retry {i}")
+                rid = _rec_request(REC._sig_inner, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+            t1 = time.time()
+            r = _http_send("POST", "/v1/chat/completions", body, timeout)
+            pend, t0 = (rid, t1), t1
+    except Exception as e:                      # the last empty reply (recorded already) goes to the test
+        try:
+            R.say(f"{m}: empty-reply retry failed ({req_label(e)[:120]}); the empty reply is kept")
+            REC.problem("empty_retry_error", req_label(e))
+        except Exception:
+            pass
+    except BaseException:                       # the user's stop: chat() records no response after it
+        EMPTY_REDIRECT.pop(first, None)
+        raise
+    finally:        # retries do not count: the next request gets the label it would have had; the messages are the test request's
+        if sent0 is not None:
+            sent[skey] = sent0
+        if nreq0 is not None:
+            nreq[skey] = nreq0
+    if sig and pend is not None and pend[0] != first and first in EMPTY_REDIRECT:
+        EMPTY_REDIRECT[first] = pend            # chat() records the reply returned under the last retry
+    return r, t0
+
+def empty_setup(path=None, parent=None):
+    """Run start (main()): EMPTY_RETRIES from settings.json (load_settings).  parent (a fork: forkplay.take_settings's
+    {"empty_retries"} from the parent's run_start, recorded only when not the default) beats it."""
+    global EMPTY_RETRIES
+    EMPTY_RETRIES = load_settings(path)["empty_retries"]
+    if isinstance(parent, dict) and "empty_retries" in parent:
+        v = parent["empty_retries"]
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
+            EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
+    return EMPTY_RETRIES
 
 HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
@@ -1047,6 +1147,8 @@ def _sig_start():
     FINAL_STATS.clear()
     FINAL_REASK_DONE.clear()
     CONTINUE_N.clear()
+    EMPTY_N.clear()
+    EMPTY_REDIRECT.clear()
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -1179,6 +1281,11 @@ class _SigRecorder(recorder.Recorder):
         return rid
 
     def response(self, rid, resp, wall):
+        if rid in EMPTY_REDIRECT:           # an empty reply retried (_empty_retry): every empty reply is recorded already
+            to = EMPTY_REDIRECT.pop(rid)
+            if to is None:                  # a failed retry: the test got the last empty reply, recorded under its request
+                return None
+            rid, wall = to[0], time.time() - to[1]      # the reply returned, under the last retry, timed from its sending
         if rid in FINAL_REASK_DONE:
             FINAL_REASK_DONE.discard(rid)   # http() re-asked this forced final and recorded every reply itself (_final_reask)
             return None
@@ -1675,7 +1782,7 @@ def _cmd_attempt_end(m, row, status, res, sec, tot=None):
     its status back.  Returns module_end's status for that attempt ('retried by user'), else None."""
     if CMD["cur"] != m:
         return None
-    skip = {"final_forced", "final_missed", "final_unrecovered", "continuations", "tests", "run_edits", "run_edited",
+    skip = {"final_forced", "final_missed", "final_unrecovered", "continuations", "empty_retries", "tests", "run_edits", "run_edited",
             f"{m}_attempts", f"{m}_attempts_log"}
     k0 = CMD["k0"]
     CMD["keys"][m] = {k: row[k] for k in row if k not in skip and (k not in k0 or (isinstance(res, dict) and k in res))}
@@ -3047,6 +3154,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["final_reask"] = reask
     if not CONTINUE or CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
         d["continue"] = False
+    if EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key
+        d["empty_retries"] = 0
     return _fp(d)
 
 def endpoint_host(endpoint):
@@ -6282,6 +6391,354 @@ def selftest_continue():
     selftest_continue.checks = count[0]
     return fails
 
+_EMPTY_BASE = "bcfe33a"     # develop before empty-reply retries: fingerprints, config_fp and a run without an empty reply match it
+
+def selftest_empty_retry():
+    """Empty-reply retries (settings.json "empty_retries"): http() sends a request with tools again when its reply has no
+    tool calls and blank content (reasoning alone counts), up to EMPTY_RETRIES times; never without tools, in a one-shot
+    module, with the setting 0, for a fork's replayed reply, in a tune trial, after an end test, with response_format, for
+    an error reply; a failing retry keeps the empty reply, a user's stop propagates; then continuation; the recording
+    (labels, events, counter, every reply once), Force end, row fields, settings, run_settings, forks, config_fp, and
+    every module fingerprint, config_fp and a whole run without an empty reply as at _EMPTY_BASE."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile, forkplay
+    fails, count = [], [0]
+    def chk(c, m):
+        count[0] += 1
+        if not c:
+            fails.append(m)
+    global EMPTY_RETRIES, CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK
+    global TUNE_RUN, REMOTE, FORCE_JSON
+    saved = (EMPTY_RETRIES, CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK,
+             TUNE_RUN, REMOTE, FORCE_JSON, KEYS.module, KEYS.source)
+    saved_rb = _rbudget_save()
+    d = tempfile.mkdtemp(prefix="emptyretry-selftest-")
+    recs = []
+    try:
+        EMPTY_RETRIES, CONTINUE, CONTINUE_MAX, FINAL_REASK, TUNE_RUN, REMOTE, FORCE_JSON = EMPTY_RETRIES_DEFAULT, True, CONTINUE_MAX_DEFAULT, 1, False, None, False
+        SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORK = {"top_p": 0.9}, "", 0.0, None
+        globals().update(RBUDGET_ADD=None, RBUDGET_CTX=None)
+        KEYS.source, KEYS.module, REC = None, "hard", recorder.NullRecorder()
+        _hold_start(None)
+        sent, replies, hook = [], [], {}
+        CALLS = [{"id": "c1", "type": "function", "function": {"name": "read_log", "arguments": "{}"}}]
+        TOOLS = [{"type": "function", "function": {"name": "read_log", "parameters": {"type": "object", "properties": {}}}}]
+        def reply(x, fin="stop", calls=None, reasoning=None):
+            msg = {"role": "assistant", "content": x}
+            if calls:
+                msg["tool_calls"] = calls
+            if reasoning:
+                msg["reasoning_content"] = reasoning
+            return {"choices": [{"message": msg, "finish_reason": fin}], "usage": {"prompt_tokens": 50, "completion_tokens": 10}}
+        def stub(method, path, body, timeout, box=None):
+            if path == "/tokenize":
+                return {"tokens": [0] * (len(body["content"]) // 4)}
+            sent.append(json.loads(json.dumps(body)))
+            if hook.get("at") == len(sent):
+                hook.pop("fn")()
+            x = replies.pop(0)
+            if isinstance(x, BaseException):
+                raise x
+            if isinstance(x, dict):
+                return x
+            return reply(*x) if isinstance(x, tuple) else reply(x)
+        _http_once = stub
+        MSGS = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+        def ask(rs, module="hard", tools=True, **kw):
+            KEYS.module = module
+            del sent[:]
+            replies[:] = rs
+            EMPTY_N.clear()
+            CONTINUE_N.clear()
+            r = http("POST", "/v1/chat/completions", dict({"messages": MSGS, "max_tokens": 100}, **({"tools": TOOLS} if tools else {}), **kw))
+            return r, msg_of(r)
+        same = lambda: all(s == sent[0] for s in sent)
+        # 1) empty, then a reply with tool calls: one retry, the same body, the test gets the tool calls (its loop goes on)
+        for e in ("", "  \n", None):
+            r, m = ask([e, ("", "tool_calls", CALLS), "never"])
+            chk(len(sent) == 2 and same() and m.get("tool_calls") == CALLS and EMPTY_N == {"hard": 1} and sent[0]["top_p"] == 0.9,
+                f"empty {e!r} then tool calls: one retry of the same body: {len(sent)} {EMPTY_N}")
+        r, m = ask(["", "Final answer: done", "never"])
+        chk(len(sent) == 2 and m.get("content") == "Final answer: done" and EMPTY_N == {"hard": 1}, "empty then a final answer: the answer")
+        # 2) three empty replies in a row: two retries, the last empty reply to the test (its loop ends as today)
+        r, m = ask(["", None, "  ", "never"])
+        chk(len(sent) == 3 and same() and m.get("content") == "  " and not m.get("tool_calls") and EMPTY_N == {"hard": 2},
+            f"empty x3: two retries, the last empty reply returned: {len(sent)} {m}")
+        # 3) reasoning only is empty
+        r, m = ask([("", "stop", None, "I should call read_log"), ("", "tool_calls", CALLS), "never"])
+        chk(len(sent) == 2 and m.get("tool_calls") == CALLS and _empty_reply(reply(None, "stop", None, "think"))
+            and not _empty_reply(reply("x")) and not _empty_reply(reply("", "stop", CALLS)) and not _empty_reply({"error": {"message": "x"}, "choices": [{"message": {}}]})
+            and not _empty_reply({}) and not _empty_reply(None), "reasoning only counts as empty; tool calls, content, an error reply do not")
+        # 4) never: no tools, one-shot modules and cap, setting 0, a tune trial, an end test, response_format, an error reply, a fork's replay
+        r, m = ask(["", "never"], tools=False)
+        chk(len(sent) == 1 and not EMPTY_N, "a request without tools (a forced final) is not retried")
+        for mod in ("gen", "prefill", "tools", "sast", "sqli", "xss", "cap"):
+            r, m = ask(["", "never"], module=mod)
+            chk(len(sent) == 1 and not EMPTY_N, f"one-shot module {mod}: not retried")
+        chk(EMPTY_MODULES == HOLD_MODULES == ("agent", "hard", "scan", "scanplus", "juiceshop"), "the modules retried: the multi-turn loops")
+        for mod in ("agent", "scan", "scanplus", "juiceshop"):
+            r, m = ask(["", ("", "tool_calls", CALLS)], module=mod)
+            chk(len(sent) == 2 and EMPTY_N == {mod: 1}, f"module {mod}: retried")
+        EMPTY_RETRIES = 0
+        r, m = ask(["", "never"])
+        chk(len(sent) == 1 and not EMPTY_N, "empty_retries 0: not retried (today's behaviour)")
+        EMPTY_RETRIES = 5
+        r, m = ask(["", "", "", "", "", "", "never"])
+        chk(len(sent) == 6 and EMPTY_N == {"hard": 5}, f"empty_retries 5: five retries: {len(sent)}")
+        EMPTY_RETRIES = 1
+        r, m = ask(["", "", "never"])
+        chk(len(sent) == 2 and EMPTY_N == {"hard": 1}, "empty_retries 1: one retry")
+        EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT
+        TUNE_RUN = True
+        r, m = ask(["", "never"])
+        TUNE_RUN = False
+        chk(len(sent) == 1, "a tune trial is not retried")
+        SIG["end"]["hard"] = 3
+        r, m = ask(["", "never"])
+        SIG["end"].clear()
+        chk(len(sent) == 1, "a module ended by the user is not retried")
+        r, m = ask(["", "never"], response_format={"type": "json_object"})
+        chk(len(sent) == 1, "a request with response_format is not retried (as continuation)")
+        r, m = ask([{"error": {"message": "x"}, "choices": [{"message": {"content": ""}}]}, "never"])
+        chk(len(sent) == 1, "an error reply is not retried")
+        class _Fork:
+            def __init__(self, rep):
+                self.rep = rep
+            def route(self, body, rec):
+                return body, self.rep
+        FORK = _Fork(reply(""))
+        r, m = ask(["never"])
+        chk(len(sent) == 0 and not EMPTY_N and m.get("content") == "", "a fork's replayed empty reply is not retried")
+        FORK = _Fork(None)
+        r, m = ask(["", ("", "tool_calls", CALLS)])
+        FORK = None
+        chk(len(sent) == 2 and EMPTY_N == {"hard": 1}, "a fork's live request is retried")
+        REMOTE = {"endpoint": "https://api.example.com/v1"}
+        r, m = ask(["", ("", "tool_calls", CALLS)])
+        REMOTE = None
+        chk(len(sent) == 2 and EMPTY_N == {"hard": 1}, "a remote endpoint: retried too")
+        # 5) a failing retry keeps the empty reply; a user's stop propagates; then continuation acts on the reply returned
+        with contextlib.redirect_stdout(io.StringIO()):
+            r, m = ask(["", RuntimeError("HTTP 500: boom")])
+        chk(len(sent) == 2 and m.get("content") == "" and EMPTY_N == {"hard": 1}, "a failing retry: the empty reply kept, never raised")
+        for stop in (SkipModule("hard"), ForceEnd("hard"), KeyboardInterrupt()):
+            try:
+                ask(["", stop])
+                chk(False, f"a retry ended by {type(stop).__name__} must raise it")
+            except BaseException as e:
+                chk(e is stop and not EMPTY_REDIRECT and not FINAL_REASK_DONE, f"a user's stop during a retry propagates: {e!r}")
+        r, m = ask(["", ("half", "length"), (" done", "stop"), "never"])
+        chk(len(sent) == 3 and m.get("content") == "half done" and EMPTY_N == {"hard": 1} and CONTINUE_N == {"hard": 1} and sent[1] == sent[0]
+            and sent[2]["messages"] == MSGS + [{"role": "assistant", "content": "half"}, {"role": "user", "content": CONTINUE_PROMPT}],
+            f"retry first, then continuation of the reply returned: {len(sent)} {m}")
+        # 6) system prefix, thinking budget: the retry is the test request as sent (the prefix once, the same per-request limit)
+        SYSTEM_PREFIX = "PFX"
+        KEYS.module, sent[:], replies[:] = "hard", [], ["", ("", "tool_calls", CALLS), "never"]
+        msg_of(chat(MSGS, 100, tools=TOOLS))
+        SYSTEM_PREFIX = ""
+        chk(len(sent) == 2 and same() and sent[0]["messages"][0] == {"role": "system", "content": "PFX\n\ns"}, "a system prefix: sent once on the retry too")
+        globals().update(RBUDGET_ADD=4096, RBUDGET_CTX=None)
+        r, m = ask(["", "", ("", "tool_calls", CALLS)])
+        globals().update(RBUDGET_ADD=None)
+        chk(len(sent) == 3 and same() and sent[0].get("reasoning_budget_tokens") == 1024 and sent[0]["max_tokens"] == 100,
+            f"the thinking budget: every retry carries the per-request limit: {[s.get('reasoning_budget_tokens') for s in sent]}")
+        # 7) settings.json, empty_setup, run_settings, config_fp
+        sp = os.path.join(d, "settings.json")
+        def load(text):
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = load_settings(sp)["empty_retries"]
+            return got, [x for x in out.getvalue().splitlines() if x.strip()]
+        chk(load("{}") == (2, []) and load('{"empty_retries": 0}') == (0, []) and load('{"empty_retries": 5}') == (5, [])
+            and load_settings(os.path.join(d, "none.json"))["empty_retries"] == 2 == EMPTY_RETRIES_DEFAULT and EMPTY_RETRIES_LIMIT == 5,
+            "settings.json empty_retries: default 2, 0 and 5 valid")
+        for text in ('{"empty_retries": 6}', '{"empty_retries": -1}', '{"empty_retries": true}', '{"empty_retries": "2"}', '{"empty_retries": 2.0}', '{"empty_retries": null}'):
+            got, lines = load(text)
+            chk(got == 2 and len(lines) == 1 and "empty_retries" in lines[0], f"bad {text}: the default, one warning: {got} {lines}")
+        with open(sp, "w", encoding="utf-8") as f:
+            f.write('{"empty_retries": 4}')
+        with contextlib.redirect_stdout(io.StringIO()):
+            g = [empty_setup(sp), empty_setup(sp, parent={"empty_retries": 0}), empty_setup(sp, parent={}), empty_setup(sp, parent=None),
+                 empty_setup(sp, parent={"empty_retries": 9}), empty_setup(sp, parent={"empty_retries": True})]
+        chk(g == [4, 0, 4, 4, 4, 4] and EMPTY_RETRIES == 4 and 'empty_setup(parent=getattr(a, "fork_empty", None))' in inspect.getsource(_main),
+            f"empty_setup: settings.json; a fork's recorded parent value beats it; a bad one is ignored: {g}")
+        EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT
+        st = []
+        for v in (EMPTY_RETRIES_DEFAULT, 0, 3):
+            EMPTY_RETRIES = v
+            st.append(run_settings(False, 1).get("empty_retries", "absent"))
+        EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT
+        chk(st == ["absent", 0, 3], f"run_settings: empty_retries only when not the default: {st}")
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
+        ents = ({"path": os.path.join(d, "m.gguf"), "ctx": [4096]}, {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]})
+        fps = {}
+        for v in (EMPTY_RETRIES_DEFAULT, 1, 5, 0):
+            EMPTY_RETRIES = v
+            fps[v] = [config_fp(cfg, e, 4096) for e in ents]
+        EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT
+        chk(fps[2] == fps[1] == fps[5] and fps[0][0] != fps[2][0] and fps[0][1] != fps[2][1], "config_fp: a key only with empty_retries 0")
+        # 8) forks take the parent's recorded value (forkplay.take_settings -> a.fork_empty)
+        dflt = build_parser().parse_args([])
+        fa, fb = build_parser().parse_args([]), build_parser().parse_args([])
+        forkplay.take_settings(fa, {"seed_offset": 0, "repeat": 1}, "hard", dflt)
+        forkplay.take_settings(fb, {"empty_retries": 0}, "scan", dflt)
+        chk(getattr(fa, "fork_empty", None) is None and fb.fork_empty == {"empty_retries": 0} and "empty_retries" in forkplay.SETTINGS
+            and forkplay.EMPTY_DEFAULTS == {"empty_retries": EMPTY_RETRIES_DEFAULT} and "fork_after_empty_retry" in forkplay.CAPS,
+            f"fork: the parent's empty_retries taken when recorded; absent = settings.json: {vars(fb).get('fork_empty')}")
+        # 9) row fields through run_modules
+        def step(mod, rs):
+            def fn():
+                KEYS.module = mod
+                replies[:] = rs
+                return {mod + "_x": msg_of(http("POST", "/v1/chat/completions", {"messages": MSGS, "max_tokens": 100, "tools": TOOLS})).get("content")}
+            return (mod, fn)
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([step("hard", ["", "ok"]), step("scan", ["", "", "", "never"]), step("agent", ["fine"])], row, status, {}, [])
+        chk(row.get("hard_x") == "ok" and row.get("scan_x") == "" and row.get("hard_empty_retries") == 1 and row.get("scan_empty_retries") == 2
+            and "agent_empty_retries" not in row and row.get("empty_retries") == 3, f"row: <module>_empty_retries and the run total: {row}")
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([step("hard", ["ok"])], row, status, {}, [])
+        chk(not any("empty_retr" in k for k in row), f"no retry: no row field at all: {row}")
+        # 10) a recording: each retry its own request '<label> empty retry <n>' (nothing new recorded), an empty_retry event before
+        #     each, the counter not advanced, every reply recorded once, the reply returned under the last retry, then continuation
+        REC = recorder.Recorder(os.path.join(d, "live", "r1.jsonl"))
+        recs.append(REC)
+        _hold_start(os.path.join(d, "live", "r1.hold"))
+        globals().update(RBUDGET_ADD=4096, RBUDGET_CTX=None)
+        del sent[:]
+        replies[:] = ["", ("", "tool_calls", CALLS), "", None, "  ", ("ok", "tool_calls", CALLS), "", ("half", "length"), (" done", "stop"),
+                      "", RuntimeError("HTTP 500: boom")]
+        out = []
+        def conv(t):
+            return MSGS + [{"role": "user", "content": f"u{i}"} for i in range(1, t)]
+        def rec_step():
+            KEYS.module = "hard"
+            for t in range(1, 6):
+                mm = msg_of(chat(conv(t), 100, tools=TOOLS))
+                out.append((mm.get("content"), bool(mm.get("tool_calls"))))
+            return {"hard_x": 1}
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("hard", rec_step)], row, status, {}, [])
+        globals().update(RBUDGET_ADD=None)
+        with open(os.path.join(d, "live", "r1.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        rq, rs = [e for e in evs if e["ev"] == "request"], [e for e in evs if e["ev"] == "response"]
+        lab = {e["id"]: e["label"] for e in rq}
+        chk(out == [("", True), ("  ", False), ("ok", True), ("half done", False), ("", False)] and len(sent) == 11 and status.get("hard") == "ok"
+            and row.get("hard_empty_retries") == 5 and row.get("empty_retries") == 5, f"recorded run: what the test got: {out} {row}")
+        chk(lab == {1: "hard turn 1", 2: "hard turn 1 empty retry 1", 3: "hard turn 2", 4: "hard turn 2 empty retry 1", 5: "hard turn 2 empty retry 2",
+                    6: "hard turn 3", 7: "hard turn 4", 8: "hard turn 4 empty retry 1", 9: "hard turn 4 continue 1", 10: "hard turn 5",
+                    11: "hard turn 5 empty retry 1"}, f"recorded run: labels, the counter not advanced: {lab}")
+        chk([(e["id"], e["content"], bool(e.get("tool_calls"))) for e in rs] == [(1, "", False), (2, "", True), (3, "", False), (4, "", False),
+            (5, "  ", False), (6, "ok", True), (7, "", False), (8, "half", False), (9, " done", False), (10, "", False)],
+            f"recorded run: every reply once, under its own request: {[(e['id'], e['content']) for e in rs]}")
+        chk(all(rq[i]["new_messages"] == [] and rq[i]["n_messages"] == rq[i - 1]["n_messages"] for i in (1, 3, 4, 7, 10))
+            and all(e.get("reasoning_budget_sent") == 1024 and e.get("tools") == ["read_log"] for e in rq if "empty retry" in e["label"]),
+            "recorded run: a retry records nothing new, offers the same tools and carries the thinking limit")
+        ers = [(e["module"], e["n"]) for e in evs if e["ev"] == "empty_retry"]
+        idx = {id(e): i for i, e in enumerate(evs)}
+        before = all(evs[idx[id(e)] + 1].get("ev") == "request" and "empty retry" in evs[idx[id(e)] + 1].get("label", "") for e in evs if e["ev"] == "empty_retry")
+        chk(ers == [("hard", n) for n in range(1, 6)] and before, f"recorded run: an empty_retry {{module, n}} event right before each retry: {ers}")
+        pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "empty_retry_error"]
+        chk(len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 11, f"recorded run: a failed retry is an empty_retry_error problem: {pr}")
+        chk(not FINAL_REASK_DONE and not EMPTY_REDIRECT and not [e for e in evs if e["ev"] == "forced_final"], "recorded run: nothing left to drop or redirect")
+        # 11) forks of that recording: after a retry (the last retry's reply replayed, continuation pieces joined onto it), at the
+        #     retried request (live), at a retry (refused)
+        rp = os.path.join(d, "live", "r1.jsonl")
+        p = forkplay.load(rp, 10)
+        got = [(x["resp"] or {}).get("choices", [{}])[0].get("message", {}).get("content") if x["resp"] else None for x in p.reqs]
+        chk((p.k, len(p.reqs)) == (5, 5) and got == ["", "  ", "ok", "half done", None]
+            and p.reqs[0]["resp"]["choices"][0]["message"].get("tool_calls") and not p.reqs[1]["resp"]["choices"][0]["message"].get("tool_calls"),
+            f"fork after retries: test requests only, the last retry's reply (a replacement), continuation joined onto it: {(p.k, len(p.reqs))} {got}")
+        p3 = forkplay.load(rp, 3)
+        chk((p3.k, p3.reqs[1]["resp"], p3.reqs[0]["resp"]["choices"][0]["message"]["tool_calls"][0]["function"]["name"]) == (2, None, "read_log"),
+            "fork at the retried request: it goes live (its retries then run live)")
+        for bad, of in ((4, 3), (5, 3), (11, 10)):
+            try:
+                forkplay.load(rp, bad)
+                chk(False, f"a fork at retry {bad} should fail")
+            except forkplay.ForkError as e:
+                chk("empty-reply retry" in str(e) and f"(request {of})" in str(e), f"a fork at a retry refused, naming the request it retried: {e}")
+        # 12) Force end while a retry is in flight (polled as for any request): the empty reply and the retry recorded, the module force-ended
+        REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
+        recs.append(REC)
+        hp = os.path.join(d, "live", "r2.hold")
+        _hold_start(hp)
+        def kill():
+            with open(hp[:-len(".hold")] + ".kill", "w", encoding="utf-8") as f:
+                json.dump({"module": "agent"}, f)
+        del sent[:]
+        replies[:] = ["", "", "never"]
+        hook.update(at=2, fn=kill)
+        row, status = {}, {}
+        with contextlib.redirect_stdout(io.StringIO()):     # (agent: a force-ended hard looks for its per-run file in RESULTS)
+            run_modules([("agent", lambda: {"x": msg_of(chat(MSGS, 100, tools=TOOLS))})], row, status, {}, [])
+        with open(os.path.join(d, "live", "r2.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        chk(len(sent) == 2 and status.get("agent") == "force-ended by user" and row.get("agent_force_ended") is True
+            and [e["ev"] for e in evs if e["ev"] in ("request", "response", "force_end", "empty_retry")] == ["request", "response", "empty_retry", "request", "force_end"]
+            and not EMPTY_REDIRECT and not FINAL_REASK_DONE, f"Force end during a retry: the module force-ended: {status} {[e['ev'] for e in evs]}")
+        _hold_start(None)
+        REC = recorder.NullRecorder()
+        # 13) every module fingerprint, the example entries' config_fp and a whole run without an empty reply as at _EMPTY_BASE
+        b0 = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", _EMPTY_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b0)
+        except Exception as e:
+            b0 = None
+            print(f"  (empty retry: develop comparison skipped: no git archive of {_EMPTY_BASE}: {e})")
+        if b0:
+            outs = []
+            for src_dir in (b0, HERE):
+                p_ = subprocess.run([sys.executable, "-c", _CONT_FP_SCRIPT, src_dir], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p_.stdout.strip().splitlines()[-1]) if p_.returncode == 0 and p_.stdout.strip() else {"error": p_.stderr[-800:]})
+            f0, f1 = outs
+            chk("error" not in f0 and "error" not in f1 and len(f0.get("modules") or {}) == len(MODULES) and f0.get("modules") == f1.get("modules")
+                and f0.get("config") and f0.get("config") == f1.get("config"), f"every module fingerprint and config_fp as at {_EMPTY_BASE}: {f0.get('error')} {f1.get('error')}")
+            def untime(v):
+                if isinstance(v, dict):
+                    return {k: untime(x) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s")}
+                if isinstance(v, list):
+                    return [untime(x) for x in v]
+                return v
+            runs, tdir = [], os.path.join(d, "cmp")
+            for src_dir in (b0, HERE):
+                shutil.rmtree(tdir, ignore_errors=True)
+                p_ = subprocess.run([sys.executable, "-c", _RBUDGET_DEV_SCRIPT, src_dir, tdir, "off"], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                runs.append(untime(json.loads(p_.stdout.strip().splitlines()[-1])) if p_.returncode == 0 and p_.stdout.strip() else {"error": p_.stderr[-800:]})
+            o0, o1 = runs
+            chk("error" not in o0 and "error" not in o1, f"develop run script: {o0.get('error')} {o1.get('error')}")
+            chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "no empty reply: request bodies identical to develop")
+            chk(o0.get("row") and o0.get("row") == o1.get("row"),
+                f"no empty reply: row identical to develop: {sorted(k for k in set(o0.get('row') or {}) | set(o1.get('row') or {}) if (o0.get('row') or {}).get(k) != (o1.get('row') or {}).get(k))}")
+            chk(o0.get("events") and o0.get("events") == o1.get("events"),
+                f"no empty reply: recording identical to develop: {[(x, y) for x, y in zip(o0.get('events') or [], o1.get('events') or []) if x != y][:1]}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        (EMPTY_RETRIES, CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK,
+         TUNE_RUN, REMOTE, FORCE_JSON, KEYS.module, KEYS.source) = saved
+        _rbudget_restore(saved_rb)
+        _hold_start(None)
+        SIG["end"].clear()
+        EMPTY_N.clear()
+        EMPTY_REDIRECT.clear()
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    selftest_empty_retry.checks = count[0]
+    return fails
+
 _RBUDGET_STATE = ("RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN")
 
 def _rbudget_save():
@@ -6416,7 +6873,7 @@ def selftest_rbudget():
         got, lines = load('{"reasoning_budget_global": 0, "reasoning_budget": 99999, "continue_max": 99}')
         chk(got == (True, 8192) and len(lines) == 1 and "continue_max" in lines[0], f"several bad keys: one warning line: {lines}")
         chk(load('{"reasoning_budget": 2048}')[0] == (True, 2048) and load_settings(os.path.join(d, "none.json")) ==
-            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192}, "load_settings: the new keys' defaults")
+            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2}, "load_settings: the new keys' defaults")
         # 2) launch args, effective budget, the added tokens; start_server launches launch_args; check_entry
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["--jinja"], "models": {}}
         e_has = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "1024", "--reasoning-budget-message", "Done.", "--reasoning", "on"]}
@@ -8037,6 +8494,10 @@ def run_selftests(which):
         print(f"continuation (a reply cut at max_tokens continued and joined, settings.json): {'ok' if not f else 'FAILED'} "
               f"({getattr(selftest_continue, 'checks', 0)} checks)")
         bad += [f"continue: {x}" for x in f]
+        f = selftest_empty_retry()
+        print(f"empty-reply retries (settings.json empty_retries, requests with tools): {'ok' if not f else 'FAILED'} "
+              f"({getattr(selftest_empty_retry, 'checks', 0)} checks)")
+        bad += [f"empty_retry: {x}" for x in f]
         f = selftest_rbudget()
         print(f"thinking budget (settings.json reasoning_budget, added to max_tokens): {'ok' if not f else 'FAILED'} "
               f"({getattr(selftest_rbudget, 'checks', 0)} checks)")
@@ -8108,6 +8569,8 @@ def run_settings(guard, rep):
         st["continue"] = bool(CONTINUE)
     if CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
         st["continue_max"] = CONTINUE_MAX
+    if EMPTY_RETRIES != EMPTY_RETRIES_DEFAULT:  # empty-reply retries, only when not the default (a fork takes it from here)
+        st["empty_retries"] = EMPTY_RETRIES
     st.update(RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     return st
 
@@ -8226,6 +8689,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         _cmd_attempt_start(sname, att, row, status, store, t_mod, hsnap)
         reask0 = FINAL_REASK_N.get(sname, 0)
         cont0 = CONTINUE_N.get(sname, 0)
+        empty0 = EMPTY_N.get(sname, 0)
         fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
@@ -8243,6 +8707,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res[f"{sname}_final_reasks"] = FINAL_REASK_N[sname] - reask0
             if CONTINUE_N.get(sname, 0) > cont0 and isinstance(res, dict):     # continuations sent by http() (settings.json "continue")
                 res[f"{sname}_continuations"] = CONTINUE_N[sname] - cont0
+            if EMPTY_N.get(sname, 0) > empty0 and isinstance(res, dict):     # empty-reply retries sent by http() (settings.json "empty_retries")
+                res[f"{sname}_empty_retries"] = EMPTY_N[sname] - empty0
             fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
             if isinstance(res, dict):
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})
@@ -8295,11 +8761,15 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 row[f"final_{k}"] = (row.get(f"final_{k}") or 0) + fd[k]
             if CONTINUE_N.get(sname, 0) > cont0:     # the run total counts a module that failed or was skipped too
                 row["continuations"] = (row.get("continuations") or 0) + CONTINUE_N[sname] - cont0
+            if EMPTY_N.get(sname, 0) > empty0:      # the run total, only when a retry was sent (a run without one: no field)
+                row["empty_retries"] = (row.get("empty_retries") or 0) + EMPTY_N[sname] - empty0
             sec = max(0.0, time.time() - t_mod - _hold_since(sname, hsnap))
             if has_res and sname in ("gen", "prefill", "tools") and isinstance(res, dict):     # their wall seconds, as module_end gets them
                 res[f"{sname}_s"] = row[f"{sname}_s"] = round(sec, 1)
             tot = {f"final_{k}": fd[k] for k in ("forced", "missed", "unrecovered")}
             tot["continuations"] = CONTINUE_N.get(sname, 0) - cont0
+            if EMPTY_N.get(sname, 0) > empty0:
+                tot["empty_retries"] = EMPTY_N[sname] - empty0
             end_st = _cmd_attempt_end(sname, row, status, res, sec, tot)     # an attempt ended for a retry: its result to the log
             REC.module_end(sname, end_st or status.get(sname, ""), headline(sname, row) if not end_st and status.get(sname) == "ok" else "", sec)
             KEYS.end()
@@ -9090,6 +9560,7 @@ def _main(a):
     FORCE_JSON = bool(a.force_json)
     continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
     rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)     # the thinking budget: settings.json; a fork: its parent's ({} = none recorded)
+    empty_setup(parent=getattr(a, "fork_empty", None))     # empty-reply retries: settings.json; a fork: its parent's when recorded
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
