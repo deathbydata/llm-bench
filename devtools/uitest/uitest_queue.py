@@ -46,7 +46,7 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             "--no-first-run", "--disable-gpu", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def retry(fn):
         for n in range(4):
@@ -84,6 +84,7 @@ def main():
                 break
             except Exception:
                 ws = None; time.sleep(1.5)
+        ws.call("Emulation.setFocusEmulationEnabled", enabled=True)   # a headless page reports visibilityState hidden; keep its timers unthrottled
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
         def ev(js):
@@ -236,7 +237,7 @@ def main():
             time.sleep(0.5)
         ok(sorted(i["state"] for i in items()) == ["cancelled", "ok", "ok", "ok"], f"queue: the next items run and end ok: {[(i.get('note'), i['state']) for i in items()]}")
         FR = "[...document.querySelectorAll('.qfin .k-row:not(.k-cols)')]"
-        until(f"{FR}.length === 4")
+        until(f"{FR}.length === 4", 40)
         gl = ev(f"{FR}.map((r) => r.children[0].innerText)")
         ok(sorted(gl) == ["[--]", "[ok]", "[ok]", "[ok]"], f"finished: four rows with terminal glyphs: {gl}")
         ok(ev("document.querySelectorAll('.qfin .k-day').length") == 1 and ev("document.querySelector('.qfin .k-day').textContent") == "TODAY", "finished: rows grouped under a TODAY label")
@@ -279,16 +280,17 @@ def main():
         ok(ev(f"window.__row === {FR}[1] && window.__list === document.querySelector('.qflist') && window.__day === document.querySelector('.qfin .k-day')"), "finished: row, day label and list keep their DOM node across two polls")
         ok(ev("window.scrollY") == ev("window.__y") and ev("window.__y") > 0, f"finished: window scroll survives two polls ({ev('window.__y')} -> {ev('window.scrollY')})")
         # Show more and a second day: 24 finished items written straight into the queue file
-        now_ = time.time()
+        import datetime
+        ymid = datetime.datetime.combine(datetime.date.today() - datetime.timedelta(days=1), datetime.time(1, 0)).timestamp()   # 01:00 yesterday, local: always YESTERDAY, at any time of day
 
         def fill_(d):
             for k in range(24):
-                d["items"].append({"id": f"fin{k:02d}", "state": "ok" if k % 5 else "failed", "args": ["--models", f"m{k}", "--ctx", "4096", "--tests", "tools"], "added_t": now_ - 90000 - k * 60,
-                                   "started_t": now_ - 90600 - k * 60, "ended_t": now_ - 90000 - k * 60, "attempts": 1, "error": "model did not load" if k % 5 == 0 else None})
+                d["items"].append({"id": f"fin{k:02d}", "state": "ok" if k % 5 else "failed", "args": ["--models", f"m{k}", "--ctx", "4096", "--tests", "tools"], "added_t": ymid + k * 60,
+                                   "started_t": ymid + k * 60 - 600, "ended_t": ymid + k * 60, "attempts": 1, "error": "model did not load" if k % 5 == 0 else None})
         ctl.queue._edit(fill_)
         post("/api/control/queue/settings", {"keep_finished": 100})
         until(f"{FR}.length === 20")
-        ok(until(f"{FR}.length === 20") and until("!!" + BTN("Show 20 more")), f"finished: first page is 20 rows with a Show 20 more button: {ev(FR + '.length')}")
+        ok(until(f"{FR}.length === 20", 40) and until("!!" + BTN("Show 20 more")), f"finished: first page is 20 rows with a Show 20 more button: {ev(FR + '.length')}")
         ev(f"window.__row = {FR}[2]")
         click(BTN("Show 20 more"))
         ok(until(f"{FR}.length === 28") and ev(f"window.__row === {FR}[2]") and not ev("[...document.querySelectorAll('button')].some((b) => /^Show \\d+ more$/.test(b.textContent) && !b.parentElement.hidden)"), f"finished: Show more adds the rest, earlier rows keep their node: {ev(FR + '.length')}")
@@ -308,7 +310,7 @@ def main():
         ctl._real_pre = lambda it: ["held by uitest"]
         post("/api/control/queue/add", {"args": ["--models", "okm", "--ctx", "4096", "--tests", "tools"], "note": "held1", "added_by": "user"})
         post("/api/control/queue/resume", {})
-        ok(until("/\\[waiting\\]/.test(document.querySelector('#main').innerText)"), "queue: held item shows [waiting]")
+        ok(until("/\\[waiting\\]/.test(document.querySelector('#main').innerText)", 40), "queue: held item shows [waiting]")
         t = text()
         ok("is held: held by uitest" in t and "Retrying every 15 s; skipped after 600 s" in t and "Next item (okm at 4096)" in t,
            f"queue: held item shows the WAITING sentence: {[l for l in t.splitlines() if 'held' in l][:2]} | {get('/api/queue').get('waiting_on')}")
@@ -324,6 +326,9 @@ def main():
         ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: rerun= with an unknown run says so")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
+    except Exception as e:
+        import traceback
+        ok(False, f"test aborted by an exception: {e!r} :: {traceback.format_exc()[-600:]}")
     finally:
         edge.terminate()
         try:
