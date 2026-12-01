@@ -2,6 +2,8 @@
 
 Offline engine self-tests, one file per area. They moved out of `bench_fit.py`, `forkplay.py`, `tune.py`, `lenient.py` and `rescan.py`; the scripts still run them through their old commands. `_engine.py` is the shared runner (`run_tests`, and `bf`, the bench_fit module); `_engine_helpers.py` holds helpers used by several files.
 
+The code under test lives in `engine/*.py` (`bench_fit.py` is only the entry script and re-imports every engine name). Each engine module looks names up in its own globals, so `bf` is a stand-in for bench_fit: reading `bf.X` reads `bench_fit.X`, and an assignment (`bf.X = stub`, `bf_globals()["X"] = stub`) is made on bench_fit and on every engine module that holds `X` as the same object (`_engine.setg`). A stub therefore reaches the code wherever it now lives. `vars(bf)` is not available: for a name only one module looks up (a builtin it shadows, such as `open`), patch `vars(_engine.home_of("<function>"))`. The subprocess scripts that drive a whole tree (an old commit's and this one) import bench_fit through `_engine_helpers.split_import`, which applies the same rule.
+
 | File | Covers |
 |---|---|
 | `engine_agent_loops.py` | tools follow-up after a look-up call; unparseable tool-call arguments |
