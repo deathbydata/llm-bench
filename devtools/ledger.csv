@@ -143,3 +143,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,logfix,logfix,core,opus,294563,134,ok,"compact + forced_final events, verdict events, juiceshop tool results; check running"
 2026-12-01,logfix,logfix-check,check,opus,172678,58,ok,no high or medium; 2 low
 2026-12-01,loggaps,loggaps,tests,sonnet,75600,13,ok,seconds fields skipped: need history and dashboard columns
+2026-12-01,forkcont,forkcont,core,opus,155054,54,ok,forkplay diff read by main session; no separate check (forks only)
