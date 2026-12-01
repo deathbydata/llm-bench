@@ -6,6 +6,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+### Added
+
+- Recordings: a `score` event per `prefill` depth with its recall check, and one for each `tools` case that ended in an error.
+
 ## 0.6.0 - 2026-12-01
 
 ### Added
