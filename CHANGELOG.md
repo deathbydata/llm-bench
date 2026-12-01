@@ -9,6 +9,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ### Added
 
 - Global thinking budget on the Settings page (8192 tokens by default, switchable), shown on the Launch page and Query builder; model entries can pin their own.
+- Global thinking budget: `settings.json` keys `reasoning_budget_global` (default on) and `reasoning_budget` (default 8192) replace each model entry's own `--reasoning-budget` unless the entry has `reasoning_budget_pin` or a budget of 0. Thinking is allowed on top of a test's reply limit and shrunk per request to the room left in the context. Not part of the configuration fingerprint: rows carry `reasoning_budget` and `reasoning_budget_source`; request events carry `reasoning_budget_sent` and `max_tokens_sent`. Contract in `docs/contracts/reasoning-budget.md`.
+- Run edits: a live run obeys retry, go to and add commands written by the dashboard (`results/live/<id>.cmd.jsonl`; contract in `docs/contracts/retry-test.md`). A test's fields are its last attempt; earlier attempts are kept in `<module>_attempts_log` with their status and error; edited runs carry `run_edits` and `run_edited`. Forks and the answer-tolerance tool follow the right attempt. A run that receives no command is unchanged.
 - Settings page for global parameters (`settings.json`): continuation of cut-off replies, on by default.
 - Dashboard: the Launch page and Query builder have a "Do not continue cut-off replies" tick box (`--no-continue`); the Live monitor shows continuation feed lines and a "continued" tag on continued requests (not counted as turns; no forks after one), and run rows get "continued N" and NO CONTINUE badges.
 - Continuation: a chat reply cut at the token cap is continued and joined (up to `continue_max`, default 6), on by default for every test except `gen`, `prefill` and `cap`; `--no-continue` or `settings.json` switches it off. Test fingerprints are unchanged; `config_fp` changes only when it is off. Row fields `continue`, `continuations`, `<module>_continuations`; recorder events `continue`, `continue_dropped`. Forks from a point after a continued reply are refused.
@@ -38,7 +40,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Fixed
 
+- Live monitor: the scrub strip marks tool calls for tests that record no tool results (scanplus); before, those tests showed turn ticks only.
+- Live monitor: the fork editor says in plain words under the Fork button why Fork is unavailable (no control, fork replay, turn after a continued reply with the last forkable turn, unchanged, empty or too long prompt), and has a Copy button.
 - Dashboard: slow Model performance, Leaderboard and Launch data are cached, including while a run is recording
+- Live monitor and Inspector: a reasoning block now expands in full ("Show all (N characters)", kept open across refreshes) instead of cutting after a few lines; reasoning stored at the 20,000-character recorder cap says so.
 
 ## 0.5.0 - 2026-11-30
 

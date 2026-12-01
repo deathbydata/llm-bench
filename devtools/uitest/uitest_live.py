@@ -22,6 +22,9 @@ DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 CONT = "20260107-100000_eta_4096"
+RSN = "20260108-100000_theta_4096"
+R6 = ("six thousand chars of thinking " * 300)[:5960] + "END-SIX-THOUSAND-MARK-ZZZ-0123456789ab"[:40].ljust(40, "x")
+R20 = ("w" * 19960) + "END-TWENTY-THOUSAND-MARK-ZZZ-01234567"[:40].ljust(40, "x")
 
 
 def turn(rid, module, label, t, tool=False, dt=0.5, system=None, attempt=None):
@@ -58,7 +61,9 @@ def retry_rec(res):
     ev.append({"t": b + 14, "ev": "module_end", "module": "tools", "status": "ended", "headline": "retried", "seconds": 5.0})
     ev.append({"t": b + 14.5, "ev": "test_retry", "id": "c1", "module": "tools", "attempt": 2, "prev_s": 5.0})
     ev.append({"t": b + 14.6, "ev": "plan", "modules": ["gen", "tools", "tools", "sast"], "done": 2, "reason": "retry", "id": "c1"})
-    ev.append({"t": b + 14.7, "ev": "problem", "kind": "cmd_refused", "id": "c2", "op": "goto", "module": "hard", "reason": "hard target cannot start"})
+    ev.append({"t": b + 14.7, "ev": "problem", "kind": "cmd_refused", "id": "c2", "op": "goto", "module": "hard", "reason": "already pending"})
+    ev.append({"t": b + 14.75, "ev": "problem", "kind": "cmd_refused", "id": "", "op": "", "module": "", "reason": "command file too large"})
+    ev.append({"t": b + 14.2, "ev": "end_test", "mode": "end_test", "module": "tools", "op": "retry", "id": "c1"})
     ev.append({"t": b + 15, "ev": "module_start", "module": "tools", "attempt": 2, "total": 4, "unit": "cases", "bounded": True})
     ev += turn(5, "tools", "tools t1", b + 16, dt=0.2, attempt=2)
     ev.append({"t": b + 17, "ev": "score", "module": "tools", "label": "tools t1", "attempt": 2, "checks": CHK(False), "detail": None})
@@ -69,8 +74,8 @@ def retry_rec(res):
     now = time.time()      # an old-style recording (no attempt, no plan) and a fork replay
     write(res, OLD, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "eps", "ctx": 4096, "stamp": "s5", "tests": ["gen"], "plans": {"gen": [5, "cases", True]}},
                      {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
-    write(res, FORK, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "zeta", "ctx": 4096, "stamp": "s6", "tests": ["gen"], "plans": {"gen": [5, "cases", True]},
-                       "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
+    write(res, FORK, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "zeta", "ctx": 4096, "stamp": "s6", "tests": ["alpha"], "plans": {"alpha": [5, "turns", False]},
+                       "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "alpha", "total": 5, "unit": "turns", "bounded": False}] + turn(1, "alpha", "alpha q01", now - 8, dt=0.2, system="You are the alpha agent."))
 
 
 def write(res, name, evs, mode="w"):
@@ -87,6 +92,7 @@ def finished(res):
         for i in range(1, n + 1):
             rid += 1
             ev += turn(rid, mod, f"{mod} q{i:02d}", t, tool=i % 3 == 0, system="You are the alpha agent." if mod == "alpha" and i == 1 else None)
+            if mod == "beta" and i == 6: ev.pop()      # like scanplus: a tool call with no tool_result event; the scrubber still marks it
             t += 3.0 if rid == 6 else 1.6
             if mod == "alpha" and i == 5:
                 ev.append({"t": t, "ev": "problem", "kind": "no-tool-call", "module": mod, "label": f"{mod} q{i:02d}", "text": "the model answered without calling a tool"}); t += 0.5
@@ -136,6 +142,18 @@ def cont_rec(res):
     write(res, CONT, ev)
 
 
+def reason_rec(res):
+    """three requests: reasoning of 6,000 chars, exactly 20,000 chars (the recorder cap), and a short one"""
+    t0 = time.time() - 30
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "theta", "ctx": 4096, "stamp": "s8", "tests": ["alpha"], "plans": {"alpha": [3, "turns", False]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "alpha", "total": 3, "unit": "turns", "bounded": False}]
+    for i, r in enumerate((R6, R20), 1):
+        te = turn(i, "alpha", f"alpha q{i:02d}", t0 + 2 + 3 * i)
+        te[1]["reasoning"] = r
+        ev += te
+    write(res, RSN, ev)
+
+
 def main():
     hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
@@ -143,6 +161,7 @@ def main():
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
+    reason_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -350,8 +369,11 @@ def main():
         ok(until("!document.querySelector('[data-cmd=retry-current]').disabled", 10), "retried: Retry test is enabled on a live run with control")
         ev("window.__ask = []; window.__posts = []; window.confirm = (m) => { window.__ask.push(m); return true; }; window.__of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('test-cmd')) window.__posts.push(o.body); return window.__of(u, o); }")
         cmds = lambda: ev("[...document.querySelectorAll('.rc-cmds li')].map((e) => [e.dataset.state, e.textContent])")
-        ok(until("document.querySelectorAll('.rc-cmds li').length === 2", 10) and [c[0] for c in cmds()] == ["accepted", "refused"] and "hard target cannot start" in cmds()[1][1] and "retry tools" in cmds()[0][1] and ev("document.querySelectorAll('.rc-cmds .rc-hint').length") == 0,
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 2", 10) and [c[0] for c in cmds()] == ["accepted", "refused"] and "already waiting to run" in cmds()[1][1] and "retry tools" in cmds()[0][1] and ev("document.querySelectorAll('.rc-cmds .rc-hint').length") == 1 and "too large" in ev("document.querySelector('.rc-cmds .rc-hint').textContent") and ev("document.querySelector('.rc-cmds').firstChild.nextSibling.matches('.rc-hint')"),
            f"commands: accepted and refused with its reason: {cmds()}")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.4)
+        ok("ended for a retry" in ev("document.querySelector('.col-main').textContent"), "end_test with op retry reads ended for a retry")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.3)
         ev(Q("[data-cmd=retry-current]") + ".click()")
         ok(until("window.__posts.length === 1", 10) and json.loads(ev("window.__posts[0]")) == {"recording": RET, "op": "retry", "module": "tools"} and ev("window.__ask[0]") == "Restart tools from its beginning? The current attempt is kept in the recording but not scored.",
            f"retry: posts the command after the confirm: {ev('window.__posts')} {ev('window.__ask')}")
@@ -361,7 +383,7 @@ def main():
         ok(until("[...document.querySelectorAll('.rc-cmds li')].map((e) => e.dataset.state).join() === 'accepted,refused,accepted'", 12), f"retry: an acknowledgement event turns it accepted: {cmds()}")
         with open(os.path.join(res, "live", RET + ".cmd.jsonl"), "a") as f:
             f.write(json.dumps({"id": "c9", "t": time.time() - 100, "by": "user", "op": "goto", "module": "sast"}) + "\n")
-        ok(until("/has not answered.*may not be installed/.test((document.querySelector('.rc-cmds .rc-hint') || {}).textContent || '')", 12), "commands: a command unanswered for over 60 s shows the harness hint")
+        ok(until("/has not answered yet.*never answers/.test(([...document.querySelectorAll('.rc-cmds .rc-hint')].pop() || {}).textContent || '')", 12), "commands: a command unanswered for over 60 s shows the harness hint")
         import bench_fit
         opts = ev("[...document.querySelectorAll('.rc-add select option')].map((e) => e.value)")
         ok(opts == [m_ for m_ in bench_fit.MODULES if m_ not in ("tools", "sast")], f"add: the picker lists only tests not pending: {opts}")
@@ -377,16 +399,18 @@ def main():
         ev("document.querySelector('.tile-act [data-cmd=retry]').click()")
         ok(until("window.__posts.length === 4", 10) and json.loads(ev("window.__posts[3]")) == {"recording": RET, "op": "retry", "module": "gen"}, "run again: posts a retry of the finished test")
         ok(until("document.querySelectorAll('.rc-cmds li').length === 7", 10), 'run again: the command list shows it')
+        write(res, RET, [{"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "tools", "sast", "gen"], "done": 2, "reason": "add", "id": "cx"}], "a")
+        ok(until("document.querySelector('.tile-act [data-cmd=retry]').disabled", 12), "run again: disabled for a finished test that is already pending in the plan")
         ev("window.fetch = (u, o) => (String(u).includes('test-cmd') ? Promise.resolve(new Response(JSON.stringify({error: 'tools is already pending in this run'}), { status: 409 })) : window.__of(u, o))")
         ev(Q("[data-cmd=retry-current]") + ".click()")
         ok(until("/already pending/.test(document.querySelector('.rc-strip .rc-msg').textContent)", 10), f"error: a refused post shows inline: {ev(Q('.rc-strip .rc-msg') + '.textContent')!r}")
         ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.pipeline .chip').length === 2") and ev(Q(".rc-strip") + ".hidden") is True and ev("document.querySelectorAll('.tile-act:not([hidden])').length") == 0, "finished run: run controls and per-test buttons are hidden")
         ok(goto(base2 + f"/#tab=live&lf={FORK}", "document.querySelectorAll('.pipeline .chip').length === 1") and until("document.querySelector('.rc-hint') && /fork/.test(document.querySelector('.rc-hint').textContent)", 10)
            and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
-        srv2.shutdown(); srv2.server_close()
+        ok(until("document.querySelector('.col-main .sys-editor .fork-why') && /itself a fork replay/.test(document.querySelector('.col-main .sys-editor .fork-why').textContent)", 10), "fork replay: the editor says it is a fork replay")
 
         # ---------------- continued replies
-        ok(goto(base + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
         fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
         ok(sorted(fl) == ["Continuation dropped: no overlap", "Reply cut off: continuing (2)"], f"continue: both events render as feed lines: {fl}")
         ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1, "continue: the continue events are not problems (one problem row)")
@@ -395,7 +419,41 @@ def main():
         ok(tags == [["alpha q02", False], ["alpha q01 continue 2", True], ["alpha q01", False]], f"continue: only the continued request has the continued tag: {tags}")
         ok(ev("(() => { const e = [...document.querySelectorAll('.tiles .stat')].find((x) => /requests/.test(x.textContent)); return e ? e.querySelector('.v').textContent : ''; })()").startswith("2 "), "continue: the requests tile counts turns")
         forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
-        ok(forks == [["Fork from turn 2", True, "Forks are not available after a continued reply"], ["Fork from turn 1", False, ""]], f"continue: fork disabled after a continued reply: {forks}")
+        ok(forks[0][:2] == ["Fork from turn 2", True] and forks[0][2].startswith("Forking is not available from this turn") and forks[1] == ["Fork from turn 1", True, "Change the prompt text first."], f"continue: fork disabled after a continued reply, tooltip kept: {forks}")
+        WHY = "(n) => [...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn ' + n)).querySelector('.fork-why')"
+        wt = lambda n: ev(f"(({WHY})({n})).textContent")
+        ok("a fork cannot replay that yet" in wt(2) and "The last turn you can fork from here is turn 1." in wt(2) and ev(f"(({WHY})(2)).getAttribute('role')") == "status" and ev(f"(({WHY})(2)).hidden") is False, f"continue: visible reason and last forkable turn: {wt(2)!r}")
+        ok(wt(1) == "Change the prompt text first.", f"continue: unchanged prompt reason before editing: {wt(1)!r}")
+        TA = "(n) => [...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn ' + n)).querySelector('textarea')"
+        ev(f"(() => {{ const t = ({TA})(1); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({WHY})(1)).hidden") is True and ev(f"(({WHY})(1)).textContent") == "" and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 1').disabled") is False, "continue: reason disappears and Fork enables after an edit")
+        ev(f"(() => {{ const t = ({TA})(1); t.value = 'x'.repeat(20001); t.dispatchEvent(new Event('input')); }})()")
+        ok("too long (20,001 of 20,000" in wt(1), f"continue: too-long reason: {wt(1)!r}")
+        ev(f"(() => {{ const t = ({TA})(2); t.value += ' more'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({TA})(2)).readOnly") is False and ev(f"(({TA})(2)).disabled") is False and ev("[...document.querySelectorAll('.col-main .sys-editor')].filter((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Copy')).length") == 2 and "a fork cannot replay" in wt(2), "continue: disabled Fork keeps an editable textarea and a Copy button")
+
+        srv2.shutdown(); srv2.server_close()
+
+        # ---------------- reasoning blocks expand in full
+        ok(goto(base + f"/#tab=live&lf={RSN}", "document.querySelectorAll('.col-main .card').length === 2"), "reasoning: page loads with two request cards")
+        RB = "(l) => [...document.querySelectorAll('.col-main .card')].find((c) => c.querySelector('b').textContent === l).querySelector('.reason')"
+        info = lambda l: ev(f"(() => {{ const r = ({RB})('{l}'), pre = r.querySelector('pre'), b = r.querySelector('button'); return [pre.textContent.length, b ? b.textContent : null, r.textContent.includes('stored text was cut at 20,000 characters')]; }})()")
+        a6, a20 = info("alpha q01"), info("alpha q02")
+        ok(a6[0] < 1000 and a6[1] == "Show all (6,000 characters)" and a6[2] is False, f"reasoning: 6,000-char text is collapsed with the toggle and count: {a6}")
+        ok(a20[0] < 1000 and a20[1] == "Show all (20,000 characters)" and a20[2] is True, f"reasoning: 20,000-char text is collapsed, shows the cap note: {a20}")
+        ev(f"({RB})('alpha q01').querySelector('button').click()")
+        full = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return [t.length, t.slice(-40)]; }})()")
+        ok(full == [6000, R6[-40:]], f"reasoning: expanding shows the whole text (length and last 40 chars): {full[0]}")
+        ev(f"({RB})('alpha q02').querySelector('button').click()")
+        full2 = ev(f"(() => {{ const t = ({RB})('alpha q02').querySelector('pre').textContent; return [t.length, t.slice(-40)]; }})()")
+        ok(full2 == [20000, R20[-40:]], f"reasoning: 20,000-char text expands in full: {full2[0]}")
+        ok(info("alpha q01")[2] is False, "reasoning: the cap note does not show on the 6,000-char text")
+        t1 = time.time() - 5
+        write(res, RSN, turn(3, "alpha", "alpha q03", t1), mode="a")
+        ok(until("document.querySelectorAll('.col-main .card').length === 3", 15), "reasoning: the next feed poll appends a third card")
+        time.sleep(2.5)
+        full3 = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return t.length; }})()")
+        ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")

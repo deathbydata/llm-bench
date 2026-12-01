@@ -79,7 +79,7 @@ def edited_fixture(res):
     """One edited run: tools ran twice (retry), with a recording of both attempts.  Written at the end, so the earlier checks keep their counts."""
     r = {"time": "2026-03-02T10:00:00", "model": "lzedit", "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
          "profile": False, "system_prefix": "", "tests": "tools", "error": "", "config_fp": "lzedit0000001", "module_status": {"tools": "ok"}, "module_fps": {"tools": "tools-v1"}, "gen_tps": 20.0, "prefill": [],
-         "tools_ok": 8, "tools_total": 10, "tool_fails": [], "tools_attempts": 2, "tools_attempts_log": [{"attempt": 1, "ended": "retry", "tools_ok": 3, "tools_total": 10, "s": 42.0}],
+         "tools_ok": 8, "tools_total": 10, "tool_fails": [], "tools_attempts": 2, "tools_attempts_log": [{"attempt": 1, "ended": "finished", "s": 42.0, "status": "error", "error": "no tool call", "fields": {"tools_ok": 3, "tools_total": 10}}],
          "run_edited": True, "run_edits": [{"t": 1772445600, "op": "retry", "module": "tools", "id": "c1", "by": "user"}], "live_file": "live/20260302-000000_lzedit_4096.jsonl"}
     ev = [{"t": 1, "ev": "run_start", "v": 1, "model": "lzedit", "ctx": 4096}]
     for a in (1, 2):
@@ -431,7 +431,7 @@ def main():
         cellrows = lambda h4: ev("(() => { const h = [...document.querySelectorAll('#main %s')].find((x) => x.textContent === '%s'); const t = h && (h.nextElementSibling.querySelector('table') || h.nextElementSibling); return t ? [...t.querySelectorAll('tbody tr')].map((r) => [...r.cells].map((c) => c.textContent)) : null; })()" % h4)
         er = cellrows(("h3", "Run edits")); ea = cellrows(("h4", "Earlier attempts (not scored)"))
         ok(er and len(er) == 1 and er[0][1:] == ["retry", "tools", "user"], f"edited: the Run edits table lists operation, test and who: {er}")
-        ok(ea and len(ea) == 1 and ea[0][0] == "1" and ea[0][1] == "retry" and "tools_ok 3" in ea[0][2] and ea[0][3] == "42", f"edited: the earlier attempt of tools is listed as not scored, with its fields and seconds: {ea}")
+        ok(ea and len(ea) == 1 and ea[0][0] == "1" and ea[0][1] == "finished, then run again" and ea[0][2] == "error" and "tools_ok 3" in ea[0][3] and ea[0][4] == "no tool call" and ea[0][5] == "42", f"edited: the earlier attempt of tools is listed as not scored, with its fields and seconds: {ea}")
         ok(goto(base + "/#tab=inspect&lf=20260302-000000_lzedit_4096&rq=4", "document.querySelectorAll('.reqitem').length === 4"), "edited: inspector loads both attempts")
         heads = ev("[...document.querySelectorAll('.label')].map((e) => e.textContent).filter((t) => /^tools attempt/.test(t))")
         ok(heads == ["tools attempt 1 (2)", "tools attempt 2 (2)"] and "request 2 of 2 (attempt 2)" in ev("document.querySelector('.hero .label').textContent"), f"edited: requests are grouped by attempt and numbered inside it: {heads}")

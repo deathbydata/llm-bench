@@ -59,7 +59,7 @@ The RUN CONTROLS strip of the Live monitor (beta, live runs only, not on a fork 
 - **Go to** (on a finished or waiting test's tile): ends the test in progress now and runs the chosen one next.
 - **Add test**: appends a test that is not pending to the end of the run's plan.
 
-Each button posts `POST /api/control/test-cmd` with `{"recording", "op": "retry"|"goto"|"add", "module"}`. The dashboard appends one line to `results/live/<recording id>.cmd.jsonl`; the harness reads that file before each request and between tests and answers with a recording event: `test_retry`, `test_goto` or `test_added` (accepted), or a `problem` of kind `cmd_refused` with a reason. The Commands list under the strip shows each command as "waiting for the harness", "accepted" or "refused: <reason>". After 60 seconds without an answer it adds a hint: the harness may not have run-command support installed. Until the harness side exists, a command stays waiting.
+Each button posts `POST /api/control/test-cmd` with `{"recording", "op": "retry"|"goto"|"add", "module"}`. The dashboard appends one line to `results/live/<recording id>.cmd.jsonl`; the harness reads that file before each request and between tests and answers with a recording event: `test_retry`, `test_goto` or `test_added` (accepted), or a `problem` of kind `cmd_refused` with a reason. The Commands list under the strip shows each command as "waiting for the harness", "accepted" or "refused: <reason>". After 60 seconds without an answer it adds a hint: commands are read before each request and between tests, and a run started before run commands were installed never answers.
 
 Scoring and badges:
 - Scores use the last attempt of each test only. Earlier attempts are listed in the run's detail page ("Earlier attempts (not scored)") and are never counted in averages or the leaderboard.
@@ -68,4 +68,19 @@ Scoring and badges:
 
 Time limit: when a run started from the queue gets an accepted command, its time limit is extended automatically so the repeated test can finish: for retry and go to, the larger of 15 minutes and 1.5 times the test's last duration; for add, the original limit divided by the number of tests (at least 15 minutes). The Queue page shows the running item as "limit 90 min (+30 for retry)".
 
-Requires harness support. The harness refuses commands for fork replays, tune runs, later repeats of a `--repeat` run, unknown tests, an `add` of a test that is already pending, a test whose target cannot start, and any command once the run is finishing.
+The harness refuses a command with a reason, shown in the Commands list as "refused: <reason>" in plain words (a refusal with no command id, such as a malformed line, is shown above the list):
+
+| Reason | Meaning |
+|---|---|
+| `already pending` | the test is already waiting to run (retry of a finished test, or add) |
+| `in progress` | go to the test that is running now; use Retry test |
+| `not run yet` | retry of a test that has not started |
+| `fork replay` | the run is a fork replay; it takes no commands |
+| `run finishing` | the last test has ended |
+| `unknown module` | the run cannot run that test |
+| `needs a target` | add or go to `juiceshop` with no target configured |
+| `already ending for a retry` | a second retry of the attempt in progress |
+| `command file too large` | the command file passed 64 KB |
+| malformed line (`not a JSON object`, `missing ...`, `unknown op`, `by must be ...`, ...) | the harness could not read the command |
+
+Earlier attempts' conversation files are kept with `.attempt<N>` in the name.

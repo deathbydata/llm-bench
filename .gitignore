@@ -11,3 +11,4 @@ devtools/.test.lock
 models.backups/
 settings.json
 settings.json.tmp*
+plans/

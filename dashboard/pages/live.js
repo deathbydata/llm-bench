@@ -1,7 +1,7 @@
 'use strict';
 /* Live monitor: follows the newest active run (or the newest finished one).  Polls via Bench.liveFeed every 2 s. */
 (function (B) {
-  const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, msgNode, liveFeed } = B;
+  const { h, sv, S, fmtTime, trunc, emptyState, go, clipText, reasoningNode, msgNode, liveFeed } = B;
   const MAX_CARDS = 50, MAX_ROWS = 300;
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
@@ -21,6 +21,8 @@
   function noteText(e) {
     if (e.ev === 'hold') return 'held';
     if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
+    if (e.ev === 'end_test' && e.op === 'retry') return 'test ended for a retry' + (e.module ? ': ' + e.module : '');
+    if (e.ev === 'end_test' && e.op === 'goto') return 'test ended to go to ' + (e.module ? e.module : 'another test');
     if (e.ev === 'end_test') return 'test ended by user' + (e.mode ? ' (' + String(e.mode).replace(/_/g, ' ') + ')' : '') + (e.module ? ': ' + e.module : '');
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
@@ -113,7 +115,7 @@
     t.at.textContent = x.attempt > 1 ? 'attempt ' + x.attempt : ''; t.at.hidden = !(x.attempt > 1);
     const fin = x.state === 'done' || x.state === 'error' || x.state === 'skipped', g = tileGate;
     t.act.hidden = !(fin && g && g.show);
-    if (!t.act.hidden) { t.again.disabled = t.goto.disabled = !g.ok; t.again.title = g.ok ? 'Run ' + x.name + ' again after the current test; the earlier attempt is kept but not scored' : g.why; t.goto.title = g.ok ? 'End the current test now and run ' + x.name + ' next' : g.why; }
+    if (!t.act.hidden) { const pn = tilePend.has(x.name); t.goto.disabled = !g.ok; t.again.disabled = !g.ok || pn; t.again.title = !g.ok ? g.why : pn ? x.name + ' is already waiting to run' : 'Run ' + x.name + ' again after the current test; the earlier attempt is kept but not scored'; t.goto.title = g.ok ? 'End the current test now and run ' + x.name + ' next' : g.why; }
     t.sp.hidden = !live;
     t.cnt.textContent = cnt;
     t.track.className = 'bar-track' + (x.bounded === false ? ' upto' : '');
@@ -125,7 +127,7 @@
   }
 
   let feedId = () => '';
-  let tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
+  let tilePend = new Set(), tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
   function card(r, spinning) {
     const q = r.req, p = r.resp;
     const head = h('div', { class: 'head' }, h('b', {}, q.label), hms(q.t),
@@ -134,7 +136,7 @@
     const body = [];
     for (const m of q.new_messages || []) body.push(B.msgNode(m, 12));
     if (p) {
-      if (p.reasoning) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, clipText(p.reasoning, 6))));
+      if (p.reasoning) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'REASONING'), h('div', { class: 'reason' }, reasoningNode(p.reasoning, 'l:' + feedId() + ':' + q.id, 6))));
       if (p.content) body.push(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'ANSWER'), clipText(p.content, 12)));
       (p.tool_calls || []).forEach((c, i) => {
         const t = r.tools[i];
@@ -161,7 +163,10 @@
     // marker kinds on the scrubber; a later unit adds 'prompt' events (system-prompt version changes) by emitting ev 'prompt'
     function markers(evs) {
       const out = [], carry = new Map(), last = new Map(); let turn = 0;
+      // some tests (scanplus) record no tool_result events: mark their tool calls from the response instead
+      const hasRes = new Set(); for (const e of evs) if (e.ev === 'tool_result') hasRes.add(e.id);
       evs.forEach((e, i) => {
+        if (e.ev === 'response' && (e.tool_calls || []).length && !hasRes.has(e.id)) { out.push({ i, kind: 'tool', title: 'tool call, turn ' + turn + ': ' + trunc(e.tool_calls.map((c) => (c && c.name) || '?').join(', '), 80) }); return; }
         if (e.ev === 'request') { if (contN(e.label)) return; turn++; const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own); const tx = carry.has(mod) ? carry.get(mod) : null;
           if (tx !== null && last.has(mod) && last.get(mod) !== tx) out.push({ i, kind: 'prompt', title: 'system prompt changed, turn ' + turn }); if (tx !== null) last.set(mod, tx); out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
@@ -311,17 +316,19 @@
       try { const r = await B.ctl.api('/api/live/' + encodeURIComponent(f.id) + '/cmds'); if (r.ok && rcF && rcF.id === f.id) cmdList = Array.isArray(r.j.cmds) ? r.j.cmds : []; } catch (e) { /* offline: keep the list */ }
       cmdBusy = false; if (rcF) paintCmds(rcF);
     }
+    var REFUSE = { 'already pending': 'that test is already waiting to run', 'in progress': 'that test is running now; use Retry test', 'not run yet': 'that test has not started; use Go to or wait', 'fork replay': 'a fork replay cannot be changed', 'run finishing': 'the run is finishing and takes no more commands', 'unknown module': 'this run cannot run that test', 'needs a target': 'that test needs a target and none is configured', 'already ending for a retry': 'that test is already being ended for a retry', 'command file too large': 'the command file is too large; later commands are ignored' };
+    function reasonText(r) { return !r ? 'no reason given' : REFUSE[r] || (/^(not a JSON object|missing |id and module|unknown op|by must|t must)/.test(r) ? 'the harness could not read that command (' + r + ')' : r); }
     function paintCmds(f) {
       if (!(f.file && f.file.active)) { rcCmds.hidden = true; cmdSig = ''; return; }
-      const acks = new Map();
-      for (const e of f.events) { if (e.ev === 'test_retry' || e.ev === 'test_goto' || e.ev === 'test_added') acks.set(e.id, ['accepted', 'accepted']); else if (e.ev === 'problem' && e.kind === 'cmd_refused') acks.set(e.id, ['refused', 'refused: ' + (e.reason || 'no reason given')]); }
+      const acks = new Map(), general = [];
+      for (const e of f.events) { if (e.ev === 'test_retry' || e.ev === 'test_goto' || e.ev === 'test_added') acks.set(e.id, ['accepted', 'accepted']); else if (e.ev === 'problem' && e.kind === 'cmd_refused') { if (e.id) acks.set(e.id, ['refused', 'refused: ' + reasonText(e.reason)]); else general.push('refused: ' + reasonText(e.reason)); } }
       const now = Date.now() / 1000; let late = false;
       const rows = cmdList.map((c) => { const a = acks.get(c.id) || ['waiting', 'waiting for the harness']; if (a[0] === 'waiting' && now - c.t > 60) late = true;
         return { state: a[0], text: hms(c.t) + '  ' + c.op + ' ' + c.module + (c.by && c.by !== 'user' ? ' (by ' + c.by + ')' : '') + ' - ' + a[1] }; });
-      const sig = rows.map((r) => r.text).join('\n') + '|' + late; if (sig === cmdSig) return; cmdSig = sig;
-      rcCmds.hidden = !rows.length;
-      rcCmds.replaceChildren(h('span', { class: 'rc-label' }, 'COMMANDS'), h('ul', { class: 'list' }, rows.map((r) => dat(h('li', {}, r.text), 'state', r.state))),
-        late ? h('div', { class: 'rc-hint' }, 'The harness has not answered. Harness support for run commands may not be installed yet.') : null);
+      const sig = general.join('\n') + '#' + rows.map((r) => r.text).join('\n') + '|' + late; if (sig === cmdSig) return; cmdSig = sig;
+      rcCmds.hidden = !rows.length && !general.length;
+      rcCmds.replaceChildren(h('span', { class: 'rc-label' }, 'COMMANDS'), ...general.map((g) => dat(h('div', { class: 'rc-hint' }, g), 'state', 'refused')), h('ul', { class: 'list' }, rows.map((r) => dat(h('li', {}, r.text), 'state', r.state))),
+        late ? h('div', { class: 'rc-hint' }, 'The harness has not answered yet. Commands are read before each request and between tests; a run started before run commands were installed never answers.') : null);
     }
     function rcCur(f) {
       let cur = null;
@@ -339,11 +346,11 @@
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
       rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
-      rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored. Needs harness support';
+      rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored';
       const pend = lastM ? lastM.pend : new Set(), opts = ((rcInfo.v && rcInfo.v.tests) || []).filter((t) => !pend.has(t)), osig = opts.join(',');
       if (rcSel.getAttribute('data-sig') !== osig) { const keep = rcSel.value; rcSel.replaceChildren(...opts.map((t) => h('option', { value: t }, t))); if (opts.includes(keep)) rcSel.value = keep; rcSel.setAttribute('data-sig', osig); }
       rcSel.disabled = !g.ok || !opts.length; rcAddBtn.disabled = !g.ok || rcBusy || !opts.length;
-      rcAddBtn.title = !g.ok ? g.why : !opts.length ? 'every known test is already in the plan' : 'Append ' + (rcSel.value || 'the chosen test') + ' to the end of this run. Needs harness support';
+      rcAddBtn.title = !g.ok ? g.why : !opts.length ? 'every known test is already in the plan' : 'Append ' + (rcSel.value || 'the chosen test') + ' to the end of this run';
       if (cmdFor !== f.id) { cmdFor = f.id; cmdList = []; cmdT = 0; cmdSig = ''; }
       if (Date.now() - cmdT > 2000) cmdFetch(f); else paintCmds(f);
     }
@@ -416,7 +423,7 @@
       const rate = generating ? (isNum(a.tg_3s) ? a.tg_3s : a.tg) : rp && m.last ? m.last.tg_tps : null;
       let fastest = 0; for (const r of m.reqs.values()) if (r.resp && isNum(r.resp.tg_tps)) fastest = Math.max(fastest, r.resp.tg_tps);
       const max = Math.max(30, 1.25 * Math.max(fastest, isNum(rate) ? rate : 0));
-      const sec = inflight ? Math.max(0, now - lastR.req.t) : 0, mt = inflight && lastR.req.max_tokens, ng = generating ? a.n_gen : 0;
+      const sec = inflight ? Math.max(0, now - lastR.req.t) : 0, mt = inflight && (lastR.req.max_tokens_sent || lastR.req.max_tokens), ng = generating ? a.n_gen : 0;
       const prog = inflight && !generating && isNum(a.prompt_progress) && !a.released ? ' (prompt ' + Math.round(a.prompt_progress * 100) + '%)' : '';
       gGen.set(isNum(rate) ? rate / max : 0, isNum(rate) ? rate.toFixed(1) : '-', state + prog,
         'tok/s, scale 0-' + Math.round(max) + (inflight ? ', ' + Math.round(sec) + ' s in flight, ' + ng + (mt ? ' / ' + mt : '') + ' tokens' : ', no request in flight'), mt ? ng / mt : 0,
@@ -428,8 +435,9 @@
     }
     // ---- system prompt strip and fork editor (BETA)
     const ONE_SHOT = ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'], SYS_LIMIT = 20000;
+    let curM = null;
     const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
-    function ensureInfo() { const now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; }); }
+    function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
     const noteCache = new Map();
     function noteEl(e) { const k = e.ev + ':' + e.t + ':' + (e.module || ''); let el = noteCache.get(k); if (!el) { el = h('div', { class: 'turn-note' }, noteText(e)); noteCache.set(k, el); } return el; }
     function sysStrip(r) {
@@ -443,7 +451,30 @@
       const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.k + (r.at > 1 ? ' (attempt ' + r.at + ')' : ''));
       const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
       let busy = false;
-      const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || r.afterCont || ta.value.length > SYS_LIMIT; go1.title = r.afterCont ? 'Forks are not available after a continued reply' : ''; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
+      const why = h('div', { class: 'rc-hint fork-why' }); why.setAttribute('role', 'status'); why.hidden = true;
+      const lastBtn = h('button', { class: 'link', type: 'button', on: { click: () => jumpTo(lastId) } });
+      let lastId = null;
+      const forkState = () => {
+        const len = ta.value.length;
+        if (curM && curM.start && curM.start.fork) return { ok: false, reason: 'This run is itself a fork replay; fork from the original run.' };
+        if (!ctlOk()) return { ok: false, reason: 'Forking needs control: start the dashboard with --control.' };
+        if (r.afterCont) return { ok: false, cont: true, reason: 'Forking is not available from this turn: an earlier reply in this test was cut off and continued, and a fork cannot replay that yet. Pick a turn before the continued reply.' };
+        if (len > SYS_LIMIT) return { ok: false, reason: 'The prompt is too long (' + len.toLocaleString('en-US') + ' of ' + SYS_LIMIT.toLocaleString('en-US') + ' characters).' };
+        if (!ta.value.trim()) return { ok: false, reason: 'The prompt is empty; write the new system prompt first.' };
+        if (ta.value === (sy.text || '')) return { ok: false, reason: 'Change the prompt text first.' };
+        return { ok: true, reason: '' };
+      };
+      const upd = () => {
+        cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters';
+        const fs = forkState();
+        go1.disabled = busy || !fs.ok; go1.title = fs.reason;
+        why.hidden = fs.ok; why.replaceChildren(fs.reason);
+        lastId = null;
+        if (fs.cont && curM) { let best = null; for (const x of curM.reqs.values()) if (!x.cont && !x.afterCont && x.key === r.key && (!best || x.k > best.k)) best = x; if (best) { lastId = best.req.id; lastBtn.textContent = 'The last turn you can fork from here is turn ' + best.k + '.'; why.append(' ', lastBtn); } }
+        edit.disabled = false; edit.title = 'Edit this system prompt' + (ctlOk() ? ' and start a new run from this turn' : ' (forking needs control)');
+      };
+      const jumpTo = (id) => { const c = cards.get(id); if (!c) return; c.strip.openEd(); c.strip.el.scrollIntoView({ block: 'center' }); };
+      const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); msg.textContent = 'copied'; } catch (e) { ta.select(); msg.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
       ta.addEventListener('input', upd);
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
@@ -464,20 +495,20 @@
         h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
         mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
         one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
-        ta, h('div', {}, cnt, ' ', go1, ' ', cancel, ' ', msg));
+        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', cancel, ' ', msg), why);
       ed.hidden = true;
       const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
         h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
         sy.text === null ? null : [h('span', { class: 'sys-text' }, trunc(sy.text.replace(/\s+/g, ' '), 100)), expand], edit), full, ed);
       upd();
-      return { el, upd };
+      return { el, upd, openEd() { ed.hidden = false; } };
     }
     function paint(f) {
       const n = f.events.length;
       if (f.id !== curId) { curId = f.id; extra = 0; follow = true; stopPlay(); mkSig = ''; }
       reindex(f);
       if (follow || P > n - 1) { P = n - 1; follow = true; }
-      const m = derive(follow ? f.events : f.events.slice(0, P + 1)), st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
+      const m = derive(follow ? f.events : f.events.slice(0, P + 1)); curM = m; const st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
       bar.hidden = false;
       const now = Date.now() / 1000, elapsed = (m.end ? m.t1 : active ? now : m.t1) - (m.t0 || m.t1);
       hero.textContent = '';
@@ -497,7 +528,7 @@
       const MK = { done: '[x]', running: '[>]', queued: '[ ]', error: '[!]', skipped: '[-]' };
       pipe.className = 'pipeline';
       const tl = [];
-      lastM = m; tileGate = gate(f);
+      lastM = m; tileGate = gate(f); tilePend = m.pend;
       for (const x of m.mods.values()) { x.tEnd = m.t1; let t = tiles_.get(x.name); if (!t) tiles_.set(x.name, t = makeTile()); paintTile(t, x, active, now, MK, !follow); tl.push(t.el); }
       if (!tl.length) tl.push(h('span', { class: 'dim' }, 'no module list recorded'));
       if (tl.length !== pipe.children.length || tl.some((e, i) => e !== pipe.children[i])) pipe.replaceChildren(...tl);

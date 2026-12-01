@@ -301,6 +301,20 @@
     btn.addEventListener('click', () => { open = !open; el.textContent = open ? text : lines.slice(0, n).join('\n'); btn.textContent = open ? 'collapse' : 'expand (' + lines.length + ' lines)'; });
     return h('div', {}, el, btn);
   }
+  // a response's stored reasoning: first lines collapsed, "Show all (N characters)" expands in place; the open state is kept per key so a card redraw keeps it
+  const reasonOpen = new Set();
+  const REASON_CAP = 20000;       // recorder.py MAX_TEXT: stored reasoning is clipped here
+  function reasoningNode(text, key, n) {
+    text = String(text == null ? '' : text); n = n || 6;
+    const short = text.split('\n').slice(0, n).join('\n').slice(0, 700), cuts = short.length < text.length;
+    const el = h('pre', { class: 'clip' }, short), note = text.length >= REASON_CAP ? h('div', { class: 'dim' }, 'stored text was cut at 20,000 characters') : null;
+    if (!cuts) return h('div', {}, el, note);
+    const btn = h('button', { class: 'link', type: 'button' });
+    const paint = () => { const o = reasonOpen.has(key); el.textContent = o ? text : short; btn.textContent = o ? 'Show less' : 'Show all (' + text.length.toLocaleString('en-US') + ' characters)'; el.setAttribute('data-open', o ? '1' : '0'); };
+    btn.addEventListener('click', () => { if (reasonOpen.has(key)) reasonOpen.delete(key); else reasonOpen.add(key); paint(); });
+    paint();
+    return h('div', {}, el, btn, note);
+  }
   function msgNode(m, n) {
     const calls = (m.tool_calls || []).map((c) => (c.function ? c.function.name + '(' + trunc(c.function.arguments || '', 160) + ')' : String(c.name || '')));
     return h('div', { class: 'msg' }, h('div', { class: 'lbl' }, String(m.role || '?').toUpperCase() + (m.content_len ? ' (' + m.content_len + ' chars, clipped)' : '')),
@@ -634,6 +648,6 @@
     return out;
   }
   window.Bench = { h, budgetLines, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, msgNode, mark, register, onLeave, ctl };
+    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

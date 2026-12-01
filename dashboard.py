@@ -2555,7 +2555,7 @@ class Control:
                         pass
                     break
             m["reasoning_entry"], m["reasoning_pin"] = own, (ents.get(m["name"]) or {}).get("reasoning_budget_pin") is True
-            if vals["reasoning_budget_global"] and not m["reasoning_pin"] and not m["remote"]:
+            if vals["reasoning_budget_global"] and not m["reasoning_pin"] and own != 0 and not m["remote"]:   # an entry's own 0 (thinking off) counts as pinned
                 m["reasoning_effective"] = {"value": vals["reasoning_budget"], "source": "global"}
             else:
                 m["reasoning_effective"] = {"value": own, "source": "entry" if own is not None else "none"}
@@ -3888,10 +3888,11 @@ def selftest_control(ok):
         try:
             ctl.settings_path = spt
             json.dump({"models": {"own": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "1024"]}, "pin": {"ctx": [2048], "path": "x", "reasoning_budget_pin": True, "args": ["--reasoning-budget", "2048"]},
-                                  "bare": {"ctx": [2048], "path": "x"}, "rem": {"ctx": [2048], "endpoint": "https://a.example/v1", "api_model": "m"}}}, open(cfgp, "w"))
+                                  "bare": {"ctx": [2048], "path": "x"}, "zero": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "0"]}, "rem": {"ctx": [2048], "endpoint": "https://a.example/v1", "api_model": "m"}}}, open(cfgp, "w"))
             rm = {x["name"]: x for x in ctl.info()["models"]}
             ok(rm["own"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["own"]["reasoning_entry"] == 1024 and rm["own"]["reasoning_pin"] is False
-               and rm["bare"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["bare"]["reasoning_entry"] is None,
+               and rm["bare"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["bare"]["reasoning_entry"] is None
+               and rm["zero"]["reasoning_effective"] == {"value": 0, "source": "entry"},
                f"control info: global on (default) -> the global value, source global ({rm['own']['reasoning_effective']})")
             ok(rm["pin"]["reasoning_effective"] == {"value": 2048, "source": "entry"} and rm["pin"]["reasoning_pin"] is True
                and rm["rem"]["reasoning_effective"] == {"value": None, "source": "none"}, "control info: a pinned entry keeps its own value (source entry); a remote endpoint has none")
@@ -5428,7 +5429,7 @@ def selftest_config_editor(ok):
                 ("sampling out of range", "save-entry", dict(name="v1", entry={**V, "sampling": {"temperature": 99}}), "temperature"),
                 *((f"final_reask {fr!r}", "save-entry", dict(name="v1", entry={**V, "final_reask": fr}), "final_reask must be an integer from 0 to 2")
                   for fr in (3, -1, True, "1", 1.5)),
-                *((f"reasoning_budget_pin {pv!r}", "save-entry", dict(name="v1", entry={**V, "reasoning_budget_pin": pv}), "reasoning_budget_pin must be true or false")
+                *((f"reasoning_budget_pin {pv!r}", "save-entry", dict(name="v1", entry={**V, "reasoning_budget_pin": pv}), 'reasoning_budget_pin" must be true or false')   # the harness's config check answers first
                   for pv in (1, 0, "true", 1.5, [True])),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
