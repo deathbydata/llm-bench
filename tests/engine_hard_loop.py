@@ -167,7 +167,7 @@ def selftest_hard_loop():
             w = _csv.DictWriter(f, fieldnames=old_cols)
             w.writeheader()
             w.writerow({"time": "2026-01-01T00:00:00", "model": "old", "ctx": 8192, "hard_score": 7, "juice_solved": 3})
-        bf.append_history(dict(rows[0], time="2026-01-02T00:00:00", hard_max_turns=40))
+        bf.append_history(dict(rows[0], time="2026-01-02T00:00:00", hard_max_turns=40), bf.RESULTS)
         with open(path, newline="", encoding="utf-8") as f:
             hdr = next(_csv.reader(f))
         with open(path, newline="", encoding="utf-8") as f:
@@ -184,7 +184,7 @@ def selftest_hard_loop():
             w = _csv.DictWriter(f, fieldnames=old_cols + ["zz_future_col"])
             w.writeheader()
             w.writerow({"time": "2026-01-03T00:00:00", "model": odd, "hard_score": 7, "zz_future_col": "keep, me"})
-        bf.append_history(dict(rows[0], time="2026-01-04T00:00:00"))
+        bf.append_history(dict(rows[0], time="2026-01-04T00:00:00"), bf.RESULTS)
         with open(path, newline="", encoding="utf-8") as f:
             hdr = next(_csv.reader(f))
         with open(path, newline="", encoding="utf-8") as f:
@@ -195,7 +195,7 @@ def selftest_hard_loop():
         # history.csv: a header-only file gets the new row with all its values
         with open(path, "w", newline="", encoding="utf-8") as f:
             _csv.writer(f).writerow(old_cols)
-        bf.append_history(dict(rows[0], time="2026-01-05T00:00:00", hard_max_turns=40))
+        bf.append_history(dict(rows[0], time="2026-01-05T00:00:00", hard_max_turns=40), bf.RESULTS)
         with open(path, newline="", encoding="utf-8") as f:
             hdr = next(_csv.reader(f))
         with open(path, newline="", encoding="utf-8") as f:
