@@ -1507,6 +1507,8 @@ class Results:
             Results._cmd_last[0] = ms
             cid = f"{ms:012x}{secrets.token_hex(4)}"
             line = (json.dumps({"id": cid, "t": round(now, 3), "by": by, "op": op, "module": module}) + "\n").encode("utf-8")
+            if raw and not raw.endswith(b"\n"):     # an earlier write cut short: end that line so this command is a line of its own
+                line = b"\n" + line
             if raw.count(b"\n") >= CMD_MAX_LINES or len(raw) + len(line) > CMD_MAX_BYTES:
                 return 409, {"error": f"this run has too many commands (at most {CMD_MAX_LINES} lines or {CMD_MAX_BYTES // 1024} KB)"}
             with open(path, "ab") as f:        # binary: one complete line, no newline translation
@@ -4914,6 +4916,12 @@ def selftest_testcmd(ok):
         ok(c == 200 and r == {"cmds": [{"id": "a1", "t": 1.5, "by": "user", "op": "goto", "module": "gen"}]}, f"cmds: malformed lines are skipped ({c} {r})")
         got = [req(b, p)[0] for p in ("/api/live/nope/cmds", "/api/live/act.cmd/cmds", "/api/live/..%2Fx/cmds", "/api/live/CON/cmds")]
         ok(got == [404, 404, 404, 404], f"cmds: unknown, command-file or bad ids -> 404 ({got})")
+        with open(os.path.join(live, "pl" + CMD_SUFFIX), "ab") as f:      # an earlier write cut short (disk full, crash)
+            f.write(b'{"id": "cut", "t": 1, "by": "us')
+        c, r5 = tc("pl", "goto", "gen")
+        got = read_cmds(os.path.join(live, "pl" + CMD_SUFFIX))
+        ok(c == 200 and [x["id"] for x in got] == [r3["id"], r4["id"], r5["id"]] and cmdlines("pl").endswith(b"\n"),
+           f"test-cmd: after a line cut short, the next command is still a whole line of its own ({c} {got})")
 
         # the watcher: a real RunQueue with a fake child; its poll runs the watcher on every tick
         wres = os.path.join(tmp, "wres")
@@ -6491,6 +6499,20 @@ def selftest_attempts(ok):
            "attempts: out-of-scope attempt counts stay metrics")
         sc = scores.cases({"modules": ["tools"]}, "tools", live_events=[e for e in ev if e.get("ev") == "score"])
         ok([(x["id"], x["outcome"]) for x in sc["cases"]] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")], "attempts: scores.cases keeps the last attempt of the events it is given")
+        # a tools case with no score event: the cases after it keep their own statistics (looked up by case number, not position)
+        ev = [{"t": 1, "ev": "run_start", "model": "gap", "ctx": 4096, "tests": ["tools"]}, {"t": 1, "ev": "module_start", "module": "tools", "total": 3}]
+        for k in (1, 2, 3):
+            ev += [{"t": 2, "ev": "request", "id": k, "module": "tools", "label": f"tools {k}"}, {"t": 3, "ev": "response", "id": k, "gen_tokens": 10 * k, "prompt_tokens": 1, "wall_s": 1.0}]
+            if k != 2:
+                ev.append({"t": 4, "ev": "score", "module": "tools", "label": f"tools {k}", "checks": [{"id": "c", "name": "made a tool call", "ok": True}]})
+        write("20260201-120000_gap_4096", ev + [{"t": 5, "ev": "module_end", "module": "tools", "seconds": 3}, {"t": 6, "ev": "run_end", "status": "ok"}])
+        json.dump({"meta": {}, "rows": [dict(base, time="2026-02-01T12:00:00", model="gap", tests="tools", module_status={"tools": "ok"}, tools_ok=2, tools_total=3,
+                                             live_file="live/20260201-120000_gap_4096.jsonl")]}, open(os.path.join(tmp, "20260201-120000.json"), "w"))
+        R2 = Results(tmp)
+        rows2, index2 = R2.snapshot()
+        cc = R2.config_cases([r for r in rows2 if r["model"] == "gap"], index2, "tools")["cases"]
+        ok([(x["id"], x["stats"]["gen_tokens"]["mean"]) for x in cc] == [("t01", 10.0), ("t03", 30.0)],
+           f"attempts: config cases after a case missing from the recording keep their own statistics: {[(x['id'], x['stats'].get('gen_tokens')) for x in cc]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
