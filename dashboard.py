@@ -279,15 +279,20 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged",
               "cap_total", "cap_cases", "cap_prompts", "cap_first_fail_kinds", "cap_scoring_v",
               "final_reask", "final_forced", "final_missed", "final_unrecovered",     # forced-final run totals and the entry's setting
-              "continue", "continuations"}          # settings.json continuation: the run's setting and its total
-# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*
+              "continue", "continuations",          # settings.json continuation: the run's setting and its total
+              "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
+# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
                               "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
                               "_continuations")
+# <module>_attempts / <module>_attempts_log: a retried module's attempt count and its earlier attempts (the plain fields are the
+# last).  Matched on the whole key, not as a suffix: scan_oos_attempts, juice_oos_attempts ... are real metrics.
+ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
 
 
 def _non_metric(k):
     return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated") or k.endswith(NON_METRIC_MODULE_SUFFIXES)
+            or ATTEMPT_FIELD_RE.fullmatch(k) is not None
             or (k.startswith("scanplus_l") and k.rsplit("_", 1)[-1] in ("partial", "turns", "error", "final")))
 
 
@@ -386,6 +391,8 @@ def flatten_row(row, stamp, idx, fname):
             r[f"recall_{pct}"] = 1 if p["recall"] else 0
     ms = r.get("module_status") if isinstance(r.get("module_status"), dict) else None
     declared = parse_tests(r.get("tests"))
+    if isinstance(r.get("run_edits"), list):        # a module added mid-run counts as declared even if "tests" lacks it
+        declared += [x["module"] for x in r["run_edits"] if isinstance(x, dict) and x.get("op") == "add" and isinstance(x.get("module"), str)]
     inferred = infer_modules(r)
     if ms is not None:
         mods = [m for m in ms if str(ms[m]).strip().lower() == "ok"]
@@ -401,6 +408,37 @@ def flatten_row(row, stamp, idx, fname):
 
 
 KNOWN_MODULE_SET = set(MODULE_ORDER)
+
+
+# ---------------------------------------------------------------- attempts (a module retried inside one run)
+def attempt_of(e):
+    """The attempt an event belongs to: its "attempt" (1-based); absent (every recording before retries) = 1."""
+    a = e.get("attempt")
+    return a if isinstance(a, int) and not isinstance(a, bool) and a > 1 else 1
+
+
+ATTEMPT_EVS = ("module_start", "module_end", "request", "score")     # what decides a module's last attempt (not the acks)
+
+
+def last_attempts(events):
+    """({module: its last attempt}, keep(event) -> True when the event belongs to the last attempt of its module).
+    Scores, cases and statistics count the last attempt only; earlier attempts are shown, never counted.  response and
+    tool_result may lack "module": theirs is the module of their request id, with the attempt on the event itself.
+    Events of no module are kept.  A recording without "attempt" keys keeps every event."""
+    last, mod_of = {}, {}
+    for e in events:
+        ev = e.get("ev")
+        if ev == "request":
+            mod_of[e.get("id")] = e.get("module")
+        if ev in ATTEMPT_EVS and isinstance(e.get("module"), str):
+            last[e["module"]] = max(last.get(e["module"], 1), attempt_of(e))
+
+    def keep(e):
+        m = e.get("module")
+        if not isinstance(m, str) and e.get("ev") in ("response", "tool_result"):
+            m = mod_of.get(e.get("id"))
+        return not isinstance(m, str) or attempt_of(e) == last.get(m, 1)
+    return last, keep
 
 
 class Memo:
@@ -452,6 +490,8 @@ class Results:
         self._live_start = {}  # live file path -> (mtime, size, first event)
         self._trash_lock = threading.Lock()
         self._stats_cache = {}  # live file path -> (signature, per-module stats, per-request-label stats)
+        self._progress = {}     # live file path -> {"off": bytes read, "plan", "edits", "cur"} (see _live_progress)
+        self._progress_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
@@ -648,7 +688,9 @@ class Results:
                     sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
                 if module == "tools" and isinstance(r.get("live_file"), str):
                     d = self.live_events(os.path.basename(r["live_file"])[:-6], 0) if LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]) else None
-                    live = [e for e in (d or {}).get("events", []) if e.get("ev") == "score"]
+                    evs = (d or {}).get("events", [])
+                    keep = last_attempts(evs)[1]
+                    live = [e for e in evs if e.get("ev") == "score" and keep(e)]      # the last attempt of a retried module only
             except (OSError, ValueError):
                 pass
             out[r["id"]] = scores.cases(r, module, code_sets=sets, live_events=live)
@@ -879,6 +921,8 @@ class Results:
         """{"modules": {m: {seconds, turns, gen_tokens, prompt_tokens}}, "cases": {request label: {...}}} for one run.
         From its live recording when it has one (cached per file); otherwise only what the row itself stores per module
         (<module>_s, agent_turns / hard_turns / ..., hard_prompt_tokens_total).  Missing values are absent, never 0.
+        A module run more than once (retry) counts its last attempt only and adds attempts, all_turns, all_gen_tokens,
+        all_prompt_tokens, all_seconds (over every attempt); cases are the last attempt's.
         prompt_tokens is the SUM over a module's requests: a multi-turn test re-sends its conversation every turn, so
         this is tokens processed, not conversation length."""
         out = {"modules": {}, "cases": {}, "recorded": False}
@@ -890,22 +934,39 @@ class Results:
                 st = os.stat(path)
                 c = self._stats_cache.get(path)
                 if not c or c[0] != (st.st_mtime_ns, st.st_size):
-                    mods, cases, req = {}, {}, {}
-                    for e in self.live_all(fid) or []:
-                        ev = e.get("ev")
-                        if ev == "request":
-                            req[e.get("id")] = e
-                            m = mods.setdefault(e.get("module"), {"turns": 0})
-                            m["turns"] += 1
-                            cases.setdefault(e.get("label"), {"turns": 0})["turns"] += 1
-                        elif ev == "response" and e.get("id") in req:
-                            q = req[e["id"]]
-                            for tgt in (mods.setdefault(q.get("module"), {"turns": 0}), cases.setdefault(q.get("label"), {"turns": 0})):
-                                for k, src in (("gen_tokens", "gen_tokens"), ("prompt_tokens", "prompt_tokens"), ("seconds", "wall_s")):
-                                    if _num(e.get(src)) is not None and (k != "seconds" or tgt is not mods.get(q.get("module"))):
-                                        tgt[k] = round(tgt.get(k, 0) + e[src], 2)
-                        elif ev == "module_end" and _num(e.get("seconds")) is not None:
-                            mods.setdefault(e.get("module"), {"turns": 0})["seconds"] = e["seconds"]
+                    def tally(evs, every=False):
+                        """every=False: module seconds = its (last) module_end; True: summed over every module_end."""
+                        mods, cases, req = {}, {}, {}
+                        for e in evs:
+                            ev = e.get("ev")
+                            if ev == "request":
+                                req[e.get("id")] = e
+                                m = mods.setdefault(e.get("module"), {"turns": 0})
+                                m["turns"] += 1
+                                cases.setdefault(e.get("label"), {"turns": 0})["turns"] += 1
+                            elif ev == "response" and e.get("id") in req:
+                                q = req[e["id"]]
+                                for tgt in (mods.setdefault(q.get("module"), {"turns": 0}), cases.setdefault(q.get("label"), {"turns": 0})):
+                                    for k, src in (("gen_tokens", "gen_tokens"), ("prompt_tokens", "prompt_tokens"), ("seconds", "wall_s")):
+                                        if _num(e.get(src)) is not None and (k != "seconds" or tgt is not mods.get(q.get("module"))):
+                                            tgt[k] = round(tgt.get(k, 0) + e[src], 2)
+                            elif ev == "module_end" and _num(e.get("seconds")) is not None:
+                                m = mods.setdefault(e.get("module"), {"turns": 0})
+                                m["seconds"] = round(m.get("seconds", 0) + e["seconds"], 2) if every else e["seconds"]
+                        return mods, cases
+                    evs = self.live_all(fid) or []
+                    last, keep = last_attempts(evs)
+                    # a retried module counts its LAST attempt only; the totals over every attempt go under all_* keys
+                    mods, cases = tally([e for e in evs if keep(e)])
+                    if any(n > 1 for n in last.values()):
+                        every = tally(evs, every=True)[0]
+                        for m, n in last.items():
+                            if n > 1:
+                                d, a = mods.setdefault(m, {"turns": 0}), every.get(m, {})
+                                d["attempts"] = n
+                                for k in ("turns", "gen_tokens", "prompt_tokens", "seconds"):
+                                    if k in a:
+                                        d["all_" + k] = a[k]
                     c = self._stats_cache[path] = ((st.st_mtime_ns, st.st_size), mods, cases)
                 out.update(modules={k: dict(v) for k, v in c[1].items() if isinstance(k, str)}, cases=c[2], recorded=True)
             except OSError:
@@ -942,7 +1003,9 @@ class Results:
                     data = json.load(f)
                 sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
             if module == "tools" and isinstance(r.get("live_file"), str) and LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]):
-                live = [e for e in self.live_all(os.path.basename(r["live_file"])[:-6]) or [] if e.get("ev") == "score"]
+                evs = self.live_all(os.path.basename(r["live_file"])[:-6]) or []
+                keep = last_attempts(evs)[1]
+                live = [e for e in evs if e.get("ev") == "score" and keep(e)]      # the last attempt of a retried module only
         except (OSError, ValueError):
             pass
         return scores.cases(r, module, code_sets=sets, live_events=live)
@@ -961,6 +1024,8 @@ class Results:
             with_data += 1
             st = self.run_stats(r)["cases"]
             for i, x in enumerate(c["cases"], 1):
+                if module == "tools" and re.fullmatch(r"t\d+", x["id"]):
+                    i = int(x["id"][1:])        # the case's own number: a case missing from a recording must not shift the rest
                 a = acc.get(x["id"])
                 if a is None:
                     a = acc[x["id"]] = {"id": x["id"], "label": x["label"], "pass": 0, "partial": 0, "fail": 0, "n": 0, "_st": {k: [] for k in scores.STAT_KEYS}}
@@ -1078,7 +1143,9 @@ class Results:
         A missing prompt is rebuilt from today's test definition only when that is shown to be what the run sent: the
         run's module fingerprint equals today's, and the first case, which WAS recorded, is reproduced exactly.
         Never another case's prompt.  scores: for sast/sqli/xss requests that have a response but no score event yet
-        (the run scores a set when its module ends), the outcome computed here with the test's own scoring code."""
+        (the run scores a set when its module ends), the outcome computed here with the test's own scoring code.  A retried
+        module's last attempt stays in "scores"; its earlier attempts go to "scores_by_attempt": {"<attempt>": {label: ...}}
+        (present only when there are such entries)."""
         evs = self.live_all(fid)
         if evs is None:
             return None
@@ -1086,18 +1153,21 @@ class Results:
         reqs = [e for e in evs if e.get("ev") == "request" and isinstance(e.get("id"), int)]
         gaps = [e for e in reqs if not e.get("new_messages") and e.get("n_messages") and e.get("module") in ONESHOT_MODULES]
         resp = {e.get("id"): e for e in evs if e.get("ev") == "response"}
-        scored = {e.get("label") for e in evs if e.get("ev") == "score"}
-        pending = [e for e in reqs if e.get("module") in ("sast", "sqli", "xss") and e.get("id") in resp and e.get("label") not in scored]
+        # a retried module repeats its labels: everything is keyed on (module, attempt, label), never on the label alone
+        key = lambda e: (e.get("module") if isinstance(e.get("module"), str) else str(e.get("label")).partition(" ")[0], attempt_of(e), e.get("label"))
+        scored = {key(e) for e in evs if e.get("ev") == "score"}
+        pending = [e for e in reqs if e.get("module") in ("sast", "sqli", "xss") and e.get("id") in resp and key(e) not in scored]
         if not gaps and not pending:
             return out
+        last = last_attempts(evs)[0]
         rows, _index = self.snapshot()
         row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
         defs = test_defs()
         not_rec = f"prompt not recorded for this run (recorder bug fixed on {RECORDER_FIX})"
-        first = {}
+        first = {}      # (module, attempt) -> that attempt's first request with its prompt: the template of its later cases
         for e in reqs:
-            if e.get("new_messages") and e.get("module") not in first:
-                first[e["module"]] = e
+            if e.get("new_messages") and (e.get("module"), attempt_of(e)) not in first:
+                first[(e.get("module"), attempt_of(e))] = e
         def rebuilt(module, label):
             if defs is None:
                 return None
@@ -1108,28 +1178,30 @@ class Results:
                 return (defs["code"].get(module) or {}).get(rest)
             lst = defs.get(module) if module in ("tools", "gen") else None
             return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
-        usable = {}     # module -> reason it cannot be rebuilt ("" = it can)
-        for module in {e["module"] for e in gaps}:
-            f1 = first.get(module)
+        usable = {}     # (module, attempt) -> reason it cannot be rebuilt ("" = it can)
+        for module, att in {(e["module"], attempt_of(e)) for e in gaps}:
+            f1 = first.get((module, att))
             run_fp = (row.get("module_fps") or {}).get(module) if row else None
+            ma = (module, att)
             if module == "prefill":
-                usable[module] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
+                usable[ma] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
             elif defs is None:
-                usable[module] = not_rec + "; the test definitions could not be loaded to rebuild it"
+                usable[ma] = not_rec + "; the test definitions could not be loaded to rebuild it"
             elif run_fp is not None and run_fp != defs["fps"].get(module):
-                usable[module] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
+                usable[ma] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
             elif f1 is None:
-                usable[module] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
+                usable[ma] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
             else:
                 users = [m for m in f1["new_messages"] if isinstance(m, dict) and m.get("role") == "user"]
                 want = rebuilt(module, f1.get("label"))
                 got = users[-1].get("content") if users else None
                 same = isinstance(want, str) and isinstance(got, str) and (got == want or (users[-1].get("content_len") == len(want) and want.startswith(got)))
-                usable[module] = "" if same else not_rec + "; today's test definition does not reproduce this run's first recorded case, so it is not rebuilt"
+                usable[ma] = "" if same else not_rec + "; today's test definition does not reproduce this run's first recorded case, so it is not rebuilt"
         for e in gaps:
-            module, why = e["module"], usable.get(e["module"], not_rec)
+            module = e["module"]
+            why = usable.get((module, attempt_of(e)), not_rec)
             p = rebuilt(module, e.get("label")) if not why else None
-            f1 = first.get(module)
+            f1 = first.get((module, attempt_of(e)))
             if why or p is None or len(f1["new_messages"]) != e.get("n_messages"):
                 out["missing"][str(e["id"])] = why or not_rec
                 continue
@@ -1159,8 +1231,13 @@ class Results:
                         continue
                     finds, okp = sast_cases.parse_findings(resp[e["id"]].get("content") or "")
                     det = {"findings": finds, "parsed": okp, "score": sast_cases.score_case(c, finds)}
-                    out["scores"][e["label"]] = {"checks": recorder.case_checks(c, det), "provisional": True,
-                                                 "detail": {"file": c["file"], "variant": c["variant"], "findings": finds, "score": det["score"]}}
+                    sc = {"checks": recorder.case_checks(c, det), "provisional": True,
+                          "detail": {"file": c["file"], "variant": c["variant"], "findings": finds, "score": det["score"]}}
+                    att = attempt_of(e)
+                    if att == last.get(module, 1):
+                        out["scores"][e["label"]] = sc         # label-keyed, as always: the module's last (or only) attempt
+                    else:       # an earlier attempt of a retried module: {"<attempt>": {label: ...}}, never mixed with the last
+                        out.setdefault("scores_by_attempt", {}).setdefault(str(att), {})[e["label"]] = sc
             except Exception:
                 pass
         return out
@@ -1205,8 +1282,63 @@ class Results:
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
                          "active": (not ended) and (time.time() - lt) < LIVE_ACTIVE_S, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
                          "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
+            try:
+                pg = self._live_progress(path, size)
+            except OSError:
+                pg = None
+            if pg:      # only recordings with retry / goto / add events: older answers are unchanged
+                if pg["plan"]:
+                    rows[-1]["plan"] = dict(pg["plan"])
+                if pg["edits"]:
+                    rows[-1]["edits"] = pg["edits"]
+                if pg["cur"] and pg["cur"][1] > 1 and not ended:
+                    rows[-1]["current_attempt"] = pg["cur"][1]
+        with self._progress_lock:
+            for p in set(self._progress) - set(self.live_files().values()):
+                del self._progress[p]
         rows.sort(key=lambda r: r["last_t"], reverse=True)
         return rows
+
+    PROGRESS_MARKS = (b'"plan"', b'"test_retry"', b'"test_goto"', b'"test_added"', b'"module_start"', b'"module_end"', b'"run_end"')
+
+    def _live_progress(self, path, size):
+        """{"plan": {modules, done} of the latest plan event or None, "edits": accepted retry / goto / add acknowledgements,
+        "cur": (module, attempt) in progress or None} of a live file.  Read incrementally (a recording only grows): each
+        call scans just the complete lines appended since the last one, and parses only lines that name one of those events."""
+        with self._progress_lock:
+            c = self._progress.get(path)
+            if c is None or size < c["off"]:
+                c = self._progress[path] = {"off": 0, "plan": None, "edits": 0, "cur": None}
+            if size <= c["off"]:
+                return c
+            with open(path, "rb") as f:
+                f.seek(c["off"])
+                buf = f.read(size - c["off"])
+            end = buf.rfind(b"\n") + 1          # a partial last line waits for the next call
+            buf = buf[:end]
+            starts = set()
+            for mk in self.PROGRESS_MARKS:
+                i = buf.find(mk)
+                while i >= 0:
+                    starts.add(buf.rfind(b"\n", 0, i) + 1)
+                    i = buf.find(mk, i + len(mk))
+            for s in sorted(starts):
+                try:
+                    e = json.loads(buf[s:buf.find(b"\n", s)])
+                except ValueError:
+                    continue
+                ev = e.get("ev") if isinstance(e, dict) else None
+                if ev == "plan" and isinstance(e.get("modules"), list):
+                    c["plan"] = {"modules": [m for m in e["modules"] if isinstance(m, str)],
+                                 "done": e["done"] if isinstance(e.get("done"), int) and not isinstance(e.get("done"), bool) else 0}
+                elif ev in ("test_retry", "test_goto", "test_added"):
+                    c["edits"] += 1
+                elif ev == "module_start" and isinstance(e.get("module"), str):
+                    c["cur"] = (e["module"], attempt_of(e))
+                elif ev == "run_end" or (ev == "module_end" and c["cur"] and e.get("module") == c["cur"][0]):
+                    c["cur"] = None
+            c["off"] += end
+            return c
 
     def live_events(self, fid, start):
         path = self.live_files().get(fid)
@@ -6226,6 +6358,143 @@ def selftest_fill(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_attempts(ok):
+    """Retried and added modules: every reader counts a module's last attempt only, shows the earlier ones, and answers
+    exactly as before for recordings without attempts (literals captured from the code before attempts existed)."""
+    import tempfile, shutil
+    import scores
+    defs = test_defs()
+    tmp = tempfile.mkdtemp(prefix="dash-attempts-")
+    try:
+        os.makedirs(os.path.join(tmp, "live"))
+
+        def write(name, evs, mode="wb"):
+            with open(os.path.join(tmp, "live", name + ".jsonl"), mode) as f:
+                f.write("".join(json.dumps(e) + "\n" for e in evs).encode("utf-8"))
+        # an old-style recording: no "attempt", no plan
+        ev = [{"t": 100, "ev": "run_start", "v": 1, "model": "old", "ctx": 4096, "tests": ["tools", "hard"]},
+              {"t": 101, "ev": "module_start", "module": "tools", "total": 3}]
+        for k in (1, 2, 3):
+            ev += [{"t": 101 + k, "ev": "request", "id": k, "module": "tools", "label": f"tools {k}", "n_messages": 2, "new_messages": [{"role": "user", "content": f"q{k}"}]},
+                   {"t": 101.5 + k, "ev": "response", "id": k, "content": "x", "gen_tokens": 10 * k, "prompt_tokens": 100, "wall_s": 0.5 * k},
+                   {"t": 101.6 + k, "ev": "score", "module": "tools", "label": f"tools {k}", "checks": [{"id": "c", "name": "made a tool call", "ok": k != 2}]}]
+        ev += [{"t": 106, "ev": "module_end", "module": "tools", "seconds": 4.5}, {"t": 107, "ev": "module_start", "module": "hard"},
+               {"t": 108, "ev": "request", "id": 4, "module": "hard", "label": "hard turn 1", "n_messages": 2, "new_messages": [{"role": "user", "content": "go"}]},
+               {"t": 109, "ev": "response", "id": 4, "content": "y", "gen_tokens": 7, "prompt_tokens": 50, "wall_s": 1.25},
+               {"t": 109.5, "ev": "tool_result", "id": 4, "content": "r"}, {"t": 110, "ev": "module_end", "module": "hard", "seconds": 3},
+               {"t": 111, "ev": "run_end", "status": "ok"}]
+        write("20260201-090000_old_4096", ev)
+        # tools run twice (attempt 2 scores differently), hard once, sast added mid-run and retried (attempt 2 in progress)
+        sids = list(defs["code"]["sast"])[:2] if defs else ["s01", "s02"]
+        ev, rid = [{"t": 1, "ev": "run_start", "v": 1, "model": "retry", "ctx": 4096, "tests": ["tools", "hard"]}], [0]
+
+        def turn(module, label, att, gen, passed=None):
+            rid[0] += 1
+            a = {"attempt": att} if att > 1 else {}
+            out = [dict({"t": 2, "ev": "request", "id": rid[0], "module": module, "label": label, "n_messages": 2, "new_messages": [{"role": "user", "content": label}]}, **a),
+                   dict({"t": 3, "ev": "response", "id": rid[0], "content": '{"findings": []}', "gen_tokens": gen, "prompt_tokens": 10 * gen, "wall_s": 1.0}, **a)]
+            if passed is not None:
+                out.append(dict({"t": 4, "ev": "score", "module": module, "label": label, "checks": [{"id": "c", "name": "made a tool call", "ok": passed}]}, **a))
+            return out
+        ev.append({"t": 2, "ev": "module_start", "module": "tools", "total": 3})
+        for k in (1, 2, 3):
+            ev += turn("tools", f"tools {k}", 1, 10, True)
+        ev += [{"t": 5, "ev": "module_end", "module": "tools", "seconds": 5},
+               {"t": 5, "ev": "test_retry", "id": "c1", "module": "tools", "attempt": 2, "prev_s": 5},
+               {"t": 5, "ev": "plan", "modules": ["tools", "tools", "hard"], "done": 1, "reason": "retry", "id": "c1"},
+               {"t": 6, "ev": "module_start", "module": "tools", "total": 3, "attempt": 2}]
+        for k in (1, 2, 3):
+            ev += turn("tools", f"tools {k}", 2, 20, k != 2)
+        ev += [{"t": 7, "ev": "module_end", "module": "tools", "seconds": 7, "attempt": 2}, {"t": 8, "ev": "module_start", "module": "hard"}]
+        ev += turn("hard", "hard turn 1", 1, 5)
+        ev += [{"t": 9, "ev": "module_end", "module": "hard", "seconds": 3},
+               {"t": 9, "ev": "test_added", "id": "c2", "module": "sast"},
+               {"t": 9, "ev": "plan", "modules": ["tools", "tools", "hard", "sast"], "done": 3, "reason": "add", "id": "c2"},
+               {"t": 10, "ev": "module_start", "module": "sast"}]
+        for cid in sids:
+            ev += turn("sast", f"sast {cid}", 1, 30)        # answered, never scored: the retry cut the attempt
+        ev += [{"t": 11, "ev": "module_end", "module": "sast", "seconds": 4},
+               {"t": 11, "ev": "test_retry", "id": "c3", "module": "sast", "attempt": 2, "prev_s": 4},
+               {"t": 11, "ev": "problem", "kind": "cmd_refused", "id": "c4", "op": "add", "module": "sast", "reason": "pending"},
+               {"t": 11, "ev": "plan", "modules": ["tools", "tools", "hard", "sast", "sast"], "done": 3, "reason": "retry", "id": "c3"},
+               {"t": 12, "ev": "module_start", "module": "sast", "attempt": 2}]
+        for cid in sids:
+            ev += turn("sast", f"sast {cid}", 2, 30)
+        write("20260201-100000_retry_4096", ev)
+        base = {"ctx": 4096, "error": ""}
+        old = dict(base, time="2026-02-01T09:00:00", model="old", tests="tools,hard", module_status={"tools": "ok", "hard": "ok"}, tools_ok=2, tools_total=3,
+                   hard_score=5, live_file="live/20260201-090000_old_4096.jsonl")
+        edits = [{"t": 5, "op": "retry", "module": "tools", "id": "c1", "by": "user"}, {"t": 9, "op": "add", "module": "sast", "id": "c2", "by": "agent"}]
+        rt = dict(base, time="2026-02-01T10:00:00", model="retry", tests="tools,hard", tools_ok=2, tools_total=3, hard_score=4, sast_tp=1, sast_f1=0.5,
+                  tools_attempts=2, tools_attempts_log=[{"attempt": 1, "ended": "retry", "tools_ok": 3, "s": 5}], run_edits=edits, run_edited=True,
+                  live_file="live/20260201-100000_retry_4096.jsonl")
+        rt2 = dict(rt, time="2026-02-01T11:00:00", model="retry2", tests="tools,hard,sast", module_status={"tools": "ok", "hard": "ok", "sast": "ok"})
+        rt2.pop("live_file")
+        json.dump({"meta": {}, "rows": [old]}, open(os.path.join(tmp, "20260201-090000.json"), "w"))
+        json.dump({"meta": {}, "rows": [rt, rt2]}, open(os.path.join(tmp, "20260201-100000.json"), "w"))
+        R = Results(tmp)
+        rows, index = R.snapshot()
+        by = {r["model"]: r for r in rows}
+        # ---- the old-style recording answers exactly as before
+        ok(by["old"]["modules"] == ["tools", "hard"] and R.run_stats(by["old"]) == {
+            'modules': {'tools': {'turns': 3, 'gen_tokens': 60, 'prompt_tokens': 300, 'seconds': 4.5}, 'hard': {'turns': 1, 'gen_tokens': 7, 'prompt_tokens': 50, 'seconds': 3}},
+            'cases': {'tools 1': {'turns': 1, 'gen_tokens': 10, 'prompt_tokens': 100, 'seconds': 0.5}, 'tools 2': {'turns': 1, 'gen_tokens': 20, 'prompt_tokens': 100, 'seconds': 1.0},
+                      'tools 3': {'turns': 1, 'gen_tokens': 30, 'prompt_tokens': 100, 'seconds': 1.5}, 'hard turn 1': {'turns': 1, 'gen_tokens': 7, 'prompt_tokens': 50, 'seconds': 1.25}},
+            'recorded': True}, "attempts: an old-style recording's run_stats is exactly the previous answer")
+        c = R._cases_of(by["old"], "tools", index)
+        ok([(x["id"], x["outcome"], x["detail"]) for x in c["cases"]] == [('t01', 'pass', ''), ('t02', 'fail', 'failed: made a tool call'), ('t03', 'pass', '')]
+           and [(x["id"], x["outcome"]) for x in R.cases_for({by["old"]["id"]}, "tools")[by["old"]["id"]]["cases"]] == [('t01', 'pass'), ('t02', 'fail'), ('t03', 'pass')]
+           and [(x["id"], x["pass"], x["fail"], x["n"], x["stats"]["gen_tokens"]) for x in R.config_cases([by["old"]], index, "tools")["cases"]] == [
+               ('t01', 1, 0, 1, {'mean': 10.0, 'min': 10, 'max': 10, 'n': 1}), ('t02', 0, 1, 1, {'mean': 20.0, 'min': 20, 'max': 20, 'n': 1}), ('t03', 1, 0, 1, {'mean': 30.0, 'min': 30, 'max': 30, 'n': 1})],
+           "attempts: an old-style recording's cases, /api/cases and config cases are exactly the previous answers")
+        ll = {x["id"]: x for x in R.live_list()}
+        lo = {k: v for k, v in ll["20260201-090000_old_4096"].items() if k not in ("active", "run_start", "size")}
+        ok(lo == {'id': '20260201-090000_old_4096', 'last_t': 111, 'ended': True, 'end_status': 'ok', 'held': False, 'ending': None, 'force_ending': None}
+           and R.live_fill("20260201-090000_old_4096") == {'prompts': {}, 'missing': {}, 'scores': {}, 'recorder_fix': RECORDER_FIX},
+           f"attempts: an old-style recording's live list entry and fill are exactly the previous answers ({sorted(lo)})")
+        # ---- the retried run: last attempt counted, every attempt shown
+        st = R.run_stats(by["retry"])
+        ok(st["modules"]["tools"] == {"turns": 3, "gen_tokens": 60, "prompt_tokens": 600, "seconds": 7, "attempts": 2, "all_turns": 6, "all_gen_tokens": 90,
+                                      "all_prompt_tokens": 900, "all_seconds": 12}
+           and st["modules"]["hard"] == {"turns": 1, "gen_tokens": 5, "prompt_tokens": 50, "seconds": 3}
+           and st["modules"]["sast"] == {"turns": 2, "gen_tokens": 60, "prompt_tokens": 600, "attempts": 2, "all_turns": 4, "all_gen_tokens": 120, "all_prompt_tokens": 1200, "all_seconds": 4}
+           and st["cases"]["tools 2"] == {"turns": 1, "gen_tokens": 20, "prompt_tokens": 200, "seconds": 1.0}, f"attempts: run_stats counts the last attempt and adds the all_* totals: {st['modules']}")
+        c = R._cases_of(by["retry"], "tools", index)["cases"]
+        cf = R.cases_for({by["retry"]["id"]}, "tools")[by["retry"]["id"]]["cases"]
+        ok([(x["id"], x["outcome"]) for x in c] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")] and [(x["id"], x["outcome"]) for x in cf] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")],
+           f"attempts: case lists have no duplicates and are attempt 2's: {[(x['id'], x['outcome']) for x in c]}")
+        cc = R.config_cases([by["retry"]], index, "tools")["cases"]
+        ok([(x["id"], x["pass"], x["fail"], x["n"], x["stats"]["gen_tokens"]["mean"]) for x in cc] == [("t01", 1, 0, 1, 20.0), ("t02", 0, 1, 1, 20.0), ("t03", 1, 0, 1, 20.0)],
+           f"attempts: config cases count each case once, with the last attempt's statistics: {[(x['id'], x['n']) for x in cc]}")
+        f = R.live_fill("20260201-100000_retry_4096")
+        labs = {f"sast {cid}" for cid in sids}
+        ok(set(f["scores"]) == labs and set(f.get("scores_by_attempt") or {}) == {"1"} and set(f["scores_by_attempt"]["1"]) == labs
+           and all(v["provisional"] for v in f["scores_by_attempt"]["1"].values()), f"attempts: fill keeps the last attempt in scores and earlier ones in scores_by_attempt: {sorted(f.get('scores_by_attempt') or {})}")
+        lr = ll["20260201-100000_retry_4096"]
+        ok(lr.get("plan") == {"modules": ["tools", "tools", "hard", "sast", "sast"], "done": 3} and lr.get("edits") == 3 and lr.get("current_attempt") == 2,
+           f"attempts: live list shows the latest plan, the accepted edits and the attempt in progress: {lr.get('plan')} {lr.get('edits')} {lr.get('current_attempt')}")
+        write("20260201-100000_retry_4096", [{"t": 13, "ev": "module_end", "module": "sast", "seconds": 2, "attempt": 2},
+                                             {"t": 13, "ev": "plan", "modules": ["tools", "tools", "hard", "sast", "sast"], "done": 5, "reason": "retry", "id": "c3"}], "ab")
+        lr = {x["id"]: x for x in R.live_list()}["20260201-100000_retry_4096"]
+        ok(lr.get("plan", {}).get("done") == 5 and lr.get("edits") == 3 and "current_attempt" not in lr,
+           f"attempts: live list reads only what was appended (edits not counted twice; no attempt in progress after module_end): {lr.get('plan')} {lr.get('edits')}")
+        ok("plan" not in ll["20260201-090000_old_4096"] and "edits" not in ll["20260201-090000_old_4096"] and "current_attempt" not in ll["20260201-090000_old_4096"],
+           "attempts: no plan / edits / current_attempt for a recording without them")
+        # ---- rows: the added module stays, the new fields pass through and are never metrics
+        ok(by["retry"]["modules"] == ["tools", "hard", "sast"] and by["retry2"]["modules"] == ["tools", "hard", "sast"],
+           f"attempts: an added module stays in the run's modules (named in tests, or only by run_edits): {by['retry']['modules']}")
+        reg = {m["key"] for m in R.registry(rows)}
+        ok(by["retry"]["run_edits"] == edits and by["retry"]["run_edited"] is True and by["retry"]["tools_attempts"] == 2 and by["retry"]["tools_attempts_log"][0]["attempt"] == 1
+           and not reg & {"run_edits", "run_edited", "tools_attempts", "tools_attempts_log"} and "sast_f1" in reg,
+           f"attempts: run_edits / run_edited / <m>_attempts / <m>_attempts_log reach the pages and are not metrics: {sorted(reg & {'run_edited', 'tools_attempts'})}")
+        ok(not any(_non_metric(k) for k in ("scan_oos_attempts", "juice_oos_attempts", "scanplus_oos_attempts")) and _non_metric("hard_attempts_log"),
+           "attempts: out-of-scope attempt counts stay metrics")
+        sc = scores.cases({"modules": ["tools"]}, "tools", live_events=[e for e in ev if e.get("ev") == "score"])
+        ok([(x["id"], x["outcome"]) for x in sc["cases"]] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")], "attempts: scores.cases keeps the last attempt of the events it is given")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 STOP_TIMES = []
 
 
@@ -6550,6 +6819,7 @@ def selftest():
     selftest_trash(ok, tmp)
     selftest_cache(ok, tmp)
     selftest_fill(ok)
+    selftest_attempts(ok)
     for kind, secs, how in STOP_TIMES:
         print(f"INFO stop timing: {kind}: {secs and round(secs, 1)} s {how}")
     # JS sink check
