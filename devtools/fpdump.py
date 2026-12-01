@@ -65,7 +65,7 @@ def main():
             same = f.read().rstrip("\n") == text
         print("fingerprints: " + ("same as the baseline" if same else "DIFFERENT from the baseline"))
         return 0 if same else 1
-    print(text)
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))     # LF on every platform: compared byte for byte
     return 0
 
 

@@ -131,7 +131,7 @@ def main():
                     if b.get(k) != r.get(k):
                         print(f"  {flag} {k}: baseline {b.get(k)!r}, now {r.get(k)!r}")
         return 0 if same else 1
-    print(text)
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     return 0
 
 
