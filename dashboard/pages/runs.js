@@ -10,7 +10,7 @@
     return { main: tp + (mx ? '/' + mx : ''), sub: f1 === undefined ? '' : 'F1 ' + f1.toFixed(3), sort: tp };
   }
   const COLS = [
-    { id: 'ts', key: 'time', label: 'Started', tip: 'When the run started.', sort: (r) => r.ts, cell: (r) => h('button', { class: 'link', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)) },
+    { id: 'ts', key: 'time', label: 'Started', tip: 'When the run started.', sort: (r) => r.ts, cell: (r) => [h('button', { class: 'link', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)), ' ', h('button', { class: 'link relaunch', type: 'button', title: 'open the Launch page with the command that repeats this run', on: { click: () => go('launch', { f: Object.assign({}, S.f, { from: r.id }) }) } }, 'Relaunch')] },
     { id: 'model', key: 'model', label: 'Model', tip: 'The model that was tested.', sort: (r) => r.model, cell: (r) => r.model },
     { id: 'ctx', key: 'ctx', label: 'Context size', tip: 'The context window, in tokens, the model was loaded with.', num: 1, sort: (r) => r.ctx, cell: (r) => String(r.ctx) },
     { id: 'mods', key: 'modules', label: 'Tests run', tip: 'Which tests were run in this run.', sort: (r) => modsOf(r).length, cell: (r) => modsOf(r).map((m) => h('span', { class: 'badge', title: modLabel(m) }, m)) },

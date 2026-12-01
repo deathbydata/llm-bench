@@ -2,7 +2,7 @@
 /* Launch page: type a request (or a raw command), review the llmbench command, run it, tail it, reuse past calls.
    The DOM is built once; polls only update the nodes that changed, so the input, the command field, focus and scroll survive. */
 (function (B) {
-  const { h, fmtTime, go, onLeave } = B;
+  const { h, fmtTime, go, onLeave, S } = B;
   const HIDDEN = new Set(['--viz', '--color', '--config']);       // flags the server adds itself
   const FLAGLESS = new Set(['--no-keys']);
 
@@ -17,6 +17,11 @@
     return out;
   }
   const dur = (s) => (typeof s === 'number' ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : '-');
+
+  // the draft (request text, command, skip box) outlives the page: module state for tab switches, sessionStorage for a reload
+  let draft = null;
+  const loadDraft = () => { if (draft) return draft; try { draft = JSON.parse(sessionStorage.getItem('launchDraft') || 'null'); } catch (e) { draft = null; } return draft; };
+  const storeDraft = (d) => { draft = d; try { sessionStorage.setItem('launchDraft', JSON.stringify(d)); } catch (e) { /* ignore */ } };
 
   function view() {
     let info = null, calls = [], cur = '', off = 0, timer = null, busy = false, sig = '', msig = '', trans = 0;
@@ -61,7 +66,8 @@
       }, 300);
     }
     onLeave(() => clearTimeout(deb));
-    box.addEventListener('input', translateSoon);
+    box.addEventListener('input', () => { saveDraft(); translateSoon(); });
+    const saveDraft = () => storeDraft({ box: box.value, cmd: cmd.value, skip: skipBox.checked });
     cmd.addEventListener('input', refreshButtons);
     skipBox.addEventListener('change', () => { cmd.value = toCmd(setRerun(cmdArgs(cmd.value), skipBox.checked)); refreshButtons(); });
     function addWord(w) { box.value = (box.value.trim() + ' ' + w).trim() + ' '; box.focus(); translateSoon(); }
@@ -117,7 +123,7 @@
     function syncParams() {
       const args = cmdArgs(cmd.value), names = flagValue(args, '--models').split(',').filter(Boolean), off = args.includes('--no-profile');
       const m = info && names.length === 1 ? info.models.find((x) => x.name === names[0]) : null;
-      budgetBox.replaceChildren(...B.budgetLines(selectedModels(args).filter((x) => !x.remote)));
+      budgetBox.replaceChildren(...B.budgetLines(info && names.length ? info.models.filter((x) => names.includes(x.name) && !x.remote) : []));
       remoteNote.textContent = m && m.remote ? 'Hosted endpoint: top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. Context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.' : '';
       const prof = m && !off ? (m.sampling || {}) : {};
       for (const [key, , flag] of B.SAMPLING) {
@@ -157,6 +163,7 @@
 
     const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
     function refreshButtons() {
+      saveDraft();
       syncParams();
       syncRemote();
       const qi = info && info.queue, qActive = !!(qi && qi.available && (qi.running || (!qi.paused && qi.waiting > 0)));
@@ -233,12 +240,24 @@
             if (bottom) con.scrollTop = con.scrollHeight;
           }
         }
-        refreshButtons();
+        fillFromRun(); refreshButtons();
       } catch (e) { msg.textContent = 'poll failed: ' + (e && e.message || e); }
       busy = false;
     }
     const pre = (() => { try { const c = sessionStorage.getItem('launchCmd'); sessionStorage.removeItem('launchCmd'); return c; } catch (e) { return null; } })();
+    const d0 = loadDraft();
+    if (d0) { box.value = d0.box || ''; cmd.value = d0.cmd || ''; skipBox.checked = !!d0.skip; }
     if (pre) cmd.value = pre;      // sent from the Query builder
+    let fromId = S.tab === 'launch' ? S.f.from : '';      // #tab=launch&from=<run id>: fill the command that repeats that run (a date here is the Runs filter, not a run)
+    function fillFromRun() {
+      if (!fromId || !info || !B.S.loaded) return;
+      const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
+      if (!r) { if (!/^\d{4}-\d\d-\d\d$/.test(id)) msg.textContent = 'run ' + id + ' not found'; return; }
+      const c = B.cmdFromRun(r, info.models);
+      box.value = ''; skipBox.checked = false; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
+      msg.textContent = 'filled from run ' + id + ' (review the command; repeat count is not copied)';
+      B.S.f.from = ''; B.saveHash(); refreshButtons();
+    }
     tick(); timer = setInterval(tick, 2000); onLeave(() => clearInterval(timer));
 
     return h('div', {},
