@@ -443,8 +443,8 @@ def _final_reask(r, body, timeout, t0, cont=None):
             n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
             if sig:
                 label = label or _hold_label() or f"{m} final"
-                if rid != rid0 or not cont:
-                    REC.response(rid, r, time.time() - t0)
+                if rid != rid0 or not cont:     # + the held seconds: t0 was taken after the hold, and response() takes them out
+                    REC.response(rid, r, time.time() - t0 + (HOLD.get("req") or 0.0))
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
             REC.ev("final_reask", module=m, n=n)
             if sig:
@@ -480,11 +480,20 @@ def load_settings(path=None):
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
-        with open(path, "rb") as f:
-            raw = f.read(SETTINGS_MAX_BYTES + 1)
+        for attempt in (1, 2):      # a failed read (PermissionError: the dashboard replacing the file) is tried once more
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(SETTINGS_MAX_BYTES + 1)
+                break
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.2)
         if len(raw) > SETTINGS_MAX_BYTES:
             raise ValueError(f"larger than {SETTINGS_MAX_BYTES // 1024} KB")
-        d = json.loads(raw.decode("utf-8"))
+        d = json.loads(raw.decode("utf-8-sig"))     # a UTF-8 BOM is accepted
     except FileNotFoundError:
         return out
     except Exception as e:
@@ -508,26 +517,37 @@ def load_settings(path=None):
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
 
-def continue_setup(no_continue=False, path=None):
-    """Run start (main()): CONTINUE and CONTINUE_MAX from settings.json (load_settings); --no-continue beats the file."""
+def continue_setup(no_continue=False, path=None, parent=None):
+    """Run start (main()): CONTINUE and CONTINUE_MAX from settings.json (load_settings); --no-continue beats the file.
+    parent (a fork: forkplay.take_settings's {"continue", "continue_max"} from the parent's run_start) beats both."""
     global CONTINUE, CONTINUE_MAX
     s = load_settings(path)
     CONTINUE, CONTINUE_MAX = bool(s["continue"]) and not no_continue, s["continue_max"]
+    if isinstance(parent, dict):
+        CONTINUE, CONTINUE_MAX = bool(parent.get("continue", CONTINUE)), parent.get("continue_max", CONTINUE_MAX)
     return CONTINUE, CONTINUE_MAX
 
 def _looks_looped(text):
-    """True when the last ~400 characters of text are one unit of 1-40 characters repeated at least 8 times (a model
-    stuck in a repetition loop, e.g. '6464...' or '<|channel><|channel>...'); a partial unit at either end is allowed."""
-    tail = (text or "")[-400:]
-    for n in range(1, 41):
-        if len(tail) < 8 * n:
-            break
-        if tail[n:] == tail[:-n]:
+    """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times for a
+    unit of up to 40 characters, at least 4 times for a longer one (a model stuck in a repetition loop, e.g. '6464...',
+    '<|channel><|channel>...' or one line over and over); a partial unit at either end is allowed."""
+    tail = (text or "")[-2000:]
+    for n in range(1, 301):
+        k = (8 if n <= 40 else 4) * n
+        if len(tail) < k:
+            if n > 40:
+                break
+            continue
+        s = tail[-k:]
+        if s[n:] == s[:-n]:
             return True
     return False
 
+_CONT_ANSWER_MODULES = ("hard", "scan", "scanplus", "sast", "sqli", "xss")    # modules whose answer is an object with _final_answer_keys()
+
 def _cont_complete(text):
-    """True when text already holds a complete answer: the JSON value that starts at its first '{' decodes to an object.
+    """True when text already holds a complete answer: the JSON value that starts at its first '{' decodes to an object
+    that, in a module of _CONT_ANSWER_MODULES, holds one of _final_answer_keys() (any object in another module).
     (Only the first '{': a findings list cut mid-way still holds complete inner objects, which must not count.)"""
     i = (text or "").find("{")
     if i < 0:
@@ -536,7 +556,9 @@ def _cont_complete(text):
         obj, _stop = json.JSONDecoder().raw_decode(text, i)
     except Exception:
         return False
-    return isinstance(obj, dict)
+    if not isinstance(obj, dict):
+        return False
+    return KEYS.module not in _CONT_ANSWER_MODULES or bool(_final_answer_keys() & set(obj))
 
 def _cont_wanted(r):
     """True when reply r was cut at max_tokens (finish_reason "length") with content, no tool calls, no repetition loop
@@ -572,7 +594,8 @@ def _continue(r, body, timeout, t0):
     Returns (reply, cont): cont is None, or (first id, last id, label) when a recording holds the pieces as their own
     requests/responses (labels '<label> continue <n>'); chat()'s response call for the first request is then dropped."""
     m = KEYS.module
-    if not CONTINUE or CONTINUE_MAX < 1 or TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or not _cont_wanted(r):
+    if (not CONTINUE or CONTINUE_MAX < 1 or TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or body.get("response_format")
+            or not _cont_wanted(r)):        # response_format (--force-json): a continuation would start a fresh JSON object
         return r, None
     sig = isinstance(REC, _SigRecorder)
     first = rid = REC.last_id if sig else None
@@ -582,13 +605,15 @@ def _continue(r, body, timeout, t0):
     sent = getattr(REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
     skey = getattr(REC, "module", None) or "?"
     sent0 = sent.get(skey) if isinstance(sent, dict) else None
+    nreq = getattr(REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
+    nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
     try:
         for i in range(1, CONTINUE_MAX + 1):
             cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
                                                 {"role": "user", "content": CONTINUE_PROMPT}])
             n = CONTINUE_N[m] = CONTINUE_N.get(m, 0) + 1
-            if sig and i == 1:
-                REC.response(first, r, time.time() - t0)
+            if sig and i == 1:      # + the held seconds: t0 was taken after the hold, and response() takes them out
+                REC.response(first, r, time.time() - t0 + (HOLD.get("req") or 0.0))
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
             REC.ev("continue", module=m, n=n)
             if sig:
@@ -600,7 +625,9 @@ def _continue(r, body, timeout, t0):
                 REC.response(rid, piece, time.time() - t1)
             pmsg = ((piece.get("choices") or [{}])[0].get("message") or {}) if isinstance(piece, dict) else {}
             text = pmsg.get("content") if isinstance(pmsg.get("content"), str) else ""
-            if pmsg.get("tool_calls") or not text.strip() or _looks_looped(text):
+            why = ("tool_calls" if pmsg.get("tool_calls") else "empty" if not text.strip() else "loop" if _looks_looped(text) else None)
+            if why:
+                REC.ev("continue_dropped", module=m, n=n, why=why)
                 break                           # this piece is dropped; what was joined so far stays
             joined = _cont_join(joined, text, piece)
             if not _cont_wanted(joined):
@@ -617,6 +644,8 @@ def _continue(r, body, timeout, t0):
     finally:        # the conversation goes on from body's messages, not the continuation prompt: its next request records the joined reply
         if sent0 is not None:
             sent[skey] = sent0
+        if nreq0 is not None:       # and continuation requests do not count: the next request gets the label it would have had
+            nreq[skey] = nreq0
     return joined, ((first, rid, label) if sig and rid != first else None)
 
 HTTP_RETRIES = 3
@@ -2346,7 +2375,7 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
     if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
         d["final_reask"] = reask
-    if not CONTINUE:                    # continuation off: a variant; on (the default) adds no key, so runs hash as before it existed
+    if not CONTINUE or CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
         d["continue"] = False
     return _fp(d)
 
@@ -4542,8 +4571,10 @@ def selftest_continue():
         if not c:
             fails.append(m)
     global CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN
+    global FORCE_JSON, HOLD_MAX_S, HOLD_POLL_S
+    import builtins, forkplay
     saved = (CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN,
-             KEYS.module, KEYS.source)
+             KEYS.module, KEYS.source, FORCE_JSON, HOLD_MAX_S, HOLD_POLL_S)
     d = tempfile.mkdtemp(prefix="continue-selftest-")
     recs = []
     try:
@@ -4561,6 +4592,9 @@ def selftest_continue():
         def stub(method, path, body, timeout, box=None):
             sent.append(json.loads(json.dumps(body)))
             x = replies.pop(0)
+            if isinstance(x, dict):         # {"sleep": seconds, "r": reply}: a reply that takes that long
+                time.sleep(x["sleep"])
+                x = x["r"]
             if isinstance(x, BaseException):
                 raise x
             return reply(*x) if isinstance(x, tuple) else reply(x)
@@ -4590,6 +4624,14 @@ def selftest_continue():
         chk(len(sent) == 3 and sent[1]["messages"] == MSGS + tail(CUT) and sent[2]["messages"] == MSGS + tail(CUT + P2)
             and all({k: v for k, v in s.items() if k != "messages"} == {k: v for k, v in sent[0].items() if k != "messages"} for s in sent)
             and sent[0]["top_p"] == 0.9, "a continuation is the same body plus the reply so far and CONTINUE_PROMPT")
+        # 1b) a system prefix: the continuation carries the prefixed system message as sent, the prefix once
+        SYSTEM_PREFIX = "PFX"
+        KEYS.module, sent[:], replies[:] = "hard", [], [("half", "length"), (" done", "stop"), "never"]
+        got = msg_of(chat(MSGS, 100)).get("content")
+        SYSTEM_PREFIX = ""
+        sm = [{"role": "system", "content": "PFX\n\ns"}, MSGS[1]]
+        chk(got == "half done" and len(sent) == 2 and sent[0]["messages"] == sm and sent[1]["messages"] == sm + tail("half"),
+            f"a system prefix: sent once on the continuation too: {[s['messages'][0] for s in sent]}")
         # 2) at most CONTINUE_MAX continuations of one reply (default 6); 0 = none
         CONTINUE_MAX = 2
         r, got = ask([("a", "length"), ("b", "length"), ("c", "length"), "never"])
@@ -4609,17 +4651,35 @@ def selftest_continue():
             and _looks_looped("<|channel>" * 8) and not _looks_looped(FIND) and not _looks_looped(CUT) and not _looks_looped("")
             and not _looks_looped(None) and not _looks_looped("ab" * 3) and not _looks_looped("".join(parts)),
             "_looks_looped: 6464... and <|channel>... tails; not a findings list cut mid-string")
+        L55 = f"{'Reading the auth log on web01 again to be sure.':<54}\n"
+        U300 = "".join(f"step {i:03d}: check web{i % 7:02d} and note it; " for i in range(9))[:299] + "\n"
+        chk(len(L55) == 55 and len(U300) == 300 and _looks_looped(FIND + L55 * 4) and _looks_looped("Answer: " + L55 * 30) and not _looks_looped(FIND + L55 * 3)
+            and _looks_looped("x" * 3000 + U300 * 4) and not _looks_looped(FIND + U300 * 3) and _looks_looped(FIND + "ab" * 8)
+            and not _looks_looped(FIND + "ab" * 7) and _looks_looped(FIND + "<|channel>" * 8) and not _looks_looped(FIND + "<|channel>" * 7)
+            and _looks_looped(FIND + L55 * 4 + L55[:20]),
+            "_looks_looped: a 55-character line 4 times, a 300-character unit 4 times, a short unit 8 times (a partial unit at the end too)")
         for c in ("Answer: " + "64" * 300, "<|channel>" * 80):
             r, got = ask([(c, "length"), "never"])
             chk(len(sent) == 1 and got == c and not CONTINUE_N, f"a loop tail is not continued: {c[-20:]!r}")
         # 4) a complete answer (a parseable JSON object) is not continued; a findings list cut mid-way is
-        for c in ('{"findings": []}', 'Final answer: {"attacker_ip": "203.0.113.77"} and some notes that ran on and on'):
+        for c in ('{"findings": []}', 'Final answer: {"c2_ip": "203.0.113.77"} and some notes that ran on and on'):
             r, got = ask([(c, "length"), "never"])
             chk(len(sent) == 1 and got == c and not CONTINUE_N, f"a complete JSON answer is not continued: {c[:30]!r}")
         r, got = ask([(FIND, "length"), ('est"}]}', "stop"), "never"])
         chk(len(sent) == 2 and got == FIND + 'est"}]}' and len(json.loads(got)["findings"]) == 21, f"a findings list cut mid-string is continued: {len(sent)}")
-        chk(_cont_complete('{"a": 1}') and _cont_complete('x {"a": {"b": 2}} y') and not _cont_complete('{"findings": [{"a": 1}, {"b": ')
-            and not _cont_complete("no json") and not _cont_complete("[1, 2]") and not _cont_complete(None), "_cont_complete: the JSON at the first '{' is a whole object")
+        KEYS.module = "agent"       # a module without answer keys: any whole object at the first '{'
+        chk(_cont_complete('{"a": 1}') and _cont_complete('x {"a": {"b": 2}} y') and _cont_complete("opts = {} and more") and not _cont_complete('{"findings": [{"a": 1}, {"b": ')
+            and not _cont_complete("no json") and not _cont_complete("[1, 2]") and not _cont_complete(None), "_cont_complete (agent): the JSON at the first '{' is a whole object")
+        cut_list = '[{"cwe": "CWE-89", "line": 3, "description": "x"}, {"cw'
+        got = []
+        for mod in ("hard", "sast"):
+            KEYS.module = mod
+            got.append((_cont_complete('{"c2_ip": "1"}'), _cont_complete('x {"findings": {"b": 2}} y'), _cont_complete('{"a": 1}'),
+                        _cont_complete("opts = {} and then the answer"), _cont_complete(cut_list), _cont_complete('{"findings": [{"a": 1}, {"b": ')))
+        chk(got == [(True, True, False, False, False, False)] * 2, f"_cont_complete (hard, sast): only an object with an answer key: {got}")
+        for mod, c in (("hard", "I set opts = {} and then"), ("sast", cut_list)):
+            r, got = ask([(c, "length"), ('"}]', "stop"), "never"], module=mod)
+            chk(len(sent) == 2 and got == c + '"}]' and CONTINUE_N == {mod: 1}, f"{mod}: {c[:20]!r} cut is continued: {len(sent)}")
         # 5) never: tool calls, empty content, another finish_reason, gen / prefill / cap, a fork's replayed reply, a tune trial
         r, got = ask([("I will call", "length", CALLS), "never"])
         chk(len(sent) == 1 and msg_of(r).get("tool_calls") == CALLS and not CONTINUE_N, "a reply with tool calls is not continued")
@@ -4654,6 +4714,12 @@ def selftest_continue():
         r, got = ask([("half", "length"), "never"])
         chk(len(sent) == 1, "a module ended by the user is not continued")
         SIG["end"].clear()
+        r, got = ask([("half", "length"), "never"], response_format={"type": "json_object"})
+        chk(len(sent) == 1 and got == "half" and not CONTINUE_N, "a request with response_format is not continued")
+        FORCE_JSON = True
+        r, got = ask([('{"findings": [{"cwe": "CWE-89", "li', "length"), "never"], module="sast")
+        FORCE_JSON = False
+        chk(len(sent) == 1 and "response_format" in sent[0] and not CONTINUE_N, "--force-json (sast): a cut reply is not continued")
         # 6) a continuation that fails keeps what was joined (never raises); a user's stop propagates
         with contextlib.redirect_stdout(io.StringIO()):
             r, got = ask([("one ", "length"), RuntimeError("HTTP 400: the request exceeds the available context size")])
@@ -4668,10 +4734,23 @@ def selftest_continue():
             except BaseException as e:
                 chk(e is stop and not FINAL_REASK_DONE, f"a user's stop during a continuation propagates: {e!r}")
         # 7) a piece with tool calls, empty or looping content is dropped and ends it
-        for bad in (("x", "stop", CALLS), ("", "stop"), ("  ", "length"), (None, "length"), ("64" * 300, "length")):
+        class _EvRec(recorder.NullRecorder):
+            def __init__(self):
+                self.evs = []
+            def ev(self, ev, **kw):
+                self.evs.append(dict(kw, ev=ev))
+        for bad, why in ((("x", "stop", CALLS), "tool_calls"), (("", "stop"), "empty"), (("  ", "length"), "empty"), ((None, "length"), "empty"),
+                         (("64" * 300, "length"), "loop")):
+            REC = _EvRec()
             r, got = ask([("one ", "length"), bad, "never"])
             chk(got == "one " and len(sent) == 2 and fin(r) == "length" and toks(r) == 10 and "tool_calls" not in msg_of(r),
                 f"a piece {str(bad[0])[:10]!r} {bad[1]} {'calls' if len(bad) > 2 else ''} is dropped: {got!r} {len(sent)}")
+            chk([e for e in REC.evs if e["ev"] == "continue_dropped"] == [{"ev": "continue_dropped", "module": "hard", "n": 1, "why": why}],
+                f"a dropped piece is a continue_dropped event ({why}): {REC.evs}")
+        REC = _EvRec()
+        ask([("one ", "length"), (" two", "stop")])
+        chk(not [e for e in REC.evs if e["ev"] == "continue_dropped"], "a joined piece: no continue_dropped event")
+        REC = recorder.NullRecorder()
         # 8) a continued forced final, then the re-ask; and a continued forced final that answers is not re-asked
         BAD = "I will read one more log before answering, then call read_log on web01 and"
         GOOD = 'Final answer: {"attacker_ip": "203.0.113.77"}'
@@ -4725,6 +4804,50 @@ def selftest_continue():
             got = load_settings(sp)
         chk(got == {"continue": True, "continue_max": 6} and len(out.getvalue().strip().splitlines()) == 1, f"an unreadable settings.json (a folder): defaults, one warning: {got}")
         os.rmdir(sp)
+        chk(load(b'\xef\xbb\xbf{"continue": false, "continue_max": 2}') == ((False, 2), []), "a settings.json with a UTF-8 BOM is read")
+        opened = []
+        def flaky(fails_n):
+            def fake_open(p, *a, **k):
+                opened.append(p)
+                if len(opened) <= fails_n:
+                    raise PermissionError(13, "the file is being replaced")
+                return builtins.open(p, *a, **k)
+            return fake_open
+        for fails_n, want, nwarn in ((1, {"continue": False, "continue_max": 2}, 0), (5, {"continue": True, "continue_max": 6}, 1)):
+            del opened[:]
+            out = io.StringIO()
+            globals()["open"] = flaky(fails_n)      # load_settings's open (the module global shadows the builtin)
+            t1 = time.time()
+            try:
+                with contextlib.redirect_stdout(out):
+                    got = load_settings(sp)
+            finally:
+                globals().pop("open", None)
+            el = time.time() - t1
+            lines = [x for x in out.getvalue().splitlines() if x.strip()]
+            chk(got == want and len(opened) == 2 and 0.15 <= el < 2 and len(lines) == nwarn,
+                f"settings.json PermissionError x{fails_n}: tried twice, 0.2 s apart: {got} {len(opened)} {el:.2f} {lines}")
+        # a fork runs with its parent's continuation settings (forkplay.take_settings -> continue_setup's parent)
+        dflt = build_parser().parse_args([])
+        fa, fb, fc = (build_parser().parse_args(x) for x in ([], [], ["--no-continue"]))
+        forkplay.take_settings(fa, {"seed_offset": 0, "repeat": 1}, "hard", dflt)
+        forkplay.take_settings(fb, {"continue": False, "continue_max": 3}, "hard", dflt)
+        forkplay.take_settings(fc, {"continue": False}, "hard", dflt)
+        try:
+            forkplay.take_settings(build_parser().parse_args(["--no-continue"]), {}, "hard", dflt)
+            fd = "no error"
+        except forkplay.ForkError as e:
+            fd = str(e)
+        chk(fa.fork_continue == {"continue": True, "continue_max": 6} and fb.fork_continue == {"continue": False, "continue_max": 3}
+            and fc.fork_continue == {"continue": False, "continue_max": 6} and "--no-continue" in fd and "continue True" in fd
+            and forkplay.CONTINUE_DEFAULTS == {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
+            and {"continue", "continue_max"} <= set(forkplay.SETTINGS), f"fork: the parent's continue/continue_max taken (defaults when absent): {fd!r}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            g1 = continue_setup(False, sp, parent=fa.fork_continue)
+            g2 = continue_setup(False, sp, parent=fb.fork_continue)
+            g3 = continue_setup(True, sp, parent=None)
+        chk(g1 == (True, 6) and g2 == (False, 3) and g3 == (False, 2) and 'parent=getattr(a, "fork_continue", None)' in inspect.getsource(_main),
+            f"continue_setup: a fork's parent values beat settings.json and --no-continue: {g1} {g2} {g3}")
         chk(SETTINGS_PATH == os.path.join(HERE, "settings.json") and SETTINGS_MAX_BYTES == 65536 and (CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, CONTINUE_MAX_LIMIT) == (True, 6, 12),
             "settings.json in the repo root, 64 KB, defaults on and 6, limit 12")
         CONTINUE, CONTINUE_MAX = True, CONTINUE_MAX_DEFAULT
@@ -4785,6 +4908,8 @@ def selftest_continue():
         lab = {e["id"]: e["label"] for e in rq}
         chk(lab[2] == f"{lab[1]} continue 1" and lab[5] == f"{lab[4]} continue 1" and lab[6] == f"{lab[4]} re-ask 1" and lab[8] == f"{lab[7]} continue 1",
             f"recorded run: labels '<label> continue <n>' and the re-ask's: {lab}")
+        chk((lab[1], lab[3], lab[4]) == ("hard turn 1", "hard turn 2", "hard turn 3"),
+            f"recorded run: a continuation does not count as a turn: the next request is 'hard turn 2': {lab}")
         chk(rq[1]["new_messages"] == tail("first half,") and rq[2]["new_messages"][0] == {"role": "assistant", "content": J1}
             and len(rq[2]["new_messages"]) == 3 and rq[5]["new_messages"] == [{"role": "assistant", "content": BAD + " look."}, {"role": "user", "content": FINAL_REASK_PROMPT}],
             f"recorded run: the next request and the re-ask record the joined reply: {rq[2]['new_messages']} {rq[5]['new_messages']}")
@@ -4793,6 +4918,37 @@ def selftest_continue():
         pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "continue_error"]
         chk(len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 8, f"recorded run: a failed continuation is a continue_error problem: {pr}")
         chk(not FINAL_REASK_DONE, "recorded run: nothing left to drop")
+        # 11b) a 1 s hold before a continued reply and before a re-asked forced final: the first reply (0.5 s) records its own time
+        REC = recorder.Recorder(os.path.join(d, "live", "r2.jsonl"))
+        recs.append(REC)
+        hp = os.path.join(d, "live", "r2.hold")
+        _hold_start(hp)
+        HOLD_MAX_S, HOLD_POLL_S = 1.0, 0.1
+        def held(rs, msgs):
+            with open(hp, "w") as f:
+                f.write("x")
+            HOLD["stuck"] = None
+            del sent[:]
+            replies[:] = rs
+            return msg_of(chat(msgs, 100))["content"]
+        out = {}
+        def hold_step():
+            KEYS.module = "hard"
+            out["a"] = held([{"sleep": 0.5, "r": ("first,", "length")}, (" second.", "stop")], MSGS)
+            out["b"] = held([{"sleep": 0.5, "r": BAD}, GOOD], MSGS + HF)
+            os.remove(hp)
+            return {"hard_x": 1}
+        row, status = {"continue": True, "continuations": 0}, {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_modules([("hard", hold_step)], row, status, {}, [])
+        HOLD_MAX_S, HOLD_POLL_S = saved[13], saved[14]
+        with open(os.path.join(d, "live", "r2.jsonl"), encoding="utf-8") as f:
+            evs = [json.loads(x) for x in f if x.strip()]
+        walls = {e["id"]: e.get("wall_s") for e in evs if e["ev"] == "response"}
+        held_s = [e.get("held_s") for e in evs if e["ev"] == "release"]
+        chk(out == {"a": "first, second.", "b": GOOD} and len(held_s) == 2 and all(h >= 0.9 for h in held_s) and sorted(walls) == [1, 2, 3, 4]
+            and all(0.35 <= walls[i] <= 0.9 for i in (1, 3)) and not FINAL_REASK_DONE,
+            f"a held request: the continued (1) and the re-asked (3) first reply record their own 0.5 s: {walls} held {held_s} {out}")
         _hold_start(None)
         REC = recorder.NullRecorder()
         # 12) config_fp: on (the default) hashes exactly as before the setting existed; off is a variant
@@ -4800,7 +4956,7 @@ def selftest_continue():
         plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}
         remote = {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]}
         src = inspect.getsource(config_fp)
-        a, b = src.index("    if not CONTINUE:"), src.index("    return _fp(d)")
+        a, b = src.index("    if not CONTINUE"), src.index("    return _fp(d)")
         ns = {}
         exec(src[:a] + src[b:], globals(), ns)
         old_fp = ns["config_fp"]
@@ -4810,6 +4966,21 @@ def selftest_continue():
         off = [config_fp(cfg, e, 4096) for e in (plain, remote)]
         CONTINUE = True
         chk(off[0] != on[0] and off[1] != on[1] and [config_fp(cfg, e, 4096) for e in (plain, remote)] == on, "config_fp: continuation off is a variant")
+        CONTINUE_MAX = 0
+        zero = [config_fp(cfg, e, 4096) for e in (plain, remote)]
+        CONTINUE_MAX = 3
+        three = [config_fp(cfg, e, 4096) for e in (plain, remote)]
+        CONTINUE_MAX = CONTINUE_MAX_DEFAULT
+        chk(zero == off and three == on, "config_fp: continue_max 0 hashes as continuation off; another continue_max as on")
+        # run_start settings: continue / continue_max only when not the default
+        st0 = run_settings(False, 1)
+        CONTINUE = False
+        st1 = run_settings(False, 1)
+        CONTINUE, CONTINUE_MAX = True, 3
+        st2 = run_settings(False, 1)
+        CONTINUE, CONTINUE_MAX = True, CONTINUE_MAX_DEFAULT
+        chk(not {"continue", "continue_max"} & set(st0) and st1.get("continue") is False and "continue_max" not in st1
+            and st2.get("continue_max") == 3 and "continue" not in st2, f"run_settings: continue / continue_max only when not the default: {st1} {st2}")
         # 13) every module fingerprint, and the example entries' config_fp, as at _CONT_FP_BASE (develop before continuation)
         b0 = os.path.join(d, "base")
         try:
@@ -4834,7 +5005,8 @@ def selftest_continue():
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
     finally:
         (CONTINUE, CONTINUE_MAX, FINAL_REASK, TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX, REC, _http_once, FORK, TUNE_RUN,
-         KEYS.module, KEYS.source) = saved
+         KEYS.module, KEYS.source, FORCE_JSON, HOLD_MAX_S, HOLD_POLL_S) = saved
+        globals().pop("open", None)     # (9: load_settings's open replaced for the retry check)
         _hold_start(None)
         SIG["end"].clear()
         for r in recs:
@@ -5859,6 +6031,10 @@ def run_settings(guard, rep):
           "seed_offset": SAMPLING_SEED - SEED - (rep - 1) if isinstance(SAMPLING_SEED, int) else None, "repeat": rep}
     if FINAL_REASK != FINAL_REASK_DEFAULT:
         st["final_reask"] = FINAL_REASK     # the model entry's value when not the default, for the record only (a fork reads its own model entry)
+    if CONTINUE != CONTINUE_DEFAULT:        # continuation, only when not the default (a fork takes it from here: forkplay.take_settings)
+        st["continue"] = bool(CONTINUE)
+    if CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
+        st["continue_max"] = CONTINUE_MAX
     return st
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
@@ -6673,7 +6849,7 @@ def _main(a):
     NO_PROFILE = a.no_profile
     SEND_REASONING = bool(a.send_reasoning)
     FORCE_JSON = bool(a.force_json)
-    continue_setup(a.no_continue)       # settings.json (optional): continuation; --no-continue beats it
+    continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
