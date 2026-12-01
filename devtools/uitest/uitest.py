@@ -80,7 +80,7 @@ def main():
     os.makedirs(os.path.join(res, "live"))
     cfgp = os.path.join(tmp, "models.json")
     cfg0 = {"llama_server": "x", "base_args": [], "models": {
-        "alpha": {"path": "C:/m/alpha.gguf", "args": ["--a"], "ctx": [4096], "sampling": {"temperature": 0.7, "top_p": 0.8}, "system_prefix": "You are Alpha.\nBe brief."},
+        "alpha": {"path": "C:/m/alpha.gguf", "args": ["--a", "--reasoning-budget", "1024"], "ctx": [4096], "sampling": {"temperature": 0.7, "top_p": 0.8}, "system_prefix": "You are Alpha.\nBe brief."},
         "beta": {"path": "C:/m/beta.gguf", "ctx": [8192]}}}
     open(cfgp, "w", encoding="utf-8").write(json.dumps(cfg0, indent=2))
     old = {"time": "2026-01-01T10:00:00", "model": "m-old", "ctx": 8192, "repeat": 1, "gen_tps": 20.0, "tools_ok": 9, "error": ""}
@@ -97,6 +97,7 @@ def main():
             f.write(json.dumps(dict({"t": 1, "ev": "run_start", "v": 1, "model": "alpha", "ctx": 4096, "stamp": "s", "tests": ["gen"], "seed": 42}, **st)) + "\n")
             f.write(json.dumps({"t": 2, "ev": "run_end", "status": "ok"}) + "\n")
     ro, ctl = dashboard.Control(res, False, cfgp), dashboard.Control(res, True, cfgp)
+    ro.settings_path = ctl.settings_path = rb_settings = os.path.join(tmp, "rb-settings.json")       # never the real settings.json
     ctl.port_busy = ro.port_busy = lambda port=dashboard.BENCH_PORT: False
     ctl.launch = lambda *a, **k: (_ for _ in ()).throw(ValueError("launch is disabled in this UI test"))
     s_ro, s_ctl = dashboard.make_server(res, 0, ctl=ro), dashboard.make_server(res, 0, ctl=ctl)
@@ -148,6 +149,15 @@ def main():
         ok(ev(ph) == ["per model"] * 5, f"launch: no single model -> placeholders 'per model': {ev(ph)}")
         ev(f"({SET})({cmdq}, 'llmbench --models alpha --tests gen')")
         ok(ev(ph) == ["profile: 0.7", "profile: 0.8", "not sent", "not sent", "not sent"], f"launch: one profiled model -> profile placeholders: {ev(ph)}")
+        bl = lambda: ev("[...document.querySelectorAll('.budget-lines')].map((e) => e.innerText).join('|')")
+        ok("Thinking budget: 8192 tokens (global setting)" in bl() and "change in Settings" in bl(), f"launch: the thinking budget line shows the global value and its source: {bl()}")
+        with open(rb_settings, "w") as f:
+            json.dump({"reasoning_budget_global": False}, f)
+        goto(b_ro + "/#tab=launch", "document.querySelectorAll('.chipbtn').length > 0")
+        ev(f"({SET})({cmdq}, 'llmbench --models alpha --tests gen')")
+        time.sleep(0.5)
+        ok("1024 tokens (this model's own setting)" in bl(), f"launch: with the global off the line shows the model's own setting: {bl()}")
+        os.remove(rb_settings)
         note = ev("document.querySelector('.launch > .note:not(:empty)') ? [...document.querySelectorAll('.launch > .note')].map((e) => e.textContent).join('|') : ''")
         ok("alpha profile: temperature 0.7, top-p 0.8" in note and "24 chars" in note, f"launch: profile summary note: {note[:200]}")
         ok(ev("document.querySelector('pre.prefix').textContent") == "You are Alpha.\nBe brief." and ev("document.querySelector('pre.prefix').hidden") is False, "launch: system prefix shown read-only")
@@ -231,7 +241,7 @@ def main():
         ev(f"{A}.querySelector('button.primary').click()")
         time.sleep(1.2)
         cfg2 = json.load(open(cfgp, encoding="utf-8"))
-        ok(cfg2["models"]["alpha"] == {"path": "C:/m/alpha.gguf", "args": ["--a"], "ctx": [4096]} and ev(f"{A}.querySelector('summary').textContent") == "alphano profile",
+        ok(cfg2["models"]["alpha"] == {"path": "C:/m/alpha.gguf", "args": ["--a", "--reasoning-budget", "1024"], "ctx": [4096]} and ev(f"{A}.querySelector('summary').textContent") == "alphano profile",
            f"configs: emptied fields remove the profile: {cfg2['models']['alpha']}")
         goto(b_ctl + "/#tab=compare", "true")
         goto(b_ctl + "/#tab=configs", "document.querySelectorAll('.profiles details').length === 2")

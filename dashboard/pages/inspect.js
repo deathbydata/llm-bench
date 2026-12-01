@@ -110,7 +110,7 @@
         for (const x of msgs.filter((y) => y.role === 'user')) prompt.appendChild(h('div', { class: 'msg' }, h('div', { class: 'lbl' }, 'USER: SUBMITTED FILE' + (x.content_len ? ' (' + x.content_len + ' chars, clipped by the recorder)' : '') +
           (flagged.size ? '   ( > = line the model reported)' : '')), codePrompt(x.content || '', flagged)));
       } else for (const x of msgs) prompt.appendChild(msgNode(x, 40));
-      prompt.appendChild(h('div', { class: 'meta' }, 'tools offered: ' + ((q.tools || []).join(', ') || 'none') + '  max_tokens ' + (q.max_tokens ?? '-')));
+      prompt.appendChild(h('div', { class: 'meta' }, 'tools offered: ' + ((q.tools || []).join(', ') || 'none') + '  max_tokens ' + (q.max_tokens ?? '-') + (q.max_tokens_sent != null ? ' (sent ' + q.max_tokens_sent + ' with thinking)' : '') + (q.reasoning_budget_sent != null ? '  thinking limit ' + q.reasoning_budget_sent : '')));
       const ptools = h('div', { class: 'toolbar' }, h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: full, on: { change: (e) => { full = e.target.checked; paint(); } } }), 'show full message list'),
         h('button', { class: 'btn', type: 'button', on: { click: (e) => copy(e.target) } }, 'Copy raw JSON'));
       // response

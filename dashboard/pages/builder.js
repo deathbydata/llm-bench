@@ -70,11 +70,13 @@
     const palette = h('div', { class: 'qb-palette' }), list = h('ul', { class: 'qb-chain', 'aria-label': 'Query chain' });
     const empty = h('p', { class: 'qb-empty' }, 'Click boxes on the left (or drag them here) to start joining them into a command.');
     const cmdBox = h('code', { class: 'qb-cmd' }), probs = h('div', { class: 'note' }), msg = h('div', { class: 'note' }), reason = h('span', { class: 'meta' });
-    const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run');
+    const run = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Run'), budgetBox = h('div', { class: 'budget-lines' });
 
     function refresh() {       // command, validation, button state; never touches the chain DOM
       const r = build(chain), w = ctl.why(info, chain.length ? '' : 'add boxes first') || (r.problems.length ? 'fix the values above' : '');
       cmdBox.textContent = ctl.toCmd(r.args); probs.textContent = r.problems.join('  |  ');
+      const mi = r.args.indexOf('--models'), names = mi >= 0 && r.args[mi + 1] ? String(r.args[mi + 1]).split(',') : [];
+      budgetBox.replaceChildren(...B.budgetLines(info ? info.models.filter((x) => !x.remote && (names.length ? names.includes(x.name) : true)) : []));
       run.disabled = !!w; reason.textContent = w; run.onclick = () => launch(r.args);
       save();
     }
@@ -167,7 +169,7 @@
     const timer = setInterval(tick, 3000); onLeave(() => clearInterval(timer));
     return h('div', { class: 'qb' }, h('div', { class: 'panel' }, palette),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'chain'), list, empty,
-        h('div', { class: 'label' }, 'command'), cmdBox, probs,
+        h('div', { class: 'label' }, 'command'), cmdBox, probs, budgetBox,
         h('div', { class: 'toolbar2' }, run, toLaunch, copy, clear, reason), msg));
   }
   B.register({ id: 'builder', order: 2, group: 'CONTROL', code: 'QB', label: 'Query builder', view });

@@ -423,7 +423,7 @@
       const rate = generating ? (isNum(a.tg_3s) ? a.tg_3s : a.tg) : rp && m.last ? m.last.tg_tps : null;
       let fastest = 0; for (const r of m.reqs.values()) if (r.resp && isNum(r.resp.tg_tps)) fastest = Math.max(fastest, r.resp.tg_tps);
       const max = Math.max(30, 1.25 * Math.max(fastest, isNum(rate) ? rate : 0));
-      const sec = inflight ? Math.max(0, now - lastR.req.t) : 0, mt = inflight && lastR.req.max_tokens, ng = generating ? a.n_gen : 0;
+      const sec = inflight ? Math.max(0, now - lastR.req.t) : 0, mt = inflight && (lastR.req.max_tokens_sent || lastR.req.max_tokens), ng = generating ? a.n_gen : 0;
       const prog = inflight && !generating && isNum(a.prompt_progress) && !a.released ? ' (prompt ' + Math.round(a.prompt_progress * 100) + '%)' : '';
       gGen.set(isNum(rate) ? rate / max : 0, isNum(rate) ? rate.toFixed(1) : '-', state + prog,
         'tok/s, scale 0-' + Math.round(max) + (inflight ? ', ' + Math.round(sec) + ' s in flight, ' + ng + (mt ? ' / ' + mt : '') + ' tokens' : ', no request in flight'), mt ? ng / mt : 0,

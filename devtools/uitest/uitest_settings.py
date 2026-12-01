@@ -147,6 +147,10 @@ def main():
         ok(ev("[...document.querySelectorAll('.nav a, nav a, [role=tab], button')].some((e) => e.textContent.trim() === 'Settings' || e.textContent.includes('Settings'))") or "Settings" in txt(), "nav: Settings is registered")
         t = txt()
         ok("Changes apply to the next run that starts" in t, "note at the top")
+        if not FAKE_SETTINGS_API:
+            RG, RB = "document.getElementById('st-reasoning_budget_global')", "document.getElementById('st-reasoning_budget')"
+            ok(ev(RG + ".checked") is True and ev(RB + ".value") == "8192" and "Use one thinking budget for all models" in t and "Thinking budget (tokens per reply)" in t,
+               "the two thinking budget rows render with their defaults (on, 8192)")
         ok(ev(BOOL + ".type") == "checkbox" and ev(BOOL + ".checked") is SB["default"] and ev(INT + ".value") == str(SI["default"]) and ev(INT + ".min") == str(SI["min"])
            and ev(INT + ".max") == str(SI["max"]), "bool switch and int input rendered with defaults and limits")
         ok(SB["group"].upper() in t.upper() and SI["group"].upper() in t.upper() and SB["help"] in t and f"default: {shw(SB['default'])}" in t
@@ -192,6 +196,11 @@ def main():
             click(BTN("Save"))
             ok(until("document.querySelector('.ce-msg').textContent.startsWith('Saved.')") and disk() == {"old_key": 1, BOOL_KEY: False, INT_KEY: 8},
                f"after the 409, Save with the reloaded etag writes the edit: {disk()}")
+        if not FAKE_SETTINGS_API:
+            setv(RB, "-1")
+            ok(not save_off(), "thinking budget: -1 is accepted by the number input (Save enabled)")
+            click(BTN("Save"))
+            ok(until("document.querySelector('.ce-msg').textContent.startsWith('Saved.')") and disk().get("reasoning_budget") == -1, f"saving -1 posts -1: {disk()}")
         # ---------------- read-only
         if FAKE_SETTINGS_API:
             fk.writable = False
