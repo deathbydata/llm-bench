@@ -524,16 +524,19 @@ def continue_setup(no_continue=False, path=None, parent=None):
     s = load_settings(path)
     CONTINUE, CONTINUE_MAX = bool(s["continue"]) and not no_continue, s["continue_max"]
     if isinstance(parent, dict):
-        CONTINUE, CONTINUE_MAX = bool(parent.get("continue", CONTINUE)), parent.get("continue_max", CONTINUE_MAX)
+        pm = parent.get("continue_max", CONTINUE_MAX)
+        if isinstance(pm, bool) or not isinstance(pm, int) or not 0 <= pm <= CONTINUE_MAX_LIMIT:
+            pm = CONTINUE_MAX       # a hand-edited recording: never a crash, never more than the limit
+        CONTINUE, CONTINUE_MAX = bool(parent.get("continue", CONTINUE)), pm
     return CONTINUE, CONTINUE_MAX
 
 def _looks_looped(text):
-    """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times for a
+    """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times (and over at least 64 characters) for a
     unit of up to 40 characters, at least 4 times for a longer one (a model stuck in a repetition loop, e.g. '6464...',
     '<|channel><|channel>...' or one line over and over); a partial unit at either end is allowed."""
     tail = (text or "")[-2000:]
     for n in range(1, 301):
-        k = (8 if n <= 40 else 4) * n
+        k = max(8 * n, 64) if n <= 40 else 4 * n     # a short unit must fill 64 characters: '--------' or 'AAAAAAAA' at the cut is no loop
         if len(tail) < k:
             if n > 40:
                 break
@@ -548,19 +551,31 @@ def _looks_looped(text):
 _CONT_ANSWER_MODULES = ("hard", "scan", "scanplus", "sast", "sqli", "xss")    # modules whose answer is an object with _final_answer_keys()
 
 def _cont_complete(text):
-    """True when text already holds a complete answer: the JSON value that starts at its first '{' decodes to an object
-    that, in a module of _CONT_ANSWER_MODULES, holds one of _final_answer_keys() (any object in another module).
-    (Only the first '{': a findings list cut mid-way still holds complete inner objects, which must not count.)"""
-    i = (text or "").find("{")
+    """True when text already holds a complete answer.  In a module of _CONT_ANSWER_MODULES: some outermost decodable object
+    (_final_objects) holds one of _final_answer_keys(), or (sast, sqli, xss) the JSON at the first '[' decodes to a list of
+    objects.  (A findings list cut mid-way holds complete inner objects, but none with an answer key, so it does not count.)
+    In another module: the JSON value at the first '{' decodes to an object."""
+    text = text or ""
+    if KEYS.module in _CONT_ANSWER_MODULES:
+        keys = _final_answer_keys()
+        if any(keys & set(o) for o in _final_objects(text)):
+            return True
+        i = text.find("[")
+        if KEYS.module in ("sast", "sqli", "xss") and i >= 0 and (text.find("{") < 0 or i < text.find("{")):
+            try:
+                v, _stop = json.JSONDecoder().raw_decode(text, i)
+                return isinstance(v, list) and all(isinstance(x, dict) for x in v)
+            except Exception:
+                return False
+        return False
+    i = text.find("{")
     if i < 0:
         return False
     try:
         obj, _stop = json.JSONDecoder().raw_decode(text, i)
     except Exception:
         return False
-    if not isinstance(obj, dict):
-        return False
-    return KEYS.module not in _CONT_ANSWER_MODULES or bool(_final_answer_keys() & set(obj))
+    return isinstance(obj, dict)
 
 def _cont_wanted(r):
     """True when reply r was cut at max_tokens (finish_reason "length") with content, no tool calls, no repetition loop
@@ -4656,7 +4671,7 @@ def selftest_continue():
         L55 = f"{'Reading the auth log on web01 again to be sure.':<54}\n"
         U300 = "".join(f"step {i:03d}: check web{i % 7:02d} and note it; " for i in range(9))[:299] + "\n"
         chk(len(L55) == 55 and len(U300) == 300 and _looks_looped(FIND + L55 * 4) and _looks_looped("Answer: " + L55 * 30) and not _looks_looped(FIND + L55 * 3)
-            and _looks_looped("x" * 3000 + U300 * 4) and not _looks_looped(FIND + U300 * 3) and _looks_looped(FIND + "ab" * 8)
+            and _looks_looped("x" * 3000 + U300 * 4) and not _looks_looped(FIND + U300 * 3) and _looks_looped(FIND + "ab" * 32) and not _looks_looped(FIND + "-" * 8) and not _looks_looped(FIND + "A" * 40)
             and not _looks_looped(FIND + "ab" * 7) and _looks_looped(FIND + "<|channel>" * 8) and not _looks_looped(FIND + "<|channel>" * 7)
             and _looks_looped(FIND + L55 * 4 + L55[:20]),
             "_looks_looped: a 55-character line 4 times, a 300-character unit 4 times, a short unit 8 times (a partial unit at the end too)")
@@ -4840,15 +4855,16 @@ def selftest_continue():
             fd = "no error"
         except forkplay.ForkError as e:
             fd = str(e)
-        chk(fa.fork_continue == {"continue": True, "continue_max": 6} and fb.fork_continue == {"continue": False, "continue_max": 3}
-            and fc.fork_continue == {"continue": False, "continue_max": 6} and "--no-continue" in fd and "continue True" in fd
+        chk(getattr(fa, "fork_continue", None) is None and fb.fork_continue == {"continue": False, "continue_max": 3}
+            and fc.fork_continue == {"continue": False} and fd == "no error"
             and forkplay.CONTINUE_DEFAULTS == {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
-            and {"continue", "continue_max"} <= set(forkplay.SETTINGS), f"fork: the parent's continue/continue_max taken (defaults when absent): {fd!r}")
+            and {"continue", "continue_max"} <= set(forkplay.SETTINGS), f"fork: the parent's continue/continue_max taken when recorded; absent = the flag and settings.json decide: {fd!r}")
         with contextlib.redirect_stdout(io.StringIO()):
-            g1 = continue_setup(False, sp, parent=fa.fork_continue)
+            g1 = continue_setup(False, sp, parent=getattr(fa, "fork_continue", None))
+            g4 = [continue_setup(False, sp, parent={"continue": True, "continue_max": x}) for x in ("6", 99, True, -1, 12)]
             g2 = continue_setup(False, sp, parent=fb.fork_continue)
             g3 = continue_setup(True, sp, parent=None)
-        chk(g1 == (True, 6) and g2 == (False, 3) and g3 == (False, 2) and 'parent=getattr(a, "fork_continue", None)' in inspect.getsource(_main),
+        chk(g1 == (False, 2) and g2 == (False, 3) and g3 == (False, 2) and g4 == [(True, 2)] * 4 + [(True, 12)] and 'parent=getattr(a, "fork_continue", None)' in inspect.getsource(_main),
             f"continue_setup: a fork's parent values beat settings.json and --no-continue: {g1} {g2} {g3}")
         chk(SETTINGS_PATH == os.path.join(HERE, "settings.json") and SETTINGS_MAX_BYTES == 65536 and (CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, CONTINUE_MAX_LIMIT) == (True, 6, 12),
             "settings.json in the repo root, 64 KB, defaults on and 6, limit 12")

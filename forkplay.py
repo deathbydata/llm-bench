@@ -232,9 +232,9 @@ def _cli_setting(a, key):
 def take_settings(a, st, module, defaults):
     """A fork takes the parent's settings for its module and the parent's seed; ForkError when a given flag contradicts one.
     A juiceshop target the parent reached with --target-allow-public still needs that flag (juiceshop_test refuses it otherwise).
-    Continuation: a.fork_continue = the parent's {"continue", "continue_max"} (the defaults when absent), which main() applies
+    Continuation: a.fork_continue = the parent's {"continue", "continue_max"} (only the keys it recorded), which main() applies
     over settings.json (bench_fit.continue_setup)."""
-    st = dict(CONTINUE_DEFAULTS, **st)
+    st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
     for key, (mod, flag) in SETTINGS.items():
         if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
             continue
