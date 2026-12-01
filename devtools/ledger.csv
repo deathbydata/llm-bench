@@ -144,3 +144,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,logfix,logfix-check,check,opus,172678,58,ok,no high or medium; 2 low
 2026-12-01,loggaps,loggaps,tests,sonnet,75600,13,ok,seconds fields skipped: need history and dashboard columns
 2026-12-01,forkcont,forkcont,core,opus,155054,54,ok,forkplay diff read by main session; no separate check (forks only)
+2026-12-01,dashboard-q1,launch-from-run,page,sonnet,102219,19,ok,"B1: cmdFromRun helper, drafts, Relaunch, budget-lines bug; uitest 56/56"
+2026-12-01,dashboard-q1,live-events,page,sonnet,85994,21,ok,"A1: new recording events in the feed, done count rule; uitest_live 119"
+2026-12-01,dashboard-q1,server-misc,server,sonnet,77048,15,ok,"S1: MODULE_ORDER, fork_caps, forced-final stats check, hard-stop finding; selftest pass on 3rd run (10054 flakes)"
+2026-12-01,secs,secs,core,sonnet,75981,17,ok,

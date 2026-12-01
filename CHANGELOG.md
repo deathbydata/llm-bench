@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Row fields `gen_s`, `prefill_s` and `tools_s`: each test's wall seconds, as the other tests already have; new columns at the end of `history.csv`.
 - Forks can start from a point after a continued reply: the continued reply is replayed joined, as the test saw it. `forkplay.CAPS` names what the replayer can fork (`docs/contracts/fork.md`). Forks after a re-asked forced final are still refused.
 - Recordings: a `score` event per `prefill` depth with its recall check, and one for each `tools` case that ended in an error.
 
