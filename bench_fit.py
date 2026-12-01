@@ -3397,7 +3397,7 @@ def selftest_rerun():
                 run_modules([("gen", skipping), ("sqli", code),
                              ("tools", lambda: order.append("tools") or {"tools_ok": 7})], r2, st2, store2, errs2)
             chk(order == ["gen", "sqli", "tools"], f"the next module must run after a skip: {order}")
-            chk(r2 == {"tools_ok": 7, "final_forced": 0, "final_missed": 0, "final_unrecovered": 0}, f"skipped modules leave their fields blank: {r2}")
+            chk(isinstance(r2.pop("tools_s", None), float) and r2 == {"tools_ok": 7, "final_forced": 0, "final_missed": 0, "final_unrecovered": 0}, f"skipped modules leave their fields blank: {r2}")
             chk(st2 == {"gen": "skipped by user", "sqli": "skipped by user", "tools": "ok"} and not errs2 and not store2,
                 f"skip status/no error/no stored cases: {st2} {errs2} {store2}")
             chk(re.search(r"gen: skipped by user after \d\d:\d\d", out2.getvalue()), f"skip line: {out2.getvalue()!r}")
@@ -4505,7 +4505,7 @@ def selftest_fork():
             chk("error" not in a0 and "error" not in a1, f"normal run script: {a0.get('error')} {a1.get('error')}")
             chk(a0.get("sent") and a0.get("sent") == a1.get("sent"), "normal run: request bodies identical to 15264f9")
             fin1 = [k for k in a1.get("row") or [] if k.startswith("final_") or k.endswith("_final_forced")]    # added since: the forced-final counts
-            a1["row"] = [k for k in a1.get("row") or [] if k not in fin1]
+            a1["row"] = [k for k in a1.get("row") or [] if k not in fin1 and k not in ("gen_s", "prefill_s", "tools_s")]     # and gen_s, prefill_s, tools_s
             chk({"final_forced", "final_missed", "final_unrecovered"} <= set(fin1) and not [k for k in fin1 if "missed_" in k], f"normal run: the row gains the forced-final totals only: {fin1}")
             chk(a0.get("row") and a0.get("row") == a1.get("row") and not any(k.startswith("fork") for k in a1.get("row") or []), "normal run: row keys identical, no fork field")
             chk(a0.get("fps") and a0.get("fps") == {m: (a1.get("fps") or {}).get(m) for m in a0["fps"]} and a0.get("config_fp") == a1.get("config_fp"),
@@ -4774,6 +4774,9 @@ def selftest_endtest():
             and [f.get("prompt") for f in row.get("tool_fails") or []] == [TOOL_CASES[2][0]]
             and row.get("tools_ended_by_user") is True and row.get("tools_ended_at") == 4 and row.get("tools_cases_planned") == 10,
             f"tools ended after case 4: scored over cases 1-4 ({len(sent)} sent, {status}, {row})")
+        me = events(jl, ("module_end",))
+        chk(len(me) == 1 and isinstance(row.get("tools_s"), float) and row["tools_s"] == me[0]["seconds"], f"tools_s equals module_end seconds: {row.get('tools_s')} {me}")
+        chk({"gen_s", "prefill_s", "tools_s"} <= set(HIST_COLS) and HIST_COLS[-3:] == ["gen_s", "prefill_s", "tools_s"], "history.csv has gen_s, prefill_s, tools_s at the end")
         chk(len(ev) == 1 and ev[0]["mode"] == "skip_rest" and ev[0]["module"] == "tools" and ev[0]["request_n"] == 5
             and ev[0]["label"] == "tools 5" and len(sk) == 6 and [e["rid"] for e in sk] == [q["id"] for q in rq[4:]],
             f"tools: one end_test (skip_rest) and six skipped events: {ev} {sk}")
@@ -4814,11 +4817,15 @@ def selftest_endtest():
         row, status = run([("gen", test_gen)])
         chk(len(sent) == 1 and status.get("gen") == "ok" and row.get("gen_tps_all") == [41.0] and row.get("gen_tps") == 41.0
             and row.get("gen_ended_at") == 1 and row.get("gen_cases_planned") == len(GEN_PROMPTS), f"gen ended after prompt 1: {len(sent)} {row}")
+        me = events(jl, ("module_end",))
+        chk(len(me) == 1 and isinstance(row.get("gen_s"), float) and row["gen_s"] == me[0]["seconds"], f"gen_s equals module_end seconds: {row.get('gen_s')} {me}")
         jl = new_run("o6")
         on_send[1] = lambda box: sig(".endtest", "prefill", "o6")
         row, status = run([("prefill", lambda: {"prefill": test_prefill(4096, [0.25, 0.5, 0.8])})])
         chk(len(sent) == 1 and status.get("prefill") == "ok" and [e.get("frac") for e in row.get("prefill") or []] == [0.25]
             and row.get("prefill_ended_at") == 1 and row.get("prefill_cases_planned") == 3, f"prefill ended after depth 1: {len(sent)} {row}")
+        me = events(jl, ("module_end",))
+        chk(len(me) == 1 and isinstance(row.get("prefill_s"), float) and row["prefill_s"] == me[0]["seconds"], f"prefill_s equals module_end seconds: {row.get('prefill_s')} {me}")
         chk({"gen_ended_by_user", "prefill_ended_at", "tools_cases_planned", "xss_ended_at"} <= set(HIST_COLS), "history.csv has the one-shot ended columns")
         want = ([f"{m}_force_ended" for m in HOLD_MODULES + ENDTEST_ONESHOT] + [f"{m}_held_s" for m in HOLD_MODULES]
                 + [f"{m}_{k}" for m in HOLD_MODULES + ENDTEST_ONESHOT for k in ("ended_by_user", "ended_at")]
@@ -5064,7 +5071,7 @@ def selftest_runedit():
         lg = row.get("gen_attempts_log") or [{}]
         chk(mods() == ["gen", "gen", "prefill", "prefill", "gen", "gen", "cap", "cap"] and row.get("gen_attempts") == 2 and row.get("gen_n") == 2
             and row.get("gen_list") == [1, 2] and lg == [{"attempt": 1, "ended": "finished", "s": me[0]["seconds"], "status": "ok", "error": "",
-                                                          "fields": {"gen_n": 2}}]
+                                                          "fields": {"gen_n": 2, "gen_s": me[0]["seconds"]}}]
             and all(status.get(m) == "ok" for m in ("gen", "prefill", "cap")),
             f"retry of a finished module: run again after prefill: {mods()} {row.get('gen_attempts')} {lg} {status}")
         chk(len(tr) == 1 and tr[0]["attempt"] == 2 and tr[0]["prev_s"] == me[0]["seconds"]
@@ -8227,6 +8234,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             pl = None
         REC.module_start(sname, *(pl or ()), **({"attempt": att} if att >= 2 else {}))
         res = None
+        has_res = False
         try:
             R.module(sname)
             res = fn()
@@ -8260,6 +8268,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             _verdicts(sname, res)               # scan, scanplus, juiceshop, agent: per-finding score events (recording only)
             REC.score(sname, sname, detail=res)
             row.update(res)
+            has_res = True
         except SkipModule:
             store.pop(sname, None)
             if SIG["killed"] == sname:      # Force end: no score, like a skip, with its own status and row flag
@@ -8287,6 +8296,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
             if CONTINUE_N.get(sname, 0) > cont0:     # the run total counts a module that failed or was skipped too
                 row["continuations"] = (row.get("continuations") or 0) + CONTINUE_N[sname] - cont0
             sec = max(0.0, time.time() - t_mod - _hold_since(sname, hsnap))
+            if has_res and sname in ("gen", "prefill", "tools") and isinstance(res, dict):     # their wall seconds, as module_end gets them
+                res[f"{sname}_s"] = row[f"{sname}_s"] = round(sec, 1)
             tot = {f"final_{k}": fd[k] for k in ("forced", "missed", "unrecovered")}
             tot["continuations"] = CONTINUE_N.get(sname, 0) - cont0
             end_st = _cmd_attempt_end(sname, row, status, res, sec, tot)     # an attempt ended for a retry: its result to the log
@@ -8809,6 +8820,7 @@ HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
 HIST_COLS += ["continue", "continuations"]
 HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
+HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
