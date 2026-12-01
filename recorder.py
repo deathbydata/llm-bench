@@ -362,6 +362,18 @@ def selftest():
         q = load(p)
         chk([e.get("attempt") for e in q] == [2, None, None, None] * 6 and {e["label"] for e in q if e["ev"] == "request"} == {"x 1"},
             f"attempt 0, -1, '2', None, 2.5 and True count as 1: {[e.get('attempt') for e in q]}")
+        # (g) only the last 256 request ids are kept (an older late reply gets no stamp, never a wrong one); a caller's attempt wins
+        p = os.path.join(d, "live", "window.jsonl")
+        r = Recorder(p)
+        r.module_start("hard", attempt=2)
+        ids = [r.request([{"role": "user", "content": "p"}], None, 1) for _ in range(300)]
+        r.response(ids[0], ok, 1.0)
+        r.response(ids[-256], ok, 1.0)
+        r.ev("hold", module="hard", attempt=9)
+        r.f.close()
+        q = [e.get("attempt") for e in load(p) if e["ev"] != "request"]
+        chk(len(r.rid_attempt) == 256 and min(r.rid_attempt) == ids[-256] and q == [2, None, 2, 9],
+            f"the last 256 request ids keep their attempt, older ones none; a caller's attempt wins: {len(r.rid_attempt)} {q}")
         # (f) the do-nothing recorder takes the keyword
         chk(NullRecorder().module_start("m", 3, "cases", True, attempt=2) == 0 and NullRecorder().module_start("m", attempt=2) == 0,
             "NullRecorder accepts attempt")
