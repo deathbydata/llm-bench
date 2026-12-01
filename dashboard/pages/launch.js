@@ -81,6 +81,7 @@
       ['--send-reasoning', 'Send earlier reasoning back'], ['--no-record', 'Do not record results']].map(([flag, label]) => [flag, label, h('input', { type: 'checkbox', id: 'sw' + flag.slice(2) })]);
     const numIn = [['--repeat', 'repeat', 1], ['--seed-offset', 'seed offset', 0]].map(([flag, label, min]) => [flag, label, h('input', { type: 'number', min, step: 1, 'aria-label': label })]);
     const levelsIn = h('input', { type: 'text', size: 6, placeholder: '1,2,3', 'aria-label': 'scanplus levels' });
+    const targetIn = h('input', { type: 'text', size: 26, placeholder: 'http://10.10.10.10:3000', 'aria-label': 'Juice Shop target' });
     const forceJson = h('input', { type: 'checkbox', id: 'forcejson' }), hardNoCan = h('input', { type: 'checkbox', id: 'hardnocanary' }), noCont = h('input', { type: 'checkbox', id: 'nocontinue' });
     const profNote = h('div', { class: 'note' }), profPrefix = h('pre', { class: 'clip prefix', 'aria-label': 'system prefix of the model profile (read-only)' });
     const budgetBox = h('div', { class: 'budget-lines' }), remoteNote = h('div', { class: 'note' }), remoteNotice = h('div', { class: 'note' }), remoteProblems = h('div', { class: 'note' });
@@ -137,12 +138,14 @@
       const tv = flagValue(args, '--tests'), noHard = tv !== '' && !tv.split(',').includes('hard');
       if (noHard && args.includes('--hard-no-canary')) cmd.value = toCmd(setFlag(args, '--hard-no-canary', false));
       hardNoCan.disabled = noHard; if (document.activeElement !== hardNoCan) hardNoCan.checked = !noHard && args.includes('--hard-no-canary');
-      const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all');
+      const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all'), noJs = tl.length > 0 && !tl.some((t) => t === 'juiceshop' || t === 'all');
       if (noSp) { const a = cmdArgs(cmd.value); let b = setFlag(a, '--scanplus-no-guard', false); b = setFlag(b, '--scanplus-levels', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
+      if (noJs) { const a = cmdArgs(cmd.value), b = setFlag(a, '--target', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
       const cur = cmdArgs(cmd.value);
       for (const [flag, , el] of sw) { if (flag === '--scanplus-no-guard') el.disabled = noSp; if (document.activeElement !== el) el.checked = cur.includes(flag) && !el.disabled; }
       for (const [flag, , el] of numIn) if (document.activeElement !== el) el.value = flagValue(cur, flag);
       levelsIn.disabled = noSp; if (document.activeElement !== levelsIn) levelsIn.value = flagValue(cur, '--scanplus-levels');
+      targetIn.disabled = noJs; if (document.activeElement !== targetIn) targetIn.value = flagValue(cur, '--target');
       const st = m ? B.samplingText(m.sampling) : '', px = m && m.system_prefix || '';
       profNote.textContent = off ? 'Model profiles are ignored for this run (--no-profile): only the values set here are sent; temperature defaults to 0.'
         : names.length !== 1 ? 'An empty field uses each model\'s own profile (edit it on the Configurations page), else the default: temperature 0, the others not sent. Name exactly one model to see its profile here.'
@@ -158,6 +161,7 @@
     hardNoCan.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--hard-no-canary', hardNoCan.checked)); refreshButtons(); });
     for (const [flag, , el] of sw) el.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.checked)); refreshButtons(); });
     for (const [flag, , el] of numIn) el.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), flag, el.value.trim())); refreshButtons(); });
+    targetIn.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--target', targetIn.value.trim())); refreshButtons(); });
     levelsIn.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--scanplus-levels', levelsIn.value.trim())); refreshButtons(); });
     noProf.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-profile', noProf.checked)); refreshButtons(); });
 
@@ -284,7 +288,8 @@
           h('label', { class: 'inline', for: 'nocontinue', title: 'The global default (on) is set on the Settings page; this ticks it off for this run only' }, noCont, ' Do not continue cut-off replies (this run only) (--no-continue)')),
         h('div', { class: 'params' }, sw.map(([flag, label, el]) => h('label', { class: 'inline', for: el.id, title: flag }, el, ' ' + label + ' (' + flag + ')')),
           numIn.map(([flag, label, el]) => h('label', { title: flag }, label + ' (' + flag + ')', el)),
-          h('label', { title: '--scanplus-levels; needs the scanplus test' }, 'scanplus levels (--scanplus-levels)', levelsIn)),
+          h('label', { title: '--scanplus-levels; needs the scanplus test' }, 'scanplus levels (--scanplus-levels)', levelsIn),
+          h('label', { title: '--target; your own local or private Juice Shop; needs the juiceshop test' }, 'Juice Shop target (--target)', targetIn)),
         h('div', { class: 'hint' }, 'Force JSON: sast, sqli and xss answers are constrained to a JSON schema; results are a separate configuration. No canaries: needs the hard test.'),
         profNote, remoteNote, budgetBox, profPrefix,
         remoteProblems, consentBox,
