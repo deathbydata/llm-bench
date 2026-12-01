@@ -1,8 +1,8 @@
 """engine/state.py - the engine's per-run state: one object, `state`, set per model or per run.
 
-bench_fit.py, tune.py and the tests read and write these fields as state.X (from engine.state import state; bench_fit
-also has it as bench_fit.state).  This module imports nothing from the engine: bench_fit registers itself (state.bind),
-so there is no import cycle.
+bench_fit.py, tune.py, the engine modules and the tests read and write these fields as state.X (from engine.state import
+state; bench_fit also has it as bench_fit.state).  This module imports nothing from the engine: engine/core.py registers
+itself (state.bind), so there is no import cycle.
 
 Two kinds of field.
 
@@ -13,20 +13,21 @@ Two kinds of field.
      RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED,
      SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC
 
-2. Kept as module globals of bench_fit.py, behind properties (KEPT): the fields that fingerprinted functions read by
-   bare name.  Their source is hashed (bench_fit._fp_objects, inspect.getsource), so not one character of them may
-   change, and TEMPERATURE cannot become state.TEMPERATURE there.
+2. Kept as module globals of engine/core.py, behind properties (KEPT): the fields that fingerprinted functions read by
+   bare name.  Their source is hashed (engine.fingerprints._fp_objects, inspect.getsource), so not one character of them
+   may change, and TEMPERATURE cannot become state.TEMPERATURE there.
      TEMPERATURE      chat
      SAMPLING_SEED    chat
      REC              chat, test_tools, test_agent, test_hard, test_cap, test_code
      R                test_gen, test_prefill, test_tools, test_agent, test_hard, test_cap, test_code
      HARD_NO_CANARY   test_hard
-   bench_fit keeps their definitions and calls state.bind(globals()) at import.  The property reads the first bound
+   engine/core.py keeps their definitions and calls state.bind(globals()) at import.  The property reads the first bound
    module's global and writes the global of every bound module: that is the one sync point.  No code outside the
    fingerprinted functions names them bare any more; it reads and writes state.X.
 
-One object in every case: when bench_fit.py runs as __main__ and tune (or a test) imports bench_fit, that second copy
-binds to this same object.  It joins with the current values; it does not reset anything.
+One object in every case.  engine.core is imported once whether bench_fit.py runs as __main__ or is imported (bench_fit
+only re-imports its names), so there is one bound module; bind still accepts a later one, which joins with the current
+values and resets nothing.
 """
 import os
 import sys
@@ -55,18 +56,18 @@ def _kept(name):
         try:
             return self._pending[name]
         except KeyError:
-            raise AttributeError(f"state.{name}: bench_fit is not loaded yet (it holds this field)") from None
+            raise AttributeError(f"state.{name}: engine.core is not loaded yet (it holds this field)") from None
 
     def set_(self, value):
         if not self._homes:
             self._pending[name] = value
         for g in self._homes:
             g[name] = value
-    return property(get, set_, doc=f"bench_fit's module global {name} (read by a fingerprinted function)")
+    return property(get, set_, doc=f"engine.core's module global {name} (read by a fingerprinted function)")
 
 
 class State:
-    """The per-run state.  Fields: HELD (attributes of this object) and KEPT (bench_fit module globals, see above)."""
+    """The per-run state.  Fields: HELD (attributes of this object) and KEPT (engine.core module globals, see above)."""
     HELD, KEPT, FIELDS = HELD, KEPT, FIELDS
     TEMPERATURE = _kept("TEMPERATURE")
     SAMPLING_SEED = _kept("SAMPLING_SEED")
@@ -75,8 +76,8 @@ class State:
     HARD_NO_CANARY = _kept("HARD_NO_CANARY")
 
     def __init__(self):
-        object.__setattr__(self, "_homes", [])      # globals() of each loaded copy of bench_fit (state.bind)
-        object.__setattr__(self, "_pending", {})    # KEPT values set before bench_fit was loaded
+        object.__setattr__(self, "_homes", [])      # globals() of engine/core.py (state.bind)
+        object.__setattr__(self, "_pending", {})    # KEPT values set before engine.core was loaded
         # sampling and the model profile
         self.CLI_SAMPLING = {}        # values given as flags (--temp, --top-p, --top-k, --min-p, --repeat-penalty); they beat the profile
         self.NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and "system_prefix"
@@ -122,8 +123,8 @@ class State:
         object.__setattr__(self, name, value)
 
     def bind(self, home):
-        """Register a loaded copy of bench_fit (its globals()), which holds the KEPT fields.  The first copy's values
-        become the state's (after any set before it loaded); a later copy takes the current values."""
+        """Register the module that holds the KEPT fields (engine/core.py's globals()).  The first module's values become
+        the state's (after any set before it loaded); a later one takes the current values."""
         if self._homes:
             for name in KEPT:
                 home[name] = self._homes[0][name]

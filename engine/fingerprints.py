@@ -6,11 +6,11 @@
                 _CmdStop), and note(), the timestamped status line
 
 Moved out of bench_fit.py (structure only); bench_fit re-imports every name, so bench_fit.module_fp etc. still exist.  The
-objects a fingerprint hashes (the test functions, chat and their constants, listed in _fp_objects) and the profile checks
-config_fp calls (profile_of, check_final_reask, SAMPLING_KEYS) stay in bench_fit.py: bench_fit hands its globals over with
-bind(globals()) at import, and they are looked up there when used (home.NAME), so a stub set on bench_fit reaches them.  The
-first bound copy is used, as in engine.state (bench_fit run as __main__ and imported again binds once).  config_fp's text is
-unchanged: tests exec it, cut, in bench_fit's namespace, where every name it uses exists too.  It has no import of bench_fit."""
+objects a fingerprint hashes (the test functions, chat and their constants, listed in _fp_objects) live in engine/core.py,
+which also imports the profile checks config_fp calls (profile_of, check_final_reask, SAMPLING_KEYS, from
+engine/request.py): core hands its globals over with bind(globals()) at import, and they are looked up there when used
+(home.NAME), so a stub set there reaches them.  engine.core is imported once, so there is one bound module (bind keeps the
+first).  config_fp's text is unchanged: tests exec it, cut, in this module's namespace.  It has no import of bench_fit."""
 import hashlib
 import inspect
 import json
@@ -23,12 +23,12 @@ from engine.server import server_args
 from engine.state import state, FINAL_REASK_DEFAULT
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # the repository root (bench_fit.HERE), where FP_FILES live
-_HOMES = []              # globals() of each loaded copy of bench_fit (bind); the first is used
-SAMPLING_KEYS = None     # bench_fit.SAMPLING_KEYS (a constant tuple), set by bind; config_fp reads it by bare name
+_HOMES = []              # globals() of engine/core.py (bind); the first is used
+SAMPLING_KEYS = None     # engine.request.SAMPLING_KEYS (a constant tuple), set by bind; config_fp reads it by bare name
 
 
 def bind(g):
-    """Register a loaded copy of bench_fit (its globals()).  The first copy is the one used; a later copy adds nothing."""
+    """Register the module that holds the fingerprinted block (engine/core.py's globals()).  The first is used; a later one adds nothing."""
     global SAMPLING_KEYS
     if not _HOMES:
         _HOMES.append(g)
@@ -36,10 +36,10 @@ def bind(g):
 
 
 class _Home:
-    """bench_fit's globals (bind), read by attribute when used: home.test_gen is bench_fit.test_gen at that moment."""
+    """engine.core's globals (bind), read by attribute when used: home.test_gen is engine.core.test_gen at that moment."""
     def __getattr__(self, name):
         if not _HOMES:
-            raise AttributeError(f"engine.fingerprints: bench_fit is not loaded (bind), so {name} is unknown")
+            raise AttributeError(f"engine.fingerprints: engine.core is not loaded (bind), so {name} is unknown")
         try:
             return _HOMES[0][name]
         except KeyError:
@@ -50,12 +50,12 @@ home = _Home()
 
 
 def profile_of(*a, **kw):
-    """bench_fit.profile_of (config_fp calls it)."""
+    """engine.request.profile_of, through engine.core (config_fp calls it)."""
     return home.profile_of(*a, **kw)
 
 
 def check_final_reask(*a, **kw):
-    """bench_fit.check_final_reask (config_fp calls it)."""
+    """engine.request.check_final_reask, through engine.core (config_fp calls it)."""
     return home.check_final_reask(*a, **kw)
 
 
@@ -193,7 +193,7 @@ FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_g
 
 def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring.  They live
-    in bench_fit.py (bind) and are looked up there when this is called."""
+    in engine/core.py (bind) and are looked up there when this is called."""
     h = home
     return {"gen": [h.test_gen, h.chat, h.GEN_PROMPTS],
             "prefill": [h.test_prefill, h.make_log_line, h.n_tokens, h.chat, h.SEED],
