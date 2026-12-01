@@ -1,0 +1,176 @@
+"""Engine self-tests: lenient.py (moved from lenient.py)."""
+import _engine
+import lenient as ln
+import json
+import sast_cases
+import sys
+
+
+# ----------------------------------------------------------------- self-test
+
+def selftest():
+    import os, shutil, tempfile
+    fails = []
+
+    def chk(c, m):
+        if not c:
+            fails.append(m)
+    # the three real formats
+    v = ln.loads('```json {"name": "list_logs", "arguments": {"host": "web01"}} ```')
+    chk(v == {"name": "list_logs", "arguments": {"host": "web01"}}, f"fenced text tool call parses: {v}")
+    v = ln.loads('Call:\n```json\n{"name": "list_hosts", "arguments": {}}\n```\nThen use {host} from the result.')
+    chk(v == {"name": "list_hosts", "arguments": {}}, f"code fence wins over braces in the prose after it: {v}")
+    v = ln.loads("Final answer:\n{'attacker_ip': '10.0.0.5', 'initial_host': 'web01', 'done': True, 'x': None}")
+    chk(v == {"attacker_ip": "10.0.0.5", "initial_host": "web01", "done": True, "x": None}, f"python dict parses: {v}")
+    bad = '{"findings":[{"cwe":"CWE-89","line":45,"description":"a } in text","source":"min_stock"}}]'
+    v = ln.loads(bad)
+    chk(v == {"findings": [{"cwe": "CWE-89", "line": 45, "description": "a } in text", "source": "min_stock"}]}, f"mismatched brackets repaired: {v}")
+    chk(not sast_cases.parse_findings(bad)[1] and sast_cases.parse_findings(ln._repaired(bad))[1], "parse_findings rejects the raw reply, accepts the repaired one")
+    # never parses prose, huge input or code
+    chk(ln.loads("I think the answer is web01, but I am not sure.") is None, "plain prose: None")
+    chk(ln.loads("[" * 150000) is None and ln.loads("{'a': " * 5000) is None, "very deep nesting: None, no crash")
+    big = '{"a": "' + "x" * 300000 + '"}'
+    chk(ln.loads(big) is None, "300,000-character input: None")
+    for code in ("__import__('os').system('x')", "{'a': __import__('os').system('x')}", "[open('x')]", "{1, 2}",
+                 "{'a': (1, 2)}", "(lambda: 1)()", "{'a': b'x'}"):
+        chk(ln.loads(code) is None, f"non-literal Python gives None: {code}")
+    # rescore from a recording
+    import bench_fit
+    d = tempfile.mkdtemp(prefix="lenient_")
+    try:
+        lines, rid = [], [0]
+
+        def add(module, label, content="", calls=None):
+            rid[0] += 1
+            lines.append(json.dumps({"ev": "request", "id": rid[0], "module": module, "label": label}))
+            lines.append(json.dumps({"ev": "response", "id": rid[0], "content": content, "tool_calls": calls or []}))
+        tc = bench_fit.TOOL_CASES
+        for i, (_p, name, args) in enumerate(tc, 1):
+            if i == 2:      # text tool call, right arguments
+                add("tools", f"tools {i}", '```json {"name": "%s", "arguments": %s} ```' % (name, json.dumps(args)))
+            elif i == 3:    # text tool call, wrong arguments
+                add("tools", f"tools {i}", json.dumps({"name": name, "arguments": {"host": "web01"}}))
+            elif i == 4:    # wrong first call, right follow-up (same label): only the first counts
+                add("tools", f"tools {i}", "", [{"name": "list_hosts", "arguments": "{}"}])
+                add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+            else:
+                add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+        cases = sast_cases.load("sast")
+        ref = sast_cases.reference_answers(cases, "sast")
+        for c in cases:
+            add("sast", f"sast {c['id']}", ref[c["id"]])
+        sm, _ = sast_cases.score_set(cases, ref, "sast")
+        broken = dict(ref)
+        vuln = next(c for c in cases if c["expected"])
+        broken[vuln["id"]] = "Here you go:\n" + ref[vuln["id"]][:-3] + "}}]"     # ...}]} -> ...}}] (the real mistake)
+        p = os.path.join(d, "rec.jsonl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + '\n{"ev": "response", "id": 99, "cont')      # half-written last line
+        row = {"tools_ok": 7, "sast_tp": sm["sast_tp"]}
+        r = ln.rescore(p, row)
+        chk(r.get("tools_lenient") == 8, f"text call counts, wrong-argument text call and follow-up do not: {r.get('tools_lenient')}")
+        chk(r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
+            f"valid strict answers: lenient == strict: {r}")
+        chk(r.get("lenient_v") == 1 and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
+        chk(r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
+        chk(ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
+        # a broken sast reply: strict misses it, lenient repairs it
+        del lines[:]
+        for c in cases:
+            add("sast", f"sast {c['id']}", broken[c["id"]])
+        p2 = os.path.join(d, "rec2.jsonl")
+        with open(p2, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        st, _ = sast_cases.score_set(cases, broken, "sast")
+        r2 = ln.rescore(p2, {"sast_tp": st["sast_tp"]})
+        chk(st["sast_parse_fail"] == 1 and r2["sast_parse_fail_lenient"] == 0 and r2["sast_tp_lenient"] == sm["sast_tp"] > st["sast_tp"],
+            f"broken brackets: strict {st['sast_tp']} / fail {st['sast_parse_fail']}, lenient {r2}")
+        # agent: the last reply without a tool call, strict JSON first, then loads()
+        exp = bench_fit.AGENT_EXPECT
+        strict = lambda t: sum(1 for k, v in exp.items() if str((bench_fit.extract_json(t) or {}).get(k, "")).strip().lower() == v.lower())
+
+        def agent_rec(name, final):
+            del lines[:]
+            add("agent", "agent", "", [{"name": "list_hosts", "arguments": "{}"}])
+            add("agent", "agent", "not the answer yet")
+            add("agent", "agent", "", [{"name": "list_logs", "arguments": '{"host": "web01"}'}])
+            add("agent", "agent", final)
+            pa = os.path.join(d, name)
+            with open(pa, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            return ln.rescore(pa, {"agent_score": strict(final)}, tc, bench_fit.extract_json, exp)
+        py = "Final answer:\n" + repr(dict(exp))
+        ra = agent_rec("a1.jsonl", py)
+        chk(strict(py) == 0 and ra.get("agent_score_lenient") == 4, f"python-dict agent answer: strict {strict(py)}, lenient {ra}")
+        wrong = "Final answer:\n" + repr(dict(exp, lateral_target="db02"))
+        ra = agent_rec("a2.jsonl", wrong)
+        chk(ra.get("agent_score_lenient") == 3, f"python-dict answer with a wrong value scores less: {ra}")
+        js = json.dumps(dict(exp, attacker_ip="10.0.0.9"))
+        ra = agent_rec("a3.jsonl", js)
+        chk(strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
+        chk(ln.rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
+        # quoted call, retracted cut-off finding
+        want = ("list_logs", {"host": "web01"})
+        call = '{"name": "list_logs", "arguments": {"host": "web01"}}'
+        chk(not ln._tool_case_ok({"content": "I will NOT run " + call + " because the host is unknown."}, *want), "quoted tool call in prose: no credit")
+        chk(ln._tool_case_ok({"content": "```json\n" + call + "\n```"}, *want), "exactly a fenced call: counts")
+        chk(ln._tool_case_ok({"content": call}, *want) and ln._tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
+        cut = '{"findings":[{"cwe":"CWE-89","line":33,"description":"possible injection here, but no: on reflection this is safe'
+        chk(ln.loads(cut) is None, f"cut-off string is not closed by the repair: {ln.loads(cut)}")
+        # counts come from one pass; strict wins when it scored higher (also guards the max rule)
+        del lines[:]
+        for c in cases:
+            add("sast", f"sast {c['id']}", "")
+        p3 = os.path.join(d, "rec3.jsonl")
+        with open(p3, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        r3 = ln.rescore(p3, {"sast_tp": sm["sast_tp"], "sast_fp": 97, "sast_parse_fail": 98})
+        chk(r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
+        chk(r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
+        # one malformed event does not drop the rest
+        del lines[:]
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+        lines.append(json.dumps({"ev": "request", "id": [1], "module": "tools", "label": "tools 1"}))
+        lines.append(json.dumps({"ev": "response", "id": [1], "content": "x"}))
+        lines.append(json.dumps({"ev": "request", "id": 500, "module": "tools", "label": ["x"]}))
+        lines.append(json.dumps({"ev": "response", "id": 501, "content": 5, "tool_calls": []}))
+        p4 = os.path.join(d, "rec4.jsonl")
+        with open(p4, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        row = {"tools_ok": 0}
+        ln.apply(row, p4)
+        chk(row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
+        # a retried module: only its last attempt counts (attempt 1 all wrong, attempt 2 all right)
+        del lines[:]
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": "list_hosts", "arguments": "{}"}])
+        lines.append(json.dumps({"ev": "module_start", "module": "tools", "attempt": 2}))
+        for i, (_p, name, args) in enumerate(tc, 1):
+            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
+            q = json.loads(lines[-2])
+            lines[-2] = json.dumps(dict(q, attempt=2))
+        p5 = os.path.join(d, "rec5.jsonl")
+        with open(p5, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        chk(ln.rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
+        # faults never alter the row
+        row = {"tools_ok": 7, "x": 1}
+        ln.apply(row, os.path.join(d, "missing.jsonl"))
+        chk(set(row) == {"tools_ok", "x", "lenient_error"} and row["tools_ok"] == 7, f"missing recording: only lenient_error set: {row}")
+        g = vars(ln)
+        saved = g["rescore"]
+        g["rescore"] = lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            row = {"tools_ok": 7, "sast_tp": 3}
+            ln.apply(row, p)
+        finally:
+            g["rescore"] = saved
+        chk(row == {"tools_ok": 7, "sast_tp": 3, "lenient_error": "RuntimeError: boom"}, f"exception in rescore: row unchanged but lenient_error: {row}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+if __name__ == "__main__":
+    sys.exit(_engine.run_tests("engine_lenient", [selftest]))

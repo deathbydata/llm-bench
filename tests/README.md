@@ -1,0 +1,36 @@
+# tests/
+
+Offline engine self-tests, one file per area. They moved out of `bench_fit.py`, `forkplay.py`, `tune.py`, `lenient.py` and `rescan.py`; the scripts still run them through their old commands. `_engine.py` is the shared runner (`run_tests`, and `bf`, the bench_fit module); `_engine_helpers.py` holds helpers used by several files.
+
+| File | Covers |
+|---|---|
+| `engine_agent_loops.py` | tools follow-up after a look-up call; unparseable tool-call arguments |
+| `engine_cap.py` | cap module (turn-cap adherence) |
+| `engine_chat_faults.py` | server errors and cut-off calls in the agent loops; verdict events |
+| `engine_continue.py` | continuation of a reply cut at max_tokens |
+| `engine_empty_retry.py` | empty-reply retries |
+| `engine_final_reask.py` | final re-ask after a forced final without an answer |
+| `engine_fork.py` | forking a run from its recording |
+| `engine_forkplay.py` | `forkplay.py`: plan loading, reply rebuilding, player decisions |
+| `engine_hard_loop.py` | hard loop, scan report table, history.csv migration |
+| `engine_lenient.py` | `lenient.py`: lenient second score |
+| `engine_profile.py` | model profile, remote endpoint, --send-reasoning |
+| `engine_rbudget.py` | thinking budget |
+| `engine_recorder.py` | live recorder, lenient second score, call log |
+| `engine_rescan.py` | `rescan.py`: finding new model files |
+| `engine_runcontrol.py` | hold between requests, end test, force end |
+| `engine_runedit.py` | run edits (retry, goto, add) |
+| `engine_selection.py` | module selection, fingerprints, rerun prompt, --list-models |
+| `engine_tune.py` | `tune.py`: stubbed server and tests |
+
+Run one file (prints failures and a `PASS`/`FAIL` line with the check count; exit 0 on pass):
+
+    uv run --no-project python tests/engine_cap.py
+
+Run all engine tests (they are part of the full bench self-test, which also runs the non-moved tests):
+
+    uv run --no-project python bench_fit.py --selftest
+
+The scripts keep their own commands: `forkplay.py`, `tune.py --selftest`, `lenient.py`.
+
+How the selector picks tests: `devtools/test_map.json` maps changed paths to test names (first matching rules, globs); each test name has a command. `uv run --no-project python devtools/select_tests.py <changed files>` prints the tests and commands, and `--run` runs them under the shared lock. A change to a test file runs that file; a change to a script runs its test file and often `bench`; a change to `tests/_engine*.py` runs `bench`. Tests listed in `never_auto` are skipped unless asked for.

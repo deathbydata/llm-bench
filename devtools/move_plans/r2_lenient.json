@@ -1,0 +1,17 @@
+{
+ "source": "lenient.py",
+ "module": "lenient",
+ "alias": "ln",
+ "prelude": [
+  "import _engine"
+ ],
+ "targets": {
+  "tests/engine_lenient.py": {
+   "doc": "Engine self-tests: lenient.py (moved from lenient.py).",
+   "names": [
+    "selftest"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_lenient\", [selftest]))"
+  }
+ }
+}
