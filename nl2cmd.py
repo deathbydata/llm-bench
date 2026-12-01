@@ -17,7 +17,7 @@ TEST_WORDS = [
     (r"sql[ -]?injection", ["sqli"]), (r"cross[ -]?site[ -]?scripting", ["xss"]),
     (r"code[ -]?review|static[ -]?analysis", ["code"]), (r"web[ -]?scan", ["scan"]),
     (r"tool[ -]?call(?:ing|s)?", ["tools"]), (r"incident|investigation", ["hard"]), (r"owasp", ["scanplus"]),
-    (r"turn[ -]?cap(?:[ -]adherence)?|cap", ["cap"]),
+    (r"turn[ -]?cap(?:[ -]adherence)?|\bcap\b", ["cap"]),
     (r"everything|all[ -](?:the[ -])?(?:tests|modules)|full[ -]run", ["all"]), (r"speed|performance", ["perf"]),
 ]
 SKIP_TRIG = r"\b(?:except(?:ing)?|without|skip(?:ping)?|excluding|but not|minus|other than|don'?t run|do not run)\b"

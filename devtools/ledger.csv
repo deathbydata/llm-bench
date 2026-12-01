@@ -123,3 +123,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,continuation,continuation-fixes,build,opus,160730,77,ok,
 2026-12-01,continuation,continuation-recheck,check,opus,145577,46,ok,4 findings fixed inline by main session
 2026-12-01,efficiency,qctl,build,sonnet,62451,10,ok,
+2026-12-01,continue,continue-ui,page,sonnet,120775,46,ok,
