@@ -164,7 +164,7 @@ KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
                  "hard": "Hard investigation", "cap": "Turn-cap adherence", "sast": "SAST code review", "sqli": "SQL injection set",
                  "xss": "XSS set", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
-MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan"]
+MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
@@ -2564,7 +2564,16 @@ class Control:
                 "port_busy_scan": self.port_busy(SCAN_PORT),
                 "active_kind": self.kinds.get(self.cid, "bench") if self.active() else None,
                 "tune": {"params": list(tune.PARAMS), "candidates": tune.CANDIDATES, "cases": tune.cases(), "seeds_max": tune.SEEDS_MAX,
-                         "min_gain": tune.MIN_GAIN}, "queue": self.queue_summary()}
+                         "min_gain": tune.MIN_GAIN}, "queue": self.queue_summary(), "fork_caps": self.fork_caps()}
+
+    @staticmethod
+    def fork_caps():
+        """forkplay.CAPS as a list (docs/contracts/fork.md); empty when forkplay cannot be imported."""
+        try:
+            import forkplay
+        except Exception:
+            return []
+        return [str(x) for x in getattr(forkplay, "CAPS", ())]
 
     def translate(self, text):
         import bench_fit, nl2cmd
@@ -3799,6 +3808,7 @@ def selftest_control(ok):
         c, h, info = call(base1, "/api/control/info")
         ok(c == 200 and info["control"] and info["token"] == ctl.token and [m["name"] for m in info["models"]] == [weird, "good"]
            and "hard" in info["tests"] and "perf" in info["aliases"] and info["active"] is None, "control info: token, models, tests, aliases")
+        ok(info.get("fork_caps") == ["fork_after_continue"], f"control info: fork_caps is forkplay.CAPS as a list ({info.get('fork_caps')})")
         ok(not any(k.lower().startswith("access-control") for k in h), "no CORS headers")
         ok(call(base2, "/api/control/info")[2]["control"] is False, "info without --control says control is off")
         # protections (translate is the cheapest state-changing endpoint)
@@ -6532,6 +6542,20 @@ def selftest_attempts(ok):
            and st["modules"]["hard"] == {"turns": 1, "gen_tokens": 5, "prompt_tokens": 50, "seconds": 3}
            and st["modules"]["sast"] == {"turns": 2, "gen_tokens": 60, "prompt_tokens": 600, "attempts": 2, "all_turns": 4, "all_gen_tokens": 120, "all_prompt_tokens": 1200, "all_seconds": 4}
            and st["cases"]["tools 2"] == {"turns": 1, "gen_tokens": 20, "prompt_tokens": 200, "seconds": 1.0}, f"attempts: run_stats counts the last attempt and adds the all_* totals: {st['modules']}")
+        # ---- forced-final labels: a forced final is a turn of its module; pieces are their own labels (not folded)
+        ff = [{"t": 1, "ev": "run_start", "v": 1, "model": "ffin", "ctx": 4096, "tests": ["hard"]}, {"t": 2, "ev": "module_start", "module": "hard", "total": 2}]
+        ff += turn("hard", "hard turn 1", 1, 10) + turn("hard", "hard final", 1, 7) + turn("hard", "hard final continue 1", 1, 3) + turn("hard", "hard final re-ask 1", 1, 2)
+        ff += [{"t": 9, "ev": "module_end", "module": "hard", "seconds": 4}]
+        write("20260201-120000_ffin_4096", ff)
+        json.dump({"meta": {}, "rows": [dict(base, time="2026-02-01T12:00:00", model="ffin", tests="hard", hard_score=1, live_file="live/20260201-120000_ffin_4096.jsonl")]},
+                  open(os.path.join(tmp, "20260201-120000.json"), "w"))
+        R2 = Results(tmp)
+        r2, _ = R2.snapshot()
+        sf = R2.run_stats(next(r for r in r2 if r["model"] == "ffin"))
+        ok(sf["modules"]["hard"] == {"turns": 4, "gen_tokens": 22, "prompt_tokens": 220, "seconds": 4}
+           and sf["cases"]["hard final"] == {"turns": 1, "gen_tokens": 7, "prompt_tokens": 70, "seconds": 1.0}
+           and sf["cases"]["hard final continue 1"]["turns"] == 1 and sf["cases"]["hard final re-ask 1"]["turns"] == 1,
+           f"forced final: run_stats counts it as a turn of its module, pieces stay separate labels: {sf}")
         c = R._cases_of(by["retry"], "tools", index)["cases"]
         cf = R.cases_for({by["retry"]["id"]}, "tools")[by["retry"]["id"]]["cases"]
         ok([(x["id"], x["outcome"]) for x in c] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")] and [(x["id"], x["outcome"]) for x in cf] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")],
@@ -6621,7 +6645,7 @@ def selftest():
 
     def foor_has_profile(rows):
         r = next(x for x in rows if x["model"] == "m-foo")
-        return r["top_p"] == 0.8 and r["profile"] is True and r["system_prefix"].startswith("You are") and r["modules"] == ["gen", "foo", "scanplus"]
+        return r["top_p"] == 0.8 and r["profile"] is True and r["system_prefix"].startswith("You are") and r["modules"] == ["gen", "scanplus", "foo"]
     put("20260101-100000.json", {"meta": {"stamp": "20260101-100000"}, "rows": [old]})
     put("20260102-100000.json", {"meta": {"stamp": "20260102-100000", "tests": ["hard"]}, "rows": [new, err]})
     put("20260104-100000.json", {"meta": {}, "rows": [canc, foo]})
