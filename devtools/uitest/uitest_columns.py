@@ -303,7 +303,7 @@ def main():
     # 11. the Runs table in the kit look
     vis = lambda: ev("(() => { const e = document.querySelector('#main .tbl-tools'); return !!e && !e.hidden && e.offsetParent !== null; })()")
     ev("localStorage.clear()"); goto(RUNS, loaded)
-    COLS = ["", "", "Started", "Model", "Ctx", "Score", "Tok/s", "Tools", "Agent", "Hard", "Code F1", "Scan", "Took", ""]
+    COLS = ["", "", "Started", "Model", "Ctx", "Score", "Tok/s", "Tools", "Agent", "Hard", "Code F1", "Scan", "Scan+", "Took", ""]
     ok(heads() == COLS, f"11 column set and order ({heads()})")
     ok(ev(f"{HEAD}.every((c) => getComputedStyle(c).whiteSpace === 'nowrap' && c.getBoundingClientRect().height < 40)"), "11 every header is one line")
     ok(not any(x in heads() for x in ("Tests run", "Turn cap", "Status", "Web scan (found)", "OWASP scan (found)")) and not ev("/PASS/.test(document.querySelector('#main table').innerText)"), "11 removed columns are gone, no PASS badge")
@@ -319,11 +319,20 @@ def main():
     ok(ev(f"{CELL('delta', 7)}.textContent") == "\u2013" and ev(f"{CELL('delta', 11)}.textContent") == "\u2013", "11 a test the run did not have shows a dash")
     tt = lambda i: ev(f"{CELL('gamma', i)}.querySelector('span').title")
     ok(ev(f"{CELL('gamma', 10)}.textContent") == "0.50" and "sast 0.40" in tt(10) and "sqli 0.60" in tt(10), f"11 Code F1 is the mean of the F1 values, hover lists each ({tt(10)})")
-    ok(ev(f"{CELL('gamma', 11)}.textContent") == "11/17" and "web scan 3/7" in tt(11) and "OWASP scan 1/5" in tt(11) and "Scan+ 11/17" in tt(11), f"11 Scan is the best of the three, hover lists each ({tt(11)})")
-    ok(ev(f"{CELL('gamma', 12)}.textContent") == "2:05", f"11 Took shows the duration ({ev(CELL('gamma', 12) + '.textContent')})")
-    ok(ev("[...document.querySelectorAll('#main table tbody tr')].every((r) => [...r.cells[13].querySelectorAll('.k-act')].some((a) => a.textContent === 'Relaunch'))"), "11 Relaunch on every row, last column")
-    ok(ev(f"{CELL('gamma', 13)}.querySelector('a.k-act.k-pri').textContent") == "Replay" and ev(f"{CELL('gamma', 13)}.querySelector('a.k-act.k-pri').getAttribute('href')") == "#tab=live&lf=rec1", "11 Replay opens the recording")
-    ok(ev(f"{CELL('alpha', 13)}.querySelector('.k-off').textContent") == "no replay" and ev(f"{CELL('alpha', 13)}.querySelector('.k-off').title") != "" and "Detail" not in ev(f"{CELL('alpha', 13)}.textContent"), "11 no recording: dim 'no replay' with a title, no Detail")
+    ok(ev(f"{CELL('gamma', 11)}.textContent") == "3/7" and "web scan 3/7" in tt(11) and "OWASP scan 1/5" in tt(11) and ev(f"{CELL('gamma', 12)}.textContent") == "11/17", f"11 Scan is web scan (hover lists OWASP scan too), Scan+ has its own column ({tt(11)})")
+    ok(ev(f"{CELL('gamma', 13)}.textContent") == "2:05", f"11 Took shows the duration ({ev(CELL('gamma', 13) + '.textContent')})")
+    ok(ev("[...document.querySelectorAll('#main table tbody tr')].every((r) => [...r.cells[14].querySelectorAll('.k-act')].some((a) => a.textContent === 'Relaunch'))"), "11 Relaunch on every row, last column")
+    ok(ev(f"{CELL('gamma', 14)}.querySelector('a.k-act.k-pri').textContent") == "Replay" and ev(f"{CELL('gamma', 14)}.querySelector('a.k-act.k-pri').getAttribute('href')") == "#tab=live&lf=rec1", "11 Replay opens the recording")
+    ok(ev(f"{CELL('alpha', 14)}.querySelector('.k-off').textContent") == "no replay" and ev(f"{CELL('alpha', 14)}.querySelector('.k-off').title") != "" and "Detail" not in ev(f"{CELL('alpha', 14)}.textContent"), "11 no recording: dim 'no replay' with a title, no Detail")
+    # the table scrolls sideways in its own box: a re-render (here: ticking a row) must not jump it back to the left
+    ev("document.querySelector('#main').style.width = '620px'")
+    ev("document.querySelector('.runs-wrap').scrollLeft = 140")
+    time.sleep(0.3)
+    ev("document.querySelector('#main table tbody input[type=checkbox]').click()")
+    time.sleep(0.6)
+    sl = ev("document.querySelector('.runs-wrap').scrollLeft")
+    ok(sl == 140, f"11 sideways scroll survives a re-render ({sl})")
+    ev("document.querySelector('#main table tbody input[type=checkbox]').click()"); ev("document.querySelector('#main').style.width = ''"); time.sleep(0.4)
     # sort
     hd = ev(f"{HEAD}.findIndex((c) => c.firstChild.textContent === 'Hard')"); t3 = th_box(hd)
     click(t3[0] + 10, t3[1] + t3[3] / 2)

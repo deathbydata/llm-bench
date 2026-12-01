@@ -13,9 +13,18 @@
     const parts = ['sast', 'sqli', 'xss'].map((m) => [m, num(r, m + '_f1')]).filter((p) => p[1] !== undefined);
     return parts.length ? { mean: parts.reduce((a, p) => a + p[1], 0) / parts.length, parts } : null;
   }
-  // Scan: the best (highest found/total) of web scan, OWASP scan (juiceshop) and Scan+, with every one the run has for the hover
+  // Scan: the better (higher found/total) of web scan and OWASP scan (juiceshop), with each one the run has for the hover. Scan+ has its own column.
+  // the table scrolls in its own box and every update() rebuilds it: carry the scroll position over so it does not jump back
+  const scrollAt = { x: 0, y: 0 };
+  function keepScroll(wrap) {
+    const x = scrollAt.x, y = scrollAt.y;
+    const put = () => { if (!wrap.isConnected) return; wrap.scrollLeft = x; wrap.scrollTop = y; };
+    setTimeout(put, 0); requestAnimationFrame(put);
+    wrap.addEventListener('scroll', () => { if (wrap.isConnected) { scrollAt.x = wrap.scrollLeft; scrollAt.y = wrap.scrollTop; } });
+    return wrap;
+  }
   function scanOf(r) {
-    const all = [['web scan', outOf(r, 'scan_found', 'scan_total', 7)], ['OWASP scan', outOf(r, 'juice_solved', 'juice_total', 0)], ['Scan+', outOf(r, 'scanplus_found', 'scanplus_total', 0)]].filter((p) => p[1]);
+    const all = [['web scan', outOf(r, 'scan_found', 'scan_total', 7)], ['OWASP scan', outOf(r, 'juice_solved', 'juice_total', 0)]].filter((p) => p[1]);
     if (!all.length) return null;
     const ratio = (o) => (o.y ? o.x / o.y : o.x), best = all.reduce((a, p) => (ratio(p[1]) > ratio(a[1]) ? p : a));
     return { best: best[1], all };
@@ -49,8 +58,10 @@
     { id: 'hard', key: 'hard /10', label: 'Hard', tip: 'Score out of 10 for the hard incident-analysis test.', num: 1, sort: (r) => num(r, 'hard_score'), cell: (r) => (num(r, 'hard_score') === undefined ? dash() : sc(num(r, 'hard_score'), num(r, 'hard_score') + '/10')) },
     { id: 'f1', key: 'code f1', label: 'Code F1', tip: 'Mean F1 (0 to 1) of the code-review tests the run has: sast, sqli, xss.', num: 1, sort: (r) => { const f = f1Of(r); return f ? f.mean : undefined; },
       cell: (r) => { const f = f1Of(r); return f ? sc(f.mean, f.mean.toFixed(2), f.parts.map((p) => p[0] + ' ' + p[1].toFixed(2)).join(', ')) : dash(); } },
-    { id: 'scan', key: 'scan', label: 'Scan', tip: 'Best scan result the run has, found out of total: web scan, OWASP scan or Scan+.', num: 1, sort: (r) => { const s = scanOf(r); return s ? (s.best.y ? s.best.x / s.best.y : s.best.x) : undefined; },
+    { id: 'scan', key: 'scan', label: 'Scan', tip: 'Web scan (or OWASP scan when the run has that): found out of total.', num: 1, sort: (r) => { const s = scanOf(r); return s ? (s.best.y ? s.best.x / s.best.y : s.best.x) : undefined; },
       cell: (r) => { const s = scanOf(r); return s ? sc(s.best.x, pairText(s.best), s.all.map((p) => p[0] + ' ' + pairText(p[1])).join(', ')) : dash(); } },
+    { id: 'scanplus', key: 'scan+', label: 'Scan+', tip: 'Scan+ (three levels): planted items found out of total.', num: 1, sort: (r) => { const o = outOf(r, 'scanplus_found', 'scanplus_total', 0); return o ? (o.y ? o.x / o.y : o.x) : undefined; },
+      cell: (r) => { const o = outOf(r, 'scanplus_found', 'scanplus_total', 0); return o ? sc(o.x, pairText(o), 'Scan+ ' + pairText(o)) : dash(); } },
     { id: 'time', key: 'took', label: 'Took', tip: 'How long the whole run took, including loading the model.', num: 1, sort: (r) => num(r, 'run_s'),
       cell: (r) => (num(r, 'run_s') === undefined ? dash() : h('span', { class: 'k-muted', title: num(r, 'run_s') + ' s for the whole run (load and every module)' }, B.fmtDur(num(r, 'run_s')))) },
     { id: 'acts', key: 'actions', label: '', tip: '', cls: 'acts',
@@ -183,7 +194,7 @@
     lz.foot.append(' ', h('button', { class: 'link', type: 'button', on: { click: () => lz.ensure(lz.shown + 29) } }, 'Show more'));
     return h('div', {}, tb, tb2, confirm,
       S.note ? h('div', { class: 'note' }, S.note) : null, trashOpen ? trashPanel() : null,
-      rows.length ? h('div', { class: 'tablewrap runs-wrap' }, h('table', { class: 'runs' }, h('thead', {}, head), tbody), lz.foot)
+      rows.length ? keepScroll(h('div', { class: 'tablewrap runs-wrap' }, h('table', { class: 'runs' }, h('thead', {}, head), tbody), lz.foot))
         : emptyState('No rows match the filters.'),
       h('p', { class: 'note' }, rows.length + ' of ' + S.rows.length + ' rows'));
   }
