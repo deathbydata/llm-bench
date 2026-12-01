@@ -136,6 +136,15 @@ CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never c
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"   # tune trials: never continued (main() sets it for --tune)
+RBUDGET_GLOBAL_DEFAULT = True   # settings.json "reasoning_budget_global": the global thinking budget replaces a local entry's --reasoning-budget
+RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limit, 0 = thinking off, else 1..RBUDGET_LIMIT tokens
+RBUDGET_LIMIT = 32768
+RBUDGET_UNLIMITED_ADD = 8192    # what a budget of -1 adds to a chat request's max_tokens
+RBUDGET_SKIP = ("gen", "prefill")   # speed tests: their max_tokens is sent as it is
+RBUDGET_GLOBAL = False          # main() sets both from settings.json (rbudget_setup); off until then, so tune and other importers run as before
+RBUDGET = RBUDGET_DEFAULT
+RBUDGET_ADD = 0                 # run_one(): tokens added to this model's chat requests' max_tokens (_budget_body); 0 = nothing added
+RBUDGET_RUN = {"reasoning_budget_global": False, "reasoning_budget": None, "reasoning_budget_source": "entry"}   # run_one(): for run_settings
 R = viz.NullReporter()   # live console output (display only); main() swaps in a viz.Reporter when enabled
 REC = recorder.NullRecorder()   # live event recorder (results/live/*.jsonl); run_one() swaps in a recorder.Recorder
 RECORD = True            # --no-record sets this False
@@ -249,7 +258,10 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     return r
 
 def _http_send(method, path, body, timeout):
-    """http()'s sending loop: the request in a worker thread, the key and kill polls, the retries.  Returns the response."""
+    """http()'s sending loop: the request in a worker thread, the key and kill polls, the retries.  Returns the response.
+    The thinking budget is added to a chat body's max_tokens here, once per call (_budget_body): every retry sends the same
+    body, and a continuation piece or re-ask is built from the test's own body, so nothing is added twice."""
+    body = _budget_body(method, path, body)
     attempt = rattempt = 0
     while True:
         box = {}
@@ -292,6 +304,39 @@ def _http_send(method, path, body, timeout):
         except Exception:
             pass
         raise e
+
+def _budget_body(method, path, body):
+    """A chat request's body as sent: with the global thinking budget on (RBUDGET_ADD, set per model by run_one), max_tokens
+    + RBUDGET_ADD, so a test's reply limit applies to the answer.  Never for a remote endpoint, a tune run, gen or prefill, or
+    a body without an integer max_tokens; a fork's replayed request and a skipped one never get here.  Else body unchanged."""
+    if (not RBUDGET_ADD or TUNE_RUN or REMOTE is not None or method != "POST" or path != "/v1/chat/completions"
+            or not isinstance(body, dict) or KEYS.module in RBUDGET_SKIP):
+        return body
+    mt = body.get("max_tokens")
+    if isinstance(mt, bool) or not isinstance(mt, int):
+        return body
+    return dict(body, max_tokens=mt + RBUDGET_ADD)
+
+def _rec_request(inner, messages, tools, max_tokens, sent=True):
+    """inner.request(...) (the recorder under _SigRecorder), its request event with max_tokens_sent when _budget_body will
+    send another max_tokens than the test's own (recorded as max_tokens, unchanged).  sent=False: a request that is not sent."""
+    mts = _budget_body("POST", "/v1/chat/completions", {"max_tokens": max_tokens}).get("max_tokens") if sent else max_tokens
+    if mts == max_tokens or not isinstance(inner, recorder.Recorder):
+        return inner.request(messages, tools, max_tokens)
+    d = inner.__dict__              # shared by the recorder wrappers: Recorder.request's self.ev finds this one first
+    had, prev = "ev" in d, d.get("ev")
+    def ev(name, **kw):
+        if name == "request":
+            kw["max_tokens_sent"] = mts
+        return prev(name, **kw) if had else recorder.Recorder.ev(inner, name, **kw)
+    d["ev"] = ev
+    try:
+        return inner.request(messages, tools, max_tokens)
+    finally:
+        if had:
+            d["ev"] = prev
+        else:
+            d.pop("ev", None)
 
 def check_final_reask(v):
     """A model entry's "final_reask" value: absent/None = FINAL_REASK_DEFAULT (1), else an integer 0..FINAL_REASK_MAX;
@@ -449,7 +494,7 @@ def _final_reask(r, body, timeout, t0, cont=None):
             REC.ev("final_reask", module=m, n=n)
             if sig:
                 REC.set_label(f"{label} re-ask {i}")
-                rid = REC._sig_inner.request(msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
+                rid = _rec_request(REC._sig_inner, msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
         if sig and rid != rid0:
@@ -472,11 +517,13 @@ def _final_reask(r, body, timeout, t0, cont=None):
     return r
 
 def load_settings(path=None):
-    """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12}.
+    """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12,
+    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768}.
     A missing file gives the defaults silently; an unreadable file, one over SETTINGS_MAX_BYTES, bad JSON, a non-object or a
     bad value gives the default for what is bad and one warning line; never raises.  Unknown keys are ignored (the dashboard
     stores others there)."""
-    out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
+    out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT,
+           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT}
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
@@ -513,6 +560,17 @@ def load_settings(path=None):
             out["continue_max"] = v
         else:
             bad.append(f"continue_max must be an integer from 0 to {CONTINUE_MAX_LIMIT} (got {v!r:.40})")
+    if "reasoning_budget_global" in d:
+        if isinstance(d["reasoning_budget_global"], bool):
+            out["reasoning_budget_global"] = d["reasoning_budget_global"]
+        else:
+            bad.append(f"reasoning_budget_global must be true or false (got {d['reasoning_budget_global']!r:.40})")
+    if "reasoning_budget" in d:
+        v = d["reasoning_budget"]
+        if isinstance(v, int) and not isinstance(v, bool) and (v == -1 or 0 <= v <= RBUDGET_LIMIT):
+            out["reasoning_budget"] = v
+        else:
+            bad.append(f"reasoning_budget must be -1 or an integer from 0 to {RBUDGET_LIMIT} (got {v!r:.40})")
     if bad:
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
@@ -529,6 +587,27 @@ def continue_setup(no_continue=False, path=None, parent=None):
             pm = CONTINUE_MAX       # a hand-edited recording: never a crash, never more than the limit
         CONTINUE, CONTINUE_MAX = bool(parent.get("continue", CONTINUE)), pm
     return CONTINUE, CONTINUE_MAX
+
+def _rbudget_ok(v):
+    return isinstance(v, int) and not isinstance(v, bool) and (v == -1 or 0 <= v <= RBUDGET_LIMIT)
+
+def rbudget_setup(path=None, parent=None):
+    """Run start (main()): RBUDGET_GLOBAL and RBUDGET from settings.json (load_settings).  parent (a fork: forkplay.take_settings's
+    reasoning_budget_* keys from the parent's run_start, {} for a parent recorded without them) beats the file: the parent's
+    global on/off and, when its source was "global", its value; a parent without the keys (or a bad value) = global off, so
+    the entry's own budget is launched and nothing is added to max_tokens."""
+    global RBUDGET_GLOBAL, RBUDGET
+    s = load_settings(path)
+    RBUDGET_GLOBAL, RBUDGET = bool(s["reasoning_budget_global"]), s["reasoning_budget"]
+    if isinstance(parent, dict):
+        g, v = parent.get("reasoning_budget_global"), parent.get("reasoning_budget")
+        RBUDGET_GLOBAL = g is True
+        if g is True and parent.get("reasoning_budget_source") == "global":
+            if _rbudget_ok(v):
+                RBUDGET = v
+            else:
+                RBUDGET_GLOBAL = False      # a hand-edited recording: never a crash; the entry's own budget
+    return RBUDGET_GLOBAL, RBUDGET
 
 def _looks_looped(text):
     """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times (and over at least 64 characters) for a
@@ -635,7 +714,7 @@ def _continue(r, body, timeout, t0):
             REC.ev("continue", module=m, n=n)
             if sig:
                 REC.set_label(f"{label} continue {i}")
-                rid = REC._sig_inner.request(cbody["messages"], body.get("tools"), body.get("max_tokens"))
+                rid = _rec_request(REC._sig_inner, cbody["messages"], body.get("tools"), body.get("max_tokens"))
             t1 = time.time()
             piece = _http_send("POST", "/v1/chat/completions", cbody, timeout)
             if sig:
@@ -970,7 +1049,7 @@ class _SigRecorder(recorder.Recorder):
         if HOLD_PATH is not None and m in ENDTEST_ONESHOT:     # one-shot: recorded as asked; skipped from an end test on
             label = self.next_label or f"{m} {_sig_n() + 1}"
             skip = _endtest_skip(m, label)
-            rid = self._sig_inner.request(messages, tools, max_tokens)
+            rid = _rec_request(self._sig_inner, messages, tools, max_tokens, sent=not skip)
             cases = SIG["cases"].setdefault(m, {})
             cases[label] = cases.get(label, True) and not skip
             SIG["skip"] = rid if skip else None
@@ -978,7 +1057,7 @@ class _SigRecorder(recorder.Recorder):
         f = SIG["pending"] = _endtest_decide(messages, max_tokens)
         if f is not None:
             messages, tools, max_tokens = f["messages"], None, f["max_tokens"]
-        return self._sig_inner.request(messages, tools, max_tokens)
+        return _rec_request(self._sig_inner, messages, tools, max_tokens)
 
     def response(self, rid, resp, wall):
         if rid in FINAL_REASK_DONE:
@@ -1886,8 +1965,52 @@ def server_args(cfg, mcfg, ctx):
         args += ["--mmproj", mcfg["mmproj"]]
     return args + ["-c", str(ctx)]
 
+def _rbudget_replaces(mcfg):
+    """True when the global thinking budget replaces this entry's own: the global on, a local entry without
+    "reasoning_budget_pin": true, and not a tune run (tune sets the budget itself)."""
+    return bool(RBUDGET_GLOBAL) and not TUNE_RUN and not mcfg.get("endpoint") and mcfg.get("reasoning_budget_pin") is not True
+
+def launch_args(cfg, mcfg, ctx):
+    """server_args as launched: with the global thinking budget (_rbudget_replaces) the value after the last
+    --reasoning-budget is RBUDGET (the flag and value put before '-c <ctx>' when there is none).  config_fp keeps hashing
+    server_args, the entry's own args, so the global budget is never a configuration change."""
+    args = server_args(cfg, mcfg, ctx)
+    if not _rbudget_replaces(mcfg):
+        return args
+    idx = [i for i, x in enumerate(args[:-1]) if x == "--reasoning-budget"]
+    if idx:
+        args[idx[-1] + 1] = str(RBUDGET)
+    else:
+        args[-2:-2] = ["--reasoning-budget", str(RBUDGET)]
+    return args
+
+def effective_budget(cfg, mcfg):
+    """(the thinking budget launched for this entry, its source): (RBUDGET, "global") when the global replaces the entry's,
+    else (the int after the entry's last --reasoning-budget, "entry"); None for a remote entry or args without a budget."""
+    if mcfg.get("endpoint"):
+        return None, "entry"
+    if _rbudget_replaces(mcfg):
+        return RBUDGET, "global"
+    args = server_args(cfg, mcfg, 0)
+    v = None
+    for i, x in enumerate(args[:-1]):
+        if x == "--reasoning-budget":
+            v = args[i + 1]
+    try:
+        return (int(str(v)) if v is not None else None), "entry"
+    except ValueError:
+        return None, "entry"
+
+def budget_add(cfg, mcfg):
+    """Tokens added to this entry's chat requests' max_tokens: the effective budget when the global is on (-1 adds
+    RBUDGET_UNLIMITED_ADD, 0 or none adds nothing); 0 with the global off, for a remote entry and in a tune run."""
+    if not RBUDGET_GLOBAL or TUNE_RUN or mcfg.get("endpoint"):
+        return 0
+    v, _src = effective_budget(cfg, mcfg)
+    return RBUDGET_UNLIMITED_ADD if v == -1 else max(0, v or 0)
+
 def start_server(cfg, mcfg, ctx, logpath):
-    cmd = [cfg["llama_server"], "-m", mcfg["path"]] + server_args(cfg, mcfg, ctx)
+    cmd = [cfg["llama_server"], "-m", mcfg["path"]] + launch_args(cfg, mcfg, ctx)
     cmd += ["--host", "127.0.0.1", "--port", str(PORT)]
     log = open(logpath, "w", encoding="utf-8", errors="replace")
     log.write("CMD: " + " ".join(cmd) + "\n"); log.flush()
@@ -2806,6 +2929,8 @@ def check_entry(mcfg):
             raise ValueError(f"\"endpoint\" must be an http(s) URL: {mcfg['endpoint']!r}")
         if not mcfg.get("api_model"):
             raise ValueError("an \"endpoint\" entry needs \"api_model\"")
+    if "reasoning_budget_pin" in mcfg and not isinstance(mcfg["reasoning_budget_pin"], bool):
+        raise ValueError("\"reasoning_budget_pin\" must be true or false")
 
 def remote_notice(models, tests):
     """Consent text for the selected endpoint models that need it: models = [(name, entry)]."""
@@ -3140,8 +3265,9 @@ def selftest_rerun():
         lines = []
         chk(list_models(os.path.join(d, "nope.json"), lines.append) is False and "models.example.json" in lines[0], "list_models without config")
         # end to end: everything already run -> main() must not start a server and must write no row
-        global RESULTS, start_server, R, TEMPERATURE, SAMPLING_SEED
+        global RESULTS, start_server, R, TEMPERATURE, SAMPLING_SEED, RBUDGET_GLOBAL, RBUDGET
         saved = (RESULTS, start_server, R, TEMPERATURE, SAMPLING_SEED, sys.argv)
+        saved_rb = (RBUDGET_GLOBAL, RBUDGET)        # main() reads settings.json (rbudget_setup): not left on for the later self-tests
         global CALLS_ON
         CALLS_ON = False
         saved_src, saved_poll = KEYS.source, getattr(scan_test, "POLL", None)
@@ -3166,6 +3292,7 @@ def selftest_rerun():
             chk(sorted(os.listdir(res)) == before, "all modules skipped: no result file may be written")
         finally:
             RESULTS, start_server, R, TEMPERATURE, SAMPLING_SEED, sys.argv = saved
+            RBUDGET_GLOBAL, RBUDGET = saved_rb
             CALLS_ON = True
             KEYS.source, scan_test.POLL = saved_src, saved_poll
     return fails
@@ -3644,7 +3771,7 @@ def selftest_remote_run():
     names = ("BASE", "RESULTS", "CALLS_ON", "RECORD", "R", "REC", "REMOTE", "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX",
              "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
              "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "CURRENT_ROW", "start_server", "wait_ready", "stop_server", "port_in_use",
-             "vram_used_mib", "free_ram_gb", "total_ram_gb", "run_one")
+             "vram_used_mib", "free_ram_gb", "total_ram_gb", "run_one", "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_ADD", "RBUDGET_RUN")
     saved = {k: g[k] for k in names}
     saved_misc = (KEYS.source, scan_test.POLL, sys.argv, list(RUN_STAMPS))
     env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-run-7c2e"
@@ -4130,6 +4257,9 @@ def selftest_fork():
             reask1 = r1.pop("final_reask", None)     # the one row field added since: the effective final_reask (default 1, no settings key)
             totals1 = [r1.pop(k, None) for k in ("final_forced", "final_missed", "final_unrecovered")]     # and the forced-final run totals
             cont1 = (r1.pop("continue", None), r1.pop("continuations", None))     # and the continuation setting and count (on, none sent)
+            for k in RBUDGET_RUN:
+                r1.pop(k, None)                         # and the thinking budget's fields (selftest_rbudget)
+                (st1 or {}).pop(k, None)
             chk(cont1 == (True, 0), f"settings: the row gains continue true, continuations 0: {cont1}")
             chk(totals1[1:] == [0, 0] and isinstance(totals1[0], int), f"settings: the row gains the forced-final totals, none missed: {totals1}")
             for k in [k for k in r1 if k.endswith("_final_forced")]:
@@ -4954,7 +5084,8 @@ def selftest_runedit():
         if base_dir:
             def untime(v):
                 if isinstance(v, dict):
-                    return {k: untime(x) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s")}
+                    return {k: untime(x) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s")
+                            and k not in RBUDGET_RUN}       # (the thinking budget's row and settings fields: selftest_rbudget)
                 if isinstance(v, list):
                     return [untime(x) for x in v]
                 return v
@@ -5692,6 +5823,7 @@ def selftest_continue():
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             got = load_settings(sp)
+        got = {k: got[k] for k in ("continue", "continue_max")}     # (the thinking budget's keys: selftest_rbudget)
         chk(got == {"continue": True, "continue_max": 6} and len(out.getvalue().strip().splitlines()) == 1, f"an unreadable settings.json (a folder): defaults, one warning: {got}")
         os.rmdir(sp)
         chk(load(b'\xef\xbb\xbf{"continue": false, "continue_max": 2}') == ((False, 2), []), "a settings.json with a UTF-8 BOM is read")
@@ -5715,6 +5847,7 @@ def selftest_continue():
                 globals().pop("open", None)
             el = time.time() - t1
             lines = [x for x in out.getvalue().splitlines() if x.strip()]
+            got = {k: got[k] for k in want}
             chk(got == want and len(opened) == 2 and 0.15 <= el < 2 and len(lines) == nwarn,
                 f"settings.json PermissionError x{fails_n}: tried twice, 0.2 s apart: {got} {len(opened)} {el:.2f} {lines}")
         # a fork runs with its parent's continuation settings (forkplay.take_settings -> continue_setup's parent)
@@ -5907,6 +6040,410 @@ def selftest_continue():
                 pass
         shutil.rmtree(d, ignore_errors=True)
     selftest_continue.checks = count[0]
+    return fails
+
+_RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
+_RBUDGET_FP_SCRIPT = '''import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bench_fit as b
+if hasattr(b, "rbudget_setup"):
+    b.RBUDGET_GLOBAL, b.RBUDGET = sys.argv[2] == "on", int(sys.argv[3])
+cfg = json.load(open(os.path.join(sys.argv[1], "models.example.json"), encoding="utf-8"))
+def cf(e):
+    c = e.get("ctx")
+    try:
+        return b.config_fp(cfg, e, c[0] if isinstance(c, list) and c else c if isinstance(c, int) else 4096)
+    except Exception as x:
+        return "error " + type(x).__name__
+print(json.dumps({"modules": {m: b.module_fp(m, cfg) for m in b.MODULES},
+                  "config": {n: cf(e) for n, e in sorted((cfg.get("models") or {}).items()) if isinstance(e, dict)}}))
+'''
+_RBUDGET_DEV_SCRIPT = r'''
+import contextlib, io, json, os, sys
+D, T, MODE = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, D)
+os.chdir(D)
+import bench_fit as b
+sent, launched = [], []
+def stub(method, path, body, timeout, box=None):
+    if path == "/tokenize":
+        return {"tokens": [0] * (len(body["content"]) // 4)}
+    sent.append(json.loads(json.dumps(body)))
+    t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
+    if not body.get("tools"):
+        msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}
+    else:
+        msg = {"content": f"Note {t}", "tool_calls": [{"id": f"t{t}", "type": "function", "function": {"name": "read_log",
+               "arguments": json.dumps({"host": "proxy01", "name": "access.log", "start_line": 1 + 100 * ((t - 1) % 4)})}}]}
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+class P:
+    def poll(self):
+        return None
+def popen(cmd, **kw):
+    launched.append(list(cmd))
+    return P()
+def table(cfg, ctx, guard, stamp, name, rep, store):
+    return {"hard": lambda: b.test_hard(ctx, guard, stamp, name, rep, max_turns=4), "tools": b.test_tools}
+os.makedirs(T, exist_ok=True)
+mp = os.path.join(T, "m.gguf")
+open(mp, "w").close()
+os.utime(mp, (1700000000, 1700000000))     # config_fp hashes the model file's mtime: the same in every process
+b._http_once, b.RESULTS, b.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
+b.port_in_use, b.vram_used_mib, b.free_ram_gb, b.total_ram_gb = (lambda: False), (lambda: 1000), (lambda: 10.0), (lambda: 32.0)
+b.top_ram_procs, b.vm_ram_mb = (lambda n=5: []), (lambda: None)
+b.subprocess.Popen = popen                 # the real start_server builds the command; nothing is started
+b.wait_ready, b.stop_server = (lambda proc, t, lp: (1.0, None)), (lambda proc, log: log and log.close())
+if hasattr(b, "rbudget_setup"):
+    sp = os.path.join(T, "settings.json")
+    with open(sp, "w", encoding="utf-8") as f:
+        json.dump({"reasoning_budget_global": MODE == "on"}, f)
+    with contextlib.redirect_stdout(io.StringIO()):
+        b.rbudget_setup(path=sp)
+cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+name = next(iter(cfg["models"]))
+mc = dict(cfg["models"][name], path=mp)
+with contextlib.redirect_stdout(io.StringIO()):
+    row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 1)
+evs = [json.loads(x) for x in open(os.path.join(T, row["live_file"]), encoding="utf-8") if x.strip()]
+print(json.dumps({"sent": sent, "row": row, "events": evs, "launched": launched}, default=str))
+'''
+
+def selftest_rbudget():
+    """The global thinking budget (settings.json "reasoning_budget_global"/"reasoning_budget"): settings parsing; launch args
+    replaced, appended, pinned, global off, tune; max_tokens sent = the test's + the budget for chat requests (not gen,
+    prefill, remote, tune, a fork's replay), once across a continuation, a forced-final re-ask and an HTTP retry; budget 0
+    and -1; the recording (max_tokens_sent, numbering, labels); row fields, HIST_COLS, run_settings; forks; config_fp and
+    every module fingerprint as at _RBUDGET_BASE with the global on, off and at another value; a run with the global off
+    identical to _RBUDGET_BASE, and with it on only max_tokens, launch args and the new fields differ."""
+    import contextlib, io, shutil, subprocess, tarfile, tempfile, forkplay
+    fails, count = [], [0]
+    def chk(c, m):
+        count[0] += 1
+        if not c:
+            fails.append(m)
+    global RBUDGET_GLOBAL, RBUDGET, RBUDGET_ADD, RBUDGET_RUN, TUNE_RUN, REMOTE, REC, _http_once, FORK, CONTINUE, CONTINUE_MAX
+    global FINAL_REASK, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORCE_JSON, HTTP_BACKOFF
+    saved = (RBUDGET_GLOBAL, RBUDGET, RBUDGET_ADD, RBUDGET_RUN, TUNE_RUN, REMOTE, REC, _http_once, FORK, CONTINUE, CONTINUE_MAX,
+             FINAL_REASK, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORCE_JSON, HTTP_BACKOFF, KEYS.module, KEYS.source, HTTP_STATS.get("retries"))
+    popen0 = subprocess.Popen
+    d = tempfile.mkdtemp(prefix="rbudget-selftest-")
+    recs = []
+    try:
+        TUNE_RUN, REMOTE, FORK, CONTINUE, CONTINUE_MAX, FINAL_REASK = False, None, None, False, CONTINUE_MAX_DEFAULT, 0
+        SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORCE_JSON, HTTP_BACKOFF = {}, "", 0.0, False, (0.01, 0.01, 0.01)
+        KEYS.source, REC = None, recorder.NullRecorder()
+        _hold_start(None)
+        # 1) settings.json: defaults on and 8192; -1, 0 and 32768 valid; a bad value is its key's default with one warning line
+        sp = os.path.join(d, "settings.json")
+        def load(text=None):
+            if text is None:
+                if os.path.exists(sp):
+                    os.remove(sp)
+            else:
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = rbudget_setup(sp)
+            chk(got == (RBUDGET_GLOBAL, RBUDGET), "rbudget_setup sets the globals")
+            return got, [x for x in out.getvalue().splitlines() if x.strip()]
+        chk(load(None) == ((True, 8192), []) and (RBUDGET_GLOBAL_DEFAULT, RBUDGET_DEFAULT, RBUDGET_LIMIT) == (True, 8192, 32768),
+            "no settings.json: global on, 8192, silent")
+        chk(load('{"reasoning_budget_global": false, "reasoning_budget": 1024, "continue": false}') == ((False, 1024), []), "settings.json: off, 1024")
+        chk([load(json.dumps({"reasoning_budget": v}))[0] for v in (-1, 0, 32768)] == [(True, -1), (True, 0), (True, 32768)], "-1, 0 and 32768 are valid")
+        for text in ('{"reasoning_budget": true}', '{"reasoning_budget": false}', '{"reasoning_budget": 32769}', '{"reasoning_budget": -2}',
+                     '{"reasoning_budget": 1.5}', '{"reasoning_budget": "8192"}', '{"reasoning_budget": null}', '{"reasoning_budget_global": 1}',
+                     '{"reasoning_budget_global": "yes"}', '{"reasoning_budget_global": null}'):
+            got, lines = load(text)
+            chk(got == (True, 8192) and len(lines) == 1 and lines[0].startswith("warning: settings.json") and "reasoning_budget" in lines[0],
+                f"bad settings.json {text}: the default, one warning: {got} {lines}")
+        got, lines = load('{"reasoning_budget_global": false, "reasoning_budget": true}')
+        chk(got == (False, 8192) and len(lines) == 1, f"one bad key: its default, the other kept, one warning: {got} {lines}")
+        got, lines = load('{"reasoning_budget_global": 0, "reasoning_budget": 99999, "continue_max": 99}')
+        chk(got == (True, 8192) and len(lines) == 1 and "continue_max" in lines[0], f"several bad keys: one warning line: {lines}")
+        chk(load('{"reasoning_budget": 2048}')[0] == (True, 2048) and load_settings(os.path.join(d, "none.json")) ==
+            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192}, "load_settings: the new keys' defaults")
+        # 2) launch args, effective budget, the added tokens; start_server launches launch_args; check_entry
+        cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["--jinja"], "models": {}}
+        e_has = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "1024", "--reasoning-budget-message", "Done.", "--reasoning", "on"]}
+        e_two = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "1024"]}
+        e_none = {"path": os.path.join(d, "m.gguf"), "args": ["-ngl", "99"]}
+        e_pin = dict(e_has, reasoning_budget_pin=True)
+        e_rem = {"endpoint": "https://api.example.com/v1", "api_model": "m", "max_tokens_field": "max_completion_tokens"}
+        sa = lambda e: server_args(cfg, e, 4096)
+        RBUDGET_GLOBAL, RBUDGET = True, 8192
+        chk(launch_args(cfg, e_has, 4096) == ["--jinja", "--reasoning-budget", "8192", "--reasoning-budget-message", "Done.", "--reasoning", "on", "-c", "4096"]
+            and sa(e_has)[2] == "1024", f"global on: the entry's budget replaced, the message and --reasoning kept: {launch_args(cfg, e_has, 4096)}")
+        chk(launch_args(cfg, e_two, 4096) == ["--jinja", "--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "8192", "-c", "4096"],
+            f"global on: the value after the last --reasoning-budget replaced: {launch_args(cfg, e_two, 4096)}")
+        chk(launch_args(cfg, e_none, 4096) == ["--jinja", "-ngl", "99", "--reasoning-budget", "8192", "-c", "4096"],
+            f"global on, no budget in the entry: appended before -c: {launch_args(cfg, e_none, 4096)}")
+        chk(launch_args(cfg, e_pin, 4096) == sa(e_pin) and effective_budget(cfg, e_pin) == (1024, "entry") and budget_add(cfg, e_pin) == 1024,
+            "a pinned entry keeps its own budget, and that is added to max_tokens")
+        chk([effective_budget(cfg, e) for e in (e_has, e_two, e_none, e_rem)] == [(8192, "global")] * 3 + [(None, "entry")]
+            and [budget_add(cfg, e) for e in (e_has, e_none, e_rem)] == [8192, 8192, 0], "global on: effective budget and the tokens added")
+        chk(launch_args(cfg, e_has, 4096) is not sa(e_has) and sa(e_has) == ["--jinja"] + e_has["args"] + ["-c", "4096"], "server_args unchanged (the entry's own)")
+        launched = []
+        def popen(cmd, **kw):
+            launched.append(list(cmd))
+            return None
+        subprocess.Popen = popen
+        try:
+            proc, log = start_server(cfg, e_has, 4096, os.path.join(d, "srv.log"))
+            log.close()
+        finally:
+            subprocess.Popen = popen0
+        chk(len(launched) == 1 and launched[0][3:-4] == launch_args(cfg, e_has, 4096) and launched[0][:3] == [cfg["llama_server"], "-m", e_has["path"]],
+            f"start_server launches launch_args (stub Popen): {launched}")
+        RBUDGET = 0
+        chk(launch_args(cfg, e_has, 4096)[2] == "0" and budget_add(cfg, e_has) == 0, "budget 0: launched as 0, nothing added")
+        RBUDGET = -1
+        chk(launch_args(cfg, e_has, 4096)[2] == "-1" and budget_add(cfg, e_has) == RBUDGET_UNLIMITED_ADD == 8192, "budget -1: launched as -1, 8192 added")
+        chk(budget_add(cfg, dict(e_pin, args=["--reasoning-budget", "-1"])) == 8192 and budget_add(cfg, dict(e_none, reasoning_budget_pin=True)) == 0,
+            "a pinned -1 adds 8192; a pinned entry without a budget adds nothing")
+        RBUDGET = 8192
+        TUNE_RUN = True
+        chk(launch_args(cfg, e_has, 4096) == sa(e_has) and launch_args(cfg, e_none, 4096) == sa(e_none) and budget_add(cfg, e_has) == 0
+            and effective_budget(cfg, e_has) == (1024, "entry"), "a tune run: launch args are its own, nothing added")
+        TUNE_RUN = False
+        RBUDGET_GLOBAL = False
+        chk(all(launch_args(cfg, e, 4096) == sa(e) for e in (e_has, e_two, e_none, e_pin)) and budget_add(cfg, e_has) == 0
+            and [effective_budget(cfg, e) for e in (e_has, e_none)] == [(1024, "entry"), (None, "entry")], "global off: the entry's own args, nothing added")
+        bad_pin = []
+        for v in (True, False, "yes", 1):
+            try:
+                check_entry(dict(e_has, reasoning_budget_pin=v))
+                bad_pin.append(None)
+            except ValueError as e:
+                bad_pin.append(str(e))
+        chk(bad_pin[:2] == [None, None] and all(x and "reasoning_budget_pin" in x for x in bad_pin[2:]), f"check_entry: reasoning_budget_pin bool only: {bad_pin}")
+        # 3) the max_tokens sent: + the budget for chat requests of the non-speed modules, once per request
+        RBUDGET_GLOBAL, RBUDGET = True, 8192
+        RBUDGET_ADD = budget_add(cfg, e_has)
+        sent, replies = [], []
+        def reply(x, fin="stop"):
+            return {"choices": [{"message": {"role": "assistant", "content": x}, "finish_reason": fin}], "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
+        def stub(method, path, body, timeout, box=None):
+            sent.append(json.loads(json.dumps(body)))
+            x = replies.pop(0) if replies else "ok"
+            if isinstance(x, BaseException):
+                raise x
+            return reply(*x) if isinstance(x, tuple) else reply(x)
+        _http_once = stub
+        MSGS = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+        HF = [{"role": "user", "content": scenario_hard.HARD_FORCE}]
+        BAD, GOOD = "I will read one more log before answering, then call read_log on web01 and", 'Final answer: {"attacker_ip": "203.0.113.77"}'
+        def ask(module, mt=100, rs=(), msgs=None, **kw):
+            KEYS.module = module
+            del sent[:]
+            replies[:] = list(rs)
+            CONTINUE_N.clear()
+            FINAL_REASK_N.clear()
+            FINAL_STATS.clear()
+            body = dict({"messages": msgs or MSGS, "max_tokens": mt}, **kw)
+            r = http("POST", "/v1/chat/completions", body)
+            chk(body["max_tokens"] == mt, f"{module}: the caller's body is not changed")
+            return [b.get("max_tokens") for b in sent], msg_of(r).get("content")
+        chk([ask(m)[0] for m in ("hard", "tools", "agent", "sast", "cap")] == [[8292]] * 5, "hard, tools, agent, sast, cap: max_tokens + 8192")
+        chk(ask("tools", tools=TOOLS, tool_choice="auto")[0] == [8292], "a request with tools: + 8192")
+        chk([ask(m, 300)[0] for m in ("gen", "prefill")] == [[300], [300]], "gen and prefill: max_tokens as the test sends it")
+        CONTINUE = True
+        got = ask("hard", rs=[("first half,", "length"), (" second", "length"), (" half.", "stop")])
+        chk(got == ([8292, 8292, 8292], "first half, second half.") and sent[1]["messages"][-1]["content"] == CONTINUE_PROMPT,
+            f"a continued reply: every piece + 8192 once: {got}")
+        CONTINUE, FINAL_REASK = False, 1
+        got = ask("hard", 4000, rs=[BAD, GOOD], msgs=MSGS + HF)
+        chk(got == ([12192, 12192], GOOD) and sent[1]["messages"][-1]["content"] == FINAL_REASK_PROMPT, f"a forced-final re-ask: + 8192 once: {got}")
+        CONTINUE = True
+        got = ask("hard", 4000, rs=[(BAD, "length"), (" look.", "stop"), GOOD], msgs=MSGS + HF)
+        chk(got == ([12192, 12192, 12192], GOOD), f"a continued forced final, then its re-ask: + 8192 once each: {got}")
+        CONTINUE, FINAL_REASK = False, 0
+        r0 = HTTP_STATS.get("retries", 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = ask("hard", rs=[urllib.error.URLError("refused"), urllib.error.URLError("refused"), "ok"])
+        chk(got == ([8292, 8292, 8292], "ok") and HTTP_STATS.get("retries", 0) == r0 + 2, f"HTTP retries: + 8192 once: {got}")
+        chk(_budget_body("POST", "/tokenize", {"content": "x", "max_tokens": 5}) == {"content": "x", "max_tokens": 5}
+            and _budget_body("POST", "/v1/chat/completions", {"max_tokens": True}) == {"max_tokens": True}
+            and _budget_body("POST", "/v1/chat/completions", {"messages": []}) == {"messages": []}, "only a chat body with an integer max_tokens")
+        TUNE_RUN = True
+        chk(ask("hard")[0] == [100], "a tune run: nothing added")
+        TUNE_RUN = False
+        class Replay:
+            def route(self, body, rec):
+                return body, reply("replayed")
+        FORK = Replay()
+        chk(ask("hard") == ([], "replayed"), "a fork's replayed request: not sent, nothing added")
+        FORK = None
+        REMOTE = {"endpoint": "https://api.example.com/v1", "api_model": "m", "api_key_env": None, "max_tokens_field": "max_completion_tokens", "drop_fields": ()}
+        def rstub(method, path, body, timeout, box=None):
+            sent.append(_remote_request(body)[3])
+            return reply("ok")
+        _http_once = rstub
+        got = ask("hard")
+        chk(got[0] == [None] and sent[0].get("max_completion_tokens") == 100, f"a remote endpoint: max_tokens_field as the test's value: {sent}")
+        REMOTE, _http_once = None, stub
+        for v, want in ((0, 100), (-1, 8292), (4096, 4196)):
+            RBUDGET = v
+            RBUDGET_ADD = budget_add(cfg, e_has)
+            chk(ask("hard")[0] == [want], f"budget {v}: max_tokens {want}")
+        RBUDGET_GLOBAL = False
+        RBUDGET_ADD = budget_add(cfg, e_has)
+        chk(RBUDGET_ADD == 0 and ask("hard")[0] == [100], "global off: nothing added")
+        # 4) the recording: max_tokens is the test's, max_tokens_sent the value sent; numbering and labels as with the global off
+        def rec_run(add, tag):
+            global REC, RBUDGET_ADD, CONTINUE, FINAL_REASK
+            REC = recorder.Recorder(os.path.join(d, "live", tag + ".jsonl"))
+            recs.append(REC)
+            _hold_start(os.path.join(d, "live", tag + ".hold"))
+            RBUDGET_ADD, CONTINUE, FINAL_REASK = add, True, 1
+            del sent[:]
+            replies[:] = [("first half,", "length"), (" second half.", "stop"), BAD, GOOD, "fast"]
+            def hard_step():
+                msg_of(chat(MSGS, 100))
+                msg_of(chat(MSGS + [{"role": "assistant", "content": "x"}] + HF, 4000))
+                return {"hard_x": 1}
+            def gen_step():
+                msg_of(chat([{"role": "user", "content": "count"}], 300))
+                return {"gen_x": 1}
+            row, status = {"continue": True, "continuations": 0}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_modules([("hard", hard_step), ("gen", gen_step)], row, status, {}, [])
+            _hold_start(None)
+            REC.f and REC.f.close()
+            ev_ok = "ev" not in REC.__dict__
+            REC = recorder.NullRecorder()
+            with open(os.path.join(d, "live", tag + ".jsonl"), encoding="utf-8") as f:
+                evs = [json.loads(x) for x in f if x.strip()]
+            return evs, [b["max_tokens"] for b in sent], ev_ok
+        RBUDGET_GLOBAL = True
+        evs_on, mts_on, ok_on = rec_run(8192, "on")
+        evs_off, mts_off, ok_off = rec_run(0, "off")
+        RBUDGET_GLOBAL = False
+        rq_on = [e for e in evs_on if e["ev"] == "request"]
+        rq_off = [e for e in evs_off if e["ev"] == "request"]
+        chk(mts_on == [8292, 8292, 12192, 12192, 300] and mts_off == [100, 100, 4000, 4000, 300], f"recorded run: sent {mts_on} / off {mts_off}")
+        chk([(e["max_tokens"], e.get("max_tokens_sent")) for e in rq_on] == [(100, 8292), (100, 8292), (4000, 12192), (4000, 12192), (300, None)],
+            f"recorded run: max_tokens the test's, max_tokens_sent when it differs: {[(e['max_tokens'], e.get('max_tokens_sent')) for e in rq_on]}")
+        chk(not any("max_tokens_sent" in e for e in evs_off) and ok_on and ok_off, "global off: no max_tokens_sent; the recorder's ev left as it was")
+        strip = lambda evs: [{k: v for k, v in e.items() if k not in ("t", "wall_s", "max_tokens_sent", "held_s", "seconds")} for e in evs]
+        chk([e["id"] for e in rq_on] == list(range(1, 6)) and strip(evs_on) == strip(evs_off),
+            f"recorded run: no extra request; ids, labels and every event as with the global off: {[e.get('label') for e in rq_on]}")
+        # 5) row fields, HIST_COLS, run_settings
+        src = inspect.getsource(run_one)
+        chk({"reasoning_budget", "reasoning_budget_source"} <= set(HIST_COLS) and "if not remote:" in src
+            and "row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)" in src and "launch_args(cfg, mcfg, ctx)" in src,
+            "run_one: the row fields for a local model only; HIST_COLS; run_start.server_args = launch_args")
+        RBUDGET_RUN = {"reasoning_budget_global": True, "reasoning_budget": 8192, "reasoning_budget_source": "global"}
+        st = run_settings(False, 1)
+        chk({k: st.get(k) for k in RBUDGET_RUN} == RBUDGET_RUN, f"run_settings carries the budget: {st}")
+        # 6) forks: the parent's values; a parent without them runs with the entry's own budget and nothing added
+        dflt = build_parser().parse_args([])
+        fa, fb, fc, fd = (build_parser().parse_args([]) for _ in range(4))
+        forkplay.take_settings(fa, {"reasoning_budget_global": True, "reasoning_budget": 4096, "reasoning_budget_source": "global", "repeat": 1}, "hard", dflt)
+        forkplay.take_settings(fb, {"reasoning_budget_global": True, "reasoning_budget": 1024, "reasoning_budget_source": "entry"}, "hard", dflt)
+        forkplay.take_settings(fc, {"reasoning_budget_global": False, "reasoning_budget": None, "reasoning_budget_source": "entry"}, "hard", dflt)
+        forkplay.take_settings(fd, {"seed_offset": 0, "repeat": 1}, "hard", dflt)
+        chk(fa.fork_rbudget == {"reasoning_budget_global": True, "reasoning_budget": 4096, "reasoning_budget_source": "global"}
+            and fc.fork_rbudget == {"reasoning_budget_global": False, "reasoning_budget_source": "entry"} and getattr(fd, "fork_rbudget", None) is None
+            and set(forkplay.RBUDGET_KEYS) <= set(forkplay.SETTINGS), f"take_settings: a.fork_rbudget = the parent's recorded keys: {fa.fork_rbudget} {fc.fork_rbudget}")
+        with open(sp, "w", encoding="utf-8") as f:
+            f.write('{"reasoning_budget_global": true, "reasoning_budget": 2048}')
+        res = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            for parent in (fa.fork_rbudget, fb.fork_rbudget, fc.fork_rbudget, {}, {"reasoning_budget_global": True, "reasoning_budget": "x", "reasoning_budget_source": "global"}, None):
+                rbudget_setup(sp, parent=parent)
+                res.append((RBUDGET_GLOBAL, RBUDGET, launch_args(cfg, e_has, 4096)[2], budget_add(cfg, e_has), budget_add(cfg, e_pin)))
+        chk(res == [(True, 4096, "4096", 4096, 1024), (True, 2048, "2048", 2048, 1024), (False, 2048, "1024", 0, 0), (False, 2048, "1024", 0, 0),
+                    (False, 2048, "1024", 0, 0), (True, 2048, "2048", 2048, 1024)],
+            f"rbudget_setup: a fork's parent beats settings.json; a parent without the keys = the entry's own, nothing added: {res}")
+        chk('rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)' in inspect.getsource(_main),
+            "main: a fork without recorded keys passes {}")
+        RBUDGET_GLOBAL, RBUDGET = False, RBUDGET_DEFAULT
+        # 7) config_fp: no key, no change (in process: on, off, another value, a pin; and the fingerprints against _RBUDGET_BASE)
+        fps = []
+        for g, v in ((True, 8192), (False, 8192), (True, 1024), (True, -1)):
+            RBUDGET_GLOBAL, RBUDGET = g, v
+            fps.append([config_fp(cfg, e, 4096) for e in (e_has, e_none, e_rem)] + [config_fp(cfg, e_pin, 4096)])
+        RBUDGET_GLOBAL, RBUDGET = False, RBUDGET_DEFAULT
+        chk(all(x == fps[0] for x in fps) and fps[0][3] == fps[0][0] and "RBUDGET" not in inspect.getsource(config_fp),
+            "config_fp: the same with the global on, off, at 1024 and -1, and with a pin")
+        b0 = os.path.join(d, "base")
+        try:
+            tar = subprocess.run(["git", "-C", HERE, "archive", "--format=tar", _RBUDGET_BASE], capture_output=True, timeout=60).stdout
+            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
+                tf.extractall(b0)
+        except Exception as e:
+            b0 = None
+            print(f"  (thinking budget: develop comparison skipped: no git archive of {_RBUDGET_BASE}: {e})")
+        if b0:
+            outs = []
+            for src_dir, g, v in ((b0, "off", 8192), (HERE, "on", 8192), (HERE, "off", 8192), (HERE, "on", 2048)):
+                p = subprocess.run([sys.executable, "-c", _RBUDGET_FP_SCRIPT, src_dir, g, str(v)], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            chk(not any("error" in o for o in outs), f"fingerprint script: {[o.get('error') for o in outs]}")
+            chk(len(outs[0].get("modules") or {}) == len(MODULES) and all(o.get("modules") == outs[0]["modules"] for o in outs[1:]),
+                f"every module fingerprint as at {_RBUDGET_BASE} with the global on, off and at 2048")
+            chk(outs[0].get("config") and all(o.get("config") == outs[0]["config"] for o in outs[1:]),
+                f"the example entries' config_fp as at {_RBUDGET_BASE} with the global on, off and at 2048")
+            # 8) a whole run (run_one, stub server and http) with the global off is identical to develop; on, only the budget differs
+            def untime(v, drop=()):
+                if isinstance(v, dict):
+                    return {k: untime(x, drop) for k, x in v.items() if k not in ("t", "time", "seconds") and not k.endswith("_s") and k not in drop}
+                if isinstance(v, list):
+                    return [untime(x, drop) for x in v]
+                return v
+            runs, tdir = [], os.path.join(d, "cmp")
+            for src_dir, mode in ((b0, "off"), (HERE, "off"), (HERE, "on")):
+                shutil.rmtree(tdir, ignore_errors=True)
+                p = subprocess.run([sys.executable, "-c", _RBUDGET_DEV_SCRIPT, src_dir, tdir, mode], capture_output=True, text=True, encoding="utf-8", timeout=300)
+                runs.append(untime(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+            o0, o1, o2 = runs
+            chk(not any("error" in o for o in runs), f"develop run script: {[o.get('error') for o in runs]}")
+            new = tuple(RBUDGET_RUN)
+            nb = lambda o: untime(o, new)
+            chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "global off: request bodies identical to develop")
+            chk(o0.get("launched") and o0.get("launched") == o1.get("launched") and "1024" in o1["launched"][0], f"global off: launch command identical to develop: {o1.get('launched')}")
+            r0, r1 = nb(o0).get("row") or {}, nb(o1).get("row") or {}
+            chk(r0 and r0 == r1, f"global off: row identical to develop apart from the new fields: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
+            chk((o1.get("row") or {}).get("reasoning_budget") == 1024 and o1["row"].get("reasoning_budget_source") == "entry", f"global off: row fields 1024, entry: {o1.get('row', {}).get('reasoning_budget')}")
+            e0, e1 = nb(o0).get("events") or [], nb(o1).get("events") or []
+            chk(e0 and e0 == e1, f"global off: recording identical to develop apart from run_start settings' new keys: {[(x, y) for x, y in zip(e0, e1) if x != y][:1]}")
+            row2 = o2.get("row") or {}
+            l2 = (o2.get("launched") or [[]])[0]
+            rs2 = next((e for e in o2.get("events") or [] if e.get("ev") == "run_start"), {})
+            chk(row2.get("reasoning_budget") == 8192 and row2.get("reasoning_budget_source") == "global" and row2.get("config_fp") == (o0.get("row") or {}).get("config_fp")
+                and {k: (rs2.get("settings") or {}).get(k) for k in new} == {"reasoning_budget_global": True, "reasoning_budget": 8192, "reasoning_budget_source": "global"},
+                f"global on: row 8192 global, run_start settings, config_fp as at develop: {row2.get('reasoning_budget')} {rs2.get('settings')}")
+            want = list(o0["launched"][0])
+            want[max(i for i, x in enumerate(want) if x == "--reasoning-budget") + 1] = "8192"
+            chk(l2 and l2 == want and rs2.get("server_args") == l2[3:-4],
+                f"global on: launched with 8192; run_start.server_args is what was launched: {l2}")
+            s0, s2 = o0.get("sent") or [], o2.get("sent") or []
+            chk(len(s2) == len(s0) and all(b2["max_tokens"] == b0_["max_tokens"] + 8192 and dict(b2, max_tokens=0) == dict(b0_, max_tokens=0) for b0_, b2 in zip(s0, s2)),
+                f"global on: every request as at develop with max_tokens + 8192: {[b['max_tokens'] for b in s2]}")
+            rq2 = [e for e in o2.get("events") or [] if e.get("ev") == "request"]
+            chk(rq2 and all(e.get("max_tokens_sent") == e.get("max_tokens") + 8192 for e in rq2)
+                and nb(dict(o2, events=[{k: v for k, v in e.items() if k not in ("max_tokens_sent", "server_args")} for e in o2.get("events") or []]))["events"]
+                == [{k: v for k, v in e.items() if k != "server_args"} for e in e0],
+                "global on: the recording as at develop apart from max_tokens_sent, server_args and the settings keys")
+            chk(nb(o2).get("row") == r0, f"global on: the row as at develop apart from the new fields: {sorted(k for k in set(r0) | set(nb(o2).get('row') or {}) if r0.get(k) != (nb(o2).get('row') or {}).get(k))}")
+    except Exception as e:
+        import traceback
+        fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")
+    finally:
+        subprocess.Popen = popen0
+        (RBUDGET_GLOBAL, RBUDGET, RBUDGET_ADD, RBUDGET_RUN, TUNE_RUN, REMOTE, REC, _http_once, FORK, CONTINUE, CONTINUE_MAX,
+         FINAL_REASK, SAMPLING_EXTRA, SYSTEM_PREFIX, TEMPERATURE, FORCE_JSON, HTTP_BACKOFF, KEYS.module, KEYS.source, r0_) = saved
+        HTTP_STATS["retries"] = r0_ if r0_ is not None else HTTP_STATS.get("retries", 0)
+        _hold_start(None)
+        SIG["end"].clear()
+        for r in recs:
+            try:
+                r.f and r.f.close()
+            except Exception:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    selftest_rbudget.checks = count[0]
     return fails
 
 _CAP_FP_BASE = "97da01a"     # develop when the cap module was added: every module it has must hash the same here
@@ -6862,6 +7399,10 @@ def run_selftests(which):
         print(f"continuation (a reply cut at max_tokens continued and joined, settings.json): {'ok' if not f else 'FAILED'} "
               f"({getattr(selftest_continue, 'checks', 0)} checks)")
         bad += [f"continue: {x}" for x in f]
+        f = selftest_rbudget()
+        print(f"thinking budget (settings.json reasoning_budget, added to max_tokens): {'ok' if not f else 'FAILED'} "
+              f"({getattr(selftest_rbudget, 'checks', 0)} checks)")
+        bad += [f"rbudget: {x}" for x in f]
         f = selftest_cap()
         print(f"cap (turn-cap adherence: six fixed conversations, own re-asks): {'ok' if not f else 'FAILED'}")
         bad += [f"cap: {x}" for x in f]
@@ -6929,6 +7470,7 @@ def run_settings(guard, rep):
         st["continue"] = bool(CONTINUE)
     if CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
         st["continue_max"] = CONTINUE_MAX
+    st.update(RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     return st
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
@@ -6943,6 +7485,12 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
     row.update({"continue": bool(CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
+    global RBUDGET_ADD, RBUDGET_RUN
+    rb, rsrc = effective_budget(cfg, mcfg)
+    RBUDGET_ADD = budget_add(cfg, mcfg)       # added to every chat request's max_tokens (_budget_body); 0 = nothing
+    RBUDGET_RUN = {"reasoning_budget_global": bool(RBUDGET_GLOBAL) and not TUNE_RUN, "reasoning_budget": rb, "reasoning_budget_source": rsrc}
+    if not remote:  # the thinking budget launched and where it came from ("global" or "entry")
+        row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
     if used or SAMPLING_EXTRA or prefix:
@@ -6966,7 +7514,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
             REC = FORK.wrap(REC)
         _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
         REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=TEMPERATURE, seed=SAMPLING_SEED,
-                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else server_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
+                      sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(SEND_REASONING), force_json=bool(FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep),
                       **({"fork": FORK.meta} if FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if RECORD else None)
@@ -7499,6 +8047,7 @@ HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at
 HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
 HIST_COLS += ["continue", "continuations"]
+HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
 
 def append_history(row):
     path = os.path.join(RESULTS, "history.csv")
@@ -7767,6 +8316,7 @@ def _main(a):
     SEND_REASONING = bool(a.send_reasoning)
     FORCE_JSON = bool(a.force_json)
     continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
+    rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)     # the thinking budget: settings.json; a fork: its parent's ({} = none recorded)
     TEMPERATURE, SAMPLING_EXTRA, SYSTEM_PREFIX = CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     RECORD = not a.no_record
     if viz.viz_enabled(a.viz):

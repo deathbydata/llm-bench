@@ -205,9 +205,13 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
             "scanplus_levels": ("scanplus", "--scanplus-levels"), "scanplus_guard": ("scanplus", "--scanplus-no-guard"),
             "juice_target": ("juiceshop", "--target"), "juice_turns": ("juiceshop", "--juice-turns"),
             "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat"),
-            "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max")}
+            "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max"),
+            "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
+            "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin")}
 # run_settings records continue / continue_max only when not bench_fit.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
 CONTINUE_DEFAULTS = {"continue": True, "continue_max": 6}
+# The thinking budget's keys (always recorded since the global budget): a.fork_rbudget, applied by bench_fit.rbudget_setup.
+RBUDGET_KEYS = ("reasoning_budget_global", "reasoning_budget", "reasoning_budget_source")
 # The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
 PROMPT_FLAGS = {"hard": "--hard-guard (add it or drop it to match the parent)", "scanplus": "--scanplus-no-guard / --scanplus-levels",
                 "juiceshop": "--target / --juice-turns"}
@@ -226,7 +230,7 @@ def _cli_setting(a, key):
         return a.target_allow_public or a.target
     if key == "continue":
         return not getattr(a, "no_continue", False)
-    if key == "continue_max":
+    if key == "continue_max" or key in RBUDGET_KEYS:
         return None         # no flag: settings.json only, so never a contradiction
     return getattr(a, key)
 
@@ -254,6 +258,8 @@ def take_settings(a, st, module, defaults):
                 a.target = pv
         elif key in CONTINUE_DEFAULTS:
             a.fork_continue = dict(getattr(a, "fork_continue", None) or {}, **{key: pv})
+        elif key in RBUDGET_KEYS:      # the parent's thinking budget; none recorded = the entry's own (bench_fit main passes {})
+            a.fork_rbudget = dict(getattr(a, "fork_rbudget", None) or {}, **{key: pv})
         else:
             setattr(a, key, pv)
 
