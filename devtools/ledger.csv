@@ -158,3 +158,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,dashboard-q1,wrap-fixes,page,sonnet,0,0,ok,"F1: hard stop target check, cap, cancelled module; live 156; queue 70 pass + 4 unexplained/time-dependent failures"
 2026-12-02,dashboard-q1,runs-fix,page,main,0,9,ok,"main session: Scan/Scan+ split, scroll kept; uitest_columns 54/54 on 2nd run"
 2026-12-02,dashboard-q1,queue-test,test,sonnet,0,0,ok,"Q1: paint-first poll, busy timeout, midnight fixture, summary on exception, headless throttling flags; 74/74 three times"
+2026-12-02,emptyretry,emptyretry,core,opus,251561,122,ok,core code read by main session; no separate check; one unexplained 600 s self-test timeout during the build
