@@ -23,14 +23,53 @@ FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 
 
-def turn(rid, module, label, t, tool=False, dt=0.5, system=None):
+def turn(rid, module, label, t, tool=False, dt=0.5, system=None, attempt=None):
     nm = [{"role": "system", "content": system}] if system else []
+    at = {"attempt": attempt} if attempt and attempt >= 2 else {}      # the recorder writes attempt only from the second one on
     ev = [{"t": t, "ev": "request", "id": rid, "module": module, "label": label, "n_messages": 2, "new_messages": nm, "max_tokens": 512},
           {"t": t + dt, "ev": "response", "id": rid, "content": None if tool else "answer " + label, "prompt_tokens": 400 + rid, "gen_tokens": 30 + rid, "tg_tps": 20.0 + rid, "pp_tps": 300.0,
            "wall_s": 1.5, "finish_reason": "tool_calls" if tool else "stop", "tool_calls": [{"name": "read_file", "arguments": "{}"}] if tool else []}]
     if tool:
         ev.append({"t": t + 2 * dt, "ev": "tool_result", "id": rid, "result": "file contents", "flags": []})
+    for e in ev:
+        e.update(at)
     return ev
+
+
+CHK = lambda ok_: [{"id": "a", "name": "a", "ok": True}, {"id": "b", "name": "b", "ok": ok_}]
+RET, OLD, FORK = "20260104-100000_delta_4096", "20260105-100000_eps_4096", "20260106-100000_zeta_4096"
+
+
+def retry_rec(res):
+    """gen done; tools attempt 1 ended by a retry (accepted, id c1); a refused goto (c2); tools attempt 2 running; sast still queued.  Plan: gen, tools, tools, sast (2 done)."""
+    b = time.time() - 40
+    ev = [{"t": b, "ev": "run_start", "v": 1, "model": "delta", "ctx": 4096, "stamp": "s4", "tests": ["gen", "tools", "sast"],
+           "plans": {"gen": [2, "cases", True], "tools": [4, "cases", True], "sast": [3, "cases", True]}}]
+    ev.append({"t": b + 1, "ev": "module_start", "module": "gen", "total": 2, "unit": "cases", "bounded": True})
+    for i in (1, 2):
+        ev += turn(i, "gen", f"gen c{i}", b + 1 + i, dt=0.2)
+        ev.append({"t": b + 2 + i, "ev": "score", "module": "gen", "label": f"gen c{i}", "checks": CHK(True), "detail": None})
+    ev.append({"t": b + 8, "ev": "module_end", "module": "gen", "status": "ok", "headline": "gen ok", "seconds": 7.0})
+    ev.append({"t": b + 9, "ev": "module_start", "module": "tools", "total": 4, "unit": "cases", "bounded": True})
+    ev += turn(3, "tools", "tools t1", b + 10, dt=0.2)
+    ev.append({"t": b + 11, "ev": "score", "module": "tools", "label": "tools t1", "checks": CHK(True), "detail": None})
+    ev += turn(4, "tools", "tools t2", b + 12, dt=0.2)
+    ev.append({"t": b + 14, "ev": "module_end", "module": "tools", "status": "ended", "headline": "retried", "seconds": 5.0})
+    ev.append({"t": b + 14.5, "ev": "test_retry", "id": "c1", "module": "tools", "attempt": 2, "prev_s": 5.0})
+    ev.append({"t": b + 14.6, "ev": "plan", "modules": ["gen", "tools", "tools", "sast"], "done": 2, "reason": "retry", "id": "c1"})
+    ev.append({"t": b + 14.7, "ev": "problem", "kind": "cmd_refused", "id": "c2", "op": "goto", "module": "hard", "reason": "hard target cannot start"})
+    ev.append({"t": b + 15, "ev": "module_start", "module": "tools", "attempt": 2, "total": 4, "unit": "cases", "bounded": True})
+    ev += turn(5, "tools", "tools t1", b + 16, dt=0.2, attempt=2)
+    ev.append({"t": b + 17, "ev": "score", "module": "tools", "label": "tools t1", "attempt": 2, "checks": CHK(False), "detail": None})
+    write(res, RET, ev)
+    with open(os.path.join(res, "live", RET + ".cmd.jsonl"), "w") as f:
+        for c in ({"id": "c1", "t": b + 14.4, "by": "user", "op": "retry", "module": "tools"}, {"id": "c2", "t": b + 14.5, "by": "agent", "op": "goto", "module": "hard"}):
+            f.write(json.dumps(c) + "\n")
+    now = time.time()      # an old-style recording (no attempt, no plan) and a fork replay
+    write(res, OLD, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "eps", "ctx": 4096, "stamp": "s5", "tests": ["gen"], "plans": {"gen": [5, "cases", True]}},
+                     {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
+    write(res, FORK, [{"t": now - 10, "ev": "run_start", "v": 1, "model": "zeta", "ctx": 4096, "stamp": "s6", "tests": ["gen"], "plans": {"gen": [5, "cases", True]},
+                       "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "gen", "total": 5, "unit": "cases", "bounded": True}] + turn(1, "gen", "gen c1", now - 8, dt=0.2))
 
 
 def write(res, name, evs, mode="w"):
@@ -260,6 +299,73 @@ def main():
         ok(state() == "LIVE" and pos().startswith("turn 6 of 6") and cards() == 6 and ev(Q("[data-act=live]") + ".textContent").strip() == "▶|", f"go live catches up: {state()} {pos()} {cards()}")
         key(" "); ok(state() == "REPLAY", "keys: space pauses the view of an active run")
         key("End"); ok(state() == "LIVE", "keys: End returns to live")
+
+        # ---------------- retried tests, run commands and the Commands list (a server with control on)
+        retry_rec(res)
+        cfgp = os.path.join(tmp, "models.json")
+        json.dump({"llama_server": "llama-server", "base_args": [], "models": {}}, open(cfgp, "w"))
+        cctl = dashboard.Control(res, True, cfgp, queue_path=os.path.join(tmp, "q.json")); cctl.port_busy = lambda port=dashboard.BENCH_PORT: False
+        srv2 = dashboard.make_server(res, 0, ctl=cctl)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        base2 = f"http://127.0.0.1:{srv2.server_address[1]}"
+        ws.call("Page.bringToFront")
+        tests_num = "[...document.querySelectorAll('.nums > div')].find((e) => e.querySelector('.label').textContent === 'tests').querySelector('b').textContent"
+        ok(goto(base2 + f"/#tab=live&lf={OLD}", "document.querySelectorAll('.pipeline .chip').length === 1"), "old-style: page loads on the control server")
+        ok(until("!document.querySelector('[data-cmd=retry-current]').disabled", 10) and ev("document.querySelectorAll('.pipeline .tag:not([hidden])').length") == 0 and ev(Q(".rc-cmds") + ".hidden") is True
+           and ev(tests_num) == "0 of 1" and ev("document.querySelectorAll('.feed-sec').length") == 1 and ev("document.querySelectorAll('.tile-act:not([hidden])').length") == 0,
+           "old-style: no attempt tags, no commands list, progress 0 of 1, one section, no per-test buttons while it runs")
+        ok(goto(base2 + f"/#tab=live&lf={RET}", "document.querySelectorAll('.feed-sec[data-test=tools]').length === 2"), "retried: tools has two feed sections")
+        tile = lambda n: ev(f"(() => {{ const t = [...document.querySelectorAll('.pipeline .chip')].find((c) => c.querySelector('.nm b').textContent === '{n}'); return t ? [t.querySelector('.cnt').textContent, t.querySelector('.nm .tag').textContent, t.querySelector('.nm .tag').hidden] : null; }})()")
+        tt = tile("tools")
+        ok(tt and tt[0].startswith("1/4") and tt[1] == "attempt 2" and tt[2] is False and tile("gen")[1] == "" and tile("gen")[0].startswith("2/2"), f"retried: the tools tile shows attempt 2 counts, not the sum: {tt} {tile('gen')}")
+        secs = ev("[...document.querySelectorAll('.col-main .feed-sec')].map((e) => [e.dataset.test, e.dataset.attempt, e.textContent])")
+        ok([x[:2] for x in secs] == [["tools", "2"], ["tools", "1"], ["gen", "1"], ["sast", "1"]] and "attempt 1 (retried, not scored)" in secs[1][2] and "show 2 cases" in secs[1][2] and "retried" not in secs[0][2],
+           f"retried: latest attempt first, earlier attempt collapsed and labelled: {[(x[0], x[1], x[2][:90]) for x in secs]}")
+        rows = lambda: ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent])")
+        ok(rows() == [["tools t1", "fail 1/2"]], f"retried: the current attempt's row uses its own score: {rows()}")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.4)
+        ok(rows() == [["tools t1", "fail 1/2"], ["tools t2", "-"], ["tools t1", "pass 2/2"]], f"retried: the earlier attempt keeps its own score: {rows()}")
+        ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()")
+        ok(ev(tests_num) == "2 of 4", f"retried: progress follows the plan: {ev(tests_num)}")
+        marks = ev("[...document.querySelectorAll('.pb-mark.mod')].map((e) => e.textContent)")
+        ok(marks == ["gen", "tools", "tools (2)"], f"retried: playback markers label the repeat: {marks}")
+        ok(until("!document.querySelector('[data-cmd=retry-current]').disabled", 10), "retried: Retry test is enabled on a live run with control")
+        ev("window.__ask = []; window.__posts = []; window.confirm = (m) => { window.__ask.push(m); return true; }; window.__of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('test-cmd')) window.__posts.push(o.body); return window.__of(u, o); }")
+        cmds = lambda: ev("[...document.querySelectorAll('.rc-cmds li')].map((e) => [e.dataset.state, e.textContent])")
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 2", 10) and [c[0] for c in cmds()] == ["accepted", "refused"] and "hard target cannot start" in cmds()[1][1] and "retry tools" in cmds()[0][1] and ev("document.querySelectorAll('.rc-cmds .rc-hint').length") == 0,
+           f"commands: accepted and refused with its reason: {cmds()}")
+        ev(Q("[data-cmd=retry-current]") + ".click()")
+        ok(until("window.__posts.length === 1", 10) and json.loads(ev("window.__posts[0]")) == {"recording": RET, "op": "retry", "module": "tools"} and ev("window.__ask[0]") == "Restart tools from its beginning? The current attempt is kept in the recording but not scored.",
+           f"retry: posts the command after the confirm: {ev('window.__posts')} {ev('window.__ask')}")
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 3", 10) and cmds()[2][0] == "waiting" and "waiting for the harness" in cmds()[2][1], f"retry: the new command waits for the harness: {cmds()}")
+        cl = [json.loads(x) for x in open(os.path.join(res, "live", RET + ".cmd.jsonl")).read().splitlines()]
+        write(res, RET, [{"t": time.time(), "ev": "test_retry", "id": cl[-1]["id"], "module": "tools", "attempt": 3, "prev_s": 2.0}], "a")
+        ok(until("[...document.querySelectorAll('.rc-cmds li')].map((e) => e.dataset.state).join() === 'accepted,refused,accepted'", 12), f"retry: an acknowledgement event turns it accepted: {cmds()}")
+        with open(os.path.join(res, "live", RET + ".cmd.jsonl"), "a") as f:
+            f.write(json.dumps({"id": "c9", "t": time.time() - 100, "by": "user", "op": "goto", "module": "sast"}) + "\n")
+        ok(until("/has not answered.*may not be installed/.test((document.querySelector('.rc-cmds .rc-hint') || {}).textContent || '')", 12), "commands: a command unanswered for over 60 s shows the harness hint")
+        import bench_fit
+        opts = ev("[...document.querySelectorAll('.rc-add select option')].map((e) => e.value)")
+        ok(opts == [m_ for m_ in bench_fit.MODULES if m_ not in ("tools", "sast")], f"add: the picker lists only tests not pending: {opts}")
+        ev("document.querySelector('.rc-add select').value = 'cap'")
+        ev(Q("[data-cmd=add]") + ".click()")
+        ok(until("window.__posts.length === 2", 10) and json.loads(ev("window.__posts[1]")) == {"recording": RET, "op": "add", "module": "cap"}, f"add: posts the chosen test: {ev('window.__posts')}")
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 5", 10), 'add: the command list shows it')
+        vis = ev("[...document.querySelectorAll('.tile-act:not([hidden])')].map((e) => e.closest('.chip').querySelector('.nm b').textContent)")
+        ok(vis == ["gen"], f"per test: Run again and Go to appear only on finished tests: {vis}")
+        ev("document.querySelector('.tile-act [data-cmd=goto]').click()")
+        ok(until("window.__posts.length === 3", 10) and json.loads(ev("window.__posts[2]")) == {"recording": RET, "op": "goto", "module": "gen"} and "ended now" in str(ev("window.__ask[window.__ask.length - 1]")), f"go to: posts goto and the confirm says the current test is ended: {ev('window.__ask')} {ev('window.__posts.length')} {ev('JSON.stringify([...document.querySelectorAll(".tile-act button")].map((b) => [b.disabled, b.title, b.hidden]))')}")
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 6", 10), 'go to: the command list shows it')
+        ev("document.querySelector('.tile-act [data-cmd=retry]').click()")
+        ok(until("window.__posts.length === 4", 10) and json.loads(ev("window.__posts[3]")) == {"recording": RET, "op": "retry", "module": "gen"}, "run again: posts a retry of the finished test")
+        ok(until("document.querySelectorAll('.rc-cmds li').length === 7", 10), 'run again: the command list shows it')
+        ev("window.fetch = (u, o) => (String(u).includes('test-cmd') ? Promise.resolve(new Response(JSON.stringify({error: 'tools is already pending in this run'}), { status: 409 })) : window.__of(u, o))")
+        ev(Q("[data-cmd=retry-current]") + ".click()")
+        ok(until("/already pending/.test(document.querySelector('.rc-strip .rc-msg').textContent)", 10), f"error: a refused post shows inline: {ev(Q('.rc-strip .rc-msg') + '.textContent')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.pipeline .chip').length === 2") and ev(Q(".rc-strip") + ".hidden") is True and ev("document.querySelectorAll('.tile-act:not([hidden])').length") == 0, "finished run: run controls and per-test buttons are hidden")
+        ok(goto(base2 + f"/#tab=live&lf={FORK}", "document.querySelectorAll('.pipeline .chip').length === 1") and until("document.querySelector('.rc-hint') && /fork/.test(document.querySelector('.rc-hint').textContent)", 10)
+           and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
+        srv2.shutdown(); srv2.server_close()
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")

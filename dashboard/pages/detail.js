@@ -78,6 +78,12 @@
       ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
       ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
+    if (Array.isArray(r.run_edits) && r.run_edits.length) {      // retry, go to and add commands accepted during the run
+      out.appendChild(h('h3', {}, 'Run edits'));
+      out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Operation', 'Test', 'By'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, r.run_edits.map((x) => h('tr', {}, h('td', {}, typeof x.t === 'number' ? fmtTime(new Date(x.t * 1000).toISOString().slice(0, 19)) : ''), h('td', {}, String(x.op || '')), h('td', {}, String(x.module || '')), h('td', {}, String(x.by || ''))))))));
+      out.appendChild(h('p', { class: 'note' }, 'The run was edited while it ran. Scores use the last attempt of each test; earlier attempts are listed under their test and are not counted.'));
+    }
     const SD = [['scan_scoring_v', 'Scan scoring version'], ['hard_scoring_v', 'Hard scoring version'], ['scanplus_scoring_v', 'Scan+ scoring version'], ['hard_max_turns', 'Hard turn cap'], ['scan_max_turns', 'Scan turn cap'], ['scanplus_max_turns', 'Scan+ turn cap'], ['hard_forced_final', 'Hard forced final answer'], ['scan_forced_final', 'Scan forced final answer'], ['scanplus_forced_finals', 'Scan+ forced final answers'], ['hard_digests', 'Hard digests'], ['hard_digests_dropped', 'Hard digests dropped'], ['scanplus_class_offlist', 'Scan+ classes off the list'], ['scan_banner_field_credit', 'Scan banner field credit'], ['scan_hidden_field_credit', 'Scan hidden field credit']];
     const sdRows = SD.filter(([k]) => r[k] !== undefined && r[k] !== null && r[k] !== '').map(([k, l]) => [l, typeof r[k] === 'object' ? JSON.stringify(r[k]) : String(r[k])]);
     if (r.hard_approx) { sdRows.push(['Approximate hard scores', r.hard_approx_note || 'yes']); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => sdRows.push(['Original ' + k.slice(5, -9), String(r[k])])); }
@@ -139,17 +145,24 @@
     for (const m of numeric) { if (!byMod.has(m.module)) byMod.set(m.module, []); byMod.get(m.module).push(m); shown.add(m.key); }
     const others = new Map();
     for (const k of Object.keys(r)) {
-      if (shown.has(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total') continue;
+      if (shown.has(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total' || k === 'run_edits' || k === 'run_edited' || /_attempts(_log)?$/.test(k)) continue;
       const mod = k.includes('_') ? k.split('_', 1)[0] : 'other';
       if (!others.has(mod)) others.set(mod, []); others.get(mod).push(k);
     }
-    const allMods = [...new Set([...byMod.keys(), ...others.keys()])].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
+    const retried = Object.keys(r).filter((k) => /_attempts_log$/.test(k) && Array.isArray(r[k]) && r[k].length).map((k) => k.slice(0, -13));
+    const allMods = [...new Set([...byMod.keys(), ...others.keys(), ...retried])].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
     out.appendChild(h('h2', {}, 'Results by module'));
     if (!allMods.length) out.appendChild(emptyState('No module results in this row.'));
     for (const mod of allMods) {
       const rowsEl = (byMod.get(mod) || []).map((m) => h('tr', {}, h('td', {}, m.label), h('td', { class: 'num' }, fmt(m.key, num(r, m.key)) + (m.max && !isBool(m.key) && m.max !== 1 ? ' / ' + m.max : '')), h('td', { class: 'dim mono' }, m.key)));
       out.appendChild(h('h3', {}, modLabel(mod) + (r.module_status && r.module_status[mod] ? ' - ' + r.module_status[mod] : '')));
       if (rowsEl.length) out.appendChild(h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, rowsEl))));
+      if (retried.includes(mod)) {       // the plain fields above are the last attempt; the earlier ones were never counted
+        const log = r[mod + '_attempts_log'], fields = (a) => Object.entries(a).filter(([k, v]) => !['attempt', 'ended', 's'].includes(k) && v !== null && typeof v !== 'object').map(([k, v]) => k + ' ' + valText(v)).join(', ');
+        out.appendChild(h('h4', {}, 'Earlier attempts (not scored)'));
+        out.appendChild(h('div', { class: 'tablewrap' }, h('table', { class: 'attempts-log' }, h('thead', {}, h('tr', {}, ['Attempt', 'How it ended', 'Scores', 'Seconds'].map((x) => h('th', {}, x)))),
+          h('tbody', {}, log.map((a) => h('tr', {}, h('td', {}, String(a.attempt ?? '')), h('td', {}, String(a.ended || '')), h('td', {}, fields(a)), h('td', { class: 'num' }, typeof a.s === 'number' ? a.s.toFixed(0) : '')))))));
+      }
       for (const k of (others.get(mod) || [])) {
         const v = r[k], t = valText(v);
         out.appendChild(h('details', {}, h('summary', {}, k + (Array.isArray(v) ? ' (' + v.length + ' items)' : typeof v === 'string' ? ' (' + v.length + ' chars)' : '')), pre(t)));

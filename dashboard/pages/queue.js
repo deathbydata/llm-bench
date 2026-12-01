@@ -9,6 +9,7 @@
   const stLabel = (s) => (LABEL[s] || s || '').toUpperCase();
   const FINISHED = ['ok', 'failed', 'timed_out', 'cancelled', 'skipped', 'interrupted'];
   const HIDDEN = 'hidden until unlocked';
+  const extMin = (it) => (it.limit_extensions || []).reduce((a, x) => a + (Number(x && x.min) || 0), 0);      // minutes added to the limit when a test was retried or added
   const argText = (a) => toCmd(a || []).replace(/^llmbench ?/, '');
   const val = (a, f) => { const i = (a || []).indexOf(f); if (i >= 0 && i + 1 < a.length) return a[i + 1]; const p = (a || []).find((x) => x.startsWith(f + '=')); return p ? p.slice(f.length + 1) : ''; };
   function parts(a) {       // models, ctx, tests and the remaining flags of an argument list
@@ -152,7 +153,7 @@
         h('div', { class: 'chips' }, h('span', { class: 'badge live' }, it.state.toUpperCase()), q.adopted ? h('span', { class: 'tag' }, 'adopted after restart') : null, p ? [h('span', { class: 'tag' }, 'models ' + p.models), h('span', { class: 'tag' }, 'ctx ' + p.ctx), h('span', { class: 'tag' }, 'tests ' + p.tests), p.flags ? h('span', { class: 'tag' }, p.flags) : null] : h('span', { class: 'dim' }, HIDDEN)),
         it.note ? h('div', {}, it.note) : null,
         h('div', { class: 'toolbar2' }, h('span', {}, 'added by ', h('b', {}, it.added_by || '-')), h('span', {}, 'started ', h('b', {}, when(it.started_t))), h('span', {}, 'elapsed ', tickEl),
-          h('span', {}, 'limit ', h('b', {}, it.time_limit_min ? it.time_limit_min + ' min' : '-')), h('span', {}, 'attempt ', h('b', {}, String(it.attempts || 1))),
+          h('span', {}, 'limit ', h('b', {}, it.time_limit_min ? it.time_limit_min + ' min' : '-'), extMin(it) ? ' (+' + extMin(it) + ' for retry)' : ''), h('span', {}, 'attempt ', h('b', {}, String(it.attempts || 1))),
           h('span', {}, 'module ', h('b', { id: 'qmod' }, cur || '-')),
           it.call_id ? h('button', { class: 'link', type: 'button', on: { click: () => go('live', lfId ? { lf: lfId } : {}) } }, 'open Live monitor') : null));
       if (it.call_id) pollModule(it);
