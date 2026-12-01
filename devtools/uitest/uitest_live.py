@@ -494,6 +494,7 @@ def main():
         ok(until("document.querySelector('.col-main .sys-editor .fork-why') && /itself a fork replay/.test(document.querySelector('.col-main .sys-editor .fork-why').textContent)", 10), "fork replay: the editor says it is a fork replay")
 
         # ---------------- continued replies
+        cctl.fork_caps = lambda: []        # a server without the capability: the old rule (no fork after a continued reply)
         ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
         fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
         ok(sorted(fl) == ["Continuation dropped: no overlap", "Reply cut off: continuing (2)"], f"continue: both events render as feed lines: {fl}")
@@ -515,6 +516,52 @@ def main():
         ok("too long (20,001 of 20,000" in wt(1), f"continue: too-long reason: {wt(1)!r}")
         ev(f"(() => {{ const t = ({TA})(2); t.value += ' more'; t.dispatchEvent(new Event('input')); }})()")
         ok(ev(f"(({TA})(2)).readOnly") is False and ev(f"(({TA})(2)).disabled") is False and ev("[...document.querySelectorAll('.col-main .sys-editor')].filter((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Copy')).length") == 2 and "a fork cannot replay" in wt(2), "continue: disabled Fork keeps an editable textarea and a Copy button")
+
+        # fork_after_continue present: a fork after a continued reply is allowed, a continuation piece is still not a fork point
+        cctl.fork_caps = lambda: ["fork_after_continue"]
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue+cap: page loads")
+        ok(until("window.Bench && [...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2' && b.title === 'Change the prompt text first.')", 10), "continue+cap: turn 2 (after the continued reply) is no longer refused for that reason")
+        forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => b.textContent)")
+        ok(forks == ["Fork from turn 2", "Fork from turn 1"], f"continue+cap: the continuation piece has no fork point: {forks}")
+        ev(f"(() => {{ const t = ({TA})(2); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({WHY})(2)).hidden") is True and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 2').disabled") is False, "continue+cap: Fork from turn 2 enables after an edit")
+
+        # ---------------- hard stop and Duplicate on a live run (the control calls are stubbed in the page)
+        write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
+        STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };
+          window.__info = { control: true, token: 't', models: [], tests: ['alpha'], active: null, queue: { running: null }, fork_caps: [] };
+          window.__stored = []; const si = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { window.__stored.push([k, v]); return si.call(this, k, v); };
+          const of = window.fetch; window.fetch = (u, o) => { u = String(u);
+            if (u.includes('/api/control/info')) return Promise.resolve(new Response(JSON.stringify(window.__info), { status: 200 }));
+            if (o && o.method === 'POST' && /\/api\/control\/(queue\/(pause|cancel)|stop)$/.test(u)) { window.__posts.push(u.replace(/^.*\/api\/control\//, ''));
+              const bad = window.__fail && u.endsWith(window.__fail); return Promise.resolve(new Response(JSON.stringify(bad ? { error: 'boom' } : { message: 'stopped it' }), { status: bad ? 500 : 200 })); }
+            return of(u, o); }; })()"""
+        ok(goto(base2 + f"/#tab=live&lf={ACT}", "!!document.querySelector('[data-cmd=hard-stop]')"), "hard stop: page loads")
+        ev(STUB)
+        HS = Q("[data-cmd=hard-stop]"); MSG = "document.querySelector('.rc-msg').textContent"
+        ok(until(f"!{HS}.hidden && {HS}.disabled && /started outside the dashboard; it can only be ended test by test/.test(document.querySelector('.hs-why').textContent) && !document.querySelector('.hs-why').hidden", 12), "hard stop: a terminal-started run shows the button disabled with the reason")
+        ev("window.__info.active = 'c1'; window.__info.queue.running = 'q1'; window.__info.t = 0")
+        ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: a queue item enables the button, the reason is hidden")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 2 && /paused; the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause", "queue/cancel"] and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."],
+           f"hard stop: queue item is paused, then cancelled, after the confirm: {ev('window.__posts')} {ev('window.__ask')} {ev(MSG)!r}")
+        ev("window.__posts = []; window.__fail = 'queue/cancel'")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 2 && /cancel failed.*stays paused/.test(document.querySelector('.rc-msg').textContent)", 10), f"hard stop: a failed cancel after the pause is reported: {ev(MSG)!r}")
+        ev("window.__posts = []; window.__fail = 'queue/pause'")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1 && /could not pause/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause"], f"hard stop: a failed pause stops there: {ev('window.__posts')}")
+        ev("window.__posts = []; window.__fail = ''; window.__info.queue.running = null")
+        ok(until(f"!{HS}.disabled && {HS}.title === 'End the whole run now'", 14), "hard stop: a dashboard launch keeps the button enabled")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1 && /stopped it/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["stop"], f"hard stop: a dashboard launch is ended with stop: {ev('window.__posts')}")
+        ok(ev("[...document.querySelectorAll('.rc-strip .btn')].map((b) => b.textContent).filter((t) => /^(End test|Force end)/.test(t)).length") == 2, "hard stop: End test and Force end are still there")
+        ev("[...document.querySelectorAll('.hero button.link')].find((b) => b.textContent === 'Duplicate').click()")
+        ok(until("location.hash.includes('tab=launch')", 8), f"duplicate: opens the Launch page: {ev('location.hash')}")
+        ok(["launchCmd", "llmbench --models beta --ctx 4096 --tests alpha"] in ev("window.__stored"), f"duplicate: a run without a result row hands over its command: {ev('window.__stored')}")
+        ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.link')].some((b) => b.textContent === 'Duplicate')") is True,
+           "hard stop: a finished recording has no button; Duplicate is still offered")
 
         srv2.shutdown(); srv2.server_close()
 
@@ -540,7 +587,7 @@ def main():
         ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
 
         # ---------------- compaction, forced-final and verdict events
-        ok(goto(base2 + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
+        ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
         sec = lambda n: ev(f"document.querySelector('.feed-sec[data-test={n}]').textContent")
         ok("3 / 6" in sec("scanplus"), f"events: scanplus counts its 3 turns (not the 5 per-finding scores after the module): {sec('scanplus')[:80]}")
         ok("1 / 16" in sec("agent") and "3 / 3" in sec("tools"), f"events: agent counts turns; tools (cases) counts its 3 scored cases: {sec('agent')[:60]} {sec('tools')[:60]}")

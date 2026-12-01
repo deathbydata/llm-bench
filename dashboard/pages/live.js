@@ -49,7 +49,7 @@
   const contN = (label) => { const x = /\s(?:continue|re-ask) (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a continued request: '<label> continue <n>'
   const att = (e) => e.attempt || 1;                  // a missing attempt means 1 (old recordings)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
+    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), reaskKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
     const carry = new Map(), vers = new Map(); let prev = null;
     // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
     const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
@@ -62,8 +62,8 @@
         x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; if (m.plan && x === m.mods.get(e.module)) m.endsAfterPlan++; }
       else if (e.ev === 'plan') { m.plan = e; m.endsAfterPlan = 0; for (const t of e.modules || []) queue(t); }
       else if (e.ev === 'test_added') queue(e.module);
-      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.turns + 1, tag: '', at: a, key: mod + '#' + a, k: 0, cont: contN(e.label), afterCont: false };
-        if (r.cont) r.n = m.turns; else { m.turns++; r.afterCont = m.contKeys.has(r.key); r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k); }
+      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.turns + 1, tag: '', at: a, key: mod + '#' + a, k: 0, cont: contN(e.label), afterCont: false, reask: /re-ask \d+$/.test(e.label || ''), afterReask: false };
+        if (r.cont) r.n = m.turns; else { m.turns++; r.afterCont = m.contKeys.has(r.key); r.afterReask = m.reaskKeys.has(r.key); r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k); }
         const own = sysText(e); if (own !== null) carry.set(mod, own);
         const text = carry.has(mod) ? carry.get(mod) : null; let ver = 0;
         if (text !== null) { if (!vers.has(mod)) vers.set(mod, new Map()); const vm = vers.get(mod); if (!vm.has(text)) vm.set(text, vm.size + 1); ver = vm.get(text); }
@@ -74,7 +74,7 @@
       else if (e.ev === 'problem' || e.ev === 'final_reask' || e.ev === 'final_missed' || e.ev === 'continue' || e.ev === 'continue_dropped') {
         (e.ev === 'problem' ? m.problems : m.finals).push(e);
         const c = m.mods.get(e.module), pk = (e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1)); m.pkey.set(e, pk);
-        if (e.ev === 'continue') m.contKeys.add(pk); }
+        if (e.ev === 'continue') m.contKeys.add(pk); if (e.ev === 'final_reask') m.reaskKeys.add(pk); }
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (e.ev === 'compact') { if (!m.pre.has(e.id)) m.pre.set(e.id, []); m.pre.get(e.id).push(e); }      // written just before the request it names
@@ -305,13 +305,36 @@
     });
     const rcEnd = rcBtn('End test', 'End the current test now and score its answer', '', () => rcPost('/api/control/end-test', { recording: rcF.id, module: rcCur(rcF) }, 'End the ' + rcCur(rcF) + ' test now and score its answer?'));
     const rcForce = rcBtn('Force end', 'Stop the current test now without scoring it', 'danger', () => rcPost('/api/control/force-end', { recording: rcF.id, module: rcCur(rcF) }, 'Force-end the ' + rcCur(rcF) + ' test? It stops now and is not scored.'));
+    // Hard stop: ends the whole run.  How depends on who started it: the queue's running item (pause, then cancel), a dashboard launch (stop), or a terminal (not possible)
+    const rcHard = rcBtn('Hard stop', 'End the whole run now', 'danger', () => hardStop()), rcWhy = h('span', { class: 'rc-hint hs-why' });
+    rcHard.hidden = true; rcWhy.hidden = true; dat(rcHard, 'cmd', 'hard-stop');
+    const hardKind = () => { const i = rcInfo.v; return !i || !i.control ? '' : i.queue && i.queue.running ? 'queue' : i.active ? 'launch' : 'terminal'; };
+    async function hardStop() {
+      const kind = hardKind(); if (rcBusy || (kind !== 'queue' && kind !== 'launch') || !confirm('Stop the whole run now? The queue will be paused.')) return;
+      rcBusy = true; rcMsg.textContent = '';
+      try {
+        if (!B.ctl.token) await B.ctl.info();
+        if (kind === 'queue') {
+          const p = await B.ctl.api('/api/control/queue/pause', {});
+          if (!p.ok) rcMsg.textContent = 'could not pause the queue, so the run was not stopped: ' + ((p.j && p.j.error) || ('request failed (' + p.status + ')'));
+          else {
+            const c = await B.ctl.api('/api/control/queue/cancel', {});
+            rcMsg.textContent = c.ok ? 'queue paused; the running item was cancelled' : 'queue paused, but the cancel failed (' + ((c.j && c.j.error) || ('request failed (' + c.status + ')')) + '); the queue stays paused';
+          }
+        } else {
+          const r = await B.ctl.api('/api/control/stop', {});
+          rcMsg.textContent = r.ok ? ((r.j && r.j.message) || 'stopped') : ((r.j && r.j.error) || ('request failed (' + r.status + ')'));
+        }
+      } catch (e) { rcMsg.textContent = 'request failed: ' + e.message; }
+      rcBusy = false; rcInfo.t = 0; if (rcF) paintRun(rcF);
+    }
     // retry / go to / add a test: commands the harness reads from the run's command file (see docs/run-control.md)
     const rcRetry = rcBtn('Retry test', 'Restart the current test from its beginning; the current attempt is kept but not scored', '', () => { const c = rcCur(rcF); if (c) cmdPost('retry', c, 'Restart ' + c + ' from its beginning? The current attempt is kept in the recording but not scored.'); });
     const rcSel = h('select', { 'aria-label': 'test to add' }), rcAddBtn = rcBtn('Add test', 'Append the chosen test to the end of this run', '', () => { if (rcSel.value) cmdPost('add', rcSel.value); });
     dat(rcRetry, 'cmd', 'retry-current'); dat(rcAddBtn, 'cmd', 'add');
     const rcAdd = h('span', { class: 'rc-add' }, rcSel, ' ', rcAddBtn), rcCmds = h('div', { class: 'rc-cmds' });
     rcCmds.hidden = true;
-    const rcStrip = h('div', { class: 'rc-strip', role: 'group', 'aria-label': 'Run controls' }, h('span', { class: 'rc-label' }, 'RUN CONTROLS'), h('span', { class: 'badge rc-beta' }, 'BETA'), rcHeld, rcHold, rcEnd, rcForce, rcRetry, rcAdd, rcHint, rcMsg);
+    const rcStrip = h('div', { class: 'rc-strip', role: 'group', 'aria-label': 'Run controls' }, h('span', { class: 'rc-label' }, 'RUN CONTROLS'), h('span', { class: 'badge rc-beta' }, 'BETA'), rcHeld, rcHold, rcEnd, rcForce, rcHard, rcRetry, rcAdd, rcHint, rcWhy, rcMsg);
     rcStrip.hidden = true;
     root.appendChild(rcStrip); root.appendChild(rcCmds);
     let lastM = null, cmdList = [], cmdT = 0, cmdBusy = false, cmdFor = '', cmdSig = '';
@@ -366,6 +389,9 @@
       rcEnd.textContent = f.ending ? 'ending ' + f.ending + '…' : 'End test';
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
+      const hk = hardKind(); rcHard.hidden = !g.show; rcHard.disabled = rcBusy || (hk !== 'queue' && hk !== 'launch');
+      rcWhy.hidden = hk !== 'terminal'; rcWhy.textContent = hk === 'terminal' ? 'this run was started outside the dashboard; it can only be ended test by test' : '';
+      rcHard.title = hk === 'terminal' ? rcWhy.textContent : !ok ? 'control is not available' : 'End the whole run now' + (hk === 'queue' ? ' (pauses the queue, then cancels the running item)' : '');
       rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
       rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored';
       const pend = lastM ? lastM.pend : new Set(), opts = ((rcInfo.v && rcInfo.v.tests) || []).filter((t) => !pend.has(t)), osig = opts.join(',');
@@ -467,6 +493,13 @@
     // ---- system prompt strip and fork editor (BETA)
     const ONE_SHOT = ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'], SYS_LIMIT = 20000;
     let curM = null;
+    // Duplicate: a finished run has a result row (Launch fills from it); a run still going is rebuilt from its run_start
+    function dupRun(st) {
+      const row = S.loaded && st.stamp ? S.rows.find((x) => x.id.startsWith(st.stamp + '-') && x.model === st.model && String(x.ctx) === String(st.ctx) && (!(st.settings && st.settings.repeat) || !x.repeat || x.repeat === st.settings.repeat)) : null;
+      if (row) return go('launch', { from: row.id });
+      try { sessionStorage.setItem('launchCmd', B.cmdFromStart(st, rcInfo.v && rcInfo.v.models).cmd); } catch (e) { /* ignore */ }
+      go('launch');
+    }
     const ctlOk = () => !!(rcInfo.v && rcInfo.v.control);
     function ensureInfo() { const wasCtl = ctlOk(), now = Date.now(); if (rcInfo.busy || now - rcInfo.t < 5000) return; rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (ctlOk() !== wasCtl) refresh(); }); }
     const noteCache = new Map();
@@ -489,7 +522,10 @@
         const len = ta.value.length;
         if (curM && curM.start && curM.start.fork) return { ok: false, reason: 'This run is itself a fork replay; fork from the original run.' };
         if (!ctlOk()) return { ok: false, reason: 'Forking needs control: start the dashboard with --control.' };
-        if (r.afterCont) return { ok: false, cont: true, reason: 'Forking is not available from this turn: an earlier reply in this test was cut off and continued, and a fork cannot replay that yet. Pick a turn before the continued reply.' };
+        const caps = (rcInfo.v && Array.isArray(rcInfo.v.fork_caps)) ? rcInfo.v.fork_caps : [];      // what the server's replayer can do (docs/contracts/fork.md); a server without the list keeps the old rules
+        if (r.reask) return { ok: false, reason: 'Forking is not available from a re-asked final answer: fork from the turn before it.' };
+        if (r.afterReask && !caps.includes('fork_after_reask')) return { ok: false, reason: 'Forking is not available from this turn: the final answer was re-asked earlier in this test, and a fork cannot replay that yet. Pick a turn before the re-ask.' };
+        if (r.afterCont && !caps.includes('fork_after_continue')) return { ok: false, cont: true, reason: 'Forking is not available from this turn: an earlier reply in this test was cut off and continued, and a fork cannot replay that yet. Pick a turn before the continued reply.' };
         if (len > SYS_LIMIT) return { ok: false, reason: 'The prompt is too long (' + len.toLocaleString('en-US') + ' of ' + SYS_LIMIT.toLocaleString('en-US') + ' characters).' };
         if (!ta.value.trim()) return { ok: false, reason: 'The prompt is empty; write the new system prompt first.' };
         if (ta.value === (sy.text || '')) return { ok: false, reason: 'Change the prompt text first.' };
@@ -548,6 +584,7 @@
         h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
+      hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'link', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'Duplicate')));
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
