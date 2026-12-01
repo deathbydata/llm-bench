@@ -75,6 +75,26 @@ def lazy_fixture(res):
     json.dump({"meta": {}, "rows": rows}, open(os.path.join(res, "20260301-000000.json"), "w"))      # last: the companion files exist when the run file is first seen
 
 
+def edited_fixture(res):
+    """One edited run: tools ran twice (retry), with a recording of both attempts.  Written at the end, so the earlier checks keep their counts."""
+    r = {"time": "2026-03-02T10:00:00", "model": "lzedit", "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
+         "profile": False, "system_prefix": "", "tests": "tools", "error": "", "config_fp": "lzedit0000001", "module_status": {"tools": "ok"}, "module_fps": {"tools": "tools-v1"}, "gen_tps": 20.0, "prefill": [],
+         "tools_ok": 8, "tools_total": 10, "tool_fails": [], "tools_attempts": 2, "tools_attempts_log": [{"attempt": 1, "ended": "retry", "tools_ok": 3, "tools_total": 10, "s": 42.0}],
+         "run_edited": True, "run_edits": [{"t": 1772445600, "op": "retry", "module": "tools", "id": "c1", "by": "user"}], "live_file": "live/20260302-000000_lzedit_4096.jsonl"}
+    ev = [{"t": 1, "ev": "run_start", "v": 1, "model": "lzedit", "ctx": 4096}]
+    for a in (1, 2):
+        at = {"attempt": a} if a > 1 else {}
+        for i in (1, 2):
+            rid = (a - 1) * 2 + i
+            ev.append(dict({"t": 2, "ev": "request", "id": rid, "module": "tools", "label": "tools t%d" % i, "n_messages": 1, "new_messages": [{"role": "user", "content": "q %d" % rid}]}, **at))
+            ev.append(dict({"t": 2, "ev": "response", "id": rid, "content": "a", "prompt_tokens": 10, "gen_tokens": 5, "wall_s": 1.0}, **at))
+        ev.append(dict({"t": 3, "ev": "score", "module": "tools", "label": "tools t1", "checks": [{"id": "a", "name": "a", "ok": a == 2}], "detail": None}, **at))
+    ev.append({"t": 4, "ev": "run_end", "status": "ok"})
+    with open(os.path.join(res, "live", "20260302-000000_lzedit_4096.jsonl"), "w") as f:
+        f.write("\n".join(json.dumps(e) for e in ev) + "\n")
+    json.dump({"meta": {}, "rows": [r]}, open(os.path.join(res, "20260302-000000.json"), "w"))
+
+
 def main():
     global SHOTS
     hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), os._exit(2))); hard.daemon = True; hard.start()
@@ -402,6 +422,21 @@ def main():
         goto(base + "/#tab=detail&run=" + RID, "/Transcript, turn by turn/.test(document.querySelector('#main').innerText)")
         ev(f"{SEC('Transcript')}.querySelector(':scope > summary').click()"); until("/ORIG-FINAL/.test(document.querySelector('#main').innerText)")
         ok("Original ending" not in text() and "REPLAYED" not in text() and ev("(() => { const h3 = [...document.querySelectorAll('h3')].find((x) => x.textContent === 'Final answer'); return !!h3 && h3.nextElementSibling.textContent === 'ORIG-FINAL'; })()"), "detail: a normal hard row is unchanged")
+        # ---------------- an edited run (retry): badges, the run page blocks and the inspector's grouping by attempt
+        edited_fixture(res)
+        ER = "20260302-000000-0"
+        ok(goto(base + "/#tab=detail&run=" + ER, "/Run edits/.test(document.querySelector('#main').innerText)"), "edited: the run page loads")
+        hb = ev("document.querySelector('#main h2').innerText")
+        ok("EDITED" in hb and "tools ×2" in hb and "retry tools" in ev("[...document.querySelectorAll('#main h2 .badge')].find((b) => b.textContent === 'EDITED').title"), f"edited: the EDITED badge and the x2 tag, with the edits in the title: {hb!r}")
+        cellrows = lambda h4: ev("(() => { const h = [...document.querySelectorAll('#main %s')].find((x) => x.textContent === '%s'); const t = h && (h.nextElementSibling.querySelector('table') || h.nextElementSibling); return t ? [...t.querySelectorAll('tbody tr')].map((r) => [...r.cells].map((c) => c.textContent)) : null; })()" % h4)
+        er = cellrows(("h3", "Run edits")); ea = cellrows(("h4", "Earlier attempts (not scored)"))
+        ok(er and len(er) == 1 and er[0][1:] == ["retry", "tools", "user"], f"edited: the Run edits table lists operation, test and who: {er}")
+        ok(ea and len(ea) == 1 and ea[0][0] == "1" and ea[0][1] == "retry" and "tools_ok 3" in ea[0][2] and ea[0][3] == "42", f"edited: the earlier attempt of tools is listed as not scored, with its fields and seconds: {ea}")
+        ok(goto(base + "/#tab=inspect&lf=20260302-000000_lzedit_4096&rq=4", "document.querySelectorAll('.reqitem').length === 4"), "edited: inspector loads both attempts")
+        heads = ev("[...document.querySelectorAll('.label')].map((e) => e.textContent).filter((t) => /^tools attempt/.test(t))")
+        ok(heads == ["tools attempt 1 (2)", "tools attempt 2 (2)"] and "request 2 of 2 (attempt 2)" in ev("document.querySelector('.hero .label').textContent"), f"edited: requests are grouped by attempt and numbered inside it: {heads}")
+        marks = ev("[...document.querySelectorAll('.reqitem')].map((e) => e.querySelector('.mk').textContent)")
+        ok(marks[0] != marks[2], f"edited: the same label in two attempts has its own score mark: {marks}")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
         print("screenshots:", *shots, sep="\n  ")

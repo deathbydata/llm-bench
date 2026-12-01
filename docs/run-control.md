@@ -50,3 +50,22 @@ In the Live monitor (beta) each turn's system prompt is shown as a strip (versio
 - The fork's recording is complete on its own: `run_start` has a `fork` object (parent recording, request, mode `continue` or `single`, hashes of the old and new system prompt) and each replayed reply is followed by a `replayed` event. Row fields: `fork`, `fork_of`, `fork_rid`, `fork_request_n`, `fork_module`, `fork_mode`, `fork_system_sha256`, `fork_replayed_requests`, and `fork_diverged` when the replayed part did not match the parent (for example a longer system prompt made context trimming fall differently); the fork carries on and is marked.
 - Settings: every run records its settings in `run_start` (hard guard, no-canary, scanplus levels and guard, juiceshop target and turns, seed offset, repeat, plus sampling, system prefix, send-reasoning and force-json). A fork takes them from the parent; a command-line flag that contradicts the parent is an error. For a parent recorded before this was added, the fork prints a warning and compares the parent's first system prompt with its own; a mismatch stops the fork with a hint about which flag to try. Model and ctx must equal the parent's, `--repeat` must be 1, and a fork cannot be combined with `--no-record`.
 - Limits: a parent whose reply or message was 20,000 characters or longer cannot be forked (the recording clips text there) and is refused before the server starts. scan and scanplus forks re-run the real scanners for the replayed part, so a fork from a late turn takes a few minutes before it goes live. A juiceshop fork replays the recorded calls against the target, so reset the Juice Shop instance first. Hold, End test and Force end act on a fork's live requests only.
+
+## Retry, go to and add a test
+The RUN CONTROLS strip of the Live monitor (beta, live runs only, not on a fork replay) can change the plan of a run that is going on:
+
+- **Retry test**: ends the test in progress and runs it again from its beginning. The attempt that was running stays in the recording and is shown under its test ("attempt 1 (retried, not scored)").
+- **Run again** (on a finished test's tile): the test runs again after the one in progress.
+- **Go to** (on a finished or waiting test's tile): ends the test in progress now and runs the chosen one next.
+- **Add test**: appends a test that is not pending to the end of the run's plan.
+
+Each button posts `POST /api/control/test-cmd` with `{"recording", "op": "retry"|"goto"|"add", "module"}`. The dashboard appends one line to `results/live/<recording id>.cmd.jsonl`; the harness reads that file before each request and between tests and answers with a recording event: `test_retry`, `test_goto` or `test_added` (accepted), or a `problem` of kind `cmd_refused` with a reason. The Commands list under the strip shows each command as "waiting for the harness", "accepted" or "refused: <reason>". After 60 seconds without an answer it adds a hint: the harness may not have run-command support installed. Until the harness side exists, a command stays waiting.
+
+Scoring and badges:
+- Scores use the last attempt of each test only. Earlier attempts are listed in the run's detail page ("Earlier attempts (not scored)") and are never counted in averages or the leaderboard.
+- A run with accepted commands is marked EDITED (hover for the list) and carries `run_edits`; a retried test shows a "x2" tag. Edited runs count in scores like any other run.
+- The Inspector groups requests by test and attempt.
+
+Time limit: when a run started from the queue gets an accepted command, its time limit is extended automatically so the repeated test can finish: for retry and go to, the larger of 15 minutes and 1.5 times the test's last duration; for add, the original limit divided by the number of tests (at least 15 minutes). The Queue page shows the running item as "limit 90 min (+30 for retry)".
+
+Requires harness support. The harness refuses commands for fork replays, tune runs, later repeats of a `--repeat` run, unknown tests, an `add` of a test that is already pending, a test whose target cannot start, and any command once the run is finishing.

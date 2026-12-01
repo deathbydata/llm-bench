@@ -25,30 +25,43 @@
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
+  const att = (e) => e.attempt || 1;                  // a missing attempt means 1 (old recordings)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), reqs: new Map(), order: [], problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0 };
+    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], problems: [], finals: [], scores: [], flags: new Map(), notes: [], cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
     const carry = new Map(), vers = new Map(); let prev = null;
+    // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
+    const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
+    const queue = (t) => { if (!m.mods.has(t)) attOf(t, 1); };
     for (const e of evs) {
       m.t1 = e.t || m.t1;
-      if (e.ev === 'run_start') { m.start = e; m.t0 = e.t; for (const t of e.tests || []) { const p = (e.plans || {})[t] || []; m.mods.set(t, { name: t, state: 'queued', n: 0, total: p[0], unit: p[1], bounded: p[2] }); } }
-      else if (e.ev === 'module_start') { m.cur = e.module; const x = m.mods.get(e.module) || { name: e.module, n: 0 }; x.state = 'running'; x.t0 = e.t; x.total = e.total; x.unit = e.unit; x.bounded = e.bounded; m.mods.set(e.module, x); }
-      else if (e.ev === 'module_end') { const x = m.mods.get(e.module) || { name: e.module, n: 0 }; x.status = e.status; x.headline = e.headline; x.seconds = e.seconds;
-        x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; m.mods.set(e.module, x); }
-      else if (e.ev === 'request') { const r = { req: e, resp: null, tools: [], n: m.order.length + 1, tag: '' };
-        const mod = e.module || '', own = sysText(e); if (own !== null) carry.set(mod, own);
+      if (e.ev === 'run_start') { m.start = e; m.t0 = e.t; for (const t of e.tests || []) { const p = (e.plans || {})[t] || []; const x = attOf(t, 1); x.total = p[0]; x.unit = p[1]; x.bounded = p[2]; } }
+      else if (e.ev === 'module_start') { m.cur = e.module; const x = attOf(e.module, att(e)); x.state = 'running'; x.t0 = e.t; x.total = e.total; x.unit = e.unit; x.bounded = e.bounded; m.mods.set(e.module, x); }
+      else if (e.ev === 'module_end') { const x = attOf(e.module, att(e)); x.status = e.status; x.headline = e.headline; x.seconds = e.seconds;
+        x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; if (m.plan && x === m.mods.get(e.module)) m.endsAfterPlan++; }
+      else if (e.ev === 'plan') { m.plan = e; m.endsAfterPlan = 0; for (const t of e.modules || []) queue(t); }
+      else if (e.ev === 'test_added') queue(e.module);
+      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.order.length + 1, tag: '', at: a, key: mod + '#' + a, k: 0 };
+        r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k);
+        const own = sysText(e); if (own !== null) carry.set(mod, own);
         const text = carry.has(mod) ? carry.get(mod) : null; let ver = 0;
         if (text !== null) { if (!vers.has(mod)) vers.set(mod, new Map()); const vm = vers.get(mod); if (!vm.has(text)) vm.set(text, vm.size + 1); ver = vm.get(text); }
         r.sys = { text, ver, changed: !!(prev && prev.mod === mod && prev.text !== text && text !== null) }; prev = { mod, text };
         m.reqs.set(e.id, r); m.order.push(e.id); m.label = e.label; }
-      else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.mods.get(r.req.module); if (x) x.n++; } }
+      else if (e.ev === 'response') { const r = m.reqs.get(e.id); if (r) { r.resp = e; m.last = e; const x = m.atts.get(r.key); if (x) x.n++; } }
       else if (e.ev === 'tool_result') { const r = m.reqs.get(e.id); if (r) r.tools.push(e); for (const f of e.flags || []) if (!m.flags.has(f)) m.flags.set(f, e.id); }
-      else if (e.ev === 'problem') m.problems.push(e);
-      else if (e.ev === 'final_reask' || e.ev === 'final_missed') m.finals.push(e);
+      else if (e.ev === 'problem' || e.ev === 'final_reask' || e.ev === 'final_missed') {
+        (e.ev === 'problem' ? m.problems : m.finals).push(e);
+        const c = m.mods.get(e.module); m.pkey.set(e, (e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1))); }
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (NOTE_EV[e.ev]) m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e });
       else if (e.ev === 'run_end') m.end = e;
     }
+    // modules still to run: the plan's unfinished tail, else the modules not finished yet
+    if (m.plan) m.pend = new Set((m.plan.modules || []).slice(m.plan.done || 0));
+    else { m.pend = new Set(); for (const x of m.mods.values()) if (x.state === 'queued' || x.state === 'running') m.pend.add(x.name); }
+    if (m.plan) { m.tn = Math.min((m.plan.modules || []).length, (m.plan.done || 0) + m.endsAfterPlan); m.tm = (m.plan.modules || []).length; }
+    else { m.tm = m.mods.size; m.tn = [...m.mods.values()].filter((x) => x.state === 'done' || x.state === 'error' || x.state === 'skipped').length; }
     return m;
   }
 
@@ -82,16 +95,23 @@
     return x.n + '/' + x.total + ' ' + x.unit;
   }
   function makeTile() {
-    const t = { mark: h('span', {}), nm: h('b', {}), sp: spin(), cnt: h('div', { class: 'cnt' }), fill: h('div', { class: 'bar-fill' }), sub: h('div', { class: 'sub' }) };
+    const t = { mark: h('span', {}), nm: h('b', {}), at: h('span', { class: 'tag' }), sp: spin(), cnt: h('div', { class: 'cnt' }), fill: h('div', { class: 'bar-fill' }), sub: h('div', { class: 'sub' }), mod: '' };
     t.track = h('div', { class: 'bar-track', role: 'img' }, t.fill);
-    t.el = h('div', {}, h('div', { class: 'nm' }, t.mark, ' ', t.nm, ' ', t.sp), t.cnt, t.track, t.sub);
+    const act = (op, label) => { const b = h('button', { class: 'link', type: 'button', on: { click: () => tileCmd(op, t.mod) } }, label); b.setAttribute('data-cmd', op); return b; };
+    t.again = act('retry', 'Run again'); t.goto = act('goto', 'Go to');
+    t.act = h('div', { class: 'tile-act' }, t.again, ' ', t.goto); t.act.hidden = true;
+    t.el = h('div', {}, h('div', { class: 'nm' }, t.mark, ' ', t.nm, ' ', t.at, ' ', t.sp), t.cnt, t.track, t.sub, t.act);
     return t;
   }
   function paintTile(t, x, active, now, MK, rp) {
     const live = active && x.state === 'running', hasT = isNum(x.total) && x.total > 0;
     const frac = x.state === 'done' && x.bounded !== false ? 1 : hasT ? Math.min(1, x.n / x.total) : 0, cnt = tileCount(x);
     t.el.className = 'chip ' + x.state;
-    t.mark.textContent = MK[x.state]; t.nm.textContent = x.name;
+    t.mark.textContent = MK[x.state]; t.nm.textContent = x.name; t.mod = x.name;
+    t.at.textContent = x.attempt > 1 ? 'attempt ' + x.attempt : ''; t.at.hidden = !(x.attempt > 1);
+    const fin = x.state === 'done' || x.state === 'error' || x.state === 'skipped', g = tileGate;
+    t.act.hidden = !(fin && g && g.show);
+    if (!t.act.hidden) { t.again.disabled = t.goto.disabled = !g.ok; t.again.title = g.ok ? 'Run ' + x.name + ' again after the current test; the earlier attempt is kept but not scored' : g.why; t.goto.title = g.ok ? 'End the current test now and run ' + x.name + ' next' : g.why; }
     t.sp.hidden = !live;
     t.cnt.textContent = cnt;
     t.track.className = 'bar-track' + (x.bounded === false ? ' upto' : '');
@@ -103,6 +123,7 @@
   }
 
   let feedId = () => '';
+  let tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
   function card(r, spinning) {
     const q = r.req, p = r.resp;
     const head = h('div', { class: 'head' }, h('b', {}, q.label), hms(q.t),
@@ -142,7 +163,7 @@
           if (tx !== null && last.has(mod) && last.get(mod) !== tx) out.push({ i, kind: 'prompt', title: 'system prompt changed, turn ' + turn }); if (tx !== null) last.set(mod, tx); out.push({ i, kind: 'turn', title: 'turn ' + turn + ': ' + (e.label || '') }); }
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
         else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
-        else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module, title: 'module ' + e.module + ' starts' });
+        else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module + (att(e) > 1 ? ' (' + att(e) + ')' : ''), title: 'module ' + e.module + (att(e) > 1 ? ' (attempt ' + att(e) + ')' : '') + ' starts' });
         else if (NOTE_EV[e.ev]) out.push({ i, kind: 'ctl', title: noteText(e) });
         else if (e.ev === 'prompt') out.push({ i, kind: 'prompt', title: 'system prompt: ' + (e.label || e.version || 'changed') });
       });
@@ -255,25 +276,73 @@
     });
     const rcEnd = rcBtn('End test', 'End the current test now and score its answer', '', () => rcPost('/api/control/end-test', { recording: rcF.id, module: rcCur(rcF) }, 'End the ' + rcCur(rcF) + ' test now and score its answer?'));
     const rcForce = rcBtn('Force end', 'Stop the current test now without scoring it', 'danger', () => rcPost('/api/control/force-end', { recording: rcF.id, module: rcCur(rcF) }, 'Force-end the ' + rcCur(rcF) + ' test? It stops now and is not scored.'));
-    const rcStrip = h('div', { class: 'rc-strip', role: 'group', 'aria-label': 'Run controls' }, h('span', { class: 'rc-label' }, 'RUN CONTROLS'), h('span', { class: 'badge rc-beta' }, 'BETA'), rcHeld, rcHold, rcEnd, rcForce, rcHint, rcMsg);
+    // retry / go to / add a test: commands the harness reads from the run's command file (see docs/run-control.md)
+    const rcRetry = rcBtn('Retry test', 'Restart the current test from its beginning; the current attempt is kept but not scored', '', () => { const c = rcCur(rcF); if (c) cmdPost('retry', c, 'Restart ' + c + ' from its beginning? The current attempt is kept in the recording but not scored.'); });
+    const rcSel = h('select', { 'aria-label': 'test to add' }), rcAddBtn = rcBtn('Add test', 'Append the chosen test to the end of this run', '', () => { if (rcSel.value) cmdPost('add', rcSel.value); });
+    dat(rcRetry, 'cmd', 'retry-current'); dat(rcAddBtn, 'cmd', 'add');
+    const rcAdd = h('span', { class: 'rc-add' }, rcSel, ' ', rcAddBtn), rcCmds = h('div', { class: 'rc-cmds' });
+    rcCmds.hidden = true;
+    const rcStrip = h('div', { class: 'rc-strip', role: 'group', 'aria-label': 'Run controls' }, h('span', { class: 'rc-label' }, 'RUN CONTROLS'), h('span', { class: 'badge rc-beta' }, 'BETA'), rcHeld, rcHold, rcEnd, rcForce, rcRetry, rcAdd, rcHint, rcMsg);
     rcStrip.hidden = true;
-    root.appendChild(rcStrip);
+    root.appendChild(rcStrip); root.appendChild(rcCmds);
+    let lastM = null, cmdList = [], cmdT = 0, cmdBusy = false, cmdFor = '', cmdSig = '';
+    // may run commands be sent: show (the run is live) and ok (control available, not a fork replay); why: the reason when not ok
+    function gate(f) {
+      if (!(f.file && f.file.active)) return { show: false, ok: false, why: 'the run has finished' };
+      const rs = f.events.find((e) => e.ev === 'run_start');
+      if (rs && rs.fork) return { show: true, ok: false, why: 'a fork replay cannot be edited' };
+      if (!ctlOk()) return { show: true, ok: false, why: 'control is not available (unlock this device or start the dashboard with control)' };
+      return { show: true, ok: true, why: '' };
+    }
+    async function cmdPost(op, module, ask) {
+      await rcPost('/api/control/test-cmd', { recording: rcF.id, op, module }, ask);
+      cmdT = 0; if (rcF) cmdFetch(rcF);
+    }
+    tileCmd = (op, name) => {
+      const c = rcCur(rcF);
+      if (op === 'retry') cmdPost('retry', name, 'Run ' + name + ' again after the current test? The earlier attempt is kept in the recording but not scored.');
+      else cmdPost('goto', name, 'Go to ' + name + '? ' + (c ? 'The current test (' + c + ') is ended now and ' : '') + name + ' runs next.');
+    };
+    async function cmdFetch(f) {
+      if (cmdBusy) return; cmdBusy = true; cmdT = Date.now();
+      try { const r = await B.ctl.api('/api/live/' + encodeURIComponent(f.id) + '/cmds'); if (r.ok && rcF && rcF.id === f.id) cmdList = Array.isArray(r.j.cmds) ? r.j.cmds : []; } catch (e) { /* offline: keep the list */ }
+      cmdBusy = false; if (rcF) paintCmds(rcF);
+    }
+    function paintCmds(f) {
+      if (!(f.file && f.file.active)) { rcCmds.hidden = true; cmdSig = ''; return; }
+      const acks = new Map();
+      for (const e of f.events) { if (e.ev === 'test_retry' || e.ev === 'test_goto' || e.ev === 'test_added') acks.set(e.id, ['accepted', 'accepted']); else if (e.ev === 'problem' && e.kind === 'cmd_refused') acks.set(e.id, ['refused', 'refused: ' + (e.reason || 'no reason given')]); }
+      const now = Date.now() / 1000; let late = false;
+      const rows = cmdList.map((c) => { const a = acks.get(c.id) || ['waiting', 'waiting for the harness']; if (a[0] === 'waiting' && now - c.t > 60) late = true;
+        return { state: a[0], text: hms(c.t) + '  ' + c.op + ' ' + c.module + (c.by && c.by !== 'user' ? ' (by ' + c.by + ')' : '') + ' - ' + a[1] }; });
+      const sig = rows.map((r) => r.text).join('\n') + '|' + late; if (sig === cmdSig) return; cmdSig = sig;
+      rcCmds.hidden = !rows.length;
+      rcCmds.replaceChildren(h('span', { class: 'rc-label' }, 'COMMANDS'), h('ul', { class: 'list' }, rows.map((r) => dat(h('li', {}, r.text), 'state', r.state))),
+        late ? h('div', { class: 'rc-hint' }, 'The harness has not answered. Harness support for run commands may not be installed yet.') : null);
+    }
     function rcCur(f) {
       let cur = null;
       for (const e of f.events) { if (e.ev === 'module_start') cur = e.module; else if (e.ev === 'module_end' && e.module === cur) cur = null; }
       return cur;
     }
     function paintRun(f) {
-      rcF = f; const live = !!(f.file && f.file.active); rcStrip.hidden = !live; if (!live) return;
+      rcF = f; const live = !!(f.file && f.file.active); rcStrip.hidden = !live; if (!live) { rcCmds.hidden = true; cmdSig = ''; return; }
       const now = Date.now();
       if (!rcInfo.busy && now - rcInfo.t > 5000) { rcInfo.busy = true; rcInfo.t = now; B.ctl.info().then((r) => { rcInfo.v = r.ok ? r.j : null; }).catch(() => { rcInfo.v = null; }).then(() => { rcInfo.busy = false; if (rcF === f) paintRun(f); }); }
-      const ok = !!(rcInfo.v && rcInfo.v.control), cur = rcCur(f), held = !!f.held;
+      const ok = !!(rcInfo.v && rcInfo.v.control), cur = rcCur(f), held = !!f.held, g = gate(f);
       rcHeld.hidden = !held; if (held) { let ht = 0; for (let i = f.events.length - 1; i >= 0; i--) if (f.events[i].ev === 'hold') { ht = f.events[i].t; break; } rcHeld.textContent = ht ? 'HELD ' + mmss(now / 1000 - ht) : 'HELD'; } rcHold.textContent = held ? 'Release' : 'Hold run';
       rcHold.title = held ? 'Let the held run continue' : 'Pause the run before its next request';
       rcEnd.textContent = f.ending ? 'ending ' + f.ending + '…' : 'End test';
       rcForce.textContent = f.force_ending ? 'force-ending ' + f.force_ending + '…' : 'Force end';
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
-      rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !cur ? 'no test is running right now' : '';
+      rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
+      rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored. Needs harness support';
+      const pend = lastM ? lastM.pend : new Set(), opts = ((rcInfo.v && rcInfo.v.tests) || []).filter((t) => !pend.has(t)), osig = opts.join(',');
+      if (rcSel.getAttribute('data-sig') !== osig) { const keep = rcSel.value; rcSel.replaceChildren(...opts.map((t) => h('option', { value: t }, t))); if (opts.includes(keep)) rcSel.value = keep; rcSel.setAttribute('data-sig', osig); }
+      rcSel.disabled = !g.ok || !opts.length; rcAddBtn.disabled = !g.ok || rcBusy || !opts.length;
+      rcAddBtn.title = !g.ok ? g.why : !opts.length ? 'every known test is already in the plan' : 'Append ' + (rcSel.value || 'the chosen test') + ' to the end of this run. Needs harness support';
+      if (cmdFor !== f.id) { cmdFor = f.id; cmdList = []; cmdT = 0; cmdSig = ''; }
+      if (Date.now() - cmdT > 2000) cmdFetch(f); else paintCmds(f);
     }
     root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', picker), h('span', { class: 'meta' }, 'polls every 2 s, following the newest active run unless you pick one')));
     const body = h('div', { class: 'pb-body' }, hero, pipe, stats, h('div', { class: 'row' }, conv, side));
@@ -283,18 +352,19 @@
     if (!REDUCED) { const t = setInterval(() => { frame = FRAMES[(FRAMES.indexOf(frame) + 1) % 4]; for (const e of root.querySelectorAll('.spin')) e.textContent = frame; }, 125); B.onLeave(() => clearInterval(t)); }
     // feed section headers (updated in place) and one-line rows of one-shot tests
     const openMods = new Set(), openRows = new Set(), secCache = new Map(), rowCache = new Map(), probCache = new Map();
-    function feedSec(name) {
-      let c = secCache.get(name); if (c) return c;
-      const nm = h('b', {}, name), pg = h('span', { class: 'fs-pg' }), tm = h('span', { class: 'fs-tm' }), st = h('span', { class: 'fs-st' });
-      const tg = h('button', { class: 'link', type: 'button', on: { click: () => { if (openMods.has(name)) openMods.delete(name); else openMods.add(name); refresh(); } } }); tg.hidden = true;
-      const el = h('div', { class: 'feed-sec' }, nm, pg, tm, st, tg); el.setAttribute('data-test', name);
+    function feedSec(key, name) {
+      let c = secCache.get(key); if (c) return c;
+      const nm = h('b', {}, name), al = h('span', { class: 'fs-at tag' }), pg = h('span', { class: 'fs-pg' }), tm = h('span', { class: 'fs-tm' }), st = h('span', { class: 'fs-st' });
+      const tg = h('button', { class: 'link', type: 'button', on: { click: () => { if (openMods.has(key)) openMods.delete(key); else openMods.add(key); refresh(); } } }); tg.hidden = true; al.hidden = true;
+      const el = h('div', { class: 'feed-sec' }, nm, al, pg, tm, st, tg); el.setAttribute('data-test', name);
       const set = (n, v) => { if (n.textContent !== v) n.textContent = v; };
-      c = { el, upd(state, prog, time, status, tog) {
+      c = { el, upd(state, prog, time, status, tog, atl) {
+        set(al, atl || ''); al.hidden = !atl;
         const cls = 'feed-sec fs-' + state; if (el.className !== cls) el.className = cls;
         set(pg, prog.trim()); set(tm, time); set(st, status || (state === 'waiting' ? 'waiting' : state === 'running' ? 'running' : ''));
         tg.hidden = tog === null; if (tog !== null) { set(tg, tog); tg.setAttribute('aria-expanded', String(/^hide/.test(tog))); }
       } };
-      secCache.set(name, c); return c;
+      secCache.set(key, c); return c;
     }
     function rowFor(m, id, sc, open) {
       const r = m.reqs.get(id), q = r.req, p = r.resp;
@@ -365,13 +435,13 @@
       const edit = h('button', { class: 'link', type: 'button', on: { click: () => { ed.hidden = !ed.hidden; } } }, '[edit]');
       const ta = h('textarea', { class: 'sys-ta', rows: '8' }); ta.setAttribute('spellcheck', 'false'); ta.value = sy.text || '';
       const cnt = h('span', { class: 'rc-hint' }), msg = h('span', { class: 'rc-msg' });
-      const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.n);
+      const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.k + (r.at > 1 ? ' (attempt ' + r.at + ')' : ''));
       const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
       let busy = false;
       const upd = () => { cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters'; go1.disabled = busy || ta.value.length > SYS_LIMIT; edit.disabled = !ctlOk(); edit.title = ctlOk() ? 'Edit this system prompt and start a new run from this turn' : 'control is not available (unlock this device or start the dashboard with control)'; };
       ta.addEventListener('input', upd);
       go1.addEventListener('click', async () => {
-        if (busy || !confirm('Start a new run from turn ' + r.n + ' of ' + mod + ' with this system prompt? The original run is not changed.')) return;
+        if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
         busy = true; upd(); msg.textContent = 'sending...';
         let out = [];
         try {
@@ -414,13 +484,15 @@
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
-        h('div', {}, h('span', { class: 'label' }, 'module'), h('b', {}, m.cur || '-')), h('div', {}, h('span', { class: 'label' }, 'now'), h('b', {}, m.label || '-'))));
+        h('div', {}, h('span', { class: 'label' }, 'module'), h('b', {}, m.cur || '-')), h('div', {}, h('span', { class: 'label' }, 'now'), h('b', {}, m.label || '-')),
+        h('div', {}, h('span', { class: 'label' }, 'tests'), h('b', {}, m.tn + ' of ' + m.tm))));
       // pipeline
       const lastId = m.order[m.order.length - 1], lastR = lastId === undefined ? null : m.reqs.get(lastId);
       const inflight = !!(active && lastR && !lastR.resp);
       const MK = { done: '[x]', running: '[>]', queued: '[ ]', error: '[!]', skipped: '[-]' };
       pipe.className = 'pipeline';
       const tl = [];
+      lastM = m; tileGate = gate(f);
       for (const x of m.mods.values()) { x.tEnd = m.t1; let t = tiles_.get(x.name); if (!t) tiles_.set(x.name, t = makeTile()); paintTile(t, x, active, now, MK, !follow); tl.push(t.el); }
       if (!tl.length) tl.push(h('span', { class: 'dim' }, 'no module list recorded'));
       if (tl.length !== pipe.children.length || tl.some((e, i) => e !== pipe.children[i])) pipe.replaceChildren(...tl);
@@ -447,19 +519,23 @@
       };
       // feed sections: one per test (header with progress, then its items); tests not started yet are listed last, dim
       const byMod = new Map();
-      for (const x of m.mods.values()) byMod.set(x.name, { x, ids: [], probs: [], scores: new Map(), nsc: 0 });
-      for (const id of m.order) { const mod = m.reqs.get(id).req.module || ''; if (!byMod.has(mod)) byMod.set(mod, { x: { name: mod, n: 0, state: 'running', t0: m.reqs.get(id).req.t }, ids: [], probs: [], scores: new Map(), nsc: 0 }); byMod.get(mod).ids.push(id); }
-      for (const e of m.scores) { const sc = byMod.get(e.module); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
-      for (const e of m.problems.concat(m.finals).sort((a, b) => (a.t || 0) - (b.t || 0))) { const sc = byMod.get(e.module); if (sc) sc.probs.push(e); }
-      const secs = [...byMod.values()], started = secs.filter((q) => q.x.t0 !== undefined).sort((a, b) => b.x.t0 - a.x.t0), waiting = secs.filter((q) => q.x.t0 === undefined);
+      for (const [k, x] of m.atts) byMod.set(k, { x, key: k, ids: [], probs: [], scores: new Map(), nsc: 0 });
+      for (const id of m.order) { const rq = m.reqs.get(id), k = rq.key; if (!byMod.has(k)) byMod.set(k, { x: { name: rq.req.module || '', attempt: rq.at, n: 0, state: 'running', t0: rq.req.t }, key: k, ids: [], probs: [], scores: new Map(), nsc: 0 }); byMod.get(k).ids.push(id); }
+      for (const e of m.scores) { const sc = byMod.get((e.module || '') + '#' + att(e)); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
+      for (const e of m.problems.concat(m.finals).sort((a, b) => (a.t || 0) - (b.t || 0))) { const sc = byMod.get(m.pkey.get(e)); if (sc) sc.probs.push(e); }
+      // modules ordered by their newest start; within a module the latest attempt first
+      const secs = [...byMod.values()], newest = new Map();
+      for (const q of secs) if (q.x.t0 !== undefined) newest.set(q.x.name, Math.max(newest.get(q.x.name) || 0, q.x.t0));
+      const started = secs.filter((q) => q.x.t0 !== undefined).sort((a, b) => (newest.get(b.x.name) - newest.get(a.x.name)) || (b.x.name < a.x.name ? 1 : b.x.name > a.x.name ? -1 : 0) || (b.x.attempt - a.x.attempt)), waiting = secs.filter((q) => q.x.t0 === undefined);
       let budgetC = MAX_CARDS + extra, budgetR = MAX_ROWS + extra, cut = false;
       for (const q of started.concat(waiting)) {
-        const x = q.x, one = ONE_SHOT.includes(x.name), ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', hs = feedSec(x.name);
+        const x = q.x, one = ONE_SHOT.includes(x.name), ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', hs = feedSec(q.key, x.name), cur_ = m.mods.get(x.name), earlier = !!(cur_ && x.attempt < cur_.attempt);
         const done = Math.max(x.n || 0, q.nsc), tot = typeof x.total === 'number' ? x.total : null;
         const secs_ = x.t0 === undefined ? null : ended && typeof x.seconds === 'number' ? x.seconds : ((active ? now : m.t1) - x.t0);
-        const hasTog = one && ended && q.ids.length > 0, collapsed = hasTog && !openMods.has(x.name);
+        const hasTog = (earlier || (one && ended)) && q.ids.length > 0, collapsed = hasTog && !openMods.has(q.key);
         hs.upd(x.t0 === undefined && x.state === 'queued' ? 'waiting' : x.state, x.t0 === undefined && !x.n ? (tot !== null ? '0 / ' + tot : '') + ' ' + (x.unit || '') : (tot !== null ? done + ' / ' + tot : String(done)) + ' ' + (x.unit || ''),
-          secs_ === null ? '' : mmss(secs_), ended ? (x.status || '') + (x.headline ? ' - ' + x.headline : '') : '', hasTog ? (collapsed ? 'show ' + q.ids.length + ' cases' : 'hide cases') : null);
+          secs_ === null ? '' : mmss(secs_), ended ? (x.status || '') + (x.headline ? ' - ' + x.headline : '') : '', hasTog ? (collapsed ? 'show ' + q.ids.length + (one ? ' cases' : ' requests') : 'hide ' + (one ? 'cases' : 'requests')) : null, earlier ? 'attempt ' + x.attempt + ' (retried, not scored)' : x.attempt > 1 ? 'attempt ' + x.attempt : '');
+        hs.el.setAttribute('data-attempt', String(x.attempt || 1));
         els.push(hs.el);
         if (collapsed) continue;
         for (const pr of q.probs.slice().reverse()) els.push(probRow(pr));
