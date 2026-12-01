@@ -126,3 +126,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,continue,continue-ui,page,sonnet,120775,46,ok,
 2026-12-01,reasoning,reasoning-view,page,sonnet,83406,30,ok,
 2026-12-01,analysis,scanplus-cut-validity,check,opus,111796,31,ok,"read-only investigation (Explore, session model)"
+2026-12-01,retry,retry-core,build,opus,218473,76,ok,
+2026-12-01,retry,retry-check,check,opus,214625,65,ok,1 high 2 medium
+2026-12-01,retry,retry-fixes,build,opus,0,0,redo,cut off when the session ended; WIP bde8f80 kept
+2026-12-01,retry,retry-fixes-2,build,opus,173738,70,ok,main session fixed two flaky self-test comparisons after merge

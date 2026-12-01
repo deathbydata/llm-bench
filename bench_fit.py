@@ -4134,6 +4134,9 @@ def selftest_fork():
             chk(totals1[1:] == [0, 0] and isinstance(totals1[0], int), f"settings: the row gains the forced-final totals, none missed: {totals1}")
             for k in [k for k in r1 if k.endswith("_final_forced")]:
                 r1.pop(k)                               # a module's count of forced finals sent (present only when it sent one)
+            for r_ in (r0, r1):
+                for k in [k for k in r_ if k.endswith("_s")]:
+                    r_.pop(k)                           # wall-clock seconds differ between two processes
             chk(r0 and r0 == r1 and r0.get("module_fps") and r0.get("config_fp"), f"settings: row and fingerprints identical to 387bb44: {sorted(k for k in set(r0) | set(r1) if r0.get(k) != r1.get(k))}")
             chk(reask1 == FINAL_REASK_DEFAULT and "final_reask" not in (st1 or {}), f"settings: the row gains final_reask 1, run_start settings nothing: {reask1} {st1}")
             chk(rs0 and rs0 == rs1 and "settings" not in rs0, f"settings: run_start identical apart from settings: {sorted(k for k in set(rs0) | set(rs1) if rs0.get(k) != rs1.get(k))}")
@@ -4520,6 +4523,7 @@ def table(cfg, ctx, guard, stamp, name, rep, store):
 os.makedirs(T, exist_ok=True)
 mp = os.path.join(T, "m.gguf")
 open(mp, "w").close()
+os.utime(mp, (1700000000, 1700000000))     # config_fp hashes the model file's mtime: the same in both processes
 b._http_once, b.RESULTS, b.RECORD, b.KEYS.source, b._module_table = stub, T, True, None, table
 b.port_in_use, b.vram_used_mib, b.free_ram_gb, b.total_ram_gb = (lambda: False), (lambda: 1000), (lambda: 10.0), (lambda: 32.0)
 b.top_ram_procs, b.vm_ram_mb = (lambda n=5: []), (lambda: None)

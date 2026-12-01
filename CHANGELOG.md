@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Run edits: a live run obeys retry, go to and add commands written by the dashboard (`results/live/<id>.cmd.jsonl`; contract in `docs/contracts/retry-test.md`). A test's fields are its last attempt; earlier attempts are kept in `<module>_attempts_log` with their status and error; edited runs carry `run_edits` and `run_edited`. Forks and the answer-tolerance tool follow the right attempt. A run that receives no command is unchanged.
 - Settings page for global parameters (`settings.json`): continuation of cut-off replies, on by default.
 - Dashboard: the Launch page and Query builder have a "Do not continue cut-off replies" tick box (`--no-continue`); the Live monitor shows continuation feed lines and a "continued" tag on continued requests (not counted as turns; no forks after one), and run rows get "continued N" and NO CONTINUE badges.
 - Continuation: a chat reply cut at the token cap is continued and joined (up to `continue_max`, default 6), on by default for every test except `gen`, `prefill` and `cap`; `--no-continue` or `settings.json` switches it off. Test fingerprints are unchanged; `config_fp` changes only when it is off. Row fields `continue`, `continuations`, `<module>_continuations`; recorder events `continue`, `continue_dropped`. Forks from a point after a continued reply are refused.
