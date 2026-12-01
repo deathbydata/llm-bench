@@ -138,7 +138,7 @@
       const tv = flagValue(args, '--tests'), noHard = tv !== '' && !tv.split(',').includes('hard');
       if (noHard && args.includes('--hard-no-canary')) cmd.value = toCmd(setFlag(args, '--hard-no-canary', false));
       hardNoCan.disabled = noHard; if (document.activeElement !== hardNoCan) hardNoCan.checked = !noHard && args.includes('--hard-no-canary');
-      const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all'), noJs = tl.length > 0 && !tl.some((t) => t === 'juiceshop' || t === 'all');
+      const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all'), noJs = tl.length > 0 && !tl.includes('juiceshop');
       if (noSp) { const a = cmdArgs(cmd.value); let b = setFlag(a, '--scanplus-no-guard', false); b = setFlag(b, '--scanplus-levels', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
       if (noJs) { const a = cmdArgs(cmd.value), b = setFlag(a, '--target', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
       const cur = cmdArgs(cmd.value);
