@@ -21,6 +21,7 @@ def free_port():
 DBG = free_port()
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
+SCR = "20251231-100000_kappa_4096"
 CONT = "20260107-100000_eta_4096"
 EVN = "20260109-100000_iota_4096"
 RSN = "20260108-100000_theta_4096"
@@ -127,6 +128,28 @@ def feed_rec(res):
     return len(ev), mid
 
 
+def scr_rec(res):
+    """hard (10 checks, all failed), agent (finished, 4/4 from the whole-row event), sast (running, 5 files, 3 requests, two scored: one pass, one 1/2)"""
+    t0 = time.time() - 6000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "kappa", "ctx": 4096, "stamp": "s7", "tests": ["hard", "agent", "sast"], "plans": {"hard": [1, "turns", False], "agent": [1, "turns", False], "sast": [5, "files", True]}}]
+    t = t0 + 1
+    ev.append({"t": t, "ev": "module_start", "module": "hard", "total": 1, "unit": "turns", "bounded": False}); t += 0.5
+    ev += turn(1, "hard", "hard turn 1", t); t += 1.6
+    ev.append({"t": t, "ev": "score", "module": "hard", "label": "hard", "checks": [{"id": f"f{i}", "name": f"f{i}", "ok": False} for i in range(10)], "detail": None}); t += 0.2
+    ev.append({"t": t, "ev": "module_end", "module": "hard", "status": "ok", "headline": "hard done", "seconds": 3.0}); t += 0.5
+    ev.append({"t": t, "ev": "module_start", "module": "agent", "total": 1, "unit": "turns", "bounded": False}); t += 0.5
+    ev += turn(2, "agent", "agent turn 1", t); t += 1.6
+    ev.append({"t": t, "ev": "module_end", "module": "agent", "status": "ok", "headline": "agent done", "seconds": 3.0}); t += 0.3
+    ev.append({"t": t, "ev": "score", "module": "agent", "label": "agent", "checks": None, "detail": {"agent_score": 4}}); t += 0.5
+    ev.append({"t": t, "ev": "module_start", "module": "sast", "total": 5, "unit": "files", "bounded": True}); t += 0.5
+    for i in (1, 2, 3):
+        ev += turn(2 + i, "sast", f"sast g{i}", t); t += 1.0
+        if i < 3:
+            ev.append({"t": t, "ev": "score", "module": "sast", "label": f"sast g{i}", "checks": [{"id": "a", "name": "a", "ok": True}] + ([{"id": "b", "name": "b", "ok": False}] if i == 2 else []), "detail": None}); t += 0.3
+    write(res, SCR, ev)
+    os.utime(os.path.join(res, "live", SCR + ".jsonl"), (t0, t0))
+
+
 def cont_rec(res):
     """alpha: turn 1 cut off and continued (a 'continue 1' request), a dropped continuation, turn 2 after the continuation, one problem"""
     t0 = time.time() - 3000
@@ -194,6 +217,7 @@ def main():
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
+    scr_rec(res)
     reason_rec(res)
     events_rec(res)
     now = time.time()
@@ -338,9 +362,9 @@ def main():
         ok(fl == ["No final answer: no_json", "Re-asking for the final answer (2)"], f"feed: final_reask and final_missed events render as feed lines: {fl}")
         ok(ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == 3, f"feed: finished one-shot test is collapsed, turn cards stay: {cards()}")
         ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)
-        rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent, e.className])")
-        ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "fail 1/2" for r in rows)
-           and any(r[0] == "gen c1" and r[1] == "pass 2/2" for r in rows), f"feed: six case rows with pass / fail marks: {rows}")
+        rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent, e.querySelector('.fr-res').className, e.className])")
+        ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "1/2" for r in rows)
+           and any(r[0] == "gen c1" and r[1] == "2/2" for r in rows) and all(r[3] == "feed-row" for r in rows), f"feed: six case rows with the result text coloured, not the row: {rows}")
         ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1 and "show" not in sec("gen")[0] and "hide 6" in sec("gen")[0] or "hide cases" in sec("gen")[0], "feed: toggle shows the rows and the problem row")
         ev("document.querySelector('.feed-row button').click()"); time.sleep(0.4)
         ok(cards() == 4, f"feed: a row expands into its card: {cards()}")
@@ -351,6 +375,32 @@ def main():
         g_ = sec("gen")
         nrows = ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length")
         ok(bool(re.search(r"[1-5] / 6 cases", g_[0])) and "5 of 6 pass" not in g_[0] and "fs-running" in g_[1] and 1 <= nrows <= 5 and "0 / 4 turns" in sec("beta")[0], f"feed: scrubbing to the middle shows the earlier progress, running test expanded: {g_} rows={nrows}")
+
+
+        # ---------------- result text, header scores, folding and the feed toggle
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3"), "score feed: page loads with three headers")
+        hdr = lambda n: ev(f"(() => {{ const e = document.querySelector('.feed-sec[data-test={n}]'); const s = e.querySelector('.fs-sc'), b = e.querySelector('.fs-pass'); return [s.hidden ? '' : s.textContent, s.className, !b.hidden]; }})()")
+        ok(hdr("hard") == ["0/10", "fs-sc sc-bad", False], f"score feed: zero is red, no badge when not full marks: {hdr('hard')}")
+        ok(hdr("agent") == ["4/4", "fs-sc sc-ok", True], f"score feed: finished at full marks is green with the PASS badge: {hdr('agent')}")
+        ok(hdr("sast") == ["1/5", "fs-sc sc-ok", False], f"score feed: a running section shows its running total, green above zero, no badge: {hdr('sast')}")
+        sr = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent, e.querySelector('.fr-res').className, getComputedStyle(e.querySelector('.fr-res')).color !== getComputedStyle(e.querySelector('.fr-lbl')).color])")
+        ok([r[:3] for r in sr] == [["sast g3", "", "fr-res good"], ["sast g2", "1/2", "fr-res bad"], ["sast g1", "pass", "fr-res good"]] and sr[1][3] and sr[2][3], f"score feed: result text per row, unscored row shows none: {sr}")
+        ok(ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').getAttribute('aria-expanded')") == "true", "score feed: fold button reports expanded")
+        ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').click()"); time.sleep(0.4)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 0 and ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').getAttribute('aria-expanded')") == "false", "score feed: folding hides the rows, header stays")
+        time.sleep(2.6)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 0, "score feed: the fold survives a poll")
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3") and ev("document.querySelectorAll('.col-main .feed-row').length") == 0, "score feed: the fold is remembered after a reload")
+        ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').click()"); time.sleep(0.4)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 3, "score feed: unfolding shows the rows again")
+        tg_ = "document.querySelector('.feed-sec[data-test=sast] .fs-feed')"
+        ok(ev(tg_ + ".textContent") == "full feed" and ev("document.querySelectorAll('.feed-sec .fs-feed').length") == 1 and ev("document.querySelector('.col-main .feed-sec').dataset.test") == "sast", "score feed: one feed button in the newest header, default minimal")
+        c0 = cards()
+        ev(tg_ + ".click()"); time.sleep(0.4)
+        ok(ev(tg_ + ".textContent") == "minimal" and ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == c0 + 3, f"score feed: full feed shows every request as a card, no rows: {cards()} vs {c0}")
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3") and ev(tg_ + ".textContent") == "minimal" and cards() == c0 + 3, "score feed: the choice is remembered after a reload")
+        ev(tg_ + ".click()"); time.sleep(0.4)
+        ok(ev(tg_ + ".textContent") == "full feed" and ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 3 and cards() == c0, "score feed: toggled back to minimal")
 
         # ---------------- an active recording that grows while the page is open
         ok(goto(base + f"/#tab=live&lf={ACT}", "/turn/.test((document.querySelector('.pb-pos') || {}).textContent || '')"), "active: page loads")
@@ -392,10 +442,10 @@ def main():
         secs = ev("[...document.querySelectorAll('.col-main .feed-sec')].map((e) => [e.dataset.test, e.dataset.attempt, e.textContent])")
         ok([x[:2] for x in secs] == [["tools", "2"], ["tools", "1"], ["gen", "1"], ["sast", "1"]] and "attempt 1 (retried, not scored)" in secs[1][2] and "show 2 cases" in secs[1][2] and "retried" not in secs[0][2],
            f"retried: latest attempt first, earlier attempt collapsed and labelled: {[(x[0], x[1], x[2][:90]) for x in secs]}")
-        rows = lambda: ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent])")
-        ok(rows() == [["tools t1", "fail 1/2"]], f"retried: the current attempt's row uses its own score: {rows()}")
+        rows = lambda: ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent])")
+        ok(rows() == [["tools t1", "1/2"]], f"retried: the current attempt's row uses its own score: {rows()}")
         ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.4)
-        ok(rows() == [["tools t1", "fail 1/2"], ["tools t2", "-"], ["tools t1", "pass 2/2"]], f"retried: the earlier attempt keeps its own score: {rows()}")
+        ok(rows() == [["tools t1", "1/2"], ["tools t2", ""], ["tools t1", "2/2"]], f"retried: the earlier attempt keeps its own score: {rows()}")
         ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()")
         ok(ev(tests_num) == "2 of 4", f"retried: progress follows the plan: {ev(tests_num)}")
         marks = ev("[...document.querySelectorAll('.pb-mark.mod')].map((e) => e.textContent)")
