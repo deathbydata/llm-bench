@@ -108,3 +108,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,lazy,lazy-pages,page,sonnet,169366,94,ok,not merged yet; check unit follows
 2026-12-01,lazy,lazy-check,check,sonnet,168339,98,ok,found Launch+Configurations page bug
 2026-12-01,detail,detail-live,page,sonnet,86287,22,ok,
+2026-12-01,retry,rec-attempt,core,opus,86333,22,ok,"on branch, awaiting independent check"
+2026-12-01,settings,settings-core,core,opus,97459,33,ok,"on branch, independent check not done"
+2026-12-01,settings,settings-page,page,sonnet,93843,23,ok,"on branch, waits for settings-core"
