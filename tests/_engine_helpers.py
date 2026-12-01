@@ -3,6 +3,29 @@ import _engine
 from _engine import bf, state
 import re
 
+# The subprocess scripts that drive a whole tree (an old commit's and this one) stub names on bench_fit.  In this tree that
+# code lives in engine/*.py and looks names up in its own module, so the scripts import bench_fit through this stand-in
+# (split_import): b.X = v is made on bench_fit and on every engine module that holds X as the same object, as
+# tests/_engine.py's setg does.  An old tree has no engine module holding these names: there it is the plain assignment.
+SPLIT_IMPORT = '''import bench_fit as _bf
+class _B:
+    __slots__ = ()
+    def __getattr__(self, k):
+        return getattr(_bf, k)
+    def __setattr__(self, k, v):
+        cur = vars(_bf).get(k, _B)
+        setattr(_bf, k, v)
+        for n, m in list(sys.modules.items()):
+            if m is not None and m is not _bf and n.startswith("engine.") and cur is not _B and vars(m).get(k, _B) is cur:
+                setattr(m, k, v)
+b = _B()
+'''
+
+def split_import(script):
+    """script with its 'import bench_fit as b' line replaced by SPLIT_IMPORT."""
+    assert script.count("import bench_fit as b\n") == 1
+    return script.replace("import bench_fit as b\n", SPLIT_IMPORT)
+
 _RBUDGET_STATE = ("RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN")
 
 def _rbudget_save():

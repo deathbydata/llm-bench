@@ -30,7 +30,7 @@ def selftest_tools_discovery():
             step = (len(body["messages"]) - 2) // 2
             seq = plan.get(ti) or [(bf.TOOL_CASES[ti - 1][1], bf.TOOL_CASES[ti - 1][2])]
             return rep(*seq[min(step, len(seq) - 1)])
-        vars(bf)["http"] = fake
+        bf.http = fake
         return bf.test_tools(), sent
     def first_ok(sent):     # (f): the first request of each case, byte for byte as sent before the follow-up change
         want = [json.dumps({"messages": [{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},

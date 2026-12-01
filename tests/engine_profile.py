@@ -257,14 +257,14 @@ def selftest_remote():
                 pass
         class BadHC:
             HTTPConnection = HTTPSConnection = BadConn
-        saved_hc = vars(bf)["http_client"]
-        vars(bf)["http_client"] = BadHC
+        saved_hc = bf.http_client
+        bf.http_client = BadHC
         try:
             bf.chat(msgs, 50); err = None
         except Exception as e:
             err = e
         finally:
-            vars(bf)["http_client"] = saved_hc
+            bf.http_client = saved_hc
         text = f"{err!r} {err} {bf.req_label(err) if err else ''}"
         chk(err is not None and "***" in str(err) and not any(fr in text for fr in frags),
             f"remote: exception text from the connection call is scrubbed: {text.replace(key, '<KEY>')!r}")

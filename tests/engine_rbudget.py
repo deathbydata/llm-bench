@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import urllib
-from _engine_helpers import _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save
+from _engine_helpers import _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
 
 _RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
 _RBUDGET_FP_SCRIPT = '''import json, os, sys
@@ -77,6 +77,7 @@ with contextlib.redirect_stdout(io.StringIO()):
 evs = [json.loads(x) for x in open(os.path.join(T, row["live_file"]), encoding="utf-8") if x.strip()]
 print(json.dumps({"sent": sent, "row": row, "events": evs, "launched": launched}, default=str))
 '''
+_RBUDGET_DEV_SCRIPT = split_import(_RBUDGET_DEV_SCRIPT)
 
 def selftest_rbudget():
     """The global thinking budget (settings.json "reasoning_budget_global"/"reasoning_budget"): settings parsing; launch args

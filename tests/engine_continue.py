@@ -282,13 +282,13 @@ def selftest_continue():
         for fails_n, want, nwarn in ((1, {"continue": False, "continue_max": 2}, 0), (5, {"continue": True, "continue_max": 6}, 1)):
             del opened[:]
             out = io.StringIO()
-            vars(bf)["open"] = flaky(fails_n)      # load_settings's open (the module global shadows the builtin)
+            vars(_engine.home_of("load_settings"))["open"] = flaky(fails_n)      # load_settings's open (the module global shadows the builtin)
             t1 = time.time()
             try:
                 with contextlib.redirect_stdout(out):
                     got = bf.load_settings(sp)
             finally:
-                vars(bf).pop("open", None)
+                vars(_engine.home_of("load_settings")).pop("open", None)
             el = time.time() - t1
             lines = [x for x in out.getvalue().splitlines() if x.strip()]
             got = {k: got[k] for k in want}
@@ -428,7 +428,7 @@ def selftest_continue():
         src = inspect.getsource(bf.config_fp)
         a, b = src.index("    if not state.CONTINUE"), src.index("    return _fp(d)")
         ns = {}
-        exec(src[:a] + src[b:], vars(bf), ns)
+        exec(src[:a] + src[b:], vars(_engine.home_of("config_fp")), ns)
         old_fp = ns["config_fp"]
         on = [bf.config_fp(cfg, e, 4096) for e in (plain, remote)]
         chk("CONTINUE" not in src[:a] + src[b:] and on == [old_fp(cfg, e, 4096) for e in (plain, remote)], "config_fp: continuation on adds no key")
@@ -477,7 +477,7 @@ def selftest_continue():
     finally:
         (state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.REC, bf._http_once, state.FORK, state.TUNE_RUN,
          bf.KEYS.module, bf.KEYS.source, state.FORCE_JSON, bf.HOLD_MAX_S, bf.HOLD_POLL_S) = saved
-        vars(bf).pop("open", None)     # (9: load_settings's open replaced for the retry check)
+        vars(_engine.home_of("load_settings")).pop("open", None)     # (9: load_settings's open replaced for the retry check)
         bf._hold_start(None)
         bf.SIG["end"].clear()
         for r in recs:

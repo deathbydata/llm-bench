@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import time
-from _engine_helpers import _overlay_deliberate, _rbudget_restore, _rbudget_save
+from _engine_helpers import _overlay_deliberate, _rbudget_restore, _rbudget_save, split_import
 
 _FORK_NORMAL_SCRIPT = r'''
 import contextlib, io, json, os, sys
@@ -39,6 +39,7 @@ cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
 mc = cfg["models"][next(iter(cfg["models"]))]
 print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
 '''
+_FORK_NORMAL_SCRIPT = split_import(_FORK_NORMAL_SCRIPT)
 
 _FORK_SETTINGS_SCRIPT = r"""
 import contextlib, io, json, os, sys
@@ -73,6 +74,7 @@ rs = json.loads(open(os.path.join(T, row["live_file"]), encoding="utf-8").readli
 rs.pop("t", None)
 print(json.dumps({"sent": sent, "row": {k: v for k, v in row.items() if k != "time"}, "run_start": rs}, default=str))
 """
+_FORK_SETTINGS_SCRIPT = split_import(_FORK_SETTINGS_SCRIPT)
 
 def selftest_fork():
     """--fork-from: a fork replays the parent's recorded replies before the fork point (continue) or around it (single),

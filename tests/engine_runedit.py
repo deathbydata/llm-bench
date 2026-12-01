@@ -8,7 +8,7 @@ import scenario_hard
 import sys
 import threading
 import time
-from _engine_helpers import _logfix_strip, _rbudget_restore, _rbudget_save
+from _engine_helpers import _logfix_strip, _rbudget_restore, _rbudget_save, split_import
 
 _RUNEDIT_BASE = "17576b1"     # develop when run edits were finished: a run with no command must match it (selftest_runedit)
 _RUNEDIT_DEV_SCRIPT = r'''
@@ -51,6 +51,7 @@ with contextlib.redirect_stdout(io.StringIO()):
 evs = [json.loads(x) for x in open(os.path.join(T, row["live_file"]), encoding="utf-8") if x.strip()]
 print(json.dumps({"sent": sent, "row": row, "events": evs}, default=str))
 '''
+_RUNEDIT_DEV_SCRIPT = split_import(_RUNEDIT_DEV_SCRIPT)
 
 def selftest_runedit():
     """Run edits (<RESULTS>/live/<id>.cmd.jsonl), from the dashboard's Live monitor: retry of the module in progress and of

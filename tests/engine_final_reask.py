@@ -264,7 +264,7 @@ def selftest_final_reask():
         src = inspect.getsource(bf.config_fp)      # the formula before the setting existed: config_fp without its final_reask lines
         a, b = src.index("    try:\n        reask ="), src.index("    return _fp(d)")
         ns = {}
-        exec(src[:a] + src[b:], vars(bf), ns)
+        exec(src[:a] + src[b:], vars(_engine.home_of("config_fp")), ns)
         old_fp = ns["config_fp"]
         remote = {"endpoint": "https://api.example.com/v1", "api_model": "m", "ctx": [4096]}
         chk("final_reask" not in src[:a] + src[b:] and old_fp(cfg, plain, 4096) == fp0 and old_fp(cfg, remote, 4096) == bf.config_fp(cfg, remote, 4096)
