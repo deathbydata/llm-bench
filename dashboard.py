@@ -106,6 +106,11 @@ WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re
 FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
+CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
+CMD_OPS = ("retry", "goto", "add")
+CMD_MAX_LINES, CMD_MAX_BYTES = 100, 65536       # per command file; further commands are refused
+CMD_ACKS = {"test_retry": "retry", "test_goto": "goto", "test_added": "add"}    # recording events that accept a command
+CMD_MIN_EXT = 15             # minutes: the least a queue item's time limit grows when the harness accepts a command
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
 RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
@@ -274,15 +279,20 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged",
               "cap_total", "cap_cases", "cap_prompts", "cap_first_fail_kinds", "cap_scoring_v",
               "final_reask", "final_forced", "final_missed", "final_unrecovered",     # forced-final run totals and the entry's setting
-              "continue", "continuations"}          # settings.json continuation: the run's setting and its total
-# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*
+              "continue", "continuations",          # settings.json continuation: the run's setting and its total
+              "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
+# per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
                               "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
                               "_continuations")
+# <module>_attempts / <module>_attempts_log: a retried module's attempt count and its earlier attempts (the plain fields are the
+# last).  Matched on the whole key, not as a suffix: scan_oos_attempts, juice_oos_attempts ... are real metrics.
+ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
 
 
 def _non_metric(k):
     return (k in NON_METRIC or (k.startswith("hard_") and k.endswith("_original")) or k.endswith("_calls_truncated") or k.endswith(NON_METRIC_MODULE_SUFFIXES)
+            or ATTEMPT_FIELD_RE.fullmatch(k) is not None
             or (k.startswith("scanplus_l") and k.rsplit("_", 1)[-1] in ("partial", "turns", "error", "final")))
 
 
@@ -313,6 +323,25 @@ def _num(v):
     if isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf")):
         return v
     return None
+
+
+def read_cmds(path):
+    """The well-formed lines of a command file (results/live/<id>.cmd.jsonl) as [{id, t, by, op, module}]; no file = []."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(4 * CMD_MAX_BYTES)
+    except FileNotFoundError:
+        return []
+    out = []
+    for ln in raw.split(b"\n"):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if (isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] and e.get("op") in CMD_OPS and isinstance(e.get("module"), str)
+                and e.get("by") in ("user", "agent") and isinstance(e.get("t"), (int, float)) and not isinstance(e.get("t"), bool)):
+            out.append({k: e[k] for k in ("id", "t", "by", "op", "module")})
+    return out
 
 
 def parse_tests(s):
@@ -362,6 +391,8 @@ def flatten_row(row, stamp, idx, fname):
             r[f"recall_{pct}"] = 1 if p["recall"] else 0
     ms = r.get("module_status") if isinstance(r.get("module_status"), dict) else None
     declared = parse_tests(r.get("tests"))
+    if isinstance(r.get("run_edits"), list):        # a module added mid-run counts as declared even if "tests" lacks it
+        declared += [x["module"] for x in r["run_edits"] if isinstance(x, dict) and x.get("op") == "add" and isinstance(x.get("module"), str)]
     inferred = infer_modules(r)
     if ms is not None:
         mods = [m for m in ms if str(ms[m]).strip().lower() == "ok"]
@@ -377,6 +408,37 @@ def flatten_row(row, stamp, idx, fname):
 
 
 KNOWN_MODULE_SET = set(MODULE_ORDER)
+
+
+# ---------------------------------------------------------------- attempts (a module retried inside one run)
+def attempt_of(e):
+    """The attempt an event belongs to: its "attempt" (1-based); absent (every recording before retries) = 1."""
+    a = e.get("attempt")
+    return a if isinstance(a, int) and not isinstance(a, bool) and a > 1 else 1
+
+
+ATTEMPT_EVS = ("module_start", "module_end", "request", "score")     # what decides a module's last attempt (not the acks)
+
+
+def last_attempts(events):
+    """({module: its last attempt}, keep(event) -> True when the event belongs to the last attempt of its module).
+    Scores, cases and statistics count the last attempt only; earlier attempts are shown, never counted.  response and
+    tool_result may lack "module": theirs is the module of their request id, with the attempt on the event itself.
+    Events of no module are kept.  A recording without "attempt" keys keeps every event."""
+    last, mod_of = {}, {}
+    for e in events:
+        ev = e.get("ev")
+        if ev == "request":
+            mod_of[e.get("id")] = e.get("module")
+        if ev in ATTEMPT_EVS and isinstance(e.get("module"), str):
+            last[e["module"]] = max(last.get(e["module"], 1), attempt_of(e))
+
+    def keep(e):
+        m = e.get("module")
+        if not isinstance(m, str) and e.get("ev") in ("response", "tool_result"):
+            m = mod_of.get(e.get("id"))
+        return not isinstance(m, str) or attempt_of(e) == last.get(m, 1)
+    return last, keep
 
 
 class Memo:
@@ -428,6 +490,8 @@ class Results:
         self._live_start = {}  # live file path -> (mtime, size, first event)
         self._trash_lock = threading.Lock()
         self._stats_cache = {}  # live file path -> (signature, per-module stats, per-request-label stats)
+        self._progress = {}     # live file path -> {"off": bytes read, "plan", "edits", "cur"} (see _live_progress)
+        self._progress_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
@@ -624,7 +688,9 @@ class Results:
                     sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
                 if module == "tools" and isinstance(r.get("live_file"), str):
                     d = self.live_events(os.path.basename(r["live_file"])[:-6], 0) if LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]) else None
-                    live = [e for e in (d or {}).get("events", []) if e.get("ev") == "score"]
+                    evs = (d or {}).get("events", [])
+                    keep = last_attempts(evs)[1]
+                    live = [e for e in evs if e.get("ev") == "score" and keep(e)]      # the last attempt of a retried module only
             except (OSError, ValueError):
                 pass
             out[r["id"]] = scores.cases(r, module, code_sets=sets, live_events=live)
@@ -727,7 +793,7 @@ class Results:
                                 os.remove(lpath[:-6] + ".hold")     # a held run's pause file goes with its recording
                             except OSError:
                                 pass
-                            for ext in (".endtest", ".kill"):     # and so do end-test and force-end requests
+                            for ext in (".endtest", ".kill", CMD_SUFFIX):     # and so do end-test, force-end and command files
                                 try:
                                     os.remove(lpath[:-6] + ext)
                                 except OSError:
@@ -855,6 +921,8 @@ class Results:
         """{"modules": {m: {seconds, turns, gen_tokens, prompt_tokens}}, "cases": {request label: {...}}} for one run.
         From its live recording when it has one (cached per file); otherwise only what the row itself stores per module
         (<module>_s, agent_turns / hard_turns / ..., hard_prompt_tokens_total).  Missing values are absent, never 0.
+        A module run more than once (retry) counts its last attempt only and adds attempts, all_turns, all_gen_tokens,
+        all_prompt_tokens, all_seconds (over every attempt); cases are the last attempt's.
         prompt_tokens is the SUM over a module's requests: a multi-turn test re-sends its conversation every turn, so
         this is tokens processed, not conversation length."""
         out = {"modules": {}, "cases": {}, "recorded": False}
@@ -866,22 +934,39 @@ class Results:
                 st = os.stat(path)
                 c = self._stats_cache.get(path)
                 if not c or c[0] != (st.st_mtime_ns, st.st_size):
-                    mods, cases, req = {}, {}, {}
-                    for e in self.live_all(fid) or []:
-                        ev = e.get("ev")
-                        if ev == "request":
-                            req[e.get("id")] = e
-                            m = mods.setdefault(e.get("module"), {"turns": 0})
-                            m["turns"] += 1
-                            cases.setdefault(e.get("label"), {"turns": 0})["turns"] += 1
-                        elif ev == "response" and e.get("id") in req:
-                            q = req[e["id"]]
-                            for tgt in (mods.setdefault(q.get("module"), {"turns": 0}), cases.setdefault(q.get("label"), {"turns": 0})):
-                                for k, src in (("gen_tokens", "gen_tokens"), ("prompt_tokens", "prompt_tokens"), ("seconds", "wall_s")):
-                                    if _num(e.get(src)) is not None and (k != "seconds" or tgt is not mods.get(q.get("module"))):
-                                        tgt[k] = round(tgt.get(k, 0) + e[src], 2)
-                        elif ev == "module_end" and _num(e.get("seconds")) is not None:
-                            mods.setdefault(e.get("module"), {"turns": 0})["seconds"] = e["seconds"]
+                    def tally(evs, every=False):
+                        """every=False: module seconds = its (last) module_end; True: summed over every module_end."""
+                        mods, cases, req = {}, {}, {}
+                        for e in evs:
+                            ev = e.get("ev")
+                            if ev == "request":
+                                req[e.get("id")] = e
+                                m = mods.setdefault(e.get("module"), {"turns": 0})
+                                m["turns"] += 1
+                                cases.setdefault(e.get("label"), {"turns": 0})["turns"] += 1
+                            elif ev == "response" and e.get("id") in req:
+                                q = req[e["id"]]
+                                for tgt in (mods.setdefault(q.get("module"), {"turns": 0}), cases.setdefault(q.get("label"), {"turns": 0})):
+                                    for k, src in (("gen_tokens", "gen_tokens"), ("prompt_tokens", "prompt_tokens"), ("seconds", "wall_s")):
+                                        if _num(e.get(src)) is not None and (k != "seconds" or tgt is not mods.get(q.get("module"))):
+                                            tgt[k] = round(tgt.get(k, 0) + e[src], 2)
+                            elif ev == "module_end" and _num(e.get("seconds")) is not None:
+                                m = mods.setdefault(e.get("module"), {"turns": 0})
+                                m["seconds"] = round(m.get("seconds", 0) + e["seconds"], 2) if every else e["seconds"]
+                        return mods, cases
+                    evs = self.live_all(fid) or []
+                    last, keep = last_attempts(evs)
+                    # a retried module counts its LAST attempt only; the totals over every attempt go under all_* keys
+                    mods, cases = tally([e for e in evs if keep(e)])
+                    if any(n > 1 for n in last.values()):
+                        every = tally(evs, every=True)[0]
+                        for m, n in last.items():
+                            if n > 1:
+                                d, a = mods.setdefault(m, {"turns": 0}), every.get(m, {})
+                                d["attempts"] = n
+                                for k in ("turns", "gen_tokens", "prompt_tokens", "seconds"):
+                                    if k in a:
+                                        d["all_" + k] = a[k]
                     c = self._stats_cache[path] = ((st.st_mtime_ns, st.st_size), mods, cases)
                 out.update(modules={k: dict(v) for k, v in c[1].items() if isinstance(k, str)}, cases=c[2], recorded=True)
             except OSError:
@@ -918,7 +1003,9 @@ class Results:
                     data = json.load(f)
                 sets = annotate_cases(data.get("sets") if isinstance(data, dict) else {})
             if module == "tools" and isinstance(r.get("live_file"), str) and LIVE_ID_RE.match(os.path.basename(r["live_file"])[:-6]):
-                live = [e for e in self.live_all(os.path.basename(r["live_file"])[:-6]) or [] if e.get("ev") == "score"]
+                evs = self.live_all(os.path.basename(r["live_file"])[:-6]) or []
+                keep = last_attempts(evs)[1]
+                live = [e for e in evs if e.get("ev") == "score" and keep(e)]      # the last attempt of a retried module only
         except (OSError, ValueError):
             pass
         return scores.cases(r, module, code_sets=sets, live_events=live)
@@ -937,6 +1024,8 @@ class Results:
             with_data += 1
             st = self.run_stats(r)["cases"]
             for i, x in enumerate(c["cases"], 1):
+                if module == "tools" and re.fullmatch(r"t\d+", x["id"]):
+                    i = int(x["id"][1:])        # the case's own number: a case missing from a recording must not shift the rest
                 a = acc.get(x["id"])
                 if a is None:
                     a = acc[x["id"]] = {"id": x["id"], "label": x["label"], "pass": 0, "partial": 0, "fail": 0, "n": 0, "_st": {k: [] for k in scores.STAT_KEYS}}
@@ -994,7 +1083,7 @@ class Results:
         return out
 
     def live_files(self):
-        return dict(self._jsonl_dir("live"))
+        return {k: v for k, v in self._jsonl_dir("live").items() if not k.endswith(CMD_SUFFIX[:-6])}    # <id>.cmd.jsonl is a command file
 
     # -- tune event files (results/tune/<stamp>_<model>_<ctx>.jsonl, written by tune.py); same id rules as live files
     def tune_files(self):
@@ -1054,7 +1143,9 @@ class Results:
         A missing prompt is rebuilt from today's test definition only when that is shown to be what the run sent: the
         run's module fingerprint equals today's, and the first case, which WAS recorded, is reproduced exactly.
         Never another case's prompt.  scores: for sast/sqli/xss requests that have a response but no score event yet
-        (the run scores a set when its module ends), the outcome computed here with the test's own scoring code."""
+        (the run scores a set when its module ends), the outcome computed here with the test's own scoring code.  A retried
+        module's last attempt stays in "scores"; its earlier attempts go to "scores_by_attempt": {"<attempt>": {label: ...}}
+        (present only when there are such entries)."""
         evs = self.live_all(fid)
         if evs is None:
             return None
@@ -1062,18 +1153,21 @@ class Results:
         reqs = [e for e in evs if e.get("ev") == "request" and isinstance(e.get("id"), int)]
         gaps = [e for e in reqs if not e.get("new_messages") and e.get("n_messages") and e.get("module") in ONESHOT_MODULES]
         resp = {e.get("id"): e for e in evs if e.get("ev") == "response"}
-        scored = {e.get("label") for e in evs if e.get("ev") == "score"}
-        pending = [e for e in reqs if e.get("module") in ("sast", "sqli", "xss") and e.get("id") in resp and e.get("label") not in scored]
+        # a retried module repeats its labels: everything is keyed on (module, attempt, label), never on the label alone
+        key = lambda e: (e.get("module") if isinstance(e.get("module"), str) else str(e.get("label")).partition(" ")[0], attempt_of(e), e.get("label"))
+        scored = {key(e) for e in evs if e.get("ev") == "score"}
+        pending = [e for e in reqs if e.get("module") in ("sast", "sqli", "xss") and e.get("id") in resp and key(e) not in scored]
         if not gaps and not pending:
             return out
+        last = last_attempts(evs)[0]
         rows, _index = self.snapshot()
         row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
         defs = test_defs()
         not_rec = f"prompt not recorded for this run (recorder bug fixed on {RECORDER_FIX})"
-        first = {}
+        first = {}      # (module, attempt) -> that attempt's first request with its prompt: the template of its later cases
         for e in reqs:
-            if e.get("new_messages") and e.get("module") not in first:
-                first[e["module"]] = e
+            if e.get("new_messages") and (e.get("module"), attempt_of(e)) not in first:
+                first[(e.get("module"), attempt_of(e))] = e
         def rebuilt(module, label):
             if defs is None:
                 return None
@@ -1084,28 +1178,30 @@ class Results:
                 return (defs["code"].get(module) or {}).get(rest)
             lst = defs.get(module) if module in ("tools", "gen") else None
             return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
-        usable = {}     # module -> reason it cannot be rebuilt ("" = it can)
-        for module in {e["module"] for e in gaps}:
-            f1 = first.get(module)
+        usable = {}     # (module, attempt) -> reason it cannot be rebuilt ("" = it can)
+        for module, att in {(e["module"], attempt_of(e)) for e in gaps}:
+            f1 = first.get((module, att))
             run_fp = (row.get("module_fps") or {}).get(module) if row else None
+            ma = (module, att)
             if module == "prefill":
-                usable[module] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
+                usable[ma] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
             elif defs is None:
-                usable[module] = not_rec + "; the test definitions could not be loaded to rebuild it"
+                usable[ma] = not_rec + "; the test definitions could not be loaded to rebuild it"
             elif run_fp is not None and run_fp != defs["fps"].get(module):
-                usable[module] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
+                usable[ma] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
             elif f1 is None:
-                usable[module] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
+                usable[ma] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
             else:
                 users = [m for m in f1["new_messages"] if isinstance(m, dict) and m.get("role") == "user"]
                 want = rebuilt(module, f1.get("label"))
                 got = users[-1].get("content") if users else None
                 same = isinstance(want, str) and isinstance(got, str) and (got == want or (users[-1].get("content_len") == len(want) and want.startswith(got)))
-                usable[module] = "" if same else not_rec + "; today's test definition does not reproduce this run's first recorded case, so it is not rebuilt"
+                usable[ma] = "" if same else not_rec + "; today's test definition does not reproduce this run's first recorded case, so it is not rebuilt"
         for e in gaps:
-            module, why = e["module"], usable.get(e["module"], not_rec)
+            module = e["module"]
+            why = usable.get((module, attempt_of(e)), not_rec)
             p = rebuilt(module, e.get("label")) if not why else None
-            f1 = first.get(module)
+            f1 = first.get((module, attempt_of(e)))
             if why or p is None or len(f1["new_messages"]) != e.get("n_messages"):
                 out["missing"][str(e["id"])] = why or not_rec
                 continue
@@ -1135,8 +1231,13 @@ class Results:
                         continue
                     finds, okp = sast_cases.parse_findings(resp[e["id"]].get("content") or "")
                     det = {"findings": finds, "parsed": okp, "score": sast_cases.score_case(c, finds)}
-                    out["scores"][e["label"]] = {"checks": recorder.case_checks(c, det), "provisional": True,
-                                                 "detail": {"file": c["file"], "variant": c["variant"], "findings": finds, "score": det["score"]}}
+                    sc = {"checks": recorder.case_checks(c, det), "provisional": True,
+                          "detail": {"file": c["file"], "variant": c["variant"], "findings": finds, "score": det["score"]}}
+                    att = attempt_of(e)
+                    if att == last.get(module, 1):
+                        out["scores"][e["label"]] = sc         # label-keyed, as always: the module's last (or only) attempt
+                    else:       # an earlier attempt of a retried module: {"<attempt>": {label: ...}}, never mixed with the last
+                        out.setdefault("scores_by_attempt", {}).setdefault(str(att), {})[e["label"]] = sc
             except Exception:
                 pass
         return out
@@ -1181,8 +1282,63 @@ class Results:
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
                          "active": (not ended) and (time.time() - lt) < LIVE_ACTIVE_S, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
                          "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
+            try:
+                pg = self._live_progress(path, size)
+            except OSError:
+                pg = None
+            if pg:      # only recordings with retry / goto / add events: older answers are unchanged
+                if pg["plan"]:
+                    rows[-1]["plan"] = dict(pg["plan"])
+                if pg["edits"]:
+                    rows[-1]["edits"] = pg["edits"]
+                if pg["cur"] and pg["cur"][1] > 1 and not ended:
+                    rows[-1]["current_attempt"] = pg["cur"][1]
+        with self._progress_lock:
+            for p in set(self._progress) - set(self.live_files().values()):
+                del self._progress[p]
         rows.sort(key=lambda r: r["last_t"], reverse=True)
         return rows
+
+    PROGRESS_MARKS = (b'"plan"', b'"test_retry"', b'"test_goto"', b'"test_added"', b'"module_start"', b'"module_end"', b'"run_end"')
+
+    def _live_progress(self, path, size):
+        """{"plan": {modules, done} of the latest plan event or None, "edits": accepted retry / goto / add acknowledgements,
+        "cur": (module, attempt) in progress or None} of a live file.  Read incrementally (a recording only grows): each
+        call scans just the complete lines appended since the last one, and parses only lines that name one of those events."""
+        with self._progress_lock:
+            c = self._progress.get(path)
+            if c is None or size < c["off"]:
+                c = self._progress[path] = {"off": 0, "plan": None, "edits": 0, "cur": None}
+            if size <= c["off"]:
+                return c
+            with open(path, "rb") as f:
+                f.seek(c["off"])
+                buf = f.read(size - c["off"])
+            end = buf.rfind(b"\n") + 1          # a partial last line waits for the next call
+            buf = buf[:end]
+            starts = set()
+            for mk in self.PROGRESS_MARKS:
+                i = buf.find(mk)
+                while i >= 0:
+                    starts.add(buf.rfind(b"\n", 0, i) + 1)
+                    i = buf.find(mk, i + len(mk))
+            for s in sorted(starts):
+                try:
+                    e = json.loads(buf[s:buf.find(b"\n", s)])
+                except ValueError:
+                    continue
+                ev = e.get("ev") if isinstance(e, dict) else None
+                if ev == "plan" and isinstance(e.get("modules"), list):
+                    c["plan"] = {"modules": [m for m in e["modules"] if isinstance(m, str)],
+                                 "done": e["done"] if isinstance(e.get("done"), int) and not isinstance(e.get("done"), bool) else 0}
+                elif ev in ("test_retry", "test_goto", "test_added"):
+                    c["edits"] += 1
+                elif ev == "module_start" and isinstance(e.get("module"), str):
+                    c["cur"] = (e["module"], attempt_of(e))
+                elif ev == "run_end" or (ev == "module_end" and c["cur"] and e.get("module") == c["cur"][0]):
+                    c["cur"] = None
+            c["off"] += end
+            return c
 
     def live_events(self, fid, start):
         path = self.live_files().get(fid)
@@ -1296,6 +1452,76 @@ class Results:
                 pass
             raise
         return 200, {"recording": fid, "module": module, "force_ending" if ext == ".kill" else "ending": True}
+
+    _cmd_lock = threading.Lock()      # one command written at a time: the caps hold and two quick commands keep their order
+    _cmd_last = [0]                   # the last command id's time part (ms), so ids stay ordered within one millisecond
+
+    def test_cmd(self, fid, op, module, by="user"):
+        """Retry / go to / add a test on the running benchmark: append one line {id, t, by, op, module} to
+        results/live/<id>.cmd.jsonl, which the harness reads (see the contract in recorder events test_retry, test_goto,
+        test_added).  Every refusal writes nothing.  Returns (http code, body); an OSError is left to the caller."""
+        import bench_fit, secrets
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
+            return 400, {"error": "recording must be a live recording id"}
+        if fid not in self.live_files():
+            return 404, {"error": "no such recording"}
+        if op not in CMD_OPS:
+            return 400, {"error": "op must be retry, goto or add"}
+        if not isinstance(module, str) or module not in bench_fit.MODULES:
+            return 400, {"error": f"module must be one of: {', '.join(bench_fit.MODULES)}"}
+        if by not in ("user", "agent"):
+            return 400, {"error": "by must be user or agent"}
+        if not any(r["id"] == fid and r["active"] for r in self.live_list()):
+            return 409, {"error": "this run has ended; nothing to change"}
+        evs = [e for e in (self.live_all(fid) or []) if isinstance(e, dict)]
+        rs = next((e for e in evs if e.get("ev") == "run_start"), None)
+        if rs is None:
+            return 409, {"error": "this recording has no run_start; only a benchmark run takes commands"}
+        if "fork" in rs:
+            return 409, {"error": "a fork replay cannot be changed"}
+        plan = next((e for e in reversed(evs) if e.get("ev") == "plan" and isinstance(e.get("modules"), list)), None)
+        if plan is not None:
+            mods = [m for m in plan["modules"] if isinstance(m, str)]
+            done = plan.get("done") if type(plan.get("done")) is int and plan["done"] >= 0 else 0
+            pending = mods[done:]
+        else:
+            tests, plans = rs.get("tests"), rs.get("plans")
+            mods = tests if isinstance(tests, list) else (list(plans) if isinstance(plans, dict) else [])
+            mods = [m for m in mods if isinstance(m, str)]
+            finished = {e.get("module") for e in evs if e.get("ev") == "module_end"}
+            pending = [m for m in mods if m not in finished]
+        started = {e.get("module") for e in evs if e.get("ev") == "module_start"}
+        if op == "retry" and module not in started and module not in mods:
+            return 409, {"error": f"{module} has not started in this run and is not in its plan"}
+        if op == "add" and module in pending:
+            return 409, {"error": f"{module} is already pending in this run"}
+        path = os.path.join(self.folder, "live", fid + CMD_SUFFIX)
+        with self._cmd_lock:
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(CMD_MAX_BYTES + 1)
+            except FileNotFoundError:
+                raw = b""
+            now = time.time()
+            ms = max(int(now * 1000), Results._cmd_last[0] + 1)
+            Results._cmd_last[0] = ms
+            cid = f"{ms:012x}{secrets.token_hex(4)}"
+            line = (json.dumps({"id": cid, "t": round(now, 3), "by": by, "op": op, "module": module}) + "\n").encode("utf-8")
+            if raw and not raw.endswith(b"\n"):     # an earlier write cut short: end that line so this command is a line of its own
+                line = b"\n" + line
+            if raw.count(b"\n") >= CMD_MAX_LINES or len(raw) + len(line) > CMD_MAX_BYTES:
+                return 409, {"error": f"this run has too many commands (at most {CMD_MAX_LINES} lines or {CMD_MAX_BYTES // 1024} KB)"}
+            with open(path, "ab") as f:        # binary: one complete line, no newline translation
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+        return 200, {"id": cid, "t": round(now, 3), "op": op, "module": module}
+
+    def live_cmds(self, fid):
+        """{"cmds": [...]} from results/live/<id>.cmd.jsonl (no file: an empty list), or None for an unknown recording."""
+        if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid) or fid not in self.live_files():
+            return None
+        return {"cmds": read_cmds(os.path.join(self.folder, "live", fid + CMD_SUFFIX))}
 
     def read_text(self, path, limit=MAX_TEXT):
         with open(path, "rb") as f:
@@ -1528,12 +1754,15 @@ class Control:
         self.grace = 15.0            # seconds between the stop request and the forced kill
         self.lock = threading.Lock()
         self.queue, self._qproc, self._real_pre = None, None, None
+        self._cw = {"item": None, "dir_mt": None, "scan_t": 0.0, "recs": {}}     # the command watcher (see _cmd_watch)
+        self._cw_lock, self._cw_logged = threading.Lock(), set()
         if queue_path and enabled:
             import runqueue
             self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
             self.queue = runqueue.RunQueue(queue_path, self._queue_spawn, validate=self.validate, busy=self.active, slot_lock=self.lock,
                                            preconditions=lambda it: self._queue_pre(it), kill=lambda h: self._queue_kill(h),
-                                           outcome=lambda it, h: self._queue_outcome(it, h))
+                                           outcome=lambda it, h: self._queue_outcome(it, h), poll=lambda h: self._queue_poll(h),
+                                           pid_alive=lambda pid, created: self._queue_alive(pid, created))
             self.queue.start()
 
     # -- run queue
@@ -1632,6 +1861,137 @@ class Control:
         if rows:
             return "failed", f"exit {rc}", False
         return "failed", f"no result file written (exit {rc})", True
+
+    # -- live run commands: the running queue item's time limit grows when the harness accepts a retry / goto / add
+    def _queue_poll(self, h):
+        """RunQueue's poll, called on every runner tick while its own child runs: the command watcher, then the exit code."""
+        self._cmd_watch()
+        return h.poll()
+
+    def _queue_alive(self, pid, created):
+        """RunQueue's pid check, called on every runner tick for an item adopted after a restart: the watcher, then the check."""
+        import runqueue
+        self._cmd_watch()
+        return runqueue.pid_alive(pid, created)
+
+    def _cmd_watch(self):
+        """Never raises and never blocks: a fault is logged once (per message) and the runner carries on."""
+        if not self._cw_lock.acquire(blocking=False):
+            return
+        try:
+            self._cmd_watch_step()
+        except Exception as e:
+            key = f"{type(e).__name__}: {e}"[:300]
+            if key not in self._cw_logged and len(self._cw_logged) < 50:
+                self._cw_logged.add(key)
+                print(f"[dashboard] command watcher: {key}", file=sys.stderr, flush=True)
+        finally:
+            self._cw_lock.release()
+
+    def _cmd_watch_step(self):
+        """Follow the recordings of the running queue item that have a command file; read only their new bytes."""
+        q, cw = self.queue, self._cw
+        it = q.running_item() if q is not None else None
+        if it is None or it.get("state") != "running":
+            cw.update(item=None, dir_mt=None, recs={})
+            return
+        if cw["item"] != it["id"]:
+            cw.update(item=it["id"], dir_mt=None, scan_t=0.0, recs={})
+        live = os.path.join(self.results, "live")
+        try:
+            mt = os.stat(live).st_mtime_ns
+        except OSError:
+            return
+        if mt != cw["dir_mt"] or time.monotonic() - cw["scan_t"] > 30:     # a new command file changes the folder
+            cw["dir_mt"], cw["scan_t"] = mt, time.monotonic()
+            started = it.get("started_t")
+            with os.scandir(live) as sc:
+                names = [e.name for e in sc if e.name.endswith(CMD_SUFFIX)]
+            for n in names:
+                fid = n[:-len(CMD_SUFFIX)]
+                if fid in cw["recs"] or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
+                    continue
+                t0 = self._run_start_t(os.path.join(live, fid + ".jsonl"))
+                if isinstance(started, (int, float)) and isinstance(t0, (int, float)) and t0 >= started - 5:   # this item's run
+                    cw["recs"][fid] = {"off": 0, "ids": {}, "skip": False}
+        for fid, st in cw["recs"].items():
+            self._cmd_follow(it, live, fid, st)
+
+    @staticmethod
+    def _run_start_t(path):
+        try:
+            with open(path, "rb") as f:
+                e = json.loads(f.readline(65536))
+        except (OSError, ValueError):
+            return None
+        return e.get("t") if isinstance(e, dict) and e.get("ev") == "run_start" and not isinstance(e.get("t"), bool) else None
+
+    def _cmd_follow(self, it, live, fid, st):
+        # the harness deletes the command file at run end: keep the ids already seen
+        st["ids"].update((c["id"], c) for c in read_cmds(os.path.join(live, fid + CMD_SUFFIX)))
+        rec = os.path.join(live, fid + ".jsonl")
+        try:
+            size = os.path.getsize(rec)
+        except OSError:
+            return
+        if size <= st["off"]:
+            return
+        with open(rec, "rb") as f:
+            f.seek(st["off"])
+            chunk = f.read(min(size - st["off"], 4 << 20))
+        if st["skip"]:                 # the rest of a line longer than one read
+            k = chunk.find(b"\n")
+            if k < 0:
+                st["off"] += len(chunk)
+                return
+            st["off"], st["skip"], chunk = st["off"] + k + 1, False, chunk[k + 1:]
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            if len(chunk) >= 4 << 20:
+                st["off"], st["skip"] = st["off"] + len(chunk), True
+            return                     # a partial last line: the harness is mid-write
+        pos = 0
+        for ln in chunk[:end].split(b"\n"):
+            if b'"test_' in ln:
+                try:
+                    e = json.loads(ln)
+                except ValueError:
+                    e = None
+                c = st["ids"].get(e["id"]) if isinstance(e, dict) and e.get("ev") in CMD_ACKS and isinstance(e.get("id"), str) else None
+                if c is not None and c["op"] == CMD_ACKS[e["ev"]]:
+                    add = self._cmd_minutes(it, e)
+                    try:
+                        self.queue.extend_running(it["id"], add, f"{c['op']} {c['module']} accepted by the run (+{add} min)", c["id"])
+                    except OSError:
+                        st["off"] += pos           # not saved: this line is read again on the next tick
+                        raise
+                    except ValueError as ex:       # no longer the running item, or being stopped: nothing to extend
+                        print(f"[dashboard] command watcher: {c['id']} not extended: {ex}", file=sys.stderr, flush=True)
+            pos += len(ln) + 1
+        st["off"] += end + 1
+
+    def _cmd_minutes(self, it, e):
+        """retry / goto: 1.5 x the module's last attempt, at least 15 min.  add: the item's original limit (before any
+        extension) divided by the number of modules in its --tests, at least 15 min."""
+        import bench_fit, math
+        if e.get("ev") == "test_added":
+            exts = it.get("limit_extensions") or []
+            orig = it["time_limit_min"] - sum(x["min"] for x in exts if type(x.get("min")) is int)
+            args, raw = list(it.get("args") or []), None
+            for i, a in enumerate(args):
+                if a == "--tests" and i + 1 < len(args):
+                    raw = args[i + 1]
+                elif a.startswith("--tests="):
+                    raw = a.split("=", 1)[1]
+            try:
+                n = len(bench_fit.select_modules(raw))
+            except Exception:
+                n = len(parse_tests(raw))
+            return min(1440, max(CMD_MIN_EXT, orig // max(1, n)))
+        p = e.get("prev_s")
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p < 1e9:
+            return CMD_MIN_EXT
+        return min(1440, max(CMD_MIN_EXT, math.ceil(1.5 * p / 60)))
 
     def queue_op(self, op, body):
         """One POST /api/control/queue/<op>.  Returns (http code, json); ValueError(message) -> 400."""
@@ -3005,6 +3365,12 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if len(parts) == 4 and parts[:2] == ["api", "live"] and parts[3] == "cmds":
+                try:
+                    d = results.live_cmds(parts[2])
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if len(parts) == 3 and parts[:2] == ["api", "live"]:
                 try:
                     start = max(0, int(urllib.parse.parse_qs(parsed.query).get("from", ["0"])[0]))
@@ -3123,7 +3489,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._session(path)
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
-                            "/api/control/end-test", "/api/control/force-end", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
+                            "/api/control/end-test", "/api/control/force-end", "/api/control/test-cmd", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
                             *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE):
                 self.close_connection = True
                 return self._deny()
@@ -3179,6 +3545,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = results.end_test(body.get("recording"), body.get("module"), ".kill" if kill else ".endtest")
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
+                return self._json(out, code)
+            if path == "/api/control/test-cmd":
+                if set(body) - {"recording", "op", "module"}:
+                    return self._json({"error": "unknown field (only recording, op and module are accepted)"}, 400)
+                try:
+                    code, out = results.test_cmd(body.get("recording"), body.get("op"), body.get("module"))
+                except OSError as e:
+                    code, out = 500, {"error": f"could not write the command file: {e}"}
                 return self._json(out, code)
             if path == SETTINGS_SAVE:
                 try:
@@ -4306,12 +4680,12 @@ def selftest_hold(ok):
         # deleting a run to the trash removes its recording's .hold, .endtest and .kill files
         with open(os.path.join(res, "20260101-100000.json"), "w", encoding="utf-8") as f:
             json.dump({"meta": {}, "rows": [{"time": "2026-01-01T10:00:00", "model": "m", "ctx": 4096, "error": "", "live_file": "live/old.jsonl"}]}, f)
-        for ext in (".hold", ".endtest", ".kill"):
+        for ext in (".hold", ".endtest", ".kill", CMD_SUFFIX):
             with open(os.path.join(live, "old" + ext), "w", encoding="utf-8") as f:
                 f.write(json.dumps({"t": now, "by": "dashboard", "module": "gamma"}) + "\n")
         c, r = req(b, "/api/control/delete-runs", {"ids": ["20260101-100000-0"]}, ctl.token)
         ok(c == 200 and r.get("removed") == ["20260101-100000-0"] and sorted(os.listdir(live)) == ["act.endtest", "act.jsonl", "act.kill"],
-           f"trash: deleting a run removes its recording's .hold, .endtest and .kill files ({c} {r} {os.listdir(live)})")
+           f"trash: deleting a run removes its recording's .hold, .endtest, .kill and .cmd.jsonl files ({c} {r} {os.listdir(live)})")
         # Windows sharing race: the benchmark reads .kill / .endtest while the dashboard replaces them; a PermissionError is retried
         real_replace, real_remove = os.replace, os.remove
 
@@ -4396,6 +4770,236 @@ def selftest_hold(ok):
             c, r = fn(fid, "hard")
             ok(c == 400 and "live recording id" in r["error"], f"reserved id: end-test/force-end {fid} -> 400 ({c} {r})")
     finally:
+        for s in servers:
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_testcmd(ok):
+    """Live run commands: POST /api/control/test-cmd appends to results/live/<id>.cmd.jsonl (gating, every refusal writes
+    nothing, caps), GET /api/live/<id>/cmds, and the watcher that extends the running queue item's time limit on an ack."""
+    import tempfile, urllib.request, urllib.error, shutil, types, runqueue
+    tmp = tempfile.mkdtemp(prefix="dash-testcmd-")
+    res = os.path.join(tmp, "res")
+    live = os.path.join(res, "live")
+    os.makedirs(live)
+    now = time.time()
+
+    def rec(name, evs):
+        with open(os.path.join(live, name + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in evs))
+    rs = {"ev": "run_start", "t": now - 50, "tests": ["gen", "tools", "agent"], "plans": {"tools": {}}}
+    rec("act", [rs, {"ev": "module_start", "t": now - 40, "module": "gen"}, {"ev": "module_end", "t": now - 30, "module": "gen"},
+                {"ev": "module_start", "t": now - 20, "module": "tools"}, {"ev": "request", "t": now}])
+    rec("old", [rs, {"ev": "run_end", "t": now - 40, "status": "ok"}])
+    rec("frk", [dict(rs, fork={"parent": "x"}), {"ev": "request", "t": now}])
+    rec("nors", [{"ev": "request", "t": now}])
+    rec("pl", [dict(rs, tests=["gen", "tools"]), {"ev": "module_start", "t": now - 9, "module": "gen"}, {"ev": "module_end", "t": now - 8, "module": "gen"},
+               {"ev": "plan", "t": now - 7, "modules": ["gen", "tools", "gen", "hard"], "done": 2, "reason": "retry", "id": "p1"}, {"ev": "request", "t": now}])
+    rec("cap", [rs, {"ev": "request", "t": now}])
+    rec("big", [rs, {"ev": "request", "t": now}])
+    ctl, ro = Control(res, True), Control(res, False)
+    servers = [make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1")]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    b, bro, bl = (f"http://127.0.0.1:{s.server_address[1]}" for s in servers)
+    TC = "/api/control/test-cmd"
+
+    def req(base, path, body=None, token=None, headers=None):
+        h = {"Content-Type": "application/json", **({"X-Bench-Token": token} if token else {}), **(headers or {})}
+        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=h, method="GET" if data is None else "POST"), timeout=30) as resp:
+                    return resp.status, json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    def tc(fid, op="retry", module="gen", **extra):
+        return req(b, TC, {"recording": fid, "op": op, "module": module, **extra}, ctl.token)
+
+    def tree():
+        out = {}
+        for r, ds, fs in os.walk(tmp):
+            for n in fs:
+                with open(os.path.join(r, n), "rb") as f:
+                    out[os.path.relpath(os.path.join(r, n), tmp)] = f.read()
+        return out
+
+    def cmdlines(fid):
+        try:
+            with open(os.path.join(live, fid + CMD_SUFFIX), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+    rq = None
+    try:
+        # gating: exactly as end-test (same route list, token, --control, Host/Origin, LAN rule)
+        before = tree()
+        g = (req(b, TC, b"")[0], req(b, TC, b"", "wrong")[0], req(bro, TC, b"", ro.token)[0])
+        ok(g == (403, 403, 403), f"test-cmd: without a token, with a wrong token, or without --control -> 403 {g}")
+        ok(req(b, TC)[0] in (404, 405), "test-cmd: via GET is refused")
+        c, r = req(b, TC, {"recording": "act", "op": "retry", "module": "gen"}, ctl.token, {"Origin": "http://evil.example"})
+        ok(c == 403 and r == {"error": "foreign origin"}, f"test-cmd: a foreign Origin -> 403 ({c} {r})")
+        for client, why in (("192.168.0.50", "a locked LAN client (no login session)"), ("8.8.8.8", "a public address")):
+            servers[2]._test_client = client
+            c, r = req(bl, TC, {"recording": "act", "op": "retry", "module": "gen"}, ctl.token)
+            servers[2]._test_client = None
+            ok(c == 403, f"test-cmd: from {why} -> 403 ({c} {r})")
+        # validation: each refusal is a clear 400 / 404 / 409 and writes nothing
+        for fid, want in (("..", 400), ("a/b", 400), (5, 400), ("CON", 400), ("a" * 300, 400), ("nope", 404), ("act.cmd", 404), ("act\n", 400)):
+            c, r = tc(fid)
+            ok(c == want and "error" in r, f"test-cmd: recording {fid!r:.20} -> {want} ({c} {r})")
+        for op, module, want, frag in (("skip", "gen", 400, "op must be"), (None, "gen", 400, "op must be"), ("retry", "nope", 400, "module must be one of"),
+                                       ("retry", 5, 400, "module must be one of"), ("add", "perf", 400, "module must be one of"),
+                                       ("retry", "juiceshop", 409, "has not started"), ("add", "tools", 409, "already pending"),
+                                       ("add", "agent", 409, "already pending")):
+            c, r = tc("act", op, module)
+            ok(c == want and frag in (r or {}).get("error", ""), f"test-cmd: {op} {module} -> {want} ({c} {r})")
+        c, r = tc("act", extra=1)
+        ok(c == 400 and "unknown field" in r["error"], f"test-cmd: an extra body field -> 400 ({c} {r})")
+        for fid, frag in (("old", "has ended"), ("frk", "fork"), ("nors", "run_start")):
+            c, r = tc(fid)
+            ok(c == 409 and frag in r["error"], f"test-cmd: {fid} -> 409 ({c} {r})")
+        c, r = tc("pl", "add", "gen")
+        c2, r2 = tc("pl", "retry", "sast")
+        ok((c, c2) == (409, 409) and "pending" in r["error"] and "plan" in r2["error"], f"test-cmd: the latest plan event decides pending and plan ({c} {r} {c2} {r2})")
+        ok(tree() == before, "test-cmd: the refused requests wrote nothing anywhere")
+        # accepted: one complete line per command, in order
+        c, r = tc("act", "retry", "gen")
+        raw = cmdlines("act") or b""
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            line = None
+        ok(c == 200 and set(r) == {"id", "t", "op", "module"} and (r["op"], r["module"]) == ("retry", "gen") and isinstance(r["id"], str) and isinstance(r["t"], float),
+           f"test-cmd: retry gen -> 200 {{id, t, op, module}} ({c} {r})")
+        ok(raw.endswith(b"\n") and raw.count(b"\n") == 1 and isinstance(line, dict) and line == {"id": r["id"], "t": r["t"], "by": "user", "op": "retry", "module": "gen"},
+           f"test-cmd: exactly one line {{id, t, by, op, module}} ({raw!r})")
+        c1, r1 = tc("act", "goto", "agent")
+        c2, r2 = tc("act", "add", "hard")
+        lines = [json.loads(x) for x in (cmdlines("act") or b"").splitlines()]
+        ok((c1, c2) == (200, 200) and [(x["op"], x["module"]) for x in lines] == [("retry", "gen"), ("goto", "agent"), ("add", "hard")]
+           and [x["id"] for x in lines] == [r["id"], r1["id"], r2["id"]] and r["id"] < r1["id"] < r2["id"] and len({x["id"] for x in lines}) == 3,
+           f"test-cmd: two quick commands give two more lines, in order, with ordered unique ids ({c1} {c2} {lines})")
+        c, r3 = tc("pl", "retry", "hard")
+        c4, r4 = tc("pl", "add", "tools")
+        ok((c, c4) == (200, 200), f"test-cmd: retry of a planned module and add of a finished one are accepted ({c} {r3} {c4} {r4})")
+        ok(sorted(r["id"] for r in req(b, "/api/live")[1]["files"]) == ["act", "big", "cap", "frk", "nors", "old", "pl"], "test-cmd: a command file is not listed as a recording")
+        # caps: 100 lines or 64 KB, then refused with nothing written
+        with open(os.path.join(live, "cap" + CMD_SUFFIX), "wb") as f:
+            f.write(b"".join(json.dumps({"id": f"x{i}", "t": now, "by": "user", "op": "goto", "module": "gen"}).encode() + b"\n" for i in range(CMD_MAX_LINES)))
+        with open(os.path.join(live, "big" + CMD_SUFFIX), "wb") as f:
+            f.write(b"x" * (CMD_MAX_BYTES - 20) + b"\n")
+        before = tree()
+        c, r = tc("cap")
+        c2, r2 = tc("big")
+        ok((c, c2) == (409, 409) and "too many commands" in r["error"] and "too many commands" in r2["error"] and tree() == before,
+           f"test-cmd: over 100 lines or 64 KB -> 409, nothing written ({c} {r} {c2} {r2})")
+        # GET /api/live/<id>/cmds
+        c, r = req(b, "/api/live/act/cmds")
+        ok(c == 200 and r == {"cmds": lines}, f"cmds: the command file's lines ({c} {r})")
+        c, r = req(b, "/api/live/old/cmds")
+        ok(c == 200 and r == {"cmds": []}, f"cmds: no file -> an empty list ({c} {r})")
+        with open(os.path.join(live, "nors" + CMD_SUFFIX), "wb") as f:
+            f.write(b'not json\n[1]\n{"id": "a1", "t": 1.5, "by": "user", "op": "goto", "module": "gen", "x": 1}\n{"id": "a2", "op": "jump"}\n{"id": "a3", "t": 2, "by"')
+        c, r = req(b, "/api/live/nors/cmds")
+        ok(c == 200 and r == {"cmds": [{"id": "a1", "t": 1.5, "by": "user", "op": "goto", "module": "gen"}]}, f"cmds: malformed lines are skipped ({c} {r})")
+        got = [req(b, p)[0] for p in ("/api/live/nope/cmds", "/api/live/act.cmd/cmds", "/api/live/..%2Fx/cmds", "/api/live/CON/cmds")]
+        ok(got == [404, 404, 404, 404], f"cmds: unknown, command-file or bad ids -> 404 ({got})")
+        with open(os.path.join(live, "pl" + CMD_SUFFIX), "ab") as f:      # an earlier write cut short (disk full, crash)
+            f.write(b'{"id": "cut", "t": 1, "by": "us')
+        c, r5 = tc("pl", "goto", "gen")
+        got = read_cmds(os.path.join(live, "pl" + CMD_SUFFIX))
+        ok(c == 200 and [x["id"] for x in got] == [r3["id"], r4["id"], r5["id"]] and cmdlines("pl").endswith(b"\n"),
+           f"test-cmd: after a line cut short, the next command is still a whole line of its own ({c} {got})")
+
+        # the watcher: a real RunQueue with a fake child; its poll runs the watcher on every tick
+        wres = os.path.join(tmp, "wres")
+        wlive = os.path.join(wres, "live")
+        os.makedirs(wlive)
+        wctl = Control(wres, False)
+        rq = runqueue.RunQueue(os.path.join(tmp, "q", "q.json"), lambda item: types.SimpleNamespace(poll=lambda: None, pid=None, call_id=None, argv=None),
+                               preconditions=lambda it: [], poll=lambda h: wctl._queue_poll(h), sleep=lambda x: None)
+        wctl.queue = rq
+        rq.resume()
+        iid = rq.add({"args": ["--models", "m", "--tests", "gen,tools,agent"], "time_limit_min": 90})["added"]
+        rq.tick()
+        st0 = rq.running_item()
+        wr = Results(wres)
+        rp = os.path.join(wlive, "run.jsonl")
+        evs = [{"ev": "run_start", "t": time.time(), "tests": ["gen", "tools", "agent"]}, {"ev": "module_start", "t": time.time(), "module": "gen"},
+               {"ev": "request", "t": time.time()}]
+        with open(rp, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in evs))
+        with open(os.path.join(wlive, "prev.jsonl"), "w", encoding="utf-8") as f:       # an earlier run's recording with its own ack
+            f.write(json.dumps({"ev": "run_start", "t": st0["started_t"] - 100}) + "\n" + json.dumps({"ev": "test_retry", "id": "p1", "prev_s": 6000}) + "\n")
+        with open(os.path.join(wlive, "prev" + CMD_SUFFIX), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "p1", "t": now, "by": "user", "op": "retry", "module": "gen"}) + "\n")
+
+        def ack(**e):
+            with open(rp, "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(e, t=time.time())) + "\n")
+
+        def lim():
+            x = rq.running_item()
+            return x["time_limit_min"], [(e["id"], e["min"]) for e in x["limit_extensions"]]
+        c1, k1 = wr.test_cmd("run", "retry", "gen")
+        ack(ev="test_retry", id=k1["id"], module="gen", attempt=2, prev_s=1200)
+        dl = rq._deadline
+        rq.tick()
+        ok(st0["id"] == iid and c1 == 200 and lim() == (120, [(k1["id"], 30)]) and rq._deadline == dl + 30 * 60,
+           f"watcher: test_retry with prev_s 1200 extends the item by 30 min ({lim()})")
+        ok(wctl._cw["recs"].get("run", {}).get("off") == os.path.getsize(rp) and "prev" not in wctl._cw["recs"],
+           f"watcher: reads the recording up to its end; an earlier run's recording is not followed ({wctl._cw['recs']})")
+        rq.tick()
+        ok(lim() == (120, [(k1["id"], 30)]), f"watcher: a second tick does nothing ({lim()})")
+        ack(ev="test_goto", id="unknown-id", module="gen", attempt=2, prev_s=99999)
+        rq.tick()
+        ok(lim() == (120, [(k1["id"], 30)]), f"watcher: an ack with an id this dashboard did not write does nothing ({lim()})")
+        c2, k2 = wr.test_cmd("run", "goto", "agent")
+        with open(rp, "a", encoding="utf-8") as f:      # a refusal, then an ack written in two pieces (the harness mid-write)
+            f.write(json.dumps({"ev": "problem", "t": time.time(), "kind": "cmd_refused", "id": k2["id"], "op": "goto", "module": "agent", "reason": "x"}) + "\n")
+            f.write('{"ev": "test_added", "id": "')
+        rq.tick()
+        ok(lim() == (120, [(k1["id"], 30)]), f"watcher: a refusal extends nothing ({lim()})")
+        c3, k3 = wr.test_cmd("run", "add", "hard")
+        with open(rp, "a", encoding="utf-8") as f:
+            f.write(k3["id"] + '", "module": "hard"}\n')
+        rq.tick()
+        ok(c3 == 200 and lim() == (150, [(k1["id"], 30), (k3["id"], 30)]), f"watcher: test_added uses original limit 90 // 3 modules = 30 min ({lim()})")
+        c4, k4 = wr.test_cmd("run", "retry", "gen")
+        ack(ev="test_retry", id=k4["id"], module="gen", attempt=3)
+        rq.tick()
+        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]), f"watcher: no prev_s -> 15 min ({lim()})")
+        # a dashboard restart: a new watcher with no memory reads the recording from the start and extends nothing again
+        wctl2 = Control(wres, False)
+        wctl2.queue = rq
+        rq._poll = lambda h: wctl2._queue_poll(h)
+        rq.tick()
+        rq.tick()
+        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]) and "run" in wctl2._cw["recs"],
+           f"watcher: after a simulated restart nothing is extended twice ({lim()})")
+        # a fault in the watcher is logged once and never stops the runner
+        def boom():
+            raise RuntimeError("watcher fault")
+        wctl2._cmd_watch_step = boom
+        r1, r2 = rq.tick(), rq.tick()
+        ok(r1 and r2 and rq.running_item()["state"] == "running" and rq.state()["last_error"] is None and len(wctl2._cw_logged) == 1,
+           f"watcher: an exception is logged once and the runner carries on ({rq.state()['last_error']} {wctl2._cw_logged})")
+        ok(Control(wres, False)._cmd_watch() is None, "watcher: with no queue (a manual launch has no limit) it does nothing")
+    finally:
+        if rq is not None:
+            rq.close()
         for s in servers:
             s.shutdown(); s.server_close()
         for c in (ctl, ro):
@@ -5762,6 +6366,157 @@ def selftest_fill(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_attempts(ok):
+    """Retried and added modules: every reader counts a module's last attempt only, shows the earlier ones, and answers
+    exactly as before for recordings without attempts (literals captured from the code before attempts existed)."""
+    import tempfile, shutil
+    import scores
+    defs = test_defs()
+    tmp = tempfile.mkdtemp(prefix="dash-attempts-")
+    try:
+        os.makedirs(os.path.join(tmp, "live"))
+
+        def write(name, evs, mode="wb"):
+            with open(os.path.join(tmp, "live", name + ".jsonl"), mode) as f:
+                f.write("".join(json.dumps(e) + "\n" for e in evs).encode("utf-8"))
+        # an old-style recording: no "attempt", no plan
+        ev = [{"t": 100, "ev": "run_start", "v": 1, "model": "old", "ctx": 4096, "tests": ["tools", "hard"]},
+              {"t": 101, "ev": "module_start", "module": "tools", "total": 3}]
+        for k in (1, 2, 3):
+            ev += [{"t": 101 + k, "ev": "request", "id": k, "module": "tools", "label": f"tools {k}", "n_messages": 2, "new_messages": [{"role": "user", "content": f"q{k}"}]},
+                   {"t": 101.5 + k, "ev": "response", "id": k, "content": "x", "gen_tokens": 10 * k, "prompt_tokens": 100, "wall_s": 0.5 * k},
+                   {"t": 101.6 + k, "ev": "score", "module": "tools", "label": f"tools {k}", "checks": [{"id": "c", "name": "made a tool call", "ok": k != 2}]}]
+        ev += [{"t": 106, "ev": "module_end", "module": "tools", "seconds": 4.5}, {"t": 107, "ev": "module_start", "module": "hard"},
+               {"t": 108, "ev": "request", "id": 4, "module": "hard", "label": "hard turn 1", "n_messages": 2, "new_messages": [{"role": "user", "content": "go"}]},
+               {"t": 109, "ev": "response", "id": 4, "content": "y", "gen_tokens": 7, "prompt_tokens": 50, "wall_s": 1.25},
+               {"t": 109.5, "ev": "tool_result", "id": 4, "content": "r"}, {"t": 110, "ev": "module_end", "module": "hard", "seconds": 3},
+               {"t": 111, "ev": "run_end", "status": "ok"}]
+        write("20260201-090000_old_4096", ev)
+        # tools run twice (attempt 2 scores differently), hard once, sast added mid-run and retried (attempt 2 in progress)
+        sids = list(defs["code"]["sast"])[:2] if defs else ["s01", "s02"]
+        ev, rid = [{"t": 1, "ev": "run_start", "v": 1, "model": "retry", "ctx": 4096, "tests": ["tools", "hard"]}], [0]
+
+        def turn(module, label, att, gen, passed=None):
+            rid[0] += 1
+            a = {"attempt": att} if att > 1 else {}
+            out = [dict({"t": 2, "ev": "request", "id": rid[0], "module": module, "label": label, "n_messages": 2, "new_messages": [{"role": "user", "content": label}]}, **a),
+                   dict({"t": 3, "ev": "response", "id": rid[0], "content": '{"findings": []}', "gen_tokens": gen, "prompt_tokens": 10 * gen, "wall_s": 1.0}, **a)]
+            if passed is not None:
+                out.append(dict({"t": 4, "ev": "score", "module": module, "label": label, "checks": [{"id": "c", "name": "made a tool call", "ok": passed}]}, **a))
+            return out
+        ev.append({"t": 2, "ev": "module_start", "module": "tools", "total": 3})
+        for k in (1, 2, 3):
+            ev += turn("tools", f"tools {k}", 1, 10, True)
+        ev += [{"t": 5, "ev": "module_end", "module": "tools", "seconds": 5},
+               {"t": 5, "ev": "test_retry", "id": "c1", "module": "tools", "attempt": 2, "prev_s": 5},
+               {"t": 5, "ev": "plan", "modules": ["tools", "tools", "hard"], "done": 1, "reason": "retry", "id": "c1"},
+               {"t": 6, "ev": "module_start", "module": "tools", "total": 3, "attempt": 2}]
+        for k in (1, 2, 3):
+            ev += turn("tools", f"tools {k}", 2, 20, k != 2)
+        ev += [{"t": 7, "ev": "module_end", "module": "tools", "seconds": 7, "attempt": 2}, {"t": 8, "ev": "module_start", "module": "hard"}]
+        ev += turn("hard", "hard turn 1", 1, 5)
+        ev += [{"t": 9, "ev": "module_end", "module": "hard", "seconds": 3},
+               {"t": 9, "ev": "test_added", "id": "c2", "module": "sast"},
+               {"t": 9, "ev": "plan", "modules": ["tools", "tools", "hard", "sast"], "done": 3, "reason": "add", "id": "c2"},
+               {"t": 10, "ev": "module_start", "module": "sast"}]
+        for cid in sids:
+            ev += turn("sast", f"sast {cid}", 1, 30)        # answered, never scored: the retry cut the attempt
+        ev += [{"t": 11, "ev": "module_end", "module": "sast", "seconds": 4},
+               {"t": 11, "ev": "test_retry", "id": "c3", "module": "sast", "attempt": 2, "prev_s": 4},
+               {"t": 11, "ev": "problem", "kind": "cmd_refused", "id": "c4", "op": "add", "module": "sast", "reason": "pending"},
+               {"t": 11, "ev": "plan", "modules": ["tools", "tools", "hard", "sast", "sast"], "done": 3, "reason": "retry", "id": "c3"},
+               {"t": 12, "ev": "module_start", "module": "sast", "attempt": 2}]
+        for cid in sids:
+            ev += turn("sast", f"sast {cid}", 2, 30)
+        write("20260201-100000_retry_4096", ev)
+        base = {"ctx": 4096, "error": ""}
+        old = dict(base, time="2026-02-01T09:00:00", model="old", tests="tools,hard", module_status={"tools": "ok", "hard": "ok"}, tools_ok=2, tools_total=3,
+                   hard_score=5, live_file="live/20260201-090000_old_4096.jsonl")
+        edits = [{"t": 5, "op": "retry", "module": "tools", "id": "c1", "by": "user"}, {"t": 9, "op": "add", "module": "sast", "id": "c2", "by": "agent"}]
+        rt = dict(base, time="2026-02-01T10:00:00", model="retry", tests="tools,hard", tools_ok=2, tools_total=3, hard_score=4, sast_tp=1, sast_f1=0.5,
+                  tools_attempts=2, tools_attempts_log=[{"attempt": 1, "ended": "retry", "tools_ok": 3, "s": 5}], run_edits=edits, run_edited=True,
+                  live_file="live/20260201-100000_retry_4096.jsonl")
+        rt2 = dict(rt, time="2026-02-01T11:00:00", model="retry2", tests="tools,hard,sast", module_status={"tools": "ok", "hard": "ok", "sast": "ok"})
+        rt2.pop("live_file")
+        json.dump({"meta": {}, "rows": [old]}, open(os.path.join(tmp, "20260201-090000.json"), "w"))
+        json.dump({"meta": {}, "rows": [rt, rt2]}, open(os.path.join(tmp, "20260201-100000.json"), "w"))
+        R = Results(tmp)
+        rows, index = R.snapshot()
+        by = {r["model"]: r for r in rows}
+        # ---- the old-style recording answers exactly as before
+        ok(by["old"]["modules"] == ["tools", "hard"] and R.run_stats(by["old"]) == {
+            'modules': {'tools': {'turns': 3, 'gen_tokens': 60, 'prompt_tokens': 300, 'seconds': 4.5}, 'hard': {'turns': 1, 'gen_tokens': 7, 'prompt_tokens': 50, 'seconds': 3}},
+            'cases': {'tools 1': {'turns': 1, 'gen_tokens': 10, 'prompt_tokens': 100, 'seconds': 0.5}, 'tools 2': {'turns': 1, 'gen_tokens': 20, 'prompt_tokens': 100, 'seconds': 1.0},
+                      'tools 3': {'turns': 1, 'gen_tokens': 30, 'prompt_tokens': 100, 'seconds': 1.5}, 'hard turn 1': {'turns': 1, 'gen_tokens': 7, 'prompt_tokens': 50, 'seconds': 1.25}},
+            'recorded': True}, "attempts: an old-style recording's run_stats is exactly the previous answer")
+        c = R._cases_of(by["old"], "tools", index)
+        ok([(x["id"], x["outcome"], x["detail"]) for x in c["cases"]] == [('t01', 'pass', ''), ('t02', 'fail', 'failed: made a tool call'), ('t03', 'pass', '')]
+           and [(x["id"], x["outcome"]) for x in R.cases_for({by["old"]["id"]}, "tools")[by["old"]["id"]]["cases"]] == [('t01', 'pass'), ('t02', 'fail'), ('t03', 'pass')]
+           and [(x["id"], x["pass"], x["fail"], x["n"], x["stats"]["gen_tokens"]) for x in R.config_cases([by["old"]], index, "tools")["cases"]] == [
+               ('t01', 1, 0, 1, {'mean': 10.0, 'min': 10, 'max': 10, 'n': 1}), ('t02', 0, 1, 1, {'mean': 20.0, 'min': 20, 'max': 20, 'n': 1}), ('t03', 1, 0, 1, {'mean': 30.0, 'min': 30, 'max': 30, 'n': 1})],
+           "attempts: an old-style recording's cases, /api/cases and config cases are exactly the previous answers")
+        ll = {x["id"]: x for x in R.live_list()}
+        lo = {k: v for k, v in ll["20260201-090000_old_4096"].items() if k not in ("active", "run_start", "size")}
+        ok(lo == {'id': '20260201-090000_old_4096', 'last_t': 111, 'ended': True, 'end_status': 'ok', 'held': False, 'ending': None, 'force_ending': None}
+           and R.live_fill("20260201-090000_old_4096") == {'prompts': {}, 'missing': {}, 'scores': {}, 'recorder_fix': RECORDER_FIX},
+           f"attempts: an old-style recording's live list entry and fill are exactly the previous answers ({sorted(lo)})")
+        # ---- the retried run: last attempt counted, every attempt shown
+        st = R.run_stats(by["retry"])
+        ok(st["modules"]["tools"] == {"turns": 3, "gen_tokens": 60, "prompt_tokens": 600, "seconds": 7, "attempts": 2, "all_turns": 6, "all_gen_tokens": 90,
+                                      "all_prompt_tokens": 900, "all_seconds": 12}
+           and st["modules"]["hard"] == {"turns": 1, "gen_tokens": 5, "prompt_tokens": 50, "seconds": 3}
+           and st["modules"]["sast"] == {"turns": 2, "gen_tokens": 60, "prompt_tokens": 600, "attempts": 2, "all_turns": 4, "all_gen_tokens": 120, "all_prompt_tokens": 1200, "all_seconds": 4}
+           and st["cases"]["tools 2"] == {"turns": 1, "gen_tokens": 20, "prompt_tokens": 200, "seconds": 1.0}, f"attempts: run_stats counts the last attempt and adds the all_* totals: {st['modules']}")
+        c = R._cases_of(by["retry"], "tools", index)["cases"]
+        cf = R.cases_for({by["retry"]["id"]}, "tools")[by["retry"]["id"]]["cases"]
+        ok([(x["id"], x["outcome"]) for x in c] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")] and [(x["id"], x["outcome"]) for x in cf] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")],
+           f"attempts: case lists have no duplicates and are attempt 2's: {[(x['id'], x['outcome']) for x in c]}")
+        cc = R.config_cases([by["retry"]], index, "tools")["cases"]
+        ok([(x["id"], x["pass"], x["fail"], x["n"], x["stats"]["gen_tokens"]["mean"]) for x in cc] == [("t01", 1, 0, 1, 20.0), ("t02", 0, 1, 1, 20.0), ("t03", 1, 0, 1, 20.0)],
+           f"attempts: config cases count each case once, with the last attempt's statistics: {[(x['id'], x['n']) for x in cc]}")
+        f = R.live_fill("20260201-100000_retry_4096")
+        labs = {f"sast {cid}" for cid in sids}
+        ok(set(f["scores"]) == labs and set(f.get("scores_by_attempt") or {}) == {"1"} and set(f["scores_by_attempt"]["1"]) == labs
+           and all(v["provisional"] for v in f["scores_by_attempt"]["1"].values()), f"attempts: fill keeps the last attempt in scores and earlier ones in scores_by_attempt: {sorted(f.get('scores_by_attempt') or {})}")
+        lr = ll["20260201-100000_retry_4096"]
+        ok(lr.get("plan") == {"modules": ["tools", "tools", "hard", "sast", "sast"], "done": 3} and lr.get("edits") == 3 and lr.get("current_attempt") == 2,
+           f"attempts: live list shows the latest plan, the accepted edits and the attempt in progress: {lr.get('plan')} {lr.get('edits')} {lr.get('current_attempt')}")
+        write("20260201-100000_retry_4096", [{"t": 13, "ev": "module_end", "module": "sast", "seconds": 2, "attempt": 2},
+                                             {"t": 13, "ev": "plan", "modules": ["tools", "tools", "hard", "sast", "sast"], "done": 5, "reason": "retry", "id": "c3"}], "ab")
+        lr = {x["id"]: x for x in R.live_list()}["20260201-100000_retry_4096"]
+        ok(lr.get("plan", {}).get("done") == 5 and lr.get("edits") == 3 and "current_attempt" not in lr,
+           f"attempts: live list reads only what was appended (edits not counted twice; no attempt in progress after module_end): {lr.get('plan')} {lr.get('edits')}")
+        ok("plan" not in ll["20260201-090000_old_4096"] and "edits" not in ll["20260201-090000_old_4096"] and "current_attempt" not in ll["20260201-090000_old_4096"],
+           "attempts: no plan / edits / current_attempt for a recording without them")
+        # ---- rows: the added module stays, the new fields pass through and are never metrics
+        ok(by["retry"]["modules"] == ["tools", "hard", "sast"] and by["retry2"]["modules"] == ["tools", "hard", "sast"],
+           f"attempts: an added module stays in the run's modules (named in tests, or only by run_edits): {by['retry']['modules']}")
+        reg = {m["key"] for m in R.registry(rows)}
+        ok(by["retry"]["run_edits"] == edits and by["retry"]["run_edited"] is True and by["retry"]["tools_attempts"] == 2 and by["retry"]["tools_attempts_log"][0]["attempt"] == 1
+           and not reg & {"run_edits", "run_edited", "tools_attempts", "tools_attempts_log"} and "sast_f1" in reg,
+           f"attempts: run_edits / run_edited / <m>_attempts / <m>_attempts_log reach the pages and are not metrics: {sorted(reg & {'run_edited', 'tools_attempts'})}")
+        ok(not any(_non_metric(k) for k in ("scan_oos_attempts", "juice_oos_attempts", "scanplus_oos_attempts")) and _non_metric("hard_attempts_log"),
+           "attempts: out-of-scope attempt counts stay metrics")
+        sc = scores.cases({"modules": ["tools"]}, "tools", live_events=[e for e in ev if e.get("ev") == "score"])
+        ok([(x["id"], x["outcome"]) for x in sc["cases"]] == [("t01", "pass"), ("t02", "fail"), ("t03", "pass")], "attempts: scores.cases keeps the last attempt of the events it is given")
+        # a tools case with no score event: the cases after it keep their own statistics (looked up by case number, not position)
+        ev = [{"t": 1, "ev": "run_start", "model": "gap", "ctx": 4096, "tests": ["tools"]}, {"t": 1, "ev": "module_start", "module": "tools", "total": 3}]
+        for k in (1, 2, 3):
+            ev += [{"t": 2, "ev": "request", "id": k, "module": "tools", "label": f"tools {k}"}, {"t": 3, "ev": "response", "id": k, "gen_tokens": 10 * k, "prompt_tokens": 1, "wall_s": 1.0}]
+            if k != 2:
+                ev.append({"t": 4, "ev": "score", "module": "tools", "label": f"tools {k}", "checks": [{"id": "c", "name": "made a tool call", "ok": True}]})
+        write("20260201-120000_gap_4096", ev + [{"t": 5, "ev": "module_end", "module": "tools", "seconds": 3}, {"t": 6, "ev": "run_end", "status": "ok"}])
+        json.dump({"meta": {}, "rows": [dict(base, time="2026-02-01T12:00:00", model="gap", tests="tools", module_status={"tools": "ok"}, tools_ok=2, tools_total=3,
+                                             live_file="live/20260201-120000_gap_4096.jsonl")]}, open(os.path.join(tmp, "20260201-120000.json"), "w"))
+        R2 = Results(tmp)
+        rows2, index2 = R2.snapshot()
+        cc = R2.config_cases([r for r in rows2 if r["model"] == "gap"], index2, "tools")["cases"]
+        ok([(x["id"], x["stats"]["gen_tokens"]["mean"]) for x in cc] == [("t01", 10.0), ("t03", 30.0)],
+           f"attempts: config cases after a case missing from the recording keep their own statistics: {[(x['id'], x['stats'].get('gen_tokens')) for x in cc]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 STOP_TIMES = []
 
 
@@ -6077,6 +6832,7 @@ def selftest():
     selftest_control(ok)
     selftest_queue(ok)
     selftest_hold(ok)
+    selftest_testcmd(ok)
     selftest_fork(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)
@@ -6085,6 +6841,7 @@ def selftest():
     selftest_trash(ok, tmp)
     selftest_cache(ok, tmp)
     selftest_fill(ok)
+    selftest_attempts(ok)
     for kind, secs, how in STOP_TIMES:
         print(f"INFO stop timing: {kind}: {secs and round(secs, 1)} s {how}")
     # JS sink check
