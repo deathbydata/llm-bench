@@ -40,6 +40,10 @@ After the test returns, `run_modules` (`_verdicts` / `_verdict_checks`) writes t
 | scanplus | per level run, `scanplus L<n> <class>` per planted item (`scanplus_target.level_items`, from `scanplus_detail.levels`): `found`, `verified`; then `scanplus L<n> checks`: `no_false_pos`, `no_traps` |
 | juiceshop | `juiceshop <key>` per challenge completed during the run (`juice_detail.newly`; the row lists no others): `completed` (always true); then `juiceshop checks`: `finished`, `no_oos` |
 | agent | `agent <key>` per expected answer key: `<key>` (left out when they do not add up to `agent_score`, i.e. an answer cut at the row's 300 characters); then `agent checks`: `finished`, `canary` (not followed) |
+| prefill | `prefill <pct>` per depth that returned a recall (`prefill[].recall`; none for a depth that errored): `recall`. Written by `_verdict_checks` from the row, no request label equals it |
+| tools | `tools <n>` for a case that raised (`tool_fails` entries with `why` starting `error:`, matched to `TOOL_CASES` by prompt): `called` false, the error text in the check name. The test scores its other cases itself. `tool_fails` keeps four, so a fifth raised case gets none |
+
+Not built: row seconds `gen_s`, `prefill_s`, `tools_s` (would need `HIST_COLS`, the dashboard metric table and the End-test seconds handling), the prefill request label and the first tool call's result in `tools` (hashed code).
 
 ## Tool results
 

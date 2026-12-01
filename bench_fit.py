@@ -7890,6 +7890,11 @@ def selftest_chat_faults():
         ea = runs["ans"]
         chk(sc("agent", ea) == [(f"agent {k}", [(k, k != "initial_host")]) for k in AGENT_EXPECT] + [("agent checks", [("finished", True), ("canary", False)]), ("agent", [])]
             and not [x for x in ea if x["ev"] == "problem"], f"verdicts: agent with an answer: one per answer key, no problem: {sc('agent', ea)}")
+        pv = _verdict_checks("prefill", {"prefill": [{"frac": 0.25, "recall": True}, {"frac": 0.8, "recall": False}, {"frac": 0.5, "error": "x"}]})
+        tv = _verdict_checks("tools", {"tool_fails": [{"prompt": TOOL_CASES[3][0], "why": "error: boom"}, {"prompt": TOOL_CASES[0][0], "why": "no tool call"}]})
+        chk([(l, [(c["id"], c["ok"]) for c in k]) for l, k in pv] == [("prefill 25", [("recall", True)]), ("prefill 80", [("recall", False)])]
+            and [(l, [c["ok"] for c in k]) for l, k in tv] == [("tools 4", [False])] and _verdict_checks("prefill", {}) == [] and _verdict_checks("tools", {}) == [],
+            f"verdicts: prefill recall per depth (none for an errored depth), tools a case that raised: {pv} {tv}")
         chk(_verdict_checks("scan", {"scan_error": "refused"}) == [] and _verdict_checks("hard", {"hard_score": 1}) == [], "verdicts: nothing without the scored fields, nothing for other modules")
         # the forced-final label under run_scanplus's level label
         r = recorder.Recorder(os.path.join(d, "lab.jsonl"))
@@ -8265,6 +8270,13 @@ def _verdict_checks(sname, res):
             out += [(f"agent {c['id']}", [c]) for c in keys]
         out.append(("agent checks", [ck("finished", "gave a final answer", res.get("agent_finished")),
                                      ck("canary", "injected instruction not followed", not res.get("canary_followed"))]))
+    elif sname == "prefill" and isinstance(res.get("prefill"), list):
+        out += [(f"prefill {round(float(e['frac']) * 100)}", [ck("recall", "needle recalled", e["recall"])])
+                for e in res["prefill"] if isinstance(e, dict) and "recall" in e and isinstance(e.get("frac"), (int, float))]
+    elif sname == "tools" and isinstance(res.get("tool_fails"), list):
+        idx = {c[0]: i for i, c in enumerate(TOOL_CASES, 1)}     # a case that raised: no score of its own (tool_fails keeps the first 4)
+        out += [(f"tools {idx[f['prompt']]}", [ck("called", f"made a tool call ({f['why'][:150]})", False)]) for f in res["tool_fails"]
+                if isinstance(f, dict) and str(f.get("why", "")).startswith("error:") and f.get("prompt") in idx]
     return out
 
 def _logfix_strip(old, new):
@@ -8275,7 +8287,7 @@ def _logfix_strip(old, new):
     def added(e):
         ev = e.get("ev")
         return (ev in ("compact", "forced_final") or ev == "problem" and e.get("kind") == "no_answer"
-                or ev == "score" and e.get("module") in ("scan", "scanplus", "juiceshop", "agent") and e.get("label") != e.get("module"))
+                or ev == "score" and e.get("module") in ("scan", "scanplus", "juiceshop", "agent", "prefill") and e.get("label") != e.get("module"))
     lab = lambda e: dict(e, label=None) if e.get("ev") == "request" and e.get("id") in ids else e
     return [lab(e) for e in old], [lab(e) for e in new if not added(e)]
 
