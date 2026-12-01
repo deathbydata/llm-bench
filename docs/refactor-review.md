@@ -100,7 +100,7 @@ Almost all of these are old problems that the split carried into new files and m
 | R4 server, fingerprints, results | Opus | 224,930 | 107 | 31 | ok |
 | R5 request, core, runner, cli, tune cycle | Opus | 288,755 | 154 | 55 | ok |
 | Independent check | Opus | 219,090 | 78 | 12 | no HIGH |
-| Quality scan, three areas | Sonnet ×3 | about 82,000-101,000 each | 13-15 each | 1.5 each | this document |
+| Quality scan, three areas | Sonnet ×3 | 82,307 / 101,372 / 145,621 | 13 / 15 / 8 | 1.5 to 2.4 each | this document |
 
 No unit needed a redo. Every unit ran 1.5 to 2.5 times the median for its kind in the ledger; that is the cost of each unit carrying files of several thousand lines.
 
@@ -108,7 +108,7 @@ No unit needed a redo. Every unit ran 1.5 to 2.5 times the median for its kind i
 
 1. **A mechanical acceptance test made a 9,500-line move safe.** The fingerprint dump and the check-count baseline were built first (R1) and every later unit had to reproduce both byte for byte. A builder cannot argue with `cmp`. For any structure-only work, build the comparator before the first move.
 2. **A scripted mover beat hand edits.** R1 wrote `devtools/move_code.py` (rewrite driven by a plan file, with a syntax-tree comparison of before and after). R2, on Sonnet, reused it and cost less than half of R1.
-3. **Sonnet was enough wherever the pattern existed.** R2 (move tests following R1's pattern, diagnose and fix five stale checks) and all three scans ran on Sonnet with no rework. The scans cost about a third of the Opus check each, took 90 seconds, and found the results-file and test-machinery problems above. Opus was needed where the unit had to invent the mechanism: the state binding for frozen code (R3), the registration between modules (R4), the test stand-in (R5).
+3. **Sonnet was enough wherever the pattern existed.** R2 (move tests following R1's pattern, diagnose and fix five stale checks) and all three scans ran on Sonnet with no rework. The scans cost between a third and two thirds of the Opus check each, took about two minutes, and found the results-file and test-machinery problems above. Opus was needed where the unit had to invent the mechanism: the state binding for frozen code (R3), the registration between modules (R4), the test stand-in (R5).
 4. **"Stop at the last passing commit" as a rule in the brief.** R4 and R5 committed one module per step, each passing acceptance. Had a step failed, the branch would still have been mergeable. None did, but the rule cost nothing.
 5. **Stating the trap in the brief.** R4 and R5 named the monkeypatching trap (a stub on `bench_fit` no longer reaches moved code). Both builders handled it and reported how. A brief that names the one way the unit usually goes wrong is worth more than a longer scope list.
 6. **An independent check that was told what the tests cannot see.** The checker was not asked to re-run the suite; it was asked for stale bindings, test-only behaviour and path changes. It confirmed the move by syntax-tree comparison and found the dashboard cache item, which no self-test covers.
