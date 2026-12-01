@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- Recordings: a `compact` event when a test elides old tool results; a `forced_final` event, with the request labelled `<module> final`; per-finding `score` events with checks for `scan`, `scanplus`, `juiceshop` and `agent`; a `no_answer` problem when `agent` ends without an answer; tool results for `juiceshop`. All recorded outside the tests: no fingerprint change. Contract in `docs/contracts/recording-events.md`.
 - Recordings of `scan` and `scanplus` now hold a `tool_result` event for every tool call, tied to the reply that made it (recorded by the harness wrapper; no fingerprint change).
 - `docs/test-template.md` and `devtools/test_template.py`: the logging standard and a skeleton for new tests.
 - Global thinking budget on the Settings page (8192 tokens by default, switchable), shown on the Launch page and Query builder; model entries can pin their own.
