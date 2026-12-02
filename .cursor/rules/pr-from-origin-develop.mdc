@@ -1,0 +1,13 @@
+---
+description: Open PRs from GitHub develop and check the two-dot diff first
+alwaysApply: true
+---
+
+# PRs start from GitHub develop
+
+Local `develop` is often ahead of `origin/develop` with another session's commits. A branch cut from that local tip makes the pull request include those commits.
+
+1. `git fetch origin develop`, then create the branch from `origin/develop`.
+2. Before opening or updating a PR, run `git diff --stat origin/develop HEAD` (two dots). The files must be only this unit.
+3. Stop if that diff includes another unit, or deletes files this unit did not mean to remove.
+4. After a squash merge, `git log origin/develop..HEAD` still lists old commits even when the files already match. Trust the two-dot diff.
