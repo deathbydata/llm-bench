@@ -415,6 +415,101 @@ def selftest_runedit():
             and len(events(jl, ("end_test",))) == 1 and "gen" not in mods() and state.END_AFTER is True
             and [(e["id"], e["module"], e.get("why")) for e in ev if e["ev"] == "test_dropped"] == [("h1", "gen", "end_after")],
             f"End test under the mark: hard ended now, gen dropped: {row.get('hard_ended_by_user')} {status} {mods()}")
+        # 6f) an owed restart (a retry of the test in progress, not started yet) is the test's only result left: drop of it
+        #     refused 'restart pending' while another test runs and between tests, end_after on another test refused too
+        def wrap(fn, pre=(), post=()):     # fn with command lines written at its first call's start (pre) and end (post)
+            left = [list(pre), list(post)]
+            def go():
+                for kw in left[0]:
+                    q(**kw)
+                left[0] = []
+                r = fn()
+                for kw in left[1]:
+                    q(**kw)
+                left[1] = []
+                return r
+            return go
+        L = lambda cid, op, mod, **kw: dict(kw, id=cid, op=op, module=mod)
+        owed = {}
+        for key, gpre, gpost, cpre in (("drop in cap", [L("o1", "retry", "gen"), L("o2", "goto", "cap")], [], [L("o3", "drop", "gen")]),
+                                       ("drop between tests", [L("o1", "retry", "gen")], [L("o3", "drop", "gen")], []),
+                                       ("end_after cap", [L("o1", "retry", "gen"), L("o2", "goto", "cap")], [], [L("o3", "end_after", "cap")])):
+            rid = f"{stamp}_m_o{len(owed)}"
+            jl = new_run(rid)
+            row, status = run([("gen", wrap(fake("gen"), gpre, gpost)), ("cap", wrap(fake("cap"), cpre))])
+            owed[key] = (rfs(jl), ends(jl), status, row.get("gen_n"), row.get("gen_attempts"), events(jl, ("test_dropped", "end_after")), state.END_AFTER)
+        chk(all(v[0] == [("o3", k.split()[0], "gen" if k != "end_after cap" else "cap", "restart pending")] and v[2].get("gen") == "ok" and v[3] == 2
+                    and v[4] == 2 and not v[5] and v[6] is False for k, v in owed.items())
+            and owed["drop in cap"][1] == owed["end_after cap"][1] == [("gen", "retried by user"), ("cap", "ok"), ("gen", "ok")]
+            and owed["drop between tests"][1] == [("gen", "retried by user"), ("gen", "ok"), ("cap", "ok")],
+            f"owed restart: drop and end_after refused 'restart pending', gen's result on the row: {owed}")
+        # 6g) a pending retry of a finished test can still be dropped; an owed restart can be moved
+        rid = f"{stamp}_m_o9"
+        jl = new_run(rid)
+        row, status = run([("prefill", fake("prefill")), ("gen", wrap(fake("gen"), [L("p1", "retry", "gen"), L("p2", "retry", "prefill"), L("p3", "drop", "prefill")],
+                                                                       [L("p4", "reorder", "gen", before=None)])), ("cap", fake("cap"))])
+        chk(not rfs(jl) and [e["id"] for e in events(jl, ("test_dropped", "test_moved"))] == ["p3", "p4"]
+            and ends(jl) == [("prefill", "ok"), ("gen", "retried by user"), ("cap", "ok"), ("gen", "ok")]
+            and status.get("prefill") == "ok" and row.get("prefill_n") == 2 and "prefill_attempts" not in row and row.get("gen_n") == 2,
+            f"drop of a finished test's pending retry, reorder of an owed restart: {rfs(jl)} {ends(jl)} {status}")
+        # 6h) under the mark: another test retried while it runs (a restart owed after the mark was set, possible when
+        #     goto placed it before the marked test's own restart): it runs before the mark takes effect
+        rid = f"{stamp}_m_o8"
+        jl = new_run(rid)
+        row, status = run([("prefill", wrap(fake("prefill"), [L("x1", "retry", "prefill"), L("x2", "goto", "cap"), L("x3", "end_after", "prefill")])),
+                           ("sqli", fake("sqli"))], table={"cap": wrap(fake("cap"), [L("x4", "retry", "cap")])})
+        chk(not rfs(jl) and ends(jl) == [("prefill", "retried by user"), ("cap", "retried by user"), ("cap", "ok"), ("prefill", "ok")]
+            and row.get("cap_n") == 2 and row.get("prefill_n") == 2 and status.get("sqli") == "dropped by user" and state.END_AFTER is True,
+            f"a restart owed under the mark runs before it takes effect: {rfs(jl)} {ends(jl)} {status}")
+        # 6i) a cancel and a retry of the marked test written during its last request: read as it ends, both honoured (the
+        #     rest refused 'run finishing'); the mark's refusal comes before 'in progress'
+        rid = f"{stamp}_m_l1"
+        jl = new_run(rid)
+        row, status = run([("gen", wrap(fake("gen"), [L("l1", "end_after", "gen"), L("l2", "drop", "gen"), L("l3", "reorder", "gen", before=None)],
+                                        [L("l4", "end_after", "gen", cancel=True)])), ("cap", fake("cap"))])
+        chk(rfs(jl) == [("l2", "drop", "gen", "run ending after this test"), ("l3", "reorder", "gen", "run ending after this test")]
+            and [(e["id"], e["on"]) for e in events(jl, ("end_after",))] == [("l1", True), ("l4", False)] and not events(jl, ("test_dropped",))
+            and ends(jl) == [("gen", "ok"), ("cap", "ok")] and state.END_AFTER is False,
+            f"late cancel: honoured, the run carries on: {rfs(jl)} {events(jl, ('end_after',))} {ends(jl)}")
+        rid = f"{stamp}_m_l2"
+        jl = new_run(rid)
+        row, status = run([("gen", wrap(fake("gen"), [L("r1", "end_after", "gen")], [L("r2", "drop", "cap"), L("r3", "retry", "gen"), L("r4", "drop", "cap")])),
+                           ("cap", fake("cap"))])
+        lg = row.get("gen_attempts_log") or [{}]
+        chk(rfs(jl) == [("r2", "drop", "cap", "run finishing"), ("r4", "drop", "cap", "run ending after this test")]
+            and [e["id"] for e in events(jl, ("test_retry",))] == ["r3"] and ends(jl) == [("gen", "ok"), ("gen", "ok")]
+            and row.get("gen_attempts") == 2 and lg[0].get("ended") == "finished" and status.get("cap") == "dropped by user"
+            and [(e["id"], e["module"], e.get("why")) for e in events(jl, ("test_dropped",))] == [("r1", "cap", "end_after")] and state.END_AFTER is True,
+            f"late retry of the marked test: it runs again, then the mark takes effect: {rfs(jl)} {ends(jl)} {lg} {status}")
+        # 6j) the run breaks off after the marked test (after() False: server lost): the mark never takes effect, but the
+        #     run end stops the --repeat loop; no test_dropped event
+        rid = f"{stamp}_m_b1"
+        jl = new_run(rid)
+        status = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            bf.run_modules([("gen", wrap(fake("gen"), [L("b1", "end_after", "gen")])), ("cap", fake("cap"))], {}, status, {}, [], after=lambda s: False)
+        ea0 = state.END_AFTER
+        with contextlib.redirect_stdout(io.StringIO()):
+            bf._cmd_finish()
+        chk(ea0 is False and state.END_AFTER is True and not events(jl, ("test_dropped",)) and ends(jl) == [("gen", "ok")] and "cap" not in status,
+            f"run broken off with the mark set: END_AFTER at run end: {ea0} {state.END_AFTER} {ends(jl)} {status}")
+        # 6k) Force end of the marked test: it ends, then the end-after drops
+        rid = f"{stamp}_m_k1"
+        jl = new_run(rid)
+        on_send[1], on_send[2] = (lambda box: q(id="k1", op="end_after", module="hard")), kill_in_flight
+        row, status = run([hard, ("gen", fake("gen"))])
+        chk(status.get("hard") == "force-ended by user" and status.get("gen") == "dropped by user" and "gen" not in mods() and state.END_AFTER is True
+            and [(e["id"], e["module"], e.get("why")) for e in events(jl, ("test_dropped",))] == [("k1", "gen", "end_after")],
+            f"Force end under the mark: {status} {mods()} {events(jl, ('test_dropped',))}")
+        # 6l) a drop read between tests (the next test, still pending), and end_after on the last test (nothing to drop)
+        rid = f"{stamp}_m_k2"
+        jl = new_run(rid)
+        row, status = run([("gen", wrap(fake("gen"), [], [L("t1", "drop", "cap")])), ("cap", fake("cap")),
+                           ("prefill", wrap(fake("prefill"), [L("t2", "end_after", "prefill")]))])
+        chk(not rfs(jl) and status.get("cap") == "dropped by user" and ends(jl) == [("gen", "ok"), ("prefill", "ok")]
+            and [(e["id"], e.get("why")) for e in events(jl, ("test_dropped",))] == [("t1", None)] and state.END_AFTER is True
+            and acks(jl)[-1] == (["gen", "prefill"], 2, "end_after", "t2"),
+            f"drop between tests, end_after on the last test: {rfs(jl)} {status} {ends(jl)} {acks(jl)}")
         # 7) fingerprints: no run-edit code in any module's, and the same values after the runs above
         own = (bf.run_modules, bf._cmd_apply, bf._cmd_poll, bf._cmd_attempt_start, bf._cmd_attempt_end, bf._endtest_decide, bf._endtest_skip, bf._signals,
                bf._cmd_next, bf._cmd_unplan, bf._cmd_end_after)

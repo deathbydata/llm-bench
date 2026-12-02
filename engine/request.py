@@ -1358,7 +1358,7 @@ def _cmd_reset():
     CMD.clear()
     CMD.update(on=False, pos=0, plan=[], done=0, cur=None, fns={}, started={}, secs={}, tstart={}, last_end={}, keys={},
                log={}, ending=None, row=None, status=None, fp=None, edits=[], added=[], t0=None, hsnap=None, st0=None,
-               k0=set(), store_att={}, errs=None, e0=0, errs_of={}, st_end={}, tot={}, seen=-1, big=False, mark=None)
+               k0=set(), store_att={}, errs=None, e0=0, errs_of={}, st_end={}, tot={}, seen=-1, big=False, mark=None, due=False)
     state.END_AFTER = False         # set by _cmd_end_after; read by the --repeat loop in _main after run_one
 
 _cmd_reset()
@@ -1495,7 +1495,10 @@ def _cmd_apply(d, final=False):
         return refuse("t must be a number")
     if state.FORK is not None:
         return refuse("fork replay")
-    if final or not CMD["on"]:
+    mark = CMD["mark"]
+    late = (CMD["due"] and mark is not None and m == mark["module"]       # read as the marked test has just ended:
+            and (op == "retry" or (op == "end_after" and d.get("cancel") is True)))     # only its retry or cancel still counts
+    if final or not CMD["on"] or (CMD["due"] and not late):
         return refuse("run finishing")
     if m not in CMD["fns"]:
         return refuse("unknown module")
@@ -1508,11 +1511,11 @@ def _cmd_apply(d, final=False):
         return refuse("before must be a module or null")
     if op == "end_after" and not isinstance(cancel, bool):
         return refuse("cancel must be true or false")
-    plan, done, cur, end, mark = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"], CMD["mark"]
+    plan, done, cur, end = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"]
     i0 = done + (1 if cur is not None else 0)       # the first pending entry
     pending = plan[i0:]
     nxt = CMD["started"].get(m, 0) + 1
-    if mark is not None and (op in ("add", "goto", "drop", "reorder") or (op == "retry" and m != cur and m in plan[:done])):
+    if mark is not None and (op in ("add", "goto", "drop", "reorder") or (op == "retry" and m != cur and m in plan[:done] and not late)):
         return refuse("run ending after this test")
     if op == "retry":
         if m == cur:
@@ -1527,6 +1530,8 @@ def _cmd_apply(d, final=False):
         else:
             return refuse("not run yet")
         plan.insert(i0, m)
+        if late:
+            CMD["due"] = False      # the marked test runs again; the mark stays and takes effect after that attempt
         state.REC.ev("test_retry", id=cid, module=m, attempt=nxt, prev_s=prev)
     elif op == "goto":
         if m == cur:
@@ -1547,6 +1552,8 @@ def _cmd_apply(d, final=False):
             return refuse("in progress")
         if m not in pending:
             return refuse("not pending")
+        if CMD["last_end"].get(m) == "retry":       # an owed restart: m's last attempt ended for a retry, its result is in
+            return refuse("restart pending")        # the attempts log and this restart is the only result m still gets
         _cmd_unplan(i0 + pending.index(m))
         state.REC.ev("test_dropped", id=cid, module=m)
     elif op == "reorder":
@@ -1564,13 +1571,15 @@ def _cmd_apply(d, final=False):
             return refuse("not ending after this test")
         if m != mark["module"]:
             return refuse("not in progress")
-        CMD["mark"] = None
+        CMD["mark"], CMD["due"] = None, False
         state.REC.ev("end_after", id=cid, module=m, on=False)
     else:
         if mark is not None:
             return refuse("already ending after this test")
         if m != cur:
             return refuse("not in progress")
+        if any(x != m and CMD["last_end"].get(x) == "retry" for x in pending):     # another test's owed restart: the mark
+            return refuse("restart pending")                                    # would drop the only result it still gets
         CMD["mark"] = {"id": cid, "module": m}
         state.REC.ev("end_after", id=cid, module=m, on=True)
     ed = {"t": d.get("t"), "op": op, "module": m, "id": cid, "by": d.get("by")}
@@ -1635,9 +1644,11 @@ def _cmd_next():
     """run_modules, between modules: the commands so far, then (module, function, attempt) to run next; None = done."""
     CMD["cur"] = None
     mk = CMD["mark"]
-    if mk is not None and CMD["last_end"].get(mk["module"]) != "retry":
+    CMD["due"] = mk is not None and CMD["last_end"].get(mk["module"]) != "retry"     # its module has ended: the commands
+    _cmd_poll()                     # read now count only as a cancel or a retry of it (_cmd_apply), the rest 'run finishing'
+    if CMD["mark"] is not None and CMD["due"]:
         _cmd_end_after()            # end_after: its module has ended; nothing more runs, nothing more is read
-    _cmd_poll()
+    CMD["due"] = False
     if CMD["done"] >= len(CMD["plan"]):
         CMD["on"] = False           # the run is finishing: later commands are refused (_cmd_finish)
         return None
@@ -1739,8 +1750,11 @@ def _cmd_attempt_end(m, row, status, res, sec, tot=None):
 
 def _cmd_finish():
     """Run end (run_one, before run_end): the command file read once more and what is left refused ('run finishing'),
-    then the file deleted (the open and the delete retried on PermissionError, absence tolerated)."""
+    then the file deleted (the open and the delete retried on PermissionError, absence tolerated).  A mark still set (the
+    run broke off before it took effect, e.g. the server died) still stops the --repeat loop."""
     CMD["on"] = False
+    if CMD["mark"] is not None:
+        state.END_AFTER = True
     if state.HOLD_PATH is None:
         return
     try:

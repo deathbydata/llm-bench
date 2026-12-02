@@ -103,7 +103,7 @@
     "runs": 1
    },
    "engine_runedit.py:selftest_runedit": {
-    "checks": 49,
+    "checks": 57,
     "failed": 0,
     "runs": 1
    },
@@ -159,7 +159,7 @@
    67,
    157
   ],
-  "total_checks": 6960,
+  "total_checks": 6968,
   "total_failed": 0
  },
  "--selftest-hard": {
