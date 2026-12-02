@@ -257,6 +257,68 @@ def selftest_final_reask():
         chk(bf.msg_of(bf.http("POST", "/v1/chat/completions", {"messages": msgs, "max_tokens": 4000}))["content"] == BAD and len(sent) == 1,
             "a module ended by the user is not re-asked")
         bf.SIG["end"].clear()
+        # 5c) one request through empty-retry, continue and final-reask. Empty-retry requires tools and final-reask
+        #     refuses them: the retry's send drops tools on the shared body, so the same request is continued and re-asked.
+        stage_saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC)
+        try:
+            state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK = 1, True, 1, 1
+            state.REC = recorder.Recorder(os.path.join(d, "live", "rstage.jsonl"))
+            recs.append(state.REC)
+            bf._hold_start(os.path.join(d, "live", "rstage.hold"))
+            tools = [{"type": "function", "function": {"name": "read_log", "parameters": {"type": "object", "properties": {}}}}]
+            stage_sent = []
+            def stage_stub(method, path, body, timeout, box=None):
+                stage_sent.append(json.loads(json.dumps(body)))
+                if len(stage_sent) == 2:     # the empty-reply retry: later stages of this same request see no tools
+                    body.pop("tools", None)
+                    body.pop("tool_choice", None)
+                x = replies.pop(0)
+                if isinstance(x, BaseException):
+                    raise x
+                content, fin = x if isinstance(x, tuple) else (x, "stop")
+                return {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": fin}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
+            bf._http_once = stage_stub
+            replies[:] = ["", ("half", "length"), (" tail", "stop"), GOOD]
+            stage_msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"},
+                          {"role": "user", "content": scenario_hard.HARD_FORCE}]
+            got_stage = {}
+            def stage_step():
+                got_stage["c"] = bf.msg_of(bf.chat(stage_msgs, 4000, tools=tools))["content"]
+                got_stage["n"] = state.REC.n.get("hard")
+                return {"hard_x": 1}
+            row_s, status_s = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_modules([("hard", stage_step)], row_s, status_s, {}, [])
+            with open(os.path.join(d, "live", "rstage.jsonl"), encoding="utf-8") as f:
+                evs_s = [json.loads(x) for x in f if x.strip()]
+            rq_s = [e for e in evs_s if e["ev"] == "request"]
+            rs_s = [e for e in evs_s if e["ev"] == "response"]
+            lab_s = {e["id"]: e["label"] for e in rq_s}
+            kinds = [(e["ev"], e.get("n"), e.get("module"), e.get("kind")) for e in evs_s
+                     if e["ev"] in ("empty_retry", "continue", "final_missed", "final_reask")]
+            chk(got_stage["c"] == GOOD and status_s.get("hard") == "ok" and len(stage_sent) == 4 and got_stage["n"] == 2
+                and not bf.FINAL_REASK_DONE and not bf.EMPTY_REDIRECT,
+                f"one request, three stages: the re-ask's answer, counter kept by the re-ask only: {got_stage} {status_s} {len(stage_sent)}")
+            chk(lab_s == {1: "hard turn 1", 2: "hard turn 1 empty retry 1", 3: "hard turn 1 continue 1", 4: "hard turn 1 re-ask 1"},
+                f"one request, three stages: labels: {lab_s}")
+            chk([e["id"] for e in rq_s] == [1, 2, 3, 4] and [(e["id"], e["content"]) for e in rs_s] == [
+                (1, ""), (2, "half"), (3, " tail"), (4, GOOD)],
+                f"one request, three stages: ids and one response each: {[(e['id'], e['content']) for e in rs_s]}")
+            chk(kinds == [("empty_retry", 1, "hard", None), ("continue", 1, "hard", None), ("final_missed", None, "hard", "no_json"), ("final_reask", 1, "hard", None)],
+                f"one request, three stages: events: {kinds}")
+            chk(all("tools" in b for b in stage_sent[:2]) and all("tools" not in b for b in stage_sent[2:])
+                and stage_sent[2]["messages"][-1]["content"] == bf.CONTINUE_PROMPT
+                and stage_sent[3]["messages"][-1]["content"] == bf.FINAL_REASK_PROMPT
+                and [e.get("tools") for e in rq_s] == [["read_log"], ["read_log"], [], []],
+                f"one request, three stages: tools drop on the retry, then continue and re-ask: {[e.get('tools') for e in rq_s]}")
+            chk(rq_s[1]["new_messages"] == [] and rq_s[3]["new_messages"] == [
+                {"role": "assistant", "content": "half tail"}, {"role": "user", "content": bf.FINAL_REASK_PROMPT}]
+                and row_s.get("hard_empty_retries") == 1 and row_s.get("hard_continuations") == 1 and row_s.get("hard_final_reasks") == 1,
+                f"one request, three stages: retry records nothing new; the re-ask records the joined reply: {rq_s[3].get('new_messages')} {row_s}")
+        finally:
+            state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC = stage_saved
+            bf._hold_start(os.path.join(d, "live", "r1.hold"))
         # 6) config_fp, the value check, where it is set
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
         plain = {"path": os.path.join(d, "m.gguf"), "ctx": [4096]}

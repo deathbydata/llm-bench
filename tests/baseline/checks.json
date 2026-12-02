@@ -33,7 +33,7 @@
     "runs": 1
    },
    "engine_final_reask.py:selftest_final_reask": {
-    "checks": 68,
+    "checks": 74,
     "failed": 0,
     "runs": 1
    },
@@ -113,7 +113,7 @@
     "runs": 1
    },
    "engine_selection.py:selftest_selection": {
-    "checks": 16,
+    "checks": 18,
     "failed": 0,
     "runs": 1
    },
@@ -159,7 +159,7 @@
    67,
    157
   ],
-  "total_checks": 6946,
+  "total_checks": 6954,
   "total_failed": 0
  },
  "--selftest-hard": {

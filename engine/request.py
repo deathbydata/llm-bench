@@ -2,7 +2,8 @@
 
   http()            one request: sampling extras, --force-json, a fork's replay, the hold and End test signals, the send
                     loop with its retries and the key/kill polls, then empty-reply retry, continuation and forced-final
-                    re-ask (_empty_retry, _continue, _final_reask); a hosted endpoint (set_remote, _remote_request)
+                    re-ask (_empty_retry, _continue, _final_reask; their recorder bookkeeping is _rec_stage); a hosted
+                    endpoint (set_remote, _remote_request)
   thinking budget   the per-request limit added to max_tokens (_budget_body, _rec_request, rbudget_setup)
   settings          load_settings, continue_setup, empty_setup, rbudget_setup (settings.json)
   run control       hold (live/<id>.hold), End test and force end (.endtest, .kill; SIG, _SigRecorder), run edits
@@ -292,6 +293,48 @@ def _rec_request(inner, messages, tools, max_tokens, sent=True):
         else:
             d.pop("ev", None)
 
+def _rec_stage(sig, bucket, module, event, base, messages, tools, max_tokens, *,
+               suffix, i, reply=None, prev=None, t0=0.0, held=0.0, record=False,
+               done=None, redirect=None, kill=False, count="before", fill=None,
+               strip=None, pend_box=None):
+    """One extra request's recorder bookkeeping for a reply stage (empty-retry, continue, final-reask), next to
+    _rec_request. Does not send. count "before" bumps bucket[module] before the previous reply is recorded (continue,
+    final-reask); "after" bumps it after _kill_check (empty-retry). done adds that id to FINAL_REASK_DONE; redirect sets
+    EMPTY_REDIRECT[id] = None (both explicit). held is added to the previous reply's wall when it is recorded (response()
+    takes the hold back out): the test request's hold for empty-retry, and the first reply's for the others. kill is
+    empty-retry's _kill_check, after that reply is recorded and after pend_box is cleared. strip "empty" removes a
+    trailing " empty retry <n>" from the label base (continue, so a retry's label does not stick; empty-retry's own
+    label is built from the test request's). fill "final" uses the base, else the held label, else "<module> final".
+    Counter restore is not done here: continue and empty-retry restore their snapshot in finally; final-reask does not,
+    so a re-ask keeps the request counter. Returns (n, the new request id or None, the label base).
+    Not _SigRecorder.request: a continuation, retry or re-ask decides no end test and takes no fork step."""
+    def bump():
+        bucket[module] = bucket.get(module, 0) + 1
+        return bucket[module]
+    n = bump() if count == "before" else None
+    if record:
+        state.REC.response(prev, reply, time.time() - t0 + held)     # + held: t0 was taken after the hold, and response() takes it out
+    if done is not None:
+        FINAL_REASK_DONE.add(done)       # chat()'s response call for this id is dropped
+    if redirect is not None:
+        EMPTY_REDIRECT[redirect] = None  # chat()'s response call for the test request is not its own yet
+    if pend_box is not None:
+        pend_box[0] = None
+    if kill:
+        _kill_check()                    # Force end: an empty-reply retry is a chat request
+    if n is None:
+        n = bump()
+    state.REC.ev(event, module=module, n=n)
+    rid, shown = None, base
+    if sig:
+        if fill == "final":
+            shown = base or _hold_label() or f"{module} final"
+        if strip == "empty":
+            shown = _EMPTY_LABEL.sub("", shown or "")
+        state.REC.set_label(f"{shown} {suffix} {i}")
+        rid = _rec_request(state.REC._sig_inner, messages, tools, max_tokens)
+    return n, rid, (shown if sig else base)
+
 def check_final_reask(v):
     """A model entry's "final_reask" value: absent/None = FINAL_REASK_DEFAULT (1), else an integer 0..FINAL_REASK_MAX;
     ValueError otherwise."""
@@ -439,16 +482,10 @@ def _final_reask(r, body, timeout, t0, cont=None):
             msgs = msgs + [{"role": "assistant", "content": _final_content(r) if _final_content(r).strip() else FINAL_REASK_EMPTY},
                            {"role": "user", "content": FINAL_REASK_PROMPT}]
             body = dict(body, messages=msgs)
-            n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
-            if sig:
-                label = label or _hold_label() or f"{m} final"
-                if rid != rid0 or not cont:     # + the held seconds: t0 was taken after the hold, and response() takes them out
-                    state.REC.response(rid, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
-                FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            state.REC.ev("final_reask", module=m, n=n)
-            if sig:
-                state.REC.set_label(f"{label} re-ask {i}")
-                rid = _rec_request(state.REC._sig_inner, msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
+            n, rid, label = _rec_stage(     # no counter restore: a re-ask keeps the bump
+                sig, FINAL_REASK_N, m, "final_reask", label, msgs, None, body.get("max_tokens"),
+                suffix="re-ask", i=i, fill="final", reply=r, prev=rid, t0=t0, held=(state.HOLD.get("req") or 0.0),
+                record=bool(sig and (rid != rid0 or not cont)), done=(first if sig else None))
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
         if sig and rid != rid0:
@@ -653,7 +690,7 @@ def _continue(r, body, timeout, t0):
         return r, None
     sig = isinstance(state.REC, _SigRecorder)
     first = rid = state.REC.last_id if sig else None
-    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None     # after empty-reply retries: the test request's label
+    label = (_hold_label() or str(m)) if sig else None     # _rec_stage strips a trailing " empty retry <n>" (the test request's label)
     msgs = list(body.get("messages") or [])
     joined = r
     sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
@@ -665,14 +702,10 @@ def _continue(r, body, timeout, t0):
         for i in range(1, state.CONTINUE_MAX + 1):
             cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
                                                 {"role": "user", "content": CONTINUE_PROMPT}])
-            n = CONTINUE_N[m] = CONTINUE_N.get(m, 0) + 1
-            if sig and i == 1:      # + the held seconds: t0 was taken after the hold, and response() takes them out
-                state.REC.response(first, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
-                FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            state.REC.ev("continue", module=m, n=n)
-            if sig:
-                state.REC.set_label(f"{label} continue {i}")
-                rid = _rec_request(state.REC._sig_inner, cbody["messages"], body.get("tools"), body.get("max_tokens"))
+            n, rid, label = _rec_stage(     # counter restored in finally, unlike final-reask
+                sig, CONTINUE_N, m, "continue", label, cbody["messages"], body.get("tools"), body.get("max_tokens"),
+                suffix="continue", i=i, strip="empty", reply=r, prev=first, t0=t0, held=(state.HOLD.get("req") or 0.0),
+                record=bool(sig and i == 1), done=(first if sig and i == 1 else None))
             t1 = time.time()
             piece = _http_send("POST", "/v1/chat/completions", cbody, timeout)
             if sig:
@@ -735,32 +768,27 @@ def _empty_retry(r, body, timeout, t0):
         return r, t0
     sig = isinstance(state.REC, _SigRecorder)
     first = state.REC.last_id if sig else None
-    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None
+    label = (_hold_label() or str(m)) if sig else None     # _rec_stage strips a trailing " empty retry <n>"
     sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
     skey = getattr(state.REC, "module", None) or "?"
     sent0 = sent.get(skey) if isinstance(sent, dict) else None
     nreq = getattr(state.REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
     nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
-    pend = (first, t0)      # the request whose reply r is, its response not recorded yet
+    pend_box = [(first, t0)]   # the request whose reply r is, its response not recorded yet
     try:
         for i in range(1, state.EMPTY_RETRIES + 1):
             if not _empty_reply(r) or m in SIG["end"]:
                 break
-            if sig:             # + the held seconds of the test request: t0 was taken after the hold, and response() takes them out
-                state.REC.response(pend[0], r, time.time() - pend[1] + ((state.HOLD.get("req") or 0.0) if i == 1 else 0.0))
-                if i == 1:
-                    EMPTY_REDIRECT[first] = None    # from here chat()'s response call for the test request is not its own
-            pend = None
-            _kill_check()       # Force end: a retry is a chat request
-            n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
-            state.REC.ev("empty_retry", module=m, n=n)
-            rid = None
-            if sig:
-                state.REC.set_label(f"{label} empty retry {i}")
-                rid = _rec_request(state.REC._sig_inner, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+            prev = pend_box[0]
+            n, rid, label = _rec_stage(     # held seconds on the test request; pend cleared; _kill_check; counter restored in finally
+                sig, EMPTY_N, m, "empty_retry", label, body.get("messages") or [], body.get("tools"), body.get("max_tokens"),
+                suffix="empty retry", i=i, strip="empty", count="after", kill=True, pend_box=pend_box,
+                reply=r, prev=(prev[0] if prev else None), t0=(prev[1] if prev else t0),
+                held=((state.HOLD.get("req") or 0.0) if i == 1 else 0.0), record=bool(sig),
+                redirect=(first if sig and i == 1 else None))
             t1 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
-            pend, t0 = (rid, t1), t1
+            pend_box[0], t0 = (rid, t1), t1
     except Exception as e:                      # the last empty reply (recorded already) goes to the test
         try:
             state.R.say(f"{m}: empty-reply retry failed ({req_label(e)[:120]}); the empty reply is kept")
@@ -775,6 +803,7 @@ def _empty_retry(r, body, timeout, t0):
             sent[skey] = sent0
         if nreq0 is not None:
             nreq[skey] = nreq0
+    pend = pend_box[0]
     if sig and pend is not None and pend[0] != first and first in EMPTY_REDIRECT:
         EMPTY_REDIRECT[first] = pend            # chat() records the reply returned under the last retry
     return r, t0
