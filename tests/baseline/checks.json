@@ -118,12 +118,12 @@
     "runs": 1
    },
    "selftest_remote": {
-    "checks": 18,
+    "checks": 26,
     "failed": 0,
     "runs": 1
    },
    "selftest_remote_run": {
-    "checks": 50,
+    "checks": 57,
     "failed": 0,
     "runs": 1
    },
@@ -159,7 +159,7 @@
    67,
    151
   ],
-  "total_checks": 6913,
+  "total_checks": 6928,
   "total_failed": 0
  },
  "--selftest-hard": {

@@ -25,6 +25,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Forks can start from a point after a continued reply: the continued reply is replayed joined, as the test saw it. `forkplay.CAPS` names what the replayer can fork (`docs/contracts/fork.md`). Forks after a re-asked forced final are still refused.
 - Recordings: a `score` event per `prefill` depth with its recall check, and one for each `tools` case that ended in an error.
 
+### Changed
+
+- Hosted endpoints: `temperature` is sent only when it is set (`--temp`, or the entry's `sampling` without `--no-profile`), so models that refuse a temperature below 1 need no `drop_fields` entry for it. Without it the row's `temperature` is blank, `run_start` records null and `config_fp` changes for such remote entries (an entry that drops it with `drop_fields` keeps its fingerprint). Local runs are unchanged.
+
 ### Fixed
 
 - `juiceshop`: the scoreboard read (preflight and final) is no longer cut off at 28 KB, so Juice Shop 20.5 (a 68 KB `GET /api/Challenges/`) is no longer reported unreachable. The juiceshop fingerprint changes; no earlier juiceshop results exist.

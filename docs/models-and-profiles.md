@@ -22,6 +22,7 @@ Test prompts are sent to that host and may cost money. Set the key in the enviro
 
 - Keys: `endpoint` is an http(s) base URL; requests go to `<endpoint>/chat/completions`. `api_model` is required. `api_key_env` (optional) names the environment variable holding the key, sent as a Bearer token; the key is never stored, logged or hashed. `max_tokens_field` (default `max_tokens`) and `drop_fields` (extra request-body fields to remove) adapt the body; `ctx`, `sampling` and `system_prefix` work as for local models.
 - An entry has exactly one of `path` or `endpoint`. `cache_prompt`, `top_k`, `min_p` and `repeat_penalty` are always dropped from remote request bodies.
+- Temperature: sent only when it is set, by `--temp` or by the entry's `sampling` (not with `--no-profile`); otherwise the request has no `temperature` and the endpoint uses its own default. The row's `temperature` is then blank and `run_start` records null. Models that refuse a temperature below 1 (newer Claude models on Anthropic's OpenAI-compatible endpoint) therefore no longer need `"drop_fields": ["temperature"]`; that entry still works and still removes a set temperature.
 - Skipped: llama-server start, port and health checks, VRAM/RAM/load measurement (those columns stay blank). The `prefill` test gets status "skipped: needs llama-server timings".
 - Estimated: token counts (characters / 4) and `gen` tok/s (completion tokens / request wall time, flagged `speed_estimated`; it includes network and prompt time, so it is not comparable with local speed).
 - Consent: `localhost`, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16, 169.254/16 and fe80::/10 need no flag. Any other IP or host name needs `--allow-remote`; without it the run exits before any request, listing host, model and selected tests.
@@ -33,7 +34,7 @@ Test prompts are sent to that host and may cost money. Set the key in the enviro
 - The Launch page can start runs against hosted-endpoint models. The model list shows the endpoint's host and whether the API key variable is set in the dashboard's environment. The key itself and the full URL are never shown, and a locked remote device sees neither the host nor the variable name.
 - A public endpoint needs a ticked confirmation on the Launch page for every launch (it adds `--allow-remote`); it is never ticked by default. Localhost and private addresses need none.
 - If the key variable is not set, Run is disabled and says which variable.
-- For a hosted endpoint, top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. The context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.
+- For a hosted endpoint, top-k, min-p and repeat penalty are not sent; top-p and seed are, and temperature only when it is set. The context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.
 - A run that uses only hosted endpoints can start while another benchmark holds port 8090, unless it includes scan, scanplus or juiceshop, which need ports 8090 and 18080 free.
 - Tune cannot run against a hosted endpoint; the Tune page lists such models as disabled.
 

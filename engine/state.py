@@ -7,7 +7,7 @@ itself (state.bind), so there is no import cycle.
 Two kinds of field.
 
 1. Held here, as plain attributes: every field no fingerprinted function reads.
-     CLI_SAMPLING, NO_PROFILE, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, FINAL_REASK,
+     CLI_SAMPLING, NO_PROFILE, TEMP_SET, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, FINAL_REASK,
      CONTINUE, CONTINUE_MAX, EMPTY_RETRIES, TUNE_RUN,
      RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK, RBUDGET_ADD, RBUDGET_CTX, RBUDGET_RUN,
      RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED,
@@ -39,7 +39,7 @@ CONTINUE_MAX_DEFAULT = 6 # settings.json "continue_max" (0..CONTINUE_MAX_LIMIT):
 EMPTY_RETRIES_DEFAULT = 2    # settings.json "empty_retries" (0..EMPTY_RETRIES_LIMIT): an empty reply to a request with tools is sent again up to this many times
 RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limit, 0 = thinking off, else 1..RBUDGET_LIMIT tokens
 
-HELD = ("CLI_SAMPLING", "NO_PROFILE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "FORCE_JSON", "FINAL_REASK",
+HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "FORCE_JSON", "FINAL_REASK",
         "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "TUNE_RUN",
         "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN",
         "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED",
@@ -81,6 +81,7 @@ class State:
         # sampling and the model profile
         self.CLI_SAMPLING = {}        # values given as flags (--temp, --top-p, --top-k, --min-p, --repeat-penalty); they beat the profile
         self.NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and "system_prefix"
+        self.TEMP_SET = True          # activate_profile(): the temperature was set (--temp, or the entry's "sampling" unless --no-profile); False = a remote endpoint is sent none
         self.SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty; http() adds them to chat requests (empty = unsent)
         self.SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
         self.SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests

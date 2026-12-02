@@ -243,8 +243,10 @@ def run_settings(guard, rep):
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
+    sent = not mcfg.get("endpoint") or (state.TEMP_SET and "temperature" not in (mcfg.get("drop_fields") or ()))
+    temp = state.TEMPERATURE if sent else None      # a remote endpoint sent no temperature: blank in the row, null in run_start
     row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": state.SAMPLING_SEED,
-           "temperature": state.TEMPERATURE, "tests": ",".join(tests), "error": ""}
+           "temperature": temp, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
                 "force_json": bool(state.FORCE_JSON)})
@@ -279,7 +281,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         if state.FORK is not None:
             state.REC = state.FORK.wrap(state.REC)
         _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
-        state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=state.TEMPERATURE, seed=state.SAMPLING_SEED,
+        state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=temp, seed=state.SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
