@@ -133,6 +133,10 @@ def main():
         click(BTN("Add to queue"))
         ok(until("/Added to queue \\(position 1\\)/.test(document.querySelector('#main').innerText)") and any(i["state"] == "waiting" and "okm" in i["args"] for i in items()),
            f"launch: Add to queue adds the command and shows the position: {items()}")
+        click(BTN("show queue"))
+        ok(until("document.querySelector('#crumb').textContent.endsWith('Queue')") and ev("!document.querySelector('input[aria-label=\"llmbench command (editable)\"]')") and not ev("!!document.querySelector('.panel.launch')"),
+           "launch: 'show queue' opens the Queue page (crumb ends Queue, no command field)")
+        ok(goto(base + "/#tab=launch", launch_ready), "launch: loads again")
         for i in items():
             post("/api/control/queue/remove", {"id": i["id"]})
         ok(items() == [], "launch: test item removed through the API")
@@ -161,11 +165,12 @@ def main():
         t = text()
         ok("REMOTE" in t and f"key: {KEYVAR} set" in t, f"configs: opened pubr shows REMOTE badge and key line: {[l for l in t.splitlines() if 'key' in l or 'hosted' in l][:3]}")
 
-        # ---------------- Queue and Finished panels on the Launch page
-        ok(goto(base + "/#tab=queue", "!!document.getElementById('queue-panel') && /\\[paused\\]|\\[running\\]/.test(document.querySelector('#main').innerText)"), "queue: #tab=queue lands on Launch with the queue panel")
-        ok(ev("!!document.querySelector('input[aria-label=\"llmbench command (editable)\"]')") and ev("document.querySelector('#crumb').textContent").endswith("Launch"), "queue: #tab=queue shows the Launch page")
-        ok(until("document.getElementById('queue-panel').getBoundingClientRect().top < 300", 5) and ev("window.scrollY") > 0, f"queue: #tab=queue is scrolled to the queue panel (scrollY {ev('window.scrollY')})")
-        ok(ev("![...document.querySelectorAll('#nav .navitem')].some((b) => b.getAttribute('aria-label') === 'Queue')") and ev("document.querySelectorAll('#nav .navitem').length") > 5, "nav: no Queue entry")
+        # ---------------- Queue page: Queue and Finished panels
+        ok(goto(base + "/#tab=queue", "!!document.getElementById('queue-panel') && /\\[paused\\]|\\[running\\]/.test(document.querySelector('#main').innerText)"), "queue: #tab=queue shows the queue panel")
+        ok(not ev("!!document.querySelector('input[aria-label=\"llmbench command (editable)\"]')") and ev("document.querySelector('#crumb').textContent").endswith("Queue"), "queue: #tab=queue shows the Queue page, not Launch")
+        ok(ev("[...document.querySelectorAll('#nav .navitem')].map((b) => b.getAttribute('aria-label')).join(',').includes('Launch,Queue')"), "nav: Queue entry follows Launch")
+        ok(goto(base + "/#tab=launch", launch_ready) and not ev("!!document.getElementById('queue-panel')"), "launch: has no queue panel")
+        ok(goto(base + "/#tab=queue", "!!document.getElementById('queue-panel') && /\\[paused\\]|\\[running\\]/.test(document.querySelector('#main').innerText)"), "queue: Queue page again")
         t = text()
         ok("[paused]" in t and "nothing waiting" in t and "nothing finished yet" in t and "0 running" in t, f"queue: empty queue shows [paused]: {t[t.find('QUEUE'):][:160]!r}")
         ok(not re.search(r"null|undefined|NaN", t), f"queue: no stray null/undefined/NaN text on the empty page: {re.findall(r'.{0,20}(?:null|undefined|NaN).{0,10}', t)}")
@@ -218,11 +223,14 @@ def main():
         ok(until("/running \\d+:\\d\\d of a 30 min limit/.test(document.querySelector('#main').innerText)") and ev("!!document.querySelector('.qrun .k-bar i')"), f"queue: running box shows time against the limit: {[l for l in text().splitlines() if 'running ' in l][:2]}")
         ok([i for i in items() if i["state"] == "running"][0]["note"] == "n1", "queue: the running item is n1")
         click("[...document.querySelectorAll('.qrun button')].find((b) => b.textContent === 'Duplicate')")
-        ok("--models slow" in ev(CMD + ".value") and "filled from queue item" in text(), f"queue: running Duplicate fills the command from the item's args: {ev(CMD + '.value')}")
+        ok(until("!!" + CMD) and "--models slow" in ev(CMD + ".value") and "filled from queue item" in text() and ev("document.querySelector('#crumb').textContent").endswith("Launch"),
+           f"queue: running Duplicate lands on Launch with the command filled from the item's args: {ev(CMD + '.value')}")
+        ok(goto(base + "/#tab=queue", "!!document.querySelector('.qrun')"), "queue: back on the Queue page")
         # Cancel while the queue settles (30 s), so no child is running and Run now can be tried
         post("/api/control/queue/settings", {"settle_s": 30})
         click(BTN("Cancel running item"))
         ok(until("[...document.querySelectorAll('.k-row')].some((r) => /\\[--\\]/.test(r.innerText) && /stopped by you/.test(r.innerText))"), "queue: Cancel gives a [--] 'stopped by you' row in Finished")
+        ok(goto(base + "/#tab=launch", launch_ready), "launch: loads with the queue active")
         setv(CMD, "--models okm --ctx 4096 --tests tools"); time.sleep(0.8)
         ok(until("!!" + BTN("Add to front of queue")), f"launch: the front button is always shown next to Add to queue: {launch_notes()[-250:]!r}")
         ok(until("/the run queue is active/.test(document.querySelector('#main').innerText)") and ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Run now').disabled"),
@@ -232,6 +240,7 @@ def main():
         ws_ = [i for i in items() if i["state"] == "waiting"]
         ok(len(ws_) == 3 and "okm" in ws_[0]["args"] and ws_[0].get("note") in (None, ""), f"launch: Add to front of queue puts the item first: {[(i.get('note'), i['args']) for i in ws_]}")
         post("/api/control/queue/settings", {"settle_s": 0})
+        ok(goto(base + "/#tab=queue", "!!document.getElementById('queue-panel')"), "queue: Queue page for the finished checks")
         t0 = time.time()
         while time.time() - t0 < 40 and any(i["state"] in ("waiting", "starting", "running") for i in items()):
             time.sleep(0.5)
@@ -278,7 +287,7 @@ def main():
         ev(f"window.__row = {FR}[1]; window.__y = window.scrollY; window.__list = document.querySelector('.qflist'); window.__day = document.querySelector('.qfin .k-day')")
         time.sleep(4.6)
         ok(ev(f"window.__row === {FR}[1] && window.__list === document.querySelector('.qflist') && window.__day === document.querySelector('.qfin .k-day')"), "finished: row, day label and list keep their DOM node across two polls")
-        ok(ev("window.scrollY") == ev("window.__y") and ev("window.__y") > 0, f"finished: window scroll survives two polls ({ev('window.__y')} -> {ev('window.scrollY')})")
+        ok(ev("window.scrollY") == ev("window.__y") and (ev("window.__y") > 0 or ev("document.documentElement.scrollHeight <= window.innerHeight")), f"finished: window scroll survives two polls ({ev('window.__y')} -> {ev('window.scrollY')})")
         # Show more and a second day: 24 finished items written straight into the queue file
         import datetime
         ymid = datetime.datetime.combine(datetime.date.today() - datetime.timedelta(days=1), datetime.time(1, 0)).timestamp()   # 01:00 yesterday, local: always YESTERDAY, at any time of day
@@ -322,7 +331,7 @@ def main():
         post("/api/control/queue/pause", {})
         click(BTN("Clear finished")); until("document.querySelector('#main').innerText.includes('nothing finished yet')")
         ok(not ev("document.querySelector('#main').innerText.includes('stopped by you')"), "queue: cleared")
-        goto(base + "/#tab=launch&rerun=nope-1", "!!document.querySelector('#queue-panel')")
+        goto(base + "/#tab=launch&rerun=nope-1", launch_ready)
         ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: rerun= with an unknown run says so")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")

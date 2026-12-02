@@ -194,7 +194,7 @@
       const r = await api('/api/control/queue/add', body);
       if (!r.ok) { msg.textContent = r.j.error || 'HTTP ' + r.status; return; }
       const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
-      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => { const e = document.getElementById('queue-panel'); if (e) e.scrollIntoView(); } } }, 'show queue'));
+      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'show queue'));
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
     frontBtn.addEventListener('click', () => addToQueue(true));
@@ -249,6 +249,7 @@
       busy = false;
     }
     const pre = (() => { try { const c = sessionStorage.getItem('launchCmd'); sessionStorage.removeItem('launchCmd'); return c; } catch (e) { return null; } })();
+    const preFrom = (() => { try { const c = sessionStorage.getItem('launchFrom'); sessionStorage.removeItem('launchFrom'); return c; } catch (e) { return null; } })();      // label set by the Queue page's relaunch
     const d0 = loadDraft();
     if (d0) { box.value = d0.box || ''; cmd.value = d0.cmd || ''; skipBox.checked = !!d0.skip; }
     if (pre) cmd.value = pre;      // sent from the Query builder
@@ -258,10 +259,7 @@
       fromNote.hidden = !label;
     }
     setFrom('');
-    function fillArgs(args, label) {      // from the queue panels: put an argument list into the command field
-      box.value = ''; skipBox.checked = false; cmd.value = toCmd(args); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = '';
-      setFrom(label); refreshButtons(); cmd.scrollIntoView({ block: 'center' });
-    }
+    if (pre && preFrom) { box.value = ''; skipBox.checked = false; setFrom(preFrom); }      // relaunch from the Queue page
     function fillFromRun() {
       if (!fromId || !info || !B.S.loaded) return;
       const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
@@ -271,8 +269,6 @@
       setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
       B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
-    const qp = B.queuePanels({ fill: fillArgs });
-    if (S.toQueue) { S.toQueue = false; setTimeout(() => { const e = document.getElementById('queue-panel'); if (e) e.scrollIntoView(); B.saveHash(); }, 250); }
     tick(); timer = setInterval(tick, 2000); onLeave(() => clearInterval(timer));
 
     return h('div', {},
@@ -295,7 +291,6 @@
         remoteProblems, consentBox,
         h('div', { class: 'toolbar2' }, h('label', { class: 'inline', for: 'skipdone' }, skipBox, ' skip modules already run on this configuration'),
           h('span', { class: 'qbtns' }, h('span', { class: 'qbtnrow' }, run, queueBtn), frontBtn), stop, reason, h('button', { class: 'link', type: 'button', on: { click: () => go('live') } }, 'open Live monitor')), msg),
-      qp.queuePanel, qp.finished,
       h('div', { class: 'panel' }, conTitle, con),
       h('div', { class: 'panel' }, h('div', { class: 'label' }, 'history'), filter, hist));
   }

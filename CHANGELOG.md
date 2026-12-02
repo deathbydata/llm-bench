@@ -6,12 +6,16 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+### Changed
+
+- Dashboard: the run queue is back on its own Queue page (after Launch in the navigation); Launch no longer mounts the queue and Finished panels. Relaunch and Duplicate from the Queue page open Launch with the command filled in.
+
 ### Added
 
 - Engine split: `bench_fit.py` is now the entry script and the harness code lives in `engine/` (`state`, `server`, `fingerprints`, `results`, `request`, `core`, `runner`, `cli`). The harness self-tests moved to `tests/engine_*.py`, each runnable alone. Structure only: command lines, results, scores and test fingerprints are unchanged. `docs/refactor-review.md` has the code quality review.
 - Dashboard: a launch or queued run can now take `--target <url>` and `--juice-turns` (1..200) for the `juiceshop` test. The target is checked when the run is submitted and must be loopback or private; `--target-allow-public` stays command-line only.
 - Empty replies: in `agent`, `hard`, `scan`, `scanplus` and `juiceshop`, a reply with no tool call and no text is sent again up to two more times, so a tool loop ends on empty replies only after three in a row. `settings.json` key `empty_retries` (0..5, default 2; 0 = as before). Recorded as `<label> empty retry <n>` requests, `empty_retry` events and `<module>_empty_retries`. Forks skip the retries (`fork_after_empty_retry`). Contract in `docs/contracts/empty-retry.md`. No fingerprint change.
-- Launch page now holds the run queue: the running item, the waiting list and a rebuilt Finished list (grouped by day, filter chips, Replay, Relaunch and Detail on every row; it scrolls with the page and updates in place). The Queue page is gone from the navigation; old `#tab=queue` links open Launch. "Add to front of queue" sits under Run now and Add to queue.
+- Queue page: the running item, the waiting list and a rebuilt Finished list (grouped by day, filter chips, Replay, Relaunch and Detail on every row; it scrolls with the page and updates in place). "Add to front of queue" sits under Run now and Add to queue.
 - Relaunch and Duplicate: Runs rows, Finished rows and the Live monitor open Launch filled with that run's command (`#tab=launch&rerun=<run id>`). Launch keeps its draft across tab changes and reloads.
 - Runs table in the new look: status mark, one-line headers, merged Code F1 and Scan cells, in-line Replay and Relaunch; Tests run, Prompt speed and Turn cap moved to run detail only. Saved column layouts are reset once.
 - Live monitor: result text per row (green pass, red fail), foldable sections, a score in each section header (green, red at zero, PASS badge at full marks), a full feed / minimal toggle, notes for context compaction and forced finals, Hard stop for the whole run (pauses the queue; not available for runs started from a terminal), fork after a continued reply when the replayer supports it.
