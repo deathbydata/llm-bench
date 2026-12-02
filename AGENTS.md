@@ -2,42 +2,44 @@
 
 Local benchmark harness for GGUF models on llama.cpp (`bench_fit.py`), with a web dashboard (`dashboard.py`, `dashboard/`). README.md describes the product; this file describes how to build in it.
 
-This file is the **primary rulebase** for every agent (Claude, Cursor, and others). `CLAUDE.md` imports this file (`@AGENTS.md`) so Claude Code loads it into every session and subagent, and adds only Claude-only pointers. Cursor-only rules live under [Cursor agents](#cursor-agents) below. Roles are named in [Roles](#roles). Do not keep a second full copy of these rules under `.cursor/rules/` — those files are thin pointers only.
+This file is the **primary rulebase** for every agent (Claude, Cursor, and others). `CLAUDE.md` imports this file (`@AGENTS.md`) so Claude Code loads it into every session and subagent, and adds only Claude-only pointers. Cursor-only rules live under [section 9, Cursor agents](#9-cursor-agents) below. Roles are named in [section 1, Roles](#1-roles). Do not keep a second full copy of these rules under `.cursor/rules/` — those files are thin pointers only.
 
-Builds follow the lean method: thin briefs with exact line ranges and named tests, the cheaper model for every layer that allows it, checks sized to risk, and a ledger that measures every unit. An agent's cost is its number of turns times what it is carrying. The build loop is in `.claude/skills/lean-build/SKILL.md`; the roles are in `.claude/agents/`.
+Builds follow the lean method: thin briefs with exact line ranges and named tests, the cheaper model for every layer that allows it, checks sized to risk, and a ledger that measures every unit. An agent's cost is its number of turns times what it is carrying. The build loop is in `.claude/skills/lean-build/SKILL.md`; the roles are in `.claude/agents/`. The build loop reads the project's settings from [section 10, Lean-build settings](#10-lean-build-settings).
 
-## Roles
+Sections are numbered and every rule is a numbered list item, so a rule is cited as "rule <section>.<item>", for example "rule 8.5".
+
+## 1. Roles
 
 These replace "the main session". One session or person can hold more than one role.
 
-- **Integrator:** merges pull requests into `develop` under the merge gate in [Git](#git), runs the once-per-build checks, and writes briefs. Writes briefs, not code, and reads only reports.
-- **Run owner:** the user. Starts benchmarks, restarts the dashboard, pulls the run folder, and edits `models.json` and model configs unless they delegate it.
-- **Release owner:** merges `develop` into `main` for a release (the dashboard session today).
+1. **Integrator:** merges pull requests into `develop` under the merge gate (rule 8.5), runs the once-per-build checks, and writes briefs. Writes briefs, not code, and reads only reports.
+2. **Run owner:** the user. Starts benchmarks, restarts the dashboard, pulls the run folder, and edits `models.json` and model configs unless they delegate it.
+3. **Release owner:** merges `develop` into `main` for a release (the dashboard session today).
 
-## If you were given a brief
+## 2. If you were given a brief
 
-- Read only what the brief names, by line range. Never read a whole large file to get your bearings; grep, then read the range you found.
-- Run only the tests the brief names. If another test looks at risk, say so in the report; do not run it.
-- Never open a screenshot or image your own run made. Assert on text and state.
-- Do not write reference docs (README.md) unless the brief names the file.
-- Stop when the brief is met. No tidying, renaming or improving nearby code.
-- If the brief cannot be met as written, stop and say so in two lines. Do not widen the work.
-- Report in under 15 lines: what changed with file and line, tests run with counts, what was not done.
-- Deliver every **core brief item** (Goal + numbered Change points) where possible and reasonable. Before finishing, re-read Goal + Change and tick each item against the diff. Do not silently fold brief-required call-site writes into a helper when the brief says keep them explicit at the call site. If a core item cannot be met, say so in the report **and** put a short **Brief divergences** section in the PR body. Green tests alone are not enough if the brief's structure was only partly done.
+1. Read only what the brief names, by line range. Never read a whole large file to get your bearings; grep, then read the range you found.
+2. Run only the tests the brief names. If another test looks at risk, say so in the report; do not run it.
+3. Never open a screenshot or image your own run made. Assert on text and state.
+4. Do not write reference docs (README.md) unless the brief names the file.
+5. Stop when the brief is met. No tidying, renaming or improving nearby code.
+6. If the brief cannot be met as written, stop and say so in two lines. Do not widen the work.
+7. Report in under 15 lines: what changed with file and line, tests run with counts, what was not done.
+8. Deliver every **core brief item** (Goal + numbered Change points) where possible and reasonable. Before finishing, re-read Goal + Change and tick each item against the diff. Do not silently fold brief-required call-site writes into a helper when the brief says keep them explicit at the call site. If a core item cannot be met, say so in the report **and** put a short **Brief divergences** section in the PR body. Green tests alone are not enough if the brief's structure was only partly done.
 
-## If you are writing a brief
+## 3. If you are writing a brief
 
-- Split a feature by layer before briefing it: the hard core is one unit; the page, the tests and the docs are each their own thin unit. Do not split where the parts share one file.
-- Pick the model by the layer: the larger model only for the hard core (listed below), the cheaper model for pages, text, tests and docs.
-- One or two items a unit.
-- Never give a running agent an addition. A new ask is a new small unit; resuming an agent replays its whole context.
-- The full self-tests, the browser checks and README.md run once per build, at the end. Never once per unit.
-- The integrator writes briefs, not code, and reads only reports.
-- Measure every unit and compare it with the last one like it. The unit's PR description carries its cost; the merger adds the ledger row (see [Git](#git)).
-- Tool-call numbers in a brief are an expectation, not a limit. Units like this usually take about N tool calls. Going over is fine for reading the code you change and for running the named tests. Past 2N, stop and report why. Read-only checkers keep a stated hard budget.
-- Small mechanical changes need no agent at all.
+1. Split a feature by layer before briefing it: the hard core is one unit; the page, the tests and the docs are each their own thin unit. Do not split where the parts share one file.
+2. Pick the model by the layer: the larger model only for the hard core (section 5), the cheaper model for pages, text, tests and docs.
+3. One or two items a unit.
+4. Never give a running agent an addition. A new ask is a new small unit; resuming an agent replays its whole context.
+5. The full self-tests, the browser checks and README.md run once per build, at the end. Never once per unit.
+6. The integrator writes briefs, not code, and reads only reports.
+7. Measure every unit and compare it with the last one like it. The unit's PR description carries its cost; the merger adds the ledger row (rule 8.6).
+8. Tool-call numbers in a brief are an expectation, not a limit. Units like this usually take about N tool calls. Going over is fine for reading the code you change and for running the named tests. Past 2N, stop and report why. Read-only checkers keep a stated hard budget.
+9. Small mechanical changes need no agent at all.
 
-## Large files: never read whole
+## 4. Large files: never read whole
 
 Read these by line range only. Find the range with `grep -n`.
 
@@ -58,19 +60,19 @@ Read these by line range only. Find the range with `grep -n`.
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few lines but very long ones: a 200-line page can be 20,000 characters. Grep for the function you need and read a narrow range.
 
-## The hard core (larger model, full independent check)
+## 5. The hard core (larger model, full independent check)
 
-- **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect.
-- **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
-- **Server control:** starting and stopping llama-server, in `engine/server.py` and `tune.py`.
-- **`engine/core.py` and `engine/state.py`:** core holds the fingerprinted block (`chat`, the `test_*` functions, their constants), byte-frozen: not one character changes outside a test-version day. `bench_fit.py` is only the entry script; the code is in `engine/`.
-- **`recorder.py`:** every run imports it; a fault loses data silently.
-- **Dashboard control and security:** the `Control` class, every `/api/control/*` route, login and sessions, the `--lan` address and Host checks, deleting and restoring runs, anything that writes `models.json`.
-- **`scores.py` formulas and `scoring.json` weights.**
+1. **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect.
+2. **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
+3. **Server control:** starting and stopping llama-server, in `engine/server.py` and `tune.py`.
+4. **`engine/core.py` and `engine/state.py`:** core holds the fingerprinted block (`chat`, the `test_*` functions, their constants), byte-frozen: not one character changes outside a test-version day. `bench_fit.py` is only the entry script; the code is in `engine/`.
+5. **`recorder.py`:** every run imports it; a fault loses data silently.
+6. **Dashboard control and security:** the `Control` class, every `/api/control/*` route, login and sessions, the `--lan` address and Host checks, deleting and restoring runs, anything that writes `models.json`.
+7. **`scores.py` formulas and `scoring.json` weights.**
 
 Everything else is the cheaper model's work: dashboard pages and CSS, `nl2cmd.py` phrases, `viz.py` rendering, README text, self-test additions for the above.
 
-## Tests
+## 6. Tests
 
 All tests are offline self-tests. The harness's live in `tests/engine_*.py`, one file per area, each runnable alone (`uv run --no-project python tests/engine_<area>.py`; `tests/README.md` lists them); the dashboard's are still built into its scripts. The selector maps source files to test commands. Run `uv run --no-project python devtools/select_tests.py <changed files>` to get the commands; add `--run` to execute them under the shared lock with a hard timeout.
 
@@ -92,36 +94,60 @@ Dashboard pages have no test runner. A page change is checked once per build by 
 
 Use `uv run --no-project python`; plain `python` is not on PATH.
 
-## Never do on this machine
+## 7. Never do on this machine
 
-- **No model run.** Do not start llama-server, and do not run `bench_fit.py` or `tune.py` without a `--selftest*`, `--list-*` or `--rescan --dry-run` flag. The user starts benchmarks, or is asked first.
-- **Ports 8080, 8090, 8765 and 18080 are taken.** 8090 is the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them, and never stop or restart the dashboard; the run owner does that.
-- Queue actions go through `uv run --no-project python devtools/qctl.py` (list, add, move, edit, remove, pause, resume), not inline scripts.
-- **Never write under the real `results/`**, not even to check something. Tests use temp folders.
-- **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The run owner edits model configs (the user, unless they delegate it).
-- **Benchmarks import `bench_fit.py`, `engine/`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
-- **Other sessions work in this repo.** Edit only the files your brief names. Never revert a change you did not make. A brief says which files another unit or session is changing right now.
-- **Keep machine load low** while benchmarks measure speed: one headless browser at a time, no long CPU-heavy loops, downloads at idle priority.
-- **No `git stash` or `git reset`, and no git action of any kind in the run folder** (`c:\Users\slide\dev\llm-bench`, and `c:\Users\slide\dev\llm-bench-main` when it exists). Commit and push only your own unit branch, from its own worktree, as set out in [Git](#git).
-- **Take the shared test lock** before a self-test run (the selector's `--run` does it). If it is held, wait and retry; never remove a lock you did not make.
+1. **No model run.** Do not start llama-server, and do not run `bench_fit.py` or `tune.py` without a `--selftest*`, `--list-*` or `--rescan --dry-run` flag. The user starts benchmarks, or is asked first.
+2. **Ports 8080, 8090, 8765 and 18080 are taken.** 8090 is the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them, and never stop or restart the dashboard; the run owner does that.
+3. Queue actions go through `uv run --no-project python devtools/qctl.py` (list, add, move, edit, remove, pause, resume), not inline scripts.
+4. **Never write under the real `results/`**, not even to check something. Tests use temp folders.
+5. **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The run owner edits model configs (the user, unless they delegate it).
+6. **Benchmarks import `bench_fit.py`, `engine/`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
+7. **Other sessions work in this repo.** Edit only the files your brief names. Never revert a change you did not make. A brief says which files another unit or session is changing right now.
+8. **Keep machine load low** while benchmarks measure speed: one headless browser at a time, no long CPU-heavy loops, downloads at idle priority.
+9. **No `git stash` or `git reset`, and no git action of any kind in the run folder** (the one exception is the fast-forward in rule 8.13) (`c:\Users\slide\dev\llm-bench`, and `c:\Users\slide\dev\llm-bench-main` when it exists). Commit and push only your own unit branch, from its own worktree, as set out in rules 8.2 and 8.4.
+10. **Take the shared test lock** before a self-test run (the selector's `--run` does it). If it is held, wait and retry; never remove a lock you did not make.
 
-## Git
+## 8. Git
 
-- **GitHub's `develop` is the only `develop`.** Local `develop` is a fast-forward-only copy of `origin/develop`: no local commits, no merges into it. Never push to `develop` or `main` directly.
-- **Every change, from any agent** (local Claude sessions, Cursor, cloud agents), is a unit branch `unit/<short-name>` that starts from `origin/develop` after a `git fetch`, in a worktree (`git worktree add ../llm-bench-wt/<unit> -b unit/<short-name> origin/develop`), is pushed, and gets a pull request into `develop`. A worktree started from local `develop` does not fix a stale base: branch from `origin/develop`.
-- **Before opening or updating a PR**, `git diff --stat origin/develop HEAD` (two dots) must show only this unit. Refuse if it includes another unit or deletes files this unit did not mean to remove. After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match: trust the two-dot diff, not the commit list.
-- **Agents may push their own unit branch and open a PR without asking.** The one exception: the merger may push the shared-files follow-up commit to the PR branch being merged. They still never stash or reset, and never run any git action in the run folder. Commit with the trailer the brief gives.
-- **Merge gate, for every agent.** The builder never merges its own PR. Any agent may merge after another agent's check gave a clear go. Your own build or self-tests do not count. The check is the one the lean-build skill sizes to risk, not an extra one: a full independent check for the hard core, a short diff read otherwise, none for docs-only. "Merge with fixes" means fix and re-check first; do not merge on that report alone. Hard-core units additionally need Claude review approval before merge: the full independent check is run by a Claude agent, whichever agent built the unit.
-- **Merges happen on GitHub; PRs do not edit the three shared files** (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. A PR's description carries its changelog line under "Changelog:" and its cost figures under "Cost:" (model, tokens and tool calls, from the finish notice). Whoever merges adds the changelog line under "Unreleased", adds the ledger row with `devtools/ledger.py add`, and regenerates `tests/baseline/checks.json` on the merged tree when check counts changed, then commits all of those straight away as one follow-up commit. That commit is part of the merge: before merging, the merger brings the PR branch up to date with `origin/develop`, pushes the follow-up commit to the PR branch (an allowed exception to the own-branch rule above), and then merges the PR on GitHub. One PR, one merge, and a `checks.json` built on the tree being merged.
-- **Run folders.** The user runs `develop` from `c:\Users\slide\dev\llm-bench` and pulls when they want new work. `main` is releases only: a PR from `develop` to `main`, `VERSION` and a tag. A second folder for `main` (`c:\Users\slide\dev\llm-bench-main`) is planned, not built. Nobody edits either run folder: do not switch its branch, stash or reset there, because a queue may be importing its files.
-- **Work items are GitHub issues** (the repo is private), labelled `waiting` (logged, not approved to build), `build` (the user said build) or `finding` (from an independent check). A PR says `Fixes #N`. Briefs stay in the git-ignored `plans/briefs/` folder, so a cloud agent's brief must be pasted into its issue. `devtools/ledger.csv` stays the cost record.
-- Every pull request names the brief it was built from on the first line of its description: `Brief: plans/briefs/<id>-<short-name>.md`, the path as written in `plans/briefs/INDEX.md`. Briefs are git-ignored, so give the repo path, not a GitHub URL; for a brief kept elsewhere in the repo, give that path. A PR with no brief says `Brief: none` and why. A PR without the line is not merged until it is added.
-- One logical change per commit, with a subject line that says what changed. A change that alters test content or scoring says so in the subject (`[scores change]`).
-- Every user-visible change has a changelog line in its PR description; the merger adds it under "Unreleased" in `CHANGELOG.md`. A release moves those lines under a new version heading and updates `VERSION`.
-- Not tracked, on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
+1. **GitHub's `develop` is the only `develop`.** Local `develop` is a fast-forward-only copy of `origin/develop`: no local commits, no merges into it. Never push to `develop` or `main` directly.
+2. **Every change, from any agent** (local Claude sessions, Cursor, cloud agents), is a unit branch `unit/<short-name>` that starts from `origin/develop` after a `git fetch`, in a worktree (`git worktree add ../llm-bench-wt/<unit> -b unit/<short-name> origin/develop`), is pushed, and gets a pull request into `develop`. A worktree started from local `develop` does not fix a stale base: branch from `origin/develop`.
+3. **Before opening or updating a PR**, `git diff --stat origin/develop HEAD` (two dots) must show only this unit. Refuse if it includes another unit or deletes files this unit did not mean to remove. After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match: trust the two-dot diff, not the commit list.
+4. **Agents may push their own unit branch and open a PR without asking.** The one exception: the merger may push the shared-files follow-up commit to the PR branch being merged. They still never stash or reset, and never run any git action in the run folder. Commit with the trailer the brief gives.
+5. **Merge gate, for every agent.** (The one exception is a hotfix, rule 8.13.) The builder never merges its own PR. Any agent may merge after another agent's check gave a clear go. Your own build or self-tests do not count. The check is the one the lean-build skill sizes to risk, not an extra one: a full independent check for the hard core, a short diff read otherwise, none for docs-only. "Merge with fixes" means fix and re-check first; do not merge on that report alone. Hard-core units additionally need Claude review approval before merge: the full independent check is run by a Claude agent, whichever agent built the unit.
+6. **Merges happen on GitHub; PRs do not edit the three shared files** (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. A PR's description carries its changelog line under "Changelog:" and its cost figures under "Cost:" (model, tokens and tool calls, from the finish notice). Whoever merges adds the changelog line under "Unreleased", adds the ledger row with `devtools/ledger.py add`, and regenerates `tests/baseline/checks.json` on the merged tree when check counts changed, then commits all of those straight away as one follow-up commit. That commit is part of the merge: before merging, the merger brings the PR branch up to date with `origin/develop`, pushes the follow-up commit to the PR branch (an allowed exception to the own-branch rule 8.4), and then merges the PR on GitHub. One PR, one merge, and a `checks.json` built on the tree being merged.
+7. **Run folders.** The user runs `develop` from `c:\Users\slide\dev\llm-bench` and pulls when they want new work. `main` is releases only: a PR from `develop` to `main`, `VERSION` and a tag. `develop` does not go to `main` while any PR is labelled `post-check` (rule 8.13). A second folder for `main` (`c:\Users\slide\dev\llm-bench-main`) is planned, not built. Nobody edits either run folder: do not switch its branch, stash or reset there, because a queue may be importing its files.
+8. **Work items are GitHub issues** (the repo is private), labelled `waiting` (logged, not approved to build), `build` (the user said build) or `finding` (from an independent check). Pull requests may carry `hotfix` and `post-check` (rule 8.13). A PR says `Fixes #N`. Briefs stay in the git-ignored `plans/briefs/` folder, so a cloud agent's brief must be pasted into its issue. `devtools/ledger.csv` stays the cost record.
+9. Every pull request names the brief it was built from on the first line of its description: `Brief: plans/briefs/<id>-<short-name>.md`, the path as written in `plans/briefs/INDEX.md`. Briefs are git-ignored, so give the repo path, not a GitHub URL; for a brief kept elsewhere in the repo, give that path. A PR with no brief says `Brief: none` and why. A PR without the line is not merged until it is added.
+10. One logical change per commit, with a subject line that says what changed. A change that alters test content or scoring says so in the subject (`[scores change]`).
+11. Every user-visible change has a changelog line in its PR description; the merger adds it under "Unreleased" in `CHANGELOG.md`. A release moves those lines under a new version heading and updates `VERSION`.
+12. Not tracked, on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
+13. **Hotfix (lean-build skill, tier 1).** Use it when something is broken now (the run queue, the dashboard, a live run) or the fix is a line or two. A unit branch from `origin/develop` in a worktree, run only the test the selector names, push, and open a PR labelled `hotfix` and `post-check`. The builder may merge it straight away: the one exception to the merge gate (rule 8.5). Limits: one or two files; no change to anything fingerprinted or scored; hard-core code only to unbreak a live run, and that needs a Claude post-check. The run owner pulls; when the user asked for the hotfix themselves, the agent may fast-forward the run folder with `git pull --ff-only` (the one exception to rules 7.9 and 8.7). Checking after the merge: the next check sized to risk reviews every merged PR still labelled `post-check` and removes the label once it is cleared; a finding opens a `finding` issue. `develop` does not go to `main` while any PR is labelled `post-check`.
 
-## Cursor agents
+## 9. Cursor agents
 
-Rules that apply only to Cursor agents (cloud or Cursor IDE). Repo-general rules, including the merge gate, are in the sections above.
+Rules that apply only to Cursor agents (cloud or Cursor IDE). Repo-general rules, including the merge gate (rule 8.5), are in sections 1 to 8.
 
-- A cloud agent has no `plans/briefs/` folder: its brief is pasted into its GitHub issue. Work from the issue, and open the PR with `Fixes #N`.
+1. A cloud agent has no `plans/briefs/` folder: its brief is pasted into its GitHub issue. Work from the issue, and open the PR with `Fixes #N`.
+
+## 10. Lean-build settings
+
+The project-specific values the lean-build skill (`.claude/skills/lean-build/SKILL.md`) asks for. The skill itself names no path, command or label of this repo; it points here.
+
+1. **Worktree root and naming.** Worktrees live under `c:\Users\slide\dev\llm-bench-wt\<unit>`, on branch `unit/<name>`, made with `git fetch origin` then `git worktree add -b unit/<name> <path> origin/develop`. The base branch is `origin/develop`.
+2. **Test selector.** `uv run --no-project python devtools/select_tests.py <changed files>` prints the test commands; `--run` executes them under the shared test lock with a hard timeout. The map is `devtools/test_map.json`; a test that mattered but was not selected gets a rule there, inside the unit. Lock rule: rule 7.10.
+3. **Hard core and large files.** The hard-core list is section 5; the large-file list is section 4.
+4. **Run folder and run owner.** The run folder is `c:\Users\slide\dev\llm-bench` (a queue may be running from it); nobody edits it (rules 7.9 and 8.7). The run owner is the user (section 1): starts benchmarks, restarts the dashboard, pulls the run folder. The one agent action allowed there is the hotfix fast-forward in rule 8.13.
+5. **Ledger.** `uv run --no-project python devtools/ledger.py budget <kind> <model>` gives the median tool calls for a brief; `devtools/ledger.py add` records a unit; `devtools/ledger.py summary` compares with the last build. The file is `devtools/ledger.csv`.
+6. **Issue and PR labels.** Issues: `waiting`, `build`, `finding`. Pull requests: `hotfix`, `post-check` (rule 8.13).
+7. **Once-per-build checks.** After the units are merged: `bench_fit.py --selftest`, `dashboard.py --selftest`, `tune.py --selftest`, `scores.py` and `recorder.py` in full; proof that `config_fp` and `module_fps` are unchanged, or changed only where the build meant them to; the browser check of changed pages (one headless Edge instance, temp results, then the real results read-only on a spare port without `--control`); one wrap-up unit for README.md, given the real facts in its brief (never from memory), with a search for statements the change makes stale; tell any other session working in the repo what changed and when, and restart the dashboard when no dashboard-launched run is active; the ledger summary, after the merger's ledger rows are in.
+8. **Shared files only the merger edits.** `devtools/ledger.csv`, `CHANGELOG.md` and `tests/baseline/checks.json` (rule 8.6). Units put the changelog line and cost in the PR description.
+9. **Trailers.** Commits and PR descriptions end with the trailer the brief gives (the attribution lines the session was told to use).
+10. **Contracts between sessions.** Interface files live under `docs/contracts/`.
+11. **Standing checklist for request-layer units.** A unit that changes `http()`, the chat wrapper or anything that adds, repeats or rewrites a request must say in part 2 of its brief how the change behaves with each item, and its self-test must cover each. Two builds on 2026-12-01 (forced-final re-ask, continuation) each paid for a fix round because the brief left them out.
+    - Forks: does a fork from a point after the new behaviour replay the right replies, or is it refused? Do the setting and its value reach a fork (`run_settings`, forkplay `SETTINGS`)?
+    - The recorder: request numbering and labels, the conversation tracking, an event for every request the test itself did not make.
+    - Hold, End test and Force end arriving during the new behaviour, and the recorded time after a hold.
+    - `--force-json` (`response_format`), `--send-reasoning`, a system prefix, remote endpoints.
+    - Settings: in `config_fp` only when not the default; a value that means "off" hashes as off.
+    - A run that never triggers the new behaviour is identical to develop: requests, row, events, fingerprints.
+12. **Repo-specific failure notes.** A builder resumed eight times on 2026-11-29/30 reached 630,000 tokens (a running agent is never given an addition, rule 3.4). Queue actions rewritten as inline scripts made the same field-name mistakes each time: use `devtools/qctl.py` (rule 7.3).
