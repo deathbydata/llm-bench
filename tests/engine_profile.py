@@ -651,6 +651,44 @@ def selftest_reasoning():
                 res = bf.test_agent()
             got = [m.get("reasoning_content") for m in sent[1]["messages"] if m["role"] == "assistant"]
             chk(res["agent_score"] == 4 and len(sent) == 2 and got == (["I should list the hosts first"] if flag else [None]), f"test_agent (unchanged code) with the flag {'on' if flag else 'off'}: {got}")
+        # ---- same module, same first user message, across a run start and across a module attempt
+        def across(between):
+            bf.KEYS.module = "agent"
+            bf._REASONING.update(module=None, n=0, first=None, turns={})
+            base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+            del replies[:]
+            replies.append(rep("C", "R1"))
+            bf.chat(list(base), 100, tools=bf.TOOLS)
+            between()
+            bf.KEYS.module = "agent"
+            del sent[:]
+            four = base + [{"role": "assistant", "content": "C"}, {"role": "user", "content": "next"}]
+            replies.append(rep("x"))
+            bf.chat(four, 100, tools=bf.TOOLS)                                # assistant "C" at index 2; no 2-message request first, so only the reset can clear it
+            return sent[0]
+        state.SEND_REASONING = True
+        a = across(lambda: bf._hold_start(None))                              # the run start run_one makes
+        chk(len(a["messages"]) == 4 and a["messages"][2].get("role") == "assistant" and a["messages"][2].get("content") == "C"
+            and "reasoning_content" not in a["messages"][2],
+            f"on: a later run with the same first message carries no earlier reasoning: {a['messages']}")
+        b = across(lambda: bf._sig_module_end("agent"))
+        chk(len(b["messages"]) == 4 and b["messages"][2].get("role") == "assistant" and b["messages"][2].get("content") == "C"
+            and "reasoning_content" not in b["messages"][2],
+            f"on: a later attempt of the same module carries no earlier reasoning: {b['messages']}")
+        # ---- forget only: no run start or module end in between; a reply with the same content and no reasoning drops the memory
+        bf.KEYS.module = "agent"
+        bf._REASONING.update(module=None, n=0, first=None, turns={})
+        base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+        del replies[:]
+        replies.append(rep("C", "R1"))
+        bf.chat(list(base), 100, tools=bf.TOOLS)
+        replies.append(rep("C"))                                              # same content, no reasoning
+        bf.chat(list(base), 100, tools=bf.TOOLS)
+        del sent[:]
+        replies.append(rep("x"))
+        bf.chat(base + [{"role": "assistant", "content": "C"}, {"role": "user", "content": "next"}], 100, tools=bf.TOOLS)
+        chk(len(sent[0]["messages"]) == 4 and sent[0]["messages"][2].get("content") == "C" and "reasoning_content" not in sent[0]["messages"][2],
+            f"on: a reply with the same content and no reasoning makes the earlier reasoning forgotten: {sent[0]['messages']}")
         # ---- fingerprints, row, run_start
         src = inspect.getsource(bf.chat)
         chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "reasoning" not in src, "module fingerprints still hash the original chat() source")

@@ -53,7 +53,7 @@
     "runs": 1
    },
    "engine_profile.py:selftest_reasoning": {
-    "checks": 38,
+    "checks": 41,
     "failed": 0,
     "runs": 1
    },
