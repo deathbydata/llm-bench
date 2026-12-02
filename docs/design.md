@@ -83,6 +83,14 @@ B.rowActions({ replay: { href: '#tab=live&lf=' + id }, relaunch: { click: fn }, 
 ```
 Each spec is `{href}`, `{click}` or `{off: 'reason'}`. Replay and Detail show "no replay" and "no detail" when off; Relaunch shows a disabled button.
 
+Popover (an in-window dialog in the terminal look; the Live monitor's test card): `.k-pop-back` is the hidden overlay, `.k-pop` the dialog (scrolls inside itself), `.k-pop-head` the one-line header, `.k-pop-row` a label and value row (`.k-pop-l`, `.k-pop-v`), `.k-pop-acts` the quiet link row. Open it by clearing `hidden` on the overlay, move focus into the dialog, close on Escape, a click on the overlay or a close link, and return focus to the opener. Update the same nodes while it is open.
+```js
+const pop = h('div', { class: 'k-pop', tabindex: '-1' }, h('div', { class: 'k-pop-head' }, B.glyph('running'), h('b', {}, 'hard')),
+  h('div', { class: 'k-pop-row' }, h('span', { class: 'k-pop-l' }, 'score'), h('span', { class: 'k-pop-v' }, B.resultText([{ label: 'score', x: 3, y: 10 }]))));
+pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'test card');
+const back = h('div', { class: 'k-pop-back' }, pop); back.hidden = true;
+```
+
 Progress bar: `h('div', { class: 'k-bar' }, h('i', {}))`, set the width of the `i`.
 
 Show more row: `h('div', { class: 'k-more' }, button)`; hide it with the `hidden` property.
