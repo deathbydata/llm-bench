@@ -1006,6 +1006,7 @@ def _sig_start():
     CONTINUE_N.clear()
     EMPTY_N.clear()
     EMPTY_REDIRECT.clear()
+    _REASONING.update(module=None, n=0, first=None, turns={})   # --send-reasoning memory does not survive a run
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
             _sig_drop(_sig_path(ext))
@@ -1025,6 +1026,7 @@ def _sig_module_end(m):
     SIG.update(pending=None, skip=None, skipped=set(), checks={})
     if SIG["killed"] == m:
         SIG["killed"] = None
+    _REASONING.update(module=None, n=0, first=None, turns={})   # --send-reasoning memory does not survive a module or its next attempt
 
 def _sig_n():
     """The running module's request number as the recorder counts it (the request being or just recorded)."""
@@ -1841,8 +1843,10 @@ def _profiled(inner):
 # it (field "reasoning_content", the name llama.cpp's /v1/chat/completions parser and the chat templates read) to that
 # same assistant message in the COPY sent with later requests of the same conversation.  A turn is identified by its
 # position in the caller's list AND by its content plus tool-call ids, so an empty-content tool-call turn is matched
-# safely and nothing is attached to a message the caller changed.  The memory is dropped at each module start and
-# whenever the list does not extend the previous request's (a new case), so nothing leaks between conversations.
+# safely and nothing is attached to a message the caller changed.  The memory is cleared at run start (_sig_start) and at
+# module end (_sig_module_end), so a later run or a later attempt of the same module starts empty.  with_reasoning also
+# resets it when the module name changes, the list is shorter than the previous request, or the first user message differs.
+# A reply with no reasoning drops the remembered entry at that position, so a later request does not reuse it.
 _REASONING = {"module": None, "n": 0, "first": None, "turns": {}}
 
 def _key_args(a):
@@ -1878,12 +1882,16 @@ def with_reasoning(messages):
     return out
 
 def remember_reasoning(messages, resp):
-    """Keep the reasoning of the response just received, for the assistant turn the caller is about to append."""
+    """Keep the reasoning of the response just received, for the assistant turn the caller is about to append.
+    A reply with no reasoning forgets that position, so an earlier reply's reasoning is not sent later."""
     try:
         m = resp["choices"][0]["message"]
         r = m.get("reasoning_content")
+        pos = len(messages)
         if isinstance(r, str) and r.strip():
-            _REASONING["turns"][len(messages)] = (_turn_key({"content": m.get("content") or "", "tool_calls": m.get("tool_calls") or []}), r)
+            _REASONING["turns"][pos] = (_turn_key({"content": m.get("content") or "", "tool_calls": m.get("tool_calls") or []}), r)
+        else:
+            _REASONING["turns"].pop(pos, None)
     except (KeyError, IndexError, TypeError, AttributeError):
         pass
 
