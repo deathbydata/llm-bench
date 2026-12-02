@@ -78,22 +78,152 @@
     "runs": 1
    },
    "engine_profile.py:selftest_profile": {
-    "checks": 25,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_profile_fingerprint": {
+    "checks": 10,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_profile_request": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_profile_row": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_profile_validation": {
+    "checks": 2,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_reasoning": {
-    "checks": 41,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_across": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_agent": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_forcejson": {
+    "checks": 17,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_forget": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_fp": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_off": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning_on": {
+    "checks": 12,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_remote": {
-    "checks": 26,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_401": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_429": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_5xx": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_env": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_keychars": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_local": {
+    "checks": 1,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_remote_run": {
-    "checks": 57,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_consent": {
+    "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_entry": {
+    "checks": 4,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_fingerprint": {
+    "checks": 4,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_flow": {
+    "checks": 35,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_localfp": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_scrub": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_target": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_temperature": {
+    "checks": 9,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_tokens": {
+    "checks": 1,
     "failed": 0,
     "runs": 1
    },
