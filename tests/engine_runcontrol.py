@@ -1,7 +1,6 @@
 """Engine self-tests: hold between requests, end test and force end (moved from bench_fit.py)."""
 import _engine
 from _engine import bf, state
-import inspect
 import json
 import os
 import recorder
@@ -459,7 +458,42 @@ def selftest_hold():
         chk(os.path.exists(hold), "stale: hold file present before the run starts")
         hold2, jl = new_run("r3")
         chk(not os.path.exists(hold2) and timed(chat_req) < 0.2 and not events(jl)[n0:], "stale: hold file deleted at run start, nothing held")
-        chk("_hold_start(" in inspect.getsource(bf.run_one) and "_hold_end()" in inspect.getsource(bf.run_one), "run_one starts and ends the hold")
+        # run_one itself: a stale .hold at the recording path is gone once the run has started, and the hold is cleared when it returns
+        g = _engine.bf_globals()
+        sk = ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server", "wait_ready", "stop_server", "_module_table")
+        g0 = {k: g[k] for k in sk}
+        snap = (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+                state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module)
+        mpath = os.path.join(d, "m-hold.gguf")
+        open(mpath, "w").close()
+        hcfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}, "prefill_fractions": [0.25]}
+        hstamp, hname, hctx = "20260103-000001", "holdm", 4096
+        hrel = f"live/{hstamp}_{hname}_{hctx}.jsonl"          # the same join run_one uses for the recording's .hold
+        hpath = os.path.join(d, hrel[:-len(".jsonl")] + ".hold")
+        open(hpath, "w").close()
+        seen = {}
+        class _P:
+            def poll(self):
+                return None
+        def probe():
+            seen["gone"] = not os.path.exists(hpath)
+            seen["during"] = state.HOLD_PATH
+            return {}
+        def table_of(cfg_, ctx, guard, stamp_, name, rep, store):
+            t = {m: (lambda: {}) for m in bf.MODULES}
+            t["gen"] = probe
+            return t
+        g.update(port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                 top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                 wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None, _module_table=table_of, RECORD=True)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_one(hcfg, hname, {"path": mpath, "args": []}, hctx, hstamp, ["gen"], 1)
+        finally:
+            g.update(g0)
+            (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+             state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module) = snap
+        chk(seen.get("gone") is True and seen.get("during") == hpath and state.HOLD_PATH is None, "run_one starts and ends the hold")
         bf._hold_start(None)
         open(hold2, "w").close()
         chk(timed(chat_req) < 0.2, "no recording (--no-record): no hold")
