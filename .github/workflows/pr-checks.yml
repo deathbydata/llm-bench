@@ -25,6 +25,13 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
+      - name: Show fingerprint difference
+        if: failure()
+        shell: bash
+        run: |
+          uv run --no-project python devtools/fpdump.py > "$RUNNER_TEMP/fp.json"
+          diff tests/baseline/fingerprints.json "$RUNNER_TEMP/fp.json" | head -60 || true
+          uv run --no-project python -VV
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
 
@@ -40,5 +47,12 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
+      - name: Show fingerprint difference
+        if: failure()
+        shell: bash
+        run: |
+          uv run --no-project python devtools/fpdump.py > "$RUNNER_TEMP/fp.json"
+          diff tests/baseline/fingerprints.json "$RUNNER_TEMP/fp.json" | head -60 || true
+          uv run --no-project python -VV
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
