@@ -41,6 +41,7 @@ For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budge
 - **Recommended parameters (`stagai-opt-clean`):**
   - **Server args:** `--reasoning-budget 2048 --cache-ram 2048` with `"reasoning_budget_pin": true`, `ctx 32768`, default `q8_0` KV. Drop `--reasoning on` and drop `probe` `system_prefix`.
   - **Sampling:** `{"temperature": 0.3, "top_p": 0.95, "top_k": 64, "repeat_penalty": 1.08}` (`top_k: 64, top_p: 0.95` match Gemma-4 / StagAI upstream `generation_config.json`; `t=0.3` + `repeat_penalty: 1.08` stop digit/JSON loops without hurting code review).
+- **Tool use:** 0% multi-tool turns across 43 StagAI runs / 1684 tool turns (always max 1 call/turn). Base Gemma 4 can parallelise; this fine-tune does not in our harness. Prefer Qwen36 for agentic suites. See `docs/multi-tool-calling.md`.
 
 ---
 
