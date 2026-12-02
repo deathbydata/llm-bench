@@ -38,6 +38,10 @@
    [
     "reasonloop_data.py",
     "bf41bbb97a0a33c5"
+   ],
+   [
+    "sast_cases.py",
+    "3254b66a7eaea5e7"
    ]
   ],
   "sast": [
@@ -99,7 +103,7 @@
   "hard": "12ea31763c8f",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "5740910af379",
+  "reasonloop": "4a4c09f982a3",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",
@@ -114,7 +118,7 @@
   "hard": "83665b6e97a3",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "5740910af379",
+  "reasonloop": "4a4c09f982a3",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",
@@ -129,7 +133,7 @@
   "hard": "165b88548443",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "5740910af379",
+  "reasonloop": "4a4c09f982a3",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",

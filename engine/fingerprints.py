@@ -205,7 +205,7 @@ FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_g
             "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
             "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
             "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"],
-            "reasonloop": ["reasonloop_test.py", "reasonloop_data.py"]}
+            "reasonloop": ["reasonloop_test.py", "reasonloop_data.py", "sast_cases.py"]}
 
 def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring.  They live

@@ -254,7 +254,7 @@ _K = [
     ("reasonloop_s", "Reasoning-loop time", "reasonloop", "s", "lower", None, None),
     ("reasonloop_partial", "Reasoning-loop partial", "reasonloop", "", "lower", 1, None),
     ("reasonloop_named_early", "Reasoning-loop named early", "reasonloop", "/3", "neutral", 3, None),
-    ("reasonloop_rejected_after_name", "Reasoning-loop rejected after naming", "reasonloop", "/3", "higher", 3, None),
+    ("reasonloop_rejected_after_name", "Reasoning-loop rejected after naming", "reasonloop", "/3", "lower", 3, None),
     ("reasonloop_tt_name_s", "Reasoning-loop time to first name", "reasonloop", "s", "lower", None, None),
     ("scan_found", "Scan: vulnerabilities found", "scan", "/7", "higher", 7, "quality"),
     ("scan_total", "Scan: vulnerabilities present", "scan", "", "neutral", None, None),

@@ -44,7 +44,7 @@
     add(n, kids);
     return n;
   }
-  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'sast', 'sqli', 'xss', 'scan', 'cap'];
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop'];
 
   // ------------------------------------------------------------------ state
   const S = {
