@@ -29,6 +29,8 @@ jobs:
       TMP: C:\Users\slide\AppData\Local\Temp
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
       - uses: astral-sh/setup-uv@v5
       - name: Create the temp folder the baseline was made with
         shell: pwsh
@@ -52,6 +54,8 @@ jobs:
       UV_PYTHON: "3.15"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline (config_fp plain/profile excluded, they hash a Windows temp path)
         run: |
