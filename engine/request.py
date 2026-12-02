@@ -99,6 +99,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     (KeyboardInterrupt) is handled at once instead of after the (up to 30 min) socket timeout.
     A failure to connect or to send the request (urllib.error.URLError: the server never received it, so
     nothing was generated and no result can change) is retried up to HTTP_RETRIES times with a short backoff.
+    A local server's reply lost to a connection reset (_RESET_ERRORS) is retried too: the server's generation for it is
+    discarded and nothing was recorded as a reply.
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
     if state.SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **state.SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
@@ -153,7 +155,8 @@ def _http_send(method, path, body, timeout):
         if "e" not in box:
             return box["r"]
         e = box["e"]
-        if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) and attempt < HTTP_RETRIES:
+        if attempt < HTTP_RETRIES and (isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
+                                       or state.REMOTE is None and isinstance(e, _RESET_ERRORS)):
             attempt += 1
             HTTP_STATS["retries"] += 1
             state.R.say(f"{method} {path}: connection failed ({str(e)[:80]}); retry {attempt}/{HTTP_RETRIES}")
@@ -777,6 +780,7 @@ def empty_setup(path=None, parent=None):
 
 HTTP_RETRIES = 3
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
+_RESET_ERRORS = (ConnectionResetError, ConnectionAbortedError, http_client.RemoteDisconnected)    # raw from getresponse/read: retried for a local server only
 HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
 # Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).

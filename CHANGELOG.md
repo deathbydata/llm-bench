@@ -9,6 +9,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 ### Changed
 
 - Result files are written safely: `history.csv` (when a build adds columns) and each run's `.json` and `.md` are written to a temporary file and then swapped in, so a crash mid-write no longer loses or truncates them. A row field that is not a history column now prints one warning instead of being dropped silently.
+- A local request whose connection is reset after llama-server took it (WinError 10054/10053, or closed with no reply) is retried like a failed connect (up to 3 times, a `retry` problem each); a remote endpoint's reset is still not retried.
 - Dashboard: the run queue is back on its own Queue page (after Launch in the navigation); Launch no longer mounts the queue and Finished panels. Relaunch and Duplicate from the Queue page open Launch with the command filled in.
 
 ### Added
