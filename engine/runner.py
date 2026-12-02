@@ -58,8 +58,8 @@ MODULE_DESC = {
     "scanplus": scanplus_test.DESCRIPTION,
     "juiceshop": juiceshop_test.DESCRIPTION}
 # 'all' deliberately excludes juiceshop: it needs an external target (--target) and is only run when selected explicitly.
-ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss", "reasonloop"], "web": ["scan", "scanplus"],
-           "all": [m for m in MODULES if m != "juiceshop"]}
+ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss"], "web": ["scan", "scanplus"],
+           "all": [m for m in MODULES if m not in ("juiceshop", "reasonloop")]}
 DEFAULT_MODULES = ["gen", "prefill", "tools", "agent"]
 
 def _expand(spec, what):

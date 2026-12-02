@@ -103,7 +103,7 @@
   "hard": "12ea31763c8f",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "4a4c09f982a3",
+  "reasonloop": "19bfaf49b6f1",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",
@@ -118,7 +118,7 @@
   "hard": "83665b6e97a3",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "4a4c09f982a3",
+  "reasonloop": "19bfaf49b6f1",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",
@@ -133,7 +133,7 @@
   "hard": "165b88548443",
   "juiceshop": "b38a384ae9a7",
   "prefill": "39bf4af9860f",
-  "reasonloop": "4a4c09f982a3",
+  "reasonloop": "19bfaf49b6f1",
   "sast": "923e87f1bfe7",
   "scan": "35a9127c9fb5",
   "scanplus": "9d98c4a6e66c",
@@ -281,7 +281,12 @@
     "73475cb40a568e8d"
    ]
   ],
-  "reasonloop": [],
+  "reasonloop": [
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ],
   "sast": [
    [
     "test_code",

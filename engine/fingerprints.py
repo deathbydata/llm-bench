@@ -219,7 +219,7 @@ def _fp_objects(module):
             "hard": [h.test_hard, h.parse_args, h.history_tool_calls, h.chat, h.ELIDED, h.hard_digest, h.HARD_DIGEST_CHARS,
                      h.HARD_FORCE_TOKENS],
             "sast": [h.test_code, h.chat], "sqli": [h.test_code, h.chat], "xss": [h.test_code, h.chat], "scan": [], "scanplus": [],
-            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": []}[module]
+            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": [h.chat]}[module]
 
 def module_fp(module, cfg, guard=False, no_canary=None):
     """Fingerprint of one test module's content and scoring; editing a test changes only that module's value."""

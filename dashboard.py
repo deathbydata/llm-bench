@@ -3770,7 +3770,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             origin = self.headers.get("Origin")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             bad = ("client address not allowed (private network only)" if lan and not is_private_addr(self._client()) else
-                   CFG_LOCAL if (path.startswith("/api/control/config/") or path == SETTINGS_SAVE) and not is_loopback_addr(self._client()) else
+                   CFG_LOCAL if (path.startswith("/api/control/config/") or path == SETTINGS_SAVE or path.startswith(MODULES_POST)) and not is_loopback_addr(self._client()) else
                    (LOGIN_REASON if self._login_available() else REMOTE_REASON) if not is_loopback_addr(self._client()) and not self._remote_ok() else
                    "bad host" if not self._host_ok() else
                    "content type must be application/json" if ctype != "application/json" else
@@ -5857,6 +5857,12 @@ def selftest_modules(ok):
         ok(c == 403, f"modules: save without --control -> 403 ({c})")
         c, r = req(s1, MODULES_POST + "save", {"name": "demo", "source": "VALUE = 1\n"}, token=False)
         ok(c == 403, f"modules: save without the token -> 403 ({c})")
+        s1._test_client = "192.168.0.50"
+        c, r = req(s1, MODULES_POST + "save", {"name": "lan_demo", "source": "VALUE = 1\n"})
+        ok(c == 403 and r.get("error") == CFG_LOCAL, f"modules: LAN client -> 403 CFG_LOCAL ({c} {r})")
+        c, r = req(s1, MODULES_POST + "delete", {"name": "demo"})
+        ok(c == 403 and r.get("error") == CFG_LOCAL, f"modules: LAN delete -> 403 CFG_LOCAL ({c} {r})")
+        s1._test_client = None
         c, r = req(s1, MODULES_POST + "save", {"name": "demo", "source": "VALUE = 1\n"})
         ok(c == 200 and r["status"] == "pending" and r["registered"] is False and "demo" not in sys.modules, f"modules: save is pending ({c} {r})")
         c, r = req(s1, "/api/modules/demo")

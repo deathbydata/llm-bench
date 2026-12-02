@@ -130,8 +130,9 @@ class ModuleStore:
             raise ModuleError(400, f"{what} is over {SOURCE_MAX} bytes")
         try:
             ast.parse(text)
-        except SyntaxError as e:
-            raise ModuleError(400, f"{what} is not valid Python: {e.msg}") from e
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
+            msg = getattr(e, "msg", None) or str(e) or e.__class__.__name__
+            raise ModuleError(400, f"{what} is not valid Python: {msg}") from e
         return text
 
     def save(self, name, source, data=None):
@@ -206,6 +207,11 @@ def selftest():
             chk(False, "bad python accepted")
         except ModuleError as e:
             chk(e.code == 400, f"syntax: {e}")
+        try:
+            st.save("boom", "-" * 200000 + "1\n")
+            chk(False, "pathological source accepted")
+        except ModuleError as e:
+            chk(e.code == 400, f"pathological: {e}")
         saved = st.save("demo", "VALUE = 1\n", data="DATA = 2\n")
         chk(saved["status"] == "pending" and saved["registered"] is False and saved["files"] == ["demo_test.py", "demo_data.py"],
             f"save: {saved}")
