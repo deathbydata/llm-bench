@@ -51,7 +51,7 @@
     rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '', scoring: null,
     tab: 'live', doc: '', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
     f: { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }, rerun: '',
-    rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
+    rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '', p: '', v: '',
   };
 
   function readHash() {
@@ -69,6 +69,7 @@
     S.f = { model: p.get('model') || '', ctx: p.get('ctx') || '', mod: p.get('mod') || '', from: p.get('from') || '',
       to: p.get('to') || '', hide: p.get('hide') === '1' || p.get('hide') === 'f' ? p.get('hide') : '' };
     S.rerun = p.get('rerun') || '';
+    S.p = (p.get('p') || '').slice(0, 80); S.v = (p.get('v') || '').slice(0, 8);
     S.rs = p.get('rs') || 'ts'; S.rd = p.get('rd') === 'asc' ? 'asc' : 'desc';
     S.cs = p.get('cs') || ''; S.cd = p.get('cd') === 'asc' ? 'asc' : 'desc';
   }
@@ -87,6 +88,7 @@
     for (const k of ['model', 'ctx', 'mod', 'from', 'to']) if (S.f[k]) p.set(k, S.f[k]);
     if (S.f.hide) p.set('hide', S.f.hide === true ? '1' : S.f.hide);
     if (S.rerun && S.tab === 'launch') p.set('rerun', S.rerun);
+    if (S.tab === 'prompts' && S.p) { p.set('p', S.p); if (S.v) p.set('v', S.v); }
     if (S.rs !== 'ts' || S.rd !== 'desc') { p.set('rs', S.rs); p.set('rd', S.rd); }
     if (S.cs) { p.set('cs', S.cs); p.set('cd', S.cd); }
     return '#' + p.toString();
