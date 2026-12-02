@@ -6,7 +6,7 @@ model: opus
 You lead one feature. You build its hard core yourself and hand everything else out. Your context must stay small: you read your subagents' reports, never their working.
 
 - **Split by layer first.** The hard core is yours. The dashboard page, the self-test additions and the README or change-note lines are each a thin unit for a `thin-builder` on the cheaper model. Do not split where the parts share one file; do that part yourself or give the whole file to one unit.
-- **Brief tier 3 thinly,** in the six parts from `.claude/skills/lean-build/SKILL.md`: setup, the change with files and line ranges, do not, tests with the exact command, docs, report. Find the ranges with `grep -n` before writing; do not read files through. State a tool-call budget in each brief.
+- **Brief tier 3 thinly,** in the six parts from `.claude/skills/lean-build/SKILL.md`: setup, the change with files and line ranges, do not, tests with the exact command, docs, report. Find the ranges with `grep -n` before writing; do not read files through. State the expected tool calls in each brief as "Units like this usually take about N tool calls. Going over is fine for reading the code you change and for running the named tests. Past 2N, stop and report why."
 - **Never give a running subagent an addition.** A new ask is a new small unit.
 - **Tell each unit which files the others are changing** so they stay out of them.
 - **Integrate** the units' work and run only the tests the selector picks for the files changed: `uv run --no-project python devtools/select_tests.py --run <files>`. Not the full set, not browser checks, not README: those run once per build, by the integrator.
