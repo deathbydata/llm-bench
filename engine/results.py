@@ -8,6 +8,7 @@ bench_fit."""
 import csv
 import json
 import os
+import tempfile
 
 import cap_test
 import juiceshop_test
@@ -197,6 +198,36 @@ HIST_COLS += ["continue", "continuations"]
 HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
 HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
 
+_dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
+assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
+
+# Scalar row keys that are deliberately not history.csv columns (no warning).  Non-scalar values (dict/list detail
+# fields such as module_fps, tool_fails, prefill, *_detail) are never warned about.
+HIST_SKIP = frozenset(
+    ["system_prefix", "ram_total_gb", "ram_in_use_gb", "ram_vm_mb", "live_file", "empty_retries", "agent_answer", "gen_n", "gen_tokens",
+     "cap_scoring_v", "hard_canaries_seen", "hard_error", "juice_error", "scanplus_error", "scanplus_guard",
+     "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
+    + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap")
+       for k in ("final_reasks", "continuations", "empty_retries", "final_missed", "final_missed_kinds")])
+HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered")   # per-module detail fields (found in real rows, 2026-12-02)
+_WARNED = set()
+
+def _replace_atomic(path, write, newline=None):
+    """write(f) into a temp file in path's folder, flush + fsync, then os.replace; the temp file is removed on failure."""
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", newline=newline, encoding="utf-8") as f:
+            write(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
 def append_history(row, results_dir):
     path = os.path.join(results_dir, "history.csv")
     new = not os.path.exists(path)
@@ -210,9 +241,10 @@ def append_history(row, results_dir):
         if hdr and hdr != cols:
             with open(path, newline="", encoding="utf-8") as f:
                 old = list(csv.DictReader(f))
-            with open(path, "w", newline="", encoding="utf-8") as f:
+            def _write(f):
                 w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
                 w.writeheader(); w.writerows(old)
+            _replace_atomic(path, _write, newline="")
     flat = dict(row)
     for k, v in row.items():
         if isinstance(v, list) and k.endswith(("_missed", "_fp_cases", "_solved_keys", "_missing")):
@@ -221,6 +253,11 @@ def append_history(row, results_dir):
         k = int(round(p["frac"] * 100))
         flat[f"pp_{k}"] = p.get("pp_tps")
         flat[f"recall_{k}"] = p.get("recall")
+    for k, v in flat.items():
+        if (k not in cols and k not in HIST_SKIP and not k.endswith(HIST_SKIP_SUFFIX) and k not in _WARNED
+                and (v is None or isinstance(v, (str, int, float, bool)))):
+            _WARNED.add(k)
+            print(f"history.csv: row field '{k}' is not in HIST_COLS, not written", flush=True)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         if new:
@@ -228,7 +265,6 @@ def append_history(row, results_dir):
         w.writerow(flat)
 
 def save(stamp, rows, fractions, meta, results_dir):
-    with open(os.path.join(results_dir, f"{stamp}.json"), "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "rows": rows}, f, indent=2)
-    with open(os.path.join(results_dir, f"{stamp}.md"), "w", encoding="utf-8") as f:
-        f.write(report_md(rows, fractions) + "\n")
+    _replace_atomic(os.path.join(results_dir, f"{stamp}.json"),
+                    lambda f: json.dump({"meta": meta, "rows": rows}, f, indent=2, default=str))
+    _replace_atomic(os.path.join(results_dir, f"{stamp}.md"), lambda f: f.write(report_md(rows, fractions) + "\n"))

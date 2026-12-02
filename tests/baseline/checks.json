@@ -43,7 +43,7 @@
     "runs": 1
    },
    "engine_hard_loop.py:selftest_hard_loop": {
-    "checks": 33,
+    "checks": 39,
     "failed": 0,
     "runs": 1
    },
@@ -159,14 +159,14 @@
    67,
    151
   ],
-  "total_checks": 6928,
+  "total_checks": 6934,
   "total_failed": 0
  },
  "--selftest-hard": {
   "exit": 0,
   "functions": {
    "engine_hard_loop.py:selftest_hard_loop": {
-    "checks": 33,
+    "checks": 39,
     "failed": 0,
     "runs": 1
    },
@@ -178,7 +178,7 @@
   },
   "last_line": "SELFTEST OK",
   "reported_counts": [],
-  "total_checks": 4608,
+  "total_checks": 4614,
   "total_failed": 0
  },
  "--selftest-juiceshop": {
