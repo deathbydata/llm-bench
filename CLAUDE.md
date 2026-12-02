@@ -4,6 +4,43 @@ Local benchmark harness for GGUF models on llama.cpp (`bench_fit.py`), with a we
 
 Builds follow the lean method: thin briefs with exact line ranges and named tests, the cheaper model for every layer that allows it, checks sized to risk, and a ledger that measures every unit. An agent's cost is its number of turns times what it is carrying. The build loop is in `.claude/skills/lean-build/SKILL.md`; the roles are in `.claude/agents/`.
 
+## Internal research artifacts
+
+This repo keeps **dated internal research** so future agents can review evidence and build on it instead of rediscovering the same failure modes. Research is not product documentation (README), not a session contract (`docs/contracts/`), and not a substitute for `models.json` (the main session still owns that file).
+
+| Kind of `docs/` file | Purpose | Examples |
+|---|---|---|
+| **Internal research** | Evidence, recommendations, open questions; meant to be cited and extended | `docs/reasoning-loops.md`, `docs/model-tuning.md`, `docs/scoring-bugs.md` |
+| **Contract** | Interface between sessions or harness/dashboard halves | `docs/contracts/*.md` |
+| **Product / how-to** | How to run or develop the tool | `README.md`, `docs/running-benchmarks.md`, `docs/developing.md` |
+
+### Required header on every research note
+
+Put a short attribute table at the top (after the title):
+
+- **Kind:** `Internal research artifact`
+- **Status:** `Active`, `Superseded by <path>`, or `Historical`
+- **Written** (or **Started** for living notes): local calendar date and time with zone, e.g. `2026-12-02 14:32 Pacific/Auckland (UTC+13)` — this machine is Pacific/Auckland
+- **Evidence window:** which runs, dates, or recordings the claims rest on (run ids, `results/live/*.jsonl` names, or “none yet”)
+- **Requested by** / **Authors:** human owner and, when an agent wrote it, the cloud-agent URL or bcId so the transcript can be found
+- **Builds on** / **Supersedes:** other research or contract paths
+
+### How agents use research
+
+- Before changing sampling, reasoning budgets, system prefixes, or per-model args: read the active research that covers that model or failure mode (`docs/model-tuning.md`, `docs/reasoning-loops.md`, and any note the brief names).
+- Prefer **appending a dated Addendum** (same zone and stamp) when new overnight evidence changes a recommendation. Do not silently rewrite the original findings; future agents need the chain.
+- A new topic gets a new file under `docs/` with the header above, plus one CHANGELOG Unreleased line and a one-line pointer from `docs/model-tuning.md` or this section’s index when it is model-behaviour research.
+- Research may recommend pins and sampling; it must not edit `models.json` / `models.opt.json` unless the brief explicitly says the main session handed that off.
+- Cheaper-model work: writing or extending research notes is docs-layer work unless the note changes scoring or test content.
+
+### Active research index
+
+| Path | Topic |
+|---|---|
+| `docs/reasoning-loops.md` | Thinking-budget burns; Gemma-4 Apex vs StagAI vs Qwen; sampling vs prompt vs budget |
+| `docs/model-tuning.md` | Per-model degeneration modes and recommended flags/sampling on this machine |
+| `docs/scoring-bugs.md` | Known scoring and parser bugs (hard-core adjacent; do not “fix” by changing fingerprints casually) |
+
 ## If you were given a brief
 
 - Read only what the brief names, by line range. Never read a whole large file to get your bearings; grep, then read the range you found.
@@ -45,7 +82,7 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few line
 
 ## The hard core (larger model, full independent check)
 
-- **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect.
+- **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect. Known scoring and parser bugs are tracked in `docs/scoring-bugs.md`.
 - **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
 - **Server control:** starting and stopping llama-server, in `engine/server.py` and `tune.py`.
 - **`engine/core.py` and `engine/state.py`:** core holds the fingerprinted block (`chat`, the `test_*` functions, their constants), byte-frozen: not one character changes outside a test-version day. `bench_fit.py` is only the entry script; the code is in `engine/`.
@@ -83,7 +120,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 - **Ports 8080, 8090, 8765 and 18080 are taken.** 8090 is the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them, and never stop or restart the dashboard; the main session does that.
 - Queue actions go through `uv run --no-project python devtools/qctl.py` (list, add, move, edit, remove, pause, resume), not inline scripts.
 - **Never write under the real `results/`**, not even to check something. Tests use temp folders.
-- **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The main session edits model configs.
+- **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The main session edits model configs. Per-model tuning findings, degeneration modes, and recommended flags/sampling are tracked in `docs/model-tuning.md`.
 - **Benchmarks import `bench_fit.py`, `engine/`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
 - **Other sessions work in this repo.** Edit only the files your brief names. Never revert a change you did not make. A brief says which files another unit or session is changing right now.
 - **Keep machine load low** while benchmarks measure speed: one headless browser at a time, no long CPU-heavy loops, downloads at idle priority.

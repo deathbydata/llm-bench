@@ -1,8 +1,19 @@
 # Reasoning loops on local open-weight models
 
-How thinking models lock into repetition inside `<think>` / `reasoning_content`, why Gemma-4 derivatives do it differently from Qwen, and how to configure budgets and sampling so a loop cannot burn a whole night. Empirical notes live in `docs/model-tuning.md`; the global budget contract is `docs/contracts/reasoning-budget.md`.
+| | |
+|---|---|
+| **Kind** | Internal research artifact (not product docs; not a contract) |
+| **Status** | Active — build on this; do not rewrite from scratch without new evidence |
+| **Written** | 2026-12-02 14:32 Pacific/Auckland (UTC+13) |
+| **Evidence window** | Overnight local runs 2026-12-02 00:00–14:30 Pacific/Auckland under global `--reasoning-budget 8192`, plus earlier notes in `docs/model-tuning.md` |
+| **Requested by** | Repo owner (slide) |
+| **Author** | Cursor cloud agent run [Speculative decoding local MoE](https://cursor.com/agents/bc-9f4c5458-dc13-4bf8-9343-4f2df513661f) (`bc-9f4c5458-dc13-4bf8-9343-4f2df513661f`) |
+| **Builds on** | `docs/model-tuning.md`, `docs/contracts/reasoning-budget.md` |
+| **Supersedes** | — (first dated cross-model loop writeup) |
 
-Evidence base for this page: overnight local runs on 2026-12-02 (Auckland) under global `--reasoning-budget 8192`, plus earlier StagAI / Qwen tuning in `docs/model-tuning.md`. Recorded reasoning is clipped at 20,000 characters (`recorder.MAX_TEXT`); use `gen_tokens` and `finish_reason` for the real length.
+How thinking models lock into repetition inside `<think>` / `reasoning_content`, why Gemma-4 derivatives do it differently from Qwen, and how to configure budgets and sampling so a loop cannot burn a whole night. Per-model empirical notes live in `docs/model-tuning.md`; the global budget contract is `docs/contracts/reasoning-budget.md`.
+
+Recorded reasoning is clipped at 20,000 characters (`recorder.MAX_TEXT`); use `gen_tokens` and `finish_reason` for the real length. Future agents: append a dated **Addendum** section when new overnight evidence changes a recommendation; keep the original findings intact so the chain of review stays readable.
 
 ---
 
