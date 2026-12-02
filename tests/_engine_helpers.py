@@ -76,3 +76,89 @@ def old_tree(sha, dest, chk, what, overlay=True):
         else:
             chk(False, f"{what}: needs commit {sha} in this clone; run with ENGINE_TESTS_OFFLINE=1 to skip old-commit comparisons ({e})")
         return None
+
+
+class _MainSetupStop(Exception):
+    """Raised by the last setup stub so _main stops before a server or a row."""
+
+
+_UNSET = object()
+
+
+def main_setup_parents(fork_continue=_UNSET, fork_rbudget=_UNSET, fork_empty=_UNSET, *, fork=True):
+    """Run _main until continue_setup, rbudget_setup and empty_setup; return the parent each received
+    ({"continue", "rbudget", "empty"}).
+
+    fork=True parses --fork-from, --fork-rid, --fork-system-file, --tests gen and --config (a temp file).
+    forkplay.prepare is stubbed to set any a.fork_continue / fork_rbudget / fork_empty passed here (an omitted
+    one stays unset, so a fork that recorded no budget yields {}) and to return a minimal fork of module gen.
+    fork=False is a plain run with no fork flags: rbudget's parent is None.
+
+    The three setups are stubbed via bf (setg, so engine.cli sees them, not only engine.request) to record
+    parent; empty_setup, the last, raises _MainSetupStop. Stubs, and the state _main writes before the setups,
+    are restored in finally. The temp config is "{}" so a missed stub errors before results/ or a server.
+    """
+    import contextlib, io, os, shutil, tempfile, types
+    import engine.cli as cli
+    import forkplay
+    d = tempfile.mkdtemp(prefix="main-setup-parents-")
+    cfg = os.path.join(d, "config.json")
+    try:
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("{}")
+        argv = ["--config", cfg]
+        if fork:
+            argv += ["--fork-from", "parentrun", "--fork-rid", "1", "--fork-system-file", cfg, "--tests", "gen"]
+        a = bf.build_parser().parse_args(argv)
+        seen = {}
+        minimal = types.SimpleNamespace(plan=types.SimpleNamespace(module="gen"))
+
+        def prepare(args, _results, _defaults):
+            if fork_continue is not _UNSET:
+                args.fork_continue = fork_continue
+            if fork_rbudget is not _UNSET:
+                args.fork_rbudget = fork_rbudget
+            if fork_empty is not _UNSET:
+                args.fork_empty = fork_empty
+            return minimal
+
+        def stub_continue(_no_continue, parent=None):
+            seen["continue"] = parent
+
+        def stub_rbudget(parent=None):
+            seen["rbudget"] = parent
+
+        def stub_empty(parent=None):
+            seen["empty"] = parent
+            raise _MainSetupStop()
+
+        saved_state = state.snapshot()
+        saved_prepare = forkplay.prepare
+        saved_setups = (bf.continue_setup, bf.rbudget_setup, bf.empty_setup)
+        try:
+            if fork:
+                forkplay.prepare = prepare
+            bf.continue_setup = stub_continue
+            bf.rbudget_setup = stub_rbudget
+            bf.empty_setup = stub_empty
+            if (cli.continue_setup is not stub_continue or cli.rbudget_setup is not stub_rbudget
+                    or cli.empty_setup is not stub_empty):
+                raise RuntimeError("setup stubs did not reach engine.cli (patched the wrong module)")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bf._main(a)
+            except _MainSetupStop:
+                pass
+            except SystemExit as e:
+                raise RuntimeError(f"_main exited before the setups recorded their parents: {e}") from e
+            else:
+                raise RuntimeError("_main returned without the setup stop; the setup stubs did not run")
+            return {"continue": seen.get("continue"), "rbudget": seen.get("rbudget"), "empty": seen.get("empty")}
+        finally:
+            forkplay.prepare = saved_prepare
+            bf.continue_setup = saved_setups[0]
+            bf.rbudget_setup = saved_setups[1]
+            bf.empty_setup = saved_setups[2]
+            state.restore(saved_state)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

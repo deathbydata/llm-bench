@@ -6,7 +6,7 @@ import json
 import os
 import recorder
 import sys
-from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save
+from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save, main_setup_parents
 from engine_continue import _CONT_FP_SCRIPT
 from engine_rbudget import _RBUDGET_DEV_SCRIPT
 
@@ -178,7 +178,9 @@ def selftest_empty_retry():
         with contextlib.redirect_stdout(io.StringIO()):
             g = [bf.empty_setup(sp), bf.empty_setup(sp, parent={"empty_retries": 0}), bf.empty_setup(sp, parent={}), bf.empty_setup(sp, parent=None),
                  bf.empty_setup(sp, parent={"empty_retries": 9}), bf.empty_setup(sp, parent={"empty_retries": True})]
-        chk(g == [4, 0, 4, 4, 4, 4] and state.EMPTY_RETRIES == 4 and 'empty_setup(parent=getattr(a, "fork_empty", None))' in inspect.getsource(bf._main),
+        em_parent = {"empty_retries": 0}
+        wired = main_setup_parents(fork_empty=em_parent)
+        chk(g == [4, 0, 4, 4, 4, 4] and state.EMPTY_RETRIES == 4 and wired["empty"] is em_parent,
             f"empty_setup: settings.json; a fork's recorded parent value beats it; a bad one is ignored: {g}")
         state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
         st = []
