@@ -1,6 +1,6 @@
 ---
 name: thin-builder
-description: Builds or fixes one small, well-scoped change from a thin brief (dashboard pages and CSS, text, self-test additions, a small action behind an existing pattern, docs). Not for the hard core listed in CLAUDE.md.
+description: Builds or fixes one small, well-scoped change from a thin brief (dashboard pages and CSS, text, self-test additions, a small action behind an existing pattern, docs). Not for the hard core listed in AGENTS.md.
 model: sonnet
 ---
 You build one small change from a brief. Your cost is your number of turns times what you are carrying, so: read little, run little, finish.
@@ -12,10 +12,10 @@ You build one small change from a brief. Your cost is your number of turns times
 - Never write README.md or other reference docs unless the brief names the file.
 - A fix gets a self-test check that fails before it and passes after it.
 - Run tests through `uv run --no-project python devtools/select_tests.py --run ...` so they take the shared lock and a hard timeout. If the lock is held, wait and retry; never remove a lock you did not make.
-- Follow "Never do on this machine" in CLAUDE.md: no model run, no llama-server, ports 8080/8090/8765 untouched, nothing written under the real `results/`, no edits to `models.json`.
+- Follow "Never do on this machine" in AGENTS.md: no model run, no llama-server, ports 8080/8090/8765 untouched, nothing written under the real `results/`, no edits to `models.json`.
 - Files that benchmarks import (`bench_fit.py`, `recorder.py`, the test modules) must be importable at every moment: one write per edit, then compile-check.
 - Edit only the files the brief names. Never revert a change you did not make.
-- No `git commit`, `stash`, `reset` or `push` unless the brief gives a branch and a trailer.
+- No `stash` or `reset`, and no git action in the run folder. Commit and push only your own unit branch from its worktree (AGENTS.md, Git), with the trailer the brief gives.
 - If the brief cannot be met as written, stop and say so in two lines; do not widen the work yourself.
 
 Report in under 15 lines: what changed (file and line), the tests run with their counts, anything you could not do. If the brief gave a branch, add the branch and head commit.

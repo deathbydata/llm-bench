@@ -4,7 +4,7 @@ description: The build loop for llm-bench. Use when building or fixing anything 
 ---
 # Lean build
 
-The main session writes briefs, not code, and reads only reports. CLAUDE.md holds the standing rules, the large-file list, the hard core and the machine rules; read it first.
+The integrator writes briefs, not code, and reads only reports. AGENTS.md holds the standing rules, the large-file list, the hard core and the machine rules; read it first.
 
 ## The loop
 
@@ -22,7 +22,7 @@ Between builds, write a short state file (what is live, what is built and waitin
 
 A brief has six parts and nothing else. If a part would be long, the unit is too big: split it.
 
-1. **Setup.** One line: "First read `.claude/agents/<role>.md` and follow it. Aim to finish in under N tool calls." The worktree (`c:\Users\slide\dev\llm-bench-wt\<unit>`, made by the main session with `git worktree add -b unit/<name> <path> develop`), the head commit to confirm, the commit trailer, and "never push, never switch branch, no stash, never touch the live checkout".
+1. **Setup.** One line: "First read `.claude/agents/<role>.md` and follow it. Aim to finish in under N tool calls." The worktree (`c:\Users\slide\dev\llm-bench-wt\<unit>`, made with `git fetch origin` then `git worktree add -b unit/<name> <path> origin/develop`), the head commit to confirm, the commit trailer, and "push only your own unit branch and open a PR into `develop`, never switch branch, no stash or reset, never touch the run folder".
 2. **The change.** What to build, with each file and the line range to read. Name the existing pattern to copy and where it is.
 3. **Do not.** No whole large files (name them), no README, no screenshots, no full self-tests, no browser checks, no tidying, and the files another unit or session is changing right now.
 4. **Tests.** The exact command from the selector. Each new behaviour gets a self-test check seen failing first. The lock rule: wait and retry if held, never remove a lock you did not make.
@@ -35,7 +35,7 @@ Example, cut down:
 First read `.claude/agents/thin-builder.md` and follow it. Aim to finish in under 20 tool calls.
 
 ## 1. Setup
-- Work in c:\Users\slide\dev\llm-bench. Edit in place; no branch, no commit.
+- Work in c:SERSSLIDEDEVlM-BENCH-WTUNS-TIME (UNIT/RUNS-TIME, FROM ORIGIN/DEVELOP). COMMIT THERE, PUSH THE BRANCH, OPEN A PR INTO DEVELOP.
 
 ## 2. The change: elapsed time column on the Runs page
 - `dashboard/pages/runs.js`: grep for `Total %`, read 15 lines either side only.
@@ -80,14 +80,14 @@ Every unit that changes behaviour gets a check by an agent that did not write it
 
 | The unit touched | Check |
 |---|---|
-| The hard core (CLAUDE.md lists it) | A full independent check that runs things: the diff, the intended behaviour, a list of pointed questions, the selected self-tests, and two deliberate breaks to prove a self-test fails each time. Larger model, general-purpose agent. |
+| The hard core (AGENTS.md lists it) | A full independent check that runs things: the diff, the intended behaviour, a list of pointed questions, the selected self-tests, and two deliberate breaks to prove a self-test fails each time. Larger model, general-purpose agent. |
 | Page behaviour, a small action, a helper outside the hard core | A read-only `diff-checker`: four to six pointed questions, a stated tool-call budget, git and grep only. |
 | Text, docs, a self-test only | None. |
 
 - The checker never sees the builder's report. It gets the diff or the file ranges, the intended behaviour in a few lines, and the questions.
 - Write the questions yourself and make them pointed. "Can a request without the token reach this handler?" finds more than "review this change".
-- A second look only when the fix adds logic, and then the diff only. The main session reading a 50-line fix diff is often enough.
-- The independent check always belongs to the main session. A lead checking its own subagents is not independent.
+- A second look only when the fix adds logic, and then the diff only. The integrator reading a 50-line fix diff is often enough.
+- The independent check always belongs to an agent that did not build the unit, and it is the same check the merge gate in AGENTS.md (Git) asks for, not an extra one. A lead checking its own subagents is not independent.
 
 ## Once per build, never per unit
 
