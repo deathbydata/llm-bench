@@ -197,3 +197,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,failures-1202,reset-retry-check,check,opus,79098,18,ok,"no breaking faults; 1 edge (3x resend after long gen), 1 cosmetic -> fix round"
 2026-12-02,failures-1202,cancel-by-check,check,opus,88957,25,ok,"no breaking faults; 1 edge + 2 cosmetic accepted, merged 4a4685a"
 2026-12-02,failures-1202,h10a-retro-check,check,opus,82086,26,ok,retrospective full check of merged PR #3: safe to keep
+2026-12-02,failures-1202,reset-retry-fix,fix,opus,67905,11,ok,reset retried once; wording; main session read the diff
