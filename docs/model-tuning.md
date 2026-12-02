@@ -45,6 +45,20 @@ For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budge
 
 ---
 
+## BugTraceAI CORE-Ultra (`BugTraceAI-CORE-Ultra-SFT-Q4_K_S.gguf`, Qwen3.6-27B dense)
+
+| | |
+|---|---|
+| **Added** | 2026-12-02 14:57 Pacific/Auckland — deathbydata request; agent `bc-9f4c5458…` |
+| **Quant chosen** | Official **Q4_K_S** only consumer file (~15.6 GB). Q6_K (~21 GB) is wrong for this machine. Card targets 16–20 GB VRAM; on RTX 3070 8 GB rely on `base_args` `--fit on` + system RAM (32 GB) like other oversized locals. |
+| **Role** | Vendor tooling / agentic SFT (not Apex). Use for `tools` / `hard` / `scan` / `scanplus` multi-tool efficiency tests. |
+| **Entry** | `bugtraceai-core-ultra-opt` |
+
+- **Tuning applied from prior research:** Qwen thinking-safe sampling (`t=0.3`, `top_p=0.95`, `top_k=20`, `rp=1.05`); `reasoning_budget_pin: true` at **2048** + Apex-style stop message (plural tool calls allowed); `q4_0` KV + `-b/-ub 2048` + `--cache-ram 2048` for 8 GB headroom; short prefix that asks for parallel tool calls when independent; **no** greedy `t=0`, **no** “be thorough” Apex rumination prompt.
+- **First queue:** `--tests tools,hard --ctx 16384` (tools score + hard multi-tool rate). Compare multi-tool % to Qwen36 and to Apex/StagAI 0% baseline (`docs/multi-tool-calling.md`).
+
+---
+
 ## BugTraceAI Apex (`BugTraceAI-Apex-G4-26B-Q4.gguf`, Gemma-4 MoE)
 
 - **Role:** Offensive / deep CoT security analysis. Thinks on nearly every turn by DPO design. Weak as a multi-turn tool agent relative to Qwen36.
