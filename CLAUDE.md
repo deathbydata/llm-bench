@@ -32,7 +32,8 @@ Read these by line range only. Find the range with `grep -n`.
 | File | Lines |
 |---|---|
 | `dashboard.py` | 2,800 |
-| `bench_fit.py` | 2,500 |
+| `engine/request.py` | 1,980 |
+| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 720 / 530 |
 | `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,350 / 690 / 640 |
 | `scenario_hard.py` | 1,060 |
 | `scanplus_test.py`, `scanplus_target.py` | 990 / 720 |
@@ -45,8 +46,9 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few line
 ## The hard core (larger model, full independent check)
 
 - **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect.
-- **The request path:** the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
-- **Server control:** starting and stopping llama-server, in `bench_fit.py` and `tune.py`.
+- **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
+- **Server control:** starting and stopping llama-server, in `engine/server.py` and `tune.py`.
+- **`engine/core.py` and `engine/state.py`:** core holds the fingerprinted block (`chat`, the `test_*` functions, their constants), byte-frozen: not one character changes outside a test-version day. `bench_fit.py` is only the entry script; the code is in `engine/`.
 - **`recorder.py`:** every run imports it; a fault loses data silently.
 - **Dashboard control and security:** the `Control` class, every `/api/control/*` route, login and sessions, the `--lan` address and Host checks, deleting and restoring runs, anything that writes `models.json`.
 - **`scores.py` formulas and `scoring.json` weights.**
@@ -55,11 +57,13 @@ Everything else is the cheaper model's work: dashboard pages and CSS, `nl2cmd.py
 
 ## Tests
 
-All tests are offline self-tests built into the scripts. There are no per-class test files, so the selector maps source files to self-test commands. Run `uv run --no-project python devtools/select_tests.py <changed files>` to get the commands; add `--run` to execute them under the shared lock with a hard timeout.
+All tests are offline self-tests. The harness's live in `tests/engine_*.py`, one file per area, each runnable alone (`uv run --no-project python tests/engine_<area>.py`; `tests/README.md` lists them); the dashboard's are still built into its scripts. The selector maps source files to test commands. Run `uv run --no-project python devtools/select_tests.py <changed files>` to get the commands; add `--run` to execute them under the shared lock with a hard timeout.
 
 | Command | Covers |
 |---|---|
-| `bench_fit.py --selftest` | everything in `bench_fit.py`, plus `nl2cmd.py`, `rescan.py`, the recorder, viz, hard, sast and scan checks |
+| `tests/engine_<area>.py` | one engine area (request path, run control, fork, budget, tune, forkplay, lenient, rescan and so on); prefer one of these in a unit's brief |
+| `devtools/fpdump.py`, `devtools/checkdump.py --check` | the fingerprint dump and the self-test check counts against `tests/baseline/`; run both after any structural change to `engine/` |
+| `bench_fit.py --selftest` | every `tests/engine_*.py` file, plus `nl2cmd.py`, `rescan.py`, the recorder, viz, hard, sast and scan checks |
 | `bench_fit.py --selftest-hard` / `--selftest-sast` / `--selftest-viz` / `--selftest-juiceshop` | one area each; prefer these in a unit's brief |
 | `bench_fit.py --selftest-scan` | the scan target and scoring. It binds port 18080, the port the live scan test uses, so it is never run while a benchmark queue is live; the selector lists it and skips it |
 | `dashboard.py --selftest` | the server, every API route, control, login, trash (about 430 checks; known to fail about 1 run in 4 with `ConnectionAbortedError` WinError 10053: rerun once before treating it as a fault) |
@@ -80,7 +84,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 - Queue actions go through `uv run --no-project python devtools/qctl.py` (list, add, move, edit, remove, pause, resume), not inline scripts.
 - **Never write under the real `results/`**, not even to check something. Tests use temp folders.
 - **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.** The main session edits model configs.
-- **Benchmarks import `bench_fit.py`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
+- **Benchmarks import `bench_fit.py`, `engine/`, `recorder.py` and the test modules fresh at the start of every run, and a queue may be running.** Write each edit to those files in one go and compile-check straight after, so the file is importable at every moment.
 - **Other sessions work in this repo.** Edit only the files your brief names. Never revert a change you did not make. A brief says which files another unit or session is changing right now.
 - **Keep machine load low** while benchmarks measure speed: one headless browser at a time, no long CPU-heavy loops, downloads at idle priority.
 - **No `git commit`, `stash`, `reset` or `push`** unless the brief says so.
