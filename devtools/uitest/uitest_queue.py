@@ -154,6 +154,33 @@ def main():
         ok("--allow-remote" not in ev(CMD + ".value") and not vis(), f"launch: changing the model unticks the confirmation: {ev(CMD + '.value')}")
         setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
         ok(not vis(), "launch: loopback remote model shows no confirmation")
+        # Launch history: a hosted run's consent is never re-used: "run again" loads it without --allow-remote, box unticked, nothing starts
+        r = post("/api/control/launch", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"]})
+        ok(r.get("id") and "--allow-remote" in r.get("argv", []), f"history: a hosted run launched with consent: {r}")
+        t0 = time.time()
+        while time.time() - t0 < 20 and not any(c.get("id") == r.get("id") for c in get("/api/calls")["calls"]):     # the child logs its own start
+            time.sleep(0.3)
+        post("/api/control/stop", {})
+        t0 = time.time()
+        while time.time() - t0 < 20 and any(c.get("status") == "running" for c in get("/api/calls")["calls"]):
+            time.sleep(0.3)
+        n_calls = len(get("/api/calls")["calls"])
+        ok(goto(base + "/#tab=launch", launch_ready), "launch: loads with a hosted run in the history")
+        HR = "[...document.querySelectorAll('.histrow')].find((r) => r.innerText.includes('pubr'))"
+        ok(until("!!" + HR) and "--allow-remote" not in ev(HR + ".querySelector('code').textContent"),
+           f"history: the hosted run's command is shown without --allow-remote: {ev('(' + HR + ' || {}).innerText')!r} | {ev('(document.querySelector(\".hist\") || {}).innerText')!r:.300}")
+        click(BTN("run again", HR)); time.sleep(1.0)
+        cv = ev(CMD + ".value")
+        ok("pubr" in cv and "--allow-remote" not in cv and vis() and ev("document.querySelector('#allowremote').checked") is False
+           and len(get("/api/calls")["calls"]) == n_calls and "tick the confirmation" in text(),
+           f"history: run again on a hosted run fills the command with an unticked box and starts nothing: {cv!r} calls {len(get('/api/calls')['calls'])}/{n_calls}")
+        click("document.querySelector('#allowremote')")
+        ticked = ev(CMD + ".value")
+        goto(base + "/#tab=launch", launch_ready)
+        ok("--allow-remote" in ticked and "pubr" in ev(CMD + ".value") and "--allow-remote" not in ev(CMD + ".value")
+           and ev("document.querySelector('#allowremote').checked") is False,
+           f"launch: a reload never restores the consent from the saved draft: {ticked!r} -> {ev(CMD + '.value')!r}")
+        setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
 
         # ---------------- Tune and Configurations
         ok(goto(base + "/#tab=tune", "document.querySelectorAll('select option').length > 1"), "tune: loads")
@@ -217,6 +244,20 @@ def main():
         ev(f"(() => {{ const r = {QR}.filter((x) => x.innerText.includes('n3')); [...r[1].querySelectorAll('button')].find((b) => b.textContent === 'remove').click(); }})()")
         until(nrows(3))
         ok(waiting() == ["n1", "n2-edited", "n3"], f"queue: remove drops one: {waiting()}")
+        # a hosted waiting item: the edit box never shows its --allow-remote, so a save needs the flag typed again
+        hq = post("/api/control/queue/add", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"], "note": "hosted1", "added_by": "user"})
+        ok(until(nrows(4)) and "hosted1" in waiting(), f"queue: a hosted item with consent is waiting: {hq.get('error') if isinstance(hq, dict) else hq}")
+        rowclick("hosted1", "edit")
+        EA = "document.querySelector('.qedit input[aria-label=\"edit arguments\"]')"
+        ok(until("!!" + EA) and "pubr" in ev(EA + ".value") and "--allow-remote" not in ev(EA + ".value"),
+           f"queue: the edit box of a hosted item shows no --allow-remote: {ev('(' + EA + ' || {}).value')!r}")
+        click(BTN("save", "document.querySelector('.qedit')")); time.sleep(0.6)
+        hi = [i for i in items() if i.get("note") == "hosted1"]
+        ok(hi and "--allow-remote" in hi[0]["args"] and ev("!!document.querySelector('.qedit')"),
+           f"queue: saving the edit without typing the flag again is refused, the item keeps its args: {hi[:1]}")
+        click(BTN("cancel", "document.querySelector('.qedit')")); time.sleep(0.3)
+        post("/api/control/queue/remove", {"id": hi[0]["id"] if hi else ""})
+        ok(until(nrows(3)) and waiting() == ["n1", "n2-edited", "n3"], f"queue: the hosted item removed again: {waiting()}")
         # start
         click(BTN("Resume"))
         ok(until("/\\[running\\]/.test(document.querySelector('#main').innerText) && !!document.querySelector('.qrun') && /slow/.test(document.querySelector('.qrun').innerText)"), "queue: Resume starts the first item, the running box shows its model")
