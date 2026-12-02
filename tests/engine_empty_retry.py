@@ -332,8 +332,9 @@ def selftest_empty_retry():
             chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "no empty reply: request bodies identical to develop")
             chk(o0.get("row") and o0.get("row") == o1.get("row"),
                 f"no empty reply: row identical to develop: {sorted(k for k in set(o0.get('row') or {}) | set(o1.get('row') or {}) if (o0.get('row') or {}).get(k) != (o1.get('row') or {}).get(k))}")
-            chk(o0.get("events") and o0.get("events") == o1.get("events"),
-                f"no empty reply: recording identical to develop: {[(x, y) for x, y in zip(o0.get('events') or [], o1.get('events') or []) if x != y][:1]}")
+            e1 = [e for e in o1.get("events") or [] if not (e.get("ev") == "plan" and e.get("reason") == "start" and "id" not in e)]    # (run-plan-edits.md's addition)
+            chk(o0.get("events") and o0.get("events") == e1,
+                f"no empty reply: recording identical to develop: {[(x, y) for x, y in zip(o0.get('events') or [], e1) if x != y][:1]}")
     except Exception as e:
         import traceback
         fails.append(f"raised {e!r}: {traceback.format_exc()[-600:]}")

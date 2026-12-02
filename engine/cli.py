@@ -506,6 +506,7 @@ def _main(a):
     meta = {"stamp": stamp, "quick": a.quick, "tests": tests, "hard_guard": a.hard_guard, "hard_no_canary": a.hard_no_canary, "config": a.config, "rerun": rerun}
     rows = []
     t0 = time.time()
+    state.END_AFTER = False         # each run_one also resets it at its start (engine/request.py _cmd_reset)
     try:
         for rep in range(1, a.repeat + 1):
             state.SAMPLING_SEED = SEED + a.seed_offset + (rep - 1)
@@ -534,7 +535,15 @@ def _main(a):
                     append_history(row, RESULTS)
                     save(stamp, rows, cfg["prefill_fractions"], meta, RESULTS)
                     print(f"  done in {row['run_s']}s  error={row['error'] or '-'}", flush=True)
+                    if state.END_AFTER:     # run edits' end_after took effect: no further ctx, model or repeat starts
+                        break
                     time.sleep(5)
+                if state.END_AFTER:
+                    break
+            if state.END_AFTER:
+                print(f"[{datetime.now():%H:%M:%S}] ended after a test by an end_after command: no further run of this "
+                      f"invocation starts (repeat {rep} of {a.repeat})", flush=True)
+                break
     except KeyboardInterrupt:
         # run_one has already stopped its server (finally); save what completed, plus the interrupted row
         announce_cancel()

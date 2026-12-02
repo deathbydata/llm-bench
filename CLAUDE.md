@@ -96,6 +96,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 ## Git
 
 - `main` is what has been released; `develop` is where finished work is integrated. Never commit on `main`.
+- **Cursor agents only** (see `.cursor/rules/no-unreviewed-merge.mdc`): never merge any PR or unit branch into `develop` without another agent's approval or an independent check that clears it (the same agent that built the PR does not count). If the check says "merge with fixes", fix and re-check first. Hard-core units additionally need Claude review approval before merge. This gate does not apply to the Claude main session.
 - A unit works on its own branch off `develop` (`unit/<short-name>`), in an isolated worktree when the brief gives one, and commits there with the trailer the brief gives. The main session merges unit branches into `develop`, runs the once-per-build checks, and merges `develop` into `main` for a release. Agents never push.
 - Benchmarks run from the main checkout at `c:\Users\slide\dev\llm-bench`, which stays on `develop`. Do not switch its branch, stash or reset there: a queue may be importing its files.
 - One logical change per commit, with a subject line that says what changed. A change that alters test content or scoring says so in the subject (`[scores change]`).
