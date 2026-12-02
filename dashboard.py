@@ -108,9 +108,12 @@ FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
-CMD_OPS = ("retry", "goto", "add")
-CMD_MAX_LINES, CMD_MAX_BYTES = 100, 65536       # per command file; further commands are refused
-CMD_ACKS = {"test_retry": "retry", "test_goto": "goto", "test_added": "add"}    # recording events that accept a command
+CMD_OPS = ("retry", "goto", "add", "drop", "reorder", "end_after")     # docs/contracts/retry-test.md, run-plan-edits.md
+CMD_MAX_LINES, CMD_MAX_BYTES = 300, 65536       # per command file; further commands are refused
+CMD_ACKS = {"test_retry": "retry", "test_goto": "goto", "test_added": "add", "test_dropped": "drop", "test_moved": "reorder",
+            "end_after": "end_after"}       # recording events that accept a command (the first event carrying its id)
+CMD_EXTEND_OPS = ("retry", "goto", "add")      # the ops whose acceptance extends the running queue item's time limit
+CMD_NOARG = object()          # test_cmd: a body field that was not sent (before: null is a value)
 CMD_MIN_EXT = 15             # minutes: the least a queue item's time limit grows when the harness accepts a command
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
@@ -333,7 +336,8 @@ def _num(v):
 
 
 def read_cmds(path):
-    """The well-formed lines of a command file (results/live/<id>.cmd.jsonl) as [{id, t, by, op, module}]; no file = []."""
+    """The well-formed lines of a command file (results/live/<id>.cmd.jsonl) as [{id, t, by, op, module}], plus before
+    (a module or null; required) on a reorder line and cancel (kept only when true) on an end_after line; no file = []."""
     try:
         with open(path, "rb") as f:
             raw = f.read(4 * CMD_MAX_BYTES)
@@ -347,7 +351,17 @@ def read_cmds(path):
             continue
         if (isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] and e.get("op") in CMD_OPS and isinstance(e.get("module"), str)
                 and e.get("by") in ("user", "agent") and isinstance(e.get("t"), (int, float)) and not isinstance(e.get("t"), bool)):
-            out.append({k: e[k] for k in ("id", "t", "by", "op", "module")})
+            c = {k: e[k] for k in ("id", "t", "by", "op", "module")}
+            if c["op"] == "reorder":
+                if "before" not in e or not (e["before"] is None or isinstance(e["before"], str)):
+                    continue
+                c["before"] = e["before"]
+            elif c["op"] == "end_after" and "cancel" in e:
+                if not isinstance(e["cancel"], bool):
+                    continue
+                if e["cancel"]:
+                    c["cancel"] = True
+            out.append(c)
     return out
 
 
@@ -1464,19 +1478,31 @@ class Results:
     _cmd_lock = threading.Lock()      # one command written at a time: the caps hold and two quick commands keep their order
     _cmd_last = [0]                   # the last command id's time part (ms), so ids stay ordered within one millisecond
 
-    def test_cmd(self, fid, op, module, by="user"):
-        """Retry / go to / add a test on the running benchmark: append one line {id, t, by, op, module} to
-        results/live/<id>.cmd.jsonl, which the harness reads (see the contract in recorder events test_retry, test_goto,
-        test_added).  Every refusal writes nothing.  Returns (http code, body); an OSError is left to the caller."""
+    def test_cmd(self, fid, op, module, by="user", before=CMD_NOARG, cancel=CMD_NOARG):
+        """Retry / go to / add / drop / reorder / end after a test on the running benchmark: append one line
+        {id, t, by, op, module} (+ before for reorder, + cancel: true for a cancelled end_after) to
+        results/live/<id>.cmd.jsonl, which the harness reads (docs/contracts/retry-test.md and run-plan-edits.md).
+        before / cancel: CMD_NOARG when not sent.  The checks here are early refusals; the harness stays the authority.
+        Every refusal writes nothing.  Returns (http code, body); an OSError is left to the caller."""
         import bench_fit, secrets
         if not isinstance(fid, str) or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
             return 400, {"error": "recording must be a live recording id"}
         if fid not in self.live_files():
             return 404, {"error": "no such recording"}
         if op not in CMD_OPS:
-            return 400, {"error": "op must be retry, goto or add"}
+            return 400, {"error": f"op must be one of: {', '.join(CMD_OPS)}"}
         if not isinstance(module, str) or module not in bench_fit.MODULES:
             return 400, {"error": f"module must be one of: {', '.join(bench_fit.MODULES)}"}
+        if before is not CMD_NOARG and op != "reorder":
+            return 400, {"error": "before is only for reorder"}
+        if op == "reorder" and before is CMD_NOARG:
+            return 400, {"error": "reorder needs before (a module, or null for the end)"}
+        if op == "reorder" and before is not None and (not isinstance(before, str) or before not in bench_fit.MODULES):
+            return 400, {"error": f"before must be null or one of: {', '.join(bench_fit.MODULES)}"}
+        if cancel is not CMD_NOARG and op != "end_after":
+            return 400, {"error": "cancel is only for end_after"}
+        if cancel is not CMD_NOARG and not isinstance(cancel, bool):
+            return 400, {"error": "cancel must be true or false"}
         if by not in ("user", "agent"):
             return 400, {"error": "by must be user or agent"}
         if not any(r["id"] == fid and r["active"] for r in self.live_list()):
@@ -1487,22 +1513,46 @@ class Results:
             return 409, {"error": "this recording has no run_start; only a benchmark run takes commands"}
         if "fork" in rs:
             return 409, {"error": "a fork replay cannot be changed"}
+        # the test in progress: the last module_start with no later module_end for its module
+        running = None
+        for e in evs:
+            if e.get("ev") == "module_start" and isinstance(e.get("module"), str):
+                running = e["module"]
+            elif e.get("ev") == "module_end" and e.get("module") == running:
+                running = None
         plan = next((e for e in reversed(evs) if e.get("ev") == "plan" and isinstance(e.get("modules"), list)), None)
-        if plan is not None:
+        if plan is not None:      # done = entries ended: modules[done] is in progress while a test runs
             mods = [m for m in plan["modules"] if isinstance(m, str)]
             done = plan.get("done") if type(plan.get("done")) is int and plan["done"] >= 0 else 0
-            pending = mods[done:]
+            pending = mods[done + (1 if running is not None else 0):]
         else:
             tests, plans = rs.get("tests"), rs.get("plans")
             mods = tests if isinstance(tests, list) else (list(plans) if isinstance(plans, dict) else [])
             mods = [m for m in mods if isinstance(m, str)]
             finished = {e.get("module") for e in evs if e.get("ev") == "module_end"}
-            pending = [m for m in mods if m not in finished]
+            pending = [m for m in mods if m not in finished and m != running]
         started = {e.get("module") for e in evs if e.get("ev") == "module_start"}
+        mark = next((e.get("on") is True for e in reversed(evs) if e.get("ev") == "end_after"), False)
+        if mark and (op in ("add", "goto", "drop", "reorder") or (op == "retry" and module != running)):
+            return 409, {"error": "run ending after this test"}
         if op == "retry" and module not in started and module not in mods:
             return 409, {"error": f"{module} has not started in this run and is not in its plan"}
         if op == "add" and module in pending:
             return 409, {"error": f"{module} is already pending in this run"}
+        if op in ("drop", "reorder"):
+            if module == running:
+                return 409, {"error": f"{module} is in progress"}
+            if module not in pending:
+                return 409, {"error": f"{module} is not pending in this run"}
+            if op == "reorder" and before is not None and (before not in pending or before == module or before == running):
+                return 409, {"error": f"before: {before} is not pending in this run" + (" (it is in progress)" if before == running else "")}
+        if op == "end_after":
+            if module != running:
+                return 409, {"error": f"{module} is not in progress"}
+            if cancel is True and not mark:
+                return 409, {"error": "the run is not ending after this test"}
+            if cancel is not True and mark:
+                return 409, {"error": "the run is already ending after this test"}
         path = os.path.join(self.folder, "live", fid + CMD_SUFFIX)
         with self._cmd_lock:
             try:
@@ -1514,7 +1564,12 @@ class Results:
             ms = max(int(now * 1000), Results._cmd_last[0] + 1)
             Results._cmd_last[0] = ms
             cid = f"{ms:012x}{secrets.token_hex(4)}"
-            line = (json.dumps({"id": cid, "t": round(now, 3), "by": by, "op": op, "module": module}) + "\n").encode("utf-8")
+            d = {"id": cid, "t": round(now, 3), "by": by, "op": op, "module": module}
+            if op == "reorder":
+                d["before"] = before
+            if cancel is True:
+                d["cancel"] = True
+            line = (json.dumps(d) + "\n").encode("utf-8")
             if raw and not raw.endswith(b"\n"):     # an earlier write cut short: end that line so this command is a line of its own
                 line = b"\n" + line
             if raw.count(b"\n") >= CMD_MAX_LINES or len(raw) + len(line) > CMD_MAX_BYTES:
@@ -1523,7 +1578,8 @@ class Results:
                 f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
-        return 200, {"id": cid, "t": round(now, 3), "op": op, "module": module}
+        return 200, {"id": cid, "t": round(now, 3), "op": op, "module": module, **({"before": before} if before is not CMD_NOARG else {}),
+                     **({"cancel": cancel} if cancel is not CMD_NOARG else {})}
 
     def live_cmds(self, fid):
         """{"cmds": [...]} from results/live/<id>.cmd.jsonl (no file: an empty list), or None for an unknown recording."""
@@ -1953,7 +2009,7 @@ class Control:
                     continue
                 t0 = self._run_start_t(os.path.join(live, fid + ".jsonl"))
                 if isinstance(started, (int, float)) and isinstance(t0, (int, float)) and t0 >= started - 5:   # this item's run
-                    cw["recs"][fid] = {"off": 0, "ids": {}, "skip": False}
+                    cw["recs"][fid] = {"off": 0, "ids": {}, "skip": False, "seen": set(), "acks": set()}
         for fid, st in cw["recs"].items():
             self._cmd_follow(it, live, fid, st)
 
@@ -1990,20 +2046,34 @@ class Control:
             if len(chunk) >= 4 << 20:
                 st["off"], st["skip"] = st["off"] + len(chunk), True
             return                     # a partial last line: the harness is mid-write
+        # an event is the ack of command X only when it is the first event carrying X's id and its name maps to X's op
+        # (a refusal, a plan event, a later end_test or an end_after's test_dropped {why: "end_after"} never is one);
+        # only retry / goto / add extend the time limit
+        seen, acks = st.setdefault("seen", set()), st.setdefault("acks", set())
         pos = 0
         for ln in chunk[:end].split(b"\n"):
-            if b'"test_' in ln:
+            if b'"id": "' in ln or b'"id":"' in ln:
                 try:
                     e = json.loads(ln)
                 except ValueError:
                     e = None
-                c = st["ids"].get(e["id"]) if isinstance(e, dict) and e.get("ev") in CMD_ACKS and isinstance(e.get("id"), str) else None
-                if c is not None and c["op"] == CMD_ACKS[e["ev"]]:
+                eid = e.get("id") if isinstance(e, dict) else None
+                c = None
+                if isinstance(eid, str) and eid and eid not in seen:
+                    seen.add(eid)
+                    c = st["ids"].get(eid)
+                    if c is not None and (CMD_ACKS.get(e.get("ev")) != c["op"] or (e.get("ev") == "test_dropped" and "why" in e)):
+                        c = None
+                    if c is not None:
+                        acks.add(eid)
+                if c is not None and c["op"] in CMD_EXTEND_OPS:
                     add = self._cmd_minutes(it, e)
                     try:
                         self.queue.extend_running(it["id"], add, f"{c['op']} {c['module']} accepted by the run (+{add} min)", c["id"])
                     except OSError:
                         st["off"] += pos           # not saved: this line is read again on the next tick
+                        seen.discard(eid)
+                        acks.discard(eid)
                         raise
                     except ValueError as ex:       # no longer the running item, or being stopped: nothing to extend
                         print(f"[dashboard] command watcher: {c['id']} not extended: {ex}", file=sys.stderr, flush=True)
@@ -3720,10 +3790,11 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = 500, {"error": f"could not write the {'force-end' if kill else 'end-test'} file: {e}"}
                 return self._json(out, code)
             if path == "/api/control/test-cmd":
-                if set(body) - {"recording", "op", "module"}:
-                    return self._json({"error": "unknown field (only recording, op and module are accepted)"}, 400)
+                if set(body) - {"recording", "op", "module", "before", "cancel"}:
+                    return self._json({"error": "unknown field (only recording, op, module, before and cancel are accepted)"}, 400)
                 try:
-                    code, out = results.test_cmd(body.get("recording"), body.get("op"), body.get("module"))
+                    code, out = results.test_cmd(body.get("recording"), body.get("op"), body.get("module"),
+                                                 **{k: body[k] for k in ("before", "cancel") if k in body})
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the command file: {e}"}
                 return self._json(out, code)
@@ -5089,8 +5160,7 @@ def selftest_testcmd(ok):
             ok(c == want and "error" in r, f"test-cmd: recording {fid!r:.20} -> {want} ({c} {r})")
         for op, module, want, frag in (("skip", "gen", 400, "op must be"), (None, "gen", 400, "op must be"), ("retry", "nope", 400, "module must be one of"),
                                        ("retry", 5, 400, "module must be one of"), ("add", "perf", 400, "module must be one of"),
-                                       ("retry", "juiceshop", 409, "has not started"), ("add", "tools", 409, "already pending"),
-                                       ("add", "agent", 409, "already pending")):
+                                       ("retry", "juiceshop", 409, "has not started"), ("add", "agent", 409, "already pending")):
             c, r = tc("act", op, module)
             ok(c == want and frag in (r or {}).get("error", ""), f"test-cmd: {op} {module} -> {want} ({c} {r})")
         c, r = tc("act", extra=1)
@@ -5132,7 +5202,12 @@ def selftest_testcmd(ok):
         c, r = tc("cap")
         c2, r2 = tc("big")
         ok((c, c2) == (409, 409) and "too many commands" in r["error"] and "too many commands" in r2["error"] and tree() == before,
-           f"test-cmd: over 100 lines or 64 KB -> 409, nothing written ({c} {r} {c2} {r2})")
+           f"test-cmd: over {CMD_MAX_LINES} lines or 64 KB -> 409, nothing written ({c} {r} {c2} {r2})")
+        ok(CMD_MAX_LINES == 300, f"test-cmd: the line limit per run is 300 ({CMD_MAX_LINES})")
+        with open(os.path.join(live, "cap" + CMD_SUFFIX), "rb+") as f:      # one line fewer: the 300th command still goes in
+            f.truncate(len(f.read().rsplit(b"\n", 2)[0]) + 1)
+        c, r = tc("cap")
+        ok(c == 200 and (cmdlines("cap") or b"").count(b"\n") == CMD_MAX_LINES, f"test-cmd: line {CMD_MAX_LINES} is accepted ({c} {r})")
         # GET /api/live/<id>/cmds
         c, r = req(b, "/api/live/act/cmds")
         ok(c == 200 and r == {"cmds": lines}, f"cmds: the command file's lines ({c} {r})")
@@ -5150,6 +5225,100 @@ def selftest_testcmd(ok):
         got = read_cmds(os.path.join(live, "pl" + CMD_SUFFIX))
         ok(c == 200 and [x["id"] for x in got] == [r3["id"], r4["id"], r5["id"]] and cmdlines("pl").endswith(b"\n"),
            f"test-cmd: after a line cut short, the next command is still a whole line of its own ({c} {got})")
+
+        # drop / reorder / end_after (docs/contracts/run-plan-edits.md)
+        ms, me = (lambda m, t: {"ev": "module_start", "t": now - t, "module": m}), (lambda m, t: {"ev": "module_end", "t": now - t, "module": m})
+        pln = {"ev": "plan", "t": now - 5, "modules": ["gen", "tools", "agent", "hard", "sast"], "done": 1, "reason": "add", "id": "q1"}
+        run_ = [dict(rs, tests=["gen", "tools", "agent", "hard"]), ms("gen", 9), me("gen", 8), ms("tools", 7), pln, {"ev": "request", "t": now}]
+        rec("pr", run_)                                         # tools in progress; pending agent, hard, sast
+        rec("mk", run_ + [{"ev": "end_after", "t": now, "id": "e1", "module": "tools", "on": True}])
+        rec("mo", run_ + [{"ev": "end_after", "t": now, "id": "e1", "module": "tools", "on": True},
+                          {"ev": "end_after", "t": now, "id": "e2", "module": "tools", "on": False}])
+        rec("bt", [dict(rs, tests=["gen", "tools", "agent"]), ms("gen", 9), me("gen", 8),          # between tests: tools is next
+                   dict(pln, modules=["gen", "tools", "agent"]), {"ev": "request", "t": now}])
+        rec("fb", [rs, ms("gen", 9), me("gen", 8), ms("tools", 7), {"ev": "request", "t": now}])   # no plan event
+        before = tree()
+        N = CMD_NOARG
+        for fid, op, module, bf, cn, want, frag in (
+                ("pr", "drop", "agent", None, N, 400, "before is only for reorder"),
+                ("pr", "add", "agent", "hard", N, 400, "before is only for reorder"),
+                ("pr", "reorder", "agent", None, True, 400, "cancel is only for end_after"),
+                ("pr", "drop", "agent", N, False, 400, "cancel is only for end_after"),
+                ("pr", "reorder", "agent", N, N, 400, "reorder needs before"),
+                ("pr", "reorder", "agent", "nope", N, 400, "before must be null or one of"),
+                ("pr", "reorder", "agent", 5, N, 400, "before must be null or one of"),
+                ("pr", "end_after", "tools", N, "yes", 400, "cancel must be true or false"),
+                ("pr", "end_after", "tools", N, None, 400, "cancel must be true or false"),
+                ("pr", "end_after", "tools", N, 1, 400, "cancel must be true or false"),
+                ("pr", "drop", "tools", N, N, 409, "in progress"),
+                ("pr", "reorder", "tools", None, N, 409, "in progress"),
+                ("pr", "drop", "gen", N, N, 409, "not pending"),
+                ("pr", "drop", "juiceshop", N, N, 409, "not pending"),
+                ("pr", "reorder", "gen", "hard", N, 409, "not pending"),
+                ("pr", "reorder", "agent", "tools", N, 409, "in progress"),
+                ("pr", "reorder", "agent", "agent", N, 409, "before: agent is not pending"),
+                ("pr", "reorder", "agent", "gen", N, 409, "before: gen is not pending"),
+                ("pr", "reorder", "agent", "juiceshop", N, 409, "before: juiceshop is not pending"),
+                ("pr", "end_after", "agent", N, N, 409, "agent is not in progress"),
+                ("pr", "end_after", "gen", N, N, 409, "gen is not in progress"),
+                ("pr", "end_after", "tools", N, True, 409, "not ending after this test"),
+                ("pr", "add", "hard", N, N, 409, "already pending"),
+                ("mk", "end_after", "tools", N, N, 409, "already ending after this test"),
+                ("mk", "end_after", "tools", N, False, 409, "already ending after this test"),
+                ("mk", "add", "juiceshop", N, N, 409, "run ending after this test"),
+                ("mk", "goto", "agent", N, N, 409, "run ending after this test"),
+                ("mk", "drop", "agent", N, N, 409, "run ending after this test"),
+                ("mk", "reorder", "agent", None, N, 409, "run ending after this test"),
+                ("mk", "retry", "gen", N, N, 409, "run ending after this test"),
+                ("mo", "end_after", "tools", N, True, 409, "not ending after this test"),
+                ("bt", "end_after", "tools", N, N, 409, "tools is not in progress"),
+                ("bt", "end_after", "gen", N, N, 409, "gen is not in progress"),
+                ("bt", "drop", "gen", N, N, 409, "not pending"),
+                ("bt", "add", "tools", N, N, 409, "already pending"),
+                ("fb", "drop", "tools", N, N, 409, "in progress"),
+                ("fb", "drop", "gen", N, N, 409, "not pending")):
+            extra = {**({} if bf is N else {"before": bf}), **({} if cn is N else {"cancel": cn})}
+            c, r = tc(fid, op, module, **extra)
+            ok(c == want and frag in (r or {}).get("error", ""), f"test-cmd: {fid} {op} {module} {extra} -> {want} {frag!r} ({c} {r})")
+        ok(tree() == before, "test-cmd: the refused drop / reorder / end_after requests wrote nothing anywhere")
+        acc = []
+        for fid, op, module, bf, cn in (("pr", "drop", "agent", N, N), ("pr", "reorder", "hard", None, N), ("pr", "reorder", "sast", "hard", N),
+                                        ("pr", "end_after", "tools", N, N), ("pr", "end_after", "tools", N, False),
+                                        ("pr", "add", "tools", N, N), ("pr", "retry", "tools", N, N),
+                                        ("mk", "retry", "tools", N, N), ("mk", "end_after", "tools", N, True), ("mo", "drop", "agent", N, N),
+                                        ("mo", "end_after", "tools", N, N), ("bt", "drop", "tools", N, N), ("bt", "reorder", "agent", "tools", N),
+                                        ("fb", "add", "tools", N, N)):
+            extra = {**({} if bf is N else {"before": bf}), **({} if cn is N else {"cancel": cn})}
+            c, r = tc(fid, op, module, **extra)
+            ok(c == 200 and r == {"id": r.get("id"), "t": r.get("t"), "op": op, "module": module, **extra},
+               f"test-cmd: {fid} {op} {module} {extra} -> 200 with what was sent ({c} {r})")
+            acc.append((fid, r.get("id"), op, module, bf, cn))
+        for fid in ("pr", "mk", "mo", "bt", "fb"):
+            lines = [json.loads(x) for x in (cmdlines(fid) or b"").splitlines()]
+            want = [{"id": i, "t": lines[k]["t"] if k < len(lines) else None, "by": "user", "op": op, "module": m, **({"before": bf} if op == "reorder" else {}),
+                     **({"cancel": True} if cn is True else {})} for k, (i, op, m, bf, cn) in enumerate(x[1:] for x in acc if x[0] == fid)]
+            ok(lines == want, f"test-cmd: {fid}: each line is exactly {{id, t, by, op, module}} + before (reorder) + cancel: true (a cancel) ({lines})")
+        prl = cmdlines("pr")
+        ok(b'"before": null' in prl and b'"cancel": false' not in prl, f"test-cmd: before null is written, cancel false is not ({prl!r:.300})")
+        got = read_cmds(os.path.join(live, "pr" + CMD_SUFFIX))
+        got += read_cmds(os.path.join(live, "mk" + CMD_SUFFIX))
+        ok([(x["op"], x.get("before", "-"), x.get("cancel", "-")) for x in got]
+           == [("drop", "-", "-"), ("reorder", None, "-"), ("reorder", "hard", "-"), ("end_after", "-", "-"), ("end_after", "-", "-"), ("add", "-", "-"),
+               ("retry", "-", "-"), ("retry", "-", "-"), ("end_after", "-", True)],
+           f"read_cmds: keeps before on a reorder line and cancel: true on an end_after line ({got})")
+        with open(os.path.join(live, "fb" + CMD_SUFFIX), "wb") as f:
+            f.write(b"".join(json.dumps(dict({"id": f"r{i}", "t": 1, "by": "user", "op": op, "module": "gen"}, **x)).encode() + b"\n" for i, (op, x) in enumerate((
+                ("reorder", {}), ("reorder", {"before": 5}), ("reorder", {"before": None}), ("reorder", {"before": "hard", "cancel": True}),
+                ("end_after", {"cancel": "yes"}), ("end_after", {"cancel": None}), ("end_after", {"cancel": False}), ("end_after", {"cancel": True}),
+                ("drop", {"before": "x", "cancel": True}), ("end_after", {"before": "hard"})))))
+        c, r = req(b, "/api/live/fb/cmds")
+        ok(c == 200 and r == {"cmds": [{"id": "r2", "t": 1, "by": "user", "op": "reorder", "module": "gen", "before": None},
+                                       {"id": "r3", "t": 1, "by": "user", "op": "reorder", "module": "gen", "before": "hard"},
+                                       {"id": "r6", "t": 1, "by": "user", "op": "end_after", "module": "gen"},
+                                       {"id": "r7", "t": 1, "by": "user", "op": "end_after", "module": "gen", "cancel": True},
+                                       {"id": "r8", "t": 1, "by": "user", "op": "drop", "module": "gen"},
+                                       {"id": "r9", "t": 1, "by": "user", "op": "end_after", "module": "gen"}]},
+           f"read_cmds: a reorder without before or with a bad one, and a non-boolean cancel are skipped; other keys are dropped ({c} {r})")
 
         # the watcher: a real RunQueue with a fake child; its poll runs the watcher on every tick
         wres = os.path.join(tmp, "wres")
@@ -5209,13 +5378,38 @@ def selftest_testcmd(ok):
         ack(ev="test_retry", id=k4["id"], module="gen", attempt=3)
         rq.tick()
         ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]), f"watcher: no prev_s -> 15 min ({lim()})")
+        # the ack of a command is the first event carrying its id, with the name of its op; drop / reorder / end_after extend nothing
+        c5, k5 = wr.test_cmd("run", "retry", "gen")
+        ack(ev="problem", kind="cmd_refused", id=k5["id"], op="retry", module="gen", reason="x")
+        ack(ev="test_retry", id=k5["id"], module="gen", attempt=4, prev_s=1200)
+        c6, k6 = wr.test_cmd("run", "drop", "tools")
+        ack(ev="test_dropped", id=k6["id"], module="tools")
+        c7, k7 = wr.test_cmd("run", "reorder", "agent", before=None)
+        ack(ev="test_dropped", id=k7["id"], module="agent")
+        ack(ev="test_moved", id=k7["id"], module="agent", before=None)
+        c8, k8 = wr.test_cmd("run", "drop", "agent")
+        ack(ev="test_dropped", id=k8["id"], module="agent", why="end_after")
+        c10, k10 = wr.test_cmd("run", "reorder", "agent", before="tools")
+        ack(ev="test_moved", id=k10["id"], module="agent", before="tools")
+        c9, k9 = wr.test_cmd("run", "end_after", "gen")
+        ack(ev="end_after", id=k9["id"], module="gen", on=True)
+        ack(ev="plan", id=k9["id"], modules=["gen"], done=1, reason="end_after")
+        ack(ev="test_dropped", id=k9["id"], module="tools", why="end_after")
+        rq.tick()
+        acked = {k1["id"], k3["id"], k4["id"], k6["id"], k9["id"], k10["id"]}
+        ok((c5, c6, c7, c8, c9, c10) == (200,) * 6 and wctl._cw["recs"]["run"]["acks"] == acked,
+           f"watcher: only the first event with a command's id, named for its op, is its ack (not after a refusal, not test_dropped why end_after) "
+           f"({(c5, c6, c7, c8, c9, c10)} {wctl._cw['recs']['run']['acks'] - acked} {acked - wctl._cw['recs']['run']['acks']})")
+        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]), f"watcher: drop, reorder and end_after extend nothing ({lim()})")
+        c, r = wr.test_cmd("run", "drop", "agent")
+        ok(c == 409 and "run ending" in r["error"], f"test-cmd: the end_after event in the recording sets the mark ({c} {r})")
         # a dashboard restart: a new watcher with no memory reads the recording from the start and extends nothing again
         wctl2 = Control(wres, False)
         wctl2.queue = rq
         rq._poll = lambda h: wctl2._queue_poll(h)
         rq.tick()
         rq.tick()
-        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]) and "run" in wctl2._cw["recs"],
+        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]) and "run" in wctl2._cw["recs"] and wctl2._cw["recs"]["run"]["acks"] == acked,
            f"watcher: after a simulated restart nothing is extended twice ({lim()})")
         # a fault in the watcher is logged once and never stops the runner
         def boom():
