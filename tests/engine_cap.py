@@ -1,6 +1,6 @@
 """Engine self-tests: cap module (turn-cap adherence) (moved from bench_fit.py)."""
 import _engine
-from _engine_helpers import _overlay_deliberate
+from _engine_helpers import old_tree, _overlay_deliberate
 from _engine import bf, state
 import cap_test
 import json
@@ -154,14 +154,7 @@ def selftest_cap():
             and not any(getattr(o, "__module__", "") == "cap_test" for m in others for o in bf._fp_objects(m))
             and bf.module_fp("cap", cfg) not in {bf.module_fp(m, cfg) for m in others}, "cap_test.py and test_cap feed only the cap fingerprint")
         b0 = os.path.join(d, "base")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _CAP_FP_BASE], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(b0)
-            _overlay_deliberate(b0)
-        except Exception as e:
-            b0 = None
-            print(f"  (cap: fingerprint comparison skipped: no git archive of {_CAP_FP_BASE}: {e})")
+        b0 = old_tree(_CAP_FP_BASE, b0, chk, "cap")
         if b0:
             outs = []
             for src_dir in (b0, bf.HERE):

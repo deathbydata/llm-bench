@@ -6,7 +6,7 @@ import json
 import os
 import recorder
 import sys
-from _engine_helpers import _overlay_deliberate, _rbudget_restore, _rbudget_save
+from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save
 from engine_continue import _CONT_FP_SCRIPT
 from engine_rbudget import _RBUDGET_DEV_SCRIPT
 
@@ -303,14 +303,7 @@ def selftest_empty_retry():
         state.REC = recorder.NullRecorder()
         # 13) every module fingerprint, the example entries' config_fp and a whole run without an empty reply as at _EMPTY_BASE
         b0 = os.path.join(d, "base")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _EMPTY_BASE], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(b0)
-            _overlay_deliberate(b0)
-        except Exception as e:
-            b0 = None
-            print(f"  (empty retry: develop comparison skipped: no git archive of {_EMPTY_BASE}: {e})")
+        b0 = old_tree(_EMPTY_BASE, b0, chk, "empty retry")
         if b0:
             outs = []
             for src_dir in (b0, bf.HERE):

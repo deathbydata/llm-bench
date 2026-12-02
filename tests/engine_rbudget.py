@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import urllib
-from _engine_helpers import _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
 
 _RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
 _RBUDGET_FP_SCRIPT = '''import json, os, sys
@@ -473,14 +473,7 @@ def selftest_rbudget():
         chk(all(x == fps[0] for x in fps) and fps[0][3] == fps[0][0] and "RBUDGET" not in inspect.getsource(bf.config_fp),
             "config_fp: the same with the global on, off, at 1024 and -1, and with a pin")
         b0 = os.path.join(d, "base")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _RBUDGET_BASE], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(b0)
-            _overlay_deliberate(b0)
-        except Exception as e:
-            b0 = None
-            print(f"  (thinking budget: develop comparison skipped: no git archive of {_RBUDGET_BASE}: {e})")
+        b0 = old_tree(_RBUDGET_BASE, b0, chk, "thinking budget")
         if b0:
             outs = []
             for src_dir, g, v in ((b0, "off", 8192), (bf.HERE, "on", 8192), (bf.HERE, "off", 8192), (bf.HERE, "on", 2048)):

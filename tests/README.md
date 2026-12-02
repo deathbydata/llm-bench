@@ -36,3 +36,7 @@ Run all engine tests (they are part of the full bench self-test, which also runs
 The scripts keep their own commands: `forkplay.py`, `tune.py --selftest`, `lenient.py`.
 
 How the selector picks tests: `devtools/test_map.json` maps changed paths to test names (first matching rules, globs); each test name has a command. `uv run --no-project python devtools/select_tests.py <changed files>` prints the tests and commands, and `--run` runs them under the shared lock. A change to a test file runs that file; a change to a script runs its test file and often `bench`; a change to `tests/_engine*.py` runs `bench`. Tests listed in `never_auto` are skipped unless asked for.
+
+Old-commit comparisons ("as at <sha>") need that commit in the clone: a missing commit FAILS the file; `ENGINE_TESTS_OFFLINE=1` skips them and prints the skip line (`old_tree` in `tests/_engine_helpers.py`).
+A stub assigned through `bf.X` or `bf_globals()` must reach an engine module that holds X, or `setg` raises `AttributeError` (exceptions: `BF_ONLY` in `tests/_engine.py`); the per-run state fields (`REC`, `R`, `TEMPERATURE`, `SAMPLING_SEED`, `HARD_NO_CANARY`) are written as `state.X`.
+`devtools/checkdump.py` keys check counts as `<file>:<function>` for everything except `bench_fit.py`; a flag that counts 0 checks is a difference, and a test file that counts 0 checks (counter working) fails.
