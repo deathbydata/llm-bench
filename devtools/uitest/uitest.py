@@ -2,11 +2,14 @@
 nothing is launched and the user's models.json is never touched."""
 import base64, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
+import uihelp
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-DBG = 9377
+DBG = None      # a free port picked per run, so two runs can overlap
 fails, passes = [], [0]
 
 
@@ -75,6 +78,9 @@ EVENTS = []
 
 
 def main():
+    global DBG
+    DBG = uihelp.free_port()
+    hard = threading.Timer(400, lambda: (print("FAIL hard timeout 400 s", flush=True), summary(), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-ui-")
     res = os.path.join(tmp, "res")
     os.makedirs(os.path.join(res, "live"))
@@ -105,19 +111,9 @@ def main():
         threading.Thread(target=s.serve_forever, daemon=True).start()
     b_ro, b_ctl = (f"http://127.0.0.1:{s.server_address[1]}" for s in (s_ro, s_ctl))
     print("servers", b_ro, b_ctl)
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"),
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                tl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2))
-                target = next(t for t in tl if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+        ws = uihelp.connect(WS, DBG)
 
         def ev(js):
             r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
@@ -125,16 +121,25 @@ def main():
                 raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
             return r["result"].get("value")
 
-        def goto(url, wait_js="document.querySelector('#main') && document.querySelector('#main').children.length > 0", settle=0.8):
-            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
-            ws.call("Page.navigate", url=url)
-            for _ in range(60):
-                time.sleep(0.2)
+        def until(js, secs=30):
+            t0 = time.time()
+            while time.time() - t0 < secs:
                 try:
-                    if ev(wait_js):
-                        break
+                    if ev(js):
+                        return True
                 except RuntimeError:
                     pass
+                time.sleep(0.2)
+            return False
+
+        def goto(url, wait_js="document.querySelector('#main') && document.querySelector('#main').children.length > 0", settle=0.8):
+            for attempt in range(2):      # a page that is still on "Loading..." after the wait gets one fresh navigation
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url)
+                if until(wait_js, 30):
+                    break
+            else:
+                ok(False, "goto: the wait condition never held for " + url + ": " + repr(ev("document.querySelector('#main').innerText.slice(0, 120)")))
             time.sleep(settle)
             return ev("document.querySelector('#main').innerText")
 
@@ -212,7 +217,7 @@ def main():
                 break
         ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue" and "rerun=" not in ev("location.hash"), f"runs: Relaunch opens Launch filled with that run: {ev(cmdq + '.value')}")
         ev("sessionStorage.clear()")
-        goto(b_ro + "/#tab=builder", "document.querySelector('.qb')")
+        goto(b_ro + "/#tab=builder", "!!document.querySelector('.qb')")
         ok(ev("document.querySelectorAll('.qb .budget-lines .meta').length") == 0, "builder: empty chain shows no thinking-budget lines")
         goto(b_ro + "/#tab=launch", "document.querySelectorAll('.chipbtn').length > 0")
         # ---------------- detail / compare / live (read-only server)
@@ -284,10 +289,7 @@ def main():
         goto(b_ctl + "/#tab=runs", "document.querySelectorAll('table.runs tbody tr').length > 0")
         NR = "document.querySelectorAll('table.runs tbody tr').length"
         FOOT = "(document.querySelector('.lazy-foot') || {}).textContent || ''"
-        for _ in range(60):      # a slow machine: wait for the table
-            if ev(NR) > 0:
-                break
-            time.sleep(0.25)
+        until(NR + " > 0")
         time.sleep(0.3)
         n0 = ev(NR)
         ok(n0 == 60 and ev(FOOT).startswith("Showing 60 of 163"), f"runs lazy: the first batch is 60 of 163 rows ({n0}; {ev(FOOT)!r})")
@@ -330,9 +332,20 @@ def main():
             s.shutdown(); s.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nUI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
+
+
+def summary():
+    print(f"\nUI TEST {'FAILED' if fails else 'OK'}  ({passes[0]} passed, {len(fails)} failed)" + "".join(f"\n  failed: {m[:160]}" for m in fails), flush=True)
+
+
+def run():
+    try:
+        main()
+    except BaseException as e:
+        ok(False, f"test crashed: {type(e).__name__}: {e}")
+    summary()
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.stdout.flush(); os._exit(run())
