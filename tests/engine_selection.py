@@ -48,7 +48,7 @@ def selftest_selection():
     return fails
 
 def selftest_rerun():
-    import contextlib, copy, io, tempfile
+    import contextlib, copy, io, subprocess, tempfile
     fails = []
     def chk(cond, msg):
         if not cond:
@@ -101,6 +101,55 @@ def selftest_rerun():
         chk(not any("viz" in f for fl in bf.FP_FILES.values() for f in fl) and
             not any(getattr(o, "__module__", "") == "viz" for m in mods for o in bf._fp_objects(m)),
             "viz.py must not be a fingerprint input")
+        # a second bind raises and leaves the one home's values as they are
+        saved = state.snapshot()
+        msg = ""
+        try:
+            state.bind({})
+        except RuntimeError as e:
+            msg = str(e)
+        chk("engine.core is bound once" in msg and state.snapshot() == saved,
+            f"second state.bind raises and changes nothing: {msg!r}")
+        import engine.fingerprints as fp
+        keys, nh = fp.SAMPLING_KEYS, len(fp._HOMES)
+        msg = ""
+        try:
+            fp.bind({})
+        except RuntimeError as e:
+            msg = str(e)
+        chk("engine.core is bound once" in msg and fp.SAMPLING_KEYS == keys and len(fp._HOMES) == nh
+            and state.snapshot() == saved, f"second fingerprints.bind raises and changes nothing: {msg!r}")
+        # importing fingerprints or state alone, before engine.core, raises a clear AttributeError
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        guard = (
+            "import engine.fingerprints as fp\n"
+            "errs = []\n"
+            "def grab(label, fn):\n"
+            "    try:\n"
+            "        fn()\n"
+            "        errs.append(label + ' did not raise')\n"
+            "    except AttributeError as e:\n"
+            "        if 'engine.core is not loaded' not in str(e):\n"
+            "            errs.append(label + ': ' + str(e))\n"
+            "    except Exception as e:\n"
+            "        errs.append(label + ': ' + type(e).__name__ + ' ' + str(e))\n"
+            "grab('config_fp', lambda: fp.config_fp({}, {}, 0))\n"
+            "grab('module_fp', lambda: fp.module_fp('gen', {}))\n"
+            "try:\n"
+            "    from engine.state import state\n"
+            "    state.TEMPERATURE\n"
+            "    errs.append('TEMPERATURE did not raise')\n"
+            "except AttributeError as e:\n"
+            "    if 'engine.core is not loaded' not in str(e):\n"
+            "        errs.append('TEMPERATURE: ' + str(e))\n"
+            "except Exception as e:\n"
+            "    errs.append('TEMPERATURE: ' + type(e).__name__ + ' ' + str(e))\n"
+            "import sys\n"
+            "sys.stderr.write('; '.join(errs))\n"
+            "raise SystemExit(1 if errs else 0)\n"
+        )
+        p = subprocess.run([sys.executable, "-c", guard], cwd=root, capture_output=True, text=True, timeout=60)
+        chk(p.returncode == 0, "import-order guard: " + (p.stderr or p.stdout or "").strip())
         # lookup
         def row(t, status, fps=None, cf=f0, **kw):
             return dict({"time": t, "model": "m1", "ctx": 4096, "config_fp": cf, "module_fps": fps or dict(mf),
