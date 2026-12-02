@@ -40,3 +40,13 @@ How the selector picks tests: `devtools/test_map.json` maps changed paths to tes
 Old-commit comparisons ("as at <sha>") need that commit in the clone: a missing commit FAILS the file; `ENGINE_TESTS_OFFLINE=1` skips them and prints the skip line (`old_tree` in `tests/_engine_helpers.py`).
 A stub assigned through `bf.X` or `bf_globals()` must reach an engine module that holds X, or `setg` raises `AttributeError` (exceptions: `BF_ONLY` in `tests/_engine.py`); the per-run state fields (`REC`, `R`, `TEMPERATURE`, `SAMPLING_SEED`, `HARD_NO_CANARY`) are written as `state.X`.
 `devtools/checkdump.py` keys check counts as `<file>:<function>` for everything except `bench_fit.py`; a flag that counts 0 checks is a difference, and a test file that counts 0 checks (counter working) fails.
+
+## How a self-test file is laid out
+
+A scenario is a top-level function whose name starts with `selftest`. It returns a list of failure strings. The file's `__main__` calls `_engine.run_tests(title, [scenarios])`. Callers that import a scenario by name (`engine/cli.py` `run_selftests`, `tune.py`, `forkplay.py`, `lenient.py`, `rescan.py`) keep getting that list back.
+
+What both counters count is a function nested in that scenario and named `chk`, `eq` or `check`. An id is the three-argument call `chk("area.name", condition, message)`; the nested function passes its arguments to `_engine.record(fails, a, b, c)`. Two arguments, `chk(condition, message)`, stay valid and count the same. Ids are string literals and unique within the file. A failing check is stored, and printed, as `id: message`.
+
+`python tests/engine_<area>.py --only <id or scenario function>` reads each scenario's source and runs that one function. A function name is matched as written; an id must be the string literal in exactly one scenario. Anything else is a FAIL line and a non-zero exit, not a pass.
+
+`with _engine.patched(target, name=value, ...):` sets those names and restores them in reverse order when the block ends, including after an exception. `target` is `bf` (via `setg`, every holder), `state` (one of its fields), or any module or object. An unknown name raises and nothing is changed. Patches nest. Patch a state field on `state`, not on `bf`.
