@@ -362,8 +362,8 @@ def selftest():
     check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-columns", "syntax"])
     check("sast_data glob", select(["sast_data_xss.py"], cmap)[0] == ["bench-sast"])
     names, _ = select(["recorder.py", "bench_fit.py", "scores.py"], cmap)
-    check("dedupe + map order", names == ["bench", "dashboard", "scores", "recorder"] or
-          names == [n for n in cmap["tests"] if n in {"bench", "dashboard", "scores", "recorder"}])
+    check("dedupe + map order", names == ["bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"] or
+          names == [n for n in cmap["tests"] if n in {"bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"}])
     check("dedupe count", len(names) == len(set(names)))
     names, notes = select(["README.md", "devtools/x.py"], cmap)
     check("matched no tests", names == [] and notes == [])
@@ -378,7 +378,11 @@ def selftest():
     for f in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
         if f.startswith("engine_") and f.endswith(".py"):     # each test file runs itself when it changes
             check("tests/%s mapped" % f, any(cmap["tests"][n]["cmd"] == ["tests/" + f] for n in select(["tests/" + f], cmap)[0]))
-    check("tests shared helper runs bench", select(["tests/_engine.py"], cmap)[0] == ["bench"])
+    check("tests shared helper runs checkdump", select(["tests/_engine.py"], cmap)[0] == ["checkdump"])
+    names, _ = select(["engine/runner.py"], cmap)
+    check("engine module baselines and area",
+          "fpdump" in names and "checkdump" in names and any(n.startswith("engine-") for n in names))
+    check("baseline checks.json runs checkdump", select(["tests/baseline/checks.json"], cmap)[0] == ["checkdump"])
     # bracket checker
     good = "function f(a){ var s = '(' + \"]\" + `{${x}`; // )))\n /* } */ return [a]; }\n"
     check("brackets good", check_brackets(good, ".js") is None)
