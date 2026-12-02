@@ -48,7 +48,57 @@
     "runs": 1
    },
    "engine_chat_faults.py:selftest_chat_faults": {
-    "checks": 91,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_clean": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_columns": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_compact": {
+    "checks": 3,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_forced": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_partial": {
+    "checks": 32,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_toolrec": {
+    "checks": 25,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_tooltap": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_transient": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_truncated": {
+    "checks": 16,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults_verdicts": {
+    "checks": 8,
     "failed": 0,
     "runs": 1
    },
