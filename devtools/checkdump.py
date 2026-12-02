@@ -22,17 +22,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "tests", "baseline", "checks.json")
 FLAGS = ["--selftest", "--selftest-hard", "--selftest-sast", "--selftest-viz", "--selftest-juiceshop"]
 CHECK_NAMES = {"chk", "eq", "check"}
-OWN = ("bench_fit.py",)          # self-tests from these files (or tests/) are keyed by function name alone
+OWN = ("bench_fit.py",)          # self-tests from this file are keyed by function name alone; all others by <file>:<function>
 
 
 def _owner(code):
-    """'selftest_x' for bench_fit's or tests/' self-tests, '<file>:selftest' for another module's; None if not a self-test."""
+    """'selftest_x' for bench_fit's self-tests, '<file>:selftest_x' for any other file's (tests/ files included); None if not one."""
     top = code.co_qualname.split(".", 1)[0]
     if not top.startswith("selftest"):
         return None
     fn = code.co_filename
     base = os.path.basename(fn)
-    if base in OWN or os.path.basename(os.path.dirname(fn)) == "tests":
+    if base in OWN:
         return top
     return f"{base}:{top}"
 
@@ -120,6 +120,7 @@ def main():
         with open(BASELINE, encoding="utf-8") as f:
             base = json.load(f)
         same = base == res
+        zero = [f for f in FLAGS if res.get(f, {}).get("total_checks") == 0]
         print("checks: " + ("same as the baseline" if same else "DIFFERENT from the baseline"))
         if not same:
             for flag in FLAGS:
@@ -130,7 +131,9 @@ def main():
                 for k in ("exit", "total_checks", "total_failed", "reported_counts", "last_line"):
                     if b.get(k) != r.get(k):
                         print(f"  {flag} {k}: baseline {b.get(k)!r}, now {r.get(k)!r}")
-        return 0 if same else 1
+        for f in zero:
+            print(f"  {f}: 0 checks counted (counter not working, or no checks run)")
+        return 0 if same and not zero else 1
     sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     return 0
 

@@ -57,3 +57,22 @@ def _overlay_deliberate(base_dir):
     import shutil, os
     for name in _DELIBERATE_FP_FILES:
         shutil.copy2(os.path.join(bf.HERE, name), os.path.join(base_dir, name))
+
+def old_tree(sha, dest, chk, what, overlay=True):
+    """Unpack commit `sha` into `dest` for an "as at <commit>" comparison; returns dest, or None when it is not to be run.
+    A commit this clone does not have FAILS (chk(False, ...)) unless ENGINE_TESTS_OFFLINE=1, which skips and prints the skip line.
+    overlay: also put the deliberately changed files over the old tree (_overlay_deliberate)."""
+    import io, os, subprocess, tarfile
+    try:
+        p = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", sha], capture_output=True, timeout=60)
+        with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tf:
+            tf.extractall(dest)
+        if overlay:
+            _overlay_deliberate(dest)
+        return dest
+    except Exception as e:
+        if os.environ.get("ENGINE_TESTS_OFFLINE") == "1":
+            print(f"  ({what} skipped: no git archive of {sha}: {e})")
+        else:
+            chk(False, f"{what}: needs commit {sha} in this clone; run with ENGINE_TESTS_OFFLINE=1 to skip old-commit comparisons ({e})")
+        return None

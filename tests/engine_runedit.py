@@ -8,7 +8,7 @@ import scenario_hard
 import sys
 import threading
 import time
-from _engine_helpers import _logfix_strip, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
 
 _RUNEDIT_BASE = "17576b1"     # develop when run edits were finished: a run with no command must match it (selftest_runedit)
 _RUNEDIT_DEV_SCRIPT = r'''
@@ -459,13 +459,7 @@ def selftest_runedit():
         # 8h) a run with no command: requests, row and recording as on develop (_RUNEDIT_BASE), each in its own process,
         #     every time field removed at every level
         base_dir = os.path.join(d, "dev")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _RUNEDIT_BASE], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(base_dir)
-        except Exception as e:
-            base_dir = None
-            print(f"  (run edits: develop comparison skipped: no git archive of {_RUNEDIT_BASE}: {e})")
+        base_dir = old_tree(_RUNEDIT_BASE, base_dir, chk, "run edits", overlay=False)
         if base_dir:
             def untime(v):
                 if isinstance(v, dict):

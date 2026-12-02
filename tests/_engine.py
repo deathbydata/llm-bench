@@ -56,9 +56,22 @@ def home_of(name):
     return sys.modules[getattr(_bf, name).__module__]
 
 
+# Names a test may stub although no engine module holds them (they land on bench_fit only): name -> reason.  Empty today:
+# a stub that reaches nothing is almost always a test that proves nothing.  A name whose stub does not reach engine code
+# but must stay goes here with "# HOLE: see H8 report".
+BF_ONLY = {}
+
+
 def setg(name, value):
-    """bf.name = value, made in every module that holds name (holders)."""
-    for d in holders(name):
+    """bf.name = value, made in every module that holds name (holders).  Raises AttributeError for a KEPT state field
+    (write state.X) and for a name no engine module holds (the stub would reach nothing) unless it is in BF_ONLY."""
+    if name in state.KEPT:
+        raise AttributeError(f"{name} is a per-run state field kept in engine.core: write state.{name}, not bf.{name}")
+    hs = holders(name)
+    if len(hs) == 1 and name not in BF_ONLY:
+        raise AttributeError(f"stub {name}: no engine module holds this name, so the stub would reach nothing "
+                             f"(assign state.{name} for a state field, or the name the engine module really looks up)")
+    for d in hs:
         d[name] = value
 
 
@@ -102,9 +115,10 @@ def bf_globals():
 
 def _counter(names):
     """Count calls of the check helpers (chk, eq, check) nested in the named self-tests; returns (counts, stop)."""
-    counts = {"n": 0}
+    counts = {"n": 0, "ok": True}
     mon = getattr(sys, "monitoring", None)
     if mon is None:
+        counts["ok"] = False
         return counts, lambda: None
     for tool in (3, 4):
         try:
@@ -113,6 +127,7 @@ def _counter(names):
         except ValueError:
             continue
     else:
+        counts["ok"] = False
         return counts, lambda: None
 
     def on_start(code, offset):
@@ -133,6 +148,8 @@ def _counter(names):
 def run_tests(title, tests):
     """Run self-test functions (each returns its list of failures); print the failures and one PASS/FAIL line."""
     counts, stop = _counter({t.__name__ for t in tests})
+    if not counts["ok"]:
+        print("WARNING: check counter unavailable")
     fails, t0 = [], time.time()
     try:
         for t in tests:
@@ -146,5 +163,8 @@ def run_tests(title, tests):
         stop()
     for x in fails:
         print("  FAIL " + x)
-    print(f"{title}: {'FAIL' if fails else 'PASS'} ({counts['n']} checks, {len(fails)} failed, {time.time() - t0:.1f}s)")
-    return 1 if fails else 0
+    zero = counts["ok"] and counts["n"] == 0
+    if zero:
+        print("  FAIL no check ran (0 checks counted)")
+    print(f"{title}: {'FAIL' if fails or zero else 'PASS'} ({counts['n']} checks, {len(fails)} failed, {time.time() - t0:.1f}s)")
+    return 1 if fails or zero else 0

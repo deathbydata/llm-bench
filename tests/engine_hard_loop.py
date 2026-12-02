@@ -202,6 +202,82 @@ def selftest_hard_loop():
             got = list(_csv.DictReader(f))
         chk(hdr == bf.HIST_COLS and len(got) == 1 and got[0]["scan_found"] == "5" and got[0]["hard_max_turns"] == "40" and None not in got[0],
             f"history.csv: a header-only file gets the full new row: {hdr[-3:]} {got}")
+        # H7: result writing is atomic; unknown row keys warn once
+        import engine.results as R
+        wd = tempfile.mkdtemp(prefix="hardloop-atomic-")
+        try:
+            hp = os.path.join(wd, "history.csv")
+            def write_old():
+                with open(hp, "w", newline="", encoding="utf-8") as f:
+                    w = _csv.DictWriter(f, fieldnames=old_cols + ["zz_future_col"])
+                    w.writeheader()
+                    w.writerow({"time": "t1", "model": "a", "hard_score": 3, "zz_future_col": "keep"})
+                    w.writerow({"time": "t2", "model": "b", "hard_score": 4, "zz_future_col": "me"})
+                with open(hp, "rb") as f:
+                    return f.read()
+            def tmps():
+                return [n for n in os.listdir(wd) if n.endswith(".tmp")]
+            before = write_old()
+            bf.append_history({"time": "t3", "model": "c"}, wd)
+            with open(hp, newline="", encoding="utf-8") as f:
+                got = list(_csv.DictReader(f))
+            chk(len(got) == 3 and [g["model"] for g in got] == ["a", "b", "c"] and got[0]["zz_future_col"] == "keep" and not tmps(),
+                f"history.csv migration keeps old rows and unknown columns, no temp file: {got} {tmps()}")
+            before = write_old()
+            real_replace = os.replace
+            def boom(*a, **k):
+                raise OSError("simulated crash")
+            os.replace = boom
+            try:
+                try:
+                    bf.append_history({"time": "t3", "model": "c"}, wd)
+                    raised = False
+                except OSError:
+                    raised = True
+            finally:
+                os.replace = real_replace
+            with open(hp, "rb") as f:
+                after = f.read()
+            chk(raised and after == before and not tmps(), f"history.csv: a failed migration leaves the old file intact and no temp file: {raised} {tmps()}")
+            # save(): non-serialisable value, valid JSON, no temp file
+            bf.save("s1", [{"model": "m", "ctx": 1, "odd": {1, 2}}], [0.25], {"k": object}, wd)
+            with open(os.path.join(wd, "s1.json"), encoding="utf-8") as f:
+                js = json.load(f)
+            chk(js["rows"][0]["model"] == "m" and isinstance(js["rows"][0]["odd"], str) and os.path.exists(os.path.join(wd, "s1.md")) and not tmps(),
+                f"save: a non-serialisable value still writes valid JSON, no temp file: {js} {tmps()}")
+            # save() failing mid-write keeps the previous .json
+            with open(os.path.join(wd, "s1.json"), "rb") as f:
+                good = f.read()
+            real_dump = json.dump
+            def bad_dump(obj, f, **k):
+                f.write('{"meta": {"half')
+                raise RuntimeError("simulated failure")
+            json.dump = bad_dump
+            try:
+                try:
+                    bf.save("s1", [{"model": "other"}], [0.25], {}, wd)
+                    raised = False
+                except RuntimeError:
+                    raised = True
+            finally:
+                json.dump = real_dump
+            with open(os.path.join(wd, "s1.json"), "rb") as f:
+                chk(raised and f.read() == good and not tmps(), f"save: a failed write leaves the previous .json intact: {raised} {tmps()}")
+            # unknown scalar row key: one warning per process; normal row: none
+            R._WARNED.discard("zz_new_key")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                bf.append_history({"time": "t4", "model": "n", "zz_new_key": 1, "module_fps": {"a": "b"}, "prefill": []}, wd)
+                bf.append_history({"time": "t5", "model": "n", "zz_new_key": 2}, wd)
+            warn = "history.csv: row field 'zz_new_key' is not in HIST_COLS, not written"
+            chk(buf.getvalue().count(warn) == 1 and buf.getvalue().count("not in HIST_COLS") == 1,
+                f"history.csv: an unknown scalar key warns once, a dict value never: {buf.getvalue()!r}")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                bf.append_history(dict(rows[0], time="t6"), wd)
+            chk(buf.getvalue() == "", f"history.csv: a normal row prints no warning: {buf.getvalue()!r}")
+        finally:
+            shutil.rmtree(wd, ignore_errors=True)
         # 4) short tool results (too short to gain from a digest) are cut to the bare marker when stage 2 is needed
         short_host = "nohost-" + "z" * 80
         del sent[:]

@@ -1,6 +1,6 @@
 """Engine self-tests: continuation of a reply cut at max_tokens (moved from bench_fit.py)."""
 import _engine
-from _engine_helpers import _overlay_deliberate
+from _engine_helpers import old_tree, _overlay_deliberate
 from _engine import bf, state
 import inspect
 import json
@@ -454,14 +454,7 @@ def selftest_continue():
             and st2.get("continue_max") == 3 and "continue" not in st2, f"run_settings: continue / continue_max only when not the default: {st1} {st2}")
         # 13) every module fingerprint, and the example entries' config_fp, as at _CONT_FP_BASE (develop before continuation)
         b0 = os.path.join(d, "base")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", _CONT_FP_BASE], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(b0)
-            _overlay_deliberate(b0)
-        except Exception as e:
-            b0 = None
-            print(f"  (continuation: fingerprint comparison skipped: no git archive of {_CONT_FP_BASE}: {e})")
+        b0 = old_tree(_CONT_FP_BASE, b0, chk, "continuation")
         if b0:
             outs = []
             for src_dir in (b0, bf.HERE):
