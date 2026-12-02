@@ -7,7 +7,8 @@ self-test function.
   uv run --no-project python devtools/checkdump.py --one FLAG one flag, in this process (used by the above)
 
 A check is one call of a self-test's nested check helper (chk, eq or check); it is counted with sys.monitoring, so the code
-under test is not touched.  Failed = the length of the list a self-test function returned.  --selftest-scan and
+under test is not touched.  A check id (the three-argument chk) is that same call, so a converted file counts the same.
+Failed = the length of the list a self-test function returned.  --selftest-scan and
 --selftest-scanplus are left out: they bind ports and run real tools.  Each flag's stdout goes to the --out folder if given."""
 import contextlib
 import io
@@ -37,6 +38,18 @@ def _owner(code):
     return f"{base}:{top}"
 
 
+def is_counted(code):
+    """One check: a nested chk, eq or check inside a top-level function whose name starts with selftest.
+
+    The one counting rule: tests/_engine.py run_tests imports this function. A scenario function that an entry function
+    calls is counted when it too is a top-level selftest* function (keyed under its own name). The two-argument form
+    and the three-argument id form are the same call, so both count as one. A helper with any other name counts in
+    neither counter."""
+    if code.co_name not in CHECK_NAMES or "<locals>" not in code.co_qualname:
+        return False
+    return _owner(code) is not None
+
+
 def one(flag):
     mon = sys.monitoring
     tool = mon.PROFILER_ID
@@ -47,11 +60,9 @@ def one(flag):
         return funcs.setdefault(key, {"checks": 0, "failed": 0, "runs": 0})
 
     def on_start(code, offset):
-        if code.co_name in CHECK_NAMES and "<locals>" in code.co_qualname:
-            key = _owner(code)
-            if key:
-                rec(key)["checks"] += 1
-                return None
+        if is_counted(code):
+            rec(_owner(code))["checks"] += 1
+            return None
         return mon.DISABLE
 
     def on_return(code, offset, retval):
@@ -91,6 +102,29 @@ def one(flag):
     return {"exit": code, "functions": funcs, "total_checks": sum(f["checks"] for f in funcs.values()),
             "total_failed": sum(f["failed"] for f in funcs.values()), "reported_counts": reported,
             "last_line": text.strip().splitlines()[-1] if text.strip() else ""}, text
+
+
+def count_checks(fn):
+    """Run fn() and return how many checks `one` would count during that call. Same rule as --check."""
+    mon = sys.monitoring
+    tool = mon.PROFILER_ID
+    mon.use_tool_id(tool, "checkdump")
+    n = {"n": 0}
+
+    def on_start(code, offset):
+        if is_counted(code):
+            n["n"] += 1
+            return None
+        return mon.DISABLE
+
+    mon.register_callback(tool, mon.events.PY_START, on_start)
+    mon.set_events(tool, mon.events.PY_START)
+    try:
+        fn()
+    finally:
+        mon.set_events(tool, 0)
+        mon.free_tool_id(tool)
+    return n["n"]
 
 
 def main():
