@@ -39,7 +39,7 @@ import scenario_hard
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 from engine.server import BASE
-from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop
+from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop, temp_set
 
 # The fingerprinted block's names read here; bind_core sets them (the first module that calls it is the one used).
 parse_args = TOOL_CASES = HARD_FORCE_TOKENS = None
@@ -1748,6 +1748,8 @@ def _remote_request(body):
         if key != key.strip() or not key.isascii() or not key.isprintable():    # else http.client puts the key in its ValueError
             raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} value has whitespace or control characters")
     drop = set(REMOTE_DROP) | set(rc["drop_fields"])
+    if not state.TEMP_SET:          # temperature not set (--temp, entry profile): sent to a remote endpoint only when it is
+        drop.add("temperature")
     b = {"model": rc["api_model"]}
     b.update((k, v) for k, v in (body or {}).items() if k not in drop and k != "model")
     if rc["max_tokens_field"] != "max_tokens" and "max_tokens" in b:
@@ -1920,6 +1922,7 @@ def activate_profile(mcfg):
     state.FINAL_REASK = check_final_reask(mcfg.get("final_reask"))     # not part of the profile: --no-profile leaves it on
     eff, prefix, used = profile_of(mcfg)
     state.TEMPERATURE = eff["temperature"]
+    state.TEMP_SET = temp_set(mcfg)     # False: a remote endpoint gets no temperature (_remote_request); local requests unchanged
     state.SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
     state.SYSTEM_PREFIX = prefix
     return eff, prefix, used
