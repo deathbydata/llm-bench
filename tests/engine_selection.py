@@ -311,6 +311,10 @@ def selftest_rerun():
                                "--rerun", "never", "--viz", "off"])
             chk(code == 1 and msg.startswith("error:") and "abc" in msg and "\n" not in msg and "Traceback" not in msg,
                 f"--ctx abc one line: {code} {msg!r}")
+            code, msg = _exit(["--config", cpath, "--models", "m1", "--ctx", "0", "--tests", "gen",
+                               "--rerun", "never", "--viz", "off"])
+            chk(code == 1 and msg.startswith("error:") and "positive" in msg and "\n" not in msg and "Traceback" not in msg,
+                f"--ctx 0 one line: {code} {msg!r}")
             kept = bf.build_parser().parse_args(["--ctx", "2048,4096"])
             chk(bf._parse_ctx(kept.ctx) == [2048, 4096] and kept.ctx == "2048,4096",
                 f"--ctx parsed once, string kept for forks: {kept.ctx!r}")
@@ -344,6 +348,16 @@ def selftest_rerun():
                 lm_code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
             chk(lm_code == 1 and lm_msg.startswith("error:") and "\n" not in lm_msg and "Traceback" not in lm_msg,
                 f"list_models bad JSON: {lm_code} {lm_msg!r}")
+            with open(badp, "w", encoding="utf-8") as f:
+                f.write("[]")
+            try:
+                bf.list_models(badp, lambda _s: None)
+                arr_code, arr_msg = 0, ""
+            except SystemExit as e:
+                arr_msg = e.code if isinstance(e.code, str) else ""
+                arr_code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+            chk(arr_code == 1 and arr_msg.startswith("error:") and "object" in arr_msg and "\n" not in arr_msg,
+                f"list_models JSON array: {arr_code} {arr_msg!r}")
         finally:
             bf.RESULTS, bf.start_server, state.R, state.TEMPERATURE, state.SAMPLING_SEED, sys.argv = saved
             _rbudget_restore(saved_rb)

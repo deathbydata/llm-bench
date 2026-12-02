@@ -108,12 +108,12 @@
     "runs": 1
    },
    "engine_selection.py:selftest_rerun": {
-    "checks": 59,
+    "checks": 61,
     "failed": 0,
     "runs": 1
    },
    "engine_selection.py:selftest_selection": {
-    "checks": 16,
+    "checks": 18,
     "failed": 0,
     "runs": 1
    },
@@ -159,7 +159,7 @@
    67,
    157
   ],
-  "total_checks": 6952,
+  "total_checks": 6956,
   "total_failed": 0
  },
  "--selftest-hard": {

@@ -41,23 +41,29 @@ def no_config_msg(path):
             f"'llama_server' and each model 'path' for this machine.")
 
 def _load_config(path):
-    """The models config. A missing file is {} (self-test loads). Bad JSON exits 1 with one line."""
+    """The models config. A missing file is {} (self-test loads). Bad JSON or a non-object exits 1 with one line."""
     if not os.path.isfile(path):
         return {}
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            cfg = json.load(f)
     except json.JSONDecodeError as e:
-        sys.exit(f"error: config file '{path}' is not valid JSON: {e}")
+        sys.exit(f"error: config file '{path}' is not valid JSON ({str(e)[:120]})")
+    if not isinstance(cfg, dict):
+        sys.exit(f"error: config file '{path}' is not valid JSON (top-level value must be an object)")
+    return cfg
 
 def _parse_ctx(text):
-    """--ctx as ints, or None when omitted. The argument string is left unchanged (a fork compares it)."""
+    """--ctx as positive ints, or None when omitted. The argument string is left unchanged (a fork compares it)."""
     if not text:
         return None
     try:
-        return [int(c) for c in text.split(",")]
+        vals = [int(c) for c in text.split(",")]
     except ValueError:
-        sys.exit(f"error: --ctx must be comma-separated integers (got '{text}')")
+        sys.exit(f"error: --ctx must be comma-separated positive integers (got '{text}')")
+    if not vals or any(v <= 0 for v in vals):
+        sys.exit(f"error: --ctx must be comma-separated positive integers (got '{text}')")
+    return vals
 
 def list_models(config_path, out=print):
     """--list-models: one line per model entry of the config; no server.  Returns False if the config is absent."""
