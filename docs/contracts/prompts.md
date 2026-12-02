@@ -140,3 +140,7 @@ Always `{"error": "<plain sentence>"}`.
 - Fork editor "Save as": `save` with the editor text, the user's name and note, and `source` from the fork point (`recording`, `rid`, `module`, `attempt`, `model`). It needs control (token and, remotely, a login), not Fork being available. Leave out fields that have no value; never send null.
 - "Load saved": `GET /api/prompts`, then `GET /api/prompts/<name>?version=N`; put `version.text` in the editor (check the 64 KB fork body limit above before forking it).
 - Prompts page: list from `GET /api/prompts`; view and compare from `GET /api/prompts/<name>`; "edit" = `save` under the same name; rename, duplicate, delete as above. Show `skipped` entries (with the name each one blocks) and a full trash as warnings.
+
+## Tests
+
+A test points the store at a temp folder by replacing the control object's store before the server starts: `ctl.prompts = prompts_store.PromptStore(<temp folder>, ...)` and `ctl.prompts_path = <temp folder>` (see `devtools/uitest/uitest_prompts.py`). The real `prompts/` folder must never be touched by a test.

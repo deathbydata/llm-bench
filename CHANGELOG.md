@@ -25,16 +25,26 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Row fields `gen_s`, `prefill_s` and `tools_s`: each test's wall seconds, as the other tests already have; new columns at the end of `history.csv`.
 - Forks can start from a point after a continued reply: the continued reply is replayed joined, as the test saw it. `forkplay.CAPS` names what the replayer can fork (`docs/contracts/fork.md`). Forks after a re-asked forced final are still refused.
 - Recordings: a `score` event per `prefill` depth with its recall check, and one for each `tools` case that ended in an error.
+- Live monitor: click a test tile for a test card (state, times, score parts, counts, problems, Run again, Go to, Open in inspector once the test has turns). The run's start and end times sit next to elapsed. The Run file picker has previous and next buttons.
+- Empty-reply retries: a Settings entry (`empty_retries`, 0 to 5, default 2); the Live monitor shows a retried empty reply as part of its turn with a note, and offers no fork from it unless the replayer can fork there. Row fields `empty_retries` and `<test>_empty_retries` are counts, not scores.
+- Saved system prompts: an edited prompt can be kept under a name with numbered versions (nothing is overwritten; a delete moves the data to `prompts/.trash/`, capped at 50 MB). A Prompts page lists, views, edits as a new version, renames, duplicates, deletes and compares them; the fork editor has Save as and Load saved, also on turns that cannot be forked. Stored in an untracked `prompts/` folder. API: `GET /api/prompts`, `GET /api/prompts/<name>[?version=N]`, `POST /api/control/prompts/{save,rename,duplicate,delete}`, protected like Fork (`docs/contracts/prompts.md`).
+- Forks of a run on a hosted endpoint: the fork editor shows a tick box to confirm each fork; the confirmation names the endpoint host and is refused if the model now points elsewhere (`remote_host` on `POST /api/control/fork`).
+- `docs/code-map.md` and `devtools/areas.json`: where the code is, by area, with line ranges for the large files.
 
 ### Changed
 
 - Hosted endpoints: `temperature` is sent only when it is set (`--temp`, or the entry's `sampling` without `--no-profile`), so models that refuse a temperature below 1 need no `drop_fields` entry for it. Without it the row's `temperature` is blank, `run_start` records null and `config_fp` changes for such remote entries (an entry that drops it with `drop_fields` keeps its fingerprint). Local runs are unchanged.
+- Hosted endpoints: the `--allow-remote` confirmation is never re-used. Launch history shows commands without it and "run again" on a hosted run only fills the command with the box unticked; reloaded drafts and relaunches from other pages arrive unticked; duplicating a queued hosted run is refused; editing a waiting item no longer pre-fills the flag and cannot keep it while changing `--models`.
+- Forks are checked as the test of the forked request: a hosted fork of a scan, scanplus or juiceshop request needs ports 8090 and 18080 free, the confirmation notice names that test, only tests the fork player can replay can be forked, and a symlinked recording is never forked.
+- Self-tests: one test lock for the main checkout and all git worktrees (it was one per worktree, so tests overlapped).
 
 ### Fixed
 
 - `juiceshop`: the scoreboard read (preflight and final) is no longer cut off at 28 KB, so Juice Shop 20.5 (a 68 KB `GET /api/Challenges/`) is no longer reported unreachable. The juiceshop fingerprint changes; no earlier juiceshop results exist.
 - Live monitor: a module's done count no longer rises after the module ends (per-finding scores); a re-asked final answer counts as part of its request, not as a turn.
 - Launch page: thinking budget lines are shown only for models named in the command.
+- Dashboard: the test-definitions cache now follows `engine/core.py` and `engine/fingerprints.py`, so it refreshes after an engine edit.
+- Browser tests: free debug port per run, an un-hidden page, waits on conditions and a summary that always prints; the Live monitor test no longer uses a server it has shut down.
 
 ## 0.6.0 - 2026-12-01
 

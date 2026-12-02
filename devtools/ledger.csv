@@ -159,3 +159,36 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,dashboard-q1,runs-fix,page,main,0,9,ok,"main session: Scan/Scan+ split, scroll kept; uitest_columns 54/54 on 2nd run"
 2026-12-02,dashboard-q1,queue-test,test,sonnet,0,0,ok,"Q1: paint-first poll, busy timeout, midnight fixture, summary on exception, headless throttling flags; 74/74 three times"
 2026-12-02,emptyretry,emptyretry,core,opus,251561,122,ok,core code read by main session; no separate check; one unexplained 600 s self-test timeout during the build
+2026-12-02,juice-target,juice-target-page,page,sonnet,51317,7,ok,main session fixed 'all' wrongly counted as including juiceshop
+2026-12-02,juice-target,juice-target-ctl,control,opus,67675,27,ok,ran over 25: wrote own lock-wrapper script to capture full selftest output
+2026-12-02,juice-target,juice-scoreboard-read,core,opus,61322,13,ok,
+2026-12-02,refactor-engine,R1-selftests-out,core,opus,196822,77,ok,"bench_fit 9680->4556 lines; 14 tests/engine_*.py; fp dump identical; 6913 checks, 5 failed before and after (old-commit fingerprint compares, since 0830882)"
+2026-12-02,refactor-engine,R2-other-selftests-out,tests,sonnet,88384,24,ok,forkplay/tune/lenient/rescan tests out; 5 stale fingerprint compares fixed; 6913 checks 0 failed
+2026-12-02,refactor-engine,R3-state-object,core,opus,181399,74,ok,"engine/state.py: 29 fields moved, 5 frozen-read globals kept behind properties; tune no longer assigns bf globals; fp identical, 6913/0"
+2026-12-02,refactor-engine,R4-server-fp-results,core,opus,224930,107,ok,"engine/server.py 212, fingerprints.py 220, results.py 234; bench_fit 3956; fp identical, 6913/0"
+2026-12-02,refactor-engine,R5-request-core-runner-cli,core,opus,288755,154,ok,"5 steps, 5 commits; bench_fit.py 114 lines; engine request 1984 core 763 runner 718 cli 525; fp identical, 6913/0; two unexplained hangs passed on rerun"
+2026-12-02,refactor-engine,R6-check,check,opus,219090,78,ok,no HIGH; MEDIUM dashboard DEFS_FILES lacks engine/core.py + fingerprints.py; hang not reproduced
+2026-12-02,refactor-engine,scan-tests-devtools,check,sonnet,82307,13,ok,read-only quality scan
+2026-12-02,refactor-engine,scan-state-server-results,check,sonnet,101372,15,ok,read-only quality scan
+2026-12-02,refactor-engine,scan-request-runner-cli,check,sonnet,145621,8,ok,read-only quality scan
+2026-12-02,dashboard-q2,queue-split,page,sonnet,100068,36,ok,Queue page split back out of Launch
+2026-12-02,dashboard-q2,a0-codemap,docs,sonnet,97902,16,ok,code map + areas.json
+2026-12-02,dashboard-q2,rv-fork-consent,check,opus,148402,40,ok,"review of hosted-fork consent; 2 medium, 5 low findings"
+2026-12-02,dashboard-q2,l1-live-small,page,sonnet,96277,30,ok,"items 21b/d, 25, 26, fork consent browser checks; did not take test lock for ui tests"
+2026-12-02,remote-temp,remote-temp,core,opus,163529,85,ok,"temperature to remote only when set; builder stopped at 3 stale config_fp compares, main session fixed tests + baseline (6928 checks)"
+2026-12-02,dashboard-q2,s1-defs-empty,core,opus,109978,50,ok,DEFS_FILES engine files; empty_retries setting + row fields
+2026-12-02,waitlist,H8-loud-tests,tests,sonnet,79054,23,ok,"old_tree helper at 7 sites, setg raises on unreachable stub (none found), checks keyed by file, no silent zero"
+2026-12-02,waitlist,H7-atomic-results,core,sonnet,76845,19,failed,"code written, uncommitted; auto mode refused the builder's test command; waiting for the user"
+2026-12-02,dashboard-q2,t1-flaky,test,sonnet,153942,35,ok,cut off by usage limit and resumed; usage not captured; causes not proven
+2026-12-02,dashboard-q2,f2-consent,core,opus,190365,36,ok,hosted consent hardening; resumed after usage limit; check pending
+2026-12-02,waitlist,H7-finish,core,main,0,8,ok,"main session ran tests on the user's word, widened HIST_SKIP after checking all real rows (30 keys would have warned), baseline 6934"
+2026-12-02,waitlist,briefs-review-actions,docs,opus,462218,130,ok,38 briefs + INDEX in plans/briefs
+2026-12-02,dashboard-q2,f2-consent-check,check,opus,148429,35,ok,merge after fixes: queue edit kept consent across model change
+2026-12-02,dashboard-q2,f2b-consent-fixes,core,opus,136544,86,ok,7 fixes from the check; symlink check skipped on this machine
+2026-12-02,dashboard-q2,p1-prompts,core,opus,178342,61,ok,saved prompts store + routes; check pending
+2026-12-02,dashboard-q2,p1-prompts-check,check,opus,133201,20,ok,"merge after fixes: unbounded trash, version null deletes whole prompt, numbers reused"
+2026-12-02,dashboard-q2,p1-prompts-fixes,core,opus,71071,37,ok,11 fixes from the check (resumed builder; tokens = delta)
+2026-12-02,dashboard-q2,l2-testcard,page,sonnet,163520,31,redo,"popover built; cut off by usage limit; test did not pass clean, second builder needed"
+2026-12-02,dashboard-q2,l2b-live-test,test,sonnet,180848,136,ok,"uitest_live hardened: closed test server reused, fixtures timing out; 5 clean runs; remote_host sent with tick"
+2026-12-02,dashboard-q2,p2-prompts-page,page,sonnet,135588,30,ok,Prompts page from the contract alone; contract lacked the test redirect
+2026-12-02,dashboard-q2,p2b-fork-save,page,sonnet,139119,54,ok,fork editor Save as / Load saved
