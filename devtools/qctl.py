@@ -1,6 +1,6 @@
 """Command-line client for the dashboard run queue (standard library only).
 
-Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|wait-idle ...
+Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|cancel|wait-idle ...
        qctl.py --selftest
 It talks to the running dashboard over HTTP; it never imports dashboard.py.
 """
@@ -130,6 +130,11 @@ def cmd_resume(base, a):
     print("resumed")
 
 
+def cmd_cancel(base, a):
+    post(base, "cancel", {"by": a.by})
+    print("cancelled")
+
+
 def cmd_wait(base, a):
     end = time.time() + a.timeout if a.timeout else None
     while True:
@@ -174,6 +179,9 @@ def parser():
     x.set_defaults(f=cmd_edit)
     s.add_parser("pause").set_defaults(f=cmd_pause)
     s.add_parser("resume").set_defaults(f=cmd_resume)
+    x = s.add_parser("cancel")
+    x.add_argument("--by", choices=("agent", "user"), default="agent")
+    x.set_defaults(f=cmd_cancel)
     x = s.add_parser("wait-idle")
     x.add_argument("--timeout", type=float)
     x.set_defaults(f=cmd_wait)
@@ -271,6 +279,10 @@ def selftest():
     ok(seen[-1][0].endswith("/pause"), "pause")
     run("resume")
     ok(seen[-1][0].endswith("/resume"), "resume")
+    rc, o = run("cancel")
+    ok(rc == 0 and seen[-1][0].endswith("/queue/cancel") and seen[-1][2] == {"by": "agent"}, "cancel (by agent by default)")
+    run("cancel", "--by", "user")
+    ok(seen[-1][2] == {"by": "user"}, "cancel --by user")
     ok(run("wait-idle", "--timeout", "0.2")[0] == 2, "wait-idle times out while running")
     st["items"][2]["state"] = "ok"
     ok(run("wait-idle", "--timeout", "1")[0] == 0, "wait-idle returns when idle")

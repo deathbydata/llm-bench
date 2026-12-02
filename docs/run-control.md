@@ -15,6 +15,7 @@ Needs `run-dashboard.cmd --control`. Benchmark runs can be queued; the dashboard
 - Launch page: "Add to queue" queues the command instead of running it. While the queue is active "Run" is refused and the page offers "Add to front of queue".
 - From another device the queue is read-only until unlocked with the password, and argument lists and notes are hidden until then.
 - API: `GET /api/queue`; `POST /api/control/queue/add|edit|remove|move|duplicate|clear-finished|pause|resume|cancel|settings|reset` with the same token and unlock rules as the other control actions. `add` takes `args`, `note`, `time_limit_min`, `min_free_ram_gb`, `front` and `added_by` ("user" or "agent").
+- `cancel` takes an optional `by` ("user" or "agent"); the server adds the action and the client, and stores the result on the item as `cancelled_by` (at most 200 characters) and at the end of its error text.
 - Not in the queue yet: tune runs, runs at a set clock time, parallel runs.
 
 ## Control a running test (hold, end test, force end)

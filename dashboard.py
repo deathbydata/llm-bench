@@ -1745,8 +1745,22 @@ PORT_MODULES = {"scan", "scanplus", "juiceshop"}
 QUEUE_BUSY = "the run queue is active; add this run to the queue instead"
 QUEUE_OPS = {"add": {"args", "note", "time_limit_min", "min_free_ram_gb", "front", "added_by"},
              "edit": {"id", "args", "note", "time_limit_min", "min_free_ram_gb"}, "remove": {"id"}, "move": {"id", "position"},
-             "duplicate": {"id", "front", "added_by"}, "clear-finished": set(), "pause": set(), "resume": set(), "cancel": set(),
+             "duplicate": {"id", "front", "added_by"}, "clear-finished": set(), "pause": set(), "resume": set(), "cancel": {"by"},
              "settings": None, "reset": set()}         # None: the fields are checked by RunQueue.set_settings
+
+
+def cancel_by(source, ua=None, addr=None, who=None):
+    """Who asked for a cancel, built by the server (the body may only add who: "user" or "agent"):
+    [who, ]source[, client][, address].  client: "browser" when the User-Agent has "Mozilla", else its first token;
+    the address only when it is not the loopback one.  ua=None (no request, e.g. dashboard shutdown): no client."""
+    parts = [who] if who else []
+    parts.append(source)
+    if ua is not None:
+        tok = str(ua).split()
+        parts.append("browser" if "Mozilla" in str(ua) else (tok[0][:80] if tok else "no user agent"))
+    if addr and addr not in ("127.0.0.1", "::1"):
+        parts.append(str(addr)[:64])
+    return ", ".join(parts)
 
 
 class QueueHandle:
@@ -2019,8 +2033,9 @@ class Control:
             return CMD_MIN_EXT
         return min(1440, max(CMD_MIN_EXT, math.ceil(1.5 * p / 60)))
 
-    def queue_op(self, op, body):
-        """One POST /api/control/queue/<op>.  Returns (http code, json); ValueError(message) -> 400."""
+    def queue_op(self, op, body, ua=None, addr=None):
+        """One POST /api/control/queue/<op>.  Returns (http code, json); ValueError(message) -> 400.
+        ua, addr: the request's User-Agent and client address, recorded as who cancelled (cancel only)."""
         q = self.queue
         if q is None:
             return 409, {"error": "queue not available"}
@@ -2032,6 +2047,8 @@ class Control:
             raise ValueError("front must be true or false")
         if by not in ("user", "agent"):
             raise ValueError('added_by must be "user" or "agent"')
+        if op == "cancel" and body.get("by", "user") not in ("user", "agent"):
+            raise ValueError('by must be "user" or "agent"')
         if op in ("edit", "remove", "move", "duplicate") and "id" not in body:
             raise ValueError("id is required")
         iid = body.get("id")
@@ -2059,7 +2076,8 @@ class Control:
                         pass
             return 200, out
         run = {"edit": lambda: q.edit(iid, fields), "remove": lambda: q.remove(iid), "duplicate": lambda: q.duplicate(iid, front=front, added_by=by),
-               "clear-finished": q.clear_finished, "pause": q.pause, "resume": q.resume, "cancel": q.cancel_running,
+               "clear-finished": q.clear_finished, "pause": q.pause, "resume": q.resume,
+               "cancel": lambda: q.cancel_running(by=cancel_by("Queue page cancel", ua, addr, body.get("by"))),
                "settings": lambda: q.set_settings(body), "reset": q.reset}
         return 200, run[op]()
 
@@ -2941,14 +2959,15 @@ class Control:
             except OSError:
                 pass
 
-    def stop(self):
+    def stop(self, ua=None, addr=None, source="Stop button"):
+        """ua, addr, source: recorded as who cancelled when the call is the queue's running item."""
         import signal
         p = self.proc
         if p is None or p.poll() is not None:
             return {"stopped": False, "message": "no call is running"}
         if self.queue is not None and p is self._qproc and self.queue.holds_slot():
             try:            # the queue's running item: the queue records it cancelled and carries on
-                self.queue.cancel_running()
+                self.queue.cancel_running(by=cancel_by(source, ua, addr))
                 return {"stopped": True, "message": "queue item cancelled", "grace_s": self.grace, "queue": True}
             except ValueError:
                 pass
@@ -2989,7 +3008,7 @@ class Control:
         if self.queue is not None:
             self.queue.stop()        # the runner first, so no next item starts while the active call is stopped
         if self.active():
-            self.stop()
+            self.stop(source="dashboard shutdown")
             try:
                 self.proc.wait(self.grace + 5)
             except Exception:
@@ -3673,10 +3692,11 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path.endswith("/translate"):
                 return self._json(ctl.translate(body.get("text", "")))
             if path.endswith("/stop"):
-                return self._json(ctl.stop())
+                return self._json(ctl.stop(self.headers.get("User-Agent", ""), self.client_address[0]))
             if path.startswith("/api/control/queue/"):
                 try:
-                    code, out = ctl.queue_op(path.rsplit("/", 1)[1], body)
+                    code, out = ctl.queue_op(path.rsplit("/", 1)[1], body, self.headers.get("User-Agent", ""),
+                                             self.client_address[0])
                 except ValueError as e:
                     code, out = 400, {"error": str(e)}
                 except OSError as e:
@@ -4567,6 +4587,20 @@ def selftest_queue(ok):
         c, r = req(b, "/api/control/stop", {}, token=ctl.token)
         ok(c == 200 and r.get("queue") is True, f"queue: stop on the queue's item goes through the queue {r}")
         ok(wait(lambda: st(dd)["state"] == "ok") and st(cc)["state"] == "cancelled", f"queue: stopped item cancelled, the next one ran ({st(cc)['state']})")
+        C = st(cc)
+        ok(str(C.get("cancelled_by")).startswith("Stop button, Python-urllib/") and C["error"] == "cancelled by request: " + C["cancelled_by"],
+           f"queue: Stop on a queue item records Stop button and the client ({C.get('cancelled_by')!r} {C['error']!r})")
+        # who cancelled: the server names the action and the client; the body may only say user or agent
+        gg = added(qp("add", {"args": ["--models", "slow", *G], "note": "g"})[1])
+        ok(wait(lambda: st(gg)["state"] == "running"), "queue: slow item running for cancel-by")
+        c, r = qp("cancel", {"by": "root"})
+        ok(c == 400 and "by must be" in str(r.get("error")) and st(gg)["state"] == "running", f"queue: cancel with a bad by -> 400 ({c} {r})")
+        c, r = qp("cancel", {"by": "agent"})
+        ok(c == 200 and wait(lambda: st(gg)["state"] == "cancelled"), f"queue: cancel with by agent ({c})")
+        Gi = st(gg)
+        ok(str(Gi.get("cancelled_by")).startswith("agent, Queue page cancel, Python-urllib/")
+           and Gi["error"] == "cancelled by request: " + Gi["cancelled_by"],
+           f"queue: a queue cancel records by, the action and the client ({Gi.get('cancelled_by')!r} {Gi['error']!r})")
         # outcome through the queue: a row error; a load failure retried once
         qp("clear-finished")
         ee = added(qp("add", {"args": ["--models", "errm", *G]})[1])
