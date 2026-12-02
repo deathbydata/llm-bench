@@ -104,6 +104,28 @@ def _budget_at(args):
             found = (i, 1, x.split("=", 1)[1])
     return found
 
+def entry_budget(args):
+    """The value text of the last thinking budget in an entry's own args (no trailing '-c <ctx>'), or None.  _budget_at ignores
+    the last two items, so the args are given to it with a trailing '-c <ctx>'."""
+    at = _budget_at(list(args) + ["-c", "0"])
+    return at[2] if at is not None else None
+
+def args_with_budget(args, value):
+    """A copy of an entry's own args (no trailing '-c <ctx>') with the last thinking budget replaced in place, keeping its
+    form ('--reasoning-budget <n>' or '--reasoning-budget=<n>'), or '--reasoning-budget <v>' appended when there is none.
+    value None leaves the args unchanged.  launch_args uses this same replace."""
+    out = list(args)
+    if value is None:
+        return out
+    at = _budget_at(out + ["-c", "0"])
+    if at is None:
+        return out + ["--reasoning-budget", str(value)]
+    if at[1] == 2:
+        out[at[0]] = str(value)
+    else:
+        out[at[0]] = f"--reasoning-budget={value}"
+    return out
+
 def _own_budget(cfg, mcfg):
     """The int of the entry's own last thinking budget (_budget_at), None when it has none or it is not an integer."""
     at = _budget_at(server_args(cfg, mcfg, 0))
@@ -130,20 +152,13 @@ def _rbudget_plan(cfg, mcfg):
 def launch_args(cfg, mcfg, ctx):
     """server_args as launched: with a budget to launch (_rbudget_plan) the entry's last thinking budget is replaced in
     place ('--reasoning-budget <n>' or '--reasoning-budget=<n>'), or '--reasoning-budget <n>' put before '-c <ctx>' when
-    there is none.  config_fp keeps hashing server_args, the entry's own args, so the global budget is never a
-    configuration change."""
+    there is none (args_with_budget, on the entry's own args).  config_fp keeps hashing server_args, the entry's own args,
+    so the global budget is never a configuration change."""
     args = server_args(cfg, mcfg, ctx)
     v = _rbudget_plan(cfg, mcfg)[0]
     if v is None:
         return args
-    at = _budget_at(args)
-    if at is None:
-        args[-2:-2] = ["--reasoning-budget", str(v)]
-    elif at[1] == 2:
-        args[at[0]] = str(v)
-    else:
-        args[at[0]] = f"--reasoning-budget={v}"
-    return args
+    return args_with_budget(args[:-2], v) + args[-2:]
 
 def effective_budget(cfg, mcfg):
     """(the thinking budget launched for this entry, its source "global" or "entry") (_rbudget_plan); None for a remote
@@ -167,8 +182,12 @@ def start_server(cfg, mcfg, ctx, logpath):
     cmd += ["--host", "127.0.0.1", "--port", str(PORT)]
     log = open(logpath, "w", encoding="utf-8", errors="replace")
     log.write("CMD: " + " ".join(cmd) + "\n"); log.flush()
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    except BaseException:
+        log.close()
+        raise
     return proc, log
 
 def stop_server(proc, log):

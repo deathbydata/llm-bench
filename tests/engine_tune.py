@@ -38,6 +38,52 @@ def selftest():
         chk(tn.budget_of(["--reasoning-budget", "0", "-b", "1"]) == "0" and tn.budget_of(["-b", "1"]) is None and tn.budget_of([]) is None, "budget_of")
         chk(tn.with_budget(["--x", "1", "--reasoning-budget", "1024"], "0") == ["--x", "1", "--reasoning-budget", "0"]
             and tn.with_budget(["-b", "1"], "4096") == ["-b", "1", "--reasoning-budget", "4096"] and tn.with_budget(["-b", "1"], None) == ["-b", "1"], "with_budget swaps or appends")
+        chk(tn.budget_of(["--reasoning-budget=1024", "-ngl", "99"]) == "1024"
+            and tn.with_budget(["--x", "1", "--reasoning-budget=1024"], "0") == ["--x", "1", "--reasoning-budget=0"],
+            "the '=' form: read, and rewritten in place")
+        chk(tn.budget_of(["--reasoning-budget", "512", "--reasoning-budget=1024"]) == "1024"
+            and tn.with_budget(["--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "1024"], "0")
+            == ["--reasoning-budget", "512", "-ngl", "99", "--reasoning-budget", "0"],
+            "two budget flags: only the last is read and rewritten")
+        chk(tn.budget_of(["--reasoning-budget", "7"]) == "7" and tn.budget_of(["--reasoning-budget=3"]) == "3"
+            and tn.with_budget(["--reasoning-budget", "7"], "8") == ["--reasoning-budget", "8"]
+            and tn.with_budget(["--reasoning-budget=3"], "4") == ["--reasoning-budget=4"],
+            "a budget that is the last argument")
+        chk(tn.budget_of(["--reasoning-budget", "--jinja"]) is None
+            and tn.with_budget(["-ngl", "99", "--reasoning-budget", "--jinja"], "8")
+            == ["-ngl", "99", "--reasoning-budget", "--jinja", "--reasoning-budget", "8"],
+            "a bare --reasoning-budget followed by another flag is not a budget")
+        import subprocess
+        class _Log:
+            def __init__(self):
+                self.closed = False
+            def write(self, _s):
+                pass
+            def flush(self):
+                pass
+            def close(self):
+                self.closed = True
+        opened = []
+        def fake_open(*_a, **_k):
+            opened.append(_Log())
+            return opened[-1]
+        err = OSError("popen failed")
+        def boom(*_a, **_k):
+            raise err
+        old_popen = subprocess.Popen
+        vars(srv)["open"] = fake_open
+        subprocess.Popen = boom
+        try:
+            got = None
+            try:
+                srv.start_server(cfg, cfg["models"]["m"], 4096, os.path.join(d, "boom.log"))
+            except OSError as e:
+                got = e
+            chk(got is err and len(opened) == 1 and opened[0].closed,
+                f"Popen raises: the same exception reaches the caller and the log is closed: {got!r} closed={opened[0].closed if opened else None}")
+        finally:
+            vars(srv).pop("open", None)
+            subprocess.Popen = old_popen
         ok3 = {"score": 0.5, "min": 0.5, "max": 0.5}
         chk(tn.better(dict(ok3, score=0.54), ok3) and not tn.better(dict(ok3, score=0.53), ok3) and not tn.better(dict(ok3, score=0.6, min=0.5, max=0.65), ok3)
             and not tn.better(dict(ok3, score=0.6), dict(ok3, min=0.4, max=0.55)) and tn.better(dict(ok3, score=0.7, min=0.65, max=0.75), dict(ok3, min=0.45, max=0.55)),
