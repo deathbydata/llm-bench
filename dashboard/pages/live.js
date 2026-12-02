@@ -23,6 +23,8 @@
   const fx = (v, d) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '-');
   const hms = (t) => new Date(t * 1000).toTimeString().slice(0, 8);
   const hhmmss = (s) => { s = Math.max(0, Math.round(s)); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, '0')).join(':'); };
+  const clock = (t) => { const d = new Date(t * 1000), td = new Date(), same = d.toDateString() === td.toDateString(), p2 = (x) => String(x).padStart(2, '0');
+    return (same ? '' : d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ') + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()); };
   const mmss = (s) => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 
   // the system prompt of a request: the system-role message among its new_messages (null when it has none)
@@ -38,6 +40,7 @@
   function noteText(e) {
     if (e.ev === 'compact') return 'context compacted: ' + (e.n_changed || 0) + ' tool result' + (e.n_changed === 1 ? '' : 's') + ', ' + Number(e.chars_before || 0).toLocaleString('en-US') + ' -> ' + Number(e.chars_after || 0).toLocaleString('en-US') + ' chars';
     if (e.ev === 'forced_final') return 'forced final (' + (e.why === 'end_test' ? 'End test' : e.why === 'turn_cap' ? 'turn cap' : String(e.why || 'forced').replace(/_/g, ' ')) + ')' + (e.late ? ', late' : '');
+    if (e.ev === 'empty_retry') return 'empty reply sent again' + (e.n ? ' (retry ' + e.n + ')' : '') + (e.module ? ': ' + e.module : '');
     if (e.ev === 'hold') return 'held';
     if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
     if (e.ev === 'end_test' && e.op === 'retry') return 'test ended for a retry' + (e.module ? ': ' + e.module : '');
@@ -46,10 +49,10 @@
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
   // events -> a small model (rebuilt from the full event list on each change; runs are a few thousand events at most)
-  const contN = (label) => { const x = /\s(?:continue|re-ask) (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a continued request: '<label> continue <n>'
+  const contN = (label) => { const x = /\s(?:continue|re-ask|empty retry) (\d+)$/.exec(label || ''); return x ? +x[1] : 0; };     // a piece of the same turn: '<label> continue <n>', 're-ask <n>' or 'empty retry <n>'
   const att = (e) => e.attempt || 1;                  // a missing attempt means 1 (old recordings)
   function derive(evs) {
-    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), reaskKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
+    const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), reaskKeys: new Set(), emptyKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null };
     const carry = new Map(), vers = new Map(); let prev = null;
     // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
     const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
@@ -62,8 +65,8 @@
         x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; if (m.plan && x === m.mods.get(e.module)) m.endsAfterPlan++; }
       else if (e.ev === 'plan') { m.plan = e; m.endsAfterPlan = 0; for (const t of e.modules || []) queue(t); }
       else if (e.ev === 'test_added') queue(e.module);
-      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.turns + 1, tag: '', at: a, key: mod + '#' + a, k: 0, cont: contN(e.label), afterCont: false, reask: /re-ask \d+$/.test(e.label || ''), afterReask: false };
-        if (r.cont) r.n = m.turns; else { m.turns++; r.afterCont = m.contKeys.has(r.key); r.afterReask = m.reaskKeys.has(r.key); r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k); }
+      else if (e.ev === 'request') { const mod = e.module || '', a = att(e), r = { req: e, resp: null, tools: [], n: m.turns + 1, tag: '', at: a, key: mod + '#' + a, k: 0, cont: contN(e.label), afterCont: false, reask: /re-ask \d+$/.test(e.label || ''), afterReask: false, afterEmpty: false };
+        if (r.cont) r.n = m.turns; else { m.turns++; r.afterCont = m.contKeys.has(r.key); r.afterReask = m.reaskKeys.has(r.key); r.afterEmpty = m.emptyKeys.has(r.key); r.k = (m.kc.get(r.key) || 0) + 1; m.kc.set(r.key, r.k); }
         const own = sysText(e); if (own !== null) carry.set(mod, own);
         const text = carry.has(mod) ? carry.get(mod) : null; let ver = 0;
         if (text !== null) { if (!vers.has(mod)) vers.set(mod, new Map()); const vm = vers.get(mod); if (!vm.has(text)) vm.set(text, vm.size + 1); ver = vm.get(text); }
@@ -75,6 +78,7 @@
         (e.ev === 'problem' ? m.problems : m.finals).push(e);
         const c = m.mods.get(e.module), pk = (e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1)); m.pkey.set(e, pk);
         if (e.ev === 'continue') m.contKeys.add(pk); if (e.ev === 'final_reask') m.reaskKeys.add(pk); }
+      else if (e.ev === 'empty_retry') { const c = m.mods.get(e.module); m.emptyKeys.add((e.module || '') + '#' + (e.attempt || (c ? c.attempt : 1))); m.notes.push({ after: m.order.length ? m.order[m.order.length - 1] : null, e }); }
       else if (e.ev === 'score') m.scores.push(e);
       else if (e.ev === 'replayed' || e.ev === 'skipped') { const r = m.reqs.get(e.rid); if (r) r.tag = e.ev; }
       else if (e.ev === 'compact') { if (!m.pre.has(e.id)) m.pre.set(e.id, []); m.pre.get(e.id).push(e); }      // written just before the request it names
@@ -174,7 +178,11 @@
 
   function view() {
     const root = h('div', {});
-    const picker = h('select', { 'aria-label': 'run file', on: { change: (e) => { S.lf = e.target.value; B.saveHash(); feed.id = ''; } } });
+    const picker = h('select', { 'aria-label': 'run file', on: { change: (e) => pick(e.target.value) } });
+    const pick = (v) => { S.lf = v; B.saveHash(); feed.id = ''; if (picker.value !== v) picker.value = v; stepSync(); };
+    const stepBtn = (txt, ttl, d) => { const b = h('button', { class: 'k-act', type: 'button', title: ttl, on: { click: () => { const i = picker.selectedIndex + d; if (i >= 0 && i < picker.options.length) pick(picker.options[i].value); } } }, txt); b.setAttribute('aria-label', ttl); return b; };
+    const prevBtn = stepBtn('<', 'previous run file', -1), nextBtn = stepBtn('>', 'next run file', 1);
+    const stepSync = () => { prevBtn.disabled = picker.selectedIndex <= 0; nextBtn.disabled = picker.selectedIndex < 0 || picker.selectedIndex >= picker.options.length - 1; };
     const gGen = gauge('Generation'), gGpu = gauge('GPU');
     const hero = h('div', {}), pipe = h('div', {}), tiles = h('div', { class: 'tiles' }), stats = h('div', { class: 'stats nog' }, tiles, gGen.el, gGpu.el), conv = h('div', { class: 'col-main' }), side = h('div', { class: 'col-side' });
     // ---- playhead and transport bar.  follow: P tracks the last event (LIVE, or ENDED on a finished recording); otherwise P is the
@@ -193,7 +201,7 @@
         else if (e.ev === 'tool_result') out.push({ i, kind: 'tool', title: 'tool call result, turn ' + turn + ((e.flags || []).length ? ' (' + e.flags.join(', ') + ')' : '') });
         else if (e.ev === 'problem') out.push({ i, kind: 'problem', title: '[!] ' + (e.kind || 'problem') + ' ' + trunc(e.text || '', 120) });
         else if (e.ev === 'module_start') out.push({ i, kind: 'mod', label: e.module + (att(e) > 1 ? ' (' + att(e) + ')' : ''), title: 'module ' + e.module + (att(e) > 1 ? ' (attempt ' + att(e) + ')' : '') + ' starts' });
-        else if (NOTE_EV[e.ev] || e.ev === 'compact' || e.ev === 'forced_final') out.push({ i, kind: 'ctl', title: noteText(e) });
+        else if (NOTE_EV[e.ev] || e.ev === 'compact' || e.ev === 'forced_final' || e.ev === 'empty_retry') out.push({ i, kind: 'ctl', title: noteText(e) });
         else if (e.ev === 'prompt') out.push({ i, kind: 'prompt', title: 'system prompt: ' + (e.label || e.version || 'changed') });
       });
       return out;
@@ -423,7 +431,7 @@
       if (cmdFor !== f.id) { cmdFor = f.id; cmdList = []; cmdT = 0; cmdSig = ''; }
       if (Date.now() - cmdT > 2000) cmdFetch(f); else paintCmds(f);
     }
-    root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', picker), h('span', { class: 'meta' }, 'polls every 2 s, following the newest active run unless you pick one')));
+    root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', h('span', { class: 'run-pick' }, prevBtn, picker, nextBtn))));
     const body = h('div', { class: 'pb-body' }, hero, pipe, stats, h('div', { class: 'row' }, conv, side));
     root.appendChild(body);
     let sig = '';
@@ -488,7 +496,7 @@
       if (ids !== sig) {
         sig = ids; picker.textContent = '';
         for (const x of f.files) picker.appendChild(h('option', { value: x.id, selected: x.id === f.id }, x.id + (x.active ? '  [LIVE]' : x.ended ? '  (finished)' : '')));
-        picker.value = f.id;
+        picker.value = f.id; stepSync();
       }
       if (f.err) { painted = false; hero.textContent = ''; hero.appendChild(emptyState('Could not read /api/live: ' + f.err)); return; }
       if (!f.file) { painted = false; bar.hidden = true; stopPlay(); cards.clear(); cardsFor = null; for (const e of [hero, pipe, tiles, conv, side]) e.textContent = ''; stats.classList.add('nog'); tiles_.clear(); hero.appendChild(emptyState('No live recordings yet. Start a run with', 'run-bench.cmd --tests hard  (or preview with run-bench.cmd --demo-viz)')); return; }
@@ -546,6 +554,7 @@
         if (!ctlOk()) return { ok: false, reason: 'Forking needs control: start the dashboard with --control.' };
         const caps = (rcInfo.v && Array.isArray(rcInfo.v.fork_caps)) ? rcInfo.v.fork_caps : [];      // what the server's replayer can do (docs/contracts/fork.md); a server without the list keeps the old rules
         if (r.reask) return { ok: false, reason: 'Forking is not available from a re-asked final answer: fork from the turn before it.' };
+        if (r.afterEmpty && !caps.includes('fork_after_empty_retry')) return { ok: false, reason: 'Forking is not available from this turn: an earlier reply in this test was empty and sent again, and a fork cannot replay that yet. Pick a turn before the empty reply.' };
         if (r.afterReask && !caps.includes('fork_after_reask')) return { ok: false, reason: 'Forking is not available from this turn: the final answer was re-asked earlier in this test, and a fork cannot replay that yet. Pick a turn before the re-ask.' };
         if (r.afterCont && !caps.includes('fork_after_continue')) return { ok: false, cont: true, reason: 'Forking is not available from this turn: an earlier reply in this test was cut off and continued, and a fork cannot replay that yet. Pick a turn before the continued reply.' };
         if (len > SYS_LIMIT) return { ok: false, reason: 'The prompt is too long (' + len.toLocaleString('en-US') + ' of ' + SYS_LIMIT.toLocaleString('en-US') + ' characters).' };
@@ -614,6 +623,8 @@
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
+        h('div', { class: 'run-start' }, h('span', { class: 'label' }, 'started'), h('b', {}, m.t0 ? clock(m.t0) : '-')),
+        ...(m.end ? [h('div', { class: 'run-end' }, h('span', { class: 'label' }, 'ended'), h('b', {}, clock(m.t1)))] : []),
         h('div', {}, h('span', { class: 'label' }, 'module'), h('b', {}, m.cur || '-')), h('div', {}, h('span', { class: 'label' }, 'now'), h('b', {}, m.label || '-')),
         h('div', {}, h('span', { class: 'label' }, 'tests'), h('b', {}, m.tn + ' of ' + m.tm))));
       // pipeline

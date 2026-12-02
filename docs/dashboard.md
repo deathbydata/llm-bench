@@ -17,6 +17,8 @@ The Live monitor follows the newest active run. For an active run the right-hand
 - problem rows;
 - dim "waiting" headers for tests that have not started yet.
 
+The header shows the run's start time, and its end time once it has ended (local time; the date is added when it is not today). The Run file picker has previous and next buttons that step through the list like choosing from it, which stops following the newest run. A reply that was cut off and continued, a re-asked final answer and an empty reply sent again are pieces of one turn: they show as extra cards, are not counted as turns and are not fork points. An empty retry shows a quiet note, and a fork from a later turn needs the `fork_after_empty_retry` capability.
+
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
 - A system-prompt strip per turn, with a fork editor ("Fork from turn N").
