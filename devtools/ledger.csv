@@ -209,3 +209,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,prs-1202,h12a-fix,fix,opus,100904,25,ok,"one counting rule, call-site ids, --only=, selector rules; main session read the diff"
 2026-12-02,dashboard-q3,plan-page,page,sonnet,209013,107,ok,score-feed check flaky 2 of 6
 2026-12-02,dashboard-q3,plan-page-fix,page,sonnet,98778,58,ok,flake not reproduced; wait added
+2026-12-03,reasonloop,reasonloop-core,hard_core,grok-4.7-high,0,0,ok,feature-lead built core+docs+API in one session; tokens unknown from finish notice
+2026-12-03,reasonloop,reasonloop-check-fix,check_fix,grok-4.7-high,0,0,ok,"diff-checker: rejected_after_name direction, sast_cases in FP_FILES, MODULE_ORDER_FALLBACK"
