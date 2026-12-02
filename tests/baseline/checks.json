@@ -2,6 +2,121 @@
  "--selftest": {
   "exit": 0,
   "functions": {
+   "engine_agent_loops.py:selftest_bad_tool_args": {
+    "checks": 79,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_agent_loops.py:selftest_tools_discovery": {
+    "checks": 18,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap": {
+    "checks": 34,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_chat_faults.py:selftest_chat_faults": {
+    "checks": 91,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_continue.py:selftest_continue": {
+    "checks": 126,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_empty_retry.py:selftest_empty_retry": {
+    "checks": 67,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_final_reask.py:selftest_final_reask": {
+    "checks": 68,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork": {
+    "checks": 58,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop": {
+    "checks": 33,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_profile": {
+    "checks": 25,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_reasoning": {
+    "checks": 38,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote": {
+    "checks": 26,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run": {
+    "checks": 57,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_rbudget.py:selftest_rbudget": {
+    "checks": 151,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_recorder.py:selftest_calls": {
+    "checks": 7,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_recorder.py:selftest_lenient": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_recorder.py:selftest_recorder": {
+    "checks": 11,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_rescan.py:selftest": {
+    "checks": 34,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_runcontrol.py:selftest_endtest": {
+    "checks": 48,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_runcontrol.py:selftest_hold": {
+    "checks": 17,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_runedit.py:selftest_runedit": {
+    "checks": 35,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_selection.py:selftest_rerun": {
+    "checks": 50,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_selection.py:selftest_selection": {
+    "checks": 16,
+    "failed": 0,
+    "runs": 1
+   },
    "nl2cmd.py:selftest": {
     "checks": 11,
     "failed": 0,
@@ -32,121 +147,6 @@
     "failed": 0,
     "runs": 1
    },
-   "selftest": {
-    "checks": 34,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_bad_tool_args": {
-    "checks": 79,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_calls": {
-    "checks": 7,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_cap": {
-    "checks": 34,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_chat_faults": {
-    "checks": 91,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_continue": {
-    "checks": 126,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_empty_retry": {
-    "checks": 67,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_endtest": {
-    "checks": 48,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_final_reask": {
-    "checks": 68,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_fork": {
-    "checks": 58,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_hard_loop": {
-    "checks": 33,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_hold": {
-    "checks": 17,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_lenient": {
-    "checks": 6,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_profile": {
-    "checks": 25,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_rbudget": {
-    "checks": 151,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_reasoning": {
-    "checks": 38,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_recorder": {
-    "checks": 11,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_remote": {
-    "checks": 26,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_remote_run": {
-    "checks": 57,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_rerun": {
-    "checks": 50,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_runedit": {
-    "checks": 35,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_selection": {
-    "checks": 16,
-    "failed": 0,
-    "runs": 1
-   },
-   "selftest_tools_discovery": {
-    "checks": 18,
-    "failed": 0,
-    "runs": 1
-   },
    "viz.py:selftest": {
     "checks": 1129,
     "failed": 0,
@@ -165,13 +165,13 @@
  "--selftest-hard": {
   "exit": 0,
   "functions": {
-   "scenario_hard.py:selftest": {
-    "checks": 4575,
+   "engine_hard_loop.py:selftest_hard_loop": {
+    "checks": 33,
     "failed": 0,
     "runs": 1
    },
-   "selftest_hard_loop": {
-    "checks": 33,
+   "scenario_hard.py:selftest": {
+    "checks": 4575,
     "failed": 0,
     "runs": 1
    }

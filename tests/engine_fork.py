@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import time
-from _engine_helpers import _overlay_deliberate, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save, split_import
 
 _FORK_NORMAL_SCRIPT = r'''
 import contextlib, io, json, os, sys
@@ -371,13 +371,7 @@ def selftest_fork():
         chk(len(gp) == 1 and "--hard-guard" in json.dumps(gp) and not sent, f"settings: a guard mismatch errors through the system prompt: {gp} {len(sent)}")
         # 8c) a normal run_one: request bodies, row and fingerprints as at 387bb44; its run_start gains only 'settings'
         b2 = os.path.join(d, "base387")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", "387bb44"], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(b2)
-        except Exception as e:
-            b2 = None
-            print(f"  (fork: settings comparison skipped: no git archive of 387bb44: {e})")
+        b2 = old_tree("387bb44", b2, chk, "fork", overlay=False)
         if b2:
             outs = []
             for i, src_dir in enumerate((b2, bf.HERE)):
@@ -410,14 +404,7 @@ def selftest_fork():
                         "juice_turns": 40, "seed_offset": 0, "repeat": 2}, f"settings: run_start records them: {st1}")
         # 9) a normal run: request bodies, row keys, module fingerprints and config_fp as at 15264f9
         base_dir = os.path.join(d, "base")
-        try:
-            tar = subprocess.run(["git", "-C", bf.HERE, "archive", "--format=tar", "15264f9"], capture_output=True, timeout=60).stdout
-            with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
-                tf.extractall(base_dir)
-            _overlay_deliberate(base_dir)
-        except Exception as e:
-            base_dir = None
-            print(f"  (fork: normal-run comparison skipped: no git archive of 15264f9: {e})")
+        base_dir = old_tree("15264f9", base_dir, chk, "fork")
         if base_dir:
             outs = []
             for i, src_dir in enumerate((base_dir, bf.HERE)):
