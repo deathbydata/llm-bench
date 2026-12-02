@@ -11,6 +11,7 @@ call writes the results.
 import argparse, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
+import modules_store             # uploaded test modules (GET /api/modules, POST /api/control/modules/<op>); stdlib only, not imported into the harness
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "dashboard")
@@ -118,7 +119,7 @@ CMD_MIN_EXT = 15             # minutes: the least a queue item's time limit grow
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
 RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
-ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss")      # each case is a fresh conversation
+ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")      # each case is a fresh conversation
 # what DEFS_SCRIPT reads: bench_fit only re-exports; the prompts, tool cases and test code are in engine/core.py, module_fp in
 # engine/fingerprints.py (chat's _profiled wrapper in engine/request.py is not hashed: getsource follows __wrapped__)
 DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
@@ -169,8 +170,8 @@ KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 # ---------------------------------------------------------------- metric registry
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
                  "hard": "Hard investigation", "cap": "Turn-cap adherence", "sast": "SAST code review", "sqli": "SQL injection set",
-                 "xss": "XSS set", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
-MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
+                 "xss": "XSS set", "reasonloop": "Reasoning-loop code review", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
+MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
@@ -244,6 +245,17 @@ _K = [
     ("xss_f1", "XSS F1", "xss", "", "higher", 1, "quality"),
     ("xss_parse_fail", "XSS parse failures", "xss", "", "lower", None, None),
     ("xss_s", "XSS time", "xss", "s", "lower", None, None),
+    ("reasonloop_score", "Reasoning-loop true positives", "reasonloop", "/3", "higher", 3, "quality"),
+    ("reasonloop_total", "Reasoning-loop findings present", "reasonloop", "", "neutral", None, None),
+    ("reasonloop_fp", "Reasoning-loop false positives", "reasonloop", "", "lower", None, None),
+    ("reasonloop_parse_fail", "Reasoning-loop parse failures", "reasonloop", "", "lower", None, None),
+    ("reasonloop_source_ok", "Reasoning-loop source identified", "reasonloop", "/1", "higher", 1, None),
+    ("reasonloop_type_ok", "Reasoning-loop type identified", "reasonloop", "/1", "higher", 1, None),
+    ("reasonloop_s", "Reasoning-loop time", "reasonloop", "s", "lower", None, None),
+    ("reasonloop_partial", "Reasoning-loop partial", "reasonloop", "", "lower", 1, None),
+    ("reasonloop_named_early", "Reasoning-loop named early", "reasonloop", "/3", "neutral", 3, None),
+    ("reasonloop_rejected_after_name", "Reasoning-loop rejected after naming", "reasonloop", "/3", "lower", 3, None),
+    ("reasonloop_tt_name_s", "Reasoning-loop time to first name", "reasonloop", "s", "lower", None, None),
     ("scan_found", "Scan: vulnerabilities found", "scan", "/7", "higher", 7, "quality"),
     ("scan_total", "Scan: vulnerabilities present", "scan", "", "neutral", None, None),
     ("scan_false_pos", "Scan: false positives", "scan", "", "lower", None, None),
@@ -994,7 +1006,7 @@ class Results:
                 pass
         for m, sec, turns, ptok in (("gen", "gen_s", None, None), ("prefill", "prefill_s", None, None), ("tools", "tools_s", None, None),
                                     ("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
-                                    ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
+                                    ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("reasonloop", "reasonloop_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
                                     ("juiceshop", "juice_s", None, None)):
             d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
             if d is None:
@@ -1741,6 +1753,10 @@ FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
 PROMPTS_POST = "/api/control/prompts/"      # + save / rename / duplicate / delete (prompts_store.OPS), gated like /api/control/fork
 PROMPTS_BODY_MAX = 256 * 1024
+MODULES_POST = "/api/control/modules/"      # + save / delete (modules_store.OPS), gated like the prompts routes
+MODULES_BODY_MAX = 600 * 1024               # two 256 KiB sources plus JSON quoting
+MODULES_DISK_READ = "could not read the uploaded modules (a disk error on the machine running the dashboard)"
+MODULES_DISK_WRITE = "could not change the uploaded modules (a disk error on the machine running the dashboard)"
 PROMPTS_DISK_READ = "could not read the saved prompts (a disk error on the machine running the dashboard)"
 PROMPTS_DISK_WRITE = "could not change the saved prompts (a disk error on the machine running the dashboard)"
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
@@ -1841,6 +1857,7 @@ class QueueHandle:
 class Control:
     settings_path = os.path.join(HERE, SETTINGS_FILE)     # fixed; only the self-test points an instance elsewhere
     prompts_path = os.path.join(HERE, "prompts")          # saved prompts; fixed, only the self-test points an instance elsewhere
+    modules_path = os.path.join(HERE, "uploaded_modules") # uploaded test modules; pending until a later process registers them
     _settings_lock = threading.Lock()
 
     def __init__(self, results_dir, enabled=False, bench_config=None, queue_path=None):
@@ -1857,6 +1874,7 @@ class Control:
         self._cw_lock, self._cw_logged = threading.Lock(), set()
         self._fork_mods = {}         # (recording path, size, mtime_ns, rid) -> module (see _fork_module)
         self.prompts = prompts_store.PromptStore(self.prompts_path, text_max=FORK_MAX_SYSTEM)     # reads and writes nothing until used
+        self.modules = modules_store.ModuleStore(self.modules_path)     # reads and writes nothing until used; never imports the source
         if queue_path and enabled:
             import runqueue
             self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
@@ -3629,6 +3647,13 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return self._json({"error": str(e)}, e.code, head)
                 except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
                     return self._json({"error": PROMPTS_DISK_READ}, 500, head)
+            if parts[:2] == ["api", "modules"] and len(parts) in (2, 3):     # uploaded modules: read like /api/prompts; nothing is imported
+                try:
+                    return self._json(ctl.modules.list() if len(parts) == 2 else ctl.modules.get(parts[2]), 200, head)
+                except modules_store.ModuleError as e:
+                    return self._json({"error": str(e)}, e.code, head)
+                except OSError:
+                    return self._json({"error": MODULES_DISK_READ}, 500, head)
             if parts == ["api", "trash"]:
                 return self._json({"trash": results.trash_list()}, 200, head)
             if parts == ["api", "tune"]:
@@ -3736,7 +3761,8 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
                             "/api/control/end-test", "/api/control/force-end", "/api/control/test-cmd", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
-                            *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE, *(PROMPTS_POST + op for op in prompts_store.OPS)):
+                            *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE, *(PROMPTS_POST + op for op in prompts_store.OPS),
+                            *(MODULES_POST + op for op in modules_store.OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -3744,7 +3770,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             origin = self.headers.get("Origin")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             bad = ("client address not allowed (private network only)" if lan and not is_private_addr(self._client()) else
-                   CFG_LOCAL if (path.startswith("/api/control/config/") or path == SETTINGS_SAVE) and not is_loopback_addr(self._client()) else
+                   CFG_LOCAL if (path.startswith("/api/control/config/") or path == SETTINGS_SAVE or path.startswith(MODULES_POST)) and not is_loopback_addr(self._client()) else
                    (LOGIN_REASON if self._login_available() else REMOTE_REASON) if not is_loopback_addr(self._client()) and not self._remote_ok() else
                    "bad host" if not self._host_ok() else
                    "content type must be application/json" if ctype != "application/json" else
@@ -3755,7 +3781,8 @@ def make_handler(results, ctl, lan=False, auth=None):
             if bad:
                 self.close_connection = True       # the unread body must not be parsed as the next request
                 return self._json({"error": bad}, 403)
-            lim = PROMPTS_BODY_MAX if path == PROMPTS_POST + "save" else 65536     # a 20,000-character prompt can pass 64 KB as JSON
+            lim = (MODULES_BODY_MAX if path == MODULES_POST + "save" else
+                   PROMPTS_BODY_MAX if path == PROMPTS_POST + "save" else 65536)
             try:
                 n = int(self.headers.get("Content-Length") or "")
                 body = json.loads(self.rfile.read(n)) if 0 <= n <= lim else None
@@ -3834,6 +3861,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = e.code, {"error": str(e)}
                 except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
                     code, out = 500, {"error": PROMPTS_DISK_WRITE}
+                return self._json(out, code)
+            if path.startswith(MODULES_POST):
+                try:
+                    code, out = 200, ctl.modules.apply(path[len(MODULES_POST):], body)
+                except modules_store.ModuleError as e:
+                    code, out = e.code, {"error": str(e)}
+                except OSError:
+                    code, out = 500, {"error": MODULES_DISK_WRITE}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -5785,6 +5820,67 @@ def selftest_fork(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_modules(ok):
+    """GET /api/modules and POST /api/control/modules/<op>: a pending upload, no import, built-in names refused."""
+    import tempfile, urllib.request, urllib.error, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-modules-")
+    res, mdir = os.path.join(tmp, "res"), os.path.join(tmp, "mods")
+    os.makedirs(res)
+    ok(Control.modules_path == os.path.join(HERE, "uploaded_modules"), "modules: the store is <repo>/uploaded_modules")
+    ok(modules_store.WIN_RESERVED_RE.pattern == WIN_RESERVED_RE.pattern, "modules: the store uses the same device-name rule")
+    ctl, ro = Control(res, True), Control(res, False)
+    ctl.modules = ro.modules = modules_store.ModuleStore(mdir)
+    s1, s2 = make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro)
+    for s in (s1, s2):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    def req(srv, path, body=None, token=True):
+        h = {"Content-Type": "application/json"} if body is not None else {}
+        if token and body is not None:
+            h["X-Bench-Token"] = srv.ctl.token if token is True else token
+        data = None if body is None else json.dumps(body).encode()
+        try:
+            r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, data=data, headers=h)
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode()
+            try:
+                return e.code, json.loads(raw)
+            except Exception:
+                return e.code, {"error": raw[:200]}
+
+    try:
+        ok(req(s1, "/api/modules")[0] == 200 and req(s1, "/api/modules")[1]["count"] == 0, "modules: GET lists nothing")
+        ok(req(s2, "/api/modules")[0] == 200, "modules: reading needs no --control")
+        c, r = req(s2, MODULES_POST + "save", {"name": "demo", "source": "VALUE = 1\n"})
+        ok(c == 403, f"modules: save without --control -> 403 ({c})")
+        c, r = req(s1, MODULES_POST + "save", {"name": "demo", "source": "VALUE = 1\n"}, token=False)
+        ok(c == 403, f"modules: save without the token -> 403 ({c})")
+        s1._test_client = "192.168.0.50"
+        c, r = req(s1, MODULES_POST + "save", {"name": "lan_demo", "source": "VALUE = 1\n"})
+        ok(c == 403 and r.get("error") == CFG_LOCAL, f"modules: LAN client -> 403 CFG_LOCAL ({c} {r})")
+        c, r = req(s1, MODULES_POST + "delete", {"name": "demo"})
+        ok(c == 403 and r.get("error") == CFG_LOCAL, f"modules: LAN delete -> 403 CFG_LOCAL ({c} {r})")
+        s1._test_client = None
+        c, r = req(s1, MODULES_POST + "save", {"name": "demo", "source": "VALUE = 1\n"})
+        ok(c == 200 and r["status"] == "pending" and r["registered"] is False and "demo" not in sys.modules, f"modules: save is pending ({c} {r})")
+        c, r = req(s1, "/api/modules/demo")
+        ok(c == 200 and r["source"] == "VALUE = 1\n" and r["status"] == "pending", f"modules: GET one ({c})")
+        c, r = req(s1, MODULES_POST + "save", {"name": "sast", "source": "VALUE = 1\n"})
+        ok(c == 409 and "built-in" in r.get("error", ""), f"modules: a built-in name is refused ({c} {r})")
+        c, r = req(s1, MODULES_POST + "save", {"name": "../x", "source": "VALUE = 1\n"})
+        ok(c == 400, f"modules: a path is refused ({c} {r})")
+        c, r = req(s1, MODULES_POST + "delete", {"name": "demo"})
+        ok(c == 200 and r["deleted"] is True and req(s1, "/api/modules")[1]["count"] == 0, f"modules: delete ({c} {r})")
+    finally:
+        for s in (s1, s2):
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_prompts(ok):
     """GET /api/prompts[/<name>] and POST /api/control/prompts/<op>: gating (as /api/live and /api/control/fork), bodies, refusals,
     and that a read never leaves the store.  The store's own checks are in prompts_store.py --selftest."""
@@ -7660,6 +7756,7 @@ def selftest():
     selftest_testcmd(ok)
     selftest_fork(ok)
     selftest_prompts(ok)
+    selftest_modules(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)
     selftest_lan(ok, tmp)

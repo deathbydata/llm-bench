@@ -40,13 +40,37 @@ def no_config_msg(path):
     return (f"error: config file '{path}' not found. Copy models.example.json to models.json and set "
             f"'llama_server' and each model 'path' for this machine.")
 
+def _load_config(path):
+    """The models config. A missing file is {} (self-test loads). Bad JSON or a non-object exits 1 with one line."""
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except json.JSONDecodeError as e:
+        sys.exit(f"error: config file '{path}' is not valid JSON ({str(e)[:120]})")
+    if not isinstance(cfg, dict):
+        sys.exit(f"error: config file '{path}' is not valid JSON (top-level value must be an object)")
+    return cfg
+
+def _parse_ctx(text):
+    """--ctx as positive ints, or None when omitted. The argument string is left unchanged (a fork compares it)."""
+    if not text:
+        return None
+    try:
+        vals = [int(c) for c in text.split(",")]
+    except ValueError:
+        sys.exit(f"error: --ctx must be comma-separated positive integers (got '{text}')")
+    if not vals or any(v <= 0 for v in vals):
+        sys.exit(f"error: --ctx must be comma-separated positive integers (got '{text}')")
+    return vals
+
 def list_models(config_path, out=print):
     """--list-models: one line per model entry of the config; no server.  Returns False if the config is absent."""
     if not os.path.isfile(config_path):
         out(no_config_msg(config_path))
         return False
-    with open(config_path, encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _load_config(config_path)
     models = cfg.get("models", {})
     w = max([len(n) for n in models] + [5])
     for n, mc in models.items():
@@ -188,7 +212,7 @@ def build_parser():
     ap = argparse.ArgumentParser(
         description="Benchmark local GGUF models via llama-server (see module docstring).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss; all = every module\n"
+        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss,reasonloop; all = every module\n"
                "Default selection: gen,prefill,tools,agent. Execution order is always the fixed module order.\n"
                "Examples:\n  run-bench.cmd --tests sqli,xss\n  run-bench.cmd --tests all --skip prefill\n"
                "  run-bench.cmd --tests hard --hard-guard\n  run-bench.cmd --list-tests\n  run-bench.cmd --list-models\n"
@@ -235,6 +259,8 @@ def build_parser():
     ap.add_argument("--juice-turns", type=int, default=40, help="juiceshop module: max model turns (default 40)")
     ap.add_argument("--selftest-juiceshop", action="store_true",
                     help="check the juiceshop private-address guard, scoring and board against a built-in stub server (no model, no Docker), then exit")
+    ap.add_argument("--selftest-reasonloop", action="store_true",
+                    help="check the reasonloop cases and scoring with a fake chat (no server), then exit")
     ap.add_argument("--selftest-viz", action="store_true", help="check the live-view renderers and the demo replay (no server), then exit")
     ap.add_argument("--selftest", action="store_true", help="run all self-tests including selection logic, then exit")
     ap.add_argument("--viz", choices=["auto", "on", "off"], default="auto",
@@ -301,7 +327,7 @@ def main():
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
-    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop:
+    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop or a.selftest_reasonloop:
         return _main(a)
     if hasattr(signal, "SIGBREAK"):         # CTRL_BREAK (the dashboard's stop request) takes the Ctrl+C cancel path
         try:
@@ -343,14 +369,21 @@ def _main(a):
     if a.dry_run:
         sys.exit("error: --dry-run only applies to --rescan")
     if a.selftest_scan:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(scan_test.selftest(scfg))
     if a.selftest_scanplus or a.selftest_scanplus_quick:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(scanplus_test.selftest(scfg, nuclei_all=not a.selftest_scanplus_quick))
     if a.selftest_juiceshop:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(juiceshop_test.selftest(scfg))
+    if a.selftest_reasonloop:
+        import reasonloop_test
+        _f = reasonloop_test.selftest()
+        print("FAIL" if _f else "PASS")
+        for _x in _f:
+            print("  FAIL " + _x)
+        sys.exit(1 if _f else 0)
     if a.demo_viz:
         rec = recorder.NullRecorder()
         if not a.no_record:
@@ -380,6 +413,7 @@ def _main(a):
         print("warning: --hard-guard has no effect because the 'hard' module is not selected", flush=True)
     if a.hard_no_canary and "hard" not in tests:
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
+    ctx_list = _parse_ctx(a.ctx)   # after forkplay.prepare / module selection; a.ctx stays the string for forks
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
     try:
@@ -414,8 +448,7 @@ def _main(a):
     state.RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
         state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
-    with open(a.config, encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _load_config(a.config)
     names = a.models.split(",") if a.models else list(cfg["models"])
     for n in names:
         if n not in cfg["models"]:
@@ -447,7 +480,7 @@ def _main(a):
         combos = []
         for n in names:
             mcfg = cfg["models"][n]
-            for ctx in ([int(c) for c in a.ctx.split(",")] if a.ctx else mcfg["ctx"]):
+            for ctx in (ctx_list if ctx_list is not None else mcfg["ctx"]):
                 combos.append({"name": n, "ctx": ctx, "tests": tests, "config_fp": config_fp(cfg, mcfg, ctx),
                                "module_fps": {m: module_fp(m, cfg, a.hard_guard) for m in tests}})
         try:
@@ -479,7 +512,7 @@ def _main(a):
             state.SAMPLING_SEED = SEED + a.seed_offset + (rep - 1)
             for n in names:
                 mcfg = cfg["models"][n]
-                ctxs = [int(c) for c in a.ctx.split(",")] if a.ctx else mcfg["ctx"]
+                ctxs = ctx_list if ctx_list is not None else mcfg["ctx"]
                 for ctx in ctxs:
                     run_tests, skipped = plans.get((n, ctx), (tests, [])) if rep == 1 else (tests, [])
                     if not run_tests:       # everything already run: no server, no row

@@ -56,7 +56,7 @@ HTTP_TIMEOUT = 1800
 SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty")     # a model entry's optional "sampling" object
 SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "min_p": (0, 1), "repeat_penalty": (0, 3)}
 PREFIX_MAX = 4000        # longest "system_prefix" of a model entry, in characters
-FORCE_JSON_SETS = ("sast", "sqli", "xss")
+FORCE_JSON_SETS = ("sast", "sqli", "xss", "reasonloop")
 FINAL_REASK_MAX = 2      # most re-asks of a forced final whose reply holds no answer (state.FINAL_REASK, a model entry's "final_reask")
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
@@ -85,14 +85,21 @@ _RBUDGET_SLOT = {"key": None, "val": None}     # _rec_request's per-request resu
 
 def findings_schema(setname):
     """JSON schema of the answer sast_cases.build_prompt asks for: {"findings":[{cwe, line, description (+source for sqli,
-    +type for xss)}]}.  Values are not constrained (any CWE string, any type string), so a model can still be wrong."""
+    +type for xss)}]}.  Values are not constrained (any CWE string, any type string), so a model can still be wrong.
+    reasonloop uses one schema for its three files: source and type are allowed and not required."""
     item = {"cwe": {"type": "string"}, "line": {"type": "integer"}, "description": {"type": "string"}}
+    required = ["cwe", "line", "description"]
     if setname == "sqli":
         item["source"] = {"type": "string"}
+        required.append("source")
     elif setname == "xss":
         item["type"] = {"type": "string"}
+        required.append("type")
+    elif setname == "reasonloop":
+        item["source"] = {"type": "string"}
+        item["type"] = {"type": "string"}
     return {"type": "object", "required": ["findings"],
-            "properties": {"findings": {"type": "array", "items": {"type": "object", "properties": item, "required": list(item)}}}}
+            "properties": {"findings": {"type": "array", "items": {"type": "object", "properties": item, "required": required}}}}
 
 def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     """One request, run in a daemon worker thread while the main thread waits in 0.25 s joins, so Ctrl+C
@@ -578,7 +585,7 @@ def _looks_looped(text):
             return True
     return False
 
-_CONT_ANSWER_MODULES = ("hard", "scan", "scanplus", "sast", "sqli", "xss")    # modules whose answer is an object with _final_answer_keys()
+_CONT_ANSWER_MODULES = ("hard", "scan", "scanplus", "sast", "sqli", "xss", "reasonloop")    # modules whose answer is an object with _final_answer_keys()
 
 def _cont_complete(text):
     """True when text already holds a complete answer.  In a module of _CONT_ANSWER_MODULES: some outermost decodable object
@@ -591,7 +598,7 @@ def _cont_complete(text):
         if any(keys & set(o) for o in _final_objects(text)):
             return True
         i = text.find("[")
-        if KEYS.module in ("sast", "sqli", "xss") and i >= 0 and (text.find("{") < 0 or i < text.find("{")):
+        if KEYS.module in ("sast", "sqli", "xss", "reasonloop") and i >= 0 and (text.find("{") < 0 or i < text.find("{")):
             try:
                 v, _stop = json.JSONDecoder().raw_decode(text, i)
                 return isinstance(v, list) and all(isinstance(x, dict) for x in v)
@@ -935,7 +942,7 @@ SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n i
 # reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
 # module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
 # run_modules then rewrites the module's result over the finished cases only (_endtest_oneshot).
-ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss")
+ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
 
 def _sig_path(ext):
     return state.HOLD_PATH[:-len(".hold")] + ext if state.HOLD_PATH else None
@@ -1213,6 +1220,35 @@ def _endtest_oneshot(m, res, store):
             prompts = {TOOL_CASES[int(lab.split()[-1]) - 1][0] for lab in done}
             fails = [f for f in all_fails if f.get("prompt") in prompts]
             res.update(tools_ok=ok, tools_total=len(done), tools_reached=reached, tools_discovery=disc, tool_fails=fails)
+    elif m == "reasonloop":    # the three copied cases: score again over the finished ones only
+        import reasonloop_test
+        st = store.get(m) or {}
+        secs = res.get(f"{m}_s")
+        for k in [k for k in res if k.startswith(m + "_")]:
+            res.pop(k)
+        ids = {lab[len(m) + 1:] for lab in done}
+        cs = [(o, c) for o, c in reasonloop_test.cases() if str(c["id"]) in ids]
+        if cs:
+            got = st.get("cases") or {}
+            mm, det = reasonloop_test.aggregate(cs, {c["id"]: {
+                "content": (got.get(c["id"]) or {}).get("raw_answer") or "",
+                "reasoning": (got.get(c["id"]) or {}).get("reasoning") or "",
+                "wall_s": (got.get(c["id"]) or {}).get("wall_s"),
+                "gen_tokens": (got.get(c["id"]) or {}).get("gen_tokens"),
+                "finish_reason": (got.get(c["id"]) or {}).get("finish_reason")} for _o, c in cs})
+            res.update(mm)
+            errs = {k: v for k, v in (st.get("errors") or {}).items() if k in {c["id"] for _o, c in cs}}
+            st["metrics"] = dict(mm)
+            st["cases"] = {c["id"]: dict(got.get(c["id"]) or {}, **det[c["id"]]) for _o, c in cs}
+            st["errors"] = errs
+            store[m] = st
+            res[f"{m}_partial"] = bool(errs)
+            if errs:
+                res[f"{m}_partial_error"] = "; ".join(f"{k}: {v}" for k, v in errs.items())[:300]
+        else:
+            store.pop(m, None)
+        if secs is not None:
+            res[f"{m}_s"] = secs
     else:                   # sast, sqli, xss: score_set again over the finished cases and their answers
         st = store.get(m) or {}
         secs = res.get(f"{m}_s")

@@ -13,7 +13,37 @@
     "runs": 1
    },
    "engine_cap.py:selftest_cap": {
-    "checks": 34,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_cases": {
+    "checks": 16,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_classify": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_errors": {
+    "checks": 3,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_fp": {
+    "checks": 3,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_register": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_cap.py:selftest_cap_run": {
+    "checks": 8,
     "failed": 0,
     "runs": 1
    },
@@ -108,12 +138,12 @@
     "runs": 1
    },
    "engine_selection.py:selftest_rerun": {
-    "checks": 53,
+    "checks": 61,
     "failed": 0,
     "runs": 1
    },
    "engine_selection.py:selftest_selection": {
-    "checks": 16,
+    "checks": 18,
     "failed": 0,
     "runs": 1
    },
@@ -159,7 +189,7 @@
    67,
    157
   ],
-  "total_checks": 6968,
+  "total_checks": 6978,
   "total_failed": 0
  },
  "--selftest-hard": {

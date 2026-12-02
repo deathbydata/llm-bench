@@ -189,14 +189,17 @@ HIST_COLS += ["agent_calls_truncated", "hard_calls_truncated", "scan_calls_trunc
 HIST_COLS += ["agent_held_s", "hard_held_s", "scan_held_s", "scanplus_held_s"]
 HIST_COLS += ["fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256", "fork_replayed_requests", "fork_diverged"]
 HIST_COLS += [f"{m}_{k}" for m in ("agent", "hard", "scan", "scanplus") for k in ("ended_by_user", "ended_at")]
-HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop")]
-HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss") for k in ("ended_by_user", "ended_at", "cases_planned")]
+HIST_COLS += [f"{m}_force_ended" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "reasonloop")]
+HIST_COLS += [f"{m}_{k}" for m in ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop") for k in ("ended_by_user", "ended_at", "cases_planned")]
 HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at"]
 HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
 HIST_COLS += ["continue", "continuations"]
 HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
 HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
+HIST_COLS += ["reasonloop_score", "reasonloop_total", "reasonloop_fp", "reasonloop_parse_fail",
+              "reasonloop_source_ok", "reasonloop_type_ok", "reasonloop_s", "reasonloop_partial", "reasonloop_partial_error",
+              "reasonloop_named_early", "reasonloop_rejected_after_name", "reasonloop_tt_name_s"]
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
@@ -207,7 +210,7 @@ HIST_SKIP = frozenset(
     ["system_prefix", "ram_total_gb", "ram_in_use_gb", "ram_vm_mb", "live_file", "empty_retries", "agent_answer", "gen_n", "gen_tokens",
      "cap_scoring_v", "hard_canaries_seen", "hard_error", "juice_error", "scanplus_error", "scanplus_guard",
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
-    + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap")
+    + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
        for k in ("final_reasks", "continuations", "empty_retries", "final_missed", "final_missed_kinds")])
 HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered")   # per-module detail fields (found in real rows, 2026-12-02)
 _WARNED = set()
