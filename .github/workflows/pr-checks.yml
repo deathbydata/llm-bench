@@ -5,6 +5,11 @@ name: PR checks
 #   bench_fit.py --selftest-scan      binds port 18080
 #   bench_fit.py --selftest-scanplus  needs nmap and nuclei
 #   anything that starts llama-server, and the headless-browser checks (devtools/uitest)
+#
+# Why the temp folder trick: fpdump's config_fp "plain" and "profile" entries hash the resolved
+# path of a stub model file in the temp folder (engine/fingerprints.py _file_sig), and the
+# baseline was made with the author's Windows temp folder. On Windows we recreate that folder.
+# On Linux that path cannot exist, so those two entries are left out of the comparison.
 on:
   pull_request:
     branches: [develop]
@@ -20,18 +25,16 @@ jobs:
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
+      TEMP: C:\Users\slide\AppData\Local\Temp
+      TMP: C:\Users\slide\AppData\Local\Temp
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: Create the temp folder the baseline was made with
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
-      - name: Show fingerprint difference
-        if: failure()
-        shell: bash
-        run: |
-          uv run --no-project python devtools/fpdump.py > "$RUNNER_TEMP/fp.json"
-          diff tests/baseline/fingerprints.json "$RUNNER_TEMP/fp.json" | head -60 || true
-          uv run --no-project python -VV
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
 
@@ -45,14 +48,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Fingerprints match the baseline
-        run: uv run --no-project python devtools/fpdump.py --check
-      - name: Show fingerprint difference
-        if: failure()
-        shell: bash
+      - name: Fingerprints match the baseline (config_fp plain/profile excluded, they hash a Windows temp path)
         run: |
           uv run --no-project python devtools/fpdump.py > "$RUNNER_TEMP/fp.json"
-          diff tests/baseline/fingerprints.json "$RUNNER_TEMP/fp.json" | head -60 || true
-          uv run --no-project python -VV
+          uv run --no-project python - "$RUNNER_TEMP/fp.json" <<'PY'
+          import json, sys
+          a = json.load(open("tests/baseline/fingerprints.json")); b = json.load(open(sys.argv[1]))
+          for d in (a, b):
+              for k in ("plain", "profile"):
+                  d["config_fp"].pop(k)
+          print("same" if a == b else "DIFFERENT"); sys.exit(a != b)
+          PY
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
