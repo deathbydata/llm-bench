@@ -211,3 +211,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,dashboard-q3,plan-page-fix,page,sonnet,98778,58,ok,flake not reproduced; wait added
 2026-12-03,reasonloop,reasonloop-core,hard_core,grok-4.7-high,0,0,ok,feature-lead built core+docs+API in one session; tokens unknown from finish notice
 2026-12-03,reasonloop,reasonloop-check-fix,check_fix,grok-4.7-high,0,0,ok,"diff-checker: rejected_after_name direction, sast_cases in FP_FILES, MODULE_ORDER_FALLBACK"
+2026-12-03,h6,h6-recheck,check,opus,105344,12,ok,"fix diff recheck: no HIGH/MEDIUM, 2 LOW contract wordings"
