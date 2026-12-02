@@ -1,0 +1,13 @@
+---
+description: Follow AGENTS.md; Cursor-only rules are in its Cursor agents section
+alwaysApply: true
+---
+
+# Follow AGENTS.md
+
+Read and follow `AGENTS.md` (and `CLAUDE.md`, which points here for Claude).
+
+- Repo-general rules are the main sections of `AGENTS.md`.
+- Cursor-only rules are under **`AGENTS.md` → Cursor agents**.
+
+Do not invent a parallel rulebase in `.cursor/rules/`. Those files are pointers only.

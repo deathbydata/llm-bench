@@ -7,7 +7,7 @@ alwaysApply: true
 
 Before creating or expanding a `.cursor/rules/*.mdc` file, ask the user: is this **Cursor-specific** or **repo-general**?
 
-- **Repo-general** → put it in `CLAUDE.md` only. Do not keep a full duplicate under `.cursor/rules/`.
-- **Cursor-specific** → put it under `CLAUDE.md` → **Cursor agents**. Add a short pointer in `.cursor/rules/` only if Cursor needs an alwaysApply hook; never a second full copy.
+- **Repo-general** → put it in `AGENTS.md` only. Do not keep a full duplicate under `.cursor/rules/`.
+- **Cursor-specific** → put it under `AGENTS.md` → **Cursor agents**. Add a short pointer in `.cursor/rules/` only if Cursor needs an alwaysApply hook; never a second full copy.
 
 Never maintain two full copies of the same rule.
