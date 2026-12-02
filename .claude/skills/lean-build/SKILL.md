@@ -35,7 +35,7 @@ Example, cut down:
 First read `.claude/agents/thin-builder.md` and follow it. Aim to finish in under 20 tool calls.
 
 ## 1. Setup
-- Work in c:SERSSLIDEDEVlM-BENCH-WTUNS-TIME (UNIT/RUNS-TIME, FROM ORIGIN/DEVELOP). COMMIT THERE, PUSH THE BRANCH, OPEN A PR INTO DEVELOP.
+- Work in the worktree c:\Users\slide\dev\llm-bench-wt\runs-time (branch unit/runs-time, from origin/develop). Commit there, push the branch, open a PR into develop.
 
 ## 2. The change: elapsed time column on the Runs page
 - `dashboard/pages/runs.js`: grep for `Total %`, read 15 lines either side only.
