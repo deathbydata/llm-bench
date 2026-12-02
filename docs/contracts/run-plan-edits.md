@@ -79,9 +79,9 @@ The checks of `retry-test.md` come first and are unchanged (malformed line, `for
 - None of the three commands extends the queue item's time limit.
 - A queue run ended by `end_after` counts as finished, and the queue carries on with its next item (the user's choice, 2026-12-02). Pausing the queue is a separate action.
 
-## Dashboard side (not built)
+## Dashboard side (route built; page not built)
 
 - Live monitor plan list: drag a test that has not started, a remove button on it, and an "End after this test" switch on the test in progress, each sending one line through `POST /api/control/test-cmd`.
-- The route accepts the three new ops and the `before` and `cancel` fields. The line limit per run goes from 100 to 300 (still under 64 KB at about 110 bytes a line); the page sends a `reorder` when a drag ends, not while it moves. The route pre-checks what it can from the last `plan` event; the harness stays the authority, and a race shows the harness's refusal.
+- Built: the route accepts the three new ops and the `before` and `cancel` fields. The line limit per run is 300 (still under 64 KB at about 110 bytes a line); the page sends a `reorder` when a drag ends, not while it moves. The route pre-checks what it can from the last `plan` event; the harness stays the authority, and a race shows the harness's refusal.
 - The page draws the plan from `plan` events only, and shows a refusal next to the control that caused it.
 - Runs list and run detail: `dropped by user` shown as its own status, next to `skipped by user`.
