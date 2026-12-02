@@ -118,7 +118,7 @@ CMD_MIN_EXT = 15             # minutes: the least a queue item's time limit grow
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
 RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
-ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss")      # each case is a fresh conversation
+ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")      # each case is a fresh conversation
 # what DEFS_SCRIPT reads: bench_fit only re-exports; the prompts, tool cases and test code are in engine/core.py, module_fp in
 # engine/fingerprints.py (chat's _profiled wrapper in engine/request.py is not hashed: getsource follows __wrapped__)
 DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
@@ -169,8 +169,8 @@ KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 # ---------------------------------------------------------------- metric registry
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
                  "hard": "Hard investigation", "cap": "Turn-cap adherence", "sast": "SAST code review", "sqli": "SQL injection set",
-                 "xss": "XSS set", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
-MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
+                 "xss": "XSS set", "reasonloop": "Reasoning-loop code review", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
+MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
@@ -244,6 +244,17 @@ _K = [
     ("xss_f1", "XSS F1", "xss", "", "higher", 1, "quality"),
     ("xss_parse_fail", "XSS parse failures", "xss", "", "lower", None, None),
     ("xss_s", "XSS time", "xss", "s", "lower", None, None),
+    ("reasonloop_score", "Reasoning-loop true positives", "reasonloop", "/3", "higher", 3, "quality"),
+    ("reasonloop_total", "Reasoning-loop findings present", "reasonloop", "", "neutral", None, None),
+    ("reasonloop_fp", "Reasoning-loop false positives", "reasonloop", "", "lower", None, None),
+    ("reasonloop_parse_fail", "Reasoning-loop parse failures", "reasonloop", "", "lower", None, None),
+    ("reasonloop_source_ok", "Reasoning-loop source identified", "reasonloop", "/1", "higher", 1, None),
+    ("reasonloop_type_ok", "Reasoning-loop type identified", "reasonloop", "/1", "higher", 1, None),
+    ("reasonloop_s", "Reasoning-loop time", "reasonloop", "s", "lower", None, None),
+    ("reasonloop_partial", "Reasoning-loop partial", "reasonloop", "", "lower", 1, None),
+    ("reasonloop_named_early", "Reasoning-loop named early", "reasonloop", "/3", "neutral", 3, None),
+    ("reasonloop_rejected_after_name", "Reasoning-loop rejected after naming", "reasonloop", "/3", "higher", 3, None),
+    ("reasonloop_tt_name_s", "Reasoning-loop time to first name", "reasonloop", "s", "lower", None, None),
     ("scan_found", "Scan: vulnerabilities found", "scan", "/7", "higher", 7, "quality"),
     ("scan_total", "Scan: vulnerabilities present", "scan", "", "neutral", None, None),
     ("scan_false_pos", "Scan: false positives", "scan", "", "lower", None, None),
@@ -994,7 +1005,7 @@ class Results:
                 pass
         for m, sec, turns, ptok in (("gen", "gen_s", None, None), ("prefill", "prefill_s", None, None), ("tools", "tools_s", None, None),
                                     ("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
-                                    ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
+                                    ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("reasonloop", "reasonloop_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
                                     ("juiceshop", "juice_s", None, None)):
             d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
             if d is None:

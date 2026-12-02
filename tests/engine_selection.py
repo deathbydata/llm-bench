@@ -23,7 +23,7 @@ def selftest_selection():
     eq(bf.select_modules(quick=True), ["gen", "prefill", "tools"], "quick")
     eq(bf.select_modules(skip="agent"), ["gen", "prefill", "tools"], "skip agent")
     eq(bf.select_modules(tests="perf"), ["gen", "prefill"], "alias perf")
-    eq(bf.select_modules(tests="code"), ["sast", "sqli", "xss"], "alias code")
+    eq(bf.select_modules(tests="code"), ["sast", "sqli", "xss", "reasonloop"], "alias code")
     eq(bf.select_modules(tests="all"), bf.ALIASES["all"], "alias all")
     eq(bf.select_modules(tests="web"), ["scan", "scanplus"], "alias web")
     eq(bf.select_modules(tests="all")[-1], "scanplus", "scanplus is last in 'all' (juiceshop excluded)")
@@ -32,11 +32,11 @@ def selftest_selection():
     eq(bf.select_modules(), bf.DEFAULT_MODULES, "default selection excludes scanplus/juiceshop")
     def all_but(*skip):     # expected lists derive from the 'all' alias so they stay right when modules are added
         return [m for m in bf.ALIASES["all"] if m not in skip]
-    eq(bf.select_modules(tests="all", skip="code"), all_but("sast", "sqli", "xss"), "all skip code")
+    eq(bf.select_modules(tests="all", skip="code"), all_but("sast", "sqli", "xss", "reasonloop"), "all skip code")
     eq(bf.select_modules(tests="all", skip="hard,xss"), all_but("hard", "xss"), "all skip hard,xss")
     eq(bf.select_modules(tests="xss,hard,gen"), ["gen", "hard", "xss"], "fixed order")
     eq(bf.select_modules(tests="hard", quick=True), ["hard"], "quick with hard")
-    eq(bf.select_modules(tests="hard,code"), ["hard", "sast", "sqli", "xss"], "hard,code")
+    eq(bf.select_modules(tests="hard,code"), ["hard", "sast", "sqli", "xss", "reasonloop"], "hard,code")
     if not raises(tests="bogus"):
         fails.append("unknown --tests name must raise")
     if not raises(skip="nope"):

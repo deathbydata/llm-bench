@@ -21,6 +21,7 @@ from datetime import datetime
 import cap_test
 import juiceshop_test
 import recorder
+import reasonloop_test
 import sast_cases
 import scan_test
 import scanplus_test
@@ -41,7 +42,7 @@ from engine.core import (SEED, GEN_PROMPTS, TOOL_CASES, AGENT_EXPECT, chat, pars
                          test_gen, test_prefill, test_tools, test_agent, test_hard, test_cap, test_code)
 
 
-MODULES = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop"]
+MODULES = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"]
 MODULE_DESC = {
     "gen": "generation tokens/s (3 short prompts)",
     "prefill": "prompt-processing speed and needle recall at 25/50/80% of the context",
@@ -52,11 +53,12 @@ MODULE_DESC = {
     "sast": "static code review, 20 general files (16 vulnerabilities, 6 clean traps)",
     "sqli": "SQL-injection focus set, 12 files (9 injections, 4 clean traps)",
     "xss": "XSS focus set, 12 files (9 XSS, 4 clean traps)",
+    "reasonloop": reasonloop_test.DESCRIPTION,
     "scan": "web-app vuln scan: model drives nmap + nuclei vs a fixed local lab target, scored on findings",
     "scanplus": scanplus_test.DESCRIPTION,
     "juiceshop": juiceshop_test.DESCRIPTION}
 # 'all' deliberately excludes juiceshop: it needs an external target (--target) and is only run when selected explicitly.
-ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss"], "web": ["scan", "scanplus"],
+ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss", "reasonloop"], "web": ["scan", "scanplus"],
            "all": [m for m in MODULES if m != "juiceshop"]}
 DEFAULT_MODULES = ["gen", "prefill", "tools", "agent"]
 
@@ -160,6 +162,8 @@ def headline(module, r):
         return f"{g('hard_score')}/10, flags {g('hard_flags_seen')}/11"
     if module == "cap":
         return f"{g('cap_score')}/{g('cap_total')} at the first prompt, recovered {g('cap_recovered')}, failed {g('cap_failed')}"
+    if module == "reasonloop":
+        return f"{g('reasonloop_score')}/{g('reasonloop_total')}"
     if module in sast_cases.SET_NAMES:
         _files, nv, nc = sast_cases.SET_SHAPE[module]
         return f"TP {g(module + '_tp')}/{nv}, clean {g(module + '_clean_ok')}/{nc}, F1 {g(module + '_f1')}"
@@ -323,6 +327,7 @@ def module_plan(name, cfg):
     if name == "hard": return cap(test_hard), "turns", False
     if name == "cap": return len(cap_test.LENGTHS) * len(cap_test.MODES), "cases", True
     if name in ("sast", "sqli", "xss"): return len(sast_cases.load(name)), "files", True
+    if name == "reasonloop": return len(reasonloop_test.cases()), "files", True
     if name == "scan": return cap(scan_test.run), "turns", False
     if name == "scanplus": return cap(scanplus_test.run) * len(state.SCANPLUS_LEVELS), "passes x turns", False
     if name == "juiceshop": return int(state.JUICE_TURNS), "turns", False
@@ -649,6 +654,29 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
     _add_lenient(row)
     return row
 
+def run_reasonloop(store, chat_fn=None, msg_of_fn=None, rec=None):
+    """One-shot code review of the three reasonloop cases. Labels and per-case scores stay here so
+    reasonloop_test.py (fingerprinted) has no recorder calls. chat_fn / rec are for the self-test."""
+    talk, take, rec = chat_fn or chat, msg_of_fn or msg_of, state.REC if rec is None else rec
+    pending = iter(reasonloop_test.cases())
+
+    def lchat(messages, max_tokens, tools=None, cache_prompt=False):
+        _origin, c = next(pending)
+        rec.set_label(reasonloop_test.label_of(c))
+        return talk(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
+
+    row = reasonloop_test.run(lchat, take)
+    detail = row.pop("reasonloop_detail")
+    store["reasonloop"] = {"cases": detail["cases"], "errors": detail["errors"],
+                           "metrics": {k: v for k, v in row.items() if k.startswith("reasonloop_")}}
+    for origin, c in reasonloop_test.cases():
+        d = detail["cases"][c["id"]]
+        rec.score("reasonloop", reasonloop_test.label_of(c), checks=recorder.case_checks(c, d),
+                  detail={"file": c["file"], "lang": c["lang"], "variant": c["variant"], "origin": origin,
+                          "expected": c["expected"], "findings": d.get("findings"), "score": d.get("score"),
+                          "loop": d.get("loop")})
+    return row
+
 def _module_table(cfg, ctx, guard, stamp, name, rep, store):
     """Module name -> function that runs it and returns its row fields."""
     return {"gen": test_gen,
@@ -660,6 +688,7 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "sast": lambda: test_code("sast", store),
             "sqli": lambda: test_code("sqli", store),
             "xss": lambda: test_code("xss", store),
+            "reasonloop": lambda: run_reasonloop(store),
             "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=state.R),
             "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
             "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}

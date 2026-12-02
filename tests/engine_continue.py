@@ -488,7 +488,8 @@ def selftest_continue():
                 outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
             f0, f1 = outs
             chk("error" not in f0 and "error" not in f1, f"fingerprint script: {f0.get('error')} {f1.get('error')}")
-            chk(len(f0.get("modules") or {}) == len(bf.MODULES) and f0.get("modules") == f1.get("modules"),
+            chk(len(f0.get("modules") or {}) == len(bf.MODULES) - 1 and set(f1.get("modules") or {}) == set(f0.get("modules") or {}) | {"reasonloop"}
+                and all(f1["modules"][m] == f0["modules"][m] for m in f0.get("modules") or {}) and len(f1.get("modules") or {}) == len(bf.MODULES),
                 f"every module fingerprint as at {_CONT_FP_BASE}: {sorted(m for m in (f0.get('modules') or {}) if (f1.get('modules') or {}).get(m) != f0['modules'][m])}")
             chk(f0.get("config") and f0.get("config") == f1.get("config"), f"the example entries' config_fp as at {_CONT_FP_BASE}")
     except Exception as e:

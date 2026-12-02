@@ -312,7 +312,9 @@ def selftest_empty_retry():
                 p_ = subprocess.run([sys.executable, "-c", _CONT_FP_SCRIPT, src_dir], capture_output=True, text=True, encoding="utf-8", timeout=300)
                 outs.append(json.loads(p_.stdout.strip().splitlines()[-1]) if p_.returncode == 0 and p_.stdout.strip() else {"error": p_.stderr[-800:]})
             f0, f1 = outs
-            chk("error" not in f0 and "error" not in f1 and len(f0.get("modules") or {}) == len(bf.MODULES) and f0.get("modules") == f1.get("modules")
+            chk("error" not in f0 and "error" not in f1 and len(f0.get("modules") or {}) == len(bf.MODULES) - 1
+                and set(f1.get("modules") or {}) == set(f0.get("modules") or {}) | {"reasonloop"}
+                and all(f1["modules"][m] == f0["modules"][m] for m in f0.get("modules") or {}) and len(f1.get("modules") or {}) == len(bf.MODULES)
                 and f0.get("config") and f0.get("config") == f1.get("config"), f"every module fingerprint and config_fp as at {_EMPTY_BASE}: {f0.get('error')} {f1.get('error')}")
             def untime(v):
                 if isinstance(v, dict):

@@ -188,7 +188,7 @@ def build_parser():
     ap = argparse.ArgumentParser(
         description="Benchmark local GGUF models via llama-server (see module docstring).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss; all = every module\n"
+        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss,reasonloop; all = every module\n"
                "Default selection: gen,prefill,tools,agent. Execution order is always the fixed module order.\n"
                "Examples:\n  run-bench.cmd --tests sqli,xss\n  run-bench.cmd --tests all --skip prefill\n"
                "  run-bench.cmd --tests hard --hard-guard\n  run-bench.cmd --list-tests\n  run-bench.cmd --list-models\n"
@@ -235,6 +235,8 @@ def build_parser():
     ap.add_argument("--juice-turns", type=int, default=40, help="juiceshop module: max model turns (default 40)")
     ap.add_argument("--selftest-juiceshop", action="store_true",
                     help="check the juiceshop private-address guard, scoring and board against a built-in stub server (no model, no Docker), then exit")
+    ap.add_argument("--selftest-reasonloop", action="store_true",
+                    help="check the reasonloop cases and scoring with a fake chat (no server), then exit")
     ap.add_argument("--selftest-viz", action="store_true", help="check the live-view renderers and the demo replay (no server), then exit")
     ap.add_argument("--selftest", action="store_true", help="run all self-tests including selection logic, then exit")
     ap.add_argument("--viz", choices=["auto", "on", "off"], default="auto",
@@ -301,7 +303,7 @@ def main():
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
-    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop:
+    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop or a.selftest_reasonloop:
         return _main(a)
     if hasattr(signal, "SIGBREAK"):         # CTRL_BREAK (the dashboard's stop request) takes the Ctrl+C cancel path
         try:
@@ -351,6 +353,13 @@ def _main(a):
     if a.selftest_juiceshop:
         scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
         sys.exit(juiceshop_test.selftest(scfg))
+    if a.selftest_reasonloop:
+        import reasonloop_test
+        _f = reasonloop_test.selftest()
+        print("FAIL" if _f else "PASS")
+        for _x in _f:
+            print("  FAIL " + _x)
+        sys.exit(1 if _f else 0)
     if a.demo_viz:
         rec = recorder.NullRecorder()
         if not a.no_record:

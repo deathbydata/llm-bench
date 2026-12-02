@@ -16,7 +16,7 @@ import recorder
 from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT
 
 CONTINUE_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
-SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss")
+SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
 SYSTEM_MAX = 20000
 _ID = re.compile(r"[A-Za-z0-9._-]+")
 # What this replayer can fork exactly (docs/contracts/fork.md); the dashboard reads it.  "fork_after_reask" is not built.

@@ -591,7 +591,10 @@ def selftest_rbudget():
                 p = subprocess.run([sys.executable, "-c", _RBUDGET_FP_SCRIPT, src_dir, g, str(v)], capture_output=True, text=True, encoding="utf-8", timeout=300)
                 outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
             chk(not any("error" in o for o in outs), f"fingerprint script: {[o.get('error') for o in outs]}")
-            chk(len(outs[0].get("modules") or {}) == len(bf.MODULES) and all(o.get("modules") == outs[0]["modules"] for o in outs[1:]),
+            base, cur = outs[0].get("modules") or {}, [o.get("modules") or {} for o in outs[1:]]
+            chk(len(base) == len(bf.MODULES) - 1 and all(m == cur[0] for m in cur)
+                and set(cur[0]) == set(base) | {"reasonloop"} and all(cur[0][m] == base[m] for m in base)
+                and len(cur[0]) == len(bf.MODULES),
                 f"every module fingerprint as at {_RBUDGET_BASE} with the global on, off and at 2048")
             chk(outs[0].get("config") and all(o.get("config") == outs[0]["config"] for o in outs[1:]),
                 f"the example entries' config_fp as at {_RBUDGET_BASE} with the global on, off and at 2048")

@@ -204,7 +204,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
 FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_general.py"],
             "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
             "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
-            "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"]}
+            "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"],
+            "reasonloop": ["reasonloop_test.py", "reasonloop_data.py"]}
 
 def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring.  They live
@@ -218,7 +219,7 @@ def _fp_objects(module):
             "hard": [h.test_hard, h.parse_args, h.history_tool_calls, h.chat, h.ELIDED, h.hard_digest, h.HARD_DIGEST_CHARS,
                      h.HARD_FORCE_TOKENS],
             "sast": [h.test_code, h.chat], "sqli": [h.test_code, h.chat], "xss": [h.test_code, h.chat], "scan": [], "scanplus": [],
-            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat]}[module]
+            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": []}[module]
 
 def module_fp(module, cfg, guard=False, no_canary=None):
     """Fingerprint of one test module's content and scoring; editing a test changes only that module's value."""
