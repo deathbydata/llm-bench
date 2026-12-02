@@ -313,7 +313,8 @@
   B.queuePanels = build;
   function view() {
     const qp = build({ fill: (args, label) => {
-      try { sessionStorage.setItem('launchCmd', toCmd(args)); sessionStorage.setItem('launchFrom', label || ''); } catch (e) { /* ignore */ }
+      const noConsent = args.filter((a) => String(a).split('=')[0] !== '--allow-remote');      // the Launch page asks for the hosted-endpoint tick anew
+      try { sessionStorage.setItem('launchCmd', toCmd(noConsent)); sessionStorage.setItem('launchFrom', label || ''); } catch (e) { /* ignore */ }
       go('launch');
     } });
     return h('div', {}, qp.queuePanel, qp.finished);

@@ -21,7 +21,7 @@ The header shows the run's start time, and its end time once it has ended (local
 
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
-- A system-prompt strip per turn, with a fork editor ("Fork from turn N").
+- A system-prompt strip per turn, with a fork editor ("Fork from turn N"). A fork of a run on a public hosted endpoint sends prompts to that host: tick its confirmation for each fork (see [From the dashboard](models-and-profiles.md#from-the-dashboard)).
 - A RUN CONTROLS strip with Hold run / Release, End test and Force end.
 
 What these do is in [Run control](run-control.md).
@@ -113,6 +113,6 @@ Off by default: without `--control` the page is read-only ("restart with --contr
 - Stop sends CTRL_BREAK (the run cancels like Ctrl+C and saves finished rows), and after 15 s the process tree is killed by PID parentage.
 - Console output is tailed on the page; History lists every call, including ones made from the terminal (`results/calls.jsonl`, written by `bench_fit.py` itself; console text in `results/calls/<id>.log`).
 - `--bench-config FILE` chooses the models config the launched runs use (not settable from the browser).
-- Hosted-endpoint models can be launched too; see [From the dashboard](models-and-profiles.md#from-the-dashboard).
+- Hosted-endpoint models can be launched too; see [From the dashboard](models-and-profiles.md#from-the-dashboard). A public endpoint needs the confirmation ticked for each launch and each fork; it is never carried over: History shows commands without `--allow-remote`, "run again" on a hosted run only fills the command (box unticked), and a queued hosted run cannot be duplicated.
 
 Safety checks: loopback bind and Host check; a random startup token (only from `GET /api/control/info`) in `X-Bench-Token`; JSON content type; a matching Origin if one is sent; no CORS headers; arguments are checked against an allow-list of flags and by bench_fit's own parser, model/test names must exist, sampling values must be in range; the child is started from an argv list (never a shell) with `--viz on --color never --no-keys`; refused while another call or port 8090 is busy.

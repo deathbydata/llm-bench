@@ -42,6 +42,8 @@ Operations (thread-safe; each returns the queue state dict or raises ValueError;
   added_by="user"), clear_finished(), pause(), resume(), cancel_running(), set_settings(req), reset().
   req fields for add: args (required), note, time_limit_min, min_free_ram_gb, added_by; edit: the same without added_by.
   move `to`: "top", "bottom", "up", "down" or an index among the waiting items.  edit/remove/move: waiting items only.
+  duplicate copies args without --allow-remote (a hosted endpoint's consent is for one launch), so validate refuses a copy
+  of a hosted run.
   cancel_running() during the wait before a load-failure retry records that item cancelled.
   extend_running(id, add_min, reason, ext_id) adds minutes to the running item's time limit (capped at 1440) and records
   {id: ext_id, min, reason, t} in its limit_extensions; the same ext_id twice extends once.  running_item() -> a copy
@@ -74,6 +76,7 @@ EDIT_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb"))
 ITEM_KEYS = ("id", "added_by", "added_t", "args", "note", "time_limit_min", "min_free_ram_gb", "state", "reason", "error",
              "attempts", "call_id", "pid", "proc_created", "argv", "started_t", "ended_t", "limit_extensions")
 NOTE_MAX = 500
+CONSENT_FLAG = "--allow-remote"      # one launch's consent to a hosted endpoint: never copied by duplicate()
 EXT_MAX = 200                # limit_extensions entries kept on one item
 PRECHECK_RETRY_S = 15
 BENCH_PORT = 8090
@@ -606,11 +609,20 @@ class RunQueue:
         return self._edit(fn)
 
     def duplicate(self, item_id, front=False, added_by="user"):
+        """A copy never carries the hosted-endpoint consent (--allow-remote): it is dropped, so validate refuses a copy of a
+        hosted run (the user launches it again and ticks the confirmation for that launch)."""
         with self._lock:
             src = _need(self._data, item_id)
-            req = {"args": list(src["args"]), "note": src.get("note") or "", "time_limit_min": src["time_limit_min"],
+            args = [a for a in src["args"] if not (isinstance(a, str) and a.split("=", 1)[0] == CONSENT_FLAG)]
+            req = {"args": args, "note": src.get("note") or "", "time_limit_min": src["time_limit_min"],
                    "min_free_ram_gb": src.get("min_free_ram_gb"), "added_by": added_by}
-        f = self._fields(req, ADD_FIELDS)
+        try:
+            f = self._fields(req, ADD_FIELDS)
+        except ValueError as e:
+            if len(args) == len(src["args"]):
+                raise
+            raise ValueError(f"{e}  A copy does not carry the consent for a hosted endpoint ({CONSENT_FLAG}): launch the run "
+                             "again from the Launch page and tick the confirmation.") from None
 
         def fn(d):
             it = self._new_item(d, f)
@@ -1054,6 +1066,8 @@ def selftest():
         def val(s, args):
             if s.reject or "--bad" in args:
                 raise ValueError("rejected by validate")
+            if "hosted" in args and "--allow-remote" not in args:       # stands in for the dashboard's consent rule
+                raise ValueError("hosted endpoint: needs --allow-remote")
 
         def pre(s, item):
             s.seen_ram.append(item["min_free_ram_gb"])
@@ -1220,6 +1234,26 @@ def selftest():
         dup = e.q.duplicate(a)["added"]
         chk(e.st(dup)["state"] == "waiting" and e.st(dup)["args"] == ["--model", "m1"] and e.st(dup)["attempts"] == 0
             and dup != a, "duplicate a finished item as a new waiting one")
+        # a hosted run's consent is never copied: the copy is refused (validate wants the flag), nothing is added
+        hz = e.q.add({"args": ["--model", "hosted", "--allow-remote"]})["added"]
+        n_items = len(e.q.state()["items"])
+        try:
+            e.q.duplicate(hz)
+            herr = ""
+        except ValueError as ex:
+            herr = str(ex)
+        chk("needs --allow-remote" in herr and "Launch page" in herr and len(e.q.state()["items"]) == n_items
+            and not [i for i in e.q.state()["items"] if i["id"] != hz and "--allow-remote" in i["args"]],
+            f"duplicate of a hosted item drops --allow-remote and is refused: {herr!r}")
+        e.q.remove(hz)
+        # with a validator that would accept it, the copy still carries no consent
+        e.q._validate = lambda args: None
+        hz = e.q.add({"args": ["--model", "hosted", "--allow-remote"]})["added"]
+        hd = e.q.duplicate(hz)["added"]
+        chk(e.st(hd)["args"] == ["--model", "hosted"], f"duplicate never copies --allow-remote: {e.st(hd)['args']}")
+        e.q._validate = e.val
+        e.q.remove(hz)
+        e.q.remove(hd)
         e.q.remove(x3)
         chk(e.st(x3) is None, "remove a waiting item")
         e.q.clear_finished()

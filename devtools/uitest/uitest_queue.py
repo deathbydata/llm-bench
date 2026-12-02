@@ -154,6 +154,33 @@ def main():
         ok("--allow-remote" not in ev(CMD + ".value") and not vis(), f"launch: changing the model unticks the confirmation: {ev(CMD + '.value')}")
         setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
         ok(not vis(), "launch: loopback remote model shows no confirmation")
+        # Launch history: a hosted run's consent is never re-used: "run again" loads it without --allow-remote, box unticked, nothing starts
+        r = post("/api/control/launch", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"]})
+        ok(r.get("id") and "--allow-remote" in r.get("argv", []), f"history: a hosted run launched with consent: {r}")
+        t0 = time.time()
+        while time.time() - t0 < 20 and not any(c.get("id") == r.get("id") for c in get("/api/calls")["calls"]):     # the child logs its own start
+            time.sleep(0.3)
+        post("/api/control/stop", {})
+        t0 = time.time()
+        while time.time() - t0 < 20 and any(c.get("status") == "running" for c in get("/api/calls")["calls"]):
+            time.sleep(0.3)
+        n_calls = len(get("/api/calls")["calls"])
+        ok(goto(base + "/#tab=launch", launch_ready), "launch: loads with a hosted run in the history")
+        HR = "[...document.querySelectorAll('.histrow')].find((r) => r.innerText.includes('pubr'))"
+        ok(until("!!" + HR) and "--allow-remote" not in ev(HR + ".querySelector('code').textContent"),
+           f"history: the hosted run's command is shown without --allow-remote: {ev('(' + HR + ' || {}).innerText')!r} | {ev('(document.querySelector(\".hist\") || {}).innerText')!r:.300}")
+        click(BTN("run again", HR)); time.sleep(1.0)
+        cv = ev(CMD + ".value")
+        ok("pubr" in cv and "--allow-remote" not in cv and vis() and ev("document.querySelector('#allowremote').checked") is False
+           and len(get("/api/calls")["calls"]) == n_calls and "tick the confirmation" in text(),
+           f"history: run again on a hosted run fills the command with an unticked box and starts nothing: {cv!r} calls {len(get('/api/calls')['calls'])}/{n_calls}")
+        click("document.querySelector('#allowremote')")
+        ticked = ev(CMD + ".value")
+        goto(base + "/#tab=launch", launch_ready)
+        ok("--allow-remote" in ticked and "pubr" in ev(CMD + ".value") and "--allow-remote" not in ev(CMD + ".value")
+           and ev("document.querySelector('#allowremote').checked") is False,
+           f"launch: a reload never restores the consent from the saved draft: {ticked!r} -> {ev(CMD + '.value')!r}")
+        setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
 
         # ---------------- Tune and Configurations
         ok(goto(base + "/#tab=tune", "document.querySelectorAll('select option').length > 1"), "tune: loads")

@@ -7,15 +7,17 @@
   const FLAGLESS = new Set(['--no-keys']);
 
   const { ctl } = B, { cmdArgs, toCmd } = ctl;
+  const isConsent = (a) => String(a).split('=')[0] === '--allow-remote';      // one launch's consent: never carried into another
   function cleanArgv(argv) {
     const out = [];
     for (let i = 0; i < argv.length; i++) {
       if (HIDDEN.has(argv[i])) { i++; continue; }
-      if (FLAGLESS.has(argv[i])) continue;
+      if (FLAGLESS.has(argv[i]) || isConsent(argv[i])) continue;
       out.push(argv[i]);
     }
     return out;
   }
+  const noConsent = (line) => { const a = cmdArgs(line || ''); return a.some(isConsent) ? toCmd(a.filter((x) => !isConsent(x))) : line; };
   const dur = (s) => (typeof s === 'number' ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : '-');
 
   // the draft (request text, command, skip box) outlives the page: module state for tab switches, sessionStorage for a reload
@@ -202,11 +204,15 @@
     stop.addEventListener('click', async () => { const r = await api('/api/control/stop', {}); msg.textContent = r.j.message || r.j.error || ''; });
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
 
+    function loadRow(r, again) {      // a hosted-endpoint run is never run again on its old consent: it is loaded, and the box is ticked anew
+      box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus();
+      if (again) msg.textContent = 'This run sent its prompts to a hosted endpoint: review the command and tick the confirmation to run it again.';
+    }
     function paintHistory() {
       const q = filter.value.toLowerCase();
       const rows = calls.map((c) => {
-        const args = cleanArgv(c.start.argv || []), text = c.start.text || '';
-        return { c, args, text, tune: c.kind === 'tune', line: toCmd(c.kind === 'tune' ? ['--tune'].concat(args) : args) };      // a tune is not a benchmark call: it is never loaded into the command field or run again from here
+        const args = cleanArgv(c.start.argv || []), text = c.start.text || '', hosted = (c.start.argv || []).some(isConsent);
+        return { c, args, text, hosted, tune: c.kind === 'tune', line: toCmd(c.kind === 'tune' ? ['--tune'].concat(args) : args) };      // a tune is not a benchmark call: it is never loaded into the command field or run again from here
       }).filter((r) => !q || (r.text + ' ' + r.line + ' ' + r.c.status + ' ' + r.c.start.source).toLowerCase().includes(q));
       const s = q + '|' + rows.map((r) => r.c.id + r.c.status + (r.tune ? 't' : '')).join(',');
       if (s === sig) return; sig = s;
@@ -214,8 +220,8 @@
         h('div', { class: 'hmeta' }, fmtTime(new Date(r.c.start.t * 1000).toISOString().slice(0, 19)) + ' UTC', h('span', { class: 'badge ' + (r.c.status === 'ok' ? 'ok' : r.c.status === 'running' ? 'live' : r.c.status === 'error' ? 'err' : 'cancelled') }, r.c.status.toUpperCase()),
           h('span', { class: 'badge' }, r.c.start.source || 'cli'), r.tune ? h('span', { class: 'badge' }, 'TUNE') : null, dur(r.c.end && r.c.end.seconds)),
         r.text ? h('div', {}, r.text) : null, h('code', {}, r.line),
-        h('div', {}, r.tune ? [h('button', { class: 'link', type: 'button', on: { click: () => go('tune') } }, 'open Tune page'), ' '] : null, r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => { box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus(); } } }, 'load'), ' ',
-          r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => launch(r.args, r.text) } }, 'run again'), ' ',
+        h('div', {}, r.tune ? [h('button', { class: 'link', type: 'button', on: { click: () => go('tune') } }, 'open Tune page'), ' '] : null, r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => loadRow(r) } }, 'load'), ' ',
+          r.tune ? null : h('button', { class: 'link', type: 'button', on: { click: () => (r.hosted ? loadRow(r, true) : launch(r.args, r.text)) } }, 'run again'), ' ',
           r.c.has_output ? h('button', { class: 'link', type: 'button', on: { click: () => { cur = r.c.id; off = 0; con.textContent = ''; conTitle.textContent = 'console  ' + cur; tick(); } } }, 'console') : null)))
         : [h('div', { class: 'dim' }, 'no calls yet')]));
     }
@@ -253,6 +259,7 @@
     const d0 = loadDraft();
     if (d0) { box.value = d0.box || ''; cmd.value = d0.cmd || ''; skipBox.checked = !!d0.skip; }
     if (pre) cmd.value = pre;      // sent from the Query builder
+    cmd.value = noConsent(cmd.value);      // a saved draft or a hand-off never brings the hosted-endpoint consent: tick it again
     let fromId = S.tab === 'launch' ? S.rerun : '';      // #tab=launch&rerun=<run id>: fill the command that repeats that run
     function setFrom(label) {
       fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
