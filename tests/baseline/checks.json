@@ -68,7 +68,77 @@
     "runs": 1
    },
    "engine_fork.py:selftest_fork": {
-    "checks": 58,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_agent": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_at1": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_cli": {
+    "checks": 10,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_diverged": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_endtest": {
+    "checks": 3,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_hard": {
+    "checks": 11,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_old_normal": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_old_settings": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_oneshot": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_pieces": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_reasoning": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_settings": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_sqli": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_fork.py:selftest_fork_tools": {
+    "checks": 1,
     "failed": 0,
     "runs": 1
    },
