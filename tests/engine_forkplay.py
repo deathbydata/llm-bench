@@ -15,6 +15,12 @@ def selftest():
     def chk(c, m):
         if not c:
             fails.append(m)
+    from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT
+    chk(not hasattr(fp, "CONTINUE"), "CONTINUE is gone; no alias left")
+    chk(fp.CONTINUE_MODULES == ("agent", "hard", "scan", "scanplus", "juiceshop"), f"CONTINUE_MODULES: {fp.CONTINUE_MODULES}")
+    chk(fp.CONTINUE_DEFAULTS == {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
+        and fp.EMPTY_DEFAULTS == {"empty_retries": EMPTY_RETRIES_DEFAULT},
+        f"defaults from engine.state: {fp.CONTINUE_DEFAULTS} {fp.EMPTY_DEFAULTS}")
     d = tempfile.mkdtemp(prefix="forkplay-selftest-")
     try:
         os.makedirs(os.path.join(d, "forks"))

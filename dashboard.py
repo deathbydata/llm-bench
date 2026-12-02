@@ -2692,11 +2692,11 @@ class Control:
     def _fork_module(self, fid, rid):
         """The module of request rid in the recording <results>/live/<fid>.jsonl (how forkplay.load finds the fork point);
         ValueError when there is no such recording (a symlink is none, as in live_files) or request, or the request's module is
-        not one the fork player plays (forkplay.CONTINUE + SINGLE).  The answer is cached by (path, size, mtime, rid)."""
+        not one the fork player plays (forkplay.CONTINUE_MODULES + SINGLE).  The answer is cached by (path, size, mtime, rid)."""
         import stat
         try:
             import forkplay
-            playable = tuple(forkplay.CONTINUE) + tuple(forkplay.SINGLE)
+            playable = tuple(forkplay.CONTINUE_MODULES) + tuple(forkplay.SINGLE)
         except Exception:
             playable = ()           # no fork player: nothing can be forked
         path = os.path.join(self.results, "live", fid + ".jsonl")
@@ -5402,7 +5402,7 @@ def selftest_fork(ok):
             except ValueError as e:
                 return "refused: " + str(e)
         import forkplay
-        ok("cap" not in forkplay.CONTINUE + forkplay.SINGLE and "which cannot be forked" in fm("rcap") and fm("done") == "hard",
+        ok("cap" not in forkplay.CONTINUE_MODULES + forkplay.SINGLE and "which cannot be forked" in fm("rcap") and fm("done") == "hard",
            f"fork: a cap request is refused as the fork player does ({fm('rcap')} / {fm('done')})")
         lnk = os.path.join(live, "lnk.jsonl")
         try:

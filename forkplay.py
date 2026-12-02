@@ -13,8 +13,9 @@ retry's reply (then joined with its continuation pieces), never retried again.
 import copy, hashlib, json, os, re, sys
 
 import recorder
+from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT
 
-CONTINUE = ("agent", "hard", "scan", "scanplus", "juiceshop")
+CONTINUE_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
 SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss")
 SYSTEM_MAX = 20000
 _ID = re.compile(r"[A-Za-z0-9._-]+")
@@ -139,7 +140,7 @@ def load(path, rid, rec_id=None):
     p = Plan()
     p.rec_id = rec_id or os.path.basename(path)[:-len(".jsonl")]
     p.rid, p.module, p.label = rid, target.get("module"), target.get("label")
-    if p.module not in CONTINUE + SINGLE:
+    if p.module not in CONTINUE_MODULES + SINGLE:
         raise ForkError(f"request {rid} belongs to module {p.module!r}, which cannot be forked")
     att = lambda e: e.get("attempt") if type(e.get("attempt")) is int and e.get("attempt") >= 1 else 1     # missing = 1
     p.attempt = att(target)         # a module run more than once (a retry): the fork follows this attempt's requests only
@@ -156,7 +157,7 @@ def load(path, rid, rec_id=None):
     if any(e.get("ev") == "final_reask" and same(e) for e in evs[:at]):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
         raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
-    p.mode = "continue" if p.module in CONTINUE else "single"
+    p.mode = "continue" if p.module in CONTINUE_MODULES else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
     # Continuation (bench_fit._continue): each piece is its own recorded request ('<label> continue <n>', after a continue
     # {module, n} event) that the test never made.  Pieces are left out of the request list and joined into the reply of
@@ -279,10 +280,10 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
             "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
             "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin"),
             "empty_retries": (None, "settings.json empty_retries")}
-# run_settings records continue / continue_max only when not bench_fit.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
-CONTINUE_DEFAULTS = {"continue": True, "continue_max": 6}
-# run_settings records empty_retries only when not bench_fit.EMPTY_RETRIES_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.
-EMPTY_DEFAULTS = {"empty_retries": 2}
+# run_settings records continue / continue_max only when not engine.state.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
+CONTINUE_DEFAULTS = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
+# run_settings records empty_retries only when not engine.state.EMPTY_RETRIES_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.
+EMPTY_DEFAULTS = {"empty_retries": EMPTY_RETRIES_DEFAULT}
 # The thinking budget's keys (always recorded since the global budget): a.fork_rbudget, applied by bench_fit.rbudget_setup.
 RBUDGET_KEYS = ("reasoning_budget_global", "reasoning_budget", "reasoning_budget_source")
 # The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
