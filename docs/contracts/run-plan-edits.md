@@ -21,6 +21,7 @@ The same file, `results/live/<recording id>.cmd.jsonl`, same writer, same limits
 - In a `plan` event, `done` counts the entries that have ended. While a test is running, `modules[done]` is the test in progress and the pending entries are `modules[done+1:]`. Between tests nothing is in progress and the pending entries are `modules[done:]`.
 - A test is in progress from its `module_start` event to its `module_end`. The harness reads commands once between tests, before it picks the next one, so a command read there finds the next test still pending: `drop` and `reorder` of it are accepted, and `end_after` is refused `not in progress`. The next read is at that test's first request, after its `module_start`.
 - The commands name a module, so only the first pending entry of a module can be addressed. Later pending entries of the same module (a second queued retry) cannot be dropped or moved until the first has gone.
+- A module name that matches the test in progress always means the test in progress: `drop` and `reorder` of it are refused `in progress`, also when the same module has a pending entry (a `retry` of the running test queues its restart). That restart cannot be dropped or moved; it starts as soon as the attempt ends.
 - The harness reads the file by bytes (64 KB) and assumes nothing about the number of lines; the line limit is the dashboard's own.
 
 ## Meaning
