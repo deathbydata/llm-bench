@@ -217,3 +217,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,h6,h6-check,check,opus,152767,39,ok,"1 HIGH (queued restart droppable, result lost), 2 MEDIUM"
 2026-12-03,h6,h6-fix,build,opus,149603,53,ok,3 check findings fixed; 8 new checks
 2026-12-03,dashboard-q3,runs-test,page,sonnet,117216,29,ok,experimental page; resize-only columns
+2026-12-03,h9b,pr8-check,check,opus,92504,23,ok,"merge with fixes: 2 MEDIUM against brief, 1 test gap"
+2026-12-03,h9b,h9b-fix,build,opus,133725,44,ok,_RecStage class; explicit DONE/REDIRECT writes; 3 order checks; 22->7 ctor params
+2026-12-03,h9b,h9b-fixcheck,check,opus,85882,20,ok,MERGE; 2 breaks caught; trial merge total 6987
