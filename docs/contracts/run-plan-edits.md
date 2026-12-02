@@ -1,6 +1,6 @@
 # Contract: drop, reorder and "end after this test" in a live run
 
-Between the harness (`engine/request.py`, `engine/runner.py`) and the dashboard (Live monitor). Asked for by the user on 2026-12-02. Proposed by the harness session; **not built on either side yet**. It extends `retry-test.md`: everything there stays as it is, and this file only adds to it. Whoever changes a side edits this file.
+Between the harness (`engine/request.py`, `engine/runner.py`) and the dashboard (Live monitor). Asked for by the user on 2026-12-02. Proposed by the harness session. Both sides built: the dashboard first, the harness in unit H6 (`engine/request.py` run-edits block, `engine/runner.py`, the `--repeat` loop in `engine/cli.py`). It extends `retry-test.md`: everything there stays as it is, and this file only adds to it. Whoever changes a side edits this file.
 
 Rule for all of it: run-control code only. No file or function that feeds a test fingerprint changes; every `module_fp` and `config_fp` stays the same. A run that receives none of the new commands records and scores exactly as before, apart from one new event: the harness writes `plan {modules, done, reason: "start"}` (no `id`) at each test start, so `done` in the last `plan` event is always current. Readers keep counting `module_end` events after the last `plan` event for recordings made before this.
 
@@ -37,7 +37,7 @@ The same file, `results/live/<recording id>.cmd.jsonl`, same writer, same limits
   - While the mark is set, `add`, `goto`, `drop`, `reorder` and a `retry` of a finished test are refused. A `retry` of M itself is allowed: M starts again and the run ends after that attempt.
   - End test, Hold and Force end work as before and keep their priority. End test on M with the mark set gives "end this test now, then end the run".
 - **Runs started from a terminal** read the same file when they have a recording, so `end_after` is also the way to end such a run cleanly from the dashboard.
-- **`--repeat` runs:** `drop` and `reorder` reach only the repeat in progress, as in `retry-test.md`. `end_after` ends the whole run (the user's choice, 2026-12-02): when its mark takes effect, no further repeat starts. The repeats that never started write no row and no recording.
+- **`--repeat` runs:** `drop` and `reorder` reach only the repeat in progress, as in `retry-test.md`. `end_after` ends the whole run (the user's choice, 2026-12-02): when its mark takes effect, nothing more of that `bench_fit.py` invocation starts: no further repeat, and no further model or context size of the repeat in progress (the loop nests models and context sizes inside each repeat). The harness prints one line saying so. The runs that never started write no row and no recording.
 - Fork runs refuse every command; tune runs never read the file. Unchanged.
 
 ## Refusals (`problem` events, `kind: "cmd_refused"`), added to the table in `retry-test.md`
@@ -50,12 +50,12 @@ The same file, `results/live/<recording id>.cmd.jsonl`, same writer, same limits
 | `in progress` | `drop` or `reorder` of the test in progress, or `reorder` with `before` naming it |
 | `not pending` | `drop` or `reorder` of a test that is not pending |
 | `before is not pending` | `reorder` whose `before` names a test that is not pending, or M itself |
-| `not in progress` | `end_after` naming a test that is not the one in progress (it ended while the command was on its way; the dashboard sends again) |
+| `not in progress` | `end_after` naming a test that is not the one in progress (it ended while the command was on its way; the dashboard sends again), or `end_after` with `cancel: true` naming another test than the marked one |
 | `already ending after this test` | a second `end_after` while the mark is set |
 | `not ending after this test` | `end_after` with `cancel: true` while no mark is set |
 | `run ending after this test` | `add`, `goto`, `drop`, `reorder`, or `retry` of a finished test, while the mark is set |
 
-The checks of `retry-test.md` come first and are unchanged (malformed line, `fork replay`, `run finishing`, `unknown module`).
+The checks of `retry-test.md` come first and are unchanged (malformed line, `fork replay`, `run finishing`, `unknown module`, `needs a target`); then `missing before`, `before must be a module or null` and `cancel must be true or false`; then, while the mark is set, `run ending after this test` (before `in progress` or `not pending`); then the rest. A `retry` of a test that has not started is still `not run yet` while the mark is set. Commands read after the mark took effect are refused `run finishing` at run end.
 
 ## Acknowledgement (recorder events, each with the command's `id`)
 

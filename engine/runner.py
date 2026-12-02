@@ -309,8 +309,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         for m in tests:
             if status[m] == "not run":
                 status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
-        if {"skipped by user", "force-ended by user"} & set(status.values()):    # keep skipped and force-ended modules out of the result tables
-            row["tests"] = ",".join(m for m in tests if status[m] not in ("skipped by user", "force-ended by user")) or "none"
+        if {"skipped by user", "force-ended by user", "dropped by user"} & set(status.values()):    # keep skipped, force-ended and dropped modules out of the result tables
+            row["tests"] = ",".join(m for m in tests if status[m] not in ("skipped by user", "force-ended by user", "dropped by user")) or "none"
         _cmd_row_end(row, status, tests)    # run edits: modules a command added stay in the tests string
 
 def module_plan(name, cfg):

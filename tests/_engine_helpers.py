@@ -38,12 +38,14 @@ def _rbudget_restore(saved):
 
 def _logfix_strip(old, new):
     """Self-tests comparing a recording with one an earlier develop made: (old, new) without what the recording-events
-    contract added to new (compact and forced_final events, per-finding score events, no_answer problems), and in both the
+    contract added to new (compact and forced_final events, per-finding score events, no_answer problems) and what
+    run-plan-edits.md added (the plan event with reason "start" and no id at each test start), and in both the
     labels of the requests that are forced finals in new (with their continuation pieces and re-asks) set to None."""
     ids = {e.get("id") for e in new if e.get("ev") == "request" and re.search(r"(^| )final( |$)", str(e.get("label") or ""))}
     def added(e):
         ev = e.get("ev")
         return (ev in ("compact", "forced_final") or ev == "problem" and e.get("kind") == "no_answer"
+                or ev == "plan" and e.get("reason") == "start" and "id" not in e
                 or ev == "score" and e.get("module") in ("scan", "scanplus", "juiceshop", "agent", "prefill") and e.get("label") != e.get("module"))
     lab = lambda e: dict(e, label=None) if e.get("ev") == "request" and e.get("id") in ids else e
     return [lab(e) for e in old], [lab(e) for e in new if not added(e)]

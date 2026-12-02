@@ -1342,7 +1342,12 @@ def _kill_check():
 # A module End test cannot end (cap) leaves at its next request by the skip path (_CmdStop: no result).  Every command is
 # acknowledged by an event carrying its id (test_retry, test_goto, test_added; problem cmd_refused) and every accepted one
 # by a plan event.  Hold and Force end keep their priority.  Only with a recording, never in a fork run.
-CMD_OPS = ("retry", "goto", "add")
+# docs/contracts/run-plan-edits.md adds: drop M (its first pending entry leaves the plan; never started: 'dropped by user',
+# out of the row's tests), reorder M before N (or to the end, before null), end_after M (a mark on the run while M, the
+# test in progress, runs: when M's attempt ends without a retry restarting it, every pending entry is dropped, the run
+# finishes the normal way and state.END_AFTER stops the --repeat loop; cancel: true removes it).  Acknowledged by
+# test_dropped, test_moved, end_after.  And a plan event (reason "start", no id) at every test start.
+CMD_OPS = ("retry", "goto", "add", "drop", "reorder", "end_after")
 CMD_FIELDS = ("id", "t", "by", "op", "module")
 CMD_SIDECARS = {"hard": ("_hard.json", "_hard.txt", "_hard_r*.json", "_hard_r*.txt"), "scanplus": ("_scanplus.txt",),
                 "juiceshop": ("_juiceshop.txt",)}      # a module's own files, renamed <name>.attempt<N><ext> before its next attempt
@@ -1353,7 +1358,8 @@ def _cmd_reset():
     CMD.clear()
     CMD.update(on=False, pos=0, plan=[], done=0, cur=None, fns={}, started={}, secs={}, tstart={}, last_end={}, keys={},
                log={}, ending=None, row=None, status=None, fp=None, edits=[], added=[], t0=None, hsnap=None, st0=None,
-               k0=set(), store_att={}, errs=None, e0=0, errs_of={}, st_end={}, tot={}, seen=-1, big=False)
+               k0=set(), store_att={}, errs=None, e0=0, errs_of={}, st_end={}, tot={}, seen=-1, big=False, mark=None)
+    state.END_AFTER = False         # set by _cmd_end_after; read by the --repeat loop in _main after run_one
 
 _cmd_reset()
 
@@ -1495,10 +1501,19 @@ def _cmd_apply(d, final=False):
         return refuse("unknown module")
     if m == "juiceshop" and op in ("add", "goto") and not state.JUICE_TARGET:
         return refuse("needs a target")
-    plan, done, cur, end = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"]
+    if op == "reorder" and "before" not in d:
+        return refuse("missing before")
+    bef, cancel = d.get("before"), d.get("cancel", False)
+    if op == "reorder" and bef is not None and not isinstance(bef, str):
+        return refuse("before must be a module or null")
+    if op == "end_after" and not isinstance(cancel, bool):
+        return refuse("cancel must be true or false")
+    plan, done, cur, end, mark = CMD["plan"], CMD["done"], CMD["cur"], CMD["ending"], CMD["mark"]
     i0 = done + (1 if cur is not None else 0)       # the first pending entry
     pending = plan[i0:]
     nxt = CMD["started"].get(m, 0) + 1
+    if mark is not None and (op in ("add", "goto", "drop", "reorder") or (op == "retry" and m != cur and m in plan[:done])):
+        return refuse("run ending after this test")
     if op == "retry":
         if m == cur:
             if end and end["op"] == "retry":
@@ -1522,17 +1537,73 @@ def _cmd_apply(d, final=False):
         if cur is not None and end is None:
             CMD["ending"] = {"op": "goto", "id": cid, "module": cur}
         state.REC.ev("test_goto", id=cid, module=m, attempt=nxt, prev_s=CMD["secs"].get(m))
-    else:
+    elif op == "add":
         if m in pending:
             return refuse("already pending")
         plan.append(m)
         state.REC.ev("test_added", id=cid, module=m)
-    CMD["edits"].append({"t": d.get("t"), "op": op, "module": m, "id": cid, "by": d.get("by")})
+    elif op == "drop":
+        if m == cur:
+            return refuse("in progress")
+        if m not in pending:
+            return refuse("not pending")
+        _cmd_unplan(i0 + pending.index(m))
+        state.REC.ev("test_dropped", id=cid, module=m)
+    elif op == "reorder":
+        if m == cur or (bef is not None and bef == cur):
+            return refuse("in progress")
+        if m not in pending:
+            return refuse("not pending")
+        if bef is not None and (bef == m or bef not in pending):
+            return refuse("before is not pending")
+        del plan[i0 + pending.index(m)]
+        plan.insert(len(plan) if bef is None else i0 + plan[i0:].index(bef), m)
+        state.REC.ev("test_moved", id=cid, module=m, before=bef)
+    elif cancel:
+        if mark is None:
+            return refuse("not ending after this test")
+        if m != mark["module"]:
+            return refuse("not in progress")
+        CMD["mark"] = None
+        state.REC.ev("end_after", id=cid, module=m, on=False)
+    else:
+        if mark is not None:
+            return refuse("already ending after this test")
+        if m != cur:
+            return refuse("not in progress")
+        CMD["mark"] = {"id": cid, "module": m}
+        state.REC.ev("end_after", id=cid, module=m, on=True)
+    ed = {"t": d.get("t"), "op": op, "module": m, "id": cid, "by": d.get("by")}
+    if op == "reorder":
+        ed["before"] = bef
+    if op == "end_after" and cancel:
+        ed["cancel"] = True
+    CMD["edits"].append(ed)
     row = CMD["row"]
     if row is not None:
         row["run_edits"], row["run_edited"] = CMD["edits"], True
-        _cmd_include(m)
+        if op in ("retry", "goto", "add"):
+            _cmd_include(m)
     state.REC.ev("plan", modules=list(plan), done=done, reason=op, id=cid)
+
+def _cmd_unplan(i):
+    """Plan entry i leaves the plan (drop, end_after); returns its module.  A module that never started in this run and
+    has no other entry left becomes 'dropped by user' (no fields; left out of the row's tests at run end)."""
+    m = CMD["plan"].pop(i)
+    if not CMD["started"].get(m) and m not in CMD["plan"] and CMD["status"] is not None:
+        CMD["status"][m] = "dropped by user"
+    return m
+
+def _cmd_end_after():
+    """_cmd_next, between tests: the end_after mark takes effect (its module's attempt ended, no retry restarting it).
+    Every pending entry dropped (test_dropped why end_after each), a plan event holding what ran, no command read after
+    it (they are refused 'run finishing' at run end), and state.END_AFTER set for the --repeat loop."""
+    mk, CMD["mark"] = CMD["mark"], None
+    while len(CMD["plan"]) > CMD["done"]:
+        state.REC.ev("test_dropped", id=mk["id"], module=_cmd_unplan(CMD["done"]), why="end_after")
+    state.REC.ev("plan", modules=list(CMD["plan"]), done=CMD["done"], reason="end_after", id=mk["id"])
+    CMD["on"] = False
+    state.END_AFTER = True
 
 def _cmd_include(m):
     """A module now in the plan: in the row's tests and module_status ('not run'), with its fingerprint."""
@@ -1542,7 +1613,7 @@ def _cmd_include(m):
         row["tests"] = ",".join(ts + [m])
         if m not in CMD["added"]:
             CMD["added"].append(m)
-    if status is not None and m not in status:
+    if status is not None and (m not in status or status[m] == "dropped by user"):
         status[m] = "not run"
     fps = row.get("module_fps")
     if isinstance(fps, dict) and m not in fps and CMD["fp"] is not None:
@@ -1563,6 +1634,9 @@ def _cmd_begin(steps, table, row, status, fp, errs=None):
 def _cmd_next():
     """run_modules, between modules: the commands so far, then (module, function, attempt) to run next; None = done."""
     CMD["cur"] = None
+    mk = CMD["mark"]
+    if mk is not None and CMD["last_end"].get(mk["module"]) != "retry":
+        _cmd_end_after()            # end_after: its module has ended; nothing more runs, nothing more is read
     _cmd_poll()
     if CMD["done"] >= len(CMD["plan"]):
         CMD["on"] = False           # the run is finishing: later commands are refused (_cmd_finish)
@@ -1570,6 +1644,8 @@ def _cmd_next():
     m = CMD["plan"][CMD["done"]]
     CMD["cur"] = m
     att = CMD["started"][m] = CMD["started"].get(m, 0) + 1
+    if CMD["on"] and state.FORK is None:        # a recording, not a fork: modules[done] is the test starting
+        state.REC.ev("plan", modules=list(CMD["plan"]), done=CMD["done"], reason="start")
     return m, CMD["fns"][m], att
 
 def _cmd_log(m, n, ended, row):
@@ -1685,7 +1761,7 @@ def _cmd_row_end(row, status, tests):
     for m in extra:
         if status.get(m) == "not run":
             status[m] = "error: not run" + (f" ({row['error'][:120]})" if row.get("error") else "")
-    row["tests"] = ",".join(m for m in list(tests) + extra if status.get(m) not in ("skipped by user", "force-ended by user")) or "none"
+    row["tests"] = ",".join(m for m in list(tests) + extra if status.get(m) not in ("skipped by user", "force-ended by user", "dropped by user")) or "none"
 
 def _cmd_sast_attempts(path, name, ctx):
     """After the run's sast json (path) is written: the sets of earlier attempts, in <name>.attempt<N>.json beside it."""
