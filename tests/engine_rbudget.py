@@ -8,7 +8,7 @@ import recorder
 import scenario_hard
 import sys
 import urllib
-from _engine_helpers import old_tree, _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import, main_setup_parents
 
 _RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
 _RBUDGET_FP_SCRIPT = '''import json, os, sys
@@ -568,7 +568,11 @@ def selftest_rbudget():
             f"c) a fork uses its parent's recorded budget and source whatever the entry's pin (or own 0) is today: {effs}")
         chk(old == ([100], [None], [100], [None], 0), f"c) a fork of a parent without the keys: max_tokens the test's own, no reasoning_budget_tokens: {old}")
         chk(state.RBUDGET_FORK is None, "rbudget_setup without a parent clears the fork's budget")
-        chk('rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)' in inspect.getsource(bf._main),
+        rb_parent = {"reasoning_budget_global": True, "reasoning_budget": 4096, "reasoning_budget_source": "global"}
+        got_rb = main_setup_parents(fork_rbudget=rb_parent)
+        recorded_none = main_setup_parents()
+        no_fork = main_setup_parents(fork=False)
+        chk(got_rb["rbudget"] is rb_parent and recorded_none["rbudget"] == {} and no_fork["rbudget"] is None,
             "main: a fork without recorded keys passes {}")
         state.RBUDGET_GLOBAL, state.RBUDGET = False, bf.RBUDGET_DEFAULT
         # 7) config_fp: no key, no change (in process: on, off, another value, a pin; and the fingerprints against _RBUDGET_BASE)

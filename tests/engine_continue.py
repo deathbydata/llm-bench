@@ -1,6 +1,6 @@
 """Engine self-tests: continuation of a reply cut at max_tokens (moved from bench_fit.py)."""
 import _engine
-from _engine_helpers import old_tree, _overlay_deliberate
+from _engine_helpers import old_tree, _overlay_deliberate, main_setup_parents
 from _engine import bf, state
 import inspect
 import json
@@ -315,7 +315,9 @@ def selftest_continue():
             g4 = [bf.continue_setup(False, sp, parent={"continue": True, "continue_max": x}) for x in ("6", 99, True, -1, 12)]
             g2 = bf.continue_setup(False, sp, parent=fb.fork_continue)
             g3 = bf.continue_setup(True, sp, parent=None)
-        chk(g1 == (False, 2) and g2 == (False, 3) and g3 == (False, 2) and g4 == [(True, 2)] * 4 + [(True, 12)] and 'parent=getattr(a, "fork_continue", None)' in inspect.getsource(bf._main),
+        fc_parent = {"continue": False, "continue_max": 3}
+        wired = main_setup_parents(fork_continue=fc_parent)
+        chk(g1 == (False, 2) and g2 == (False, 3) and g3 == (False, 2) and g4 == [(True, 2)] * 4 + [(True, 12)] and wired["continue"] is fc_parent,
             f"continue_setup: a fork's parent values beat settings.json and --no-continue: {g1} {g2} {g3}")
         chk(bf.SETTINGS_PATH == os.path.join(bf.HERE, "settings.json") and bf.SETTINGS_MAX_BYTES == 65536 and (bf.CONTINUE_DEFAULT, bf.CONTINUE_MAX_DEFAULT, bf.CONTINUE_MAX_LIMIT) == (True, 6, 12),
             "settings.json in the repo root, 64 KB, defaults on and 6, limit 12")
