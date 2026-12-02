@@ -267,7 +267,9 @@ def selftest_endtest():
             f"tools ended after case 4: scored over cases 1-4 ({len(sent)} sent, {status}, {row})")
         me = events(jl, ("module_end",))
         chk(len(me) == 1 and isinstance(row.get("tools_s"), float) and row["tools_s"] == me[0]["seconds"], f"tools_s equals module_end seconds: {row.get('tools_s')} {me}")
-        chk({"gen_s", "prefill_s", "tools_s"} <= set(bf.HIST_COLS) and bf.HIST_COLS[-3:] == ["gen_s", "prefill_s", "tools_s"], "history.csv has gen_s, prefill_s, tools_s at the end")
+        i = bf.HIST_COLS.index("gen_s")
+        chk({"gen_s", "prefill_s", "tools_s"} <= set(bf.HIST_COLS) and bf.HIST_COLS[i:i + 3] == ["gen_s", "prefill_s", "tools_s"]
+            and bf.HIST_COLS[i + 3:i + 4] == ["reasonloop_score"], "history.csv keeps gen_s, prefill_s, tools_s together, then reasonloop")
         chk(len(ev) == 1 and ev[0]["mode"] == "skip_rest" and ev[0]["module"] == "tools" and ev[0]["request_n"] == 5
             and ev[0]["label"] == "tools 5" and len(sk) == 6 and [e["rid"] for e in sk] == [q["id"] for q in rq[4:]],
             f"tools: one end_test (skip_rest) and six skipped events: {ev} {sk}")
