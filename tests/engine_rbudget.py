@@ -424,10 +424,37 @@ def selftest_rbudget():
         bf._http_once, bf.KEYS.module = stub, "hard"
         state.RBUDGET_GLOBAL, state.RBUDGET_CTX = False, 32768
         state.RBUDGET_ADD = bf.budget_add(cfg, e_has)
-        # 5) row fields, HIST_COLS, run_settings
-        src = inspect.getsource(bf.run_one)
-        chk({"reasoning_budget", "reasoning_budget_source"} <= set(bf.HIST_COLS) and "if not remote:" in src
-            and "row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)" in src and "launch_args(cfg, mcfg, ctx)" in src,
+        # 5) row fields, HIST_COLS, run_settings: a local and a remote run through run_one (server and the module table stubbed, no port)
+        g = _engine.bf_globals()
+        sk = ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server", "wait_ready", "stop_server", "_module_table")
+        g0 = {k: g[k] for k in sk}
+        snap = (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+                state.RBUDGET_GLOBAL, state.RBUDGET, state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.RBUDGET_FORK,
+                state.REMOTE, state.REC, state.FORK, bf.KEYS.module)
+        open(e_has["path"], "a").close()
+        class _P:
+            def poll(self):
+                return None
+        def table_of(cfg_, ctx, guard, stamp_, name, rep, store):
+            return {m: (lambda: {}) for m in bf.MODULES}
+        want_args, want_b = bf.launch_args(cfg, e_has, 4096), bf.effective_budget(cfg, e_has)
+        g.update(port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                 top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                 wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None, _module_table=table_of, RECORD=True)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                lrow = bf.run_one(cfg, "localm", e_has, 4096, "20260101-000012", ["tools"], 1)
+                rrow = bf.run_one(cfg, "remotem", e_rem, 4096, "20260101-000013", ["tools"], 1)
+            with open(os.path.join(d, lrow["live_file"]), encoding="utf-8") as f:
+                lrs = json.loads(f.readline())
+        finally:
+            g.update(g0)
+            (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+             state.RBUDGET_GLOBAL, state.RBUDGET, state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.RBUDGET_FORK,
+             state.REMOTE, state.REC, state.FORK, bf.KEYS.module) = snap
+        chk(lrow.get("reasoning_budget") == want_b[0] and lrow.get("reasoning_budget_source") == want_b[1]
+            and "reasoning_budget" not in rrow and "reasoning_budget_source" not in rrow
+            and lrs.get("server_args") == want_args and {"reasoning_budget", "reasoning_budget_source"} <= set(bf.HIST_COLS),
             "run_one: the row fields for a local model only; HIST_COLS; run_start.server_args = launch_args")
         state.RBUDGET_RUN = {"reasoning_budget_global": True, "reasoning_budget": 8192, "reasoning_budget_source": "global"}
         st = bf.run_settings(False, 1)

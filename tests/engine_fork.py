@@ -1,7 +1,6 @@
 """Engine self-tests: fork a run from its recording (moved from bench_fit.py)."""
 import _engine
 from _engine import bf, state
-import inspect
 import json
 import os
 import recorder
@@ -198,8 +197,45 @@ def selftest_fork():
         chk(fev[0]["ev"] == "run_start" and fm.get("request_n") == 4 and fm.get("live_from_request") == 4
             and fm.get("parent_system_sha256") == forkplay.sha256(psent[0]["messages"][0]["content"]), f"hard fork: run_start carries the fork metadata: {fm}")
         chk(all(k in bf.HIST_COLS for k in row if k.startswith("fork")) and "fork_diverged" in bf.HIST_COLS, "fork fields in HIST_COLS")
-        src = inspect.getsource(bf.run_one)
-        chk("state.FORK.wrap(state.REC)" in src and '"fork": state.FORK.meta' in src and "state.FORK.row_fields()" in src, "run_one wraps the recorder, records fork metadata and row fields")
+        # the same fork (scenario 1's recording and row) driven through run_one: server and the module table stubbed, no port
+        g = _engine.bf_globals()
+        sk = ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server", "wait_ready", "stop_server", "_module_table")
+        g0 = {k: g[k] for k in sk}
+        snap = (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+                state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module)
+        mpath = os.path.join(d, "m-fork.gguf")
+        open(mpath, "w").close()
+        fcfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}, "prefill_fractions": [0.25]}
+        class _P:
+            def poll(self):
+                return None
+        def one():
+            bf.chat([{"role": "system", "content": "ORIG"}, {"role": "user", "content": "fork-probe"}], 32)
+            return {}
+        def table_of(cfg_, ctx, guard, stamp_, name, rep, store):
+            t = {m: (lambda: {}) for m in bf.MODULES}
+            t["gen"] = one
+            return t
+        plan = forkplay.load(os.path.join(live, "ph.jsonl"), reqs(events("ph"))[3]["id"], "ph")
+        state.FORK = forkplay.Fork(plan, EDITED)
+        g.update(port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                 top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                 wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None, _module_table=table_of, RECORD=True)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                frow = bf.run_one(fcfg, "m", {"path": mpath, "args": []}, 4096, "20260101-000011", ["gen"], 1)
+            with open(os.path.join(d, frow["live_file"]), encoding="utf-8") as f:
+                fevs = [json.loads(x) for x in f if x.strip()]
+        finally:
+            g.update(g0)
+            (state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+             state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module) = snap
+        rs0 = fevs[0]
+        sysm = [m.get("content") for e in fevs if e.get("ev") == "request" for m in (e.get("new_messages") or []) if m.get("role") == "system"]
+        fkeys = ("fork", "fork_of", "fork_rid", "fork_request_n", "fork_module", "fork_mode", "fork_system_sha256")
+        chk(rs0.get("ev") == "run_start" and rs0.get("fork") == fev[0].get("fork") and sysm == [EDITED]
+            and all(frow.get(k) == row.get(k) for k in fkeys),
+            "run_one wraps the recorder, records fork metadata and row fields")
         # 2) the same with --send-reasoning: live request 4 carries turns 1-3's reasoning exactly as the parent's did
         state.SEND_REASONING = True
         _p2, _s2, _e2, psent2 = run("phr", "hard")

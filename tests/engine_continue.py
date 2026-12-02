@@ -343,8 +343,32 @@ def selftest_continue():
         chk(row.get("continuations") == 0 and not any(k.endswith("_continuations") for k in row)
             and "continued replies" not in bf.report_md([dict(row, model="m", ctx=4096, tests="hard", error="")], []),
             f"nothing continued: continuations 0, no module field, no report line: {row}")
-        src = inspect.getsource(bf.run_one)
-        chk('"continue": bool(state.CONTINUE), "continuations": 0' in src and {"continue", "continuations"} <= set(bf.HIST_COLS),
+        # a whole run through run_one (server start and the module table stubbed: no port) that continues nothing
+        g = _engine.bf_globals()
+        sk = ("port_in_use", "vram_used_mib", "free_ram_gb", "total_ram_gb", "top_ram_procs", "vm_ram_mb", "start_server", "wait_ready", "stop_server", "_module_table")
+        g0 = {k: g[k] for k in sk}
+        snap = (bf.RESULTS, state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+                state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module)
+        mpath = os.path.join(d, "m-none.gguf")
+        open(mpath, "w").close()
+        ccfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}, "prefill_fractions": [0.25]}
+        class _P:
+            def poll(self):
+                return None
+        def table_of(cfg_, ctx, guard, stamp_, name, rep, store):
+            return {m: (lambda: {}) for m in bf.MODULES}
+        g.update(port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                 top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                 wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None, _module_table=table_of, RECORD=True)
+        bf.RESULTS = d
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                crow = bf.run_one(ccfg, "m", {"path": mpath, "args": []}, 4096, "20260101-000010", ["gen"], 1)
+        finally:
+            g.update(g0)
+            (bf.RESULTS, state.RECORD, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.TEMP_SET, state.FINAL_REASK,
+             state.RBUDGET_ADD, state.RBUDGET_CTX, state.RBUDGET_RUN, state.REC, state.FORK, bf.KEYS.module) = snap
+        chk(crow.get("continue") is True and crow.get("continuations") == 0 and {"continue", "continuations"} <= set(bf.HIST_COLS),
             "run_one: every row has continue and continuations; history.csv has both columns")
         # 11) a recording: every piece its own request/response, labels '<label> continue <n>', a continue event per
         #     continuation, the next request records the joined reply, then the re-ask, a continue_error problem
