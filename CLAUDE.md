@@ -98,6 +98,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 - `main` is what has been released; `develop` is where finished work is integrated. Never commit on `main`.
 - A unit works on its own branch off `develop` (`unit/<short-name>`), in an isolated worktree when the brief gives one, and commits there with the trailer the brief gives. The main session merges unit branches into `develop`, runs the once-per-build checks, and merges `develop` into `main` for a release. Agents never push.
 - Benchmarks run from the main checkout at `c:\Users\slide\dev\llm-bench`, which stays on `develop`. Do not switch its branch, stash or reset there: a queue may be importing its files.
+- Every pull request names the brief it was built from on the first line of its description: `Brief: plans/briefs/<id>-<short-name>.md`, the path as written in `plans/briefs/INDEX.md`. Briefs are git-ignored, so give the repo path, not a GitHub URL; for a brief kept elsewhere in the repo, give that path. A PR with no brief says `Brief: none` and why. A PR without the line is not merged until it is added.
 - One logical change per commit, with a subject line that says what changed. A change that alters test content or scoring says so in the subject (`[scores change]`).
 - Every user-visible change adds a line under "Unreleased" in `CHANGELOG.md`. A release moves those lines under a new version heading and updates `VERSION`.
 - Not tracked, on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
