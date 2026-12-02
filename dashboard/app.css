@@ -230,7 +230,23 @@ a.link.pri { color: var(--accent); }
 .k-bar i { display: block; height: 100%; background: var(--accent); }
 .k-more { display: flex; justify-content: center; padding-top: 6px; }
 @media (max-width: 900px) { .k-row { grid-template-columns: 1fr 1fr; } .k-cols { display: none; } }
+.k-field { font: 13px var(--mono); color: var(--soft); background: var(--inset); border: 1px solid var(--border-2); border-radius: 6px; padding: 5px 9px; }
+textarea.k-field { display: block; width: 100%; resize: vertical; }
+.k-text { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px var(--mono); color: var(--soft); background: var(--well); border: 1px solid var(--border); border-radius: 6px; }
+.k-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; font: 13px var(--mono); }
+.k-dl { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; padding: 0 4px; }
 /* ==== end design kit ==== */
+/* Prompts page */
+.pr .pr-l { --k-cols: minmax(140px, 1.2fr) 70px 150px minmax(120px, 2fr) 80px 60px; }
+.pr .pr-v { --k-cols: 70px 150px 70px 90px minmax(120px, 1fr); }
+.pr-clip, .pr-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pr-form { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.pr-fld { display: flex; flex-direction: column; gap: 2px; }
+.pr-btns { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.pr-meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; font: 13px var(--mono); padding: 8px 0; }
+.pr-vacts { padding-top: 6px; justify-content: flex-start; margin-left: 0; }
+.pr-pick { display: inline-flex; gap: 6px; }
+
 /* Runs table: a real <table> (column resize, reorder and sort need one) in the kit's look */
 .tablewrap.runs-wrap { background: var(--panel); }
 table.runs { width: max-content; min-width: 0; }

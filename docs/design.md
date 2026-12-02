@@ -83,6 +83,8 @@ B.rowActions({ replay: { href: '#tab=live&lf=' + id }, relaunch: { click: fn }, 
 ```
 Each spec is `{href}`, `{click}` or `{off: 'reason'}`. Replay and Detail show "no replay" and "no detail" when off; Relaunch shows a disabled button.
 
+Prompt text block and side-by-side diff (`prompts.js`): `h('pre', { class: 'k-text' }, text)` is a read-only monospace block that wraps and scrolls inside itself; `.k-diff` is a two-column grid of `.k-dl` lines (add `k-dim`, `k-fail` or `k-ok`); `.k-field` styles an input or textarea.
+
 Progress bar: `h('div', { class: 'k-bar' }, h('i', {}))`, set the width of the `i`.
 
 Show more row: `h('div', { class: 'k-more' }, button)`; hide it with the `hidden` property.
