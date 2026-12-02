@@ -23,6 +23,7 @@ FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 SCR = "20251231-100000_kappa_4096"
 CONT = "20260107-100000_eta_4096"
+EMP = "20260110-100000_kappa2_4096"
 EVN = "20260109-100000_iota_4096"
 RSN = "20260108-100000_theta_4096"
 R6 = ("six thousand chars of thinking " * 300)[:5960] + "END-SIX-THOUSAND-MARK-ZZZ-0123456789ab"[:40].ljust(40, "x")
@@ -210,6 +211,20 @@ def reason_rec(res):
     write(res, RSN, ev)
 
 
+def empty_rec(res):
+    """alpha: turn 1 gets an empty reply, sent again once ('empty retry 1'), then turn 2; the run started three days ago and has ended"""
+    t0 = time.time() - 3 * 86400
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "kappa2", "ctx": 4096, "stamp": "s9", "tests": ["alpha"], "plans": {"alpha": [2, "turns", False]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "alpha", "total": 2, "unit": "turns", "bounded": False}]
+    ev += turn(1, "alpha", "alpha q01", t0 + 2, system="You are the alpha agent.")
+    ev.append({"t": t0 + 3, "ev": "empty_retry", "module": "alpha", "n": 1})
+    ev += turn(2, "alpha", "alpha q01 empty retry 1", t0 + 3.2)
+    ev += turn(3, "alpha", "alpha q02", t0 + 5)
+    ev.append({"t": t0 + 7, "ev": "module_end", "module": "alpha", "status": "ok", "headline": "alpha fine", "seconds": 6.0})
+    ev.append({"t": t0 + 8, "ev": "run_end", "status": "ok"})
+    write(res, EMP, ev)
+
+
 def main():
     hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
@@ -217,6 +232,7 @@ def main():
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
+    empty_rec(res)
     scr_rec(res)
     reason_rec(res)
     events_rec(res)
@@ -274,6 +290,7 @@ def main():
         max_i = lambda: int(ev(Q(".pb-track") + ".getAttribute('aria-valuemax')"))
         cards = lambda: ev("document.querySelectorAll('.col-main .card').length")
         reqs = lambda: ev("[...document.querySelectorAll('.stat')].find((e) => e.querySelector('.label').textContent === 'requests').querySelector('.v').textContent.trim()")
+        hnum = lambda lab: ev("(() => { const e = [...document.querySelectorAll('.nums > div')].find((x) => x.querySelector('.label').textContent === " + json.dumps(lab) + "); return e ? e.querySelector('b').textContent : null; })()")
         elapsed = lambda: ev("[...document.querySelectorAll('.nums > div')].find((e) => e.querySelector('.label').textContent === 'elapsed').querySelector('b').textContent")
         act = lambda a: (ev(Q(f"[data-act={a}]") + ".click()"), time.sleep(0.25))
         key = lambda k, shift=False, target="document.body": (ev(f"{target}.dispatchEvent(new KeyboardEvent('keydown', {{ key: {json.dumps(k)}, shiftKey: {str(shift).lower()}, bubbles: true, cancelable: true }}))"), time.sleep(0.25))
@@ -607,6 +624,66 @@ def main():
         time.sleep(2.5)
         full3 = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return t.length; }})()")
         ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
+
+        # ---------------- empty-reply retries
+        cctl.fork_caps = lambda: []
+        EMPTY_PAGE = "document.querySelectorAll('.col-main .card').length === 3"
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE), "empty retry: page loads with three request cards")
+        tags = ev("[...document.querySelectorAll('.col-main .card')].map((c) => [c.querySelector('b').textContent, !!c.querySelector('.cont-tag')])")
+        ok(tags == [["alpha q02", False], ["alpha q01 empty retry 1", True], ["alpha q01", False]], f"empty retry: the retry request is a continued piece: {tags}")
+        ok("2 / 2 turns" in ev("document.querySelector('.feed-sec[data-test=alpha]').textContent"), "empty retry: the section counts turns, not retry requests")
+        ok(ev("[...document.querySelectorAll('.col-main .turn-note')].map((e) => e.textContent)") == ["empty reply sent again (retry 1): alpha"], "empty retry: the event shows as a quiet note")
+        ok(ev("[...document.querySelectorAll('.pb-mark.ctl')].map((e) => e.title)") == ["empty reply sent again (retry 1): alpha"], "empty retry: the scrubber marks it")
+        forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
+        ok(len(forks) == 2 and forks[0][:2] == ["Fork from turn 2", True] and forks[0][2].startswith("Forking is not available from this turn") and "empty" in forks[0][2] and forks[1] == ["Fork from turn 1", True, "Change the prompt text first."], f"empty retry: no fork after an empty retry without the capability, retry piece not a fork point: {forks}")
+        cctl.fork_caps = lambda: ["fork_after_empty_retry"]
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and until("[...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2' && b.title === 'Change the prompt text first.')", 10), "empty retry: with the capability turn 2 is not refused for that reason")
+
+        # ---------------- run start and end times
+        TIME = r"^\d\d:\d\d:\d\d$"
+        DATED = r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$"
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and re.match(DATED, hnum("started") or "") and re.match(DATED, hnum("ended") or ""), f"times: a run from another day shows the date: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(TIME, hnum("started") or "") and re.match(TIME, hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.col-main .card').length >= 3") and re.match(TIME, hnum("started") or "") and hnum("ended") is None, f"times: a running run shows start only: {hnum('started')!r} {hnum('ended')!r}")
+
+        # ---------------- run file picker: previous and next
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "picker: page loads")
+        SEL = "document.querySelector('select[aria-label=\"run file\"]')"
+        PV, NX = "document.querySelector('.run-pick button[aria-label=\"previous run file\"]')", "document.querySelector('.run-pick button[aria-label=\"next run file\"]')"
+        ok(not ev("/polls every 2 s/.test(document.querySelector('.toolbar').textContent)") and ev(f"!!{PV}.title && !!{NX}.title"), "picker: the polling text is gone, the step buttons have titles")
+        n_opt = ev(f"{SEL}.options.length"); i0 = ev(f"{SEL}.selectedIndex")
+        ok(n_opt >= 3 and ev(f"{PV}.disabled") == (i0 == 0) and ev(f"{NX}.disabled") == (i0 == n_opt - 1), f"picker: buttons are enabled by position: {i0} of {n_opt}")
+        want = ev(f"{SEL}.options[{i0 - 1}].value") if i0 > 0 else None
+        ev(f"{PV}.click()"); time.sleep(0.5)
+        ok(want and ev(f"{SEL}.value") == want and f"lf={want}" in ev("location.hash") and ev(f"{SEL}.selectedIndex") == i0 - 1, f"picker: previous picks the entry above like the select does: {ev(f'{SEL}.value')} / {want}")
+        ev(f"{NX}.click()"); time.sleep(0.5)
+        ok(ev(f"{SEL}.selectedIndex") == i0 and f"lf={CONT}" in ev("location.hash"), "picker: next steps back down")
+        ev(f"(() => {{ const s = {SEL}; s.selectedIndex = 0; s.dispatchEvent(new Event('change')); }})()"); time.sleep(0.5)
+        ok(ev(f"{PV}.disabled") is True and ev(f"{NX}.disabled") is False, "picker: previous is disabled at the first entry")
+        ev(f"(() => {{ const s = {SEL}; s.selectedIndex = s.options.length - 1; s.dispatchEvent(new Event('change')); }})()"); time.sleep(0.5)
+        ok(ev(f"{NX}.disabled") is True and ev(f"{PV}.disabled") is False, "picker: next is disabled at the last entry")
+
+        # ---------------- fork consent tick box (the fork route is stubbed in the page)
+        cctl.fork_caps = lambda: ["fork_after_continue"]
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until("window.Bench && [...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 1')", 10), "consent: page loads")
+        ev("""(() => { window.__fb = []; window.__fmode = 'consent'; window.confirm = () => true; const of = window.fetch;
+          window.fetch = (u, o) => { if (String(u).includes('/api/control/fork')) { window.__fb.push(JSON.parse(o.body));
+            return Promise.resolve(new Response(JSON.stringify(window.__fmode === 'consent' ? { error: 'The endpoint is remote. Tick the confirmation to send this fork.' } : { id: 'f1' }), { status: window.__fmode === 'consent' ? 400 : 200 })); }
+            return of(u, o); }; })()""")
+        ED = "[...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn 1'))"
+        ev(f"(() => {{ const e = {ED}, t = e.querySelector('textarea'); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        REM = f"({ED}).querySelector('label.fork-remote')"
+        SEND = f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Fork from turn 1')"
+        ok(ev(f"{REM}.hidden") is True, "consent: the tick box is hidden before any error")
+        ev(f"{SEND}.click()")
+        ok(until(f"{REM}.hidden === false", 10) and ev("window.__fb.length") == 1 and ev("'allow_remote' in window.__fb[0]") is False, f"consent: shown after the consent error, first send had no allow_remote: {ev('JSON.stringify(window.__fb)')}")
+        ev(f"{REM}.querySelector('input').click()")
+        ev(f"{SEND}.click()")
+        ok(until("window.__fb.length === 2", 10) and ev("window.__fb[1].allow_remote") is True, f"consent: a ticked box adds allow_remote: true: {ev('JSON.stringify(window.__fb[1])')}")
+        ok(until(f"{REM}.querySelector('input').checked === false", 10), "consent: the box is cleared after the send")
+        ev("window.__fmode = 'ok'")
+        ev(f"{SEND}.click()")
+        ok(until("window.__fb.length === 3", 10) and ev("'allow_remote' in window.__fb[2]") is False, f"consent: the next unticked send has no allow_remote: {ev('JSON.stringify(window.__fb[2])')}")
 
         # ---------------- compaction, forced-final and verdict events
         ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
