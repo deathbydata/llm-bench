@@ -231,6 +231,9 @@ def selftest_final_reask():
         chk([e["id"] for e in rq] == [1, 2] and [(e["id"], e["content"]) for e in rs] == [(1, BAD), (2, GOOD)] and rq[1]["new_messages"] == extra
             and rq[1]["label"].endswith("re-ask 1") and rq[1]["tools"] == [] and [(e["module"], e["n"]) for e in fe] == [("hard", 1)],
             f"recorded run: request/response per prompt, one final_reask event: {[(e['ev'], e.get('id')) for e in evs]}")
+        order = [(e["ev"], e.get("id", e.get("n"))) for e in evs if e["ev"] in ("request", "response", "final_reask")]
+        chk(order == [("request", 1), ("response", 1), ("final_reask", 1), ("request", 2), ("response", 2)],
+            f"recorded run: the final_reask event comes after the first reply's response, right before the re-ask: {order}")
         chk(not bf.FINAL_REASK_DONE and len(msgs) == 3, "recorded run: nothing left to drop")
         chk([(e["module"], e["kind"]) for e in evs if e["ev"] == "final_missed"] == [("hard", "tool_call_text")] and row.get("hard_final_missed") == 1
             and row.get("hard_final_missed_kinds") == ["tool_call_text"] and "hard_final_unrecovered" not in row
@@ -259,6 +262,7 @@ def selftest_final_reask():
         bf.SIG["end"].clear()
         # 5c) one request through empty-retry, continue and final-reask. Empty-retry requires tools and final-reask
         #     refuses them: the retry's send drops tools on the shared body, so the same request is continued and re-asked.
+        #     The stub drops tools only so that one request reaches all three stages; a real request cannot.
         stage_saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC)
         try:
             state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK = 1, True, 1, 1
@@ -307,6 +311,10 @@ def selftest_final_reask():
                 f"one request, three stages: ids and one response each: {[(e['id'], e['content']) for e in rs_s]}")
             chk(kinds == [("empty_retry", 1, "hard", None), ("continue", 1, "hard", None), ("final_missed", None, "hard", "no_json"), ("final_reask", 1, "hard", None)],
                 f"one request, three stages: events: {kinds}")
+            order = [(e["ev"], e.get("id", e.get("n"))) for e in evs_s if e["ev"] in ("request", "response", "empty_retry", "continue", "final_reask")]
+            chk(order == [("request", 1), ("response", 1), ("empty_retry", 1), ("request", 2), ("response", 2), ("continue", 1),
+                          ("request", 3), ("response", 3), ("final_reask", 1), ("request", 4), ("response", 4)],
+                f"one request, three stages: each stage event after the previous reply's response, before its request: {order}")
             chk(all("tools" in b for b in stage_sent[:2]) and all("tools" not in b for b in stage_sent[2:])
                 and stage_sent[2]["messages"][-1]["content"] == bf.CONTINUE_PROMPT
                 and stage_sent[3]["messages"][-1]["content"] == bf.FINAL_REASK_PROMPT

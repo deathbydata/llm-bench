@@ -23,7 +23,7 @@
     "runs": 1
    },
    "engine_continue.py:selftest_continue": {
-    "checks": 126,
+    "checks": 127,
     "failed": 0,
     "runs": 1
    },
@@ -33,7 +33,7 @@
     "runs": 1
    },
    "engine_final_reask.py:selftest_final_reask": {
-    "checks": 74,
+    "checks": 76,
     "failed": 0,
     "runs": 1
    },
@@ -155,11 +155,11 @@
   },
   "last_line": "SELFTEST OK",
   "reported_counts": [
-   126,
+   127,
    67,
    157
   ],
-  "total_checks": 6954,
+  "total_checks": 6957,
   "total_failed": 0
  },
  "--selftest-hard": {
