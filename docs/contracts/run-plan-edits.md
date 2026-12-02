@@ -2,7 +2,7 @@
 
 Between the harness (`engine/request.py`, `engine/runner.py`) and the dashboard (Live monitor). Asked for by the user on 2026-12-02. Proposed by the harness session; **not built on either side yet**. It extends `retry-test.md`: everything there stays as it is, and this file only adds to it. Whoever changes a side edits this file.
 
-Rule for all of it: run-control code only. No file or function that feeds a test fingerprint changes; every `module_fp` and `config_fp` stays the same. A run that receives none of the new commands records and scores exactly as before.
+Rule for all of it: run-control code only. No file or function that feeds a test fingerprint changes; every `module_fp` and `config_fp` stays the same. A run that receives none of the new commands records and scores exactly as before, apart from one new event: the harness writes `plan {modules, done, reason: "start"}` (no `id`) at each test start, so `done` in the last `plan` event is always current. Readers keep counting `module_end` events after the last `plan` event for recordings made before this.
 
 ## Command file
 
