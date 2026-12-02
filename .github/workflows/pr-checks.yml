@@ -40,11 +40,6 @@ jobs:
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
 
-      - name: Diagnose (trial only) list failing checks
-        if: failure()
-        shell: bash
-        run: uv run --no-project python bench_fit.py --selftest 2>&1 | grep -v "^  ok" | grep -B1 -A3 -i "fail\|error\|skip" | cut -c1-400 | head -150
-
   ubuntu:
     # Learning only: does it pass on Linux?
     runs-on: ubuntu-latest
