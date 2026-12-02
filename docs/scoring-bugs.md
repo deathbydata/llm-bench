@@ -5,7 +5,7 @@
 | **Kind** | Internal research artifact (hard-core adjacent) |
 | **Status** | Active — append bugs with evidence; mark fixed with date and unit/commit when closed |
 | **Started** | 2026-12 (Pacific/Auckland) |
-| **Authors** | Repo owner (slide) and Cursor agents; first evidence runs include `20261201-170429` |
+| **Authors** | deathbydata and Cursor agents; first evidence runs include `20261201-170429` |
 | **See also** | `CLAUDE.md` (internal research + hard core), `docs/model-tuning.md` |
 
 Known bugs in test response parsing and scoring. Do not fix strict scorers as a side effect of other work: anything in `FP_FILES` or `test_*` changes `module_fps` and makes older results non-comparable, so strict fixes belong in a dedicated `[scores change]` unit (or in `lenient.py`, which does not affect `module_fps`).

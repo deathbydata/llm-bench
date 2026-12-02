@@ -22,7 +22,7 @@ Put a short attribute table at the top (after the title):
 - **Status:** `Active`, `Superseded by <path>`, or `Historical`
 - **Written** (or **Started** for living notes): local calendar date and time with zone, e.g. `2026-12-02 14:32 Pacific/Auckland (UTC+13)` — this machine is Pacific/Auckland
 - **Evidence window:** which runs, dates, or recordings the claims rest on (run ids, `results/live/*.jsonl` names, or “none yet”)
-- **Requested by** / **Authors:** human owner and, when an agent wrote it, the cloud-agent URL or bcId so the transcript can be found
+- **Requested by** / **Authors:** use **deathbydata** for the human owner; when an agent wrote it, also the cloud-agent URL or bcId so the transcript can be found
 - **Builds on** / **Supersedes:** other research or contract paths
 
 ### How agents use research

@@ -5,7 +5,7 @@
 | **Kind** | Internal research artifact (living per-model notes) |
 | **Status** | Active — append findings under the model heading; do not delete prior observations without saying why |
 | **Started** | 2026-12 (Pacific/Auckland); cross-model loop synthesis dated 2026-12-02 |
-| **Authors** | Repo owner (slide) and Cursor agents working this machine; overnight loop synthesis in [cloud agent `bc-9f4c5458…`](https://cursor.com/agents/bc-9f4c5458-dc13-4bf8-9343-4f2df513661f) |
+| **Authors** | deathbydata and Cursor agents working this machine; overnight loop synthesis in [cloud agent `bc-9f4c5458…`](https://cursor.com/agents/bc-9f4c5458-dc13-4bf8-9343-4f2df513661f) |
 | **See also** | `docs/reasoning-loops.md` (dated cross-model reasoning-loop research) |
 
 Empirical tuning findings from benchmark recordings (`results/*.json`, `results/live/*.jsonl`) on this machine (RTX 3070 8 GB VRAM, llama.cpp). Consult this before creating new `models.json` variants or queueing tuning runs. The main session edits `models.json`; this file is where agents and humans leave the evidence that justifies those edits.
@@ -41,6 +41,14 @@ For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budge
 - **Recommended parameters (`stagai-opt-clean`):**
   - **Server args:** `--reasoning-budget 2048 --cache-ram 2048` with `"reasoning_budget_pin": true`, `ctx 32768`, default `q8_0` KV. Drop `--reasoning on` and drop `probe` `system_prefix`.
   - **Sampling:** `{"temperature": 0.3, "top_p": 0.95, "top_k": 64, "repeat_penalty": 1.08}` (`top_k: 64, top_p: 0.95` match Gemma-4 / StagAI upstream `generation_config.json`; `t=0.3` + `repeat_penalty: 1.08` stop digit/JSON loops without hurting code review).
+
+---
+
+## BugTraceAI Apex (`BugTraceAI-Apex-G4-26B-Q4.gguf`, Gemma-4 MoE)
+
+- **Role:** Offensive / deep CoT security analysis. Thinks on nearly every turn by DPO design. Weak as a multi-turn tool agent relative to Qwen36.
+- **Overnight 2026-12-02 (global rb=8192):** Dominant reasoning-loop burner — `bugtraceai-apex-opt-kvq4` 19 loops, `bugtraceai-apex-rec` 16+3 loops; typical burn `gen_tokens ≈ 8205` with tiny `content`. StagAI (same family) did **not** share this mode.
+- **Anti-loop recommendation:** Pin budget 2048 (or 1024) with `reasoning_budget_pin: true`, keep `--reasoning-budget-message` that forces one tool call or final JSON, optionally `repeat_penalty` 1.15; do not expand the system prefix. Example configs and the minimal `sast`-only A/B test are in `docs/reasoning-loops.md` (Addendum 2026-12-02 14:35).
 
 ---
 
