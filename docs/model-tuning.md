@@ -10,7 +10,7 @@
 
 Empirical tuning findings from benchmark recordings (`results/*.json`, `results/live/*.jsonl`) on this machine (RTX 3070 8 GB VRAM, llama.cpp). Consult this before creating new `models.json` variants or queueing tuning runs. The main session edits `models.json`; this file is where agents and humans leave the evidence that justifies those edits.
 
-For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budgets, and whether to fix loops with sampling, budget pins or system prompts, see `docs/reasoning-loops.md`.
+For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budgets, and whether to fix loops with sampling, budget pins or system prompts, see `docs/reasoning-loops.md`. For parallel vs serial tool use (Qwen batches; StagAI/Apex always one call per turn), see `docs/multi-tool-calling.md`.
 
 ---
 
@@ -48,7 +48,8 @@ For cross-model reasoning-loop behaviour (Gemma-4 Apex vs StagAI vs Qwen), budge
 
 - **Role:** Offensive / deep CoT security analysis. Thinks on nearly every turn by DPO design. Weak as a multi-turn tool agent relative to Qwen36.
 - **Overnight 2026-12-02 (global rb=8192):** Dominant reasoning-loop burner — `bugtraceai-apex-opt-kvq4` 19 loops, `bugtraceai-apex-rec` 16+3 loops; typical burn `gen_tokens ≈ 8205` with tiny `content`. StagAI (same family) did **not** share this mode.
-- **Anti-loop recommendation:** Pin budget 2048 (or 1024) with `reasoning_budget_pin: true`, keep `--reasoning-budget-message` that forces one tool call or final JSON, optionally `repeat_penalty` 1.15; do not expand the system prefix. Example configs and the minimal `sast`-only A/B test are in `docs/reasoning-loops.md` (Addendum 2026-12-02 14:35).
+- **Anti-loop recommendation:** Pin budget 2048 (or 1024) with `reasoning_budget_pin: true`, keep `--reasoning-budget-message` that stops re-analysing and continues with tool calls or final JSON, optionally `repeat_penalty` 1.15; do not expand the system prefix. Example configs and the minimal `sast`-only A/B test are in `docs/reasoning-loops.md` (Addendum 2026-12-02 14:35).
+- **Tool use:** 0% multi-tool turns across recorded Apex runs; vendor says Apex is not a tool/agent fine-tune (prefer CORE line for tooling). See `docs/multi-tool-calling.md`.
 
 ---
 

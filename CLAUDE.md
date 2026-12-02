@@ -38,6 +38,7 @@ Put a short attribute table at the top (after the title):
 | Path | Topic |
 |---|---|
 | `docs/reasoning-loops.md` | Thinking-budget burns; Gemma-4 Apex vs StagAI vs Qwen; sampling vs prompt vs budget |
+| `docs/multi-tool-calling.md` | Parallel tool calls per turn: Qwen/Anthropic vs StagAI/Apex (0% multi); roles and config advice |
 | `docs/model-tuning.md` | Per-model degeneration modes and recommended flags/sampling on this machine |
 | `docs/scoring-bugs.md` | Known scoring and parser bugs (hard-core adjacent; do not “fix” by changing fingerprints casually) |
 
