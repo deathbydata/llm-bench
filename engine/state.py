@@ -21,13 +21,12 @@ Two kinds of field.
      REC              chat, test_tools, test_agent, test_hard, test_cap, test_code
      R                test_gen, test_prefill, test_tools, test_agent, test_hard, test_cap, test_code
      HARD_NO_CANARY   test_hard
-   engine/core.py keeps their definitions and calls state.bind(globals()) at import.  The property reads the first bound
-   module's global and writes the global of every bound module: that is the one sync point.  No code outside the
+   engine/core.py keeps their definitions and calls state.bind(globals()) at import.  The property reads and writes that
+   one module's global: that is the one sync point.  No code outside the
    fingerprinted functions names them bare any more; it reads and writes state.X.
 
 One object in every case.  engine.core is imported once whether bench_fit.py runs as __main__ or is imported (bench_fit
-only re-imports its names), so there is one bound module; bind still accepts a later one, which joins with the current
-values and resets nothing.
+only re-imports its names), so there is one bound module; a second bind raises (engine.core is bound once).
 """
 import os
 import sys
@@ -124,16 +123,13 @@ class State:
         object.__setattr__(self, name, value)
 
     def bind(self, home):
-        """Register the module that holds the KEPT fields (engine/core.py's globals()).  The first module's values become
-        the state's (after any set before it loaded); a later one takes the current values."""
+        """Register the module that holds the KEPT fields (engine/core.py's globals()).  The first call puts pending
+        values into that module and registers it; a second raises (engine.core is bound once)."""
         if self._homes:
-            for name in KEPT:
-                home[name] = self._homes[0][name]
-        else:
-            home.update(self._pending)
-            self._pending.clear()
-        if not any(g is home for g in self._homes):
-            self._homes.append(home)
+            raise RuntimeError("engine.core is bound once")
+        home.update(self._pending)
+        self._pending.clear()
+        self._homes.append(home)
 
     def snapshot(self, *names):
         """{name: value} of the named fields (all fields when none are named), for restore()."""
