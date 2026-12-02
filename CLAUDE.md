@@ -2,6 +2,8 @@
 
 Local benchmark harness for GGUF models on llama.cpp (`bench_fit.py`), with a web dashboard (`dashboard.py`, `dashboard/`). README.md describes the product; this file describes how to build in it.
 
+This file is the **primary rulebase** for every agent (Claude and Cursor). `AGENTS.md` is a short Cursor entry that points here. Cursor-only rules live under [Cursor agents](#cursor-agents) below. Do not keep a second full copy of these rules under `.cursor/rules/` — those files are thin pointers only.
+
 Builds follow the lean method: thin briefs with exact line ranges and named tests, the cheaper model for every layer that allows it, checks sized to risk, and a ledger that measures every unit. An agent's cost is its number of turns times what it is carrying. The build loop is in `.claude/skills/lean-build/SKILL.md`; the roles are in `.claude/agents/`.
 
 ## If you were given a brief
@@ -13,6 +15,7 @@ Builds follow the lean method: thin briefs with exact line ranges and named test
 - Stop when the brief is met. No tidying, renaming or improving nearby code.
 - If the brief cannot be met as written, stop and say so in two lines. Do not widen the work.
 - Report in under 15 lines: what changed with file and line, tests run with counts, what was not done.
+- Deliver every **core brief item** (Goal + numbered Change points) where possible and reasonable. Before finishing, re-read Goal + Change and tick each item against the diff. Do not silently fold brief-required call-site writes into a helper when the brief says keep them explicit at the call site. If a core item cannot be met, say so in the report **and** put a short **Brief divergences** section in the PR body. Green tests alone are not enough if the brief's structure was only partly done.
 
 ## If you are writing a brief
 
@@ -96,10 +99,15 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 ## Git
 
 - `main` is what has been released; `develop` is where finished work is integrated. Never commit on `main`.
-- **Cursor agents only** (see `.cursor/rules/no-unreviewed-merge.mdc`): never merge any PR or unit branch into `develop` without another agent's approval or an independent check that clears it (the same agent that built the PR does not count). If the check says "merge with fixes", fix and re-check first. Hard-core units additionally need Claude review approval before merge. This gate does not apply to the Claude main session.
-- **PR / unit branch base:** local `develop` is often ahead of `origin/develop`. A worktree does not fix that — `git worktree add -b … develop` still starts from the local tip. Fetch and branch from `origin/develop`. Before opening or updating a PR (or asking for a land that will become one), `git diff --stat origin/develop HEAD` (two dots) must be only this unit; refuse if it includes another unit or deletes files this unit did not mean to remove. After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match — trust the two-dot diff, not the commit list. (Cursor agents also have `.cursor/rules/pr-from-origin-develop.mdc`.)
+- **PR / unit branch base:** local `develop` is often ahead of `origin/develop`. A worktree does not fix that — `git worktree add -b … develop` still starts from the local tip. Fetch and branch from `origin/develop`. Before opening or updating a PR (or asking for a land that will become one), `git diff --stat origin/develop HEAD` (two dots) must be only this unit; refuse if it includes another unit or deletes files this unit did not mean to remove. After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match — trust the two-dot diff, not the commit list.
 - A unit works on its own branch off `origin/develop` (`unit/<short-name>`), in an isolated worktree when the brief gives one, and commits there with the trailer the brief gives. The main session merges unit branches into `develop`, runs the once-per-build checks, and merges `develop` into `main` for a release. Agents never push.
 - Benchmarks run from the main checkout at `c:\Users\slide\dev\llm-bench`, which stays on `develop`. Do not switch its branch, stash or reset there: a queue may be importing its files.
 - One logical change per commit, with a subject line that says what changed. A change that alters test content or scoring says so in the subject (`[scores change]`).
 - Every user-visible change adds a line under "Unreleased" in `CHANGELOG.md`. A release moves those lines under a new version heading and updates `VERSION`.
 - Not tracked, on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
+
+## Cursor agents
+
+Rules that apply only to Cursor agents (cloud or Cursor IDE), not to the Claude main session. Repo-general rules stay in the sections above.
+
+- Never merge any PR or unit branch into `develop` — or push a merge commit to `origin/develop` — unless **another agent** has either approved the change for merge, or run an independent check (diff-checker / independent review) and reported a clear go. The same agent that built the PR does not count. Your own build or self-tests do not count. If the check says "merge with fixes", fix and re-check first; do not merge on that report alone. Hard-core units (see this file's hard core / `plans/briefs/INDEX.md`) additionally need **Claude** review approval before merge. Allowed without this gate: commit and push on the feature branch, open or update the PR, `git merge --abort` on a local merge that lacked approval.
