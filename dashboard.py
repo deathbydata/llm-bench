@@ -1680,6 +1680,8 @@ FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
 PROMPTS_POST = "/api/control/prompts/"      # + save / rename / duplicate / delete (prompts_store.OPS), gated like /api/control/fork
 PROMPTS_BODY_MAX = 256 * 1024
+PROMPTS_DISK_READ = "could not read the saved prompts (a disk error on the machine running the dashboard)"
+PROMPTS_DISK_WRITE = "could not change the saved prompts (a disk error on the machine running the dashboard)"
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 # the model-config editor (GET /api/config-editor, POST /api/control/config/<op>): loopback clients only
 CFG_LOCAL = "the configuration can only be changed on this machine"
@@ -3531,8 +3533,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return self._json(ctl.prompts.list() if len(parts) == 2 else ctl.prompts.get(parts[2], int(v) if v else None), 200, head)
                 except prompts_store.PromptError as e:
                     return self._json({"error": str(e)}, e.code, head)
-                except OSError as e:
-                    return self._json({"error": f"could not read the saved prompts: {e}"}, 500, head)
+                except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
+                    return self._json({"error": PROMPTS_DISK_READ}, 500, head)
             if parts == ["api", "trash"]:
                 return self._json({"trash": results.trash_list()}, 200, head)
             if parts == ["api", "tune"]:
@@ -3734,8 +3736,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = 200, ctl.prompts.apply(path[len(PROMPTS_POST):], body)
                 except prompts_store.PromptError as e:
                     code, out = e.code, {"error": str(e)}
-                except OSError as e:
-                    code, out = 500, {"error": f"could not write the saved prompts: {e}"}
+                except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
+                    code, out = 500, {"error": PROMPTS_DISK_WRITE}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -5655,6 +5657,21 @@ def selftest_prompts(ok):
             c, r = req(s1, P + op, body)
             ok(c == 400 and frag in (r or {}).get("error", ""), f"prompts {op}: {json.dumps(body)[:60]} -> 400 naming {frag} ({c} {r})")
         ok(req(s1, P + "save", b"[1]")[0] == 400 and req(s1, P + "save", b"not json")[0] == 400, "prompts: a body that is not a JSON object -> 400")
+        c, r = req(s1, P + "delete", {"name": "Big", "version": None})
+        ok(c == 400 and "must not be null" in r["error"] and req(s1, "/api/prompts/Big")[0] == 200, f"prompts: version null on delete -> 400, the prompt stays ({c} {r})")
+        for body in ({"name": "Big", "text": "t", "note": None}, {"name": "Big", "text": "t", "source": None}, {"name": "Big", "text": "t", "saved_by": None}):
+            c, r = req(s1, P + "save", body)
+            ok(c == 400 and "must not be null" in r["error"], f"prompts: {json.dumps(body)} -> 400 ({c} {r})")
+        c, r = req(s1, P + "nuke", {"name": "G"})
+        ok(c == 405 and r == {"error": "read-only"}, f"prompts: an unknown operation -> 405 read-only, like other unknown control paths ({c} {r})")
+        good_store, ctl.prompts = ctl.prompts, prompts_store.PromptStore(os.path.join(tmp, "secret.json"))     # a file as the folder: every access fails
+        try:
+            c1, r1 = req(s1, "/api/prompts")
+            c2, r2 = req(s1, P + "save", {"name": "Disk", "text": "t"})
+        finally:
+            ctl.prompts = good_store
+        ok(c1 == 500 and r1 == {"error": PROMPTS_DISK_READ} and c2 == 500 and r2 == {"error": PROMPTS_DISK_WRITE} and os.path.basename(tmp) not in r1["error"] + r2["error"],
+           f"prompts: a disk error is a 500 with a fixed sentence, no path ({c1} {r1} {c2} {r2})")
         ok(req(s1, P + "save", {"name": "first PROMPT", "text": "t"})[0] == 409 and req(s1, P + "rename", {"name": "Big", "new_name": "FIRST prompt"})[0] == 409
            and req(s1, P + "delete", {"name": "Nope"})[0] == 404 and req(s1, P + "duplicate", {"name": "Big", "new_name": "C", "version": 5})[0] == 404,
            "prompts: a case-colliding name -> 409; a missing prompt or version -> 404")
@@ -5692,7 +5709,7 @@ def selftest_prompts(ok):
             c, r = req(s1, p)
             ok(c in (400, 404, 409) and "outside the store" not in json.dumps(r) and "foreign" not in json.dumps(r), f"prompts: GET {p} -> {c}, nothing from outside the store")
         c, r = req(s1, "/api/prompts")
-        ok(c == 200 and r["skipped"] == [prompts_store.file_name("Broken")] and sorted(p["name"] for p in r["prompts"]) == ["First prompt", "Second"],
+        ok(c == 200 and r["skipped"] == [{"file": prompts_store.file_name("Broken"), "name": "broken"}] and sorted(p["name"] for p in r["prompts"]) == ["First prompt", "Second"],
            f"prompts: the list skips an unreadable file and ignores foreign ones ({r.get('skipped')})")
         ok(req(s1, P + "save", {"name": "Broken", "text": "t"})[0] == 409 and open(os.path.join(pdir, prompts_store.file_name("Broken"))).read() == "{bad",
            "prompts: a save never overwrites an unreadable file")

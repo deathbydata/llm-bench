@@ -1,7 +1,7 @@
 """Saved system prompts: named prompts with numbered versions, one JSON file per name.  Standard library only.
 
     store = PromptStore(folder, text_max=20000)       # nothing is read or created until the first call
-    store.list()                                      -> {"prompts": [summary...], "count", "total_bytes", "skipped", "limits"}
+    store.list()                                      -> {"prompts": [summary...], "count", "total_bytes", "trash_bytes", "skipped", "limits"}
     store.get(name, version=None)                     -> {"name", "next_version", "bytes", "versions": [version...]}
                                                          or, with a version, {"name", "version": version}
     store.save(name, text, note="", source=None, saved_by="user") -> {"name", "version", "created", "versions"}
@@ -17,12 +17,14 @@ A disk fault raises OSError.  docs/contracts/prompts.md is the contract.
 
 Storage.  <folder>/p-<hex of the lower-cased name>.json holds one prompt: {"format": "llm-bench-prompt", "name",
 "next_version", "versions": [{"n", "text", "note", "t", "saved_by", "source"?}]}.  Saving under an existing name adds a
-version; version numbers are never reused, even after a delete.  Every write is a temp file in the folder plus os.replace,
-under a thread lock and an exclusive OS lock on <folder>/.lock (msvcrt / fcntl, as runqueue.py locks its state file), so
-two dashboards sharing the folder cannot interleave.  A delete moves the data to <folder>/.trash/ (never unlinks).  A file
-that cannot be read or is not ours is skipped by list() and is never overwritten.
+version; version numbers are never reused, even after a delete: <folder>/.next.json keeps the next number of every name
+whose prompt was deleted or renamed away, and a new prompt under that name starts from it.  Every write is a temp file in
+the folder plus os.replace, under a thread lock and an exclusive OS lock on <folder>/.lock (msvcrt / fcntl, as runqueue.py
+locks its state file), so two dashboards sharing the folder cannot interleave; readers take the thread lock too.  A delete
+moves the data to <folder>/.trash/ (never unlinks; at most 50 MB, emptied only by hand).  A file that cannot be read or is
+not ours is skipped by list() and is never overwritten.
 """
-import contextlib, copy, json, os, re, secrets, sys, threading, time
+import contextlib, copy, json, os, re, secrets, stat, sys, threading, time
 from datetime import datetime, timezone
 
 FORMAT = "llm-bench-prompt"
@@ -43,7 +45,11 @@ SOURCE_STR = {"recording": (LIVE_ID_RE, "a recording id"),
 SOURCE_INT = {"rid": (0, 10 ** 9), "attempt": (1, 10 ** 6)}
 OPS = {"save": {"name", "text", "note", "source", "saved_by"}, "rename": {"name", "new_name"},
        "duplicate": {"name", "new_name", "version"}, "delete": {"name", "version"}}
-LOCK_NAME, TRASH_NAME = ".lock", ".trash"
+LOCK_NAME, TRASH_NAME, NEXT_NAME = ".lock", ".trash", ".next.json"
+MAX_TRASH_BYTES = 50 * 1024 * 1024   # a delete that would pass it is refused; nothing purges the trash
+NEXT_FORMAT, NEXT_MAX, NEXT_MAX_BYTES = "llm-bench-prompt-next", 5000, 1024 * 1024   # used numbers of deleted names: at most 5000 names, 1 MB
+REPLACE_TRIES = 40                   # x 50 ms: about 2 s for a reader in another process to close the file (Windows)
+TMP_AGE_S = 60                       # a temp file older than this was left by a crashed writer
 
 
 class PromptError(Exception):
@@ -82,18 +88,29 @@ def _check_version(version, may_be_none=True):
         raise PromptError(400, "version must be a whole number of at least 1" + (" or absent" if may_be_none else ""))
 
 
+def _is_junction(p):
+    """A Windows junction or any other reparse point (os.path.isjunction exists only from Python 3.12)."""
+    try:
+        if getattr(os.path, "isjunction", None) and os.path.isjunction(p):
+            return True
+        return bool(getattr(os.lstat(p), "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    except OSError:
+        return False
+
+
 class PromptStore:
     def __init__(self, folder, text_max=TEXT_MAX, max_prompts=MAX_PROMPTS, max_versions=MAX_VERSIONS,
-                 max_total_bytes=MAX_TOTAL_BYTES, lock_wait=10.0):
+                 max_total_bytes=MAX_TOTAL_BYTES, max_trash_bytes=MAX_TRASH_BYTES, max_names_kept=NEXT_MAX, lock_wait=10.0):
         self.folder = os.path.abspath(folder)
         self.text_max, self.max_prompts, self.max_versions, self.max_total_bytes = text_max, max_prompts, max_versions, max_total_bytes
+        self.max_trash_bytes, self.max_names_kept = max_trash_bytes, max_names_kept
         self.lock_wait = lock_wait
-        self._tlock = threading.Lock()
+        self._tlock = threading.Lock()        # every writer and every reader of this object (a reader never overlaps a replace)
         self._seq = 0
 
     def limits(self):
         return {"name_max": NAME_MAX, "text_max": self.text_max, "note_max": NOTE_MAX, "prompts_max": self.max_prompts,
-                "versions_max": self.max_versions, "total_bytes_max": self.max_total_bytes}
+                "versions_max": self.max_versions, "total_bytes_max": self.max_total_bytes, "trash_bytes_max": self.max_trash_bytes}
 
     # ------------------------------------------------------------------ files
     def _path(self, name, field="name"):
@@ -128,7 +145,7 @@ class PromptStore:
         fn = os.path.basename(path)
         bad = PromptError(409, f"a file for this name exists but cannot be read as a saved prompt ({fn}); it is left alone: move it away by hand")
         try:
-            if os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path)):
+            if os.path.islink(path) or _is_junction(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 raise bad
             with open(path, "rb") as f:
                 raw = f.read(self.max_total_bytes + 1)
@@ -145,12 +162,12 @@ class PromptStore:
         return doc, len(raw)
 
     def _load(self, name):
-        """The prompt stored under exactly `name` -> (path, doc); 404 when there is none (or only a different-case name)."""
+        """The prompt stored under exactly `name` -> (path, doc, size); 404 when there is none (or only a different-case name)."""
         path = self._path(name)
-        doc, _ = self._read(path)
+        doc, size = self._read(path)
         if doc is None or doc["name"] != name:
             raise PromptError(404, f"no prompt named '{name}'" + (f" (did you mean '{doc['name']}'?)" if doc else ""))
-        return path, doc
+        return path, doc, size
 
     def _files(self):
         """[(file name, size)] of every prompt-shaped file in the folder, readable or not."""
@@ -181,12 +198,12 @@ class PromptStore:
         return json.dumps(doc, ensure_ascii=False, indent=1).encode("utf-8")
 
     def _replace(self, src, dst):
-        for k in range(10):
+        for k in range(REPLACE_TRIES):
             try:
                 os.replace(src, dst)
                 return
-            except PermissionError:          # a reader has the file open for a moment (Windows)
-                if k == 9:
+            except PermissionError:          # a reader (another process) has the file open for a moment (Windows)
+                if k == REPLACE_TRIES - 1:
                     raise
                 time.sleep(0.05)
 
@@ -206,17 +223,99 @@ class PromptStore:
                 pass
             raise
 
-    def _trash_path(self, fn):
+    def _sweep_tmp(self):
+        """Remove temp files a crashed writer left (older than a minute; a live writer holds the lock and is faster)."""
+        now = time.time()
+        try:
+            names = os.listdir(self.folder)
+        except OSError:
+            return
+        for n in names:
+            if n.startswith(".tmp-"):
+                p = os.path.join(self.folder, n)
+                try:
+                    st = os.lstat(p)
+                    if stat.S_ISREG(st.st_mode) and now - st.st_mtime > TMP_AGE_S:
+                        os.remove(p)
+                except OSError:
+                    pass
+
+    # ------------------------------------------------------------------ the trash
+    def _trash_dir(self, create=True):
+        """<folder>/.trash, checked: a real folder (not a link, junction or file) whose real parent is the store folder.
+        None when it does not exist and create is false."""
         tdir = os.path.join(self.folder, TRASH_NAME)
-        os.makedirs(tdir, exist_ok=True)
-        while True:
-            p = os.path.join(tdir, f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}-{fn}")
-            if not os.path.exists(p):
+        bad = PromptError(409, f"{TRASH_NAME} in the prompts folder is not a plain folder (a link, junction or file); nothing was deleted: fix it by hand")
+        if os.path.lexists(tdir):
+            if os.path.islink(tdir) or _is_junction(tdir) or not os.path.isdir(tdir):
+                raise bad
+        elif create:
+            os.mkdir(tdir)
+        else:
+            return None
+        rp = os.path.realpath(tdir)
+        if os.path.normcase(os.path.dirname(rp)) != os.path.normcase(os.path.realpath(self.folder)) or os.path.basename(rp).lower() != TRASH_NAME:
+            raise bad
+        return tdir
+
+    @staticmethod
+    def _dir_bytes(d):
+        total = 0
+        for n in os.listdir(d):
+            try:
+                st = os.lstat(os.path.join(d, n))
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                total += st.st_size
+        return total
+
+    def _trash_room(self, tdir, n):
+        if self._dir_bytes(tdir) + n > self.max_trash_bytes:
+            raise PromptError(409, f"the trash of saved prompts ({TRASH_NAME} in the prompts folder) would pass "
+                                   f"{self.max_trash_bytes // (1024 * 1024)} MB; empty it by hand (delete files in prompts/{TRASH_NAME}), then delete again")
+
+    def _trash_path(self, tdir, fn):
+        while True:                      # UTC time stamp
+            p = os.path.join(tdir, f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}-{fn}")
+            if not os.path.lexists(p):
                 return p
+
+    # ------------------------------------------------------------------ used version numbers of absent names
+    def _read_next(self):
+        """{lower-cased name: next version number} for names whose prompt was deleted or renamed away."""
+        p = os.path.join(self.folder, NEXT_NAME)
+        bad = PromptError(409, f"the record of used version numbers ({NEXT_NAME} in the prompts folder) cannot be read; it is left alone: fix or move it by hand")
+        try:
+            if os.path.islink(p) or _is_junction(p) or (os.path.lexists(p) and not os.path.isfile(p)):
+                raise bad
+            with open(p, "rb") as f:
+                raw = f.read(NEXT_MAX_BYTES + 1)
+        except FileNotFoundError:
+            return {}
+        if len(raw) > NEXT_MAX_BYTES:
+            raise bad
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise bad from None
+        nx = doc.get("next") if isinstance(doc, dict) and doc.get("format") == NEXT_FORMAT else None
+        if not isinstance(nx, dict) or any(name_error(k) or k != k.lower() or not _int(v, 2, 10 ** 9) for k, v in nx.items()):
+            raise bad
+        return nx
+
+    def _check_next(self, nx):
+        if len(nx) > self.max_names_kept:
+            raise PromptError(409, f"the record of used version numbers already holds {self.max_names_kept} deleted names; "
+                                   f"remove old entries from prompts/{NEXT_NAME} by hand, then try again")
+
+    def _write_next(self, nx):
+        self._check_next(nx)
+        self._write(os.path.join(self.folder, NEXT_NAME), self._encode({"format": NEXT_FORMAT, "next": dict(sorted(nx.items()))}))
 
     @contextlib.contextmanager
     def _locked(self):
-        """The thread lock, then an exclusive OS lock on <folder>/.lock (waits up to lock_wait seconds)."""
+        """The thread lock, then an exclusive OS lock on <folder>/.lock (waits up to lock_wait seconds); stale temp files go first."""
         with self._tlock:
             os.makedirs(self.folder, exist_ok=True)
             f = open(os.path.join(self.folder, LOCK_NAME), "a+b")
@@ -237,6 +336,7 @@ class PromptStore:
                             raise PromptError(503, "the prompts folder is busy (another dashboard is writing to it); try again") from None
                         time.sleep(0.02)
                 try:
+                    self._sweep_tmp()
                     yield
                 finally:
                     try:
@@ -295,16 +395,21 @@ class PromptStore:
 
     # ------------------------------------------------------------------ operations
     def list(self):
+        with self._tlock:
+            return self._list()
+
+    def _list(self):
         prompts, skipped, total = [], [], 0
         for fn, size in self._files():
             total += size
             try:
                 doc, size = self._read(os.path.join(self.folder, fn))
-            except PromptError:
-                skipped.append(fn)
-                continue
-            except OSError:
-                skipped.append(fn)
+            except (PromptError, OSError):
+                try:
+                    blocked = bytes.fromhex(FILE_RE.fullmatch(fn).group(1)).decode("ascii")
+                except (ValueError, UnicodeDecodeError):
+                    blocked = None
+                skipped.append({"file": fn, "name": blocked if blocked and not name_error(blocked) and blocked == blocked.lower() else None})
                 continue
             if doc is None:                  # removed between the listing and the read
                 continue
@@ -312,13 +417,19 @@ class PromptStore:
             prompts.append({"name": doc["name"], "versions": len(doc["versions"]), "latest": last["n"], "latest_t": last["t"],
                             "latest_note": last["note"], "latest_chars": len(last["text"]), "first_t": doc["versions"][0]["t"], "bytes": size})
         prompts.sort(key=lambda p: p["name"].lower())
-        return {"prompts": prompts, "count": len(prompts), "total_bytes": total, "skipped": skipped, "limits": self.limits()}
+        try:
+            tdir = self._trash_dir(create=False)
+            trash = self._dir_bytes(tdir) if tdir else 0
+        except (PromptError, OSError):
+            trash = None
+        return {"prompts": prompts, "count": len(prompts), "total_bytes": total, "trash_bytes": trash, "skipped": skipped, "limits": self.limits()}
 
     def get(self, name, version=None):
         _check_version(version)
-        path, doc = self._load(name)
+        with self._tlock:
+            path, doc, size = self._load(name)
         if version is None:
-            return {"name": doc["name"], "next_version": doc["next_version"], "bytes": len(self._encode(doc)), "versions": doc["versions"]}
+            return {"name": doc["name"], "next_version": doc["next_version"], "bytes": size, "versions": doc["versions"]}
         v = next((x for x in doc["versions"] if x["n"] == version), None)
         if v is None:
             raise PromptError(404, f"no version {version} of '{name}'")
@@ -331,11 +442,13 @@ class PromptStore:
         src = self._check_source(source)
         if not isinstance(saved_by, str) or saved_by not in SAVED_BY:
             raise PromptError(400, 'saved_by must be "user" or "agent"')
+        key = name.lower()
         with self._locked():
             doc, _ = self._read(path)
-            created = doc is None
-            if doc is None:
-                doc = {"format": FORMAT, "name": name, "next_version": 1, "versions": []}
+            created, nx = doc is None, None
+            if doc is None:                  # a new name, or one deleted before: numbering goes on from its record
+                nx = self._read_next()
+                doc = {"format": FORMAT, "name": name, "next_version": nx.get(key, 1), "versions": []}
             elif doc["name"] != name:
                 raise PromptError(409, f"a prompt named '{doc['name']}' already exists (names are not case-sensitive); save under that name or choose another")
             elif len(doc["versions"]) >= self.max_versions:
@@ -349,6 +462,9 @@ class PromptStore:
             data = self._encode(doc)
             self._room(data, replacing=(os.path.basename(path),), new_file=created)
             self._write(path, data)
+            if nx and key in nx:             # the file now carries the numbering
+                del nx[key]
+                self._write_next(nx)
         return {"name": name, "version": n, "created": created, "versions": len(doc["versions"])}
 
     def rename(self, name, new_name):
@@ -357,26 +473,33 @@ class PromptStore:
         if new_name == name:
             raise PromptError(400, "new_name is the same as name")
         with self._locked():
-            path, doc = self._load(name)
+            path, doc, _ = self._load(name)
             doc["name"] = new_name
-            data = self._encode(doc)
-            if dst == path:                  # only the case changes: the same file
+            if dst == path:                  # only the case changes: the same file, the same numbering
+                data = self._encode(doc)
                 self._room(data, replacing=(os.path.basename(path),))
                 self._write(path, data)
                 return {"name": new_name, "from": name}
             other, _ = self._read(dst)       # an unreadable file in the way -> 409 as well
             if other is not None:
                 raise PromptError(409, f"a prompt named '{other['name']}' already exists (names are not case-sensitive)")
+            nx = self._read_next()
+            old, new = name.lower(), new_name.lower()
+            nx[old] = max(nx.get(old, 1), doc["next_version"])          # the old name never reuses its numbers
+            doc["next_version"] = max(doc["next_version"], nx.pop(new, 1))   # nor does the new one
+            self._check_next(nx)
+            data = self._encode(doc)
             self._room(data, replacing=(os.path.basename(path),))
             self._write(dst, data)
-            for k in range(10):
+            self._write_next(nx)
+            for k in range(REPLACE_TRIES):
                 try:
                     os.remove(path)
                     break
                 except FileNotFoundError:
                     break
                 except PermissionError:
-                    if k == 9:
+                    if k == REPLACE_TRIES - 1:
                         raise
                     time.sleep(0.05)
         return {"name": new_name, "from": name}
@@ -386,50 +509,68 @@ class PromptStore:
         dst = self._path(new_name, "new_name")
         _check_version(version)
         with self._locked():
-            _, doc = self._load(name)
+            _, doc, _ = self._load(name)
             other, _ = self._read(dst)
             if other is not None:
                 raise PromptError(409, f"a prompt named '{other['name']}' already exists (names are not case-sensitive)")
-            if version is None:
-                new = dict(copy.deepcopy(doc), name=new_name)
+            nx = self._read_next()
+            used = nx.pop(new_name.lower(), 1)       # the next number the new name may use (1 if it never existed)
+            if version is None:              # an exact copy, numbering carried on past both histories
+                new = dict(copy.deepcopy(doc), name=new_name, next_version=max(doc["next_version"], used))
             else:
                 v = next((x for x in doc["versions"] if x["n"] == version), None)
                 if v is None:
                     raise PromptError(404, f"no version {version} of '{name}'")
-                new = {"format": FORMAT, "name": new_name, "next_version": 2, "versions": [dict(copy.deepcopy(v), n=1)]}
+                new = {"format": FORMAT, "name": new_name, "next_version": used + 1, "versions": [dict(copy.deepcopy(v), n=used)]}
             data = self._encode(new)
             self._room(data, new_file=True)
             self._write(dst, data)
+            if used > 1:
+                self._write_next(nx)
         return {"name": new_name, "from": name, "versions": len(new["versions"])}
 
     def delete(self, name, version=None):
         self._path(name)
         _check_version(version)
         with self._locked():
-            path, doc = self._load(name)
+            path, doc, size = self._load(name)
             fn = os.path.basename(path)
             if version is not None and not any(x["n"] == version for x in doc["versions"]):
                 raise PromptError(404, f"no version {version} of '{name}'")
+            tdir = self._trash_dir()
             if version is None or len(doc["versions"]) == 1:      # the whole prompt (or its last version): move the file
-                tp = self._trash_path(fn)
+                self._trash_room(tdir, size)
+                nx = self._read_next()
+                key = name.lower()
+                nx[key] = max(nx.get(key, 1), doc["next_version"])
+                self._write_next(nx)         # first: a crash after it never lets the numbers be reused
+                tp = self._trash_path(tdir, fn)
                 self._replace(path, tp)
                 return {"name": name, "version": version, "trash": os.path.basename(tp), "versions_left": 0}
             gone = next(x for x in doc["versions"] if x["n"] == version)
-            tp = self._trash_path(f"v{version}-{fn}")
-            with open(tp, "xb") as f:        # the deleted version, as a one-version prompt file
-                f.write(self._encode({"format": FORMAT, "name": name, "next_version": doc["next_version"], "versions": [gone]}))
+            copy_data = self._encode({"format": FORMAT, "name": name, "next_version": doc["next_version"], "versions": [gone]})
+            self._trash_room(tdir, len(copy_data))
+            tp = self._trash_path(tdir, f"v{version}-{fn}")
+            with open(tp, "xb") as f:        # the deleted version, as a one-version prompt file, on disk before the prompt changes
+                f.write(copy_data)
+                f.flush()
+                os.fsync(f.fileno())
             doc["versions"] = [x for x in doc["versions"] if x["n"] != version]
             self._write(path, self._encode(doc))      # smaller than before: no limit can be passed
         return {"name": name, "version": version, "trash": os.path.basename(tp), "versions_left": len(doc["versions"])}
 
     def apply(self, op, body):
-        """One operation from a JSON body (POST /api/control/prompts/<op>): unknown fields refused, every value checked."""
+        """One operation from a JSON body (POST /api/control/prompts/<op>): unknown fields refused, every value checked.
+        A field sent as null is refused: null has no meaning for any field (leave the field out instead)."""
         if op not in OPS:
             raise PromptError(404, "unknown operation")
         if not isinstance(body, dict):
             raise PromptError(400, "body must be a JSON object")
         if set(body) - OPS[op]:
             raise PromptError(400, "unknown field (only " + ", ".join(sorted(OPS[op])) + " are accepted)")
+        nulls = sorted(k for k, v in body.items() if v is None)
+        if nulls:
+            raise PromptError(400, f"{nulls[0]} must not be null (leave the field out instead)")
         g = body.get
         if op == "save":
             return self.save(g("name"), g("text"), g("note", ""), g("source"), g("saved_by", "user"))
@@ -469,10 +610,10 @@ def selftest():
     try:
         folder = os.path.join(root, "prompts")
         s = PromptStore(folder)
-        ok(s.list() == {"prompts": [], "count": 0, "total_bytes": 0, "skipped": [], "limits": s.limits()} and not os.path.exists(folder),
+        ok(s.list() == {"prompts": [], "count": 0, "total_bytes": 0, "trash_bytes": 0, "skipped": [], "limits": s.limits()} and not os.path.exists(folder),
            "an absent folder lists as empty and is not created by a read")
-        ok(s.limits() == {"name_max": 60, "text_max": 20000, "note_max": 200, "prompts_max": 200, "versions_max": 200, "total_bytes_max": 20 * 1024 * 1024},
-           f"default limits ({s.limits()})")
+        ok(s.limits() == {"name_max": 60, "text_max": 20000, "note_max": 200, "prompts_max": 200, "versions_max": 200, "total_bytes_max": 20 * 1024 * 1024,
+                          "trash_bytes_max": 50 * 1024 * 1024} and s.max_names_kept == 5000, f"default limits ({s.limits()})")
 
         # versions accumulate, nothing is overwritten
         r1 = s.save("Alpha", "first text", "n1", {"recording": "20261201-150237_m_4096", "rid": 3, "module": "hard", "attempt": 1, "model": "qwen3-8b"})
@@ -588,8 +729,9 @@ def selftest():
             open(os.path.join(folder, n), "w").write("foreign")
         os.makedirs(os.path.join(folder, file_name("Dir")))
         lst = s.list()
-        ok(sorted(lst["skipped"]) == sorted([file_name("Broken"), file_name("Other"), file_name("Dir")]) and "Broken" not in [p["name"] for p in lst["prompts"]],
-           f"corrupt, mismatched and directory entries are skipped; foreign names are ignored ({lst['skipped']})")
+        ok(sorted(lst["skipped"], key=lambda x: x["file"]) == sorted([{"file": file_name(n), "name": n.lower()} for n in ("Broken", "Other", "Dir")], key=lambda x: x["file"])
+           and "Broken" not in [p["name"] for p in lst["prompts"]],
+           f"corrupt, mismatched and directory entries are skipped with the lower-cased name they block; foreign names are ignored ({lst['skipped']})")
         ok(raises(lambda: s.save("Broken", "t"), 409, "cannot be read") and raises(lambda: s.save("other", "t"), 409) and raises(lambda: s.save("Dir", "t"), 409)
            and raises(lambda: s.rename("Beta", "Broken"), 409) and raises(lambda: s.duplicate("Beta", "Other"), 409) and raises(lambda: s.get("Broken"), 409)
            and raises(lambda: s.delete("Broken"), 409), "a save, rename or duplicate onto an unreadable file is refused")
@@ -626,6 +768,182 @@ def selftest():
            and raises(lambda: s.apply("nuke", {}), 404) and raises(lambda: s.apply("save", []), 400), "apply checks field names and values")
         ok(s.apply("duplicate", {"name": "Api", "new_name": "Api2", "version": 1})["versions"] == 1 and s.apply("rename", {"name": "Api2", "new_name": "Api3"})["name"] == "Api3"
            and s.apply("delete", {"name": "Api3"})["versions_left"] == 0, "apply runs duplicate, rename and delete")
+
+        # null is refused for every field, and version null never means "the whole prompt"
+        s.save("NullT", "a")
+        s.save("NullT", "b")
+        for op, body in (("delete", {"name": "NullT", "version": None}), ("duplicate", {"name": "NullT", "new_name": "N2", "version": None}),
+                         ("save", {"name": "NullT", "text": "t", "note": None}), ("save", {"name": "NullT", "text": "t", "saved_by": None}),
+                         ("save", {"name": "NullT", "text": "t", "source": None}), ("rename", {"name": "NullT", "new_name": None}),
+                         ("save", {"name": None, "text": "t"}), ("save", {"name": "NullT", "text": None})):
+            ok(raises(lambda: s.apply(op, body), 400, "must not be null"), f"apply {op} {body} -> 400 null")
+        ok([v["n"] for v in s.get("NullT")["versions"]] == [1, 2] and raises(lambda: s.get("N2"), 404), "the null bodies changed nothing")
+
+        # version numbers are never reused: re-save after a whole delete, rename and duplicate onto deleted names
+        t3 = PromptStore(os.path.join(root, "t3"))
+        for i in range(3):
+            t3.save("Re", f"r{i}")
+        t3.delete("Re")
+        r = t3.save("Re", "again")
+        ok(r == {"name": "Re", "version": 4, "created": True, "versions": 1} and [v["n"] for v in t3.get("Re")["versions"]] == [4]
+           and t3.get("Re")["next_version"] == 5, f"a re-save after a whole delete continues at 4 ({r})")
+        ok("re" not in t3._read_next(), "the record entry is dropped once the name exists again")
+        t3.save("One", "x")
+        t3.delete("One", 1)
+        ok(t3.save("one", "y")["version"] == 2, "after deleting the only version, a re-save (in any case) continues at 2")
+        t3.rename("Re", "Moved")
+        ok(t3.save("Re", "new re")["version"] == 5 and t3.get("Moved")["next_version"] == 5 and [v["n"] for v in t3.get("Moved")["versions"]] == [4],
+           "rename: the target keeps the versions; the old name never reuses its numbers")
+        for i in range(3):
+            t3.save("T", f"t{i}")
+        t3.delete("T")
+        t3.save("S", "s1")
+        t3.rename("S", "T")
+        g = t3.get("T")
+        ok([v["n"] for v in g["versions"]] == [1] and g["next_version"] == 4 and t3.save("T", "t4")["version"] == 4,
+           "rename onto a deleted name: versions kept, new saves continue past the deleted prompt's numbers")
+        t3.save("U", "u1")
+        t3.save("U", "u2")
+        t3.delete("U")
+        t3.duplicate("Moved", "U", 4)
+        g = t3.get("U")
+        ok([v["n"] for v in g["versions"]] == [3] and g["next_version"] == 4 and g["versions"][0]["text"] == "again",
+           "duplicate one version onto a deleted name takes that name's next number")
+        t3.save("W", "w1")
+        t3.delete("W")
+        t3.duplicate("T", "W")
+        ok([v["n"] for v in t3.get("W")["versions"]] == [1, 4] and t3.get("W")["next_version"] == 5, "duplicate all keeps the numbers; next goes past both histories")
+        nf = os.path.join(t3.folder, NEXT_NAME)
+        raw = open(nf, "rb").read()
+        open(nf, "wb").write(b"{bad")
+        ok(raises(lambda: t3.save("Fresh", "x"), 409, NEXT_NAME) and t3.save("T", "ok")["version"] == 5 and raises(lambda: t3.delete("W"), 409, NEXT_NAME)
+           and open(nf, "rb").read() == b"{bad", "an unreadable record blocks new names and whole deletes (and is left alone), not saves to existing prompts")
+        open(nf, "wb").write(raw)
+        tk = PromptStore(os.path.join(root, "tk"), max_names_kept=2)
+        for n in ("a1", "a2", "a3"):
+            tk.save(n, "x")
+        tk.delete("a1")
+        tk.delete("a2")
+        ok(raises(lambda: tk.delete("a3"), 409, "by hand") and tk.get("a3")["versions"][0]["text"] == "x" and len(tk._read_next()) == 2,
+           "a full record of deleted names refuses the delete and keeps the prompt")
+
+        # the trash: a cap, refused (not purged) when passed; UTC time stamps; a plain folder only
+        tc = PromptStore(os.path.join(root, "tc"), max_trash_bytes=1200)
+        tc.save("A", "a" * 600)
+        tc.save("B", "b" * 600)
+        tc.save("B", "c" * 600)
+        r = tc.delete("A")
+        stamp = time.strptime(r["trash"][:15], "%Y%m%d-%H%M%S")
+        import calendar
+        ok(abs(calendar.timegm(stamp) - time.time()) < 30, f"trash file names carry the UTC time ({r['trash'][:15]})")
+        tdir = os.path.join(tc.folder, TRASH_NAME)
+        ok(raises(lambda: tc.delete("B", 1), 409, "empty it by hand") and raises(lambda: tc.delete("B"), 409, "empty it by hand")
+           and [v["n"] for v in tc.get("B")["versions"]] == [1, 2] and len(os.listdir(tdir)) == 1, "a delete that would pass the trash cap is refused; nothing moves")
+        ok(tc.list()["trash_bytes"] == os.path.getsize(os.path.join(tdir, r["trash"])), "list reports the trash size")
+        for n in os.listdir(tdir):
+            os.remove(os.path.join(tdir, n))
+        ok(tc.delete("B", 1)["versions_left"] == 1, "after emptying the trash by hand the delete works")
+        tb = PromptStore(os.path.join(root, "tb"))
+        tb.save("A", "a")
+        tdir = os.path.join(tb.folder, TRASH_NAME)
+        open(tdir, "w").write("x")
+        ok(raises(lambda: tb.delete("A"), 409, "not a plain folder") and tb.get("A")["versions"][0]["text"] == "a", "a file named .trash is refused")
+        os.remove(tdir)
+        outside = os.path.join(root, "outside")
+        os.makedirs(outside)
+        made = None
+        if os.name == "nt":
+            made = "junction" if subprocess.run(["cmd", "/c", "mklink", "/J", tdir, outside], capture_output=True).returncode == 0 else None
+        if not made:
+            try:
+                os.symlink(outside, tdir, target_is_directory=True)
+                made = "symlink"
+            except (OSError, NotImplementedError):
+                pass
+        if made:
+            ok(raises(lambda: tb.delete("A"), 409, "not a plain folder") and os.listdir(outside) == [] and tb.get("A")["versions"][0]["text"] == "a",
+               f"a {made} .trash is refused; nothing moves through it")
+            os.rmdir(tdir) if os.name == "nt" else os.unlink(tdir)
+        else:
+            print("NOTE: could not create a junction or symlink here; the linked .trash check was skipped")
+        target = os.path.join(root, "outside.json")
+        open(target, "w").write("outside")
+        try:
+            os.symlink(target, os.path.join(tb.folder, file_name("Linked")))
+            linked = True
+        except (OSError, NotImplementedError):
+            linked = False
+            print("NOTE: could not create a file symlink here (needs Developer Mode or admin on Windows); the linked prompt file check was skipped")
+        if linked:
+            ok(raises(lambda: tb.save("Linked", "x"), 409) and raises(lambda: tb.get("Linked"), 409) and open(target).read() == "outside"
+               and {"file": file_name("Linked"), "name": "linked"} in tb.list()["skipped"], "a linked prompt file is never read or written through")
+            os.unlink(os.path.join(tb.folder, file_name("Linked")))
+
+        # readers take the thread lock; a replace waits about 2 s for a reader in another process
+        held = threading.Event()
+
+        def hold():
+            with s._tlock:
+                held.set()
+                time.sleep(0.4)
+        th = threading.Thread(target=hold)
+        th.start()
+        held.wait()
+        t0 = time.monotonic()
+        s.list()
+        s.get("Beta")
+        waited = time.monotonic() - t0
+        th.join()
+        ok(waited >= 0.3, f"list and get wait for a writer of this process ({waited:.2f} s)")
+        real_replace, calls = os.replace, [0]
+
+        def flaky(a, b):
+            calls[0] += 1
+            if calls[0] <= 25:
+                raise PermissionError(13, "the file is open")
+            return real_replace(a, b)
+        os.replace = flaky
+        try:
+            r = s.save("Beta", "after a busy reader")
+        finally:
+            os.replace = real_replace
+        ok(r["created"] is False and calls[0] == 26 and s.get("Beta", r["version"])["version"]["text"] == "after a busy reader",
+           f"a replace retries for about 2 s ({calls[0]} tries)")
+
+        # the one-version trash copy is on disk before the prompt changes
+        real_fsync, synced = os.fsync, []
+        s.save("Fs", "1")
+        s.save("Fs", "2")
+        os.fsync = lambda fd: synced.append(fd) or real_fsync(fd)
+        try:
+            s.delete("Fs", 1)
+        finally:
+            os.fsync = real_fsync
+        ok(len(synced) == 2, f"a version delete syncs the trash copy and the rewritten prompt ({len(synced)} syncs)")
+
+        # temp files: a crashed writer's are removed by the next writer; a failed write leaves none
+        old, new = os.path.join(folder, ".tmp-999-1-dead"), os.path.join(folder, ".tmp-999-2-live")
+        for p in (old, new):
+            open(p, "w").write("partial")
+        os.utime(old, (time.time() - 120, time.time() - 120))
+        s.save("Beta", "sweep")
+        ok(not os.path.exists(old) and os.path.exists(new), "a temp file older than a minute is removed at the next write; a fresh one is kept")
+        os.remove(new)
+        beta = os.path.join(folder, file_name("Beta"))
+        raw = open(beta, "rb").read()
+
+        def boom(a, b):
+            raise OSError("disk full")
+        s._replace = boom
+        try:
+            s.save("Beta", "never")
+            failed = False
+        except OSError:
+            failed = True
+        finally:
+            del s._replace
+        ok(failed and not [n for n in os.listdir(folder) if n.startswith(".tmp-")] and open(beta, "rb").read() == raw,
+           "a failed write removes its temp file and leaves the prompt as it was")
 
         # the lock: a held lock makes a writer wait, then refuse
         w = PromptStore(folder, lock_wait=0.3)

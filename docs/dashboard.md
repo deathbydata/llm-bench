@@ -99,7 +99,8 @@ Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan`
 
 ## Saved prompts (server side only; the pages come next)
 - Edited system prompts can be kept under a name with numbered versions: saving under an existing name adds version 2, 3, ...; nothing is overwritten and a version number is never reused. Each version keeps its text (up to 20,000 characters, the fork editor's limit), a one-line note, the time, who saved it and, optionally, where it came from (recording, request, test, attempt, model).
-- Stored in `prompts/` next to the dashboard (git-ignored), one file per name. Limits: 200 prompts, 200 versions each, 20 MB in all. A delete moves the data to `prompts/.trash/`; recover it by hand.
+- Stored in `prompts/` next to the dashboard (git-ignored), one file per name. Limits: 200 prompts, 200 versions each, 20 MB in all. A delete moves the data to `prompts/.trash/`; recover it by hand. The trash is never emptied automatically: past 50 MB deletes are refused until you empty it by hand.
+- `prompts/` is untracked, so `git clean -x` deletes every saved prompt. Back it up before cleaning.
 - Anyone who can read recordings can read saved prompts; saving, renaming, duplicating and deleting need `--control` and work from this PC and from logged-in devices, like Fork.
 - API: `GET /api/prompts`, `GET /api/prompts/<name>[?version=N]`, `POST /api/control/prompts/{save,rename,duplicate,delete}`. Bodies, responses, errors and limits: `docs/contracts/prompts.md`.
 
