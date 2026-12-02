@@ -211,3 +211,8 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,dashboard-q3,plan-page-fix,page,sonnet,98778,58,ok,flake not reproduced; wait added
 2026-12-03,reasonloop,reasonloop-core,hard_core,grok-4.7-high,0,0,ok,feature-lead built core+docs+API in one session; tokens unknown from finish notice
 2026-12-03,reasonloop,reasonloop-check-fix,check_fix,grok-4.7-high,0,0,ok,"diff-checker: rejected_after_name direction, sast_cases in FP_FILES, MODULE_ORDER_FALLBACK"
+2026-12-03,h6,h6-recheck,check,opus,105344,12,ok,"fix diff recheck: no HIGH/MEDIUM, 2 LOW contract wordings"
+2026-12-03,pr-checks,pr5-check,check,opus,122544,30,ok,"PRs 1,2,4 confirmed merged locally; PR 5 changes needed"
+2026-12-03,h6,h6-plan-edits,build,opus,195652,82,ok,harness half of run-plan-edits; edited 2 test files outside brief for plan start events
+2026-12-03,h6,h6-check,check,opus,152767,39,ok,"1 HIGH (queued restart droppable, result lost), 2 MEDIUM"
+2026-12-03,h6,h6-fix,build,opus,149603,53,ok,3 check findings fixed; 8 new checks
