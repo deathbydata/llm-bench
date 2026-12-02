@@ -1,6 +1,6 @@
 'use strict';
-/* Queue and Finished panels, mounted by the Launch page (B.queuePanels). There is no Queue page any more: #tab=queue is redirected to Launch.
-   Polls /api/queue every 2 s while the Launch page is open; every action posts to /api/control/queue/*.
+/* Queue page: the status/running/waiting panel and the Finished list (B.queuePanels builds them). Relaunch hands the arguments to the Launch page.
+   Polls /api/queue every 2 s while the page is open; every action posts to /api/control/queue/*.
    The status, running and waiting panels are rebuilt when the queue changes; the Finished list is updated IN PLACE, row by row keyed by item id,
    and has no scroll box of its own, so a poll never moves the page. */
 (function (B) {
@@ -311,4 +311,12 @@
     return { queuePanel, finished };
   }
   B.queuePanels = build;
+  function view() {
+    const qp = build({ fill: (args, label) => {
+      try { sessionStorage.setItem('launchCmd', toCmd(args)); sessionStorage.setItem('launchFrom', label || ''); } catch (e) { /* ignore */ }
+      go('launch');
+    } });
+    return h('div', {}, qp.queuePanel, qp.finished);
+  }
+  B.register({ id: 'queue', order: 1.2, group: 'CONTROL', code: 'QU', label: 'Queue', view });
 })(window.Bench);

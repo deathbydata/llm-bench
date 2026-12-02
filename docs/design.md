@@ -1,6 +1,6 @@
 # Dashboard design kit
 
-The dashboard has one look for lists of runs, queue items and results: terminal-style rows in mono type on dark panels. The look was first built for the queue and Finished lists inside Launch. This guide is the kit those lists use, so every other page can be moved onto it. Code lives in three places: the CSS block `design kit: terminal lists` in `dashboard/app.css`, the helpers on `window.Bench` in `dashboard/app.js`, and `dashboard/pages/queue.js` as the reference page.
+The dashboard has one look for lists of runs, queue items and results: terminal-style rows in mono type on dark panels. The look was first built for the queue and Finished lists on the Queue page. This guide is the kit those lists use, so every other page can be moved onto it. Code lives in three places: the CSS block `design kit: terminal lists` in `dashboard/app.css`, the helpers on `window.Bench` in `dashboard/app.js`, and `dashboard/pages/queue.js` as the reference page.
 
 ## Tokens
 Use only the tokens at the top of `app.css`. The kit adds no colours.
@@ -97,8 +97,8 @@ A row's children are rebuilt only when `sig` changes; rows are reordered with `i
 ## Pages and their state
 | Page file | State |
 |---|---|
-| `queue.js` (Queue and Finished panels inside Launch) | on the kit; the reference |
-| `launch.js` | old look (mounts the queue panels) |
+| `queue.js` (Queue page: queue and Finished panels) | on the kit; the reference |
+| `launch.js` | old look |
 | `runs.js` | on the kit (a real table in the kit look, so sort, resize and reorder keep working) |
 | `live.js` | old look; shares `B.scoreTone` and the PASS rule |
 | `detail.js`, `inspect.js` | old look |
