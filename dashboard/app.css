@@ -159,6 +159,8 @@ svg .line.s1, svg .line.s2, svg .line.s3, svg .line.s4, svg .line.s5, svg .line.
 .chip.running { border-color: var(--accent); color: var(--accent); }
 .chip.error { border-color: var(--fail); color: var(--fail); }
 .chip.skipped { border-color: var(--warn); color: var(--warn); }
+.pipeline .chip { cursor: pointer; }
+.pipeline .chip:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .chip .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .stat { flex: 1 1 190px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -229,6 +231,16 @@ a.link.pri { color: var(--accent); }
 .k-bar { height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
 .k-bar i { display: block; height: 100%; background: var(--accent); }
 .k-more { display: flex; justify-content: center; padding-top: 6px; }
+.k-pop-back { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .55); }
+.k-pop-back[hidden] { display: none; }
+.k-pop { box-sizing: border-box; width: min(640px, 100%); max-height: 100%; overflow: auto; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius); font: 13px var(--mono); outline: none; }
+.k-pop-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.k-pop-row { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.k-pop-l { font: 11px var(--mono); letter-spacing: .12em; color: var(--dim); text-transform: uppercase; }
+.k-pop-v { min-width: 0; overflow-wrap: anywhere; }
+.k-pop-prob { min-width: 0; }
+.k-pop-acts { padding-top: 10px; margin-left: 0; justify-content: flex-start; }
+.k-pop-head .k-acts { margin-left: auto; }
 @media (max-width: 900px) { .k-row { grid-template-columns: 1fr 1fr; } .k-cols { display: none; } }
 /* ==== end design kit ==== */
 /* Runs table: a real <table> (column resize, reorder and sort need one) in the kit's look */

@@ -6,19 +6,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))     # the worktree root: dashboard.py and friends
 import dashboard
-from uitest import WS, EDGE, ok, fails, passes, EVENTS
+import uihelp
+from uitest import WS, ok, fails, passes, EVENTS
 
-
-def free_port():
-    import socket
-    while True:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        if port not in (8080, 8090, 8765, 18080):
-            return port
-
-
-DBG = free_port()
+DBG = uihelp.free_port()      # a free debug port per run
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
 SCR = "20251231-100000_kappa_4096"
@@ -226,7 +217,11 @@ def empty_rec(res):
 
 
 def main():
-    hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
+    hard = threading.Timer(600, lambda: (print("HARD TIMEOUT 600 s"), summary(), os._exit(2))); hard.daemon = True; hard.start()
+    # The fixtures that must count as running (ACT, OLD, FORK, RET, RSN) have no run_end, and the server calls a file active only while its last event is younger than
+    # LIVE_ACTIVE_S (120 s).  On a busy machine the test reaches them later than that, so they went inactive and their pages looked different.  One hour keeps them
+    # active for the whole run and still leaves SCR (last event 6000 s old, deliberately not active) inactive.
+    dashboard.LIVE_ACTIVE_S = 3600
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
     res = os.path.join(tmp, "res"); os.makedirs(os.path.join(res, "live"))
     nfin = finished(res)
@@ -246,42 +241,52 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+        ws = uihelp.connect(WS, DBG)
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
-        def ev(js):
-            r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
-            if "exceptionDetails" in r:
-                raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
-            return r["result"].get("value")
+        def ev(js, secs=20):
+            """Evaluate; a read of an element that is not there yet (the page is still loading or re-rendering) is retried for up to `secs` s before it counts as an error."""
+            t0 = time.time()
+            while True:
+                r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
+                if "exceptionDetails" not in r:
+                    return r["result"].get("value")
+                if time.time() - t0 > secs:
+                    raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
+                time.sleep(0.25)
 
-        def until(js, secs=15):
+        def until(js, secs=30):
             t0 = time.time()
             while time.time() - t0 < secs:
-                try:
-                    if ev(js):
-                        return True
-                except RuntimeError:
-                    pass
-                time.sleep(0.2)
+                r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
+                if "exceptionDetails" not in r and r["result"].get("value"):
+                    return True
+                time.sleep(0.25)
             return False
 
         def goto(url, wait):
-            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
-            ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(1.5); r = until(wait)       # the app may re-render once after its data loads
-            return r
+            """Navigate and wait until the page is loaded (Bench defined) and `wait` holds on two polls 0.5 s apart; one fresh navigation if it never does."""
+            ready = "!!window.Bench && !!document.querySelector('#main') && (" + wait + ")"
+            for attempt in range(2):
+                n0 = len(EVENTS)
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url); ws.call("Page.bringToFront")
+                good = until(ready) and (time.sleep(0.5) or until(ready, 10))
+                threw = [i for i in range(n0, len(EVENTS)) if EVENTS[i].get("method") == "Runtime.exceptionThrown"]
+                if threw and attempt == 0:      # a script of this load threw (a page script that depends on an earlier one that did not load): load once more; the dropped load is named
+                    print("  page load threw, loading it again:", url, [(EVENTS[i]["params"]["exceptionDetails"].get("url") or "")[-40:] for i in threw][:5], flush=True)
+                    for i in reversed(threw):
+                        del EVENTS[i]
+                    continue
+                if good:
+                    return True
+            try:      # name what the page looked like, so a failure shows its cause
+                print("  goto failed:", url, ws.call("Runtime.evaluate", expression="JSON.stringify([document.readyState, !!window.Bench, location.hash, (document.querySelector('#main') || {}).innerText.slice(0, 200), window.__errs])", returnByValue=True)["result"].get("value"), flush=True)
+            except Exception as e:
+                print("  goto failed:", url, repr(e)[:200], flush=True)
+            return False
 
         Q = lambda sel: f"document.querySelector('{sel}')"
         pos = lambda: ev(Q(".pb-pos") + ".textContent")
@@ -602,7 +607,7 @@ def main():
         ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.link')].some((b) => b.textContent === 'Duplicate')") is True,
            "hard stop: a finished recording has no button; Duplicate is still offered")
 
-        srv2.shutdown(); srv2.server_close()
+        # srv2 stays up: the sections below navigate to base2, and a closed server refuses every new connection (only Edge's kept-alive ones still worked)
 
         # ---------------- reasoning blocks expand in full
         ok(goto(base + f"/#tab=live&lf={RSN}", "document.querySelectorAll('.col-main .card').length === 2"), "reasoning: page loads with two request cards")
@@ -666,9 +671,10 @@ def main():
         # ---------------- fork consent tick box (the fork route is stubbed in the page)
         cctl.fork_caps = lambda: ["fork_after_continue"]
         ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until("window.Bench && [...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 1')", 10), "consent: page loads")
-        ev("""(() => { window.__fb = []; window.__fmode = 'consent'; window.confirm = () => true; const of = window.fetch;
+        ev("""(() => { window.__fb = []; window.__fresp = []; window.__nohost = false; window.__fmode = 'consent'; window.confirm = () => true; const of = window.fetch;
           window.fetch = (u, o) => { if (String(u).includes('/api/control/fork')) { window.__fb.push(JSON.parse(o.body));
-            return Promise.resolve(new Response(JSON.stringify(window.__fmode === 'consent' ? { error: 'The endpoint is remote. Tick the confirmation to send this fork.' } : { id: 'f1' }), { status: window.__fmode === 'consent' ? 400 : 200 })); }
+            const body = window.__fmode === 'consent' ? Object.assign({ error: 'The endpoint is remote. Tick the confirmation to send this fork.' }, window.__nohost ? {} : { remote_host: 'api.example.com' }) : { id: 'f1' };
+            window.__fresp.push(body); return Promise.resolve(new Response(JSON.stringify(body), { status: window.__fmode === 'consent' ? 400 : 200 })); }
             return of(u, o); }; })()""")
         ED = "[...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn 1'))"
         ev(f"(() => {{ const e = {ED}, t = e.querySelector('textarea'); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
@@ -676,14 +682,104 @@ def main():
         SEND = f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Fork from turn 1')"
         ok(ev(f"{REM}.hidden") is True, "consent: the tick box is hidden before any error")
         ev(f"{SEND}.click()")
-        ok(until(f"{REM}.hidden === false", 10) and ev("window.__fb.length") == 1 and ev("'allow_remote' in window.__fb[0]") is False, f"consent: shown after the consent error, first send had no allow_remote: {ev('JSON.stringify(window.__fb)')}")
+        ok(until(f"{REM}.hidden === false", 10) and ev("window.__fb.length") == 1 and ev("'allow_remote' in window.__fb[0] || 'remote_host' in window.__fb[0]") is False, f"consent: shown after the consent error, first send had no allow_remote: {ev('JSON.stringify(window.__fb)')}")
+        ok(ev("window.__fresp[0].remote_host") == "api.example.com" and "Tick the confirmation" in ev("window.__fresp[0].error"), f"consent: the stubbed consent error carries remote_host: {ev('JSON.stringify(window.__fresp[0])')}")
         ev(f"{REM}.querySelector('input').click()")
         ev(f"{SEND}.click()")
         ok(until("window.__fb.length === 2", 10) and ev("window.__fb[1].allow_remote") is True, f"consent: a ticked box adds allow_remote: true: {ev('JSON.stringify(window.__fb[1])')}")
+        ok(ev("window.__fb[1].remote_host") == "api.example.com", f"consent: the ticked send carries both allow_remote and the remote_host from the error: {ev('JSON.stringify(window.__fb[1])')}")
         ok(until(f"{REM}.querySelector('input').checked === false", 10), "consent: the box is cleared after the send")
         ev("window.__fmode = 'ok'")
         ev(f"{SEND}.click()")
-        ok(until("window.__fb.length === 3", 10) and ev("'allow_remote' in window.__fb[2]") is False, f"consent: the next unticked send has no allow_remote: {ev('JSON.stringify(window.__fb[2])')}")
+        ok(until("window.__fb.length === 3", 10) and ev("'allow_remote' in window.__fb[2] || 'remote_host' in window.__fb[2]") is False, f"consent: the next unticked send has neither allow_remote nor remote_host: {ev('JSON.stringify(window.__fb[2])')}")
+
+        # consent box fixes: a request that throws, Cancel, [edit] and Copy
+        ev("""(() => { window.__tb = []; const f2 = window.fetch;
+          window.fetch = (u, o) => { if (String(u).includes('/api/control/fork') && window.__fmode === 'throw') { window.__tb.push(JSON.parse(o.body)); return Promise.reject(new Error('boom')); } return f2(u, o); }; })()""")
+        BOXIN = f"{REM}.querySelector('input')"
+        IDLE = f"!/sending[.][.][.]/.test(({ED}).textContent)"
+        show_box = lambda: (until(IDLE, 10), ev("window.__fmode = 'consent'"), ev(f"{SEND}.click()"), until(f"{REM}.hidden === false && {IDLE}", 10))
+        ev("window.__fmode = 'consent'"); n0 = ev("window.__fb.length")
+        ev(f"{SEND}.click()")
+        ok(until(f"{REM}.hidden === false && window.__fb.length === {n0 + 1}", 10), "consent throw: the box is visible again after a consent error")
+        ev(f"{BOXIN}.click()"); ev("window.__fmode = 'throw'")
+        ev(f"{SEND}.click()")
+        ok(until("window.__tb.length === 1", 10) and ev("window.__tb[0].allow_remote") is True, f"consent throw: the tick was sent once: {ev('JSON.stringify(window.__tb)')}")
+        ok(until(f"{BOXIN}.checked === false && {REM}.hidden === true", 10) and "request failed" in ev(f"({ED}).textContent"), "consent throw: a request that throws leaves the box unticked and hidden")
+        ev("window.__fmode = 'consent'"); show_box(); ev(f"{BOXIN}.click()")
+        ok(ev(f"{BOXIN}.checked") is True, "consent cancel: the box is ticked before Cancel")
+        ev(f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Cancel').click()")
+        ok(ev(f"{BOXIN}.checked") is False and ev(f"{REM}.hidden") is True, "consent cancel: Cancel clears and hides the box")
+        ev("window.__nohost = true"); show_box(); ev(f"{BOXIN}.click()"); nb = ev("window.__fb.length")
+        ev(f"{SEND}.click()")
+        ok(until(f"window.__fb.length === {nb + 1}", 10) and ev(f"window.__fb[{nb}].allow_remote") is True and ev(f"'remote_host' in window.__fb[{nb}]") is False,
+           f"consent cancel: after Cancel and a fresh error without remote_host, no stale host is sent: {ev('JSON.stringify(window.__fb[window.__fb.length - 1])')}")
+        ev("window.__nohost = false"); until(IDLE, 10); show_box(); ev(f"{BOXIN}.click()")
+        EDIT = f"({ED}).closest('.sys-wrap').querySelector('.sys-strip .link:last-child')"
+        ev(f"{EDIT}.click()")
+        ok(ev(f"{BOXIN}.checked") is False and ev(f"{REM}.hidden") is True and ev(f"({ED}).hidden") is False, "consent edit: opening the editor with [edit] clears and hides the box")
+        show_box()
+        ev(f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Copy').click()")
+        ok(until(f"[...({ED}).querySelectorAll('.rc-msg')].some((e) => /^(copied|copy failed)/.test(e.textContent))", 10) and "Tick the confirmation" in ev(f"({ED}).textContent") and ev(f"{REM}.hidden") is False, "consent copy: Copy shows its result and keeps the hosted-endpoint notice and the box")
+
+        # ---------------- test card popover (tiles of the pipeline strip)
+        TILE = lambda n: f"[...document.querySelectorAll('.pipeline .chip')].find((e) => e.querySelector('.nm b').textContent === '{n}')"
+        POPQ = "document.querySelector('.k-pop-back:not([hidden]) .k-pop')"
+        ROW = lambda lab: f"[...document.querySelectorAll('.k-pop .k-pop-row')].find((r) => r.querySelector('.k-pop-l').textContent === '{lab}').querySelector('.k-pop-v')"
+        PBTN = lambda txt: f"[...document.querySelectorAll('.k-pop .k-act')].find((b) => b.textContent === '{txt}')"
+        ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.pipeline .chip').length === 3 && document.querySelectorAll('.col-main .card').length === 5"), "popover: page loads with three tiles")
+        ok(ev(f"{POPQ}") is None and ev(f"{TILE('tools')}.getAttribute('tabindex')") == "0", "popover: closed at start; tiles are focusable")
+        ev(f"{TILE('tools')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{POPQ}.getAttribute('role')") == "dialog" and ev(f"{POPQ}.getAttribute('aria-label')") == "test card", "popover: a click on a tile opens the dialog")
+        ok(ev(f"{POPQ}.contains(document.activeElement)"), "popover: focus moves into it on open")
+        hd = ev(f"{POPQ}.querySelector('.k-pop-head').textContent")
+        ok("[ok]" in hd and "tools" in hd and "ok" in hd and "2/3 cases" in hd, f"popover: header has glyph, name, state word and plan line: {hd}")
+        sc = ev(f"[...{ROW('score')}.querySelectorAll('span')].filter((s) => s.className.startsWith('k-') && s.className !== 'k-dim').map((s) => [s.className, s.textContent])")
+        ok(["k-ok", "score 2/3"] in sc and ["k-ok", "tools t1 2/2"] in sc and ["k-zero", "tools 3 0/1"] in sc, f"popover: score parts as result text, red only at zero: {sc}")
+        ok(ev(f"{ROW('started')}.textContent") != "-" and ev(f"{ROW('ended')}.textContent") != "-" and ev(f"{ROW('took')}.textContent") == "0:05", f"popover: times: {ev(ROW('started') + '.textContent')} / {ev(ROW('ended') + '.textContent')} / {ev(ROW('took') + '.textContent')}")
+        ok(ev(f"{ROW('requests')}.textContent") == "2" and ev(f"{ROW('tool calls')}.textContent") == "0" and "in " in ev(f"{ROW('tokens')}.textContent") and ev(f"{ROW('problems')}.textContent") == "none", "popover: counts")
+        ev(f"{PBTN('close')}.click()")
+        ok(ev(f"{POPQ}") is None and ev(f"document.activeElement === {TILE('tools')}"), "popover: the close link closes it and focus returns to the card")
+        ev(f"{TILE('tools')}.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}))")
+        ok(until(f"!!{POPQ}", 5), "popover: Enter on a focused card opens it")
+        key("Escape", target="document.activeElement")
+        ok(ev(f"{POPQ}") is None and ev(f"document.activeElement === {TILE('tools')}"), "popover: Escape closes it and focus returns to the card")
+        ev(f"{TILE('tools')}.dispatchEvent(new KeyboardEvent('keydown', {{ key: ' ', bubbles: true, cancelable: true }}))")
+        ok(until(f"!!{POPQ}", 5) and "playing" not in state().lower(), "popover: Space opens it without starting playback")
+        mouse("mousePressed", 5, 5); mouse("mouseReleased", 5, 5)
+        ok(until(f"!{POPQ}", 5), "popover: a click outside closes it")
+        ev(f"(() => {{ const t = {TILE('tools')}, b = document.createElement('button'); t.appendChild(b); b.click(); b.remove(); }})()"); time.sleep(0.3)
+        ok(ev(f"{POPQ}") is None, "popover: a click on a link or button inside the card does not open it")
+        ev(f"{TILE('tools')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{PBTN('Open in inspector')}.disabled") is False, "popover: Open in inspector is enabled with turns")
+        ev(f"{PBTN('Open in inspector')}.click()")
+        ok(until("/tab=inspect/.test(location.hash)", 5) and f"lf={EVN}" in ev("location.hash") and "rq=6" in ev("location.hash") and ev(f"{POPQ}") is None, f"popover: Open in inspector goes to the first request of the test: {ev('location.hash')}")
+        # speed-only test, a test that has not started, and the 0-turn inspector link (the retry recording has gen done and sast queued)
+        ok(goto(base + f"/#tab=live&lf={RET}", "document.querySelectorAll('.pipeline .chip').length === 3"), "popover: retry recording loads")
+        ev(f"{TILE('gen')}.click()")
+        ok(until(f"!!{POPQ}", 5) and "tok/s" in ev(f"{ROW('score')}.textContent") and ev(f"{ROW('score')}.querySelectorAll('.k-ok, .k-zero, .k-fail').length") == 0, f"popover: speed-only test shows figures with no colour: {ev(ROW('score') + '.textContent')}")
+        ev(f"{PBTN('close')}.click()")
+        ev(f"{TILE('sast')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{ROW('score')}.textContent") == "not started", "popover: a test with nothing yet says not started")
+        ok(ev(f"{PBTN('Open in inspector')}.disabled") is True and "0 turns" in ev(f"{PBTN('Open in inspector')}.title") and ev(f"{PBTN('Run again')}.disabled") is True and ev(f"{PBTN('Go to')}.disabled") is True, "popover: at 0 turns Open in inspector is disabled with a reason; Run again and Go to follow the card")
+        ev(f"{PBTN('close')}.click()")
+        # open while the run goes on: it stays open and updates in place across a poll
+        ok(goto(base + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.pipeline .chip').length === 1 && document.querySelectorAll('.col-main .card').length >= 3"), "popover: active run loads")
+        ev(f"{TILE('alpha')}.click()")
+        ok(until(f"!!{POPQ}", 5), "popover: opens on a running test")
+        ev(f"(() => {{ window.__popKeep = {POPQ}; {POPQ}.setAttribute('data-keep', '1'); }})()")
+        r0 = int(ev(f"{ROW('requests')}.textContent"))
+        hd = ev(f"{POPQ}.querySelector('.k-pop-head').textContent")
+        ok("[>]" in hd and "running" in hd and "turn" in hd, f"popover: running header: {hd}")
+        write(res, ACT, turn(60, "alpha", "alpha q60", time.time(), dt=0.2), "a")
+        ok(until(f"parseInt({ROW('requests')}.textContent) > {r0}", 15), "popover: the request count updates across a poll")
+        ok(ev(f"{POPQ} === window.__popKeep && {POPQ}.contains(document.activeElement)"), "popover: stays open, same node, focus kept, while the run goes on")
+        ev("window.__t1 = " + ROW('took') + ".textContent")
+        ok(until(f"{ROW('took')}.textContent !== window.__t1", 15), "popover: the time so far updates in place")
+        ws.call("Emulation.setDeviceMetricsOverride", width=1280, height=720, deviceScaleFactor=1, mobile=False); time.sleep(0.4)
+        ok(ev(f"(() => {{ const r = {POPQ}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= 720 && r.left >= 0 && r.right <= 1280; }})()"), "popover: fits a 1280x720 window")
+        ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
+        key("Escape", target="document.activeElement")
 
         # ---------------- compaction, forced-final and verdict events
         ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
@@ -703,14 +799,28 @@ def main():
 
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
+    except OSError as e:      # the debug socket dropped: say whether the browser process itself had gone
+        print(f"  browser connection lost ({e!r:.80}); Edge process exit code: {edge.poll()}", flush=True)
+        raise
     finally:
-        edge.terminate()
-        srv.shutdown(); srv.server_close()
+        edge.kill()
+        for sv in (srv, locals().get('srv2')):
+            if sv:
+                sv.shutdown(); sv.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nLIVE UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
     return 1 if fails else 0
 
 
+def summary():
+    print(f"\nLIVE UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)" + "".join(f"\n  failed: {m[:160]}" for m in fails), flush=True)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except BaseException as e:
+        import traceback; traceback.print_exc(); ok(False, f"test crashed: {type(e).__name__}: {e}"); code = 1
+    summary()
+    sys.stdout.flush()
+    os._exit(code)

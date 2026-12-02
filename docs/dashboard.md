@@ -11,6 +11,7 @@ Left navigation (collapsible): OBSERVE = Live monitor (follows the newest active
 Every run appends `results/live/<stamp>_<model>_<ctx>.jsonl` (JSON Lines, `"v": 1` on the first line; one event per line: run_start, module_start/end, request, response, tool_result, score, problem, run_end; flushed per line; see `recorder.py`). `--no-record` turns it off; `--demo-viz` writes a demo file (model `demo-model`).
 
 ## Live monitor
+Clicking a test card in the strip at the top (or Enter or Space on it) opens a test card: state, plan line, started, ended and took times (the time so far while it runs), the score and its parts (red only at zero; gen and prefill show speed figures), requests, tool calls, tokens and problems. Its links are the card's Run again and Go to, and Open in inspector, which is off while the test has 0 turns. It updates while the run goes on and closes on Escape, its close link or a click outside.
 The Live monitor follows the newest active run. For an active run the right-hand feed shows every test of the run:
 - a header per test with its progress, elapsed time, status and headline;
 - one-line pass/fail rows for one-shot tests, collapsed when the test has finished;
@@ -21,7 +22,7 @@ The header shows the run's start time, and its end time once it has ended (local
 
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
-- A system-prompt strip per turn, with a fork editor ("Fork from turn N"). A fork of a run on a public hosted endpoint sends prompts to that host: tick its confirmation for each fork (see [From the dashboard](models-and-profiles.md#from-the-dashboard)).
+- A system-prompt strip per turn, with a fork editor ("Fork from turn N"). A fork of a run on a public hosted endpoint sends prompts to that host: the editor shows a tick box to confirm it for each fork, and the confirmation is tied to the endpoint host named in the notice, so a tick given for one host is not accepted for another (see [From the dashboard](models-and-profiles.md#from-the-dashboard)).
 - A RUN CONTROLS strip with Hold run / Release, End test and Force end.
 
 What these do is in [Run control](run-control.md).

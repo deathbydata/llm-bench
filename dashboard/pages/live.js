@@ -61,7 +61,7 @@
       m.t1 = e.t || m.t1;
       if (e.ev === 'run_start') { m.start = e; m.t0 = e.t; for (const t of e.tests || []) { const p = (e.plans || {})[t] || []; const x = attOf(t, 1); x.total = p[0]; x.unit = p[1]; x.bounded = p[2]; } }
       else if (e.ev === 'module_start') { m.cur = e.module; const x = attOf(e.module, att(e)); x.state = 'running'; x.t0 = e.t; x.total = e.total; x.unit = e.unit; x.bounded = e.bounded; m.mods.set(e.module, x); }
-      else if (e.ev === 'module_end') { const x = attOf(e.module, att(e)); x.status = e.status; x.headline = e.headline; x.seconds = e.seconds;
+      else if (e.ev === 'module_end') { const x = attOf(e.module, att(e)); x.status = e.status; x.headline = e.headline; x.seconds = e.seconds; x.tdone = e.t;
         x.state = e.status === 'ok' ? 'done' : /skipped/.test(e.status) ? 'skipped' : 'error'; if (m.plan && x === m.mods.get(e.module)) m.endsAfterPlan++; }
       else if (e.ev === 'plan') { m.plan = e; m.endsAfterPlan = 0; for (const t of e.modules || []) queue(t); }
       else if (e.ev === 'test_added') queue(e.module);
@@ -129,7 +129,10 @@
     const act = (op, label) => { const b = h('button', { class: 'link', type: 'button', on: { click: () => tileCmd(op, t.mod) } }, label); b.setAttribute('data-cmd', op); return b; };
     t.again = act('retry', 'Run again'); t.goto = act('goto', 'Go to');
     t.act = h('div', { class: 'tile-act' }, t.again, ' ', t.goto); t.act.hidden = true;
-    t.el = h('div', {}, h('div', { class: 'nm' }, t.mark, ' ', t.nm, ' ', t.at, ' ', t.sp), t.cnt, t.track, t.sub, t.act);
+    t.el = h('div', { tabindex: '0' }, h('div', { class: 'nm' }, t.mark, ' ', t.nm, ' ', t.at, ' ', t.sp), t.cnt, t.track, t.sub, t.act);
+    t.el.setAttribute('aria-haspopup', 'dialog');
+    t.el.addEventListener('click', (e) => { if (!e.target.closest('button, a')) tileOpen(t); });
+    t.el.addEventListener('keydown', (e) => { if (e.target === t.el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); tileOpen(t); } });
     return t;
   }
   function paintTile(t, x, active, now, MK, rp) {
@@ -152,7 +155,7 @@
   }
 
   let feedId = () => '';
-  let tilePend = new Set(), tileGate = null, tileCmd = () => {};      // set by view(): whether run commands may be sent, and the command sender
+  let tilePend = new Set(), tileGate = null, tileCmd = () => {}, tileOpen = () => {};      // set by view(): whether run commands may be sent, and the command sender
   function card(r, spinning) {
     const q = r.req, p = r.resp;
     const head = h('div', { class: 'head' }, h('b', {}, q.label), hms(q.t),
@@ -436,6 +439,94 @@
     root.appendChild(body);
     let sig = '';
     const tiles_ = new Map();       // module name -> tile (see makeTile)
+    // ---- test card popover: opened from a tile, updated in place by paint() and a 1 s clock, never rebuilt while open
+    const pop = { mod: '', opener: null, last: null, sig: '', insp: null };
+    const pRow = (lab) => { const v = h('span', { class: 'k-pop-v' }); return { el: h('div', { class: 'k-pop-row' }, h('span', { class: 'k-pop-l' }, lab), v), v, sig: '' }; };
+    const pGl = h('span', {}), pName = h('b', { class: 'k-bright' }), pWord = h('span', {}), pPlan = h('span', { class: 'k-muted' });
+    const pClose = h('button', { class: 'k-act', type: 'button', on: { click: () => popClose() } }, 'close');
+    const pStart = pRow('started'), pEnd = pRow('ended'), pTook = pRow('took'), pScore = pRow('score'), pReq = pRow('requests'), pTool = pRow('tool calls'), pTok = pRow('tokens'), pProb = pRow('problems');
+    const pAgain = h('button', { class: 'k-act', type: 'button', on: { click: () => { const t = tiles_.get(pop.mod); if (t) t.again.click(); } } }, 'Run again');
+    const pGoto = h('button', { class: 'k-act', type: 'button', on: { click: () => { const t = tiles_.get(pop.mod); if (t) t.goto.click(); } } }, 'Go to');
+    const pInsp = h('button', { class: 'k-act', type: 'button', on: { click: () => { if (pop.insp !== null) { const id = pop.insp; popClose(true); go('inspect', { lf: feedId(), rq: String(id) }); } } } }, 'Open in inspector');
+    const pEl = h('div', { class: 'k-pop', tabindex: '-1' },
+      h('div', { class: 'k-pop-head' }, pGl, pName, pWord, pPlan, h('span', { class: 'k-acts' }, pClose)),
+      pStart.el, pEnd.el, pTook.el, pScore.el, pReq.el, pTool.el, pTok.el, pProb.el,
+      h('div', { class: 'k-acts k-pop-acts' }, pAgain, pGoto, pInsp));
+    pEl.setAttribute('role', 'dialog'); pEl.setAttribute('aria-modal', 'true'); pEl.setAttribute('aria-label', 'test card');
+    const pBack = h('div', { class: 'k-pop-back' }, pEl); pBack.hidden = true;
+    pBack.addEventListener('mousedown', (e) => { if (e.target === pBack) popClose(); });
+    root.appendChild(pBack);
+    const popKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); popClose(); return; }
+      if (e.key === 'Tab') {
+        const f = [...pEl.querySelectorAll('button:not([disabled])')];
+        if (!f.length) { e.preventDefault(); return; }
+        const i = f.indexOf(document.activeElement);
+        if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+        return;
+      }
+      if (pEl.contains(e.target)) e.stopPropagation();      // keys inside the popover never reach the playback shortcuts
+    };
+    function popOpen(t) { pop.mod = t.mod; pop.opener = t.el; pop.sig = ''; pBack.hidden = false; document.addEventListener('keydown', popKey, true); popPaint(); pEl.focus(); }
+    function popClose(noFocus) {
+      if (!pop.mod) return;
+      pop.mod = ''; pBack.hidden = true; document.removeEventListener('keydown', popKey, true);
+      if (!noFocus && pop.opener && pop.opener.isConnected) pop.opener.focus();
+    }
+    const popTick = setInterval(() => { const d = pop.last; if (!pop.mod || !d || !d.active) return; const x = d.m.mods.get(pop.mod); if (x && x.state === 'running' && x.t0 !== undefined) pTook.v.textContent = mmss(Date.now() / 1000 - x.t0); }, 1000);
+    B.onLeave(() => { clearInterval(popTick); document.removeEventListener('keydown', popKey, true); });
+    function popPaint() {
+      const d = pop.last; if (!pop.mod || !d) return;
+      const x = d.m.mods.get(pop.mod); if (!x) { popClose(true); return; }
+      const q = d.byMod.get(x.name + '#' + x.attempt) || { ids: [], probs: [], scores: new Map() };
+      const ended = x.state === 'done' || x.state === 'error' || x.state === 'skipped', started = x.t0 !== undefined;
+      const word = { done: 'ok', error: 'failed', queued: 'waiting' }[x.state] || x.state;
+      const set = (r, txt) => { if (r.v.textContent !== txt) r.v.textContent = txt; };
+      if (pop.sig !== word) { pop.sig = word; pGl.replaceChildren(B.glyph(word)); pWord.className = 'k-state k-' + ({ ok: 'ok', failed: 'fail', running: 'ok', skipped: 'warn' }[word] || 'dim'); }
+      pName.textContent = x.name + (x.attempt > 1 ? ' attempt ' + x.attempt : ''); pWord.textContent = word; pPlan.textContent = tileCount(x);
+      const tdone = typeof x.seconds === 'number' ? x.seconds : isNum(x.tdone) && started ? x.tdone - x.t0 : null;
+      set(pStart, started ? clock(x.t0) : '-'); set(pEnd, ended && started && tdone !== null ? clock(x.t0 + tdone) : '-');
+      set(pTook, !started ? '-' : ended ? (tdone === null ? '-' : mmss(tdone)) : mmss((d.active ? Date.now() / 1000 : x.tEnd) - x.t0));
+      // scorecard
+      let parts;
+      const rs = q.ids.map((id) => d.m.reqs.get(id)).filter((r) => r && r.resp);
+      if (!started) parts = ['not started'];
+      else if (x.name === 'gen' || x.name === 'prefill') {
+        const avg = (k) => { const v = rs.map((r) => r.resp[k]).filter(isNum); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+        parts = [avg('tg_tps') === null ? null : fx(avg('tg_tps'), 1) + ' tok/s generation', avg('pp_tps') === null ? null : fx(avg('pp_tps'), 0) + ' tok/s prompt ingest', x.headline || null];
+        if (!parts.some(Boolean)) parts = ['no figures yet'];
+      } else {
+        const sc = secScore(x.name, q.scores, x.total);
+        if (!sc) parts = ['no score yet'];
+        else {
+          parts = [{ label: 'score', x: sc.x, y: sc.y }];
+          for (const e of q.scores.values()) {
+            if (!Array.isArray(e.checks) || !e.checks.length) continue;
+            if (e.label === x.name) for (const k of e.checks) parts.push({ label: String((k && (k.name || k.id)) || 'check'), x: k && k.ok === false ? 0 : 1, y: 1 });
+            else parts.push({ label: e.label, x: e.checks.filter((k) => k && k.ok !== false).length, y: e.checks.length });
+          }
+          if (parts.length > 25) { const n = parts.length - 25; parts.length = 25; parts.push('+' + n + ' more'); }
+        }
+      }
+      const ssig = JSON.stringify(parts); if (pScore.sig !== ssig) { pScore.sig = ssig; pScore.v.replaceChildren(B.resultText(parts)); }
+      // counts
+      const sum = (f) => rs.reduce((a, r) => a + (f(r) || 0), 0), pr = q.probs.filter((e) => e.ev === 'problem');
+      set(pReq, String(x.n || 0)); set(pTool, String(q.ids.reduce((a, id) => a + ((d.m.reqs.get(id) || { tools: [] }).tools.length), 0)));
+      set(pTok, 'in ' + sum((r) => r.resp.prompt_tokens).toLocaleString('en-US') + ' / out ' + sum((r) => r.resp.gen_tokens).toLocaleString('en-US'));
+      const psig = JSON.stringify(pr.map((e) => [e.kind, e.text]));
+      if (pProb.sig !== psig) {
+        pProb.sig = psig;
+        pProb.v.replaceChildren(pr.length ? [String(pr.length), ...pr.slice(-5).reverse().map((e) => h('div', { class: 'k-pop-prob' }, B.resultText([{ text: '[!] ' + e.kind + ' ' + trunc(e.text || '', 160), tone: 'warn', clamp: true, title: String(e.text || '') }]))), pr.length > 5 ? h('div', { class: 'k-dim' }, '+' + (pr.length - 5) + ' more') : null] : 'none');
+      }
+      // actions: the tile's own buttons decide (same handlers, same rules)
+      const t = tiles_.get(x.name);
+      const mir = (b, src, hid) => { b.disabled = !t || hid || src.disabled; b.title = !t ? '' : hid ? 'available when the test has ended and run control is on' : src.title; };
+      if (t) { mir(pAgain, t.again, t.act.hidden); mir(pGoto, t.goto, t.act.hidden); }
+      const one = ONE_SHOT.includes(x.name), id = q.ids.length ? (one ? q.ids[0] : q.ids[q.ids.length - 1]) : null;
+      pop.insp = (x.n || 0) > 0 && id !== null ? id : null;
+      pInsp.disabled = pop.insp === null; pInsp.title = pop.insp !== null ? 'Open this test in the Request inspector' : 'this test has 0 turns yet';
+    }
+    tileOpen = popOpen;
     if (!REDUCED) { const t = setInterval(() => { frame = FRAMES[(FRAMES.indexOf(frame) + 1) % 4]; for (const e of root.querySelectorAll('.spin')) e.textContent = frame; }, 125); B.onLeave(() => clearInterval(t)); }
     // feed section headers (updated in place) and one-line rows of one-shot tests
     const store_ = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) { /* ignore */ } return null; };
@@ -539,11 +630,11 @@
       const sy = r.sys, q = r.req, mod = q.module || '', one = ONE_SHOT.includes(mod);
       const full = h('pre', { class: 'clip sys-full' }, sy.text || ''); full.hidden = true;
       const expand = h('button', { class: 'link', type: 'button', on: { click: () => { full.hidden = !full.hidden; expand.textContent = full.hidden ? '[expand]' : '[collapse]'; } } }, '[expand]');
-      const edit = h('button', { class: 'link', type: 'button', on: { click: () => { ed.hidden = !ed.hidden; } } }, '[edit]');
+      const edit = h('button', { class: 'link', type: 'button', on: { click: () => { ed.hidden = !ed.hidden; if (!ed.hidden) clearRem(); } } }, '[edit]');
       const ta = h('textarea', { class: 'sys-ta', rows: '8' }); ta.setAttribute('spellcheck', 'false'); ta.value = sy.text || '';
       const cnt = h('span', { class: 'rc-hint' }), msg = h('span', { class: 'rc-msg' });
       const go1 = h('button', { class: 'btn', type: 'button' }, one ? 'Fork this case' : 'Fork from turn ' + r.k + (r.at > 1 ? ' (attempt ' + r.at + ')' : ''));
-      const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; } } }, 'Cancel');
+      const cancel = h('button', { class: 'btn', type: 'button', on: { click: () => { ed.hidden = true; clearRem(); } } }, 'Cancel');
       let busy = false;
       const why = h('div', { class: 'rc-hint fork-why' }); why.setAttribute('role', 'status'); why.hidden = true;
       const lastBtn = h('button', { class: 'link', type: 'button', on: { click: () => jumpTo(lastId) } });
@@ -572,32 +663,37 @@
         edit.disabled = false; edit.title = 'Edit this system prompt' + (ctlOk() ? ' and start a new run from this turn' : ' (forking needs control)');
       };
       const jumpTo = (id) => { const c = cards.get(id); if (!c) return; c.strip.openEd(); c.strip.el.scrollIntoView({ block: 'center' }); };
-      const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); msg.textContent = 'copied'; } catch (e) { ta.select(); msg.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
+      const copied = h('span', { class: 'rc-msg' });
+      const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); copied.textContent = 'copied'; } catch (e) { ta.select(); copied.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
       ta.addEventListener('input', upd);
       // a hosted endpoint needs the user's consent for each fork: the tick box appears when the server asks for it and is cleared after every send
       const remBox = h('input', { type: 'checkbox' }), remWrap = h('label', { class: 'rc-hint fork-remote' }, remBox, ' Send this fork to the hosted endpoint named above (it may cost money)');
       remWrap.hidden = true;
+      let remHost = null;      // the hosted endpoint's host the server named in its consent error; sent back with the tick
+      const clearRem = () => { remBox.checked = false; remWrap.hidden = true; remHost = null; };
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
+        const allow = remBox.checked, host = allow ? remHost : null; remBox.checked = false; remHost = null;
         busy = true; upd(); msg.textContent = 'sending...';
         let out = [];
         try {
           if (!B.ctl.token) await B.ctl.info();
-          const x = await B.ctl.api('/api/control/fork', Object.assign({ recording: feedId(), rid: q.id, system: ta.value }, remBox.checked ? { allow_remote: true } : {}));
+          const x = await B.ctl.api('/api/control/fork', Object.assign({ recording: feedId(), rid: q.id, system: ta.value }, allow ? Object.assign({ allow_remote: true }, host ? { remote_host: host } : {}) : {}));
           const j = x.j || {};
-          remBox.checked = false; remWrap.hidden = !(j.error && /Tick the confirmation/.test(String(j.error)));
+          remWrap.hidden = !(j.error && /Tick the confirmation/.test(String(j.error)));
+          remHost = !remWrap.hidden && typeof j.remote_host === 'string' && j.remote_host ? j.remote_host : null;
           if (j.error) out = [String(j.error)];
           else if (j.queued) out = ['Fork added to the front of the queue ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open the Queue')];
           else if (j.id !== undefined && x.ok) out = ['Fork started ', h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: '' }) } }, 'open the Live monitor')];
           else out = ['request failed (' + x.status + ')'];
-        } catch (e) { out = ['request failed: ' + e.message]; }
+        } catch (e) { out = ['request failed: ' + e.message]; remWrap.hidden = true; remHost = null; }
         busy = false; msg.replaceChildren(...out); upd();
       });
       const ed = h('div', { class: 'sys-editor' },
         h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
         mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
         one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
-        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', cancel, ' ', msg), remWrap, why);
+        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', copied, ' ', cancel, ' ', msg), remWrap, why);
       ed.hidden = true;
       const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
         h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
@@ -664,6 +760,7 @@
       for (const id of m.order) { const rq = m.reqs.get(id), k = rq.key; if (!byMod.has(k)) byMod.set(k, { x: { name: rq.req.module || '', attempt: rq.at, n: 0, state: 'running', t0: rq.req.t }, key: k, ids: [], probs: [], scores: new Map(), nsc: 0 }); byMod.get(k).ids.push(id); }
       for (const e of m.scores) { const sc = byMod.get((e.module || '') + '#' + att(e)); if (sc) { sc.scores.set(e.label, e); sc.nsc++; } }
       for (const e of m.problems.concat(m.finals).sort((a, b) => (a.t || 0) - (b.t || 0))) { const sc = byMod.get(m.pkey.get(e)); if (sc) sc.probs.push(e); }
+      pop.last = { m, byMod, active, now }; if (pop.mod) popPaint();
       // modules ordered by their newest start; within a module the latest attempt first
       const secs = [...byMod.values()], newest = new Map();
       for (const q of secs) if (q.x.t0 !== undefined) newest.set(q.x.name, Math.max(newest.get(q.x.name) || 0, q.x.t0));
