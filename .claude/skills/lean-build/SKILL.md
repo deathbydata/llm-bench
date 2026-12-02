@@ -10,7 +10,7 @@ The integrator writes briefs, not code, and reads only reports. **First read the
 
 | Tier | Use when | Who |
 |---|---|---|
-| 1. Hotfix | Something is broken now (the run queue, the dashboard, a live run), or the fix is a line or two. | One builder; merges first, checked after. |
+| 1. Hotfix | Something is broken now (the project's "broken now" examples, in the settings), or the fix is a line or two. | One builder; merges first, checked after. |
 | 2. Lean build (the default) | Everything else that is one small unit or a few independent ones. | Flat: one thin builder per unit, briefed directly. |
 | 3. Full build | A feature with a hard core and more than one layer. | A feature lead, who builds the core and briefs thin builders for the rest. |
 
@@ -22,11 +22,11 @@ A hotfix is a lean build that merges first and is checked after.
 
 - **Branch:** a unit branch from the base branch after a fetch, in a worktree (settings: worktree root and naming).
 - **Tests:** run only the test the selector names (settings: test selector). Nothing else.
-- **Push and PR:** push, and open a PR labelled `hotfix` and `post-check`.
+- **Push and PR:** push, and open a PR with the hotfix and post-check labels (settings: labels).
 - **Merge:** the builder may merge it straight away. This is the one exception to the merge gate in AGENTS.md.
-- **Pull:** the run owner pulls the run folder (settings). When the user asked for the hotfix themselves, the agent may fast-forward the run folder with `git pull --ff-only`.
+- **Pull:** the run owner pulls the run folder (settings). When the user asked for the hotfix themselves, the agent may update the run folder only as the settings' run-folder update entry allows.
 - **Limits:** one or two files; no change to anything fingerprinted or scored; hard-core code only to unbreak a live run, and that one needs a Claude post-check.
-- **Check after the merge:** the next check sized to risk, at any tier, reviews every merged PR still labelled `post-check` and removes the label once it is cleared. A finding opens a `finding` issue. The base branch does not go to the release branch while any PR is labelled `post-check`.
+- **Check after the merge:** the next check sized to risk, at any tier, reviews every merged PR still carrying the post-check label and removes the label once it is cleared. A finding opens an issue with the finding label. The base branch does not go to the release branch (settings) while any PR carries the post-check label.
 
 ### Tier 2: lean build
 
@@ -137,10 +137,11 @@ Copy this folder (`.claude/skills/lean-build/`) into the project, and optionally
 - a pointer to the hard-core list (and the large-file list);
 - the run folder and the run owner's role;
 - the ledger commands (budget, add, summary);
-- the issue and PR labels (`hotfix` and `post-check` included);
+- the issue and PR labels (the hotfix, post-check and finding labels included), and the release branch;
+- how the run folder is updated, and what counts as "broken now";
 - the once-per-build checks;
 - the shared files only the merger edits;
 - the commit and PR trailers;
 - optional: the contracts folder and any standing checklist for a risky layer.
 
-The project's AGENTS.md also needs a merge gate, with the hotfix exception, and a release gate on `post-check`. In llm-bench these are rules 8.5, 8.7 and 8.13.
+The project's AGENTS.md also needs a merge gate, with the hotfix exception, and a release gate on the post-check label. The settings name which rules they are.
