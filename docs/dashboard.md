@@ -22,7 +22,7 @@ The header shows the run's start time, and its end time once it has ended (local
 
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
-- A system-prompt strip per turn, with a fork editor ("Fork from turn N").
+- A system-prompt strip per turn, with a fork editor ("Fork from turn N"). When the fork would go to a hosted endpoint, the editor shows a tick box; the confirmation is tied to the endpoint host shown in the notice, so a tick given for one host is not accepted for another.
 - A RUN CONTROLS strip with Hold run / Release, End test and Force end.
 
 What these do is in [Run control](run-control.md).

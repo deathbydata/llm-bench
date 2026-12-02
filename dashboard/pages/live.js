@@ -669,22 +669,24 @@
       // a hosted endpoint needs the user's consent for each fork: the tick box appears when the server asks for it and is cleared after every send
       const remBox = h('input', { type: 'checkbox' }), remWrap = h('label', { class: 'rc-hint fork-remote' }, remBox, ' Send this fork to the hosted endpoint named above (it may cost money)');
       remWrap.hidden = true;
-      const clearRem = () => { remBox.checked = false; remWrap.hidden = true; };
+      let remHost = null;      // the hosted endpoint's host the server named in its consent error; sent back with the tick
+      const clearRem = () => { remBox.checked = false; remWrap.hidden = true; remHost = null; };
       go1.addEventListener('click', async () => {
         if (busy || !confirm('Start a new run from turn ' + r.k + ' of ' + mod + ', attempt ' + r.at + ' with this system prompt? The original run is not changed.')) return;
-        const allow = remBox.checked; remBox.checked = false;
+        const allow = remBox.checked, host = allow ? remHost : null; remBox.checked = false; remHost = null;
         busy = true; upd(); msg.textContent = 'sending...';
         let out = [];
         try {
           if (!B.ctl.token) await B.ctl.info();
-          const x = await B.ctl.api('/api/control/fork', Object.assign({ recording: feedId(), rid: q.id, system: ta.value }, allow ? { allow_remote: true } : {}));
+          const x = await B.ctl.api('/api/control/fork', Object.assign({ recording: feedId(), rid: q.id, system: ta.value }, allow ? Object.assign({ allow_remote: true }, host ? { remote_host: host } : {}) : {}));
           const j = x.j || {};
           remWrap.hidden = !(j.error && /Tick the confirmation/.test(String(j.error)));
+          remHost = !remWrap.hidden && typeof j.remote_host === 'string' && j.remote_host ? j.remote_host : null;
           if (j.error) out = [String(j.error)];
           else if (j.queued) out = ['Fork added to the front of the queue ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'open the Queue')];
           else if (j.id !== undefined && x.ok) out = ['Fork started ', h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: '' }) } }, 'open the Live monitor')];
           else out = ['request failed (' + x.status + ')'];
-        } catch (e) { out = ['request failed: ' + e.message]; remWrap.hidden = true; }
+        } catch (e) { out = ['request failed: ' + e.message]; remWrap.hidden = true; remHost = null; }
         busy = false; msg.replaceChildren(...out); upd();
       });
       const ed = h('div', { class: 'sys-editor' },
