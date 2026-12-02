@@ -303,6 +303,86 @@ def selftest_rbudget():
         with contextlib.redirect_stdout(io.StringIO()):
             got = ask("hard", rs=[urllib.error.URLError("refused"), urllib.error.URLError("refused"), "ok"])
         chk(got == ([8292, 8292, 8292], "ok") and bf.HTTP_STATS.get("retries", 0) == r0 + 2, f"HTTP retries: + 8192 once: {got}")
+        # a connection reset after the server took the request (WinError 10054), on a raw socket server: local, retried like a
+        # connect failure but once only (the same body, a "connection reset" retry problem, a second reset raised naming the
+        # retry); a reset then a refused connect: both retried; remote: not retried
+        import re, socket, struct, threading
+        plan, bodies, probs, ptexts = [], [], [], []
+        lsn = socket.socket()
+        lsn.bind(("127.0.0.1", 0))
+        lsn.listen(8)
+        def serve():
+            while True:
+                try:
+                    c, _ = lsn.accept()
+                except OSError:
+                    return
+                try:
+                    data = b""
+                    while b"\r\n\r\n" not in data:
+                        data += c.recv(65536) or b"\r\n\r\n"
+                    head, rest = data.split(b"\r\n\r\n", 1)
+                    m = re.search(rb"(?i)content-length:\s*(\d+)", head)
+                    n = int(m.group(1)) if m else 0
+                    while len(rest) < n:
+                        rest += c.recv(65536)
+                    bodies.append(rest)
+                    how = plan.pop(0) if plan else "ok"
+                    if how == "ok":
+                        out = json.dumps(reply("after reset")).encode()
+                        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(out) + out)
+                    elif how == "mid":          # a partial reply, then a reset
+                        c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"choi')
+                    if how in ("mid", "rst"):
+                        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))    # the close is a reset
+                except OSError:
+                    pass
+                finally:
+                    c.close()                   # "eof": closed with no reply (http.client.RemoteDisconnected)
+        threading.Thread(target=serve, daemon=True).start()
+        class PRec(recorder.NullRecorder):
+            def problem(self, kind, text=""):
+                probs.append(kind)
+                ptexts.append(text)
+        base0, rec0, once0 = bf.BASE, state.REC, bf._http_once
+        def go(p):
+            plan[:], bodies[:], probs[:], ptexts[:] = p, [], [], []
+            n0 = bf.HTTP_STATS.get("retries", 0)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    return bf.msg_of(bf.http("POST", "/v1/chat/completions", {"messages": MSGS, "max_tokens": 100})).get("content"), None, bf.HTTP_STATS["retries"] - n0
+            except Exception as ex:
+                return None, ex, bf.HTTP_STATS.get("retries", 0) - n0
+        try:
+            bf.BASE, state.REC, bf._http_once, bf.KEYS.module = f"http://127.0.0.1:{lsn.getsockname()[1]}", PRec(), saved[7], "hard"
+            for how in ("mid", "rst", "eof"):
+                got = go([how])
+                chk(got[0] == "after reset" and got[2] == 1 and probs == ["retry"] and len(bodies) == 2 and bodies[0] == bodies[1],
+                    f"a local connection reset ({how}): one retry, one retry problem, the same body, the reply: {got} {probs} {len(bodies)}")
+            got = go(["mid"] * (bf.HTTP_RETRIES + 1))
+            chk(isinstance(got[1], ConnectionResetError) and got[2] == 1 and probs == ["retry"] and len(bodies) == 2
+                and len(set(bodies)) == 1 and "connection reset" in ptexts[0]
+                and getattr(got[1], "bench_req", "") == "POST /v1/chat/completions (after 1 retries)",
+                f"a local reset every time: retried once, the second reset raised, .bench_req names it: {got} {probs} {len(bodies)}")
+            calls = []
+            def once_refuse(*a, **k):           # the second send is a refused connect
+                calls.append(1)
+                if len(calls) == 2:
+                    raise urllib.error.URLError("refused")
+                return saved[7](*a, **k)
+            bf._http_once = once_refuse
+            got = go(["mid"])
+            bf._http_once = saved[7]
+            chk(got[0] == "after reset" and got[2] == 2 and probs == ["retry", "retry"] and len(bodies) == 2 and len(calls) == 3
+                and "connection reset" in ptexts[0] and "connection reset" not in ptexts[1],
+                f"a local reset, then a refused connect, then the reply: two retries, the reset's problem names it: {got} {ptexts} {len(calls)}")
+            state.REMOTE = {"endpoint": bf.BASE + "/v1", "api_model": "m", "api_key_env": None, "max_tokens_field": "max_tokens", "drop_fields": ()}
+            got = go(["mid", "ok"])
+            chk(isinstance(got[1], ConnectionResetError) and got[2] == 0 and not probs and len(bodies) == 1
+                and getattr(got[1], "bench_req", "") == "POST /v1/chat/completions", f"a remote endpoint's reset: not retried: {got} {probs} {len(bodies)}")
+        finally:
+            state.REMOTE, bf.BASE, state.REC, bf._http_once = None, base0, rec0, once0
+            lsn.close()
         chk(bf._budget_body("POST", "/tokenize", {"content": "x", "max_tokens": 5}) == {"content": "x", "max_tokens": 5}
             and bf._budget_body("POST", "/v1/chat/completions", {"max_tokens": True}) == {"max_tokens": True}
             and bf._budget_body("POST", "/v1/chat/completions", {"messages": []}) == {"messages": []}, "only a chat body with an integer max_tokens")

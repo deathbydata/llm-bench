@@ -99,6 +99,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     (KeyboardInterrupt) is handled at once instead of after the (up to 30 min) socket timeout.
     A failure to connect or to send the request (urllib.error.URLError: the server never received it, so
     nothing was generated and no result can change) is retried up to HTTP_RETRIES times with a short backoff.
+    A local server's reply lost to a connection reset (_RESET_ERRORS) is retried too, but only RESET_RETRIES times (a reset
+    can come after minutes of generation): the server's generation for it is discarded and nothing was recorded as a reply.
     Any exception that leaves here carries .bench_req ("POST /tokenize") so callers can name the request."""
     if state.SAMPLING_EXTRA and body is not None and path == "/v1/chat/completions":
         body = dict(body, **state.SAMPLING_EXTRA)     # only the parameters that are set (flag or model profile); see profile_of()
@@ -132,7 +134,7 @@ def _http_send(method, path, body, timeout):
     The per-request thinking limit is set here, once per call (_budget_body): every retry sends the same body, and a
     continuation piece or re-ask is built from the test's own body and computed from it, so nothing is added twice."""
     body = _budget_body(method, path, body)
-    attempt = rattempt = 0
+    attempt = rattempt = resets = 0
     while True:
         box = {}
         def work():
@@ -153,11 +155,16 @@ def _http_send(method, path, body, timeout):
         if "e" not in box:
             return box["r"]
         e = box["e"]
-        if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) and attempt < HTTP_RETRIES:
+        reset = state.REMOTE is None and isinstance(e, _RESET_ERRORS)
+        if attempt < HTTP_RETRIES and (isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
+                                       or reset and resets < RESET_RETRIES):
             attempt += 1
+            resets += reset
             HTTP_STATS["retries"] += 1
-            state.R.say(f"{method} {path}: connection failed ({str(e)[:80]}); retry {attempt}/{HTTP_RETRIES}")
-            state.REC.problem("retry", f"{method} {path}: {str(e)[:120]} (retry {attempt}/{HTTP_RETRIES})")
+            what = "connection reset after the request was sent" if reset else "connection failed"
+            state.R.say(f"{method} {path}: {what} ({str(e)[:80]}); retry {attempt}/{HTTP_RETRIES}")
+            state.REC.problem("retry", f"{method} {path}: " + (f"{what} ({str(e)[:120]})" if reset else str(e)[:120])
+                              + f" (retry {attempt}/{HTTP_RETRIES})")
             time.sleep(HTTP_BACKOFF[min(attempt, len(HTTP_BACKOFF)) - 1])
             continue
         if isinstance(e, RemoteHTTPError) and (e.status == 429 or e.status >= 500) and rattempt < REMOTE_RETRIES:
@@ -776,7 +783,9 @@ def empty_setup(path=None, parent=None):
     return state.EMPTY_RETRIES
 
 HTTP_RETRIES = 3
+RESET_RETRIES = 1                  # of those, at most this many for a local connection reset (_RESET_ERRORS)
 HTTP_BACKOFF = (0.5, 1.5, 3.0)     # seconds slept before retry 1, 2, 3
+_RESET_ERRORS = (ConnectionResetError, ConnectionAbortedError, http_client.RemoteDisconnected)    # raw from getresponse/read: retried for a local server only
 HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
 # Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).
