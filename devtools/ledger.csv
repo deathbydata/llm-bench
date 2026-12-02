@@ -198,3 +198,8 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,failures-1202,cancel-by-check,check,opus,88957,25,ok,"no breaking faults; 1 edge + 2 cosmetic accepted, merged 4a4685a"
 2026-12-02,failures-1202,h10a-retro-check,check,opus,82086,26,ok,retrospective full check of merged PR #3: safe to keep
 2026-12-02,failures-1202,reset-retry-fix,fix,opus,67905,11,ok,reset retried once; wording; main session read the diff
+2026-12-02,prs-1202,h9a-check,check,opus,78571,20,ok,code fix correct; test could not isolate reset vs forget -> test fix
+2026-12-02,dashboard-q3,dropped-status,test,sonnet,54995,12,ok,no code change needed
+2026-12-02,prs-1202,h12a-check,check,opus,95575,34,ok,"kit sound; 2 medium (selector rule, loop dup id) + 3 low -> fix round"
+2026-12-02,prs-1202,h11b-check,check,opus,84132,25,ok,MERGE; 2 low notes accepted
+2026-12-02,dashboard-q3,plan-cmds,core,opus,117641,55,ok,"test-cmd route: drop, reorder, end_after; check pending"
