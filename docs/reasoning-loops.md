@@ -199,7 +199,7 @@ These are example `models.json` fragments for the main session to paste — agen
   "args": [
     "--reasoning-budget", "2048",
     "--reasoning-budget-message",
-    "Thinking budget reached. Stop re-analysing. Give exactly one tool call or your final JSON answer now.",
+    "Thinking budget reached. Stop re-analysing. Continue with tool calls or your final JSON answer now.",
     "--cache-ram", "2048"
   ],
   "reasoning_budget_pin": true,
@@ -222,7 +222,7 @@ These are example `models.json` fragments for the main session to paste — agen
   "args": [
     "--reasoning-budget", "1024",
     "--reasoning-budget-message",
-    "Thinking budget reached. Stop re-analysing. Give exactly one tool call or your final JSON answer now.",
+    "Thinking budget reached. Stop re-analysing. Continue with tool calls or your final JSON answer now.",
     "--cache-ram", "2048"
   ],
   "reasoning_budget_pin": true,
