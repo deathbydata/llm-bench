@@ -1,0 +1,14 @@
+---
+description: Deliver every core brief item; document divergences in the PR
+alwaysApply: true
+---
+
+# Brief fidelity
+
+For every unit built from a brief under `plans/briefs/`:
+
+1. Deliver every **core brief item** (Goal + numbered Change points) where possible and reasonable.
+2. Before finishing, re-read Goal + Change and tick each item against the diff.
+3. Do not silently fold brief-required call-site writes into a helper when the brief says keep them explicit at the call site.
+4. If a core item cannot be met, say so in the unit report **and** put a short **Brief divergences** section in the PR body (what changed/skipped and why). Keep the rest of the PR concise.
+5. Green tests alone are not enough if the brief’s structure was only partly done.

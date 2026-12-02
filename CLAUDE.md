@@ -96,6 +96,7 @@ Use `uv run --no-project python`; plain `python` is not on PATH.
 ## Git
 
 - `main` is what has been released; `develop` is where finished work is integrated. Never commit on `main`.
+- **Cursor agents only** (see `.cursor/rules/no-unreviewed-merge.mdc`): never merge any PR or unit branch into `develop` without another agent's approval or an independent check that clears it (the same agent that built the PR does not count). If the check says "merge with fixes", fix and re-check first. Hard-core units additionally need Claude review approval before merge. This gate does not apply to the Claude main session.
 - A unit works on its own branch off `develop` (`unit/<short-name>`), in an isolated worktree when the brief gives one, and commits there with the trailer the brief gives. The main session merges unit branches into `develop`, runs the once-per-build checks, and merges `develop` into `main` for a release. Agents never push.
 - Benchmarks run from the main checkout at `c:\Users\slide\dev\llm-bench`, which stays on `develop`. Do not switch its branch, stash or reset there: a queue may be importing its files.
 - Every pull request names the brief it was built from on the first line of its description: `Brief: plans/briefs/<id>-<short-name>.md`, the path as written in `plans/briefs/INDEX.md`. Briefs are git-ignored, so give the repo path, not a GitHub URL; for a brief kept elsewhere in the repo, give that path. A PR with no brief says `Brief: none` and why. A PR without the line is not merged until it is added.
