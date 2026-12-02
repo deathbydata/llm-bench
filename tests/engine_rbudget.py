@@ -304,9 +304,10 @@ def selftest_rbudget():
             got = ask("hard", rs=[urllib.error.URLError("refused"), urllib.error.URLError("refused"), "ok"])
         chk(got == ([8292, 8292, 8292], "ok") and bf.HTTP_STATS.get("retries", 0) == r0 + 2, f"HTTP retries: + 8192 once: {got}")
         # a connection reset after the server took the request (WinError 10054), on a raw socket server: local, retried like a
-        # connect failure (the same body, one retry problem each, raised after HTTP_RETRIES naming them); remote: not retried
+        # connect failure but once only (the same body, a "connection reset" retry problem, a second reset raised naming the
+        # retry); a reset then a refused connect: both retried; remote: not retried
         import re, socket, struct, threading
-        plan, bodies, probs = [], [], []
+        plan, bodies, probs, ptexts = [], [], [], []
         lsn = socket.socket()
         lsn.bind(("127.0.0.1", 0))
         lsn.listen(8)
@@ -342,9 +343,10 @@ def selftest_rbudget():
         class PRec(recorder.NullRecorder):
             def problem(self, kind, text=""):
                 probs.append(kind)
+                ptexts.append(text)
         base0, rec0, once0 = bf.BASE, state.REC, bf._http_once
         def go(p):
-            plan[:], bodies[:], probs[:] = p, [], []
+            plan[:], bodies[:], probs[:], ptexts[:] = p, [], [], []
             n0 = bf.HTTP_STATS.get("retries", 0)
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -358,10 +360,22 @@ def selftest_rbudget():
                 chk(got[0] == "after reset" and got[2] == 1 and probs == ["retry"] and len(bodies) == 2 and bodies[0] == bodies[1],
                     f"a local connection reset ({how}): one retry, one retry problem, the same body, the reply: {got} {probs} {len(bodies)}")
             got = go(["mid"] * (bf.HTTP_RETRIES + 1))
-            chk(isinstance(got[1], ConnectionResetError) and got[2] == bf.HTTP_RETRIES and probs == ["retry"] * bf.HTTP_RETRIES
-                and len(bodies) == bf.HTTP_RETRIES + 1 and len(set(bodies)) == 1
-                and getattr(got[1], "bench_req", "") == f"POST /v1/chat/completions (after {bf.HTTP_RETRIES} retries)",
-                f"a local reset every time: raised after HTTP_RETRIES, .bench_req names them: {got} {probs} {len(bodies)}")
+            chk(isinstance(got[1], ConnectionResetError) and got[2] == 1 and probs == ["retry"] and len(bodies) == 2
+                and len(set(bodies)) == 1 and "connection reset" in ptexts[0]
+                and getattr(got[1], "bench_req", "") == "POST /v1/chat/completions (after 1 retries)",
+                f"a local reset every time: retried once, the second reset raised, .bench_req names it: {got} {probs} {len(bodies)}")
+            calls = []
+            def once_refuse(*a, **k):           # the second send is a refused connect
+                calls.append(1)
+                if len(calls) == 2:
+                    raise urllib.error.URLError("refused")
+                return saved[7](*a, **k)
+            bf._http_once = once_refuse
+            got = go(["mid"])
+            bf._http_once = saved[7]
+            chk(got[0] == "after reset" and got[2] == 2 and probs == ["retry", "retry"] and len(bodies) == 2 and len(calls) == 3
+                and "connection reset" in ptexts[0] and "connection reset" not in ptexts[1],
+                f"a local reset, then a refused connect, then the reply: two retries, the reset's problem names it: {got} {ptexts} {len(calls)}")
             state.REMOTE = {"endpoint": bf.BASE + "/v1", "api_model": "m", "api_key_env": None, "max_tokens_field": "max_tokens", "drop_fields": ()}
             got = go(["mid", "ok"])
             chk(isinstance(got[1], ConnectionResetError) and got[2] == 0 and not probs and len(bodies) == 1

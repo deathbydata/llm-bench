@@ -68,7 +68,7 @@
     "runs": 1
    },
    "engine_rbudget.py:selftest_rbudget": {
-    "checks": 156,
+    "checks": 157,
     "failed": 0,
     "runs": 1
    },
@@ -157,9 +157,9 @@
   "reported_counts": [
    126,
    67,
-   156
+   157
   ],
-  "total_checks": 6939,
+  "total_checks": 6940,
   "total_failed": 0
  },
  "--selftest-hard": {
