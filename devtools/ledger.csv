@@ -207,3 +207,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-02,dashboard-q3,plan-cmds-check,check,opus,102642,15,ok,verdict merge; 4 low findings
 2026-12-02,dashboard-q3,plan-cmds-fix,core,opus,108666,39,ok,stale done + edits count; diff read by main session
 2026-12-02,prs-1202,h12a-fix,fix,opus,100904,25,ok,"one counting rule, call-site ids, --only=, selector rules; main session read the diff"
+2026-12-02,dashboard-q3,plan-page,page,sonnet,209013,107,ok,score-feed check flaky 2 of 6
+2026-12-02,dashboard-q3,plan-page-fix,page,sonnet,98778,58,ok,flake not reproduced; wait added
