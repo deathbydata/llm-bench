@@ -13,3 +13,4 @@ settings.json
 settings.json.tmp*
 plans/
 /prompts/
+/uploaded_modules/
