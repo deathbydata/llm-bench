@@ -10,7 +10,7 @@ Two kinds of field.
      CLI_SAMPLING, NO_PROFILE, TEMP_SET, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, FINAL_REASK,
      CONTINUE, CONTINUE_MAX, EMPTY_RETRIES, TUNE_RUN,
      RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK, RBUDGET_ADD, RBUDGET_CTX, RBUDGET_RUN,
-     RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED,
+     RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED, END_AFTER,
      SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC
 
 2. Kept as module globals of engine/core.py, behind properties (KEPT): the fields that fingerprinted functions read by
@@ -41,7 +41,7 @@ RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limi
 HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "FORCE_JSON", "FINAL_REASK",
         "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "TUNE_RUN",
         "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN",
-        "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED",
+        "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED", "END_AFTER",
         "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET", "JUICE_TURNS", "JUICE_ALLOW_PUBLIC")
 KEPT = ("TEMPERATURE", "SAMPLING_SEED", "REC", "R", "HARD_NO_CANARY")
 FIELDS = HELD + KEPT
@@ -110,6 +110,9 @@ class State:
         # the run in progress
         self.CURRENT_ROW = None       # row of the run in progress (None between runs)
         self._CANCEL_ANNOUNCED = False
+        # run edits' end_after (docs/contracts/run-plan-edits.md): True once the mark took effect in the run just ended;
+        # reset at each run start (engine/request.py _cmd_reset); the --repeat loop in _main starts no further run
+        self.END_AFTER = False
         # target options (part of the scanplus / juiceshop fingerprints through module_fp)
         self.SCANPLUS_LEVELS = (1, 2, 3)      # --scanplus-levels (part of the scanplus fingerprint)
         self.SCANPLUS_GUARD = True            # False with --scanplus-no-guard (also part of the fingerprint)
