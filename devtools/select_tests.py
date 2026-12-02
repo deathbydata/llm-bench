@@ -19,9 +19,29 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 MAP_PATH = os.path.join(HERE, "test_map.json")
-LOCK_PATH = os.path.join(HERE, ".test.lock")
 WIN = os.name == "nt"
 PREFIX = "uv run --no-project python"
+
+def _main_root():
+    """The main checkout's folder, also when this file runs from a git worktree, so every worktree takes the SAME lock."""
+    dotgit = os.path.join(ROOT, ".git")
+    try:
+        if os.path.isfile(dotgit):                                  # a worktree: ".git" is a file "gitdir: <main>/.git/worktrees/<name>"
+            with open(dotgit, encoding="utf-8") as f:
+                gitdir = f.read().strip().split(":", 1)[1].strip()
+            if not os.path.isabs(gitdir):
+                gitdir = os.path.join(ROOT, gitdir)
+            with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as f:
+                common = os.path.normpath(os.path.join(gitdir, f.read().strip()))
+            main = os.path.dirname(common)
+            if os.path.isdir(os.path.join(main, "devtools")):
+                return main
+    except (OSError, IndexError):
+        pass
+    return ROOT
+
+
+LOCK_PATH = os.path.join(_main_root(), "devtools", ".test.lock")      # one lock for the main checkout and all its worktrees
 
 
 # ---------------------------------------------------------------- paths and rules

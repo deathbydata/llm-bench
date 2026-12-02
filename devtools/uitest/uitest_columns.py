@@ -4,16 +4,19 @@ import base64, json, os, shutil, socket, struct, subprocess, sys, tempfile, thre
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dashboard
+import uihelp
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-DBG = 9391
+DBG = None      # a free port per run
 fails = []
 edge = None
 
 
 def ok(c, m):
     print(("PASS " if c else "FAIL ") + m, flush=True)
+    npass[0] += bool(c)
     if not c:
         fails.append(m)
 
@@ -92,7 +95,8 @@ def synthetic(res):
 
 
 def main():
-    global edge
+    global edge, DBG
+    DBG = uihelp.free_port()
     tmp = tempfile.mkdtemp(prefix="dash-cols-ui-")
     res = os.path.join(tmp, "res")
     os.makedirs(res)
@@ -101,17 +105,8 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1000",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    target = None
-    for _ in range(100):
-        try:
-            target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-            break
-        except Exception:
-            time.sleep(0.2)
-    ws = WS(target["webSocketDebuggerUrl"])
-    ws.call("Runtime.enable"); ws.call("Page.enable")
+    edge = uihelp.start_edge(tmp, DBG, "1500,1000")
+    ws = uihelp.connect(WS, DBG)
     ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1000, deviceScaleFactor=1, mobile=False)
     ws.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs = []; window.addEventListener('error', (e) => window.__errs.push(String(e.message)));"
             "window.addEventListener('unhandledrejection', (e) => window.__errs.push('rej ' + String(e.reason)));")
@@ -133,10 +128,25 @@ def main():
             time.sleep(0.25)
         return False
 
+    def settled(secs=15):
+        """Wait until the table layout (header texts and widths) is identical for 0.5 s: a background re-render or a late fetch moves the grips."""
+        sig = lambda: ev("(() => { const t = document.querySelector('#main table'); return t && t.tHead ? [...t.tHead.rows[t.tHead.rows.length - 1].cells].map((c) => c.textContent + c.getBoundingClientRect().width).join('|') : ''; })()")
+        t0, prev = time.time(), None
+        while time.time() - t0 < secs:
+            cur = sig()
+            if cur and cur == prev:
+                return True
+            prev = cur; time.sleep(0.5)
+        return False
+
     def goto(url, wait):
         ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
         ws.call("Page.navigate", url=url); ws.call("Page.bringToFront")
-        r = until(wait); time.sleep(0.6)
+        r = until(wait)
+        if not r:      # a page that has not painted after the full wait gets one fresh navigation
+            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+            ws.call("Page.navigate", url=url); ws.call("Page.bringToFront"); r = until(wait)
+        settled()
         return r
 
     def mouse(typ, x, y, **kw):
@@ -368,19 +378,28 @@ def main():
     print(f"{len(fails)} failed")
 
 
+npass = [0]
+
+
+def summary():
+    print("\nUI COLUMNS %s  (%d passed, %d failed)" % ("FAILED" if fails else "OK", npass[0], len(fails)) + "".join("\n  failed: " + m[:160] for m in fails), flush=True)
+
+
 def run():
     try:
         main()
     except Exception as e:
-        ok(False, f"test crashed: {type(e).__name__}: {e}")
+        import traceback; traceback.print_exc(); ok(False, f"test crashed: {type(e).__name__}: {e}")
     finally:
         if edge:
             edge.kill()
+    summary()
     return 1 if fails else 0
 
 
 def _timeout():
     print("FAIL overall 420 s timeout", flush=True)
+    fails.append("overall 420 s timeout"); summary()
     if edge:
         edge.kill()
     os._exit(2)
