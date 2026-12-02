@@ -216,3 +216,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,h6,h6-plan-edits,build,opus,195652,82,ok,harness half of run-plan-edits; edited 2 test files outside brief for plan start events
 2026-12-03,h6,h6-check,check,opus,152767,39,ok,"1 HIGH (queued restart droppable, result lost), 2 MEDIUM"
 2026-12-03,h6,h6-fix,build,opus,149603,53,ok,3 check findings fixed; 8 new checks
+2026-12-03,dashboard-q3,runs-test,page,sonnet,117216,29,ok,experimental page; resize-only columns
