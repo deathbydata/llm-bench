@@ -1774,6 +1774,7 @@ class Control:
         self.queue, self._qproc, self._real_pre = None, None, None
         self._cw = {"item": None, "dir_mt": None, "scan_t": 0.0, "recs": {}}     # the command watcher (see _cmd_watch)
         self._cw_lock, self._cw_logged = threading.Lock(), set()
+        self._fork_mods = {}         # (recording path, size, mtime_ns, rid) -> module (see _fork_module)
         if queue_path and enabled:
             import runqueue
             self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
@@ -2638,8 +2639,9 @@ class Control:
         if ns.allow_remote and not public:
             raise ValueError("--allow-remote is only for a hosted endpoint that needs consent; none of the selected models has one")
         if public and not ns.allow_remote:
+            import runqueue
             raw = self.entries()
-            raise ValueError(bench_fit.remote_notice([(n, raw.get(n) or {"endpoint": ""}) for n in public], mods) + "  Tick the confirmation to run it.")
+            raise runqueue.ConsentRequired(bench_fit.remote_notice([(n, raw.get(n) or {"endpoint": ""}) for n in public], mods) + "  Tick the confirmation to run it.")
         ns.remote_only, ns.modules = bool(sel) and len(remote) == len(sel), list(mods)
         for c in (ns.ctx.split(",") if ns.ctx else []):
             if not c.strip().isdigit() or int(c) < 512:
@@ -2682,11 +2684,36 @@ class Control:
 
     def _fork_module(self, fid, rid):
         """The module of request rid in the recording <results>/live/<fid>.jsonl (how forkplay.load finds the fork point);
-        ValueError when there is no such recording or request, or the request names no known module."""
-        import bench_fit
+        ValueError when there is no such recording (a symlink is none, as in live_files) or request, or the request's module is
+        not one the fork player plays (forkplay.CONTINUE + SINGLE).  The answer is cached by (path, size, mtime, rid)."""
+        import stat
+        try:
+            import forkplay
+            playable = tuple(forkplay.CONTINUE) + tuple(forkplay.SINGLE)
+        except Exception:
+            playable = ()           # no fork player: nothing can be forked
         path = os.path.join(self.results, "live", fid + ".jsonl")
-        if fid.endswith(CMD_SUFFIX[:-6]) or not os.path.isfile(path):
+        try:
+            st = os.stat(path, follow_symlinks=False)
+        except (OSError, ValueError):
+            st = None
+        if fid.endswith(CMD_SUFFIX[:-6]) or st is None or not stat.S_ISREG(st.st_mode):
             raise ValueError(f"--fork-from: no recording {fid!r}")
+        key = (path, st.st_size, st.st_mtime_ns, rid)
+        mod = self._fork_mods.get(key)
+        if mod is None:
+            mod = self._fork_module_read(fid, rid, path)
+            if len(self._fork_mods) >= 256:
+                self._fork_mods.clear()
+            self._fork_mods[key] = mod
+        if not isinstance(mod, str) or mod not in playable:
+            raise ValueError(f"request {rid} of recording {fid!r} belongs to module {mod!r}, which cannot be forked")
+        return mod
+
+    @staticmethod
+    def _fork_module_read(fid, rid, path):
+        """The module field of request rid in the recording at path (any value, None when absent); ValueError when unreadable
+        or there is no such request."""
         mod = None
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -2704,8 +2731,6 @@ class Control:
                     raise ValueError(f"--fork-rid {rid} is not a chat request of recording {fid!r}")
         except OSError:
             raise ValueError(f"--fork-from: cannot read recording {fid!r}") from None
-        if not isinstance(mod, str) or mod not in bench_fit.MODULES:
-            raise ValueError(f"request {rid} of recording {fid!r} belongs to module {mod!r}, which cannot be forked")
         return mod
 
     def _fork_file(self, given, existing=False):
@@ -2724,8 +2749,9 @@ class Control:
         it to the front of the queue).  A recording whose model is a hosted endpoint that needs consent is refused with the
         consent notice unless this request carries allow_remote true (the user's tick for this one fork; never taken from the
         parent run).  remote_host, when given with allow_remote, must be the model's endpoint host now (the host the user
-        consented to), else 400 naming the current host.  Returns (http code, json); ValueError -> 400, OSError -> 500."""
-        import secrets
+        consented to), else 400 naming the current host.  The consent refusal is 400 {error, remote_host}: remote_host is the
+        host name that check compares against.  Returns (http code, json); ValueError -> 400, OSError -> 500."""
+        import secrets, runqueue
         if set(body) - {"recording", "rid", "system", "allow_remote", "remote_host"}:
             raise ValueError("unknown field (only recording, rid, system, allow_remote and remote_host are accepted)")
         if "allow_remote" in body and body["allow_remote"] is not True:      # the user's consent for this one fork: true or absent
@@ -2753,8 +2779,8 @@ class Control:
             raise ValueError(f"the recording's model {model!r} is not in the models config")
         if isinstance(ctx, bool) or not re.fullmatch(r"[0-9]{3,7}", str(ctx)) or int(ctx) < 512:
             raise ValueError(f"the recording's ctx {ctx!r} is not usable")
+        cur = (minfo[model].get("endpoint_host") or "") if minfo[model].get("remote") else ""     # host name only: no URL, port or key
         if body.get("allow_remote") is True and "remote_host" in body:      # consent was given for that host: refuse another
-            cur = (minfo[model].get("endpoint_host") or "") if minfo[model].get("remote") else ""
             if body["remote_host"] != cur:
                 raise ValueError(f"the consent was for another host: model '{model}' now sends to "
                                  f"{cur or 'no hosted endpoint'}; review the notice and confirm again")
@@ -2791,6 +2817,9 @@ class Control:
                 iid = self.queue.add({"args": args, "note": f"fork of {fid} at request {rid}", "added_by": "user"}, front=True)["added"]
                 return 200, {"queued": True, "id": iid, "fork_file": name}
             code, out = self.launch(args)
+        except runqueue.ConsentRequired as e:      # the consent notice names the host it is for; the page sends it back with the tick
+            drop()
+            return 400, {"error": str(e), "remote_host": cur}
         except BaseException:
             drop()
             raise
@@ -5162,7 +5191,8 @@ def selftest_fork(ok):
     os.makedirs(live)
     now = time.time()
     for name, model, ended, mod in (("act", "okm", False, "hard"), ("done", "okm", True, "hard"), ("gone", "nomodel", False, "hard"),
-                                    ("rem", "pub", True, "hard"), ("rscan", "pub", True, "scan"), ("nomod", "okm", True, None)):
+                                    ("rem", "pub", True, "hard"), ("rscan", "pub", True, "scan"), ("nomod", "okm", True, None),
+                                    ("rcap", "okm", True, "cap")):
         evs = [{"ev": "run_start", "t": now - 5, "model": model, "ctx": 4096}, {"ev": "module_start", "t": now - 4, "module": mod or "hard"},
                {"ev": "request", "t": now - 3, "id": 0, "module": mod}, {"ev": "request", "t": now - 2, "id": 3, "module": mod}] + ([{"ev": "run_end", "t": now - 1, "status": "ok"}] if ended else [])
         with open(os.path.join(live, name + ".jsonl"), "w") as f:
@@ -5261,8 +5291,11 @@ def selftest_fork(ok):
         c, r = fk(recording="rem")
         ok(c == 400 and "Tick the confirmation" in r["error"] and "api.example.com" in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
            f"fork: a hosted-endpoint recording without consent -> 400 with the notice, no file, nothing started ({c} {r})")
+        rh = r.get("remote_host") if isinstance(r, dict) else None
+        ok(c == 400 and set(r) == {"error", "remote_host"} and rh == "api.example.com" and not any(x in rh for x in "/:@?#"),
+           f"fork: the consent refusal carries remote_host, the endpoint's host name only ({c} {r})")
         c, r = fk(allow_remote=True)
-        ok(c == 400 and "--allow-remote" in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
+        ok(c == 400 and "--allow-remote" in r["error"] and "remote_host" not in r and sorted(os.listdir(forks)) == files and len(spawned) == 1,
            f"fork: allow_remote on a local model -> 400, no file ({c} {r})")
         c, r = fk(recording="rem", allow_remote=True)
         ok(c == 200 and r.get("argv", [])[:11] == ["--fork-from", "rem", "--fork-rid", "3", "--fork-system-file", os.path.join(forks, r.get("fork_file", "?")),
@@ -5327,19 +5360,50 @@ def selftest_fork(ok):
         for args, frag in ((fa("rem", "--allow-remote", "--allow-remote"), "only one --models"), (fa("rem", "--allow-remote=x"), "--allow-remote"),
                            (fa("rem", "--allow-remote=1"), "--allow-remote"), (fa("nomod"), "cannot be forked"),
                            (fa("rem")[:3] + ["99"] + fa("rem")[4:] + ["--allow-remote"], "not a chat request"),
-                           (["--fork-from", "nope"] + fa("rem")[2:] + ["--allow-remote"], "no recording")):
+                           (["--fork-from", "nope"] + fa("rem")[2:] + ["--allow-remote"], "no recording"),
+                           (fa("rcap", "--allow-remote"), "which cannot be forked"),
+                           *((["--fork-from", dev] + fa("rem")[2:] + ["--allow-remote"], "must be a live recording id") for dev in ("CON", "nul.txt", "Com1", "lpt9"))):
             try:
                 ctl.validate(args)
                 err = "accepted"
             except ValueError as e:
                 err = str(e)
-            ok(frag in err, f"validate: fork args {args[-3:]} refused ({frag}): {err[:120]}")
+            ok(frag in err, f"validate: fork args {args[:2] + args[-3:]} refused ({frag}): {err[:120]}")
+        # _fork_module plays what the fork player plays (a cap request is refused), reads no symlink, and its cache follows the file
+        def fm(fid, rid=3):
+            try:
+                return ctl._fork_module(fid, rid)
+            except ValueError as e:
+                return "refused: " + str(e)
+        import forkplay
+        ok("cap" not in forkplay.CONTINUE + forkplay.SINGLE and "which cannot be forked" in fm("rcap") and fm("done") == "hard",
+           f"fork: a cap request is refused as the fork player does ({fm('rcap')} / {fm('done')})")
+        lnk = os.path.join(live, "lnk.jsonl")
+        try:
+            os.symlink(os.path.join(live, "done.jsonl"), lnk)
+        except (OSError, NotImplementedError) as e:
+            print(f"  (note: symlink check skipped: the OS refused to create a symlink: {e})")
+        else:
+            try:
+                ok("no recording 'lnk'" in fm("lnk") and "lnk" not in Results(res).live_files(),
+                   f"fork: a symlinked recording is refused, as live_files excludes it ({fm('lnk')})")
+            finally:
+                os.remove(lnk)
+        cpath = os.path.join(live, "cachey.jsonl")
+        with open(cpath, "w") as f:
+            f.write(json.dumps({"ev": "request", "t": now, "id": 3, "module": "hard"}) + "\n")
+        first = fm("cachey")
+        with open(cpath, "w") as f:
+            f.write(json.dumps({"ev": "request", "t": now, "id": 3, "module": "cap", "pad": "x" * 10}) + "\n")
+        ok(first == "hard" and "which cannot be forked" in fm("cachey"), f"fork: the module cache follows a rewritten recording ({first} / {fm('cachey')})")
+        os.remove(cpath)
         # a queued hosted fork: refused without consent (its prompt file removed), queued with it; a duplicate never copies it
         ctl.queue_blocks = lambda: True
         try:
             n0 = len(ctl.queue.state()["items"])
             c, r = fk(recording="rem", system="queued hosted")
-            ok(c == 400 and "Tick the confirmation" in r["error"] and sorted(os.listdir(forks)) == files and len(ctl.queue.state()["items"]) == n0,
+            ok(c == 400 and "Tick the confirmation" in r["error"] and r.get("remote_host") == "api.example.com"
+               and sorted(os.listdir(forks)) == files and len(ctl.queue.state()["items"]) == n0,
                f"fork: a queued hosted fork without consent -> 400, prompt file removed, nothing queued ({c} {r})")
             c, r = fk(recording="rem", system="queued hosted", allow_remote=True)
             items = ctl.queue.state()["items"]

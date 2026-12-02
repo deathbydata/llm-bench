@@ -244,6 +244,20 @@ def main():
         ev(f"(() => {{ const r = {QR}.filter((x) => x.innerText.includes('n3')); [...r[1].querySelectorAll('button')].find((b) => b.textContent === 'remove').click(); }})()")
         until(nrows(3))
         ok(waiting() == ["n1", "n2-edited", "n3"], f"queue: remove drops one: {waiting()}")
+        # a hosted waiting item: the edit box never shows its --allow-remote, so a save needs the flag typed again
+        hq = post("/api/control/queue/add", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"], "note": "hosted1", "added_by": "user"})
+        ok(until(nrows(4)) and "hosted1" in waiting(), f"queue: a hosted item with consent is waiting: {hq.get('error') if isinstance(hq, dict) else hq}")
+        rowclick("hosted1", "edit")
+        EA = "document.querySelector('.qedit input[aria-label=\"edit arguments\"]')"
+        ok(until("!!" + EA) and "pubr" in ev(EA + ".value") and "--allow-remote" not in ev(EA + ".value"),
+           f"queue: the edit box of a hosted item shows no --allow-remote: {ev('(' + EA + ' || {}).value')!r}")
+        click(BTN("save", "document.querySelector('.qedit')")); time.sleep(0.6)
+        hi = [i for i in items() if i.get("note") == "hosted1"]
+        ok(hi and "--allow-remote" in hi[0]["args"] and ev("!!document.querySelector('.qedit')"),
+           f"queue: saving the edit without typing the flag again is refused, the item keeps its args: {hi[:1]}")
+        click(BTN("cancel", "document.querySelector('.qedit')")); time.sleep(0.3)
+        post("/api/control/queue/remove", {"id": hi[0]["id"] if hi else ""})
+        ok(until(nrows(3)) and waiting() == ["n1", "n2-edited", "n3"], f"queue: the hosted item removed again: {waiting()}")
         # start
         click(BTN("Resume"))
         ok(until("/\\[running\\]/.test(document.querySelector('#main').innerText) && !!document.querySelector('.qrun') && /slow/.test(document.querySelector('.qrun').innerText)"), "queue: Resume starts the first item, the running box shows its model")

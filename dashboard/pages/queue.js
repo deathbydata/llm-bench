@@ -188,7 +188,7 @@
       const rows = ws.map((it, idx) => {
         const p = parts(it.args);
         if (editId === it.id) {
-          const eA = h('input', { type: 'text', class: 'wide mono', value: argText(it.args), 'aria-label': 'edit arguments' }), eN = h('input', { type: 'text', value: it.note || '', 'aria-label': 'edit note' });
+          const eA = h('input', { type: 'text', class: 'wide mono', value: argText((it.args || []).filter((a) => String(a).split('=')[0] !== '--allow-remote')), 'aria-label': 'edit arguments' }), eN = h('input', { type: 'text', value: it.note || '', 'aria-label': 'edit note' });
           const eT = h('input', { type: 'number', min: 1, value: it.time_limit_min || '', 'aria-label': 'edit time limit (min)' }), eR = h('input', { type: 'number', min: 0, step: 0.5, value: it.min_free_ram_gb == null ? '' : it.min_free_ram_gb, 'aria-label': 'edit RAM (GB)' });
           return h('div', { class: 'qedit' }, h('span', { class: 'k-dim' }, String(idx + 1)), h('div', { class: 'qeditf' }, eA, h('div', { class: 'toolbar2' }, h('label', {}, 'note ', eN), h('label', {}, 'limit (min) ', eT), h('label', {}, 'RAM (GB) ', eR))),
             h('span', { class: 'k-acts' }, btn('save', async () => {
