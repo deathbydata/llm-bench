@@ -1,0 +1,44 @@
+name: PR checks
+
+# Trial: offline baseline checks on GitHub runners.
+# Left out on purpose (not run here):
+#   bench_fit.py --selftest-scan      binds port 18080
+#   bench_fit.py --selftest-scanplus  needs nmap and nuclei
+#   anything that starts llama-server, and the headless-browser checks (devtools/uitest)
+on:
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.15"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
+      - name: Check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
+
+  ubuntu:
+    # Learning only: does it pass on Linux?
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
+      - name: Check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
