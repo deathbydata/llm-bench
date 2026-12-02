@@ -23,6 +23,8 @@ The header shows the run's start time, and its end time once it has ended (local
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
 - A system-prompt strip per turn, with a fork editor ("Fork from turn N"). A fork of a run on a public hosted endpoint sends prompts to that host: the editor shows a tick box to confirm it for each fork, and the confirmation is tied to the endpoint host named in the notice, so a tick given for one host is not accepted for another (see [From the dashboard](models-and-profiles.md#from-the-dashboard)).
+  - The editor opens on every turn, also one that cannot be forked (Fork stays greyed with its reason). "Save as..." keeps the editor text as a saved prompt under a name and optional note (an existing name adds a version; the turn's recording, request, test, attempt and model are stored with it) and links to it on the Prompts page; it needs control, like Fork.
+  - "Load saved" lists the saved prompts with a filter, shows a prompt's versions newest first and puts the chosen one in the editor (asking first if the editor holds edits). Loading sends nothing and never touches the hosted-endpoint tick box.
 - A RUN CONTROLS strip with Hold run / Release, End test and Force end.
 
 What these do is in [Run control](run-control.md).

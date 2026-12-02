@@ -639,8 +639,9 @@
       const why = h('div', { class: 'rc-hint fork-why' }); why.setAttribute('role', 'status'); why.hidden = true;
       const lastBtn = h('button', { class: 'link', type: 'button', on: { click: () => jumpTo(lastId) } });
       let lastId = null;
+      const cp = (v) => [...v].length;      // the server counts code points (docs/contracts/prompts.md)
       const forkState = () => {
-        const len = ta.value.length;
+        const len = cp(ta.value);
         if (curM && curM.start && curM.start.fork) return { ok: false, reason: 'This run is itself a fork replay; fork from the original run.' };
         if (!ctlOk()) return { ok: false, reason: 'Forking needs control: start the dashboard with --control.' };
         const caps = (rcInfo.v && Array.isArray(rcInfo.v.fork_caps)) ? rcInfo.v.fork_caps : [];      // what the server's replayer can do (docs/contracts/fork.md); a server without the list keeps the old rules
@@ -651,21 +652,98 @@
         if (len > SYS_LIMIT) return { ok: false, reason: 'The prompt is too long (' + len.toLocaleString('en-US') + ' of ' + SYS_LIMIT.toLocaleString('en-US') + ' characters).' };
         if (!ta.value.trim()) return { ok: false, reason: 'The prompt is empty; write the new system prompt first.' };
         if (ta.value === (sy.text || '')) return { ok: false, reason: 'Change the prompt text first.' };
+        if (new TextEncoder().encode(JSON.stringify({ recording: feedId(), rid: q.id, system: ta.value, allow_remote: true, remote_host: 'x'.repeat(260) })).length > 65536) return { ok: false, reason: 'The prompt is too large to fork (the request passes 64 KB); shorten it.' };
         return { ok: true, reason: '' };
       };
       const upd = () => {
-        cnt.textContent = ta.value.length + ' / ' + SYS_LIMIT + ' characters';
+        cnt.textContent = cp(ta.value) + ' / ' + SYS_LIMIT + ' characters';
         const fs = forkState();
         go1.disabled = busy || !fs.ok; go1.title = fs.reason;
         why.hidden = fs.ok; why.replaceChildren(fs.reason);
         lastId = null;
         if (fs.cont && curM) { let best = null; for (const x of curM.reqs.values()) if (!x.cont && !x.afterCont && x.key === r.key && (!best || x.k > best.k)) best = x; if (best) { lastId = best.req.id; lastBtn.textContent = 'The last turn you can fork from here is turn ' + best.k + '.'; why.append(' ', lastBtn); } }
+        saveLink.disabled = busy || sBusy || !ctlOk(); saveLink.title = ctlOk() ? 'Save this text as a named saved prompt' : 'Saving needs control: start the dashboard with --control.';
         edit.disabled = false; edit.title = 'Edit this system prompt' + (ctlOk() ? ' and start a new run from this turn' : ' (forking needs control)');
       };
       const jumpTo = (id) => { const c = cards.get(id); if (!c) return; c.strip.openEd(); c.strip.el.scrollIntoView({ block: 'center' }); };
       const copied = h('span', { class: 'rc-msg' });
       const copy = h('button', { class: 'btn', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(ta.value); copied.textContent = 'copied'; } catch (e) { ta.select(); copied.textContent = document.execCommand && document.execCommand('copy') ? 'copied' : 'copy failed: select the text and copy it'; } } } }, 'Copy');
       ta.addEventListener('input', upd);
+      // ---- saved prompts (docs/contracts/prompts.md): Save as... and Load saved; neither touches the hosted-endpoint tick box below
+      const PR = '/api/prompts', pr = { list: [], lim: null };
+      const getList = async () => { const x = await B.ctl.api(PR); if (!x.ok || !Array.isArray(x.j.prompts)) throw new Error(x.j.error || 'could not read the saved prompts (' + x.status + ')'); pr.list = x.j.prompts; pr.lim = x.j.limits || null; };
+      const sName = h('input', { type: 'text', class: 'sys-sname', placeholder: 'name', maxlength: '60', 'aria-label': 'saved prompt name' });
+      const sNote = h('input', { type: 'text', class: 'sys-snote', placeholder: 'note (optional)', maxlength: '200', 'aria-label': 'saved prompt note' });
+      const sHint = h('span', { class: 'rc-hint sys-shint' }), sMsg = h('span', { class: 'rc-msg sys-smsg' }); sMsg.setAttribute('role', 'status');
+      let sBusy = false;
+      const sGo = h('button', { class: 'link', type: 'button' }, 'Save'), sNo = h('button', { class: 'link', type: 'button', on: { click: () => { sBox.hidden = true; } } }, 'Cancel');
+      const sBox = h('div', { class: 'sys-save' }, sName, ' ', sNote, ' ', sGo, ' ', sNo, ' ', sHint, ' ', sMsg); sBox.hidden = true;
+      const sHintUpd = () => {
+        const nm = sName.value.trim().toLowerCase(), e = nm ? pr.list.find((x) => String(x.name).toLowerCase() === nm) : null;
+        sHint.textContent = !e ? (nm ? 'new prompt' : '') : e.name === sName.value.trim() ? 'adds version ' + ((e.latest || e.versions) + 1) : 'the name is taken as "' + e.name + '"; type it exactly to add a version';
+      };
+      sName.addEventListener('input', () => { sHintUpd(); sMsg.textContent = ''; });
+      const saveSource = () => {
+        const src = {}, rec = feedId(), mdl = curM && curM.start && curM.start.model;
+        if (typeof rec === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}$/.test(rec)) src.recording = rec;
+        if (Number.isInteger(q.id) && q.id >= 0 && q.id <= 1e9) src.rid = q.id;
+        if (typeof mod === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(mod)) src.module = mod;
+        if (Number.isInteger(r.at) && r.at >= 1 && r.at <= 1e6) src.attempt = r.at;
+        if (typeof mdl === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+:@/-]{0,119}$/.test(mdl)) src.model = mdl;
+        return src;
+      };
+      const saveLink = h('button', { class: 'link', type: 'button', on: { click: () => { sBox.hidden = !sBox.hidden; sMsg.textContent = ''; if (!sBox.hidden) { sName.focus(); getList().then(sHintUpd, () => {}); } } } }, 'Save as...');
+      sGo.addEventListener('click', async () => {
+        if (sBusy) return;
+        const name = sName.value.trim(), note = sNote.value.trim(), text = ta.value, max = (pr.lim && pr.lim.text_max) || SYS_LIMIT;
+        if (!ctlOk()) { sMsg.textContent = 'Saving needs control: start the dashboard with --control.'; return; }
+        if (!name) { sMsg.textContent = 'Give the prompt a name.'; return; }
+        if (!text.trim()) { sMsg.textContent = 'The prompt is empty.'; return; }
+        if (cp(text) > max) { sMsg.textContent = 'The prompt is too long (' + cp(text).toLocaleString('en-US') + ' of ' + max.toLocaleString('en-US') + ' characters).'; return; }
+        const body = { name, text }, src = saveSource(); if (note) body.note = note; if (Object.keys(src).length) body.source = src;
+        sBusy = true; upd(); sMsg.textContent = 'saving...';
+        let out;
+        try {
+          if (!B.ctl.token) await B.ctl.info();
+          const x = await B.ctl.api('/api/control/prompts/save', body), j = x.j || {};
+          if (j.error) out = [String(j.error)];
+          else if (x.ok && Number.isInteger(j.version)) { out = ['saved ' + name + ' v' + j.version + ' ', h('a', { class: 'link', href: '#tab=prompts&p=' + encodeURIComponent(name) + '&v=' + j.version }, 'open')]; getList().then(sHintUpd, () => {}); }
+          else out = ['request failed (' + x.status + ')'];
+        } catch (e) { out = ['request failed: ' + e.message]; }
+        sBusy = false; sMsg.replaceChildren(...out); upd();
+      });
+      const lFilter = h('input', { type: 'text', class: 'sys-lfilter', placeholder: 'filter', 'aria-label': 'filter saved prompts' });
+      const lAskBox = h('div', { class: 'sys-pask' });
+      const lList = h('div', { class: 'sys-plist' }), lVers = h('div', { class: 'sys-pvers' }), lMsg = h('span', { class: 'rc-msg sys-lmsg' }); lMsg.setAttribute('role', 'status');
+      const lBox = h('div', { class: 'sys-load' }, lFilter, ' ', h('button', { class: 'link', type: 'button', on: { click: () => { lBox.hidden = true; } } }, 'Close'), ' ', lMsg, lList, lVers, lAskBox); lBox.hidden = true;
+      const lPaint = () => {
+        const f = lFilter.value.trim().toLowerCase(), rows = pr.list.filter((x) => !f || String(x.name).toLowerCase().includes(f));
+        lList.replaceChildren(...(rows.length ? rows.map((x) => h('div', { class: 'sys-prow' }, h('button', { class: 'link', type: 'button', on: { click: () => lPick(x.name) } }, x.name), ' ',
+          h('span', { class: 'rc-hint' }, x.versions + (x.versions === 1 ? ' version' : ' versions') + (x.latest_note ? ', ' + x.latest_note : '')))) : [h('span', { class: 'rc-hint' }, pr.list.length ? 'no match' : 'no saved prompts')]));
+      };
+      lFilter.addEventListener('input', lPaint);
+      const lApply = (name, v) => { ta.value = v.text; upd(); lVers.replaceChildren(); lAskBox.replaceChildren(); lBox.hidden = true; copied.textContent = ''; msg.textContent = 'loaded ' + name + ' v' + v.n; };
+      const lAsk = (name, v) => {
+        if (ta.value === (sy.text || '') || ta.value === v.text) return lApply(name, v);
+        lAskBox.replaceChildren(h('span', { class: 'rc-msg' }, 'Replace the edits in the editor with ' + name + ' v' + v.n + '? '),
+          h('button', { class: 'link', type: 'button', on: { click: () => lApply(name, v) } }, 'Replace'), ' ', h('button', { class: 'link', type: 'button', on: { click: () => lAskBox.replaceChildren() } }, 'Keep my edits'));
+      };
+      const lPick = async (name) => {
+        lMsg.textContent = 'loading...'; lVers.replaceChildren(); lAskBox.replaceChildren();
+        try {
+          const x = await B.ctl.api(PR + '/' + encodeURIComponent(name)), j = x.j || {};
+          if (!x.ok || !Array.isArray(j.versions)) { lMsg.textContent = j.error || 'could not read ' + name + ' (' + x.status + ')'; return; }
+          lMsg.textContent = '';
+          lVers.replaceChildren(h('div', { class: 'rc-hint' }, name), ...j.versions.slice().reverse().map((v) => h('div', { class: 'sys-pver' },
+            h('button', { class: 'link', type: 'button', on: { click: () => lAsk(name, v) } }, 'v' + v.n), ' ', h('span', { class: 'rc-hint' }, fmtTime(v.t)), v.note ? [' ', h('span', {}, v.note)] : null)));
+        } catch (e) { lMsg.textContent = 'request failed: ' + e.message; }
+      };
+      const loadLink = h('button', { class: 'link', type: 'button', on: { click: async () => {
+        lBox.hidden = !lBox.hidden; if (lBox.hidden) return;
+        lFilter.focus(); lMsg.textContent = 'loading...';
+        try { await getList(); lMsg.textContent = ''; } catch (e) { lMsg.textContent = e.message; }
+        lPaint();
+      } } }, 'Load saved');
       // a hosted endpoint needs the user's consent for each fork: the tick box appears when the server asks for it and is cleared after every send
       const remBox = h('input', { type: 'checkbox' }), remWrap = h('label', { class: 'rc-hint fork-remote' }, remBox, ' Send this fork to the hosted endpoint named above (it may cost money)');
       remWrap.hidden = true;
@@ -693,7 +771,7 @@
         h('div', {}, h('span', { class: 'rc-label' }, 'EDIT SYSTEM PROMPT'), ' ', h('span', { class: 'badge rc-beta' }, 'BETA')),
         mod === 'juiceshop' ? h('div', { class: 'rc-hint' }, 'Reset the Juice Shop target first: the fork replays the recorded calls against it.') : null,
         one ? h('div', { class: 'rc-hint' }, "only this request is sent to the model again; the other cases keep the parent's answers") : null,
-        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', copied, ' ', cancel, ' ', msg), remWrap, why);
+        ta, h('div', {}, cnt, ' ', go1, ' ', copy, ' ', saveLink, ' ', loadLink, ' ', copied, ' ', cancel, ' ', msg), sBox, lBox, remWrap, why);
       ed.hidden = true;
       const el = h('div', { class: 'sys-wrap' + (sy.changed ? ' changed' : '') }, h('div', { class: 'sys-strip' },
         h('span', { class: 'label' }, sy.text === null ? 'SYSTEM none' : 'SYSTEM v' + sy.ver), sy.changed ? h('span', { class: 'tag' }, 'changed') : null,
