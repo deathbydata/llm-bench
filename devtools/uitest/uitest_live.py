@@ -722,6 +722,93 @@ def main():
         ev(f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Copy').click()")
         ok(until(f"[...({ED}).querySelectorAll('.rc-msg')].some((e) => /^(copied|copy failed)/.test(e.textContent))", 10) and "Tick the confirmation" in ev(f"({ED}).textContent") and ev(f"{REM}.hidden") is False, "consent copy: Copy shows its result and keeps the hosted-endpoint notice and the box")
 
+        # ---------------- saved prompts in the fork editor: Save as... and Load saved (the prompts routes are stubbed in the page)
+        cctl.fork_caps = lambda: []        # turn 2 of CONT cannot be forked here; its editor must still save and load
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until("[...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2')", 10), "saved prompts: page loads")
+        ev("""(() => { window.__sv = []; window.__sget = []; window.__smode = 'ok'; window.__inj = 0; const of = window.fetch;
+          const LIST = { prompts: [{ name: 'Alpha', versions: 2, latest: 3, latest_t: 't', latest_note: 'tighter', latest_chars: 5, first_t: 't', bytes: 1 },
+                                   { name: 'Beta <img src=x onerror="window.__inj++">', versions: 1, latest: 1, latest_t: 't', latest_note: '<img src=x onerror="window.__inj++">', latest_chars: 5, first_t: 't', bytes: 1 }],
+                 count: 2, total_bytes: 1, trash_bytes: 0, skipped: [], limits: { name_max: 60, text_max: 20000, note_max: 200 } };
+          const VERS = (n) => ({ name: n, next_version: 4, bytes: 1, versions: n === 'Alpha' ? [{ n: 1, text: 'alpha one', note: 'first', t: '2026-12-01T10:00:00Z', saved_by: 'user' }, { n: 3, text: 'alpha three', note: '<img src=x onerror="window.__inj++">', t: '2026-12-02T10:00:00Z', saved_by: 'user' }]
+                                                                  : [{ n: 1, text: 'beta text', note: '', t: '2026-12-01T10:00:00Z', saved_by: 'user' }] });
+          window.fetch = (u, o) => { u = String(u); const R = (b, s) => Promise.resolve(new Response(JSON.stringify(b), { status: s || 200 }));
+            if (u.includes('/api/control/prompts/save')) { window.__sv.push(JSON.parse(o.body)); return window.__smode === 'ok' ? R({ name: JSON.parse(o.body).name, version: 4, created: false, versions: 3 }) : R({ error: 'name taken as Alpha <b>x</b>' }, 400); }
+            if (/\\/api\\/prompts(\\?|$)/.test(u)) return R(LIST);
+            if (u.includes('/api/prompts/')) { window.__sget.push(u); return R(VERS(decodeURIComponent(u.split('/api/prompts/')[1].split('?')[0]))); }
+            return of(u, o); }; })()""")
+        ED2 = "[...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn 2'))"
+        LNK = lambda t: f"[...({ED2}).querySelectorAll('.link')].find((b) => b.textContent === '{t}')"
+        TA2 = f"({ED2}).querySelector('textarea')"
+        REM2 = f"({ED2}).querySelector('label.fork-remote')"
+        FORK2 = f"[...({ED2}).querySelectorAll('.btn')].find((b) => b.textContent === 'Fork from turn 2')"
+        SB = f"({ED2}).querySelector('.sys-save')"
+        LB = f"({ED2}).querySelector('.sys-load')"
+        SMSG = f"{SB}.querySelector('.sys-smsg')"
+        SHINT = f"{SB}.querySelector('.sys-shint')"
+        ORIG = ev(f"{TA2}.value")
+        setv = lambda v: ev(f"(() => {{ const t = {TA2}; t.value = {json.dumps(v)}; t.dispatchEvent(new Event('input')); }})()")
+        setname = lambda v: ev(f"(() => {{ const i = {SB}.querySelector('.sys-sname'); i.value = {json.dumps(v)}; i.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"{LNK('Save as...')}.disabled") is False and ev(f"{FORK2}.disabled") is True and "Forking is not available" in ev(f"{FORK2}.title"), "saved prompts: on an unforkable turn Fork stays disabled with its reason and Save as is enabled")
+        setv("my edited prompt \U0001F600")
+        ok("18 / 20000" in ev(f"({ED2}).textContent"), f"saved prompts: the counter counts code points: {ev(f'({ED2}).textContent')[:200]}")
+        ev(f"{LNK('Save as...')}.click()")
+        ok(until(f"!{SB}.hidden", 5), "saved prompts: Save as opens the inline form")
+        setname("Alpha")
+        ok(until(f"/adds version 4/.test({SHINT}.textContent)", 5), f"saved prompts: an existing name says it adds a version: {ev(SHINT + '.textContent')}")
+        setname("alpha")
+        ok("taken as" in ev(f"{SHINT}.textContent"), "saved prompts: a different-case name is called out")
+        setname("Fresh one")
+        ok(ev(f"{SHINT}.textContent") == "new prompt", "saved prompts: a new name says new prompt")
+        setname("Alpha")
+        ev(f"(() => {{ {SB}.querySelector('.sys-snote').value = '<img src=x onerror=\"window.__inj++\"> n'; }})()")
+        rem0 = ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]")
+        ev(f"{SB}.querySelector('.link').click()")
+        ok(until("window.__sv.length === 1", 10), "saved prompts: Save posts")
+        b = ev("window.__sv[0]")
+        ok(b["name"] == "Alpha" and b["text"] == "my edited prompt \U0001F600" and b["note"].endswith(" n") and "saved_by" not in b, f"saved prompts: name, text and note posted: {b}")
+        src = b.get("source", {})
+        ok(src.get("recording") == CONT and src.get("rid") == 3 and src.get("module") == "alpha" and src.get("attempt") == 1 and src.get("model") == "eta"
+           and type(src["rid"]) is int and type(src["attempt"]) is int and set(src) == {"recording", "rid", "module", "attempt", "model"}, f"saved prompts: source fields and types: {src}")
+        ok(until(f"/saved Alpha v4/.test({SMSG}.textContent)", 10) and ev(f"{SMSG}.querySelector('a').getAttribute('href')") == "#tab=prompts&p=Alpha&v=4", f"saved prompts: success text and link: {ev(SMSG + '.textContent')}")
+        ev("window.__smode = 'err'")
+        ev(f"{SB}.querySelector('.link').click()")
+        ok(until(f"{SMSG}.textContent === 'name taken as Alpha <b>x</b>' && !{SMSG}.querySelector('b')", 10), "saved prompts: a 400 shows the server's text inline, as text")
+        setv(ORIG); ev(f"{SB}.querySelector('.link').click()")
+        ok(until("window.__sv.length === 3", 10) and ev("window.__sv[2].text") == ORIG, "saved prompts: the unchanged text can be saved too, while Fork stays disabled")
+        ok(ev(f"{FORK2}.disabled") is True and ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]") == rem0, "saved prompts: saving did not touch the consent box or enable Fork")
+        # Load saved
+        setv(ORIG)
+        ev(f"{LNK('Load saved')}.click()")
+        ok(until(f"!{LB}.hidden && {LB}.querySelectorAll('.sys-prow').length === 2", 10), "saved prompts: Load saved lists the saved prompts")
+        ev(f"(() => {{ const f = {LB}.querySelector('.sys-lfilter'); f.value = 'alp'; f.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"[...{LB}.querySelectorAll('.sys-prow')].map((r) => r.querySelector('.link').textContent)") == ["Alpha"], "saved prompts: the filter narrows the list")
+        ev(f"{LB}.querySelector('.sys-prow .link').click()")
+        ok(until(f"{LB}.querySelectorAll('.sys-pver').length === 2", 10) and ev(f"[...{LB}.querySelectorAll('.sys-pver .link')].map((b) => b.textContent)") == ["v3", "v1"], "saved prompts: versions show newest first")
+        ok("first" in ev(f"{LB}.textContent") and "2026-12-01 10:00:00Z" in ev(f"{LB}.textContent") and ev("window.__inj") == 0 and ev(f"{LB}.querySelector('img')") is None, "saved prompts: note and time shown, a note with markup is text")
+        ev(f"{LB}.querySelectorAll('.sys-pver .link')[1].click()")
+        ok(until(f"{TA2}.value === 'alpha one'", 10) and ev(f"{LB}.hidden") is True and ev(f"{FORK2}.disabled") is True, "saved prompts: with no edits a version loads at once (Fork stays disabled on this turn)")
+        # unsaved edits: confirm first
+        setv("my unsaved edit")
+        ev(f"{LNK('Load saved')}.click()")
+        ok(until(f"!{LB}.hidden && {LB}.querySelectorAll('.sys-prow').length >= 1", 10), "saved prompts: picker reopens (the filter text is kept)")
+        ev(f"{LB}.querySelector('.sys-prow .link').click()")
+        ok(until(f"{LB}.querySelectorAll('.sys-pver').length === 2", 10), "saved prompts: versions listed again")
+        ev(f"{LB}.querySelector('.sys-pver .link').click()")
+        ok(until(f"/Replace the edits/.test({LB}.textContent)", 5) and ev(f"{TA2}.value") == "my unsaved edit", "saved prompts: unsaved edits are kept until the inline confirm")
+        ev(f"[...{LB}.querySelectorAll('.link')].find((b) => b.textContent === 'Keep my edits').click()")
+        ok(ev(f"{TA2}.value") == "my unsaved edit" and "Replace the edits" not in ev(f"{LB}.textContent"), "saved prompts: Keep my edits keeps them")
+        ev(f"{LB}.querySelector('.sys-pver .link').click()")
+        ev(f"[...{LB}.querySelectorAll('.link')].find((b) => b.textContent === 'Replace').click()")
+        ok(until(f"{TA2}.value === 'alpha three'", 5) and len(ev("window.__sget")) == 2 and len(ev("window.__sv")) == 3, "saved prompts: Replace puts the text in the editor; loading sent nothing")
+        # hostile names render as text
+        ev(f"{LNK('Load saved')}.click()")
+        ev(f"(() => {{ const f = {LB}.querySelector('.sys-lfilter'); f.value = ''; f.dispatchEvent(new Event('input')); }})()")
+        ok(until(f"{LB}.querySelectorAll('.sys-prow').length === 2", 10) and "onerror" in ev(f"{LB}.textContent") and ev(f"{LB}.querySelector('img')") is None and ev("window.__inj") == 0, "saved prompts: a name and note with <img onerror> render as text and nothing runs")
+        ok(ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]") == rem0, "saved prompts: loading did not change the consent box")
+        # a server without control: Save as is disabled with its reason, Load saved stays enabled
+        ok(goto(base + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until(f"!!{LNK('Save as...')}", 10), "saved prompts: read-only server page loads")
+        ok(until(f"{LNK('Save as...')}.disabled === true", 10) and "--control" in ev(f"{LNK('Save as...')}.title") and ev(f"{LNK('Load saved')}.disabled") is False, "saved prompts: without control Save as is disabled with the reason; Load saved stays enabled")
+
         # ---------------- test card popover (tiles of the pipeline strip)
         TILE = lambda n: f"[...document.querySelectorAll('.pipeline .chip')].find((e) => e.querySelector('.nm b').textContent === '{n}')"
         POPQ = "document.querySelector('.k-pop-back:not([hidden]) .k-pop')"
