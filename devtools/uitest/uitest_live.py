@@ -72,6 +72,24 @@ def retry_rec(res):
                        "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "alpha", "total": 5, "unit": "turns", "bounded": False}] + turn(1, "alpha", "alpha q01", now - 8, dt=0.2, system="You are the alpha agent."))
 
 
+PLN = "20260111-100000_lambda_4096"
+
+
+def plan_rec(res):
+    """gen done, tools running, sast / cap / hard pending, scan dropped before it ran.  Plan: gen, tools, sast, cap, hard (1 done)."""
+    b = time.time() - 30
+    ev = [{"t": b, "ev": "run_start", "v": 1, "model": "lambda", "ctx": 4096, "stamp": "s7", "tests": ["gen", "tools", "sast", "cap", "hard", "scan"],
+           "plans": {k: [2, "cases", True] for k in ("gen", "tools", "sast", "cap", "hard", "scan")}},
+          {"t": b + 1, "ev": "module_start", "module": "gen", "total": 2, "unit": "cases", "bounded": True}]
+    ev += turn(1, "gen", "gen c1", b + 2, dt=0.2)
+    ev.append({"t": b + 5, "ev": "module_end", "module": "gen", "status": "ok", "headline": "gen ok", "seconds": 4.0})
+    ev.append({"t": b + 6, "ev": "module_start", "module": "tools", "total": 2, "unit": "cases", "bounded": True})
+    ev += turn(2, "tools", "tools t1", b + 7, dt=0.2)
+    ev.append({"t": b + 8, "ev": "test_dropped", "id": "d0", "module": "scan"})
+    ev.append({"t": b + 8.1, "ev": "plan", "modules": ["gen", "tools", "sast", "cap", "hard"], "done": 1, "reason": "drop", "id": "d0"})
+    write(res, PLN, ev)
+
+
 def write(res, name, evs, mode="w"):
     with open(os.path.join(res, "live", name + ".jsonl"), mode) as f:
         f.write("".join(json.dumps(e) + "\n" for e in evs))
@@ -514,6 +532,90 @@ def main():
         ok(goto(base2 + f"/#tab=live&lf={FORK}", "document.querySelectorAll('.pipeline .chip').length === 1") and until("document.querySelector('.rc-hint') && /fork/.test(document.querySelector('.rc-hint').textContent)", 10)
            and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
         ok(until("document.querySelector('.col-main .sys-editor .fork-why') && /itself a fork replay/.test(document.querySelector('.col-main .sys-editor .fork-why').textContent)", 10), "fork replay: the editor says it is a fork replay")
+
+        # ---------------- drop, reorder and end after this test
+        plan_rec(res)
+        ok(goto(base2 + f"/#tab=live&lf={PLN}", "document.querySelectorAll('.pipeline .chip').length === 6") and until("!document.querySelector('[data-cmd=retry-current]').disabled", 10), "plan edits: page loads with control")
+        names = lambda sel: ev(f"[...document.querySelectorAll('{sel}')].map((e) => e.closest('.chip').querySelector('.nm b').textContent)")
+        vis = lambda cmd: names(f".tile-pact:not([hidden]) [data-cmd={cmd}]")
+        tile_el = lambda n: f"[...document.querySelectorAll('.pipeline .chip')].find((c) => c.querySelector('.nm b').textContent === '{n}')"
+        tbtn = lambda n, cmd: tile_el(n) + f".querySelector('[data-cmd={cmd}]')"
+        order = lambda: ev("[...document.querySelectorAll('.pipeline .chip')].map((c) => c.querySelector('.nm b').textContent).join()")
+        ok(vis("drop") == ["sast", "cap", "hard"] and vis("earlier") == ["sast", "cap", "hard"], f"drop: Drop and the move buttons show only on pending tiles: {vis('drop')}")
+        ok("dropped" in ev(tile_el("scan") + ".textContent") and "dropped" in ev(tile_el("scan") + ".className"), "drop: a test dropped before it ran shows dropped")
+        ev("window.__posts = []; window.__of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('test-cmd')) window.__posts.push(o.body); return window.__of(u, o); }")
+        posts = lambda: [json.loads(x) for x in ev("window.__posts")]
+        ok(until(tbtn("cap", "drop") + ".disabled === false", 15), "drop: the button is enabled once control is known")
+        ev(tbtn("cap", "drop") + ".click()")
+        ok(until("window.__posts.length === 1", 10) and posts() == [{"recording": PLN, "op": "drop", "module": "cap"}], f"drop: posts the drop of that test: {posts()}")
+        settle = lambda n: until(f"document.querySelectorAll('.rc-cmds li').length === {n}", 12)      # the post is over and the list shows it, so the next command is not ignored as busy
+        ok(settle(1), "drop: the command list shows it")
+        cl = lambda: [json.loads(x) for x in open(os.path.join(res, "live", PLN + ".cmd.jsonl")).read().splitlines()]
+        write(res, PLN, [{"t": time.time(), "ev": "test_dropped", "id": cl()[0]["id"], "module": "cap"},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "sast", "hard"], "done": 1, "reason": "drop", "id": cl()[0]["id"]}], "a")
+        ok(until("document.querySelector('.rc-cmds li').dataset.state === 'accepted'", 12) and vis("drop") == ["sast", "hard"] and "dropped" in ev(tile_el("cap") + ".textContent"), f"drop: acknowledged, the tile reads dropped and loses its buttons: {vis('drop')}")
+        # reorder by the buttons and keys
+        ok(ev(tbtn("sast", "earlier") + ".disabled") is True and ev(tbtn("hard", "later") + ".disabled") is True and ev(tbtn("sast", "later") + ".disabled") is False, "reorder: no move past the ends")
+        ev(tbtn("sast", "later") + ".click()")
+        ok(until("window.__posts.length === 2", 10) and posts()[1] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"reorder: Later on the first of two moves it to the end: {posts()[1:]}")
+        settle(2)
+        ev(tbtn("hard", "earlier") + ".click()")
+        ok(until("window.__posts.length === 3", 10) and posts()[2] == {"recording": PLN, "op": "reorder", "module": "hard", "before": "sast"}, f"reorder: Earlier puts it before the previous pending test: {posts()[2:]}")
+        settle(3)
+        ev(tile_el("sast") + ".dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }))")
+        ok(until("window.__posts.length === 4", 10) and posts()[3] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"reorder: Alt+Right on a focused tile moves it later: {posts()[3:]}")
+        settle(4)
+        ok(order() == "gen,tools,sast,cap,hard,scan", f"reorder: the tiles do not move before a plan event: {order()}")
+        # reorder by drag: nothing is sent while moving, one command when the drag ends
+        drag = lambda src, dst, frac: ev(f"""(() => {{ const s = {tile_el(src)}, d = {tile_el(dst)}, r = d.getBoundingClientRect(); const f = (t, el, x) => el.dispatchEvent(new DragEvent(t, {{ bubbles: true, cancelable: true, clientX: x, clientY: r.top + 2 }}));
+          f('dragstart', s, 0); f('dragover', d, r.left + r.width * {frac}); f('dragover', d, r.left + r.width * {frac}); const n = window.__posts.length; f('drop', d, r.left + 1); f('dragend', s, 0); return [n, window.__posts.length, s.draggable]; }})()""")
+        n0 = ev("window.__posts.length")
+        r_ = drag("hard", "sast", 0.2)
+        ok(until(f"window.__posts.length === {n0 + 1}", 10) and r_[0] == n0 and posts()[-1] == {"recording": PLN, "op": "reorder", "module": "hard", "before": "sast"}, f"drag: nothing while moving, one reorder at the end of the drag, to the module dropped in front of: {r_} {posts()[-1]}")
+        settle(5)
+        r_ = drag("sast", "hard", 0.8)
+        ok(until(f"window.__posts.length === {n0 + 2}", 10) and posts()[-1] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"drag: dropped on the right half of the last pending tile moves it to the end: {r_} {posts()[-1]}")
+        settle(6)
+        n1 = ev("window.__posts.length")
+        r_ = drag("sast", "hard", 0.2)
+        time.sleep(0.4)
+        ok(ev("window.__posts.length") == n1, f"drag: a drop that changes nothing sends nothing: {r_}")
+        r_ = drag("hard", "gen", 0.2)
+        time.sleep(0.4)
+        ok(ev("window.__posts.length") == n1, f"drag: a drop on a tile that is not pending sends nothing: {r_}")
+        ok(ev(tile_el("gen") + ".draggable") is False and ev(tile_el("tools") + ".draggable") is False and ev(tile_el("hard") + ".draggable") is True, "drag: only pending tiles can be dragged")
+        ids = [c["id"] for c in cl()]
+        write(res, PLN, [{"t": time.time(), "ev": "test_moved", "id": ids[1], "module": "sast", "before": None},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast"], "done": 1, "reason": "reorder", "id": ids[1]}], "a")
+        ok(until("[...document.querySelectorAll('.pipeline .chip')].map((c) => c.querySelector('.nm b').textContent).join() === 'gen,tools,hard,cap,sast,scan'", 12), f"reorder: the tiles follow the plan event (a dropped tile keeps its place): {order()}")
+        # a refusal shows with its reason; a later event with the same id does not turn it into an accept
+        write(res, PLN, [{"t": time.time(), "ev": "problem", "kind": "cmd_refused", "id": ids[2], "op": "reorder", "module": "hard", "reason": "before is not pending"}], "a")
+        rowt = lambda i: ev(f"(() => {{ const e = document.querySelectorAll('.rc-cmds li')[{i}]; return e ? [e.dataset.state, e.textContent] : null; }})()")
+        ok(until("(document.querySelectorAll('.rc-cmds li')[2] || {dataset: {}}).dataset.state === 'refused'", 12) and "not waiting to run" in rowt(2)[1] and "reorder hard" in rowt(2)[1], f"refusal: shown with its reason: {rowt(2)}")
+        # end after this test
+        eb = "document.querySelector('[data-cmd=end-after]')"
+        ok(ev(eb + ".textContent") == "End after this test" and ev(eb + ".disabled") is False, "end after: enabled while a test runs")
+        n2 = ev("window.__posts.length")
+        ev(eb + ".click()")
+        ok(until(f"window.__posts.length === {n2 + 1}", 10) and posts()[-1] == {"recording": PLN, "op": "end_after", "module": "tools"}, f"end after: posts the test in progress: {posts()[-1]}")
+        settle(7)
+        eid = cl()[-1]["id"]
+        write(res, PLN, [{"t": time.time(), "ev": "end_after", "id": eid, "module": "tools", "on": True},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast"], "done": 1, "reason": "end_after", "id": eid}], "a")
+        ok(until(eb + ".textContent === 'Ending after this test - cancel'", 12) and ev(eb + ".getAttribute('aria-pressed')") == "true", "end after: the mark reads Ending after this test - cancel")
+        offs = ev("[...document.querySelectorAll('.pipeline .tile-act:not([hidden]) button, .pipeline .tile-pact:not([hidden]) button')].map((b) => [b.disabled, b.title])")
+        ok(offs and all(d and "ends after the current test" in t for d, t in offs) and ev(tile_el("hard") + ".draggable") is False, f"end after: Drop, moves, Go to and Run again are disabled with the reason: {offs}")
+        ev(tbtn("hard", "drop") + ".click()")
+        time.sleep(0.3)
+        ok(ev("window.__posts.length") == n2 + 1, "end after: a disabled Drop sends nothing")
+        ev(eb + ".click()")
+        ok(until(f"window.__posts.length === {n2 + 2}", 10) and posts()[-1] == {"recording": PLN, "op": "end_after", "module": "tools", "cancel": True}, f"end after: cancel posts cancel true: {posts()[-1]}")
+        settle(8)
+        eid2 = cl()[-1]["id"]
+        write(res, PLN, [{"t": time.time(), "ev": "end_after", "id": eid2, "module": "tools", "on": False}], "a")
+        ok(until(eb + ".textContent === 'End after this test'", 12) and until(tbtn("hard", "drop") + ".disabled === false", 5), "end after: cancelled, the controls are back")
+        write(res, PLN, [{"t": time.time(), "ev": "module_end", "module": "tools", "status": "ok", "headline": "tools ok", "seconds": 3.0}], "a")
+        ok(until(eb + ".disabled === true", 12) and "no test is running" in ev(eb + ".title"), "end after: disabled when no test is in progress")
 
         # ---------------- continued replies
         cctl.fork_caps = lambda: []        # a server without the capability: the old rule (no fork after a continued reply)
