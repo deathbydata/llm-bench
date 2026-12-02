@@ -19,7 +19,7 @@
       "notes": "Does not exist yet (stage 3). Today the facts it will hold (flags, module list, row fields, file names, ports, entry checks) are duplicated in bench_fit.py, engine/*, dashboard.py and runqueue.py."
     },
     "control": {
-      "paths": ["runqueue.py", "nl2cmd.py"],
+      "paths": ["runqueue.py", "nl2cmd.py", "prompts_store.py"],
       "owner": "dashboard session",
       "notes": "Queue and text-to-command translation. Most of the target control/ code is still inside dashboard.py (the Control class, lines 1754-3144, and QueueHandle); that file is assigned to web as a whole."
     },

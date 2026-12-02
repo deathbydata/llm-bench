@@ -10,6 +10,7 @@ call writes the results.
 """
 import argparse, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "dashboard")
@@ -1676,7 +1677,11 @@ ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat"
                  "--target", "--juice-turns"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them one --models, one --ctx and,
 #   for a hosted endpoint that needs consent, one --allow-remote given for that fork (validate refuses it otherwise)
-FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file)
+FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
+PROMPTS_POST = "/api/control/prompts/"      # + save / rename / duplicate / delete (prompts_store.OPS), gated like /api/control/fork
+PROMPTS_BODY_MAX = 256 * 1024
+PROMPTS_DISK_READ = "could not read the saved prompts (a disk error on the machine running the dashboard)"
+PROMPTS_DISK_WRITE = "could not change the saved prompts (a disk error on the machine running the dashboard)"
 PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POST /api/control/model-profile may change
 # the model-config editor (GET /api/config-editor, POST /api/control/config/<op>): loopback clients only
 CFG_LOCAL = "the configuration can only be changed on this machine"
@@ -1760,6 +1765,7 @@ class QueueHandle:
 
 class Control:
     settings_path = os.path.join(HERE, SETTINGS_FILE)     # fixed; only the self-test points an instance elsewhere
+    prompts_path = os.path.join(HERE, "prompts")          # saved prompts; fixed, only the self-test points an instance elsewhere
     _settings_lock = threading.Lock()
 
     def __init__(self, results_dir, enabled=False, bench_config=None, queue_path=None):
@@ -1775,6 +1781,7 @@ class Control:
         self._cw = {"item": None, "dir_mt": None, "scan_t": 0.0, "recs": {}}     # the command watcher (see _cmd_watch)
         self._cw_lock, self._cw_logged = threading.Lock(), set()
         self._fork_mods = {}         # (recording path, size, mtime_ns, rid) -> module (see _fork_module)
+        self.prompts = prompts_store.PromptStore(self.prompts_path, text_max=FORK_MAX_SYSTEM)     # reads and writes nothing until used
         if queue_path and enabled:
             import runqueue
             self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
@@ -3518,6 +3525,16 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if parts[:2] == ["api", "prompts"] and len(parts) in (2, 3):     # saved prompts: gated like /api/live (run content)
+                v = urllib.parse.parse_qs(parsed.query).get("version", [""])[0]
+                if len(parts) == 3 and v and not re.fullmatch(r"[1-9][0-9]{0,8}", v):
+                    return self._json({"error": "version must be a whole number of at least 1"}, 400, head)
+                try:
+                    return self._json(ctl.prompts.list() if len(parts) == 2 else ctl.prompts.get(parts[2], int(v) if v else None), 200, head)
+                except prompts_store.PromptError as e:
+                    return self._json({"error": str(e)}, e.code, head)
+                except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
+                    return self._json({"error": PROMPTS_DISK_READ}, 500, head)
             if parts == ["api", "trash"]:
                 return self._json({"trash": results.trash_list()}, 200, head)
             if parts == ["api", "tune"]:
@@ -3625,7 +3642,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             if path not in ("/api/control/translate", "/api/control/launch", "/api/control/stop", "/api/control/model-profile", "/api/control/tune",
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
                             "/api/control/end-test", "/api/control/force-end", "/api/control/test-cmd", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
-                            *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE):
+                            *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE, *(PROMPTS_POST + op for op in prompts_store.OPS)):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -3644,14 +3661,15 @@ def make_handler(results, ctl, lan=False, auth=None):
             if bad:
                 self.close_connection = True       # the unread body must not be parsed as the next request
                 return self._json({"error": bad}, 403)
+            lim = PROMPTS_BODY_MAX if path == PROMPTS_POST + "save" else 65536     # a 20,000-character prompt can pass 64 KB as JSON
             try:
                 n = int(self.headers.get("Content-Length") or "")
-                body = json.loads(self.rfile.read(n)) if 0 <= n <= 65536 else None
+                body = json.loads(self.rfile.read(n)) if 0 <= n <= lim else None
             except ValueError:
                 body = None
             if not isinstance(body, dict):
                 self.close_connection = True
-                return self._json({"error": "body must be a JSON object (max 64 KB)"}, 400)
+                return self._json({"error": f"body must be a JSON object (max {lim // 1024} KB)"}, 400)
             if path.endswith("/translate"):
                 return self._json(ctl.translate(body.get("text", "")))
             if path.endswith("/stop"):
@@ -3712,6 +3730,14 @@ def make_handler(results, ctl, lan=False, auth=None):
                     code, out = 400, {"error": str(e)}
                 except OSError as e:
                     code, out = 500, {"error": f"could not write the fork prompt file: {e}"}
+                return self._json(out, code)
+            if path.startswith(PROMPTS_POST):
+                try:
+                    code, out = 200, ctl.prompts.apply(path[len(PROMPTS_POST):], body)
+                except prompts_store.PromptError as e:
+                    code, out = e.code, {"error": str(e)}
+                except OSError:                 # a fixed sentence: the OS text would show the folder's absolute path
+                    code, out = 500, {"error": PROMPTS_DISK_WRITE}
                 return self._json(out, code)
             if path.endswith(("/delete-runs", "/restore-runs")):
                 key = "ids" if path.endswith("/delete-runs") else "trash_ids"
@@ -5514,6 +5540,188 @@ def selftest_fork(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_prompts(ok):
+    """GET /api/prompts[/<name>] and POST /api/control/prompts/<op>: gating (as /api/live and /api/control/fork), bodies, refusals,
+    and that a read never leaves the store.  The store's own checks are in prompts_store.py --selftest."""
+    import tempfile, urllib.request, urllib.error, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-prompts-")
+    res, pdir = os.path.join(tmp, "res"), os.path.join(tmp, "prompts")
+    os.makedirs(res)
+    open(os.path.join(tmp, "secret.json"), "w").write('{"secret": "outside the store"}')
+    ok(prompts_store.WIN_RESERVED_RE.pattern == WIN_RESERVED_RE.pattern and prompts_store.WIN_RESERVED_RE.flags == WIN_RESERVED_RE.flags
+       and prompts_store.LIVE_ID_RE.pattern == LIVE_ID_RE.pattern, "prompts: the store uses the same device-name and recording-id rules")
+    ok(Control.prompts_path == os.path.join(HERE, "prompts") and Control(res).prompts.text_max == FORK_MAX_SYSTEM == 20000
+       and Control(res).prompts.folder == os.path.join(HERE, "prompts"), "prompts: the store is <repo>/prompts and its text limit is the fork editor's")
+    ctl, ro = Control(res, True), Control(res, False)
+    for c in (ctl, ro):
+        c.prompts = prompts_store.PromptStore(pdir, text_max=FORK_MAX_SYSTEM)
+        c.build_cmd = c.build_tune_cmd = lambda args: (_ for _ in ()).throw(RuntimeError("the prompts self-test must never spawn"))
+    apath = os.path.join(tmp, "auth.json")
+    save_auth("prompts test password", apath)
+    au = Auth(apath, sleep=lambda s: None, log=lambda s: None)
+    s1, s2, s3 = make_server(res, 0, ctl=ctl), make_server(res, 0, ctl=ro), make_server(res, 0, ctl=ctl, lan=True, _bind="127.0.0.1", auth=au)
+    for s in (s1, s2, s3):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    P = PROMPTS_POST
+
+    def req(srv, path, body=None, token=True, cookie=None, headers=None, method=None):
+        h = {"Content-Type": "application/json"} if body is not None else {}
+        if token and body is not None:
+            h["X-Bench-Token"] = srv.ctl.token if token is True else token
+        if cookie:
+            h["Cookie"] = cookie
+        h.update(headers or {})
+        data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+        for attempt in range(4):
+            try:
+                r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, data=data, headers=h, method=method)
+                with urllib.request.urlopen(r, timeout=30) as resp:
+                    raw = resp.read()
+                    return resp.status, (json.loads(raw) if raw else None)
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read() or b"null")
+                except ValueError:
+                    return e.code, None
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    try:
+        # gating of the control routes: the same chain as /api/control/fork
+        good = {"save": {"name": "G", "text": "t"}, "rename": {"name": "G", "new_name": "H"}, "duplicate": {"name": "G", "new_name": "H"}, "delete": {"name": "G"}}
+        for op, body in good.items():
+            g = (req(s1, P + op, body, token=False)[0], req(s1, P + op, body, token="wrong")[0], req(s2, P + op, body)[0],
+                 req(s1, P + op, body, headers={"Content-Type": "text/plain"})[0], req(s1, P + op, body, headers={"Origin": "http://evil.example"})[0],
+                 req(s1, P + op, body, headers={"Host": "evil.example"})[0])
+            ok(g == (403,) * 6, f"prompts {op}: no token, wrong token, no --control, wrong content type, foreign Origin, bad Host -> 403 {g}")
+            ok(req(s1, P + op)[0] in (404, 405), f"prompts {op}: via GET is refused")
+            s3._test_client = "192.168.0.50"
+            c, r = req(s3, P + op, body)
+            s3._test_client = None
+            ok(c == 403 and r["error"] == LOGIN_REASON, f"prompts {op}: a locked LAN device -> 403 login required ({c} {r})")
+        ok(req(s1, P + "nuke", {"name": "G"})[0] == 405 and req(s1, P, {"name": "G"})[0] == 405, "prompts: an unknown operation is not a route")
+        ok(not os.path.exists(pdir), "prompts: the refused requests did not even create the folder")
+        # saves and reads
+        src = {"recording": "20261201-150237_m_4096", "rid": 3, "module": "hard", "attempt": 1, "model": "okm"}
+        c1, r1 = req(s1, P + "save", {"name": "First prompt", "text": "You are X.\r\nLine é", "note": "from the fork editor", "source": src})
+        c2, r2 = req(s1, P + "save", {"name": "First prompt", "text": "v2", "saved_by": "agent"})
+        ok(c1 == 200 and r1 == {"name": "First prompt", "version": 1, "created": True, "versions": 1} and c2 == 200 and r2["version"] == 2 and r2["created"] is False,
+           f"prompts: save creates, then adds a version ({c1} {r1} {c2} {r2})")
+        c, r = req(s1, "/api/prompts")
+        ok(c == 200 and r["count"] == 1 and r["prompts"][0]["name"] == "First prompt" and r["prompts"][0]["versions"] == 2 and r["limits"]["text_max"] == FORK_MAX_SYSTEM,
+           f"prompts: GET /api/prompts lists it ({c} {r})")
+        c, r = req(s1, "/api/prompts/First%20prompt")
+        ok(c == 200 and [v["n"] for v in r["versions"]] == [1, 2] and r["versions"][0]["text"] == "You are X.\r\nLine é" and r["versions"][0]["source"] == src
+           and r["versions"][1]["saved_by"] == "agent" and r["versions"][0]["note"] == "from the fork editor", f"prompts: GET one prompt gives every version ({c})")
+        c, r = req(s1, "/api/prompts/First%20prompt?version=2")
+        ok(c == 200 and r == {"name": "First prompt", "version": dict(r.get("version") or {}, n=2, text="v2")}, f"prompts: GET one version ({c} {r})")
+        ok(req(s1, "/api/prompts/First%20prompt", method="HEAD")[0] == 200, "prompts: HEAD works")
+        for q, want in (("?version=0", 400), ("?version=abc", 400), ("?version=1.0", 400), ("?version=-1", 400), ("?version=9", 404)):
+            ok(req(s1, "/api/prompts/First%20prompt" + q)[0] == want, f"prompts: GET {q} -> {want}")
+        ok(req(s1, "/api/prompts/Nope")[0] == 404 and req(s1, "/api/prompts/first%20prompt")[0] == 404, "prompts: a missing (or different-case) name -> 404")
+        big = "\u2603" * FORK_MAX_SYSTEM            # 120 KB as escaped JSON: over the 64 KB other routes take
+        c, r = req(s1, P + "save", {"name": "Big", "text": big})
+        ok(c == 200 and req(s1, "/api/prompts/Big?version=1")[1]["version"]["text"] == big, f"prompts: a {FORK_MAX_SYSTEM}-character prompt saves whatever its characters ({c} {r})")
+        def declared(path, n):          # only the headers, declaring an n-byte body: the server answers without reading it
+            import http.client
+            hc = http.client.HTTPConnection("127.0.0.1", s1.server_address[1], timeout=30)
+            try:
+                hc.putrequest("POST", path)
+                for k, v in (("Content-Type", "application/json"), ("X-Bench-Token", ctl.token), ("Content-Length", str(n))):
+                    hc.putheader(k, v)
+                hc.endheaders()
+                resp = hc.getresponse()
+                return resp.status, json.loads(resp.read() or b"null")
+            finally:
+                hc.close()
+        c, r = declared(P + "save", PROMPTS_BODY_MAX + 1)
+        ok(c == 400 and "256 KB" in r["error"], f"prompts: a save body over 256 KB -> 400 ({c} {r})")
+        c, r = declared(P + "rename", 65537)
+        ok(c == 400 and "64 KB" in r["error"], f"prompts: other operations keep the 64 KB body limit ({c} {r})")
+        # refusals of bodies: unknown fields, types, lengths
+        for op, body, frag in (("save", {"name": "A", "text": "t", "extra": 1}, "unknown field"), ("save", {"name": "A", "text": "t", "path": "C:/x"}, "unknown field"),
+                               ("save", {"name": "A", "text": 5}, "text"), ("save", {"name": "A"}, "text"), ("save", {"name": 5, "text": "t"}, "name"),
+                               ("save", {"name": "A", "text": "x" * (FORK_MAX_SYSTEM + 1)}, "text"), ("save", {"name": "x" * 61, "text": "t"}, "name"),
+                               ("save", {"name": "A", "text": "t", "note": "n" * 201}, "note"), ("save", {"name": "A", "text": "t", "note": 5}, "note"),
+                               ("save", {"name": "A", "text": "t", "source": {"rid": "3"}}, "source.rid"), ("save", {"name": "A", "text": "t", "source": {"rid": True}}, "source.rid"),
+                               ("save", {"name": "A", "text": "t", "source": {"recording": "../x"}}, "source.recording"),
+                               ("save", {"name": "A", "text": "t", "source": {"model": "m" * 121}}, "source.model"), ("save", {"name": "A", "text": "t", "source": "x"}, "source"),
+                               ("save", {"name": "A", "text": "t", "saved_by": "root"}, "saved_by"), ("save", {"name": "../A", "text": "t"}, "name"),
+                               ("save", {"name": "CON", "text": "t"}, "device"), ("save", {"name": "a\\b", "text": "t"}, "name"),
+                               ("rename", {"name": "Big", "new_name": 5}, "new_name"), ("rename", {"name": "Big"}, "new_name"),
+                               ("rename", {"name": "Big", "new_name": "C", "x": 1}, "unknown field"), ("duplicate", {"name": "Big", "new_name": "C", "version": "1"}, "version"),
+                               ("duplicate", {"name": "Big", "new_name": "C", "version": True}, "version"), ("delete", {"name": "Big", "version": 1.0}, "version"),
+                               ("delete", {"name": "Big", "version": 0}, "version"), ("delete", {"name": "Big", "all": True}, "unknown field")):
+            c, r = req(s1, P + op, body)
+            ok(c == 400 and frag in (r or {}).get("error", ""), f"prompts {op}: {json.dumps(body)[:60]} -> 400 naming {frag} ({c} {r})")
+        ok(req(s1, P + "save", b"[1]")[0] == 400 and req(s1, P + "save", b"not json")[0] == 400, "prompts: a body that is not a JSON object -> 400")
+        c, r = req(s1, P + "delete", {"name": "Big", "version": None})
+        ok(c == 400 and "must not be null" in r["error"] and req(s1, "/api/prompts/Big")[0] == 200, f"prompts: version null on delete -> 400, the prompt stays ({c} {r})")
+        for body in ({"name": "Big", "text": "t", "note": None}, {"name": "Big", "text": "t", "source": None}, {"name": "Big", "text": "t", "saved_by": None}):
+            c, r = req(s1, P + "save", body)
+            ok(c == 400 and "must not be null" in r["error"], f"prompts: {json.dumps(body)} -> 400 ({c} {r})")
+        c, r = req(s1, P + "nuke", {"name": "G"})
+        ok(c == 405 and r == {"error": "read-only"}, f"prompts: an unknown operation -> 405 read-only, like other unknown control paths ({c} {r})")
+        good_store, ctl.prompts = ctl.prompts, prompts_store.PromptStore(os.path.join(tmp, "secret.json"))     # a file as the folder: every access fails
+        try:
+            c1, r1 = req(s1, "/api/prompts")
+            c2, r2 = req(s1, P + "save", {"name": "Disk", "text": "t"})
+        finally:
+            ctl.prompts = good_store
+        ok(c1 == 500 and r1 == {"error": PROMPTS_DISK_READ} and c2 == 500 and r2 == {"error": PROMPTS_DISK_WRITE} and os.path.basename(tmp) not in r1["error"] + r2["error"],
+           f"prompts: a disk error is a 500 with a fixed sentence, no path ({c1} {r1} {c2} {r2})")
+        ok(req(s1, P + "save", {"name": "first PROMPT", "text": "t"})[0] == 409 and req(s1, P + "rename", {"name": "Big", "new_name": "FIRST prompt"})[0] == 409
+           and req(s1, P + "delete", {"name": "Nope"})[0] == 404 and req(s1, P + "duplicate", {"name": "Big", "new_name": "C", "version": 5})[0] == 404,
+           "prompts: a case-colliding name -> 409; a missing prompt or version -> 404")
+        # rename, duplicate, delete
+        c, r = req(s1, P + "rename", {"name": "Big", "new_name": "Huge"})
+        ok(c == 200 and r == {"name": "Huge", "from": "Big"} and req(s1, "/api/prompts/Big")[0] == 404 and req(s1, "/api/prompts/Huge")[0] == 200, f"prompts: rename ({c} {r})")
+        c, r = req(s1, P + "duplicate", {"name": "First prompt", "new_name": "Second", "version": 1})
+        ok(c == 200 and r["versions"] == 1 and req(s1, "/api/prompts/Second?version=1")[1]["version"]["text"] == "You are X.\r\nLine é", f"prompts: duplicate one version ({c} {r})")
+        c, r = req(s1, P + "delete", {"name": "First prompt", "version": 1})
+        ok(c == 200 and r["versions_left"] == 1 and os.path.isfile(os.path.join(pdir, ".trash", r["trash"])), f"prompts: delete one version goes to the trash ({c} {r})")
+        c, r = req(s1, P + "delete", {"name": "Huge"})
+        ok(c == 200 and r["versions_left"] == 0 and os.path.isfile(os.path.join(pdir, ".trash", r["trash"])) and req(s1, "/api/prompts/Huge")[0] == 404,
+           f"prompts: delete a whole prompt goes to the trash ({c} {r})")
+        ok(sorted(p["name"] for p in req(s1, "/api/prompts")[1]["prompts"]) == ["First prompt", "Second"], "prompts: the list follows the changes")
+        # remote devices: reading is gated like /api/live (allowed to a private-network device, locked or not); control needs a session
+        s3._test_client = "192.168.0.50"
+        c, r = req(s3, "/api/prompts/Second")
+        ok(c == 200 and r["versions"][0]["text"] == "You are X.\r\nLine é" and req(s3, "/api/prompts")[0] == 200
+           and req(s3, "/api/live")[0] == 200, f"prompts: a locked LAN device reads prompts as it reads /api/live ({c})")
+        s3._test_client = "8.8.8.8"
+        ok(req(s3, "/api/prompts")[0] == 403 and req(s3, "/api/prompts/Second")[0] == 403, "prompts: a public address is refused, as for every route")
+        s3._test_client = "192.168.0.50"
+        okl, _msg, sid = au.login("192.168.0.50", "prompts test password")
+        c, r = req(s3, P + "save", {"name": "Second", "text": "from a phone"}, cookie=f"{COOKIE}={sid}")
+        ok(okl and c == 200 and r["version"] == 2, f"prompts: a logged-in LAN device may save ({c} {r})")
+        s3._test_client = None
+        ok(req(s2, "/api/prompts")[0] == 200 and req(s2, "/api/prompts/Second")[0] == 200, "prompts: reading needs no --control (as /api/live)")
+        # a read never leaves the store
+        open(os.path.join(pdir, "notes.txt"), "w").write("foreign")
+        open(os.path.join(pdir, prompts_store.file_name("Broken")), "w").write("{bad")
+        for p in ("/api/prompts/..%2Fsecret.json", "/api/prompts/..", "/api/prompts/%2e%2e", "/api/prompts/..%5Csecret.json", "/api/prompts/secret.json%00",
+                  "/api/prompts/C:%5Cx", "/api/prompts/CON", "/api/prompts/nul.txt", "/api/prompts/notes.txt", "/api/prompts/.trash", "/api/prompts/.lock",
+                  "/api/prompts/" + prompts_store.file_name("Second"), "/api/prompts/Second/..", "/api/prompts/Broken", "/api/prompts/%E9",
+                  "/api/prompts/x/../../secret.json", "/api/prompts/", "/api/prompts/Second%20"):
+            c, r = req(s1, p)
+            ok(c in (400, 404, 409) and "outside the store" not in json.dumps(r) and "foreign" not in json.dumps(r), f"prompts: GET {p} -> {c}, nothing from outside the store")
+        c, r = req(s1, "/api/prompts")
+        ok(c == 200 and r["skipped"] == [{"file": prompts_store.file_name("Broken"), "name": "broken"}] and sorted(p["name"] for p in r["prompts"]) == ["First prompt", "Second"],
+           f"prompts: the list skips an unreadable file and ignores foreign ones ({r.get('skipped')})")
+        ok(req(s1, P + "save", {"name": "Broken", "text": "t"})[0] == 409 and open(os.path.join(pdir, prompts_store.file_name("Broken"))).read() == "{bad",
+           "prompts: a save never overwrites an unreadable file")
+        ok(sorted(os.listdir(res)) == [] and ctl.proc is None, "prompts: nothing written under the results folder, nothing spawned")
+    finally:
+        for s in (s1, s2, s3):
+            s.shutdown(); s.server_close()
+        for c in (ctl, ro):
+            c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_config_editor(ok):
     """The model-config editor: GET /api/config-editor and POST /api/control/config/*.  Loopback only (a LAN client is
     refused with or without a session), the etag, the entry rules, backups and pruning, the queue and running-call guards,
@@ -7199,6 +7407,7 @@ def selftest():
     selftest_hold(ok)
     selftest_testcmd(ok)
     selftest_fork(ok)
+    selftest_prompts(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)
     selftest_lan(ok, tmp)
