@@ -40,13 +40,31 @@ def no_config_msg(path):
     return (f"error: config file '{path}' not found. Copy models.example.json to models.json and set "
             f"'llama_server' and each model 'path' for this machine.")
 
+def _load_config(path):
+    """The models config. A missing file is {} (self-test loads). Bad JSON exits 1 with one line."""
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except json.JSONDecodeError as e:
+        sys.exit(f"error: config file '{path}' is not valid JSON: {e}")
+
+def _parse_ctx(text):
+    """--ctx as ints, or None when omitted. The argument string is left unchanged (a fork compares it)."""
+    if not text:
+        return None
+    try:
+        return [int(c) for c in text.split(",")]
+    except ValueError:
+        sys.exit(f"error: --ctx must be comma-separated integers (got '{text}')")
+
 def list_models(config_path, out=print):
     """--list-models: one line per model entry of the config; no server.  Returns False if the config is absent."""
     if not os.path.isfile(config_path):
         out(no_config_msg(config_path))
         return False
-    with open(config_path, encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _load_config(config_path)
     models = cfg.get("models", {})
     w = max([len(n) for n in models] + [5])
     for n, mc in models.items():
@@ -345,13 +363,13 @@ def _main(a):
     if a.dry_run:
         sys.exit("error: --dry-run only applies to --rescan")
     if a.selftest_scan:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(scan_test.selftest(scfg))
     if a.selftest_scanplus or a.selftest_scanplus_quick:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(scanplus_test.selftest(scfg, nuclei_all=not a.selftest_scanplus_quick))
     if a.selftest_juiceshop:
-        scfg = json.load(open(a.config, encoding="utf-8")) if os.path.isfile(a.config) else {}
+        scfg = _load_config(a.config)
         sys.exit(juiceshop_test.selftest(scfg))
     if a.selftest_reasonloop:
         import reasonloop_test
@@ -389,6 +407,7 @@ def _main(a):
         print("warning: --hard-guard has no effect because the 'hard' module is not selected", flush=True)
     if a.hard_no_canary and "hard" not in tests:
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
+    ctx_list = _parse_ctx(a.ctx)   # after forkplay.prepare / module selection; a.ctx stays the string for forks
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
     try:
@@ -423,8 +442,7 @@ def _main(a):
     state.RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
         state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
-    with open(a.config, encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _load_config(a.config)
     names = a.models.split(",") if a.models else list(cfg["models"])
     for n in names:
         if n not in cfg["models"]:
@@ -456,7 +474,7 @@ def _main(a):
         combos = []
         for n in names:
             mcfg = cfg["models"][n]
-            for ctx in ([int(c) for c in a.ctx.split(",")] if a.ctx else mcfg["ctx"]):
+            for ctx in (ctx_list if ctx_list is not None else mcfg["ctx"]):
                 combos.append({"name": n, "ctx": ctx, "tests": tests, "config_fp": config_fp(cfg, mcfg, ctx),
                                "module_fps": {m: module_fp(m, cfg, a.hard_guard) for m in tests}})
         try:
@@ -487,7 +505,7 @@ def _main(a):
             state.SAMPLING_SEED = SEED + a.seed_offset + (rep - 1)
             for n in names:
                 mcfg = cfg["models"][n]
-                ctxs = [int(c) for c in a.ctx.split(",")] if a.ctx else mcfg["ctx"]
+                ctxs = ctx_list if ctx_list is not None else mcfg["ctx"]
                 for ctx in ctxs:
                     run_tests, skipped = plans.get((n, ctx), (tests, [])) if rep == 1 else (tests, [])
                     if not run_tests:       # everything already run: no server, no row
