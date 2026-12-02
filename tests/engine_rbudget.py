@@ -25,7 +25,8 @@ def cf(e):
     except Exception as x:
         return "error " + type(x).__name__
 print(json.dumps({"modules": {m: b.module_fp(m, cfg) for m in b.MODULES},
-                  "config": {n: cf(e) for n, e in sorted((cfg.get("models") or {}).items()) if isinstance(e, dict)}}))
+                  "config": {n: cf(e) for n, e in sorted((cfg.get("models") or {}).items()) if isinstance(e, dict)
+                             and not (e.get("endpoint") and "temperature" not in (e.get("sampling") or {}))}}))    # a remote entry with no temperature set: its config_fp changed on purpose (temperature no longer sent)
 '''
 _RBUDGET_DEV_SCRIPT = r'''
 import contextlib, io, json, os, sys
