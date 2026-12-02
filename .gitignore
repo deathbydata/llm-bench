@@ -12,3 +12,4 @@ models.backups/
 settings.json
 settings.json.tmp*
 plans/
+/prompts/

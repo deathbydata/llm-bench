@@ -97,6 +97,12 @@ Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan`
 - Settings can be saved only on the PC that runs the dashboard; other devices see the values read-only. If the file changed meanwhile, the page reloads the values and keeps your edits as pending.
 - A second section, Run queue, shows the queue settings (the same ones as on the Queue page) and saves them through the queue.
 
+## Saved prompts (server side only; the pages come next)
+- Edited system prompts can be kept under a name with numbered versions: saving under an existing name adds version 2, 3, ...; nothing is overwritten and a version number is never reused. Each version keeps its text (up to 20,000 characters, the fork editor's limit), a one-line note, the time, who saved it and, optionally, where it came from (recording, request, test, attempt, model).
+- Stored in `prompts/` next to the dashboard (git-ignored), one file per name. Limits: 200 prompts, 200 versions each, 20 MB in all. A delete moves the data to `prompts/.trash/`; recover it by hand.
+- Anyone who can read recordings can read saved prompts; saving, renaming, duplicating and deleting need `--control` and work from this PC and from logged-in devices, like Fork.
+- API: `GET /api/prompts`, `GET /api/prompts/<name>[?version=N]`, `POST /api/control/prompts/{save,rename,duplicate,delete}`. Bodies, responses, errors and limits: `docs/contracts/prompts.md`.
+
 ## Query builder (CONTROL > Query builder)
 Builds an `llmbench` call from boxes instead of typing. The palette (from `/api/control/info`, so new models and tests appear by themselves) has models, tests and aliases, context sizes and options; click, press Enter or drag a box to add it to the chain. Drag or use the left/right arrow keys to reorder, Delete or x to remove, click a test box to switch RUN / SKIP. A second context or option replaces the first; a model or test is not added twice. The command updates live; Run uses the same rules as the Launch page, "Send to Launch page" opens it with the command filled in. The chain is kept in the browser (localStorage).
 
