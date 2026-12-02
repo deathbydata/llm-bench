@@ -304,9 +304,33 @@ def kill_tree(p):
         pass
 
 
+def _stack_dump_argv(argv, timeout_s):
+    """Wrap a script so the child dumps every thread's stack shortly before the kill.
+
+    A command that is not a script path (a -c snippet, the builtin syntax test) is left unchanged.
+    Timeouts under 20s arm at half the timeout; longer ones arm 10s before the kill.
+    """
+    if (not argv or str(argv[0]).startswith("-") or not str(argv[0]).endswith(".py")
+            or "--check-syntax" in argv):
+        return argv
+    delay = (float(timeout_s) / 2.0) if timeout_s < 20 else (float(timeout_s) - 10)
+    if delay <= 0:
+        return argv
+    code = (
+        "import faulthandler, os, runpy, sys\n"
+        "script = sys.argv[1]\n"
+        "sys.argv = sys.argv[1:]\n"
+        "sys.path[0] = os.path.dirname(os.path.abspath(script)) or '.'\n"
+        "faulthandler.dump_traceback_later(%s, exit=False, file=sys.stderr)\n"
+        "runpy.run_path(script, run_name='__main__')\n"
+    ) % repr(delay)
+    return ["-c", code] + list(argv)
+
+
 def run_one(argv, timeout_s, cwd=ROOT):
     """Run [python-args]; return (status, seconds, output)."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    argv = _stack_dump_argv(argv, timeout_s)
     t0 = time.time()
     p = subprocess.Popen([sys.executable] + argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, start_new_session=not WIN)
@@ -337,7 +361,8 @@ def run_selected(names, cmap, paths, args):
             print("%s %s %.1f" % (st, n, secs), flush=True)
             if st != "PASS":
                 worst = 1
-                print("\n".join("    " + l for l in out.splitlines()[-5:]))
+                tail = 80 if st == "TIMEOUT" else 5
+                print("\n".join("    " + l for l in out.splitlines()[-tail:]))
     finally:
         release_lock(LOCK_PATH)
     return worst
@@ -439,6 +464,21 @@ def selftest():
         check("pass status", st == "PASS")
         st, _, out = run_one(["-c", "import sys;print('boom');sys.exit(2)"], 20, cwd=d)
         check("fail status", st == "FAIL" and "boom" in out)
+        # script hang: sibling import, then a stack dump at half of a 6s timeout (3s)
+        open(os.path.join(d, "sibmod.py"), "w", encoding="utf-8").write("MARKER = 'imported-ok'\n")
+        open(os.path.join(d, "hang.py"), "w", encoding="utf-8").write(
+            "import sibmod\n"
+            "def sleep_here():\n"
+            "    import time\n"
+            "    time.sleep(60)\n"
+            "print(sibmod.MARKER, flush=True)\n"
+            "sleep_here()\n")
+        st, secs, out = run_one(["hang.py"], 6, cwd=d)
+        check("hang dump timeout", st == "TIMEOUT" and secs < 25)
+        check("hang dump stack", "imported-ok" in out and "in sleep_here" in out)
+        open(os.path.join(d, "quick.py"), "w", encoding="utf-8").write("print('quick-ok')\n")
+        st, _, out = run_one(["quick.py"], 20, cwd=d)
+        check("script pass unchanged", st == "PASS" and out.replace("\r\n", "\n") == "quick-ok\n")
         # syntax over files
         gf, bf = os.path.join(d, "g.js"), os.path.join(d, "b.js")
         open(gf, "w", encoding="utf-8").write(good)
