@@ -1321,10 +1321,12 @@ class Results:
         rows.sort(key=lambda r: r["last_t"], reverse=True)
         return rows
 
-    PROGRESS_MARKS = (b'"plan"', b'"test_retry"', b'"test_goto"', b'"test_added"', b'"module_start"', b'"module_end"', b'"run_end"')
+    PROGRESS_MARKS = (b'"plan"', b'"test_retry"', b'"test_goto"', b'"test_added"', b'"test_dropped"', b'"test_moved"', b'"end_after"',
+                      b'"module_start"', b'"module_end"', b'"run_end"')
 
     def _live_progress(self, path, size):
-        """{"plan": {modules, done} of the latest plan event or None, "edits": accepted retry / goto / add acknowledgements,
+        """{"plan": {modules, done} of the latest plan event or None, "edits": accepted retry / goto / add / drop / reorder /
+        end_after acknowledgements (not an end_after's own test_dropped {why}),
         "cur": (module, attempt) in progress or None} of a live file.  Read incrementally (a recording only grows): each
         call scans just the complete lines appended since the last one, and parses only lines that name one of those events."""
         with self._progress_lock:
@@ -1353,7 +1355,7 @@ class Results:
                 if ev == "plan" and isinstance(e.get("modules"), list):
                     c["plan"] = {"modules": [m for m in e["modules"] if isinstance(m, str)],
                                  "done": e["done"] if isinstance(e.get("done"), int) and not isinstance(e.get("done"), bool) else 0}
-                elif ev in ("test_retry", "test_goto", "test_added"):
+                elif ev in ("test_retry", "test_goto", "test_added", "test_moved", "end_after") or (ev == "test_dropped" and "why" not in e):
                     c["edits"] += 1
                 elif ev == "module_start" and isinstance(e.get("module"), str):
                     c["cur"] = (e["module"], attempt_of(e))
@@ -1520,10 +1522,13 @@ class Results:
                 running = e["module"]
             elif e.get("ev") == "module_end" and e.get("module") == running:
                 running = None
-        plan = next((e for e in reversed(evs) if e.get("ev") == "plan" and isinstance(e.get("modules"), list)), None)
+        pi = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].get("ev") == "plan" and isinstance(evs[i].get("modules"), list)), None)
+        plan = evs[pi] if pi is not None else None
         if plan is not None:      # done = entries ended: modules[done] is in progress while a test runs
             mods = [m for m in plan["modules"] if isinstance(m, str)]
             done = plan.get("done") if type(plan.get("done")) is int and plan["done"] >= 0 else 0
+            # a plan event is written only when a command is accepted: each test ended since then moves done on by one
+            done = min(len(mods), done + sum(1 for e in evs[pi + 1:] if e.get("ev") == "module_end"))
             pending = mods[done + (1 if running is not None else 0):]
         else:
             tests, plans = rs.get("tests"), rs.get("plans")
@@ -5237,6 +5242,11 @@ def selftest_testcmd(ok):
         rec("bt", [dict(rs, tests=["gen", "tools", "agent"]), ms("gen", 9), me("gen", 8),          # between tests: tools is next
                    dict(pln, modules=["gen", "tools", "agent"]), {"ev": "request", "t": now}])
         rec("fb", [rs, ms("gen", 9), me("gen", 8), ms("tools", 7), {"ev": "request", "t": now}])   # no plan event
+        # tests ended after the last plan event move its done on: plan done 1 while tools ran; tools and agent ended since
+        stl = [dict(rs, tests=["gen", "tools", "agent", "hard"]), ms("gen", 9), me("gen", 8), ms("tools", 7),
+               dict(pln, modules=["gen", "tools", "agent", "hard"]), me("tools", 4), ms("agent", 3), me("agent", 2)]
+        rec("st", stl + [ms("hard", 1), {"ev": "request", "t": now}])        # hard in progress: nothing pending
+        rec("sb", stl + [{"ev": "request", "t": now}])                     # between tests: hard is next
         before = tree()
         N = CMD_NOARG
         for fid, op, module, bf, cn, want, frag in (
@@ -5276,7 +5286,14 @@ def selftest_testcmd(ok):
                 ("bt", "drop", "gen", N, N, 409, "not pending"),
                 ("bt", "add", "tools", N, N, 409, "already pending"),
                 ("fb", "drop", "tools", N, N, 409, "in progress"),
-                ("fb", "drop", "gen", N, N, 409, "not pending")):
+                ("fb", "drop", "gen", N, N, 409, "not pending"),
+                ("st", "drop", "agent", N, N, 409, "agent is not pending"),
+                ("st", "drop", "tools", N, N, 409, "tools is not pending"),
+                ("st", "reorder", "agent", None, N, 409, "agent is not pending"),
+                ("st", "drop", "hard", N, N, 409, "in progress"),
+                ("sb", "add", "hard", N, N, 409, "already pending"),
+                ("sb", "drop", "agent", N, N, 409, "agent is not pending"),
+                ("sb", "reorder", "hard", "agent", N, 409, "before: agent is not pending")):
             extra = {**({} if bf is N else {"before": bf}), **({} if cn is N else {"cancel": cn})}
             c, r = tc(fid, op, module, **extra)
             ok(c == want and frag in (r or {}).get("error", ""), f"test-cmd: {fid} {op} {module} {extra} -> {want} {frag!r} ({c} {r})")
@@ -5287,7 +5304,7 @@ def selftest_testcmd(ok):
                                         ("pr", "add", "tools", N, N), ("pr", "retry", "tools", N, N),
                                         ("mk", "retry", "tools", N, N), ("mk", "end_after", "tools", N, True), ("mo", "drop", "agent", N, N),
                                         ("mo", "end_after", "tools", N, N), ("bt", "drop", "tools", N, N), ("bt", "reorder", "agent", "tools", N),
-                                        ("fb", "add", "tools", N, N)):
+                                        ("fb", "add", "tools", N, N), ("st", "add", "agent", N, N), ("sb", "add", "agent", N, N)):
             extra = {**({} if bf is N else {"before": bf}), **({} if cn is N else {"cancel": cn})}
             c, r = tc(fid, op, module, **extra)
             ok(c == 200 and r == {"id": r.get("id"), "t": r.get("t"), "op": op, "module": module, **extra},
@@ -7274,6 +7291,13 @@ def selftest_attempts(ok):
         lr = {x["id"]: x for x in R.live_list()}["20260201-100000_retry_4096"]
         ok(lr.get("plan", {}).get("done") == 5 and lr.get("edits") == 3 and "current_attempt" not in lr,
            f"attempts: live list reads only what was appended (edits not counted twice; no attempt in progress after module_end): {lr.get('plan')} {lr.get('edits')}")
+        write("20260201-100000_retry_4096", [{"t": 14, "ev": "test_dropped", "id": "c5", "module": "hard"},
+                                             {"t": 14, "ev": "test_moved", "id": "c6", "module": "sast", "before": None},
+                                             {"t": 14, "ev": "end_after", "id": "c7", "module": "sast", "on": True},
+                                             {"t": 14, "ev": "test_dropped", "id": "c7", "module": "tools", "why": "end_after"},
+                                             {"t": 14, "ev": "end_after", "id": "c8", "module": "sast", "on": False}], "ab")
+        lr = {x["id"]: x for x in R.live_list()}["20260201-100000_retry_4096"]
+        ok(lr.get("edits") == 7, f"attempts: live list counts test_dropped (not one with why), test_moved and end_after as edits: {lr.get('edits')}")
         ok("plan" not in ll["20260201-090000_old_4096"] and "edits" not in ll["20260201-090000_old_4096"] and "current_attempt" not in ll["20260201-090000_old_4096"],
            "attempts: no plan / edits / current_attempt for a recording without them")
         # ---- rows: the added module stays, the new fields pass through and are never metrics
