@@ -1,0 +1,17 @@
+{
+ "source": "rescan.py",
+ "module": "rescan",
+ "alias": "rs",
+ "prelude": [
+  "import _engine"
+ ],
+ "targets": {
+  "tests/engine_rescan.py": {
+   "doc": "Engine self-tests: rescan.py (moved from rescan.py).",
+   "names": [
+    "selftest"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_rescan\", [selftest]))"
+  }
+ }
+}

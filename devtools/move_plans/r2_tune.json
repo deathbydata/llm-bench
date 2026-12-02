@@ -1,0 +1,17 @@
+{
+ "source": "tune.py",
+ "module": "tune",
+ "alias": "tn",
+ "prelude": [
+  "import _engine"
+ ],
+ "targets": {
+  "tests/engine_tune.py": {
+   "doc": "Engine self-tests: tune.py (moved from tune.py).",
+   "names": [
+    "selftest"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_tune\", [selftest]))"
+  }
+ }
+}

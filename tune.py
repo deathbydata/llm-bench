@@ -29,8 +29,12 @@ and the models config is never changed.  Only the llama-server this script start
 import argparse, json, os, re, signal, sys, time
 from datetime import datetime
 
-import bench_fit as bf
 import recorder
+import engine.server as srv     # llama-server start, wait, stop (engine/server.py)
+import engine.core as core      # bench_fit's test functions and their cases (engine/core.py)
+import engine.request as request    # the profile checks, req_label, RESULTS (engine/request.py)
+import engine.cli as cli        # the call log, no_config_msg (engine/cli.py)
+from engine.state import state
 import sast_cases
 
 PARAMS = ("prefix", "temperature", "top_p", "repeat_penalty", "reasoning")      # also the search order
@@ -54,7 +58,7 @@ class Abort(Exception):
 def cases():
     """Scored items per module, read from the test definitions."""
     _files, nvuln, nclean = sast_cases.SET_SHAPE["sqli"]
-    return {"tools": len(bf.TOOL_CASES), "sqli": nvuln + nclean, "sqli_files": _files, "agent": len(bf.AGENT_EXPECT)}
+    return {"tools": len(core.TOOL_CASES), "sqli": nvuln + nclean, "sqli_files": _files, "agent": len(core.AGENT_EXPECT)}
 
 
 def budget_of(args):
@@ -81,7 +85,7 @@ def with_budget(args, value):
 
 def start_setting(mcfg):
     """Where the search starts: the model's current profile, or today's defaults."""
-    s = bf.check_sampling(mcfg.get("sampling") or {})
+    s = request.check_sampling(mcfg.get("sampling") or {})
     return {"prefix": bool(mcfg.get("system_prefix")), "temperature": float(s.get("temperature", 0.0)),
             "top_p": None if s.get("top_p") is None else float(s["top_p"]),
             "repeat_penalty": None if s.get("repeat_penalty") is None else float(s["repeat_penalty"]),
@@ -163,16 +167,16 @@ class Server:
         if not os.path.isfile(self.mcfg["path"]):
             raise TrialFailed("model file missing")
         t0 = time.time()
-        while bf.port_in_use() and was and time.time() - t0 < PORT_WAIT_S:
+        while srv.port_in_use() and was and time.time() - t0 < PORT_WAIT_S:
             time.sleep(0.5)
-        if bf.port_in_use():
-            raise TrialFailed(f"port {bf.PORT} already in use")
+        if srv.port_in_use():
+            raise TrialFailed(f"port {srv.PORT} already in use")
         m = dict(self.mcfg, args=with_budget(list(self.mcfg.get("args") or []), budget))
-        self.say(f"server: loading (reasoning budget {fmt_value('reasoning', budget)}), free RAM {bf.free_ram_gb()} GB")
+        self.say(f"server: loading (reasoning budget {fmt_value('reasoning', budget)}), free RAM {srv.free_ram_gb()} GB")
         self.starts += 1
-        self.proc, self.log = bf.start_server(self.cfg, m, self.ctx, self.logpath)
+        self.proc, self.log = srv.start_server(self.cfg, m, self.ctx, self.logpath)
         self.budget = budget
-        load_s, err = bf.wait_ready(self.proc, self.cfg.get("load_timeout_s", 600), self.logpath)
+        load_s, err = srv.wait_ready(self.proc, self.cfg.get("load_timeout_s", 600), self.logpath)
         if err:
             self.stop()
             raise TrialFailed(err)
@@ -181,24 +185,24 @@ class Server:
     def stop(self):
         proc, log, self.proc, self.log = self.proc, self.log, None, None
         if proc is not None or log is not None:
-            bf.stop_server(proc, log)
+            srv.stop_server(proc, log)
 
 
 def measure_once(seed):
     """One pass over tools, sqli and agent with the settings currently active in bench_fit; fractions and tok/s."""
-    rec = bf.REC = SpeedRec()
-    bf.SAMPLING_SEED = seed
+    rec = state.REC = SpeedRec()
+    state.SAMPLING_SEED = seed
     try:
         rec.module = "tools"
-        t = bf.test_tools()
+        t = core.test_tools()
         rec.module = "sqli"
-        s = bf.test_code("sqli", {})
+        s = core.test_code("sqli", {})
         rec.module = "agent"
-        a = bf.test_agent()
+        a = core.test_agent()
     except Exception as e:
-        raise TrialFailed(bf.req_label(e)[:200])
+        raise TrialFailed(request.req_label(e)[:200])
     finally:
-        bf.REC = recorder.NullRecorder()
+        state.REC = recorder.NullRecorder()
     if rec.errors:
         raise TrialFailed(f"{len(rec.errors)} request(s) failed: {rec.errors[0]}")
     c = cases()
@@ -210,14 +214,14 @@ def measure_once(seed):
 
 def activate(setting, mcfg):
     """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p are kept as they are)."""
-    prof = bf.check_sampling(mcfg.get("sampling") or {})
+    prof = request.check_sampling(mcfg.get("sampling") or {})
     extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in ("top_k", "min_p")}
     for k in ("top_p", "repeat_penalty"):
         if setting[k] is not None:
             extra[k] = setting[k]
-    bf.TEMPERATURE = setting["temperature"]
-    bf.SAMPLING_EXTRA = {k: extra[k] for k in bf.SAMPLING_KEYS[1:] if k in extra}
-    bf.SYSTEM_PREFIX = bf.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
+    state.TEMPERATURE = setting["temperature"]
+    state.SAMPLING_EXTRA = {k: extra[k] for k in request.SAMPLING_KEYS[1:] if k in extra}
+    state.SYSTEM_PREFIX = request.check_prefix(mcfg.get("system_prefix") or "") if setting["prefix"] else ""
 
 
 def run_tune(cfg, name, ctx, params, nseeds, out=print):
@@ -227,7 +231,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
     steps, trials_max = plan(mcfg, params)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-    folder = os.path.join(bf.RESULTS, "tune")
+    folder = os.path.join(request.RESULTS, "tune")
     os.makedirs(folder, exist_ok=True)
     base = os.path.join(folder, f"{stamp}_{safe}_{ctx}")
     events = open(base + ".jsonl", "a", encoding="utf-8")
@@ -244,7 +248,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
     def say(msg):
         out(f"[{datetime.now():%H:%M:%S}] {msg}")
 
-    saved = (bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC)
+    saved = state.snapshot("TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC")
     server = Server(cfg, mcfg, ctx, base + ".log", say)
     measured, order, verdicts = {}, [], []
     st = {"i": 0, "fails": 0}
@@ -338,17 +342,17 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
         try:
             server.stop()
         finally:
-            bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX, bf.SAMPLING_SEED, bf.REC = saved
+            state.restore(saved)
             # ---- result: stated only as far as the evidence goes
             changed = [v["param"] for v in verdicts if v["changed"]]
-            prof = bf.check_sampling(mcfg.get("sampling") or {})
+            prof = request.check_sampling(mcfg.get("sampling") or {})
             rs = {k: prof[k] for k in ("top_k", "min_p") if k in prof}
             if inc["temperature"] != 0:
                 rs["temperature"] = inc["temperature"]
             rs.update({k: inc[k] for k in ("top_p", "repeat_penalty") if inc[k] is not None})
             end = {"status": status, "reason": reason, "baseline": start, "baseline_score": base_r and base_r.get("score"),
                    "recommended": inc, "recommended_score": inc_r and inc_r.get("score"), "changed": changed,
-                   "recommended_sampling": {k: rs[k] for k in bf.SAMPLING_KEYS if k in rs},
+                   "recommended_sampling": {k: rs[k] for k in request.SAMPLING_KEYS if k in rs},
                    "args_line": json.dumps(with_budget(list(mcfg.get("args") or []), inc["reasoning"])) if inc["reasoning"] != start["reasoning"] else None,
                    "prefix_off": bool(start["prefix"] and not inc["prefix"]), "trials": len(order), "server_starts": server.starts,
                    "seconds": round(time.time() - t_start, 1)}
@@ -381,7 +385,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description="Find the best request settings for one model with a series of short trials (see module docstring).")
     ap.add_argument("--model", help="model name from the config")
     ap.add_argument("--ctx", type=int, help="context size for the server")
-    ap.add_argument("--config", default=os.path.join(bf.HERE, "models.json"))
+    ap.add_argument("--config", default=os.path.join(request.HERE, "models.json"))
     ap.add_argument("--params", default=",".join(PARAMS), help="comma-separated subset of: " + ", ".join(PARAMS) + " (default all)")
     ap.add_argument("--seeds", type=int, default=3, help=f"runs per trial at temperature > 0, 1..{SEEDS_MAX} (default 3)")
     ap.add_argument("--selftest", action="store_true", help="offline checks with a stubbed server and stubbed tests, then exit")
@@ -414,7 +418,7 @@ def main(argv=None):
         print("error: --model and --ctx are required", file=sys.stderr)
         return 2
     if not os.path.isfile(a.config):
-        print(bf.no_config_msg(a.config), file=sys.stderr)
+        print(cli.no_config_msg(a.config), file=sys.stderr)
         return 1
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -423,8 +427,8 @@ def main(argv=None):
         return 2
     try:
         name, ctx, params, seeds = check_request(cfg.get("models", {}), a.model, a.ctx, [p.strip() for p in a.params.split(",") if p.strip()], a.seeds)
-        bf.check_sampling(cfg["models"][name].get("sampling") or {})
-        bf.check_prefix(cfg["models"][name].get("system_prefix") or "")
+        request.check_sampling(cfg["models"][name].get("sampling") or {})
+        request.check_prefix(cfg["models"][name].get("system_prefix") or "")
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -435,233 +439,26 @@ def main(argv=None):
             pass
     import uuid
     cid, t0, code = os.environ.get("LLMBENCH_CALL_ID") or uuid.uuid4().hex[:12], time.time(), 1
-    bf.call_log("call_start", id=cid, argv=argv, source=os.environ.get("LLMBENCH_CALL_SOURCE") or "cli",
+    cli.call_log("call_start", id=cid, argv=argv, source=os.environ.get("LLMBENCH_CALL_SOURCE") or "cli",
                 text=os.environ.get("LLMBENCH_CALL_TEXT") or None, kind="tune")
     try:
         code = run_tune(cfg, name, ctx, params, seeds, out=lambda s: print(s, flush=True))
     except KeyboardInterrupt:
         code = 130
     finally:
-        bf.call_log("call_end", id=cid, status="ok" if code == 0 else "cancelled" if code == 130 else "error", exit_code=code,
+        cli.call_log("call_end", id=cid, status="ok" if code == 0 else "cancelled" if code == 130 else "error", exit_code=code,
                     stamps=[], seconds=round(time.time() - t0, 1))
     return code
 
 
-# ------------------------------------------------------------------ self test (offline; nothing is started)
 def selftest():
-    import shutil, tempfile
-    fails = []
-
-    def chk(c, m):
-        if not c:
-            fails.append(m)
-    names = ("RESULTS", "start_server", "wait_ready", "stop_server", "port_in_use", "test_tools", "test_code", "test_agent", "CALLS_ON",
-             "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC", "free_ram_gb")
-    saved = {n: getattr(bf, n) for n in names}
-    d = tempfile.mkdtemp(prefix="tune-selftest-")
-    try:
-        model = os.path.join(d, "m.gguf")
-        open(model, "wb").close()
-        bf.RESULTS, bf.CALLS_ON = os.path.join(d, "results"), False
-        os.makedirs(bf.RESULTS)
-        cfg = {"llama_server": "srv.exe", "base_args": ["-ngl", "auto"], "load_timeout_s": 5, "models": {
-            "m": {"path": model, "args": ["--x", "1", "--reasoning-budget", "1024"], "ctx": [4096],
-                  "sampling": {"top_k": 20}, "system_prefix": "You are M."},
-            "bare": {"path": model, "ctx": [4096]}}}
-        text0 = json.dumps(cfg)
-        c = cases()
-        chk((c["tools"], c["sqli"], c["sqli_files"], c["agent"]) == (10, 13, 12, 4), f"case counts read from the test definitions: {c}")
-        chk(budget_of(["--reasoning-budget", "0", "-b", "1"]) == "0" and budget_of(["-b", "1"]) is None and budget_of([]) is None, "budget_of")
-        chk(with_budget(["--x", "1", "--reasoning-budget", "1024"], "0") == ["--x", "1", "--reasoning-budget", "0"]
-            and with_budget(["-b", "1"], "4096") == ["-b", "1", "--reasoning-budget", "4096"] and with_budget(["-b", "1"], None) == ["-b", "1"], "with_budget swaps or appends")
-        ok3 = {"score": 0.5, "min": 0.5, "max": 0.5}
-        chk(better(dict(ok3, score=0.54), ok3) and not better(dict(ok3, score=0.53), ok3) and not better(dict(ok3, score=0.6, min=0.5, max=0.65), ok3)
-            and not better(dict(ok3, score=0.6), dict(ok3, min=0.4, max=0.55)) and better(dict(ok3, score=0.7, min=0.65, max=0.75), dict(ok3, min=0.45, max=0.55)),
-            "win rule: more than 0.03 and more than the larger min-max range")
-        chk(plan(cfg["models"]["m"], PARAMS)[1] == 1 + 1 + 3 + 4 + 3 + 2 and plan(cfg["models"]["bare"], PARAMS)[1] == 1 + 0 + 3 + 4 + 3 + 3
-            and trial_counts(cfg["models"]["bare"]) == {"prefix": 0, "temperature": 3, "top_p": 4, "repeat_penalty": 3, "reasoning": 3}
-            and plan(cfg["models"]["m"], ["reasoning", "temperature"])[0][0]["param"] == "temperature", "plan: trial counts and fixed order")
-        for bad in (("nope", 4096, ["prefix"], 3), ("m", 100, ["prefix"], 3), ("m", "4096", ["prefix"], 3), ("m", 4096, ["speed"], 3), ("m", 4096, [], 3),
-                    ("m", 4096, ["prefix", "prefix"], 3), ("m", 4096, "prefix", 3), ("m", 4096, ["prefix"], 0), ("m", 4096, ["prefix"], 6), ("m", True, ["prefix"], 3)):
-            try:
-                check_request(cfg["models"], *bad); chk(False, f"check_request must reject {bad}")
-            except ValueError:
-                pass
-        chk(check_request(cfg["models"], "m", 4096, ["reasoning", "prefix"], 5) == ("m", 4096, ["prefix", "reasoning"], 5), "check_request: params in search order")
-
-        # ---- stubs: a fake server and the three test functions, scored by a script that sees the active setting
-        env = {"script": None, "starts": [], "stops": 0, "load_err": None, "seen": [], "running": None}
-
-        class Proc:
-            returncode = None
-            def poll(self): return self.returncode
-
-        def start_server(cfg_, mcfg, ctx, logpath):
-            env["starts"].append(budget_of(mcfg["args"]))
-            env["running"] = Proc()
-            env["args"] = list(mcfg["args"])
-            return env["running"], None
-
-        def stop_server(proc, log):
-            if proc is not None:
-                env["stops"] += 1
-                proc.returncode = 0
-
-        def wait_ready(proc, timeout, logpath):
-            e = env["load_err"](env["starts"][-1]) if env["load_err"] else None
-            return (None, e) if e else (1.0, None)
-
-        def active():
-            return {"prefix": bf.SYSTEM_PREFIX, "temperature": bf.TEMPERATURE, "extra": dict(bf.SAMPLING_EXTRA), "seed": bf.SAMPLING_SEED,
-                    "reasoning": env["starts"][-1]}
-
-        def scripted():     # (tools_ok, sqli_tp, sqli_clean_ok, agent_score) for the active setting; may raise
-            return env["script"](active())
-
-        def test_tools():
-            env["seen"].append(active())
-            bf.REC.response(1, {"timings": {"predicted_n": 100, "predicted_per_second": 25.0}}, 4.0)
-            return {"tools_ok": scripted()[0], "tools_total": 10, "tool_fails": []}
-
-        def test_code(setname, store):
-            return {"sqli_tp": scripted()[1], "sqli_clean_ok": scripted()[2], "sqli_s": 1.0}
-
-        def test_agent():
-            return {"agent_score": scripted()[3], "agent_turns": 3}
-        bf.start_server, bf.stop_server, bf.wait_ready, bf.port_in_use = start_server, stop_server, wait_ready, lambda: False
-        bf.test_tools, bf.test_code, bf.test_agent, bf.free_ram_gb = test_tools, test_code, test_agent, lambda: 16.0
-
-        def run(script, model_name="m", params=PARAMS, seeds=3, load_err=None):
-            env.update(script=script, starts=[], stops=0, load_err=load_err, seen=[], running=None)
-            lines = []
-            code = run_tune(cfg, model_name, 4096, list(params), seeds, out=lines.append)
-            path = sorted(os.path.join(bf.RESULTS, "tune", n) for n in os.listdir(os.path.join(bf.RESULTS, "tune")) if n.endswith(".jsonl"))[-1]
-            evs = [json.loads(l) for l in open(path, encoding="utf-8")]
-            os.rename(path, path + f".{len(os.listdir(os.path.dirname(path)))}.done")     # the next run in the same second gets its own file
-            return code, evs, lines
-        trials = lambda evs: [(e["param"], e["value"]) for e in evs if e["ev"] == "trial_end"]
-        verd = lambda evs: {e["param"]: e["verdict"] for e in evs if e["ev"] == "param_done"}
-        end = lambda evs: evs[-1]
-
-        # 1. flat scores: order, caching, top_p skipped at temperature 0, one server restart per budget, event file
-        code, evs, lines = run(lambda s: (8, 7, 4, 3))
-        chk(code == 0 and trials(evs) == [(None, None), ("prefix", False), ("temperature", 0.1), ("temperature", 0.3), ("temperature", 0.7),
-                                          ("repeat_penalty", 1.0), ("repeat_penalty", 1.05), ("repeat_penalty", 1.1), ("reasoning", "0"), ("reasoning", "4096")],
-            f"search order, incumbent values not re-run: {trials(evs)}")
-        chk(evs[0]["ev"] == "tune_start" and evs[0]["v"] == 1 and evs[0]["trials_max"] == 14 and evs[0]["cases"]["sqli"] == 13 and [p["param"] for p in evs[0]["plan"]] == list(PARAMS)
-            and evs[0]["start"] == {"prefix": True, "temperature": 0.0, "top_p": None, "repeat_penalty": None, "reasoning": "1024"}, f"tune_start carries the plan: {evs[0]}")
-        kinds = [e["ev"] for e in evs]
-        chk(kinds.count("trial_start") == kinds.count("trial_end") == 10 and kinds.count("param_done") == 5 and kinds[-1] == "tune_end" and all("t" in e for e in evs), f"event kinds: {kinds}")
-        v = verd(evs)
-        chk(v["top_p"].startswith("skipped: top_p has no effect at temperature 0") and v["temperature"] == "no clear difference (kept 0)"
-            and v["prefix"] == "no clear difference (kept on)" and v["reasoning"] == "no clear difference (kept 1024)" and v["repeat_penalty"] == "no clear difference (kept not sent)", f"verdicts: {v}")
-        e = end(evs)
-        chk(e["status"] == "ok" and e["changed"] == [] and e["recommended"] == e["baseline"] and e["baseline_score"] == e["recommended_score"] == round((0.8 + 11 / 13 + 0.75) / 3, 4)
-            and e["recommended_sampling"] == {"top_k": 20} and e["args_line"] is None and e["prefix_off"] is False, f"tune_end without a winner: {e}")
-        chk(any("current settings are as good as any tested" in l for l in lines) and not any(l.startswith("recommended:") for l in lines), "summary does not present a winner when nothing was clearly better")
-        chk(env["starts"] == ["1024", "0", "4096"] and env["stops"] == 3 and env["running"].returncode == 0, f"model loaded once, restarted only for the reasoning budget, stopped at the end: {env['starts']}")
-        te = [x for x in evs if x["ev"] == "trial_end"]
-        chk([x["runs"] for x in te] == [1, 1, 3, 3, 3, 1, 1, 1, 1, 1] and te[2]["min"] == te[2]["max"] == te[2]["score"] and te[0]["tps"] == 25.0
-            and (te[0]["tools"], te[0]["agent"]) == (0.8, 0.75) and te[0]["sqli"] == round(11 / 13, 4), f"temperature 0 runs once, > 0 runs --seeds times: {[x['runs'] for x in te]}")
-        seeds_seen = [s["seed"] for s in env["seen"]]
-        chk(seeds_seen[2:5] == [42, 43, 44] and seeds_seen[0] == 42, f"different seeds per run: {seeds_seen[:6]}")
-        chk(env["seen"][0]["prefix"] == "You are M." and env["seen"][1]["prefix"] == "" and env["seen"][0]["extra"] == {"top_k": 20}
-            and env["seen"][11]["extra"] == {"top_k": 20, "repeat_penalty": 1.0} and env["seen"][2]["temperature"] == 0.1, "settings reach bench_fit's request globals (profile top_k kept)")
-        chk(len(lines) > 12 and sum(l.startswith("[") and "] trial " in l and "score" in l for l in lines) == 10 and any(l.lstrip().startswith("1  baseline") for l in lines), "one console line per trial and a summary table")
-        chk(sorted(os.listdir(bf.RESULTS)) == ["tune"], f"no rows in results/*.json, no history.csv, no call log: {os.listdir(bf.RESULTS)}")
-        chk((bf.TEMPERATURE, bf.SAMPLING_EXTRA, bf.SYSTEM_PREFIX) == (saved["TEMPERATURE"], saved["SAMPLING_EXTRA"], saved["SYSTEM_PREFIX"]), "bench_fit globals restored")
-
-        # 2. win rule both ways, top_p not skipped once temperature > 0, incumbent carried forward, budget winner -> args line
-        def script2(s):
-            sc = [6, 6, 3, 2]                                  # baseline
-            if s["temperature"] == 0.7:
-                sc = [9, 8, 4, 3]                              # clear winner, small spread
-                if s["seed"] == 43:
-                    sc = [9, 8, 4, 3]
-            if s["temperature"] == 0.3:
-                sc = [10, 9, 4, 4] if s["seed"] == 42 else [4, 3, 1, 1]      # high mean? no: huge spread
-            if s["temperature"] == 0.7 and s["extra"].get("top_p") == 0.9:
-                sc = [10, 8, 4, 3]                             # +0.033 over the incumbent only on tools: 1/30 > 0.03 but see range
-                if s["seed"] == 44:
-                    sc = [8, 8, 4, 3]
-            if s["temperature"] == 0.7 and s["reasoning"] == "4096" and "top_p" not in s["extra"]:
-                sc = [10, 9, 4, 4]                             # clear winner
-            if not s["prefix"]:
-                sc = [2, 2, 1, 0]                              # clearly worse
-            return sc
-        code, evs, lines = run(script2)
-        v, e = verd(evs), end(evs)
-        chk(v["prefix"] == "no clear difference (kept on)" and v["temperature"] == "clear winner: 0.7" and v["top_p"] == "no clear difference (kept not sent)"
-            and v["reasoning"] == "clear winner: 4096", f"verdicts with winners: {v}")
-        pd = {x["param"]: x for x in evs if x["ev"] == "param_done"}
-        chk([c_["outcome"] for c_ in pd["prefix"]["candidates"]] == ["clearly worse"] and [c_["outcome"] for c_ in pd["temperature"]["candidates"]] == ["no clear difference", "no clear difference", "clearly better"]
-            and [c_["value"] for c_ in pd["top_p"]["candidates"]] == [1.0, 0.95, 0.9, 0.8] and all(c_["outcome"] == "no clear difference" for c_ in pd["top_p"]["candidates"]),
-            f"per-candidate outcomes (a higher mean inside the min-max range is not a win): {pd['temperature']['candidates']} {pd['top_p']['candidates']}")
-        chk(e["changed"] == ["temperature", "reasoning"] and e["recommended"] == {"prefix": True, "temperature": 0.7, "top_p": None, "repeat_penalty": None, "reasoning": "4096"}
-            and e["recommended_sampling"] == {"temperature": 0.7, "top_k": 20} and e["args_line"] == '["--x", "1", "--reasoning-budget", "4096"]'
-            and e["recommended_score"] > e["baseline_score"] and any(l.startswith("recommended:") for l in lines), f"tune_end with winners: {e}")
-        chk(all(x["setting"]["temperature"] == 0.7 for x in evs if x["ev"] == "trial_end" and x["param"] in ("top_p", "repeat_penalty", "reasoning")), "later parameters are tried on the new incumbent")
-        chk(env["args"] == ["--x", "1", "--reasoning-budget", "4096"], f"reasoning trial swaps only the value after --reasoning-budget: {env['args']}")
-
-        # 3. a model without profile, prefix or budget flag; prefix skipped with a reason; flag appended
-        code, evs, lines = run(lambda s: (8, 7, 4, 3), model_name="bare", params=("prefix", "reasoning"))
-        chk(code == 0 and trials(evs) == [(None, None), ("reasoning", "0"), ("reasoning", "1024"), ("reasoning", "4096")] and "no system_prefix" in verd(evs)["prefix"]
-            and env["starts"] == [None, "0", "1024", "4096"] and env["args"] == ["--reasoning-budget", "4096"] and end(evs)["recommended_sampling"] == {}, f"bare model: {trials(evs)} {env['starts']}")
-
-        # 4. failures: a load failure and a request error are recorded and the search continues
-        def script4(s):
-            if s["temperature"] == 0.3:
-                bf.REC.problem("error", "POST /v1/chat/completions: HTTP 500")
-            return (8, 7, 4, 3)
-        code, evs, lines = run(script4, load_err=lambda b: "server exited (code 1) during load: out of memory" if b == "0" else None)
-        te = {(x["param"], x["value"]): x for x in evs if x["ev"] == "trial_end"}
-        chk(code == 0 and te[("temperature", 0.3)]["status"] == "failed" and "HTTP 500" in te[("temperature", 0.3)]["reason"] and te[("reasoning", "0")]["status"] == "failed"
-            and "out of memory" in te[("reasoning", "0")]["reason"] and te[("reasoning", "4096")]["status"] == "ok" and te[("temperature", 0.7)]["status"] == "ok"
-            and end(evs)["status"] == "ok", f"failed trials recorded, search continues: {[(k, x['status']) for k, x in te.items()]}")
-        chk([c_["outcome"] for c_ in {x["param"]: x for x in evs if x["ev"] == "param_done"}["reasoning"]["candidates"]] == ["failed", "no clear difference"], "a failed candidate never wins")
-
-        def boom(s):
-            if s["temperature"] > 0:
-                raise RuntimeError("HTTP 500: slot unavailable")
-            return (8, 7, 4, 3)
-        code, evs, lines = run(boom)
-        chk(code == 1 and end(evs)["status"] == "aborted" and "3 consecutive" in end(evs)["reason"] and [x["status"] for x in evs if x["ev"] == "trial_end"] == ["ok", "ok", "failed", "failed", "failed"]
-            and env["running"].returncode == 0 and end(evs)["recommended"] == end(evs)["baseline"], f"three consecutive failures abort; the server is stopped: {end(evs)}")
-        code, evs, lines = run(lambda s: (8, 7, 4, 3), load_err=lambda b: "load timeout after 5s")
-        chk(code == 1 and end(evs)["status"] == "aborted" and "baseline" in end(evs)["reason"] and end(evs)["baseline_score"] is None, f"a failed baseline aborts: {end(evs)}")
-
-        # 5. Ctrl+C / CTRL_BREAK and an unexpected exception: the server is always stopped, tune_end is written
-        def cancel(s):
-            if s["temperature"] == 0.3:
-                raise KeyboardInterrupt
-            return (8, 7, 4, 3)
-        code, evs, lines = run(cancel)
-        chk(code == 130 and end(evs)["ev"] == "tune_end" and end(evs)["status"] == "cancelled" and env["running"].returncode == 0 and env["stops"] == 1, f"cancel: {end(evs)}")
-
-        def crash(s):
-            if s["temperature"] == 0.1:
-                raise SystemError("unexpected")
-            return (8, 7, 4, 3)
-        code, evs, lines = run(crash)        # a test function's exception is a failed trial, not a crash of the tune
-        chk(code == 0 and [x["status"] for x in evs if x["ev"] == "trial_end"][2] == "failed" and env["running"].returncode == 0, "an exception inside a test is a failed trial")
-        chk(json.dumps(cfg) == text0, "the config object is never modified")
-        chk(sorted(os.listdir(bf.RESULTS)) == ["tune"], "still nothing outside results/tune")
-        rpath = os.path.join(d, "remote.json")
-        with open(rpath, "w", encoding="utf-8") as f:
-            json.dump({"models": {"hosted": {"endpoint": "http://example.invalid/v1", "api_model": "x", "ctx": [4096]}}}, f)
-        import contextlib, io
-        errbuf = io.StringIO()
-        with contextlib.redirect_stderr(errbuf):
-            rcode = main(["--model", "hosted", "--ctx", "4096", "--config", rpath])
-        chk(rcode == 2 and "tune needs a local model; 'hosted' is a remote endpoint" in errbuf.getvalue(), f"remote endpoint refused cleanly: {rcode} {errbuf.getvalue()!r}")
-    except Exception as e:
-        import traceback
-        fails.append(f"raised: {e!r} {traceback.format_exc()[-600:]}")
-    finally:
-        for n, v in saved.items():
-            setattr(bf, n, v)
-        shutil.rmtree(d, ignore_errors=True)
-    return fails
+    """Run the self-tests in tests/engine_tune.py (imported here, so the script does not load them otherwise)."""
+    import os, sys
+    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from engine_tune import selftest as _t
+    return _t()
 
 
 if __name__ == "__main__":

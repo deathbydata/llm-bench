@@ -354,6 +354,11 @@ def selftest():
     names, _ = select(["scanplus_test.py"], cmap)
     check("never_auto listed", names == ["scanplus"] and "scanplus" in cmap["never_auto"])
     check("syntax argv", test_argv("syntax", cmap, ["a.js", "b.py"])[-1] == "a.js")
+    tdir = os.path.join(ROOT, "tests")
+    for f in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
+        if f.startswith("engine_") and f.endswith(".py"):     # each test file runs itself when it changes
+            check("tests/%s mapped" % f, any(cmap["tests"][n]["cmd"] == ["tests/" + f] for n in select(["tests/" + f], cmap)[0]))
+    check("tests shared helper runs bench", select(["tests/_engine.py"], cmap)[0] == ["bench"])
     # bracket checker
     good = "function f(a){ var s = '(' + \"]\" + `{${x}`; // )))\n /* } */ return [a]; }\n"
     check("brackets good", check_brackets(good, ".js") is None)
