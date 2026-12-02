@@ -9,8 +9,8 @@ Moved out of bench_fit.py (structure only); bench_fit re-imports every name, so 
 objects a fingerprint hashes (the test functions, chat and their constants, listed in _fp_objects) live in engine/core.py,
 which also imports the profile checks config_fp calls (profile_of, check_final_reask, SAMPLING_KEYS, from
 engine/request.py): core hands its globals over with bind(globals()) at import, and they are looked up there when used
-(home.NAME), so a stub set there reaches them.  engine.core is imported once, so there is one bound module (bind keeps the
-first).  config_fp's text is unchanged: tests exec it, cut, in this module's namespace.  It has no import of bench_fit."""
+(home.NAME), so a stub set there reaches them.  engine.core is imported once, so there is one bound module; a second
+bind raises (engine.core is bound once).  config_fp's text is unchanged: tests exec it, cut, in this module's namespace.  It has no import of bench_fit."""
 import hashlib
 import inspect
 import json
@@ -23,16 +23,18 @@ from engine.server import server_args
 from engine.state import state, FINAL_REASK_DEFAULT
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # the repository root (bench_fit.HERE), where FP_FILES live
-_HOMES = []              # globals() of engine/core.py (bind); the first is used
+_HOMES = []              # globals() of engine/core.py (bind); one module, a second bind raises
 SAMPLING_KEYS = None     # engine.request.SAMPLING_KEYS (a constant tuple), set by bind; config_fp reads it by bare name
 
 
 def bind(g):
-    """Register the module that holds the fingerprinted block (engine/core.py's globals()).  The first is used; a later one adds nothing."""
+    """Register the module that holds the fingerprinted block (engine/core.py's globals()).  The first call registers it;
+    a second raises (engine.core is bound once)."""
     global SAMPLING_KEYS
-    if not _HOMES:
-        _HOMES.append(g)
-        SAMPLING_KEYS = g["SAMPLING_KEYS"]
+    if _HOMES:
+        raise RuntimeError("engine.core is bound once")
+    _HOMES.append(g)
+    SAMPLING_KEYS = g["SAMPLING_KEYS"]
 
 
 class _Home:
