@@ -7,7 +7,9 @@ alwaysApply: true
 
 Local `develop` is often ahead of `origin/develop` with another session's commits. A branch cut from that local tip makes the pull request include those commits.
 
-1. `git fetch origin develop`, then create the branch from `origin/develop`.
+A worktree does **not** fix this. `git worktree add -b … develop` still starts from the local `develop` tip. The base must be `origin/develop`.
+
+1. `git fetch origin develop`, then create the branch from `origin/develop` (or `git checkout -B <branch> origin/develop` and cherry-pick this unit's commits onto it).
 2. Before opening or updating a PR, run `git diff --stat origin/develop HEAD` (two dots). The files must be only this unit.
-3. Stop if that diff includes another unit, or deletes files this unit did not mean to remove.
-4. After a squash merge, `git log origin/develop..HEAD` still lists old commits even when the files already match. Trust the two-dot diff.
+3. Refuse to open or update the PR if that diff includes another unit, or deletes files this unit did not mean to remove. Replay onto `origin/develop` first.
+4. After a squash merge, `git log origin/develop..HEAD` still lists old commits even when the files already match. A commit list is not enough. Trust the two-dot diff.
