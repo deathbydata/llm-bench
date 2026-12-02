@@ -115,7 +115,9 @@ TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted a
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
 RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
 ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss")      # each case is a fresh conversation
-DEFS_FILES = ("bench_fit.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
+# what DEFS_SCRIPT reads: bench_fit only re-exports; the prompts, tool cases and test code are in engine/core.py, module_fp in
+# engine/fingerprints.py (chat's _profiled wrapper in engine/request.py is not hashed: getsource follows __wrapped__)
+DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
 DEFS_SCRIPT = (
     "import json, sys\n"
     "import bench_fit as b, sast_cases as s\n"
@@ -283,11 +285,12 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "cap_total", "cap_cases", "cap_prompts", "cap_first_fail_kinds", "cap_scoring_v",
               "final_reask", "final_forced", "final_missed", "final_unrecovered",     # forced-final run totals and the entry's setting
               "continue", "continuations",          # settings.json continuation: the run's setting and its total
+              "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
                               "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
-                              "_continuations")
+                              "_continuations", "_empty_retries")
 # <module>_attempts / <module>_attempts_log: a retried module's attempt count and its earlier attempts (the plain fields are the
 # last).  Matched on the whole key, not as a suffix: scan_oos_attempts, juice_oos_attempts ... are real metrics.
 ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
@@ -1705,6 +1708,9 @@ SETTINGS_SCHEMA = (
      "help": "When a reply is cut off at the token limit, ask the model to carry on. Applies to all tests.", "group": "Test behaviour"},
     {"key": "continue_max", "type": "int", "default": 6, "min": 0, "max": 12, "label": "Most continuations per reply",
      "help": "How many times one reply may be continued before it is taken as it is.", "group": "Test behaviour"},
+    {"key": "empty_retries", "type": "int", "default": 2, "min": 0, "max": 5, "label": "Retries of an empty reply",
+     "help": "In the multi-turn tests, a reply with no text and no tool calls is sent again up to this many times before it ends the test's loop. 0 = an empty reply ends the loop at once.",
+     "group": "Test behaviour"},
     {"key": "reasoning_budget_global", "type": "bool", "default": True, "label": "Use one thinking budget for all models",
      "help": "On: every local model runs with the budget below, whatever its own entry says (entries marked as pinned keep theirs). Off: each model entry's own --reasoning-budget applies.",
      "group": "Test behaviour"},
@@ -5702,14 +5708,21 @@ def selftest_settings(ok):
         ok(Control.settings_path == os.path.join(HERE, "settings.json") and ctl.settings_path == sp, "settings: the fixed path is HERE/settings.json; the test uses a temp file")
         ok(all(_non_metric(k) for k in ("continue", "continuations", "hard_continuations", "scan_continuations")) and not _non_metric("hard_score"),
            "settings: continue, continuations and <module>_continuations are never score metrics")
+        ok(all(_non_metric(k) for k in ("empty_retries", "hard_empty_retries", "scan_empty_retries", "juiceshop_empty_retries")),
+           "settings: empty_retries and <module>_empty_retries are never score metrics")
+        ok(all(os.path.isfile(os.path.join(HERE, n)) for n in DEFS_FILES) and {"engine/core.py", "engine/fingerprints.py"} <= set(DEFS_FILES),
+           f"defs: every DEFS_FILES entry exists on disk, engine/core.py and engine/fingerprints.py among them ({[n for n in DEFS_FILES if not os.path.isfile(os.path.join(HERE, n))]})")
         # ---- no file: defaults
         c, v = req(0, R)
         ok(c == 200 and v.get("exists") is False and v.get("etag") == "" and v.get("values") == DEF and v.get("stored") == {} and v.get("unknown") == []
            and v.get("problems") == [] and v.get("writable") is True and v.get("path") == "settings.json" and v.get("schema") == [dict(r) for r in SETTINGS_SCHEMA],
            f"settings: GET without a file gives the defaults, exists false, etag '' ({c} {v})")
-        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max", "reasoning_budget_global", "reasoning_budget"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
+        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max", "empty_retries", "reasoning_budget_global", "reasoning_budget"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
            and v["schema"][0].get("default") is True and v["schema"][1].get("default") == 6, "settings: the schema rows as defined")
-        ok(v["values"].get("reasoning_budget_global") is True and v["values"].get("reasoning_budget") == 8192 and v["schema"][3].get("min") == -1 and v["schema"][3].get("max") == 32768,
+        ok(v["schema"][2].get("type") == "int" and v["schema"][2].get("default") == 2 and v["schema"][2].get("min") == 0 and v["schema"][2].get("max") == 5
+           and v["values"].get("empty_retries") == 2 and v["schema"][2].get("label") and v["schema"][2].get("help"),
+           "settings: the empty_retries row is an int 0..5, default 2, with a label and help")
+        ok(v["values"].get("reasoning_budget_global") is True and v["values"].get("reasoning_budget") == 8192 and v["schema"][4].get("min") == -1 and v["schema"][4].get("max") == 32768,
            "settings: the thinking budget rows default to on and 8192, range -1..32768")
         # ---- the first save creates the file exactly
         c, v = save({"continue": False})
@@ -5744,6 +5757,14 @@ def selftest_settings(ok):
         got = [save({"reasoning_budget": n}) for n in (-2, 32769, True, 1.5)] + [save({"reasoning_budget_global": 1})]
         ok(all(c == 400 for c, _ in got) and "from -1 to 32768" in (got[0][1].get("error") or "") and disk() == raw1,
            f"settings: reasoning_budget -2, 32769, a bool or a float, and a non-bool global are 400, nothing written ({[(c, r.get('error')) for c, r in got]})")
+        # ---- empty_retries: 0 and 5 save; -1, 6, a bool, a float and a string are refused
+        good = [save({"empty_retries": n}) + (json.loads(disk()).get("empty_retries"),) for n in (0, 5)]
+        ok(all(c == 200 and r.get("values", {}).get("empty_retries") == n and d == n for (c, r, d), n in zip(good, (0, 5))),
+           f"settings: empty_retries 0 and 5 are saved ({[(c, r.get('error'), d) for c, r, d in good]})")
+        raw2 = disk()
+        got = [save({"empty_retries": n}) for n in (-1, 6, True, 2.0, "2")]
+        ok(all(c == 400 and "empty_retries must be" in (r.get("error") or "") for c, r in got) and "from 0 to 5" in (got[0][1].get("error") or "") and disk() == raw2,
+           f"settings: empty_retries -1, 6, a bool, a float or a string is 400, nothing written ({[(c, r.get('error')) for c, r in got]})")
         put(raw0)
         # ---- unknown and invalid stored keys
         put(json.dumps({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 99}).encode("utf-8"))
@@ -6855,6 +6876,12 @@ def selftest():
            f"cap metrics are charted; cap_total, lists, dicts and forced-final fields are not: {sorted(regk)}")
         ok(all(capr.get(k) == v for k, v in capf.items()) and capr["modules"] == ["hard", "cap"] and infer_modules(capf) == ["cap"]
            and MODULE_LABELS.get("cap") == "Turn-cap adherence", f"cap row: every field passed through, modules hard and cap only: {capr['modules']} {infer_modules(capf)}")
+        erf = {"empty_retries": 5, "hard_empty_retries": 3, "scan_empty_retries": 1, "juiceshop_empty_retries": 1}
+        err = flatten_row(dict(erf, model="m", ctx=1, tests="hard,scan", module_status={"hard": "ok", "scan": "ok"}, hard_score=7, scan_found=4), "20260105-100300", 0, "z.json")
+        regk = {m["key"] for m in Results(tmp).registry([err])}
+        ok(all(err.get(k) == v for k, v in erf.items()) and not (regk & set(erf)) and {"hard_score", "scan_found"} <= regk
+           and err["modules"] == ["hard", "scan"] and infer_modules(erf) == [],
+           f"empty-retry counts pass through as plain row fields, never metrics or modules: {sorted(regk & set(erf))} {err['modules']} {infer_modules(erf)}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
         j = json.loads(body)
         ok(code == 200 and j["common"] == ["tools"] and j["scores"][oldr["id"]]["total"] == 90.0 and j["scores"][newr["id"]]["total"] == 100.0

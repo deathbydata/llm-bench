@@ -59,6 +59,14 @@ def check_final_reask(*a, **kw):
     return home.check_final_reask(*a, **kw)
 
 
+def temp_set(mcfg):
+    """True when one model entry's run has its temperature set: by --temp, or by the entry's "sampling" unless
+    --no-profile.  A remote endpoint is sent a temperature only then (engine.request activate_profile / _remote_request)."""
+    if state.CLI_SAMPLING.get("temperature") is not None:
+        return True
+    return not state.NO_PROFILE and (mcfg.get("sampling") or {}).get("temperature") is not None
+
+
 # ----------------------------------------------------------------- skip key
 
 class SkipModule(BaseException):
@@ -153,6 +161,9 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
     sampling seed only when temperature > 0 (greedy sampling ignores it).  The other effective sampling values
     and the system prefix (profile_of) are added only when set, so a run without them hashes as it always did."""
     eff, prefix, _used = profile_of(mcfg)
+    # remote and the temperature not set (temp_set) and not given here: none is sent.  An entry that drops it with
+    # drop_fields keeps its earlier fingerprint (drop_fields is hashed already).
+    unsent = temperature is None and not temp_set(mcfg) and "temperature" not in (mcfg.get("drop_fields") or [])
     temperature = float(eff["temperature"] if temperature is None else temperature)
     seed = state.SAMPLING_SEED if seed is None else seed
     if mcfg.get("endpoint"):    # remote: what the request depends on; never a file signature, the key or its env var
@@ -160,6 +171,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d = {"endpoint": [u.scheme.lower(), (u.hostname or "").lower(), u.port, u.path], "ctx": ctx, "api_model": str(mcfg.get("api_model")),
              "max_tokens_field": mcfg.get("max_tokens_field") or "max_tokens", "drop_fields": sorted(mcfg.get("drop_fields") or []),
              "temperature": temperature, "seed": seed if temperature > 0 else None}
+        if unsent:
+            d["temperature"] = None     # no temperature in the request: another configuration than 0 sent
     else:
         d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
              "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],

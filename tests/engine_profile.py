@@ -141,6 +141,7 @@ def selftest_remote():
         if not c:
             fails.append(m)
     saved = (bf.BASE, bf.REMOTE_SLEEP, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.SEND_REASONING, state.REC, state.REMOTE)
+    saved_t = state.snapshot("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "FINAL_REASK")
     env, key = "LLMBENCH_SELFTEST_REMOTE_KEY", "sk-selftest-NOT-A-REAL-KEY-91f3"
     saved_env = os.environ.get(env)
     seen, queue, slept, probs = [], [], [], []
@@ -275,12 +276,45 @@ def selftest_remote():
         except Exception as e:
             nt = e
         chk(nt == int(41 / 3.5) + 1 and len(seen) == n0, f"remote: n_tokens = int(len/3.5)+1 without a request: {nt!r}")
+        # temperature: sent to a remote endpoint only when set (--temp, or the entry's sampling unless --no-profile)
+        rem = {"endpoint": f"http://127.0.0.1:{port}/v1", "api_model": "m-temp", "api_key_env": env, "ctx": [4096]}
+        loc = {"path": "x.gguf", "ctx": [4096]}
+        def sent_body(mc, flags=None, no_profile=False):
+            state.CLI_SAMPLING, state.NO_PROFILE = dict(flags or {}), no_profile
+            bf.activate_profile(mc)
+            bf.set_remote(mc if mc.get("endpoint") else None)
+            n0 = len(seen)
+            bf.chat(msgs, 50)
+            return seen[-1][2] if len(seen) > n0 else b"{}"
+        b = json.loads(sent_body(rem))
+        chk("temperature" not in b and b.get("model") == "m-temp", f"remote temperature: not set, not sent: {sorted(b)}")
+        b = json.loads(sent_body(rem, {"temperature": 1.0}))
+        chk(b.get("temperature") == 1.0 and isinstance(b.get("temperature"), float), f"remote temperature: --temp 1 sent as 1.0: {b.get('temperature')!r}")
+        b = json.loads(sent_body(dict(rem, sampling={"temperature": 0.3})))
+        chk(b.get("temperature") == 0.3, f"remote temperature: the entry's sampling temperature is sent: {b.get('temperature')!r}")
+        b = json.loads(sent_body(dict(rem, sampling={"temperature": 0.3}), no_profile=True))
+        chk("temperature" not in b, f"remote temperature: entry sampling with --no-profile and no flag: not sent: {sorted(b)}")
+        b = json.loads(sent_body(dict(rem, drop_fields=["temperature"]), {"temperature": 0.5}))
+        chk("temperature" not in b, f"remote temperature: drop_fields still removes a set temperature: {sorted(b)}")
+        raw = sent_body(loc)
+        chk(raw == json.dumps(want).encode() and state.TEMP_SET is False, f"local: temperature 0.0 sent, body byte for byte as before: {raw[:120]!r}")
+        cfg_t = {"llama_server": "srv.exe", "base_args": [], "models": {}}
+        state.CLI_SAMPLING, state.NO_PROFILE = {}, False
+        f_unset, f_zero = bf.config_fp(cfg_t, rem, 4096), bf.config_fp(cfg_t, rem, 4096, 0.0)
+        state.CLI_SAMPLING = {"temperature": 0.0}
+        f_flag0, f_loc_flag0 = bf.config_fp(cfg_t, rem, 4096), bf.config_fp(cfg_t, loc, 4096)
+        state.CLI_SAMPLING = {}
+        chk(f_unset != f_zero and f_flag0 == f_zero, "remote config_fp: temperature not sent differs from 0 sent; --temp 0 hashes as before")
+        chk(bf.config_fp(cfg_t, loc, 4096) == bf.config_fp(cfg_t, loc, 4096, 0.0) == f_loc_flag0
+            and bf.config_fp(cfg_t, dict(rem, drop_fields=["temperature"]), 4096) == bf.config_fp(cfg_t, dict(rem, drop_fields=["temperature"]), 4096, 0.0),
+            "config_fp: local entry and a remote entry with drop_fields temperature hash as before")
         src = inspect.getsource(bf.chat)
         chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {"), "chat() source unchanged")
     except Exception as e:
         fails.append(f"raised: {str(e).replace(key, '<KEY>')!r}")
     finally:
         bf.BASE, bf.REMOTE_SLEEP, state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX, state.SAMPLING_SEED, state.SEND_REASONING, state.REC, saved_remote = saved
+        state.restore(saved_t)
         bf.set_remote(None)
         state.REMOTE = saved_remote
         if saved_env is None:
@@ -303,7 +337,7 @@ def selftest_remote_run():
             fails.append(m)
     g = _engine.bf_globals()
     names = ("BASE", "RESULTS", "CALLS_ON", "RECORD", "R", "REC", "REMOTE", "TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX",
-             "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
+             "SAMPLING_SEED", "SEND_REASONING", "CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET",
              "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "CURRENT_ROW", "start_server", "wait_ready", "stop_server", "port_in_use",
              "vram_used_mib", "free_ram_gb", "total_ram_gb", "run_one") + _RBUDGET_STATE
     saved = {k: g[k] for k in names}
@@ -433,6 +467,14 @@ def selftest_remote_run():
         chk(jr.get("module_status") == {"gen": "ok", "tools": "ok"} and jr.get("remote") is True and not jr.get("error"),
             f"run flow: row JSON status and remote: {jr.get('module_status')} {jr.get('error')!r}")
         chk(glob.glob(os.path.join(g["RESULTS"], "live", "*.jsonl")) and os.path.isfile(os.path.join(g["RESULTS"], "calls.jsonl")), "run flow: live recording and call log written")
+        def run_start_of(path):
+            evs = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()] if os.path.isfile(path) else []
+            return next((e for e in evs if e.get("ev") == "run_start"), {})
+        lives = glob.glob(os.path.join(g["RESULTS"], "live", "*_rm_4096.jsonl"))
+        ev0 = run_start_of(lives[0]) if lives else {}
+        chk(h.get("temperature") == "" and "temperature" in jr and jr["temperature"] is None and "temperature" in ev0 and ev0["temperature"] is None
+            and not any("temperature" in json.loads(b_ or b"{}") for _m, _p, b_ in seen[n0:]),
+            f"run flow: temperature not set: none sent, history blank, row None, run_start null: {h.get('temperature')!r} {jr.get('temperature')!r} {ev0.get('temperature')!r}")
         # prefill needs llama-server timings: skipped with the reason, no request
         g["RECORD"], n1 = False, len(seen)
         r2 = bf.run_one(cfg, "rm", rm, 4096, "st", ["prefill"], 1)
@@ -442,6 +484,16 @@ def selftest_remote_run():
         r3 = bf.run_one(cfg, "rm", rm, 4096, "st", ["bogus"], 1)
         chk(state.REMOTE is None and r3.get("error"), f"run flow: remote target cleared after an error: {state.REMOTE!r} {r3.get('error')!r}")
         chk({m: bf.module_fp(m, lcfg) for m in fmods} == mf0, "run flow: module fingerprints unchanged by a remote run")
+        # temperature in the row and run_start: the value when sent, blank / null when not (unset, or dropped by drop_fields)
+        g["RECORD"] = True
+        for tag, flags, ent, want in (("tsend", {"temperature": 1.0}, rm, 1.0), ("tdrop", {"temperature": 1.0}, dict(rm, drop_fields=["seed", "temperature"]), None),
+                                      ("tunset", {}, rm, None)):
+            g["CLI_SAMPLING"] = flags
+            r4 = bf.run_one(cfg, "rm", ent, 4096, tag, ["prefill"], 1)
+            ev4 = run_start_of(os.path.join(g["RESULTS"], "live", f"{tag}_rm_4096.jsonl"))
+            chk("temperature" in r4 and r4["temperature"] == want and "temperature" in ev4 and ev4["temperature"] == want,
+                f"run flow: {tag}: row and run_start temperature {want!r}: {r4.get('temperature')!r} {ev4.get('temperature')!r}")
+        g["CLI_SAMPLING"] = {}
         # a key with a trailing newline: the run fails before any request and no file gets any part of the key
         g["RECORD"], n1 = saved["RECORD"], len(seen)
         os.environ[env] = key + "\n"
