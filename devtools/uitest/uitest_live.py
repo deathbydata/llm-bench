@@ -423,6 +423,7 @@ def main():
         ok(hdr("hard") == ["0/10", "fs-sc sc-bad", False], f"score feed: zero is red, no badge when not full marks: {hdr('hard')}")
         ok(hdr("agent") == ["4/4", "fs-sc sc-ok", True], f"score feed: finished at full marks is green with the PASS badge: {hdr('agent')}")
         ok(hdr("sast") == ["1/5", "fs-sc sc-ok", False], f"score feed: a running section shows its running total, green above zero, no badge: {hdr('sast')}")
+        until("document.querySelectorAll('.col-main .feed-row:not(.prob)').length === 3 && [...document.querySelectorAll('.col-main .feed-row:not(.prob) .fr-res')].map((e) => e.textContent).join() === ',1/2,pass'", 10)      # rows and their result text drawn (the goto only waits for the headers)
         sr = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent, e.querySelector('.fr-res').className, getComputedStyle(e.querySelector('.fr-res')).color !== getComputedStyle(e.querySelector('.fr-lbl')).color])")
         ok([r[:3] for r in sr] == [["sast g3", "", "fr-res good"], ["sast g2", "1/2", "fr-res bad"], ["sast g1", "pass", "fr-res good"]] and sr[1][3] and sr[2][3], f"score feed: result text per row, unscored row shows none: {sr}")
         ok(ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').getAttribute('aria-expanded')") == "true", "score feed: fold button reports expanded")
@@ -614,8 +615,12 @@ def main():
         eid2 = cl()[-1]["id"]
         write(res, PLN, [{"t": time.time(), "ev": "end_after", "id": eid2, "module": "tools", "on": False}], "a")
         ok(until(eb + ".textContent === 'End after this test'", 12) and until(tbtn("hard", "drop") + ".disabled === false", 5), "end after: cancelled, the controls are back")
+        # a queued restart of the test in progress: the name means the running test, so its tile has no Drop / move and is not draggable
+        write(res, PLN, [{"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast", "tools"], "done": 1, "reason": "retry"}], "a")
+        ok(until(tbtn("sast", "later") + ".disabled === true", 12), "running restart: the plan with a queued restart is applied (sast is now the last pending tile)")
+        ok(ev(tile_el("tools") + ".querySelector('.tile-pact').hidden") is True and ev(tile_el("tools") + ".draggable") is False and ev(tbtn("hard", "earlier") + ".disabled") is True and ev(tbtn("hard", "later") + ".disabled") is False, "running restart: the running test's tile has no Drop / Earlier / Later and is not draggable; the others still do")
         write(res, PLN, [{"t": time.time(), "ev": "module_end", "module": "tools", "status": "ok", "headline": "tools ok", "seconds": 3.0}], "a")
-        ok(until(eb + ".disabled === true", 12) and "no test is running" in ev(eb + ".title"), "end after: disabled when no test is in progress")
+        ok(until(eb + ".disabled === true", 12) and "no test is running" in ev(eb + ".title") and ev(eb + ".textContent") == "End after this test", f"end after: after the test in progress ends the button is disabled with 'no test is running' in its title: {ev(eb + '.title')!r}")
 
         # ---------------- continued replies
         cctl.fork_caps = lambda: []        # a server without the capability: the old rule (no fork after a continued reply)

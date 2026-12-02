@@ -89,7 +89,7 @@
       else if (e.ev === 'run_end') m.end = e;
     }
     // modules still to run: the plan's unfinished tail, else the modules not finished yet
-    if (m.plan) { const from = (m.plan.done || 0) + m.endsAfterPlan + (m.running ? 1 : 0); for (const t of (m.plan.modules || []).slice(from)) if (!m.pendList.includes(t)) m.pendList.push(t); }      // pending: only the first entry of a module can be addressed
+    if (m.plan) { const from = (m.plan.done || 0) + m.endsAfterPlan + (m.running ? 1 : 0); for (const t of (m.plan.modules || []).slice(from)) if (t !== m.running && !m.pendList.includes(t)) m.pendList.push(t); }      // pending: only the first entry of a module can be addressed; a name matching the running test is the running test, so its queued restart is not addressable
     if (m.plan) m.pend = new Set((m.plan.modules || []).slice(m.plan.done || 0));
     else { m.pend = new Set(); for (const x of m.mods.values()) if (x.state === 'queued' || x.state === 'running') m.pend.add(x.name); }
     if (m.plan) { m.tn = Math.min((m.plan.modules || []).length, (m.plan.done || 0) + m.endsAfterPlan); m.tm = (m.plan.modules || []).length; }
