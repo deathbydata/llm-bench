@@ -7,6 +7,8 @@ This guide covers the web dashboard: starting it, every page, the tables, deleti
 
 Left navigation (collapsible): OBSERVE = Live monitor (follows the newest active run, polls every 2 s), Request inspector (prompt, response, and why a request scored the way it did), Runs; EVALUATE = Model performance, Leaderboard, Compare, Over time, Configurations; CONTROL = Launch, Queue, Config editor, Settings, Tune, Query builder, Changelog. Docs and About sit in the footer below the three groups. One file per page in `dashboard/pages/` registers itself with the router in `dashboard/app.js`.
 
+**Runs [test]** (OBSERVE, experimental): a copy of the Runs page for trying a new column layout; the Runs page itself is unchanged. The test columns come in three groups (Agentic, Code, Web), each a summary column with a `[+]` that opens its member tests beside it; the Agentic summary (mean of Tools, Agent, Hard and Cap) is provisional. "Group tests" turns the grouping off, and "Columns" picks the columns to show; both, and the new Prefill and Reason loop columns, are kept in this browser only and may change or go away.
+
 ## Live recording
 Every run appends `results/live/<stamp>_<model>_<ctx>.jsonl` (JSON Lines, `"v": 1` on the first line; one event per line: run_start, module_start/end, request, response, tool_result, score, problem, run_end; flushed per line; see `recorder.py`). `--no-record` turns it off; `--demo-viz` writes a demo file (model `demo-model`).
 
