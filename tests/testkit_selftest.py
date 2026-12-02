@@ -112,6 +112,23 @@ if __name__ == "__main__":
 """)
 
 
+ENTRY = _src("""\
+def selftest_entry():
+    return selftest_entry_scn()
+
+def selftest_entry_scn():
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    chk("scn.one", True, "x")
+    chk("scn.two", True, "y")
+    return fails
+
+if __name__ == "__main__":
+    sys.exit(_engine.run_tests("entryfile", [selftest_entry]))
+""")
+
+
 def load_mod(directory, name, source):
     path = os.path.join(directory, name + ".py")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -172,6 +189,13 @@ def check_ids():
     chk3(True, "fine")
     chk3(False, "boom")
     ok(fails == ["boom"], "two-arg %s" % fails)
+    fails = []
+
+    def chk4(a, b, c=None):
+        record(fails, a, b, c)
+    for _ in range(2):
+        chk4("loop.one", True, "ok")
+    ok(fails == [], "one call site in a loop is not a duplicate %s" % fails)
 
 
 def check_patched():
@@ -273,6 +297,15 @@ def check_patched():
         ok(bf.free_ram_gb is before[0], "module patch leaves bf")
     ok(srv.free_ram_gb is before[0] or srv.free_ram_gb in before, "module restored")
 
+    class K:
+        v = 1
+    k = K()
+    with patched(k, v=2):
+        ok(k.v == 2, "instance set")
+    ok("v" not in vars(k) and k.v == 1, "class name restored by deleting the instance copy %r" % vars(k))
+    K.v = 5
+    ok(k.v == 5, "instance follows the class after restore %r" % k.v)
+
 
 def check_counters(tmp, checkdump):
     ok(set(_engine.CHECK_NAMES) == set(checkdump.CHECK_NAMES) == {"chk", "eq", "check"}, "check names")
@@ -292,6 +325,10 @@ def check_counters(tmp, checkdump):
     n_dump = checkdump.count_checks(three.selftest_bad)
     ok(n_run == n_dump == 1 and rc == 1 and "cap.convs" in text and "not equal" in text,
        "failing id %s %s\n%s" % (n_run, n_dump, text))
+    entry, _ = load_mod(tmp, "h12_entry", ENTRY)
+    n_run, rc, text = run_count(entry.selftest_entry, "entry")
+    n_dump = checkdump.count_checks(entry.selftest_entry)
+    ok(n_run == n_dump == 2 and rc == 0, "entry calls scenario: counters %s %s rc %s\n%s" % (n_run, n_dump, rc, text))
 
 
 def check_only(tmp):
@@ -316,11 +353,33 @@ def check_only(tmp):
     code, out, _ = run_file(path, [], mark)
     ok(code != 0 and "shared.one: duplicate check id" in out and not re.search(r": PASS \(", out),
        "file duplicate %s\n%s" % (code, out))
+    code, out, got = run_file(path, ["--only=alpha.one"], mark)
+    ok(code == 0 and passed(out, 1) and got == "alpha\n", "only= id %s %r\n%s" % (code, got, out))
+    _, epath = load_mod(tmp, "h12_entry_only", ENTRY)
+    code, out, _ = run_file(epath, ["--only", "scn.two"], mark)
+    ok(code == 0 and passed(out, 2), "only finds an id in a called scenario %s\n%s" % (code, out))
+
+    def mk(v):
+        def selftest_same():
+            return [v]
+        return selftest_same
+    picked, err = _engine.select_only([mk(1), mk(2)], "selftest_same")
+    ok(picked is None and err and "ambiguous" in err and "unknown" not in err, "same name %r" % err)
+
+
+def check_selector():
+    for f in ("tests/_engine.py", "tests/testkit_selftest.py", "devtools/checkdump.py"):
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "devtools", "select_tests.py"), f], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        line = next((x for x in p.stdout.splitlines() if x.startswith("tests:")), "")
+        names = line[len("tests:"):].replace(",", " ").split()
+        ok("testkit" in names and "checkdump" in names, "selector for %s: %r" % (f, line))
 
 
 def main():
     check_ids()
     check_patched()
+    check_selector()
     with tempfile.TemporaryDirectory(prefix="h12a-kit-") as tmp:
         check_counters(tmp, load_checkdump())
         check_only(tmp)

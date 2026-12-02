@@ -15,6 +15,7 @@ record() is the body of a nested chk (an id, or the two-argument form). patched(
 module or object, and restores them. The layout rule is in tests/README.md."""
 import ast
 import contextlib
+import importlib.util
 import inspect
 import os
 import sys
@@ -25,7 +26,21 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
-CHECK_NAMES = {"chk", "eq", "check"}
+
+
+def _count_rule():
+    """devtools/checkdump.py, which holds the one rule both counters use (is_counted)."""
+    mod = sys.modules.get("_checkdump_rule")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("_checkdump_rule", os.path.join(ROOT, "devtools", "checkdump.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["_checkdump_rule"] = mod
+    return mod
+
+
+is_counted = _count_rule().is_counted
+CHECK_NAMES = _count_rule().CHECK_NAMES
 
 
 def _bench_fit():
@@ -121,11 +136,11 @@ def bf_globals():
     return _Globals()
 
 
-_seen_ids = {}
+_seen_ids = {}     # file -> {id: the line of the call site that first used it}
 
 
 def _reset_ids(tests):
-    """A run counts ids from scratch, so a file may be run twice; within the run an id is still unique per file."""
+    """A run counts ids from scratch, per file, so ids from another file or an earlier run are never carried over."""
     for t in tests:
         code = getattr(t, "__code__", None)
         if code is not None:
@@ -135,19 +150,22 @@ def _reset_ids(tests):
 def record(fails, a, b, c=None):
     """One check, appended to `fails`.
 
-    record(fails, "area.name", condition, message) stores a failure as "id: message". The id is unique within the
-    caller's file. record(fails, condition, message) is the two-argument form, with no id. The function a scenario
+    record(fails, "area.name", condition, message) stores a failure as "id: message". An id belongs to one call site
+    (source line) in the caller's file: the same line called again (a loop) is fine, a second line with that id is a
+    duplicate. record(fails, condition, message) is the two-argument form, with no id. The function a scenario
     nests must itself be named chk, eq or check: record is not a check, and neither counter counts any other name."""
     if c is None:
         cid, cond, msg = None, a, b
     else:
         cid, cond, msg = a, b, c
     if cid is not None:
-        seen = _seen_ids.setdefault(inspect.currentframe().f_back.f_code.co_filename, set())
-        if cid in seen:
+        site = inspect.currentframe().f_back
+        if site is not None and "<locals>" in site.f_code.co_qualname and site.f_back is not None:
+            site = site.f_back          # record is the body of a nested chk: the call site is the line that called it
+        where = (site.f_code.co_filename, site.f_lineno) if site is not None else (None, None)
+        first = _seen_ids.setdefault(where[0], {}).setdefault(cid, where[1])
+        if first != where[1]:
             fails.append(f"{cid}: duplicate check id")
-        else:
-            seen.add(cid)
         if not cond:
             fails.append(f"{cid}: {msg}")
     elif not cond:
@@ -179,26 +197,46 @@ def scenario_ids(fn):
 
 
 def _only_arg(argv=None):
-    """The --only value, '' when the flag has no value, None when the flag is absent."""
+    """The --only value (--only <v> or --only=<v>), '' when the flag has no value, None when the flag is absent."""
     argv = sys.argv[1:] if argv is None else argv
-    if "--only" not in argv:
-        return None
-    i = argv.index("--only")
-    if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
-        return ""
-    return argv[i + 1]
+    for i, a in enumerate(argv):
+        if a.startswith("--only="):
+            return a[len("--only="):]
+        if a == "--only":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                return ""
+            return argv[i + 1]
+    return None
+
+
+def _scenarios(tests):
+    """The functions --only chooses from: the ones given, then every other top-level selftest* function defined in
+    their modules (a scenario function an entry function calls)."""
+    out = []
+    for t in tests:
+        if not any(t is o for o in out):
+            out.append(t)
+    for t in list(out):
+        mod = sys.modules.get(getattr(t, "__module__", None) or "")
+        for name, f in sorted(vars(mod).items()) if mod is not None else ():
+            if (name.startswith("selftest") and inspect.isfunction(f) and f.__module__ == t.__module__
+                    and "<locals>" not in f.__qualname__ and not any(f is o for o in out)):
+                out.append(f)
+    return out
 
 
 def select_only(tests, only):
     """The one scenario `only` names: its function name, else a check id from its source. (None, error) when that is
-    missing, unknown, or written in more than one scenario. A function name matches before an id does."""
+    missing, unknown, or written in more than one scenario. A function name matches before an id does. The scenarios
+    are the given functions and the other top-level selftest* functions of their modules."""
     if not only:
         return None, "unknown id or scenario function"
+    tests = _scenarios(tests)
     named = [t for t in tests if getattr(t, "__name__", None) == only]
     if len(named) == 1:
         return named, None
     if len(named) > 1:
-        return None, f"unknown id or scenario function {only!r}"
+        return None, f"scenario function {only!r} is ambiguous: {len(named)} functions have that name"
     hit = [t for t in tests if only in scenario_ids(t)]
     if len(hit) == 1:
         return hit, None
@@ -250,8 +288,15 @@ def _apply(kind, target, name, value):
         def undo(old=old, name=name):
             setattr(state, name, old)
         return undo
+    own = getattr(target, "__dict__", None)
+    had = own is not None and name in own
     old = getattr(target, name)
     setattr(target, name, value)
+    if own is not None and not had and name in own:     # the name lives on the class: undo deletes the instance copy
+
+        def undo(target=target, name=name):
+            delattr(target, name)
+        return undo
 
     def undo(target=target, name=name, old=old):
         setattr(target, name, old)
@@ -277,8 +322,8 @@ def patched(target, **values):
             undo()
 
 
-def _counter(names):
-    """Count calls of the check helpers (chk, eq, check) nested in the named self-tests; returns (counts, stop)."""
+def _counter():
+    """Count checks by the rule checkdump uses (is_counted); returns (counts, stop)."""
     counts = {"n": 0, "ok": True}
     mon = getattr(sys, "monitoring", None)
     if mon is None:
@@ -295,7 +340,7 @@ def _counter(names):
         return counts, lambda: None
 
     def on_start(code, offset):
-        if code.co_name in CHECK_NAMES and code.co_qualname.split(".", 1)[0] in names and "<locals>" in code.co_qualname:
+        if is_counted(code):
             counts["n"] += 1
             return None
         return mon.DISABLE
@@ -324,7 +369,7 @@ def run_tests(title, tests):
             return 1
         tests = picked
     _reset_ids(tests)
-    counts, stop = _counter({t.__name__ for t in tests})
+    counts, stop = _counter()
     if not counts["ok"]:
         print("WARNING: check counter unavailable")
     fails, t0 = [], time.time()

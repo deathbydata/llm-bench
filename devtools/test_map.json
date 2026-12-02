@@ -31,8 +31,8 @@
     {"match": "tests/engine_runedit.py", "tests": ["engine-runedit"]},
     {"match": "tests/engine_selection.py", "tests": ["engine-selection"]},
     {"match": "tests/engine_tune.py", "tests": ["engine-tune"]},
-    {"match": "tests/testkit_selftest.py", "tests": ["testkit"]},
-    {"match": "tests/_engine*.py", "tests": ["checkdump"]},
+    {"match": "tests/testkit_selftest.py", "tests": ["testkit", "checkdump"]},
+    {"match": "tests/_engine*.py", "tests": ["testkit", "checkdump"]},
     {"match": "tests/baseline/**", "tests": ["checkdump"]},
     {"match": "rescan.py", "tests": ["engine-rescan", "bench"]},
     {"match": "viz.py", "tests": ["bench-viz"]},
@@ -70,6 +70,7 @@
     {"match": "dashboard/**/*.html", "tests": ["syntax"]},
     {"match": "*.md", "tests": []},
     {"match": "devtools/qctl.py", "tests": ["qctl"]},
+    {"match": "devtools/checkdump.py", "tests": ["testkit", "checkdump"]},
     {"match": "devtools/**", "tests": []},
     {"match": ".claude/**", "tests": []}
   ],

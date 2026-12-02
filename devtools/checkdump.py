@@ -41,8 +41,10 @@ def _owner(code):
 def is_counted(code):
     """One check: a nested chk, eq or check inside a top-level function whose name starts with selftest.
 
-    The two-argument form and the three-argument id form are the same call, so both count as one. A helper with any
-    other name counts in neither this counter nor run_tests."""
+    The one counting rule: tests/_engine.py run_tests imports this function. A scenario function that an entry function
+    calls is counted when it too is a top-level selftest* function (keyed under its own name). The two-argument form
+    and the three-argument id form are the same call, so both count as one. A helper with any other name counts in
+    neither counter."""
     if code.co_name not in CHECK_NAMES or "<locals>" not in code.co_qualname:
         return False
     return _owner(code) is not None
