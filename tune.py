@@ -62,25 +62,13 @@ def cases():
 
 
 def budget_of(args):
-    """The value after the last --reasoning-budget in an args list, or None."""
-    v = None
-    for i, x in enumerate(args[:-1]):
-        if x == "--reasoning-budget":
-            v = str(args[i + 1])
-    return v
+    """The value text of the last thinking budget in an args list (entry_budget), or None."""
+    return srv.entry_budget(args)
 
 
 def with_budget(args, value):
-    """args with the --reasoning-budget value swapped (flag appended if absent); value None = args unchanged."""
-    out = list(args)
-    if value is None:
-        return out
-    idx = [i for i, x in enumerate(out[:-1]) if x == "--reasoning-budget"]
-    if not idx:
-        return out + ["--reasoning-budget", str(value)]
-    for i in idx:
-        out[i + 1] = str(value)
-    return out
+    """args with the last thinking budget replaced in place (args_with_budget); value None = args unchanged."""
+    return srv.args_with_budget(args, value)
 
 
 def start_setting(mcfg):
