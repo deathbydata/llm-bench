@@ -8,7 +8,7 @@ import scenario_hard
 import sys
 import threading
 import time
-from _engine_helpers import old_tree, _logfix_strip, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _logfix_strip, _pf_strip, _rbudget_restore, _rbudget_save, split_import
 
 _RUNEDIT_BASE = "17576b1"     # develop when run edits were finished: a run with no command must match it (selftest_runedit)
 _RUNEDIT_DEV_SCRIPT = r'''
@@ -739,7 +739,7 @@ def selftest_runedit():
             for src_dir in (base_dir, bf.HERE):
                 shutil.rmtree(tdir, ignore_errors=True)
                 p = subprocess.run([sys.executable, "-c", _RUNEDIT_DEV_SCRIPT, src_dir, tdir], capture_output=True, text=True, encoding="utf-8", timeout=300)
-                outs.append(untime(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+                outs.append(_pf_strip(untime(json.loads(p.stdout.strip().splitlines()[-1]))) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
             o0, o1 = outs
             chk("error" not in o0 and "error" not in o1, f"develop comparison script: {o0.get('error')} {o1.get('error')}")
             chk(o0.get("sent") and o0.get("sent") == o1.get("sent"), "no command: request bodies identical to develop")

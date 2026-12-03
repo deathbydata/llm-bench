@@ -37,6 +37,7 @@ import engine.cli as cli        # the call log, no_config_msg (engine/cli.py)
 from engine.state import state
 import sast_cases
 
+PROFILE_KEYS = ("top_k", "min_p", "presence_penalty", "frequency_penalty")     # profile sampling keys a tune holds fixed (activate) and carries into the recommendation
 PARAMS = ("prefix", "temperature", "top_p", "repeat_penalty", "reasoning")      # also the search order
 CANDIDATES = {"prefix": [True, False], "temperature": [0.0, 0.1, 0.3, 0.7], "top_p": [1.0, 0.95, 0.9, 0.8],
               "repeat_penalty": [1.0, 1.05, 1.1], "reasoning": ["0", "1024", "4096"]}
@@ -201,9 +202,9 @@ def measure_once(seed):
 
 
 def activate(setting, mcfg):
-    """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p are kept as they are)."""
+    """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p / presence / frequency penalty are kept as they are)."""
     prof = request.check_sampling(mcfg.get("sampling") or {})
-    extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in ("top_k", "min_p")}
+    extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in PROFILE_KEYS}
     for k in ("top_p", "repeat_penalty"):
         if setting[k] is not None:
             extra[k] = setting[k]
@@ -334,7 +335,7 @@ def run_tune(cfg, name, ctx, params, nseeds, out=print):
             # ---- result: stated only as far as the evidence goes
             changed = [v["param"] for v in verdicts if v["changed"]]
             prof = request.check_sampling(mcfg.get("sampling") or {})
-            rs = {k: prof[k] for k in ("top_k", "min_p") if k in prof}
+            rs = {k: prof[k] for k in PROFILE_KEYS if k in prof}
             if inc["temperature"] != 0:
                 rs["temperature"] = inc["temperature"]
             rs.update({k: inc[k] for k in ("top_p", "repeat_penalty") if inc[k] is not None})

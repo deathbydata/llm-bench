@@ -15,11 +15,11 @@ def selftest():
     def chk(c, m):
         if not c:
             fails.append(m)
-    from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT
+    from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT
     chk(not hasattr(fp, "CONTINUE"), "CONTINUE is gone; no alias left")
     chk(fp.CONTINUE_MODULES == ("agent", "hard", "scan", "scanplus", "juiceshop"), f"CONTINUE_MODULES: {fp.CONTINUE_MODULES}")
     chk(fp.CONTINUE_DEFAULTS == {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
-        and fp.EMPTY_DEFAULTS == {"empty_retries": EMPTY_RETRIES_DEFAULT},
+        and fp.EMPTY_DEFAULTS == {"empty_retries": EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": EMPTY_RETRY_RESEED_DEFAULT},
         f"defaults from engine.state: {fp.CONTINUE_DEFAULTS} {fp.EMPTY_DEFAULTS}")
     d = tempfile.mkdtemp(prefix="forkplay-selftest-")
     try:
@@ -216,6 +216,14 @@ def selftest():
             except fp.ForkError as e:
                 chk(want in str(e), f"prepare {over}: {e}")
         chk(fk.check_profile({"temperature": 0.0}, "", False) == "" and "differ" in fk.check_profile({"temperature": 0.7}, "", False), "profile check")
+        old5 = {"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None}    # a parent recorded before presence/frequency existed
+        new7 = dict(old5, presence_penalty=None, frequency_penalty=None)
+        fk.plan.run_start = dict(fk.plan.run_start, sampling=old5)
+        chk(fk.check_profile(new7, "", False) == "" and "differ" in fk.check_profile(dict(new7, presence_penalty=1.5), "", False),
+            "profile check: a parent without presence/frequency matches a fork that leaves them unset, not one that sets them")
+        fk.plan.run_start = dict(fk.plan.run_start, sampling=dict(new7, frequency_penalty=0.0))
+        chk(fk.check_profile(dict(new7, frequency_penalty=0.0), "", False) == "" and "differ" in fk.check_profile(new7, "", False),
+            "profile check: a parent's frequency_penalty must match")
     except Exception as e:
         fails.append(f"raised: {e!r}")
     finally:

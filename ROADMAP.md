@@ -30,7 +30,7 @@ Plan: [`plans/saved-prompts.md`](plans/saved-prompts.md) (the `plans/` folder is
 
 A dashboard page that surfaces recording diagnostics — multi-tool rate, reasoning waste, loops, forced finals, empty retries — so configs can be compared on behaviour, not only on score. Not a leaderboard or Live monitor replacement. Design kit only; a canvas mock-up was rejected in favour of a written brief.
 
-Plan: [`plans/insights-page.md`](plans/insights-page.md) (local `plans/` folder). Queued as item 27 in `plans/queue.md`. Owner: the dashboard session. Do not build until the user says build.
+Plan: [`plans/insights-page.md`](plans/insights-page.md) (local `plans/` folder). Tracked as issue [#30](https://github.com/deathbydata/llm-bench/issues/30). Owner: the dashboard session. Do not build until the user says build.
 
 ## Evaluate other agent harnesses (noted 2026-11-30, not started)
 

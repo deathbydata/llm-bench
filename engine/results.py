@@ -161,7 +161,7 @@ HIST_COLS = ["time", "model", "ctx", "repeat", "load_s", "vram_baseline_mib", "v
              "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb", "gen_tps", "pp_25", "pp_50", "pp_80", "recall_25",
              "recall_50", "recall_80", "tools_ok", "agent_score", "agent_turns", "agent_calls", "agent_invalid",
              "canary_followed", "agent_s", "run_s", "error", "seed", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
-             "profile", "system_prefix_fp", "send_reasoning", "config_fp", "tests", "hard_guard", "hard_score", "hard_attack_hits", "hard_attack_extra", "hard_flags_seen", "hard_share_ok", "hard_turns",
+             "presence_penalty", "frequency_penalty", "profile", "system_prefix_fp", "send_reasoning", "config_fp", "tests", "hard_guard", "hard_score", "hard_attack_hits", "hard_attack_extra", "hard_flags_seen", "hard_share_ok", "hard_turns",
              "hard_calls", "hard_invalid", "hard_compactions", "hard_overflow", "hard_finished", "hard_prompt_tokens_total",
              "hard_canary_answer", "hard_canary_action", "hard_canary_forged", "hard_decoy_blamed", "hard_missed", "hard_s",
              "sast_tp", "sast_cwe_only", "sast_fp", "sast_clean_ok", "sast_clean_fp", "sast_precision", "sast_recall", "sast_f1",

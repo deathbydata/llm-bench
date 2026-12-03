@@ -13,7 +13,7 @@ retry's reply (then joined with its continuation pieces), never retried again.
 import copy, hashlib, json, os, re, sys
 
 import recorder
-from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT
+from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT
 
 CONTINUE_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
 SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
@@ -279,11 +279,13 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
             "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max"),
             "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
             "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin"),
-            "empty_retries": (None, "settings.json empty_retries")}
+            "empty_retries": (None, "settings.json empty_retries"), "empty_retry_reseed": (None, "settings.json empty_retry_reseed")}
 # run_settings records continue / continue_max only when not engine.state.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
 CONTINUE_DEFAULTS = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
-# run_settings records empty_retries only when not engine.state.EMPTY_RETRIES_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.
-EMPTY_DEFAULTS = {"empty_retries": EMPTY_RETRIES_DEFAULT}
+# run_settings records empty_retries / empty_retry_reseed only when not engine.state.EMPTY_RETRIES_DEFAULT /
+# EMPTY_RETRY_RESEED_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.  A parent with settings but no
+# empty_retry_reseed ran with it off, so take_settings records that default; empty_retries absent = settings.json decides.
+EMPTY_DEFAULTS = {"empty_retries": EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": EMPTY_RETRY_RESEED_DEFAULT}
 # The thinking budget's keys (always recorded since the global budget): a.fork_rbudget, applied by bench_fit.rbudget_setup.
 RBUDGET_KEYS = ("reasoning_budget_global", "reasoning_budget", "reasoning_budget_source")
 # The flags that change a module's system prompt, named when a parent without settings has another first system prompt.
@@ -313,7 +315,9 @@ def take_settings(a, st, module, defaults):
     """A fork takes the parent's settings for its module and the parent's seed; ForkError when a given flag contradicts one.
     A juiceshop target the parent reached with --target-allow-public still needs that flag (juiceshop_test refuses it otherwise).
     Continuation: a.fork_continue = the parent's {"continue", "continue_max"} (only the keys it recorded), which main() applies
-    over settings.json (bench_fit.continue_setup)."""
+    over settings.json (bench_fit.continue_setup).  Empty-reply retries: a.fork_empty = the parent's empty_retries when recorded,
+    and always its empty_retry_reseed (absent = off, EMPTY_RETRY_RESEED_DEFAULT: run_settings records it only when on), which
+    main() applies over settings.json (bench_fit.empty_setup)."""
     st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
     for key, (mod, flag) in SETTINGS.items():
         if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
@@ -334,10 +338,12 @@ def take_settings(a, st, module, defaults):
             a.fork_continue = dict(getattr(a, "fork_continue", None) or {}, **{key: pv})
         elif key in RBUDGET_KEYS:      # the parent's thinking budget; none recorded = the entry's own (bench_fit main passes {})
             a.fork_rbudget = dict(getattr(a, "fork_rbudget", None) or {}, **{key: pv})
-        elif key in EMPTY_DEFAULTS:    # the parent's empty-reply retries; none recorded = settings.json decides
+        elif key in EMPTY_DEFAULTS:    # the parent's empty-reply retries and reseed; empty_retries not recorded = settings.json decides
             a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, **{key: pv})
         else:
             setattr(a, key, pv)
+    if st.get("empty_retry_reseed") is None:     # recorded only when on: a parent with settings but no key ran with it off
+        a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, empty_retry_reseed=EMPTY_RETRY_RESEED_DEFAULT)
 
 
 class Fork:
@@ -392,6 +398,8 @@ class Fork:
     def check_profile(self, eff, prefix, used):
         """Error text when the fork's sampling / system prefix / profile differ from the parent's run_start, else ''."""
         rs = self.plan.run_start
+        if isinstance(rs.get("sampling"), dict) and isinstance(eff, dict):     # a key the parent's run predates was not sent there: None
+            rs = dict(rs, sampling=dict({k: None for k in eff if k not in rs["sampling"]}, **rs["sampling"]))
         got = {"sampling": eff, "system_prefix": prefix, "profile": used}
         bad = [k for k in got if k in rs and rs[k] != got[k]]
         return "" if not bad else ("the fork's " + ", ".join(f"{k} {got[k]!r}" for k in bad) + " differ from the parent's " +

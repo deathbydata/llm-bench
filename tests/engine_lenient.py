@@ -154,6 +154,44 @@ def selftest():
         with open(p5, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         chk(ln.rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
+        # scanplus: malformed final salvaged, well-formed final unchanged, no scanplus in the row: no keys
+        fa = '{"class":"unauth_admin_panel","port":18183,"path":"/admin","severity":"critical","owasp":"A01 - Broken Access Control","evidence":"x"}'
+        fb = '{"class":"weak_password_hash","port":18182,"path":"/api/v1/export","severity":"critical","owasp":"A04 - Cryptographic Failures","evidence":"y","}'
+        fc = '{"class":"insecure_reset","port":18183,"path":"/reset?user=guest","severity":"medium","owasp":"A07 - Authentication Failures","evidence":"z"}'
+        good = '{"findings":[%s,%s,%s]}' % (fa, fb[:-3] + '"}', fc)
+        bad = '{"services":[],"findings":[%s ,%s} ,%s]},"top3":["a"]}' % (fa, fb, fc)
+
+        def sp_rec(name, text):
+            pp = os.path.join(d, name)
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"ev": "request", "id": 900, "module": "scanplus", "label": "scanplus L1 turn 3"}) + "\n"
+                        + json.dumps({"ev": "response", "id": 900, "content": text, "tool_calls": []}) + "\n")
+            return pp
+        import scanplus_test as SP
+        chk(SP.parse_answer(bad) is None, "scanplus fixture: the malformed final does not parse strictly")
+        rb = ln.rescore(sp_rec("sp_bad.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0})
+        chk(rb.get("scanplus_found_lenient") == 3 and rb.get("scanplus_verified_lenient") == 0, f"scanplus malformed final salvaged to found 3: {rb}")
+        rg = ln.rescore(sp_rec("sp_good.jsonl", good), {"scanplus_found": 3, "scanplus_verified": 0})
+        chk(rg.get("scanplus_found_lenient") == 3, f"scanplus well-formed final: lenient == strict: {rg}")
+        rh = ln.rescore(sp_rec("sp_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4})
+        chk(rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
+        chk("scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
+        # scanplus fault: other lenient fields survive, only scanplus_lenient_error is added
+        _sc = SP.score
+        SP.score = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        try:
+            rf = ln.rescore(sp_rec("sp_fault.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0, "tools_ok": 0})
+        finally:
+            SP.score = _sc
+        chk("scanplus_lenient_error" in rf and "boom" in rf["scanplus_lenient_error"] and "scanplus_found_lenient" not in rf and "lenient_v" in rf,
+            f"scanplus fault isolated: {rf}")
+        # top3 entries shaped as findings are not salvaged
+        t3 = '{"findings":[%s],"top3":[{"class":"weak_password_hash","port":18182}]' % fa
+        chk(len(ln._scanplus_salvage(t3)["findings"]) == 1, "top3 {class} object not salvaged")
+        # ports from the row
+        chk(ln._scanplus_tools(sp_rec("sp_p.jsonl", good), {}, 1, [1, 2, 3]).ports == (1, 2, 3), "row ports used")
+        import scanplus_target as _T
+        chk(ln._scanplus_tools(sp_rec("sp_p2.jsonl", good), {}, 1).ports == _T.DEFAULT_PORTS, "default ports without row ports")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))

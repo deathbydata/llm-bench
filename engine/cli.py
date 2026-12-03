@@ -284,6 +284,12 @@ def build_parser():
     ap.add_argument("--min-p", type=float, default=None, help="min_p sent with every request (default: model profile, else not sent)")
     ap.add_argument("--repeat-penalty", type=float, default=None,
                     help="repeat_penalty sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--presence-penalty", type=float, default=None,
+                    help="presence_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
+                         "the profile accepts only that range on purpose, since negative values reward repetition")
+    ap.add_argument("--frequency-penalty", type=float, default=None,
+                    help="frequency_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
+                         "the profile accepts only that range on purpose, since negative values reward repetition")
     ap.add_argument("--fork-from", default=None, metavar="ID",
                     help="fork a run from its recording <results>/live/<ID>.jsonl (with --fork-rid and --fork-system-file)")
     ap.add_argument("--fork-rid", type=int, default=None, metavar="N", help="the recorded chat request id the fork goes live from")
@@ -321,13 +327,80 @@ def call_log(ev, **kw):
     except Exception:
         pass
 
+def _cmd_list_tests(a):
+    for m in MODULES:
+        print(f"  {m:8s} {MODULE_DESC[m]}")
+    print("aliases: " + "; ".join(f"{k} = {','.join(v)}" for k, v in ALIASES.items()))
+    print("default: " + ",".join(DEFAULT_MODULES))
+    return
+
+def _cmd_list_models(a):
+    sys.exit(0 if list_models(a.config) else 1)
+
+def _cmd_rescan(a):
+    import rescan
+    sys.exit(rescan.rescan(a.config, dry_run=a.dry_run))
+
+def _cmd_dry_run(a):
+    sys.exit("error: --dry-run only applies to --rescan")
+
+def _cmd_selftest_scan(a):
+    scfg = _load_config(a.config)
+    sys.exit(scan_test.selftest(scfg))
+
+def _cmd_selftest_scanplus(a):
+    scfg = _load_config(a.config)
+    sys.exit(scanplus_test.selftest(scfg, nuclei_all=not a.selftest_scanplus_quick))
+
+def _cmd_selftest_juiceshop(a):
+    scfg = _load_config(a.config)
+    sys.exit(juiceshop_test.selftest(scfg))
+
+def _cmd_selftest_reasonloop(a):
+    import reasonloop_test
+    _f = reasonloop_test.selftest()
+    print("FAIL" if _f else "PASS")
+    for _x in _f:
+        print("  FAIL " + _x)
+    sys.exit(1 if _f else 0)
+
+def _cmd_demo_viz(a):
+    rec = recorder.NullRecorder()
+    if not a.no_record:
+        rec = recorder.Recorder(os.path.join(RESULTS, "live", f"{datetime.now():%Y%m%d-%H%M%S}_demo-model_65536.jsonl"))
+    viz.demo(viz.Reporter(viz.Style(viz.color_enabled(a.color))), a.demo_delay, rec=rec)
+    return
+
+def _cmd_selftest(a):
+    nflags = sum(map(bool, (a.selftest_hard, a.selftest_sast, a.selftest_viz)))
+    which = "all" if a.selftest or nflags > 1 else ("hard" if a.selftest_hard else "sast" if a.selftest_sast else "viz")
+    sys.exit(run_selftests(which))
+
+# Non-run commands in today's dispatch order: (argv flags, argparse dests, handler name, early).
+# `early` is what main() treats as "not a run" (no call log). --dry-run is not early: alone it is logged,
+# then its handler exits with the error. Names are looked up here at call time so a stub reaches the handler.
+# --selftest with another flag of its group means "all" (see _cmd_selftest).
+_NONRUN = (
+    (("--list-tests",), ("list_tests",), "_cmd_list_tests", True),
+    (("--list-models",), ("list_models",), "_cmd_list_models", True),
+    (("--rescan",), ("rescan",), "_cmd_rescan", True),
+    (("--dry-run",), ("dry_run",), "_cmd_dry_run", False),
+    (("--selftest-scan",), ("selftest_scan",), "_cmd_selftest_scan", True),
+    (("--selftest-scanplus", "--selftest-scanplus-quick"), ("selftest_scanplus", "selftest_scanplus_quick"), "_cmd_selftest_scanplus", True),
+    (("--selftest-juiceshop",), ("selftest_juiceshop",), "_cmd_selftest_juiceshop", True),
+    (("--selftest-reasonloop",), ("selftest_reasonloop",), "_cmd_selftest_reasonloop", True),
+    (("--demo-viz",), ("demo_viz",), "_cmd_demo_viz", True),
+    (("--selftest", "--selftest-hard", "--selftest-sast", "--selftest-viz"),
+     ("selftest", "selftest_hard", "selftest_sast", "selftest_viz"), "_cmd_selftest", True),
+)
+
 def main():
     if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
         state.TUNE_RUN = True           # no continuation; tune uses the engine modules, so this one state
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
-    if a.list_tests or a.list_models or a.rescan or a.demo_viz or a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz             or a.selftest_scan or a.selftest_scanplus or a.selftest_scanplus_quick or a.selftest_juiceshop or a.selftest_reasonloop:
+    if any(getattr(a, d) for _flags, dests, _name, early in _NONRUN if early for d in dests):
         return _main(a)
     if hasattr(signal, "SIGBREAK"):         # CTRL_BREAK (the dashboard's stop request) takes the Ctrl+C cancel path
         try:
@@ -354,46 +427,7 @@ def main():
         call_log("call_end", id=cid, status="ok" if code == 0 else "cancelled" if code == 130 else "error",
                  exit_code=code, stamps=list(RUN_STAMPS), seconds=round(time.time() - t0, 1))
 
-def _main(a):
-    if a.list_tests:
-        for m in MODULES:
-            print(f"  {m:8s} {MODULE_DESC[m]}")
-        print("aliases: " + "; ".join(f"{k} = {','.join(v)}" for k, v in ALIASES.items()))
-        print("default: " + ",".join(DEFAULT_MODULES))
-        return
-    if a.list_models:
-        sys.exit(0 if list_models(a.config) else 1)
-    if a.rescan:
-        import rescan
-        sys.exit(rescan.rescan(a.config, dry_run=a.dry_run))
-    if a.dry_run:
-        sys.exit("error: --dry-run only applies to --rescan")
-    if a.selftest_scan:
-        scfg = _load_config(a.config)
-        sys.exit(scan_test.selftest(scfg))
-    if a.selftest_scanplus or a.selftest_scanplus_quick:
-        scfg = _load_config(a.config)
-        sys.exit(scanplus_test.selftest(scfg, nuclei_all=not a.selftest_scanplus_quick))
-    if a.selftest_juiceshop:
-        scfg = _load_config(a.config)
-        sys.exit(juiceshop_test.selftest(scfg))
-    if a.selftest_reasonloop:
-        import reasonloop_test
-        _f = reasonloop_test.selftest()
-        print("FAIL" if _f else "PASS")
-        for _x in _f:
-            print("  FAIL " + _x)
-        sys.exit(1 if _f else 0)
-    if a.demo_viz:
-        rec = recorder.NullRecorder()
-        if not a.no_record:
-            rec = recorder.Recorder(os.path.join(RESULTS, "live", f"{datetime.now():%Y%m%d-%H%M%S}_demo-model_65536.jsonl"))
-        viz.demo(viz.Reporter(viz.Style(viz.color_enabled(a.color))), a.demo_delay, rec=rec)
-        return
-    if a.selftest or a.selftest_hard or a.selftest_sast or a.selftest_viz:
-        nflags = sum(map(bool, (a.selftest_hard, a.selftest_sast, a.selftest_viz)))
-        which = "all" if a.selftest or nflags > 1 else ("hard" if a.selftest_hard else "sast" if a.selftest_sast else "viz")
-        sys.exit(run_selftests(which))
+def _run_setup(a):
     fork = None
     if (a.fork_from, a.fork_rid, a.fork_system_file) != (None, None, None):
         import forkplay
@@ -437,7 +471,7 @@ def _main(a):
                  "e.g. --target http://127.0.0.1:3000)")
     if state.JUICE_TARGET and "juiceshop" not in tests:
         print("warning: --target has no effect because the 'juiceshop' module is not selected (add --tests juiceshop)", flush=True)
-    state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
+    state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty)) if v is not None}
     state.NO_PROFILE = a.no_profile
     state.SEND_REASONING = bool(a.send_reasoning)
     state.FORCE_JSON = bool(a.force_json)
@@ -448,6 +482,9 @@ def _main(a):
     state.RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
         state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
+    return fork, tests, ctx_list
+
+def _load_models(a, fork, tests):
     cfg = _load_config(a.config)
     names = a.models.split(",") if a.models else list(cfg["models"])
     for n in names:
@@ -472,6 +509,9 @@ def _main(a):
             sys.exit("error: " + remote_notice(public, tests) + "  Pass --allow-remote to run it.")
         print(remote_notice(public, tests), flush=True)
     os.makedirs(RESULTS, exist_ok=True)
+    return cfg, names
+
+def _plan(a, cfg, names, tests, ctx_list):
     # Rerun prompt: every question is asked here, before the first model loads, so the run is unattended afterwards.
     rerun = a.rerun or ("ask" if sys.stdin and sys.stdin.isatty() and sys.stdout.isatty() else "always")
     plans = {}
@@ -492,7 +532,10 @@ def _main(a):
         if a.repeat == 1 and not any(run for run, _skip in res):
             print("Nothing to run: every selected module was already run on these configurations "
                   "(--rerun always forces a rerun).", flush=True)
-            return
+            return None
+    return rerun, plans
+
+def _run_all(a, cfg, names, tests, ctx_list, rerun, plans):
     KEYS.source = None
     if not a.no_keys and sys.stdin and sys.stdin.isatty():
         try:
@@ -565,3 +608,15 @@ def _main(a):
         print(f"  cancelled; {len(rows)} row(s) saved" if rows else "  cancelled; nothing to save", flush=True)
         sys.exit(130)
     print("\n" + report_md(rows, cfg["prefill_fractions"]))
+
+def _main(a):
+    for _flags, dests, name, _early in _NONRUN:
+        if any(getattr(a, d) for d in dests):
+            return globals()[name](a)
+    fork, tests, ctx_list = _run_setup(a)
+    cfg, names = _load_models(a, fork, tests)
+    planned = _plan(a, cfg, names, tests, ctx_list)
+    if planned is None:
+        return
+    rerun, plans = planned
+    _run_all(a, cfg, names, tests, ctx_list, rerun, plans)
