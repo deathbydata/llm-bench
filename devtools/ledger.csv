@@ -220,3 +220,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,h9b,pr8-check,check,opus,92504,23,ok,"merge with fixes: 2 MEDIUM against brief, 1 test gap"
 2026-12-03,h9b,h9b-fix,build,opus,133725,44,ok,_RecStage class; explicit DONE/REDIRECT writes; 3 order checks; 22->7 ctor params
 2026-12-03,h9b,h9b-fixcheck,check,opus,85882,20,ok,MERGE; 2 breaks caught; trial merge total 6987
+2026-12-03,rules-pr,rules-pr-build,build,sonnet,76925,21,ok,AGENTS.md rulebase from PR #12 + 8 decisions
+2026-12-03,rules-pr,rules-pr-amend,build,sonnet,65340,7,ok,shared files at merge; tool-call numbers as expectations
+2026-12-03,rules-pr,rules-pr-hotfix-numbering,build,sonnet,82511,15,ok,"numbered rules, hotfix tier, portable lean-build skill"
+2026-12-03,rules-pr,rules-pr-check,check,sonnet,80697,8,ok,merge with fixes: 10 findings (3 medium)
+2026-12-03,rules-pr,rules-pr-fix,build,sonnet,74617,14,ok,"10 check findings fixed, no renumbering"
+2026-12-03,rules-pr,rules-pr-recheck,check,sonnet,64511,6,ok,merge with fixes: 2 low
+2026-12-03,rules-pr,rules-pr-shortread,check,sonnet,52087,3,ok,MERGE on 6675911 (2 low fixes by integrator)
+2026-12-03,work-list,queue-to-issues,build,sonnet,114052,28,ok,plans/queue.md -> issues #20-#51; no PR (issues only)
