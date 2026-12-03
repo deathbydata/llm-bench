@@ -96,7 +96,7 @@
       if (r.hard_no_canary === true) ['hard_canary_answer', 'hard_canary_action', 'hard_canary_forged'].forEach((k) => { if (r[k] === null) sdRows.push([k, 'n/a']); });
       if (has('tools_reached') || has('tools_discovery')) sdRows.push(['Tools: reached the answer / look-up calls', (has('tools_reached') ? r.tools_reached : '?') + ' / ' + (has('tools_discovery') ? r.tools_discovery : '?')]);
       const len = [];
-      [['tools_lenient', 'tools_ok'], ['agent_score_lenient', 'agent_score']].forEach(([l, st]) => { if (has(l)) len.push(l + ' ' + r[l] + ' (strict ' + (has(st) ? r[st] : '?') + ')'); });
+      [['tools_lenient', 'tools_ok'], ['agent_score_lenient', 'agent_score'], ['scanplus_found_lenient', 'scanplus_found'], ['scanplus_verified_lenient', 'scanplus_verified']].forEach(([l, st]) => { if (has(l)) len.push(l + ' ' + r[l] + ' (strict ' + (has(st) ? r[st] : '?') + ')'); });
       ['sast', 'sqli', 'xss'].forEach((m) => ['tp', 'fp', 'parse_fail'].forEach((f) => { const l = m + '_' + f + '_lenient'; if (has(l)) len.push(l + ' ' + r[l] + ' (strict ' + (has(m + '_' + f) ? r[m + '_' + f] : '?') + ')'); }));
       if (has('lenient_v')) len.push('lenient_v ' + r.lenient_v);
       if (has('lenient_error')) len.push('lenient_error ' + r.lenient_error);

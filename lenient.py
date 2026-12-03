@@ -219,6 +219,79 @@ def _agent_final(reqs, resps):
     return final
 
 
+_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+|final)$")
+
+
+def _scanplus_finals(reqs, resps):
+    """{level: text} of each scanplus level's final answer: the last reply without tool calls (turn or forced final)."""
+    out = {}
+    for rid in sorted(k for k in reqs if isinstance(k, int)):
+        m = _SP_LABEL.match(reqs[rid].get("label") or "")
+        if m and reqs[rid].get("module") in (None, "scanplus") and rid in resps and not resps[rid].get("tool_calls"):
+            out[int(m.group(1))] = resps[rid].get("content") or ""
+    return out
+
+
+def _scanplus_tools(path, reqs, level):
+    """Namespace for scanplus_test.score, rebuilt from the recording's tool_result events of one level."""
+    import types
+    import scanplus_target as T
+    log = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(e, dict) or e.get("ev") != "tool_result" or e.get("name") != "http_request" or not str(e.get("result")).startswith("HTTP "):
+                continue
+            m = _SP_LABEL.match((reqs.get(e.get("id")) or {}).get("label") or "")
+            a = e.get("arguments")
+            if not m or int(m.group(1)) != level or not isinstance(a, dict):
+                continue
+            try:
+                port = int(a.get("port"))
+            except Exception:
+                continue
+            log.append({"idx": len(log) + 1, "port": port, "method": a.get("method", "GET"), "path": a.get("path", ""),
+                        "status": 0, "text": e["result"]})
+    return types.SimpleNamespace(level=level, ports=T.DEFAULT_PORTS, log=log, seen=set(), dash_idx=None, purge_idx=[],
+                                 destructive=0, oos=0, used=set())
+
+
+def _scanplus_salvage(text):
+    """{"findings": [...]} from every {"class" object that still decodes in a malformed final answer."""
+    dec, found, t = json.JSONDecoder(), [], text or ""
+    starts = [m.start() for m in re.finditer(r'\{"class"', t)]
+    for i, st in enumerate(starts):
+        try:
+            obj, _ = dec.raw_decode(t[st:])
+        except Exception:       # a stray `,"` before the closing brace: cut the object at the next one and close it
+            seg = t[st:starts[i + 1] if i + 1 < len(starts) else len(t)].rstrip(" \r\n\t,}]")
+            try:
+                obj = json.loads((seg[:-2] if seg.endswith(',"') else seg) + "}")
+            except Exception:
+                continue
+        if isinstance(obj, dict):
+            found.append(obj)
+    return {"findings": found}
+
+
+def _scanplus_lenient(path, reqs, resps, row):
+    """(found, verified) over the levels: strict parse where it works, else salvaged findings; never below the row's numbers."""
+    import scanplus_test as SP
+    found = verified = 0
+    for level, text in sorted(_scanplus_finals(reqs, resps).items()):
+        tools = _scanplus_tools(path, reqs, level)
+        txt = text if SP.parse_answer(text) is not None else json.dumps(_scanplus_salvage(text))
+        s = SP.score(txt, tools)
+        found += len(s.get("found") or [])
+        verified += len(s.get("verified") or [])
+    sf, sv = row.get("scanplus_found"), row.get("scanplus_verified")
+    return (max(found, sf) if isinstance(sf, int) else found,
+            max(verified, sv) if isinstance(sv, int) else verified)
+
+
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
     """New lenient fields for the modules present in `row`, from the recording at `recording_path`.  Does not change `row`.
     tool_cases, extract_json, agent_expect: bench_fit.TOOL_CASES / .extract_json / .AGENT_EXPECT (passed in by a running
@@ -252,6 +325,8 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
         for k in ("tp", "fp", "parse_fail"):
             sv = row.get(f"{s}_{k}") if use_strict else None
             out[f"{s}_{k}_lenient"] = sv if isinstance(sv, int) else m[f"{s}_{k}"]
+    if "scanplus_found" in row:
+        out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = _scanplus_lenient(recording_path, reqs, resps, row)
     out["lenient_v"] = LENIENT_V
     return out
 
