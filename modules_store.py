@@ -60,10 +60,11 @@ class ModuleStore:
         self._check_name(name)
         root = os.path.realpath(self.folder)
         path = os.path.abspath(os.path.join(self.folder, name))
-        if not _inside(root if os.path.isdir(root) else os.path.realpath(os.path.dirname(path)), path):
-            raise ModuleError(400, "name escapes the store")
+        # A symlink is refused before realpath: realpath follows it, so an outside target looks like an escape.
         if os.path.lexists(path) and os.path.islink(path):
             raise ModuleError(409, "the package path is a symlink")
+        if not _inside(root if os.path.isdir(root) else os.path.realpath(os.path.dirname(path)), path):
+            raise ModuleError(400, "name escapes the store")
         return path
 
     def _read(self, path):
