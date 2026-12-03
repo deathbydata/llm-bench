@@ -285,10 +285,10 @@ def build_parser():
     ap.add_argument("--repeat-penalty", type=float, default=None,
                     help="repeat_penalty sent with every request (default: model profile, else not sent)")
     ap.add_argument("--presence-penalty", type=float, default=None,
-                    help="presence_penalty sent with every request (default: model profile, else not sent). Use 0 to 2: "
+                    help="presence_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
                          "the profile accepts only that range on purpose, since negative values reward repetition")
     ap.add_argument("--frequency-penalty", type=float, default=None,
-                    help="frequency_penalty sent with every request (default: model profile, else not sent). Use 0 to 2: "
+                    help="frequency_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
                          "the profile accepts only that range on purpose, since negative values reward repetition")
     ap.add_argument("--fork-from", default=None, metavar="ID",
                     help="fork a run from its recording <results>/live/<ID>.jsonl (with --fork-rid and --fork-system-file)")

@@ -261,6 +261,13 @@ def selftest():
         chk(code == 0 and [x["status"] for x in evs if x["ev"] == "trial_end"][2] == "failed" and env["running"].returncode == 0, "an exception inside a test is a failed trial")
         chk(json.dumps(cfg) == text0, "the config object is never modified")
         chk(sorted(os.listdir(bf.RESULTS)) == ["tune"], "still nothing outside results/tune")
+        cfg["models"]["pen"] = {"path": cfg["models"]["m"]["path"], "ctx": [4096], "sampling": {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.5}}
+        try:
+            code, evs, lines = run(lambda s: (8, 7, 4, 3), model_name="pen", params=["prefix"])
+        finally:
+            del cfg["models"]["pen"]
+        chk(code == 0 and end(evs)["recommended_sampling"] == {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.5},
+            f"recommended_sampling keeps the profile's presence/frequency penalty (the Apply button saves it whole): {end(evs)['recommended_sampling']}")
         rpath = os.path.join(d, "remote.json")
         with open(rpath, "w", encoding="utf-8") as f:
             json.dump({"models": {"hosted": {"endpoint": "http://example.invalid/v1", "api_model": "x", "ctx": [4096]}}}, f)
