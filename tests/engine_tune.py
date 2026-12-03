@@ -35,6 +35,11 @@ def selftest():
         text0 = json.dumps(cfg)
         c = tn.cases()
         chk((c["tools"], c["sqli"], c["sqli_files"], c["agent"]) == (10, 13, 12, 4), f"case counts read from the test definitions: {c}")
+        tn.activate({"prefix": False, "temperature": 0.1, "top_p": None, "repeat_penalty": 1.05},
+                    {"sampling": {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.0, "top_p": 0.9}})
+        chk(state.SAMPLING_EXTRA == {"top_k": 20, "repeat_penalty": 1.05, "presence_penalty": 1.5, "frequency_penalty": 0.0},
+            f"activate keeps the profile's presence/frequency penalty as they are: {state.SAMPLING_EXTRA}")
+        state.restore(saved_state)
         chk(tn.budget_of(["--reasoning-budget", "0", "-b", "1"]) == "0" and tn.budget_of(["-b", "1"]) is None and tn.budget_of([]) is None, "budget_of")
         chk(tn.with_budget(["--x", "1", "--reasoning-budget", "1024"], "0") == ["--x", "1", "--reasoning-budget", "0"]
             and tn.with_budget(["-b", "1"], "4096") == ["-b", "1", "--reasoning-budget", "4096"] and tn.with_budget(["-b", "1"], None) == ["-b", "1"], "with_budget swaps or appends")

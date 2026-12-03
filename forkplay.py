@@ -392,6 +392,8 @@ class Fork:
     def check_profile(self, eff, prefix, used):
         """Error text when the fork's sampling / system prefix / profile differ from the parent's run_start, else ''."""
         rs = self.plan.run_start
+        if isinstance(rs.get("sampling"), dict) and isinstance(eff, dict):     # a key the parent's run predates was not sent there: None
+            rs = dict(rs, sampling=dict({k: None for k in eff if k not in rs["sampling"]}, **rs["sampling"]))
         got = {"sampling": eff, "system_prefix": prefix, "profile": used}
         bad = [k for k in got if k in rs and rs[k] != got[k]]
         return "" if not bad else ("the fork's " + ", ".join(f"{k} {got[k]!r}" for k in bad) + " differ from the parent's " +

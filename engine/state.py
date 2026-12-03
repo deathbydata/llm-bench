@@ -81,7 +81,7 @@ class State:
         self.CLI_SAMPLING = {}        # values given as flags (--temp, --top-p, --top-k, --min-p, --repeat-penalty); they beat the profile
         self.NO_PROFILE = False       # --no-profile: ignore the model entry's "sampling" and "system_prefix"
         self.TEMP_SET = True          # activate_profile(): the temperature was set (--temp, or the entry's "sampling" unless --no-profile); False = a remote endpoint is sent none
-        self.SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty; http() adds them to chat requests (empty = unsent)
+        self.SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty/presence_penalty/frequency_penalty; http() adds them to chat requests (empty = unsent)
         self.SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
         self.SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
         self.FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)

@@ -201,9 +201,9 @@ def measure_once(seed):
 
 
 def activate(setting, mcfg):
-    """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p are kept as they are)."""
+    """Make a setting the one bench_fit's chat() sends (the profile's top_k / min_p / presence / frequency penalty are kept as they are)."""
     prof = request.check_sampling(mcfg.get("sampling") or {})
-    extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in ("top_k", "min_p")}
+    extra = {k: (int(v) if k == "top_k" else float(v)) for k, v in prof.items() if k in ("top_k", "min_p", "presence_penalty", "frequency_penalty")}
     for k in ("top_p", "repeat_penalty"):
         if setting[k] is not None:
             extra[k] = setting[k]

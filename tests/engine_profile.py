@@ -31,10 +31,10 @@ def selftest_profile():
                           "prof": {"path": os.path.join(d, "m.gguf"), "args": ["--x", "1"], "ctx": [4096],
                                    "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20.0}, "system_prefix": "You are Q."}}}
         plain, prof = cfg["models"]["plain"], cfg["models"]["prof"]
-        def old_fp(mc, temperature, seed):      # the fingerprint exactly as it was computed before profiles existed
+        def old_fp(mc, temperature, seed, **more):      # the fingerprint exactly as it was computed before profiles existed (more: keys added after it)
             return bf._fp({"model": bf._file_sig(mc["path"]), "mmproj": bf._file_sig(mc.get("mmproj")), "args": bf.server_args(cfg, mc, 4096),
                         "server": (bf._file_sig(cfg.get("llama_server")) or [None])[1:], "temperature": float(temperature),
-                        "seed": seed if temperature > 0 else None})
+                        "seed": seed if temperature > 0 else None, **more})
         # fingerprint
         chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "no profile, no flags: config_fp identical to the earlier formula")
         state.CLI_SAMPLING = {"temperature": 0.6}
@@ -44,9 +44,10 @@ def selftest_profile():
         fp_prof = bf.config_fp(cfg, prof, 4096)
         chk(fp_prof not in (old_fp(prof, 0.7, 42), old_fp(plain, 0.0, 42)), "profile changes config_fp")
         eff, prefix, used = bf.profile_of(prof)
-        chk(eff == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": None} and isinstance(eff["top_k"], int)
-            and prefix == "You are Q." and used, f"profile_of: profile values, others unset: {eff}")
-        chk(bf.profile_of(plain) == ({"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None}, "", False),
+        chk(eff == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": None, "presence_penalty": None, "frequency_penalty": None}
+            and isinstance(eff["top_k"], int) and prefix == "You are Q." and used, f"profile_of: profile values, others unset: {eff}")
+        chk(bf.profile_of(plain) == ({"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None,
+                                      "presence_penalty": None, "frequency_penalty": None}, "", False),
             "profile_of: defaults without a profile")
         chk(bf.config_fp(cfg, dict(prof, system_prefix="You are R."), 4096) != fp_prof, "prefix text is part of config_fp")
         chk(bf.config_fp(cfg, dict(prof, sampling={"temperature": 0.7, "top_p": 0.9, "top_k": 20}), 4096) != fp_prof, "sampling value is part of config_fp")
@@ -57,7 +58,16 @@ def selftest_profile():
         state.NO_PROFILE = False
         # validation
         chk(bf.check_sampling({"top_k": 40.0, "temperature": 1, "min_p": None}) == {"temperature": 1, "top_k": 40}, "check_sampling: order, nulls dropped, top_k int")
+        # presence_penalty / frequency_penalty (S1): appended after repeat_penalty, range 0..2, 0.0 kept (off, but set)
+        chk(bf.SAMPLING_KEYS == ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty")
+            and bf.SAMPLING_RANGE["presence_penalty"] == bf.SAMPLING_RANGE["frequency_penalty"] == (0, 2), f"SAMPLING_KEYS order and ranges: {bf.SAMPLING_KEYS}")
+        got = bf.check_sampling({"frequency_penalty": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.1})
+        chk(got == {"repeat_penalty": 1.1, "presence_penalty": 1.5, "frequency_penalty": 0.0}
+            and list(got) == ["repeat_penalty", "presence_penalty", "frequency_penalty"], f"check_sampling accepts presence/frequency, in key order: {got}")
+        chk(bf.check_sampling({"presence_penalty": 0, "frequency_penalty": 2}) == {"presence_penalty": 0, "frequency_penalty": 2}, "check_sampling: 0 and 2 are inside the range")
         for bad in ({"temp": 1}, {"temperature": 2.1}, {"top_p": -0.1}, {"top_k": 1.5}, {"top_k": 1001}, {"min_p": 1.5}, {"repeat_penalty": 3.5},
+                    {"presence_penalty": 2.1}, {"presence_penalty": -0.5}, {"frequency_penalty": 2.5}, {"frequency_penalty": -0.1},
+                    {"frequency_penalty": "0.5"}, {"presence_penalty": True}, {"presence_pen": 1},
                     {"top_p": "0.9"}, {"top_p": True}, {"top_p": float("nan")}, [0.9]):
             try:
                 bf.check_sampling(bad); chk(False, f"check_sampling must reject {bad}")
@@ -95,27 +105,71 @@ def selftest_profile():
         chk(sent[-1][1]["messages"] == [{"role": "system", "content": "You are Q."}, {"role": "user", "content": "hi"}], "no system message: one is inserted")
         bf.http("POST", "/tokenize", {"content": "x"})
         chk(sent[-1] == ("/tokenize", {"content": "x"}), "sampling values are added to chat requests only")
+        # presence_penalty / frequency_penalty (S1): chat body and config_fp only when set; 0.0 set = sent and hashed
+        pp = dict(plain, sampling={"presence_penalty": 1.5, "frequency_penalty": 0.0})
+        bf.activate_profile(pp)
+        bf.chat(msgs, 50)
+        b = sent[-1][1]
+        chk(b.get("presence_penalty") == 1.5 and b.get("frequency_penalty") == 0.0 and set(b) == set(want) | {"presence_penalty", "frequency_penalty"}
+            and state.SAMPLING_EXTRA == {"presence_penalty": 1.5, "frequency_penalty": 0.0}, f"profile presence/frequency reach the chat body: {sorted(b)}")
+        chk(bf.config_fp(cfg, pp, 4096) == old_fp(plain, 0.0, 42, sampling={"presence_penalty": 1.5, "frequency_penalty": 0.0}),
+            "presence/frequency appear under config_fp sampling, like repeat_penalty")
+        chk(bf.config_fp(cfg, dict(plain, sampling={"frequency_penalty": 0.0}), 4096) == old_fp(plain, 0.0, 42, sampling={"frequency_penalty": 0.0})
+            != old_fp(plain, 0.0, 42), "frequency_penalty 0.0 set explicitly is hashed")
+        chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "a plain entry without them keeps the earlier config_fp")
+        state.CLI_SAMPLING = {"presence_penalty": 0.5}
+        e2 = bf.profile_of(pp)[0]
+        chk((e2["presence_penalty"], e2["frequency_penalty"]) == (0.5, 0.0), f"--presence-penalty beats the profile, per value: {e2}")
+        chk(bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42, sampling={"presence_penalty": 0.5}) and bf.profile_of(plain)[2] is False,
+            "--presence-penalty alone: in config_fp, profile stays False")
+        state.CLI_SAMPLING, state.NO_PROFILE = {}, True
+        chk(bf.profile_of(pp)[0]["presence_penalty"] is None and bf.config_fp(cfg, pp, 4096) == old_fp(plain, 0.0, 42), "--no-profile drops them")
+        state.NO_PROFILE = False
+        import engine.cli as cli
+        pa, p0 = cli.build_parser().parse_args(["--presence-penalty", "1.5", "--frequency-penalty", "0"]), cli.build_parser().parse_args([])
+        chk((pa.presence_penalty, pa.frequency_penalty, p0.presence_penalty, p0.frequency_penalty) == (1.5, 0.0, None, None),
+            "--presence-penalty / --frequency-penalty parse as floats, default None")
+        chk("zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty))" in inspect.getsource(cli._main),
+            "CLI_SAMPLING maps the flags in SAMPLING_KEYS order")
         src = inspect.getsource(bf.chat)
         chk(src.startswith("def chat(messages, max_tokens, tools=None, cache_prompt=False):\n    body = {") and "with_prefix" not in src,
             "module fingerprints still hash the original chat() source")
         # row and run_start (the model file is absent, so run_one stops before any server start)
         bf.RESULTS, state.RECORD, state.REC = d, True, recorder.NullRecorder()
-        state.CLI_SAMPLING = {"repeat_penalty": 1.1}
+        state.CLI_SAMPLING = {"repeat_penalty": 1.1, "frequency_penalty": 0.0}
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "prof", prof, 4096, "20260101-000000", ["gen"], 1)
         chk(row["error"] == "model file missing" and (row["temperature"], row["top_p"], row["top_k"], row["min_p"], row["repeat_penalty"]) == (0.7, 0.8, 20, None, 1.1)
-            and row["profile"] is True and row["system_prefix"] == "You are Q." and row["system_prefix_fp"] == bf._fp("You are Q.")
+            and (row["presence_penalty"], row["frequency_penalty"]) == (None, 0.0) and row["profile"] is True and row["system_prefix"] == "You are Q." and row["system_prefix_fp"] == bf._fp("You are Q.")
             and row["config_fp"] == bf.config_fp(cfg, prof, 4096), f"row carries the effective sampling values, profile and prefix: {row}")
         ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
-        chk(ev["ev"] == "run_start" and ev["sampling"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1}
+        chk(ev["ev"] == "run_start" and ev["sampling"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": None, "repeat_penalty": 1.1,
+                                                            "presence_penalty": None, "frequency_penalty": 0.0}
             and ev["system_prefix"] == "You are Q." and ev["profile"] is True and ev["temperature"] == 0.7, f"run_start carries them too: {ev}")
         state.CLI_SAMPLING = {}
         with contextlib.redirect_stdout(io.StringIO()):
             row = bf.run_one(cfg, "plain", plain, 4096, "20260101-000001", ["gen"], 1)
         chk((row["temperature"], row["top_p"], row["profile"], row["system_prefix"], row["system_prefix_fp"]) == (0.0, None, False, "", "")
             and row["config_fp"] == old_fp(plain, 0.0, 42) and state.SAMPLING_EXTRA == {} and state.SYSTEM_PREFIX == "", "unprofiled row: defaults, earlier fingerprint")
+        chk(row["presence_penalty"] is None and row["frequency_penalty"] is None, "unprofiled row: presence/frequency None (not sent)")
         chk(set(bf.SAMPLING_KEYS[1:]) | {"profile", "system_prefix_fp"} <= set(bf.HIST_COLS), "history.csv has the new columns")
+        i = bf.HIST_COLS.index("repeat_penalty")
+        chk(bf.HIST_COLS[i:i + 3] == ["repeat_penalty", "presence_penalty", "frequency_penalty"], "history.csv: presence/frequency columns follow repeat_penalty")
+        hd = os.path.join(d, "hist")
+        os.makedirs(hd)
+        oldcols = [c for c in bf.HIST_COLS if c not in ("presence_penalty", "frequency_penalty")]
+        with open(os.path.join(hd, "history.csv"), "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(oldcols)
+            w.writerow([f"v{j}" for j in range(len(oldcols))])
+        bf.append_history({"model": "new", "repeat_penalty": 1.1, "presence_penalty": None, "frequency_penalty": None}, hd)
+        with open(os.path.join(hd, "history.csv"), newline="", encoding="utf-8") as f:
+            hdr, *hrows = list(csv.reader(f))
+        r0, r1 = (dict(zip(hdr, r)) for r in hrows) if len(hrows) == 2 else ({}, {})
+        chk(hdr == bf.HIST_COLS and len(hrows) == 2 and all(r0.get(c) == f"v{j}" for j, c in enumerate(oldcols))
+            and r0["presence_penalty"] == r0["frequency_penalty"] == "" and (r1["model"], r1["repeat_penalty"]) == ("new", "1.1")
+            and r1["presence_penalty"] == r1["frequency_penalty"] == "", f"old history.csv migrated by name: new columns added, old values kept, unset = blank: {hdr[:3]}")
         lines = []
         cpath = os.path.join(d, "cfg.json")
         with open(cpath, "w", encoding="utf-8") as f:
@@ -179,7 +233,7 @@ def selftest_remote():
         chk(seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
             and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
         # remote target
-        state.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+        state.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1, "presence_penalty": 0.5, "frequency_penalty": 0.0}
         bf.set_remote({"endpoint": f"http://127.0.0.1:{port}/api/v9/", "api_model": "m-test", "api_key_env": env,
                     "max_tokens_field": "max_completion_tokens", "drop_fields": ["seed"]})
         os.environ[env] = key
@@ -192,6 +246,8 @@ def selftest_remote():
         chk(b.get("model") == "m-test", f"remote: body model = api_model: {b.get('model')!r}")
         chk(not ({"cache_prompt", "top_k", "min_p", "repeat_penalty", "seed"} & set(b)) and b.get("top_p") == 0.9,
             f"remote: llama-only fields and drop_fields removed: {sorted(b)}")
+        chk(b.get("presence_penalty") == 0.5 and b.get("frequency_penalty") == 0.0 and not {"presence_penalty", "frequency_penalty"} & set(bf.REMOTE_DROP),
+            f"remote: presence/frequency (OpenAI fields) are sent: {sorted(b)}")
         chk(b.get("max_completion_tokens") == 50 and "max_tokens" not in b, f"remote: max_tokens renamed: {sorted(b)}")
         chk(resp == ok, "remote: reply returned")
         # 429 then 200

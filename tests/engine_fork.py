@@ -7,7 +7,7 @@ import recorder
 import scenario_hard
 import sys
 import time
-from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save, split_import
+from _engine_helpers import old_tree, _overlay_deliberate, _pf_strip, _rbudget_restore, _rbudget_save, split_import
 
 _FORK_NORMAL_SCRIPT = r'''
 import contextlib, io, json, os, sys
@@ -413,7 +413,7 @@ def selftest_fork():
             for i, src_dir in enumerate((b2, bf.HERE)):
                 t = os.path.join(d, f"s{i}")
                 p = subprocess.run([sys.executable, "-c", _FORK_SETTINGS_SCRIPT, src_dir, t], capture_output=True, text=True, encoding="utf-8", timeout=300)
-                outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+                outs.append(_pf_strip(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
             s0, s1 = outs
             rs0, rs1 = dict(s0.get("run_start") or {}), dict(s1.get("run_start") or {})
             st1 = rs1.pop("settings", None)
