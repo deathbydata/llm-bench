@@ -253,3 +253,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,s1,S1b,build,opus,0,0,ok,cost not reported; rebase onto develop with the scenario layout
 2026-12-04,s1,S1-recheck,check,opus,67292,16,ok,GO on the develop merge
 2026-12-04,gptoss-scanplus,pr60-postcheck,check,opus,77549,21,ok,CLEAR GO; 2 low -> #62
+2026-12-04,h12,H12p,build,grok,0,0,ok,ids+patched in four small engine self-tests; CLEAR GO re-check
+2026-12-04,h12,H12p-recheck,check,grok,0,0,ok,CLEAR GO after patched() fix @2f1c64d

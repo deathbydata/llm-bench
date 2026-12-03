@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Self-tests: stable `chk` ids and `patched()` in `engine_{rescan,recorder,lenient,forkplay}` (H12p); check counts unchanged.
 - Live monitor: the Duplicate control is now a green RELAUNCH pill (same style as the ENDED tag on the control strip).
 - `--ctx` values that are not integers, and a config file that is not valid JSON, exit with a one-line error instead of a traceback. Config reads close the file; a missing file still loads as `{}` for the self-test flags.
 - A cancelled queue item now says who cancelled it: the error text ends with the action (Queue page cancel, Stop button or dashboard shutdown), the client (`browser` or the User-Agent's first token, plus the address when not local) and, if given, `user` or `agent`; `qctl.py cancel [--by agent|user]` cancels the running item.
