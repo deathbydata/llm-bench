@@ -58,67 +58,7 @@
     "runs": 1
    },
    "engine_empty_retry.py:selftest_empty_retry": {
-    "checks": 0,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_base": {
-    "checks": 5,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_budget": {
-    "checks": 2,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_force": {
-    "checks": 1,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_fork": {
-    "checks": 1,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_never": {
-    "checks": 23,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_reasoning": {
-    "checks": 1,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_record": {
-    "checks": 12,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_row": {
-    "checks": 2,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_settings": {
-    "checks": 10,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_stop": {
-    "checks": 5,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_then": {
-    "checks": 4,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_three": {
-    "checks": 1,
+    "checks": 67,
     "failed": 0,
     "runs": 1
    },
