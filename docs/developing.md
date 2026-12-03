@@ -1,8 +1,8 @@
 # Developing
 
-This guide is for people who change llm-bench itself, not for people who only run it. The rules for agents and humans alike are in `AGENTS.md` (`CLAUDE.md` imports it).
+This guide is for people who change llm-bench itself, not for people who only run it. The rules for agents and humans alike are in `AGENTS.md` (the primary rulebase; `CLAUDE.md` only imports it for Claude Code).
 
-The build process is in `AGENTS.md` and `.claude/skills/lean-build/SKILL.md`. `devtools/select_tests.py <changed files>` picks the self-tests, `devtools/ledger.py` records build cost, and `devtools/uitest/` holds headless-Edge page tests.
+The build process is in `AGENTS.md` (lean-build settings in section 10) and `.claude/skills/lean-build/SKILL.md`. `devtools/select_tests.py <changed files>` picks the self-tests, `devtools/ledger.py` records build cost, and `devtools/uitest/` holds headless-Edge page tests.
 
 Branches: `main` is released, `develop` is integration, `unit/<name>` (or `cursor/<name>` for Cursor cloud units) holds one unit. Changes are listed in `CHANGELOG.md` and the version is in `VERSION`.
 
