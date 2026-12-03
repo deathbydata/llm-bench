@@ -228,3 +228,8 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,rules-pr,rules-pr-recheck,check,sonnet,64511,6,ok,merge with fixes: 2 low
 2026-12-03,rules-pr,rules-pr-shortread,check,sonnet,52087,3,ok,MERGE on 6675911 (2 low fixes by integrator)
 2026-12-03,work-list,queue-to-issues,build,sonnet,114052,28,ok,plans/queue.md -> issues #20-#51; no PR (issues only)
+2026-12-03,playbook-v1,playbook-build,build,sonnet,113560,27,ok,agentic-dev-playbook repo + install.ps1 + llm-bench PR #55
+2026-12-03,playbook-v1,playbook-check,check,sonnet,76315,11,ok,"merge with fixes: 1 HIGH (install marker safety), 1 MEDIUM, 1 LOW"
+2026-12-03,playbook-v1,playbook-fix,build,sonnet,62435,13,ok,"marker safety, Integrator role, generic example path"
+2026-12-03,playbook-v1,playbook-recheck,check,sonnet,51074,3,ok,MERGE on 71db672
+2026-12-03,playbook-v1,pr55-shortread,check,sonnet,43959,3,ok,MERGE on c26cced
