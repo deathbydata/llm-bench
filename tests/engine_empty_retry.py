@@ -83,7 +83,7 @@ def fixture():
                                 reply=reply, ask=ask, same=same)
     saved_rb = _rbudget_save()
     try:
-        with _engine.patched(state, EMPTY_RETRIES=bf.EMPTY_RETRIES_DEFAULT, CONTINUE=True,
+        with _engine.patched(state, EMPTY_RETRIES=bf.EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED=False, CONTINUE=True,
                              CONTINUE_MAX=bf.CONTINUE_MAX_DEFAULT, FINAL_REASK=1, TUNE_RUN=False, REMOTE=None,
                              FORCE_JSON=False, SAMPLING_EXTRA={"top_p": 0.9}, SYSTEM_PREFIX="", TEMPERATURE=0.0,
                              FORK=None, RBUDGET_ADD=None, RBUDGET_CTX=None, REC=recorder.NullRecorder()):
@@ -294,9 +294,10 @@ def _unseeded(b):
 
 
 def selftest_empty_retry_seed():
-    """Issue #58: with an integer seed in the body, retry i sends seed + i on a shallow copy (the test's body and messages
-    untouched); without one, or with a bool, every retry is the same body; an End test stops the retries; chat()'s own
-    seed with a system prefix and --send-reasoning: only the seed differs."""
+    """Issue #58: off (settings.json empty_retry_reseed, the default) every retry is the same body, seed or not.  On: with an
+    integer seed in the body, retry i sends seed + i on a shallow copy (the test's body and messages untouched), wrapped
+    to stay in 0..2^32-2; without one, with a bool, -1 (random) or 2^32-1, every retry is the same body; an End test stops
+    the retries; chat()'s own seed with a system prefix and --send-reasoning: only the seed differs."""
     fails = []
     def chk(a, b, c=None):
         _nchecks[0] += 1
@@ -304,6 +305,10 @@ def selftest_empty_retry_seed():
     try:
         with fixture() as fx:
             state.SAMPLING_EXTRA = {}       # http() passes the body itself on: _empty_retry must not change it
+            r, m = fx.ask(["", "", ("", "tool_calls", fx.CALLS)], seed=42)
+            chk("empty_retry.seed.off", len(fx.sent) == 3 and fx.same() and fx.sent[0]["seed"] == 42 and m.get("tool_calls") == fx.CALLS,
+                f"off (the default): every retry the same body, seed 42 each time: {[b.get('seed') for b in fx.sent]}")
+            state.EMPTY_RETRY_RESEED = True
             msgs = json.loads(json.dumps(fx.MSGS))
             body = {"messages": msgs, "max_tokens": 100, "tools": fx.TOOLS, "seed": 42}
             snap = json.dumps(body, sort_keys=True)
@@ -318,6 +323,13 @@ def selftest_empty_retry_seed():
             chk("empty_retry.seed.none", len(fx.sent) == 3 and fx.same() and "seed" not in fx.sent[0], "no seed: every retry the same body")
             r, m = fx.ask(["", ("", "tool_calls", fx.CALLS)], seed=True)
             chk("empty_retry.seed.bool", len(fx.sent) == 2 and fx.same() and fx.sent[1]["seed"] is True, "a bool seed is not varied")
+            r, m = fx.ask(["", "", ("", "tool_calls", fx.CALLS)], seed=-1)
+            chk("empty_retry.seed.negative", len(fx.sent) == 3 and fx.same() and fx.sent[2]["seed"] == -1, "-1 (random) is not varied")
+            r, m = fx.ask(["", "", ("", "tool_calls", fx.CALLS)], seed=2 ** 32 - 3)
+            chk("empty_retry.seed.wrap", [b.get("seed") for b in fx.sent] == [2 ** 32 - 3, 2 ** 32 - 2, 0],
+                f"seed + i wraps modulo 2^32-1, so it stays in 0..2^32-2: {[b.get('seed') for b in fx.sent]}")
+            r, m = fx.ask(["", ("", "tool_calls", fx.CALLS)], seed=2 ** 32 - 1)
+            chk("empty_retry.seed.random", len(fx.sent) == 2 and fx.same(), "2^32-1 (llama.cpp's random seed) is not varied")
             r, m = fx.ask(["", "never"], seed=7, response_format={"type": "json_object"})
             chk("empty_retry.seed.format", len(fx.sent) == 1, "--force-json (response_format): not retried, seed or not")
             fx.hook.update(at=2, fn=lambda: bf.SIG["end"].__setitem__("hard", 1))
@@ -388,6 +400,42 @@ def selftest_empty_retry_settings():
                 fps[v] = [bf.config_fp(cfg, e, 4096) for e in ents]
             state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
             chk("empty_retry.settings.fp", fps[2] == fps[1] == fps[5] and fps[0][0] != fps[2][0] and fps[0][1] != fps[2][1], "config_fp: a key only with empty_retries 0")
+            # empty_retry_reseed: settings.json (default off), empty_setup (a fork's recorded value beats it), run_settings, config_fp
+            def rload(text):
+                with open(sp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    got = bf.load_settings(sp)["empty_retry_reseed"]
+                return got, [x for x in out.getvalue().splitlines() if x.strip()]
+            chk("empty_retry.reseed.load", rload("{}") == (False, []) and rload('{"empty_retry_reseed": true}') == (True, []) and rload('{"empty_retry_reseed": false}') == (False, [])
+                and bf.load_settings(os.path.join(fx.d, "none.json"))["empty_retry_reseed"] is False is bf.EMPTY_RETRY_RESEED_DEFAULT is state.EMPTY_RETRY_RESEED,
+                "settings.json empty_retry_reseed: default off, true and false valid")
+            bads = [rload(t) for t in ('{"empty_retry_reseed": 1}', '{"empty_retry_reseed": "true"}', '{"empty_retry_reseed": null}')]
+            chk("empty_retry.reseed.bad", all(g is False and len(ls) == 1 and "empty_retry_reseed" in ls[0] for g, ls in bads), f"bad values: off, one warning: {bads}")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write('{"empty_retry_reseed": true}')
+            g = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                for par in (None, {}, {"empty_retry_reseed": False}, {"empty_retry_reseed": 1}, {"empty_retries": 0}):
+                    bf.empty_setup(sp, parent=par)
+                    g.append((state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES))
+                bf.empty_setup(os.path.join(fx.d, "none.json"), parent={"empty_retry_reseed": True})
+                g.append((state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES))
+            chk("empty_retry.reseed.setup", g == [(True, 2), (True, 2), (False, 2), (True, 2), (True, 0), (True, 2)],
+                f"empty_setup: settings.json's reseed; a fork parent's recorded value beats it, a bad one is ignored: {g}")
+            st = []
+            for v in (False, True):
+                state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = bf.EMPTY_RETRIES_DEFAULT, v
+                st.append(bf.run_settings(False, 1).get("empty_retry_reseed", "absent"))
+            chk("empty_retry.reseed.run", st == ["absent", True], f"run_settings: empty_retry_reseed only when on: {st}")
+            rf = {}
+            for rv, ev in ((False, 2), (True, 2), (True, 0), (False, 0)):
+                state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = rv, ev
+                rf[(rv, ev)] = [bf.config_fp(cfg, e, 4096) for e in ents]
+            state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = False, bf.EMPTY_RETRIES_DEFAULT
+            chk("empty_retry.reseed.fp", rf[(False, 2)] == fps[2] and rf[(True, 2)][0] != fps[2][0] and rf[(True, 2)][1] != fps[2][1]
+                and rf[(True, 0)] == rf[(False, 0)] == fps[0], "config_fp: unchanged off; a key on; with no retries it hashes as off")
     except Exception as e:
         _raised(fails, e)
     return fails
@@ -406,9 +454,13 @@ def selftest_empty_retry_fork():
             fa, fb = bf.build_parser().parse_args([]), bf.build_parser().parse_args([])
             forkplay.take_settings(fa, {"seed_offset": 0, "repeat": 1}, "hard", dflt)
             forkplay.take_settings(fb, {"empty_retries": 0}, "scan", dflt)
+            fc = bf.build_parser().parse_args([])
+            forkplay.take_settings(fc, {"empty_retry_reseed": True, "seed_offset": 0, "repeat": 1}, "hard", dflt)
             chk("empty_retry.fork.parent", getattr(fa, "fork_empty", None) is None and fb.fork_empty == {"empty_retries": 0} and "empty_retries" in forkplay.SETTINGS
-                and forkplay.EMPTY_DEFAULTS == {"empty_retries": bf.EMPTY_RETRIES_DEFAULT} and "fork_after_empty_retry" in forkplay.CAPS,
+                and forkplay.EMPTY_DEFAULTS == {"empty_retries": bf.EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": False} and "fork_after_empty_retry" in forkplay.CAPS,
                 f"fork: the parent's empty_retries taken when recorded; absent = settings.json: {vars(fb).get('fork_empty')}")
+            chk("empty_retry.fork.reseed", fc.fork_empty == {"empty_retry_reseed": True} and "empty_retry_reseed" in forkplay.SETTINGS,
+                f"fork: the parent's recorded empty_retry_reseed is taken: {vars(fc).get('fork_empty')}")
     except Exception as e:
         _raised(fails, e)
     return fails
@@ -455,6 +507,8 @@ def selftest_empty_retry_record():
             try:
                 # 10) a recording: each retry its own request '<label> empty retry <n>' (nothing new recorded), an empty_retry event before
                 #     each, the counter not advanced, every reply recorded once, the reply returned under the last retry, then continuation
+                #     (empty_retry_reseed on: each event carries its retry's seed)
+                state.EMPTY_RETRY_RESEED = True
                 state.REC = recorder.Recorder(os.path.join(fx.d, "live", "r1.jsonl"))
                 rec = state.REC
                 bf._hold_start(os.path.join(fx.d, "live", "r1.hold"))
@@ -554,8 +608,9 @@ def selftest_empty_retry_force():
                 chk("empty_retry.force.during", len(fx.sent) == 2 and status.get("agent") == "force-ended by user" and row.get("agent_force_ended") is True
                     and [e["ev"] for e in evs if e["ev"] in ("request", "response", "force_end", "empty_retry")] == ["request", "response", "empty_retry", "request", "force_end"]
                     and not bf.EMPTY_REDIRECT and not bf.FINAL_REASK_DONE, f"Force end during a retry: the module force-ended: {status} {[e['ev'] for e in evs]}")
-                chk("empty_retry.force.seed", len(fx.sent) == 2 and fx.sent[1]["seed"] == fx.sent[0]["seed"] + 1
-                    and [e.get("seed") for e in evs if e["ev"] == "empty_retry"] == [fx.sent[1]["seed"]], "Force end during a retry: the retry carried the varied seed")
+                chk("empty_retry.force.seed", len(fx.sent) == 2 and isinstance(fx.sent[0].get("seed"), int) and fx.sent[1] == fx.sent[0]
+                    and all("seed" not in e for e in evs if e["ev"] == "empty_retry") and len([e for e in evs if e["ev"] == "empty_retry"]) == 1,
+                    "off (the default), a recording: the retry sends the same body and its empty_retry event has no seed key")
                 bf._hold_start(None)
                 state.REC = recorder.NullRecorder()
             finally:
