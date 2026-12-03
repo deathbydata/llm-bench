@@ -357,7 +357,7 @@ def selftest_profile_fingerprint():
             pa, p0 = cli.build_parser().parse_args(["--presence-penalty", "1.5", "--frequency-penalty", "0"]), cli.build_parser().parse_args([])
             chk("profile.fingerprint.penparse", (pa.presence_penalty, pa.frequency_penalty, p0.presence_penalty, p0.frequency_penalty) == (1.5, 0.0, None, None),
                 "--presence-penalty / --frequency-penalty parse as floats, default None")
-            chk("profile.fingerprint.penmap", "zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty))" in inspect.getsource(cli._main),
+            chk("profile.fingerprint.penmap", "zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty))" in inspect.getsource(cli._run_setup),
                 "CLI_SAMPLING maps the flags in SAMPLING_KEYS order")
             state.CLI_SAMPLING = {"min_p": 0.05}
             chk("profile.fingerprint.flagfp", bf.config_fp(cfg, plain, 4096) != old_fp(plain, 0.0, 42) and bf.profile_of(plain)[2] is False, "a sampling flag changes config_fp; profile stays False")
