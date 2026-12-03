@@ -38,7 +38,7 @@ import scan_test
 import scanplus_test
 import scenario_hard
 
-from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
+from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 from engine.server import BASE
 from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop, temp_set
 
@@ -72,6 +72,7 @@ CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
 CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
 EMPTY_RETRIES_LIMIT = 5
+SEED_WRAP = 2 ** 32 - 1     # empty_retry_reseed: seed + i stays in 0..2^32-2 (llama.cpp's seeds; 2^32-1 and -1 mean random)
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
 EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
@@ -324,9 +325,10 @@ class _RecStage:
         """Records reply r to request rid, sent at t0.  + held: t0 was taken after the hold, and response() takes it out."""
         state.REC.response(rid, r, time.time() - t0 + held)
 
-    def request(self, n, i, messages, tools, max_tokens):
-        """The stage event {module, n}, then (a recording) extra request i under its own label; its id, else None."""
-        state.REC.ev(self.event, module=self.m, n=n)
+    def request(self, n, i, messages, tools, max_tokens, seed=None):
+        """The stage event {module, n} (+ seed: the seed this request sends when the stage varies it), then (a recording)
+        extra request i under its own label; its id, else None."""
+        state.REC.ev(self.event, module=self.m, n=n, **({"seed": seed} if seed is not None else {}))
         if not self.sig:
             return None
         state.REC.set_label(f"{self.label} {self.suffix} {i}")
@@ -521,12 +523,13 @@ def _final_reask(r, body, timeout, t0, cont=None):
 
 def load_settings(path=None):
     """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12,
-    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768, "empty_retries": int 0..5}.
+    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768, "empty_retries": int 0..5, "empty_retry_reseed": bool}.
     A missing file gives the defaults silently; an unreadable file, one over SETTINGS_MAX_BYTES, bad JSON, a non-object or a
     bad value gives the default for what is bad and one warning line; never raises.  Unknown keys are ignored (the dashboard
     stores others there)."""
     out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT,
-           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT, "empty_retries": EMPTY_RETRIES_DEFAULT}
+           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT, "empty_retries": EMPTY_RETRIES_DEFAULT,
+           "empty_retry_reseed": EMPTY_RETRY_RESEED_DEFAULT}
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
@@ -580,6 +583,11 @@ def load_settings(path=None):
             out["empty_retries"] = v
         else:
             bad.append(f"empty_retries must be an integer from 0 to {EMPTY_RETRIES_LIMIT} (got {v!r:.40})")
+    if "empty_retry_reseed" in d:
+        if isinstance(d["empty_retry_reseed"], bool):
+            out["empty_retry_reseed"] = d["empty_retry_reseed"]
+        else:
+            bad.append(f"empty_retry_reseed must be true or false (got {d['empty_retry_reseed']!r:.40})")
     if bad:
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
@@ -755,13 +763,17 @@ def _empty_reply(r):
 def _empty_retry(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
     a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
-    body, up to EMPTY_RETRIES times, until a reply is not empty; the test gets that reply, or the last empty one, so an
+    body, up to EMPTY_RETRIES times, until a reply is not empty (only with EMPTY_RETRY_RESEED on, settings.json
+    "empty_retry_reseed", off by default: when body carries an integer "seed" from 0 to 2^32-2, retry i sends a shallow
+    copy with (seed + i) mod 2^32-1, so a fixed seed cannot return the same empty reply again; body itself is never
+    changed, and a seed of -1 (random) or none sends body as it is; off, every retry sends body as it is, as before the
+    setting existed); the test gets that reply, or the last empty one, so an
     empty reply ends its tool loop only after 1 + EMPTY_RETRIES of them in a row.  Never for a request without tools (a
     forced final: _final_reask's), in a tune trial, in a module ended by the user, or with response_format (as _continue);
     a fork's replayed reply, a skipped one-shot request and an End test's forced final never get here.  A retry that
     fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
     Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
-    request counter not advanced; every empty reply is recorded under its request, and chat()'s response call for the
+    request counter not advanced (the event carries the retry's seed when it was varied); every empty reply is recorded under its request, and chat()'s response call for the
     test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
@@ -770,6 +782,9 @@ def _empty_retry(r, body, timeout, t0):
     rs = _RecStage(m, "empty_retry", "empty retry", "empty-reply retry", "the empty reply is kept", "empty_retry_error")
     sig, first = rs.sig, rs.first
     pend = (first, t0)      # the request whose reply r is, its response not recorded yet
+    seed = body.get("seed")
+    vary = (state.EMPTY_RETRY_RESEED and isinstance(seed, int) and not isinstance(seed, bool)
+            and 0 <= seed < SEED_WRAP)      # retry i: seed + i, wrapped (issue #58); off, -1 (random) or none: the same body
     try:
         for i in range(1, state.EMPTY_RETRIES + 1):
             if not _empty_reply(r) or m in SIG["end"]:
@@ -781,9 +796,11 @@ def _empty_retry(r, body, timeout, t0):
             pend = None
             _kill_check()       # Force end: a retry is a chat request
             n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
-            rid = rs.request(n, i, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+            si = (seed + i) % SEED_WRAP if vary else None
+            sb = dict(body, seed=si) if vary else body      # a shallow copy: messages and tools are the test request's
+            rid = rs.request(n, i, body.get("messages") or [], body.get("tools"), body.get("max_tokens"), si)
             t1 = time.time()
-            r = _http_send("POST", "/v1/chat/completions", body, timeout)
+            r = _http_send("POST", "/v1/chat/completions", sb, timeout)
             pend, t0 = (rid, t1), t1
     except Exception as e:                      # the last empty reply (recorded already) goes to the test
         rs.failed(e)
@@ -797,13 +814,18 @@ def _empty_retry(r, body, timeout, t0):
     return r, t0
 
 def empty_setup(path=None, parent=None):
-    """Run start (main()): EMPTY_RETRIES from settings.json (load_settings).  parent (a fork: forkplay.take_settings's
-    {"empty_retries"} from the parent's run_start, recorded only when not the default) beats it."""
-    state.EMPTY_RETRIES = load_settings(path)["empty_retries"]
+    """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent (a fork:
+    forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start settings: empty_retries when
+    recorded, empty_retry_reseed always, absent = off) beats it, key by key.  None (not a fork, or a parent that recorded no
+    settings) = settings.json.  Returns EMPTY_RETRIES."""
+    s = load_settings(path)
+    state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = s["empty_retries"], s["empty_retry_reseed"]
     if isinstance(parent, dict) and "empty_retries" in parent:
         v = parent["empty_retries"]
         if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
             state.EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
+    if isinstance(parent, dict) and isinstance(parent.get("empty_retry_reseed"), bool):
+        state.EMPTY_RETRY_RESEED = parent["empty_retry_reseed"]
     return state.EMPTY_RETRIES
 
 HTTP_RETRIES = 3

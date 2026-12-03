@@ -233,3 +233,13 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,playbook-v1,playbook-fix,build,sonnet,62435,13,ok,"marker safety, Integrator role, generic example path"
 2026-12-03,playbook-v1,playbook-recheck,check,sonnet,51074,3,ok,MERGE on 71db672
 2026-12-03,playbook-v1,pr55-shortread,check,sonnet,43959,3,ok,MERGE on c26cced
+2026-12-04,gptoss-scanplus,scanplus-diagnose,investigate,opus,90683,21,ok,"0/30 cause: L1 malformed JSON, L2 empty replies same seed, L3 real miss"
+2026-12-04,gptoss-scanplus,lenient-scanplus,build,sonnet,97268,39,ok,"PR 59; salvage repair added for stray ,"
+2026-12-04,gptoss-scanplus,pr59-check,check,sonnet,37261,7,ok,"merge with fixes: 1 med-low, 3 low"
+2026-12-04,gptoss-scanplus,lenient-scanplus-fix,build,sonnet,64266,12,ok,"isolate fault, findings-only salvage, row ports; integrator re-check MERGE"
+2026-12-04,gptoss-scanplus,empty-retry-seed,build,opus,102868,38,ok,PR 60; stopped on final_reask 5c
+2026-12-04,gptoss-scanplus,final-reask-5c,build,sonnet,70102,16,ok,5c seed None; opened PR 60
+2026-12-04,gptoss-scanplus,pr60-check,check,opus,48167,16,ok,MERGE (mechanics); held: user made reseed opt-in
+2026-12-04,gptoss-scanplus,reseed-setting,build,opus,130719,36,ok,"settings.json empty_retry_reseed, config_fp, dashboard row"
+2026-12-04,gptoss-scanplus,pr60-recheck,check,opus,57907,16,ok,"merge with fixes: 1 med (fork default), 2 low"
+2026-12-04,gptoss-scanplus,reseed-fork-fix,build,opus,84239,16,ok,"fork reseed default off, 5c revert; integrator fixed forkplay test, re-check MERGE"

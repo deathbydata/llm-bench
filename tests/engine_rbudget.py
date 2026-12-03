@@ -136,7 +136,8 @@ def selftest_rbudget():
         got, lines = load('{"reasoning_budget_global": 0, "reasoning_budget": 99999, "continue_max": 99}')
         chk(got == (True, 8192) and len(lines) == 1 and "continue_max" in lines[0], f"several bad keys: one warning line: {lines}")
         chk(load('{"reasoning_budget": 2048}')[0] == (True, 2048) and bf.load_settings(os.path.join(d, "none.json")) ==
-            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2}, "load_settings: the new keys' defaults")
+            {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2,
+             "empty_retry_reseed": False}, "load_settings: the new keys' defaults")
         # 2) launch args, effective budget, the added tokens; start_server launches launch_args; check_entry
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": ["--jinja"], "models": {}}
         e_has = {"path": os.path.join(d, "m.gguf"), "args": ["--reasoning-budget", "1024", "--reasoning-budget-message", "Done.", "--reasoning", "on"]}
