@@ -1,12 +1,14 @@
 name: PR checks
 
-# Offline baseline checks on GitHub runners for every PR to develop.
-# Left out on purpose (not run here):
+# Offline checks on GitHub runners for every PR to develop.
+#
+# Left out on purpose:
 #   bench_fit.py --selftest-scan      binds port 18080
-#   bench_fit.py --selftest-scanplus  needs nmap and nuclei
-#   anything that starts llama-server, and the headless-browser checks (devtools/uitest)
-#   checkdump on Linux: several self-tests still assume Windows (IncompleteRead vs reset,
-#   drive-root paths); tracked with issue #53. Windows checkdump is the gate.
+#   bench_fit.py --selftest-scanplus  needs nmap and nuclei (full)
+#   anything that starts llama-server
+#   headless-browser uitests (devtools/uitest; need Edge + never_auto)
+#   checkdump on Linux: Windows-shaped self-tests (IncompleteRead vs reset, drive-root);
+#     tracked with issue #53. Windows checkdump remains the engine gate.
 #
 # fpdump's config_fp plain/profile use a path token for the stub model (devtools/fpdump.py),
 # so the fingerprint baseline is the same on every runner and local machine.
@@ -19,9 +21,9 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  windows-baselines:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
@@ -35,10 +37,53 @@ jobs:
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
 
+  windows-extras:
+    # Offline suites checkdump does not cover. Parallel to baselines so wall time stays ~checkdump.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      UV_PYTHON: "3.15"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: scores
+        run: uv run --no-project python scores.py
+      - name: recorder
+        run: uv run --no-project python recorder.py
+      - name: tune self-test
+        run: uv run --no-project python tests/engine_tune.py
+      - name: reasonloop self-test
+        run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: prompts_store
+        run: uv run --no-project python prompts_store.py --selftest
+      - name: modules_store
+        run: uv run --no-project python modules_store.py --selftest
+      - name: qctl
+        run: uv run --no-project python devtools/qctl.py --selftest
+      - name: runqueue
+        run: uv run --no-project python runqueue.py
+      - name: JS/CSS/HTML syntax (dashboard tree)
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path dashboard -Recurse -Include *.js,*.css,*.html | ForEach-Object { $_.FullName })
+          if ($files.Count -lt 1) { throw "no dashboard static files found" }
+          uv run --no-project python devtools/select_tests.py --check-syntax @files
+      - name: dashboard self-test (retry once for WinError 10053 flake)
+        shell: pwsh
+        run: |
+          uv run --no-project python dashboard.py --selftest
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          Write-Host "dashboard --selftest exit $LASTEXITCODE; retrying once (known ConnectionAbortedError / WinError 10053 flake)"
+          uv run --no-project python dashboard.py --selftest
+          exit $LASTEXITCODE
+
   ubuntu:
-    # Fingerprints only until the Windows-shaped self-tests are portable (#53).
+    # Fingerprints + cheap portable scripts. No checkdump / dashboard until #53 and Windows flakes are settled.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       UV_PYTHON: "3.15"
     steps:
@@ -48,3 +93,20 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
+      - name: scores
+        run: uv run --no-project python scores.py
+      - name: recorder
+        run: uv run --no-project python recorder.py
+      - name: reasonloop self-test
+        run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: prompts_store
+        run: uv run --no-project python prompts_store.py --selftest
+      - name: modules_store
+        run: uv run --no-project python modules_store.py --selftest
+      - name: qctl
+        run: uv run --no-project python devtools/qctl.py --selftest
+      - name: JS/CSS/HTML syntax (dashboard tree)
+        run: |
+          mapfile -t files < <(find dashboard -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' \))
+          test "${#files[@]}" -ge 1
+          uv run --no-project python devtools/select_tests.py --check-syntax "${files[@]}"
