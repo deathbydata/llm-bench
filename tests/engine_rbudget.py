@@ -235,7 +235,8 @@ def selftest_rbudget_settings():
             got, lines = load('{"reasoning_budget_global": 0, "reasoning_budget": 99999, "continue_max": 99}')
             chk("rbudget.settings.several", got == (True, 8192) and len(lines) == 1 and "continue_max" in lines[0], f"several bad keys: one warning line: {lines}")
             chk("rbudget.settings.defaults", load('{"reasoning_budget": 2048}')[0] == (True, 2048) and bf.load_settings(os.path.join(d, "none.json")) ==
-                {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2}, "load_settings: the new keys' defaults")
+                {"continue": True, "continue_max": 6, "reasoning_budget_global": True, "reasoning_budget": 8192, "empty_retries": 2,
+                 "empty_retry_reseed": False}, "load_settings: the new keys' defaults")
     except Exception as e:
         _raised(fails, e)
     return fails

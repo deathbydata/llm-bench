@@ -52,7 +52,7 @@
       "reason": "build and test tooling; no runtime area"
     },
     "process": {
-      "paths": ["CLAUDE.md", ".claude/**", ".gitignore", ".gitattributes", "VERSION", "run-bench.cmd", "run-dashboard.cmd"],
+      "paths": ["CLAUDE.md", "AGENTS.md", ".claude/**", ".cursor/**", ".gitignore", ".gitattributes", "VERSION", "run-bench.cmd", "run-dashboard.cmd"],
       "owner": "dashboard session",
       "reason": "agent instructions, git settings, release marker and launchers"
     },

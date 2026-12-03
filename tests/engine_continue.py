@@ -412,6 +412,11 @@ def selftest_continue():
             f"recorded run: the next request and the re-ask record the joined reply: {rq[2]['new_messages']} {rq[5]['new_messages']}")
         chk([(e["module"], e["n"]) for e in evs if e["ev"] == "continue"] == [("hard", 1), ("hard", 2), ("hard", 3)]
             and [e["n"] for e in evs if e["ev"] == "final_reask"] == [1], "recorded run: a continue event {module, n} per continuation")
+        order = [(e["ev"], e.get("id", e.get("n"))) for e in evs if e["ev"] in ("request", "response", "continue", "final_reask")]
+        chk(order == [("request", 1), ("response", 1), ("continue", 1), ("request", 2), ("response", 2), ("request", 3), ("response", 3),
+                      ("request", 4), ("response", 4), ("continue", 2), ("request", 5), ("response", 5), ("final_reask", 1), ("request", 6),
+                      ("response", 6), ("request", 7), ("response", 7), ("continue", 3), ("request", 8)],
+            f"recorded run: each continue event comes after the previous reply's response, right before its own request: {order}")
         pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "continue_error"]
         chk(len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 8, f"recorded run: a failed continuation is a continue_error problem: {pr}")
         chk(not bf.FINAL_REASK_DONE, "recorded run: nothing left to drop")

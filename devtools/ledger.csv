@@ -216,3 +216,33 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-03,h6,h6-plan-edits,build,opus,195652,82,ok,harness half of run-plan-edits; edited 2 test files outside brief for plan start events
 2026-12-03,h6,h6-check,check,opus,152767,39,ok,"1 HIGH (queued restart droppable, result lost), 2 MEDIUM"
 2026-12-03,h6,h6-fix,build,opus,149603,53,ok,3 check findings fixed; 8 new checks
+2026-12-03,dashboard-q3,runs-test,page,sonnet,117216,29,ok,experimental page; resize-only columns
+2026-12-03,h9b,pr8-check,check,opus,92504,23,ok,"merge with fixes: 2 MEDIUM against brief, 1 test gap"
+2026-12-03,h9b,h9b-fix,build,opus,133725,44,ok,_RecStage class; explicit DONE/REDIRECT writes; 3 order checks; 22->7 ctor params
+2026-12-03,h9b,h9b-fixcheck,check,opus,85882,20,ok,MERGE; 2 breaks caught; trial merge total 6987
+2026-12-03,rules-pr,rules-pr-build,build,sonnet,76925,21,ok,AGENTS.md rulebase from PR #12 + 8 decisions
+2026-12-03,rules-pr,rules-pr-amend,build,sonnet,65340,7,ok,shared files at merge; tool-call numbers as expectations
+2026-12-03,rules-pr,rules-pr-hotfix-numbering,build,sonnet,82511,15,ok,"numbered rules, hotfix tier, portable lean-build skill"
+2026-12-03,rules-pr,rules-pr-check,check,sonnet,80697,8,ok,merge with fixes: 10 findings (3 medium)
+2026-12-03,rules-pr,rules-pr-fix,build,sonnet,74617,14,ok,"10 check findings fixed, no renumbering"
+2026-12-03,rules-pr,rules-pr-recheck,check,sonnet,64511,6,ok,merge with fixes: 2 low
+2026-12-03,rules-pr,rules-pr-shortread,check,sonnet,52087,3,ok,MERGE on 6675911 (2 low fixes by integrator)
+2026-12-03,work-list,queue-to-issues,build,sonnet,114052,28,ok,plans/queue.md -> issues #20-#51; no PR (issues only)
+2026-12-03,playbook-v1,playbook-build,build,sonnet,113560,27,ok,agentic-dev-playbook repo + install.ps1 + llm-bench PR #55
+2026-12-03,playbook-v1,playbook-check,check,sonnet,76315,11,ok,"merge with fixes: 1 HIGH (install marker safety), 1 MEDIUM, 1 LOW"
+2026-12-03,playbook-v1,playbook-fix,build,sonnet,62435,13,ok,"marker safety, Integrator role, generic example path"
+2026-12-03,playbook-v1,playbook-recheck,check,sonnet,51074,3,ok,MERGE on 71db672
+2026-12-03,playbook-v1,pr55-shortread,check,sonnet,43959,3,ok,MERGE on c26cced
+2026-12-04,gptoss-scanplus,scanplus-diagnose,investigate,opus,90683,21,ok,"0/30 cause: L1 malformed JSON, L2 empty replies same seed, L3 real miss"
+2026-12-04,gptoss-scanplus,lenient-scanplus,build,sonnet,97268,39,ok,"PR 59; salvage repair added for stray ,"
+2026-12-04,gptoss-scanplus,pr59-check,check,sonnet,37261,7,ok,"merge with fixes: 1 med-low, 3 low"
+2026-12-04,gptoss-scanplus,lenient-scanplus-fix,build,sonnet,64266,12,ok,"isolate fault, findings-only salvage, row ports; integrator re-check MERGE"
+2026-12-04,gptoss-scanplus,empty-retry-seed,build,opus,102868,38,ok,PR 60; stopped on final_reask 5c
+2026-12-04,gptoss-scanplus,final-reask-5c,build,sonnet,70102,16,ok,5c seed None; opened PR 60
+2026-12-04,gptoss-scanplus,pr60-check,check,opus,48167,16,ok,MERGE (mechanics); held: user made reseed opt-in
+2026-12-04,gptoss-scanplus,reseed-setting,build,opus,130719,36,ok,"settings.json empty_retry_reseed, config_fp, dashboard row"
+2026-12-04,gptoss-scanplus,pr60-recheck,check,opus,57907,16,ok,"merge with fixes: 1 med (fork default), 2 low"
+2026-12-04,gptoss-scanplus,reseed-fork-fix,build,opus,84239,16,ok,"fork reseed default off, 5c revert; integrator fixed forkplay test, re-check MERGE"
+2026-12-04,h12,H12e,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H12i,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H10c,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); +14 checks in engine_selection

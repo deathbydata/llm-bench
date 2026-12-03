@@ -1794,6 +1794,9 @@ SETTINGS_SCHEMA = (
     {"key": "empty_retries", "type": "int", "default": 2, "min": 0, "max": 5, "label": "Retries of an empty reply",
      "help": "In the multi-turn tests, a reply with no text and no tool calls is sent again up to this many times before it ends the test's loop. 0 = an empty reply ends the loop at once.",
      "group": "Test behaviour"},
+    {"key": "empty_retry_reseed", "type": "bool", "default": False, "label": "New seed on each empty retry",
+     "help": "Leniency option, off by default. Each retry of an empty reply is sent with seed+1, +2, ..., so a model sampling above temperature 0 can give a different reply. No effect at temperature 0. A run with it on is a separate variant (changes config_fp).",
+     "group": "Test behaviour"},
     {"key": "reasoning_budget_global", "type": "bool", "default": True, "label": "Use one thinking budget for all models",
      "help": "On: every local model runs with the budget below, whatever its own entry says (entries marked as pinned keep theirs). Off: each model entry's own --reasoning-budget applies.",
      "group": "Test behaviour"},
@@ -6460,12 +6463,14 @@ def selftest_settings(ok):
         ok(c == 200 and v.get("exists") is False and v.get("etag") == "" and v.get("values") == DEF and v.get("stored") == {} and v.get("unknown") == []
            and v.get("problems") == [] and v.get("writable") is True and v.get("path") == "settings.json" and v.get("schema") == [dict(r) for r in SETTINGS_SCHEMA],
            f"settings: GET without a file gives the defaults, exists false, etag '' ({c} {v})")
-        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max", "empty_retries", "reasoning_budget_global", "reasoning_budget"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
+        ok([r["key"] for r in v.get("schema") or []] == ["continue", "continue_max", "empty_retries", "empty_retry_reseed", "reasoning_budget_global", "reasoning_budget"] and v["schema"][1].get("min") == 0 and v["schema"][1].get("max") == 12
            and v["schema"][0].get("default") is True and v["schema"][1].get("default") == 6, "settings: the schema rows as defined")
         ok(v["schema"][2].get("type") == "int" and v["schema"][2].get("default") == 2 and v["schema"][2].get("min") == 0 and v["schema"][2].get("max") == 5
            and v["values"].get("empty_retries") == 2 and v["schema"][2].get("label") and v["schema"][2].get("help"),
            "settings: the empty_retries row is an int 0..5, default 2, with a label and help")
-        ok(v["values"].get("reasoning_budget_global") is True and v["values"].get("reasoning_budget") == 8192 and v["schema"][4].get("min") == -1 and v["schema"][4].get("max") == 32768,
+        ok(v["schema"][3].get("type") == "bool" and v["schema"][3].get("default") is False and v["values"].get("empty_retry_reseed") is False
+           and v["schema"][3].get("label") and v["schema"][3].get("help"), "settings: the empty_retry_reseed row is a bool, default off, with a label and help")
+        ok(v["values"].get("reasoning_budget_global") is True and v["values"].get("reasoning_budget") == 8192 and v["schema"][5].get("min") == -1 and v["schema"][5].get("max") == 32768,
            "settings: the thinking budget rows default to on and 8192, range -1..32768")
         # ---- the first save creates the file exactly
         c, v = save({"continue": False})
@@ -6508,6 +6513,14 @@ def selftest_settings(ok):
         got = [save({"empty_retries": n}) for n in (-1, 6, True, 2.0, "2")]
         ok(all(c == 400 and "empty_retries must be" in (r.get("error") or "") for c, r in got) and "from 0 to 5" in (got[0][1].get("error") or "") and disk() == raw2,
            f"settings: empty_retries -1, 6, a bool, a float or a string is 400, nothing written ({[(c, r.get('error')) for c, r in got]})")
+        # ---- empty_retry_reseed: true and false save; 1, "true" and null are refused
+        good = [save({"empty_retry_reseed": b}) + (json.loads(disk()).get("empty_retry_reseed"),) for b in (True, False)]
+        ok(all(c == 200 and r.get("values", {}).get("empty_retry_reseed") is b and d is b for (c, r, d), b in zip(good, (True, False))),
+           f"settings: empty_retry_reseed true and false are saved ({[(c, r.get('error'), d) for c, r, d in good]})")
+        raw3 = disk()
+        got = [save({"empty_retry_reseed": x}) for x in (1, "true", None)]
+        ok(all(c == 400 and "empty_retry_reseed must be" in (r.get("error") or "") for c, r in got) and disk() == raw3,
+           f"settings: empty_retry_reseed 1, a string or null is 400, nothing written ({[(c, r.get('error')) for c, r in got]})")
         put(raw0)
         # ---- unknown and invalid stored keys
         put(json.dumps({"future": {"a": [1, 2.5, None]}, "continue": "yes", "x": "é", "continue_max": 99}).encode("utf-8"))

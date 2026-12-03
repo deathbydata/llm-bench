@@ -59,6 +59,7 @@
     {"match": "modules_store.py", "tests": ["modules", "dashboard"]},
     {"match": "dashboard/app.js", "tests": ["syntax", "ui-columns"]},
     {"match": "dashboard/app.css", "tests": ["syntax", "ui-columns"]},
+    {"match": "dashboard/pages/runs_test.js", "tests": ["syntax", "ui-runs-test"]},
     {"match": "dashboard/pages/perf.js", "tests": ["syntax", "ui-perf"]},
     {"match": "dashboard/pages/board.js", "tests": ["syntax", "ui-perf"]},
     {"match": "dashboard/pages/live.js", "tests": ["syntax", "ui-live"]},
@@ -116,6 +117,7 @@
     "scaffold": {"cmd": ["devtools/new_test_module.py", "--selftest"], "timeout_s": 60},
     "scanplus": {"cmd": ["bench_fit.py", "--selftest-scanplus-quick"], "timeout_s": 1800},
     "ui-columns": {"cmd": ["devtools/uitest/uitest_columns.py"], "timeout_s": 400},
+    "ui-runs-test": {"cmd": ["devtools/uitest/uitest_runs_test.py"], "timeout_s": 300},
     "ui-live": {"cmd": ["devtools/uitest/uitest_live.py"], "timeout_s": 400},
     "ui-perf": {"cmd": ["devtools/uitest/uitest_perf.py"], "timeout_s": 400},
     "ui-config": {"cmd": ["devtools/uitest/uitest_config.py"], "timeout_s": 400},
@@ -128,5 +130,5 @@
     "syntax": {"cmd": ["devtools/select_tests.py", "--check-syntax"], "timeout_s": 60, "builtin": true}
   },
   "wide": ["models.example.json", "run-*.cmd"],
-  "never_auto": ["scanplus", "bench-scan", "ui-columns", "ui-perf", "ui-live", "ui-queue", "ui-config", "ui-settings", "ui-prompts", "ui-docs", "ui-real"]
+  "never_auto": ["scanplus", "bench-scan", "ui-columns", "ui-runs-test", "ui-perf", "ui-live", "ui-queue", "ui-config", "ui-settings", "ui-prompts", "ui-docs", "ui-real"]
 }
