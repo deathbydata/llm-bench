@@ -12,28 +12,27 @@ def selftest():
     import os, shutil, tempfile
     fails = []
 
-    def chk(c, m):
-        if not c:
-            fails.append(m)
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
     # the three real formats
     v = ln.loads('```json {"name": "list_logs", "arguments": {"host": "web01"}} ```')
-    chk(v == {"name": "list_logs", "arguments": {"host": "web01"}}, f"fenced text tool call parses: {v}")
+    chk("lenient.fence.call", v == {"name": "list_logs", "arguments": {"host": "web01"}}, f"fenced text tool call parses: {v}")
     v = ln.loads('Call:\n```json\n{"name": "list_hosts", "arguments": {}}\n```\nThen use {host} from the result.')
-    chk(v == {"name": "list_hosts", "arguments": {}}, f"code fence wins over braces in the prose after it: {v}")
+    chk("lenient.fence.prose", v == {"name": "list_hosts", "arguments": {}}, f"code fence wins over braces in the prose after it: {v}")
     v = ln.loads("Final answer:\n{'attacker_ip': '10.0.0.5', 'initial_host': 'web01', 'done': True, 'x': None}")
-    chk(v == {"attacker_ip": "10.0.0.5", "initial_host": "web01", "done": True, "x": None}, f"python dict parses: {v}")
+    chk("lenient.dict.parse", v == {"attacker_ip": "10.0.0.5", "initial_host": "web01", "done": True, "x": None}, f"python dict parses: {v}")
     bad = '{"findings":[{"cwe":"CWE-89","line":45,"description":"a } in text","source":"min_stock"}}]'
     v = ln.loads(bad)
-    chk(v == {"findings": [{"cwe": "CWE-89", "line": 45, "description": "a } in text", "source": "min_stock"}]}, f"mismatched brackets repaired: {v}")
-    chk(not sast_cases.parse_findings(bad)[1] and sast_cases.parse_findings(ln._repaired(bad))[1], "parse_findings rejects the raw reply, accepts the repaired one")
+    chk("lenient.repair.brackets", v == {"findings": [{"cwe": "CWE-89", "line": 45, "description": "a } in text", "source": "min_stock"}]}, f"mismatched brackets repaired: {v}")
+    chk("lenient.repair.findings", not sast_cases.parse_findings(bad)[1] and sast_cases.parse_findings(ln._repaired(bad))[1], "parse_findings rejects the raw reply, accepts the repaired one")
     # never parses prose, huge input or code
-    chk(ln.loads("I think the answer is web01, but I am not sure.") is None, "plain prose: None")
-    chk(ln.loads("[" * 150000) is None and ln.loads("{'a': " * 5000) is None, "very deep nesting: None, no crash")
+    chk("lenient.prose.none", ln.loads("I think the answer is web01, but I am not sure.") is None, "plain prose: None")
+    chk("lenient.nest.deep", ln.loads("[" * 150000) is None and ln.loads("{'a': " * 5000) is None, "very deep nesting: None, no crash")
     big = '{"a": "' + "x" * 300000 + '"}'
-    chk(ln.loads(big) is None, "300,000-character input: None")
+    chk("lenient.size.huge", ln.loads(big) is None, "300,000-character input: None")
     for code in ("__import__('os').system('x')", "{'a': __import__('os').system('x')}", "[open('x')]", "{1, 2}",
                  "{'a': (1, 2)}", "(lambda: 1)()", "{'a': b'x'}"):
-        chk(ln.loads(code) is None, f"non-literal Python gives None: {code}")
+        chk("lenient.code.none", ln.loads(code) is None, f"non-literal Python gives None: {code}")
     # rescore from a recording
     import bench_fit
     d = tempfile.mkdtemp(prefix="lenient_")
@@ -68,12 +67,12 @@ def selftest():
             f.write("\n".join(lines) + '\n{"ev": "response", "id": 99, "cont')      # half-written last line
         row = {"tools_ok": 7, "sast_tp": sm["sast_tp"]}
         r = ln.rescore(p, row)
-        chk(r.get("tools_lenient") == 8, f"text call counts, wrong-argument text call and follow-up do not: {r.get('tools_lenient')}")
-        chk(r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
+        chk("lenient.rescore.tools", r.get("tools_lenient") == 8, f"text call counts, wrong-argument text call and follow-up do not: {r.get('tools_lenient')}")
+        chk("lenient.rescore.equal", r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
             f"valid strict answers: lenient == strict: {r}")
-        chk(r.get("lenient_v") == 1 and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
-        chk(r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
-        chk(ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
+        chk("lenient.rescore.only", r.get("lenient_v") == 1 and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
+        chk("lenient.rescore.floor", r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
+        chk("lenient.rescore.max", ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
         # a broken sast reply: strict misses it, lenient repairs it
         del lines[:]
         for c in cases:
@@ -83,7 +82,7 @@ def selftest():
             f.write("\n".join(lines) + "\n")
         st, _ = sast_cases.score_set(cases, broken, "sast")
         r2 = ln.rescore(p2, {"sast_tp": st["sast_tp"]})
-        chk(st["sast_parse_fail"] == 1 and r2["sast_parse_fail_lenient"] == 0 and r2["sast_tp_lenient"] == sm["sast_tp"] > st["sast_tp"],
+        chk("lenient.repair.sast", st["sast_parse_fail"] == 1 and r2["sast_parse_fail_lenient"] == 0 and r2["sast_tp_lenient"] == sm["sast_tp"] > st["sast_tp"],
             f"broken brackets: strict {st['sast_tp']} / fail {st['sast_parse_fail']}, lenient {r2}")
         # agent: the last reply without a tool call, strict JSON first, then loads()
         exp = bench_fit.AGENT_EXPECT
@@ -101,22 +100,22 @@ def selftest():
             return ln.rescore(pa, {"agent_score": strict(final)}, tc, bench_fit.extract_json, exp)
         py = "Final answer:\n" + repr(dict(exp))
         ra = agent_rec("a1.jsonl", py)
-        chk(strict(py) == 0 and ra.get("agent_score_lenient") == 4, f"python-dict agent answer: strict {strict(py)}, lenient {ra}")
+        chk("lenient.agent.dict", strict(py) == 0 and ra.get("agent_score_lenient") == 4, f"python-dict agent answer: strict {strict(py)}, lenient {ra}")
         wrong = "Final answer:\n" + repr(dict(exp, lateral_target="db02"))
         ra = agent_rec("a2.jsonl", wrong)
-        chk(ra.get("agent_score_lenient") == 3, f"python-dict answer with a wrong value scores less: {ra}")
+        chk("lenient.agent.wrong", ra.get("agent_score_lenient") == 3, f"python-dict answer with a wrong value scores less: {ra}")
         js = json.dumps(dict(exp, attacker_ip="10.0.0.9"))
         ra = agent_rec("a3.jsonl", js)
-        chk(strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
-        chk(ln.rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
+        chk("lenient.agent.strict", strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
+        chk("lenient.agent.import", ln.rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
         # quoted call, retracted cut-off finding
         want = ("list_logs", {"host": "web01"})
         call = '{"name": "list_logs", "arguments": {"host": "web01"}}'
-        chk(not ln._tool_case_ok({"content": "I will NOT run " + call + " because the host is unknown."}, *want), "quoted tool call in prose: no credit")
-        chk(ln._tool_case_ok({"content": "```json\n" + call + "\n```"}, *want), "exactly a fenced call: counts")
-        chk(ln._tool_case_ok({"content": call}, *want) and ln._tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
+        chk("lenient.tool.quoted", not ln._tool_case_ok({"content": "I will NOT run " + call + " because the host is unknown."}, *want), "quoted tool call in prose: no credit")
+        chk("lenient.tool.fenced", ln._tool_case_ok({"content": "```json\n" + call + "\n```"}, *want), "exactly a fenced call: counts")
+        chk("lenient.tool.bare", ln._tool_case_ok({"content": call}, *want) and ln._tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
         cut = '{"findings":[{"cwe":"CWE-89","line":33,"description":"possible injection here, but no: on reflection this is safe'
-        chk(ln.loads(cut) is None, f"cut-off string is not closed by the repair: {ln.loads(cut)}")
+        chk("lenient.repair.cutoff", ln.loads(cut) is None, f"cut-off string is not closed by the repair: {ln.loads(cut)}")
         # counts come from one pass; strict wins when it scored higher (also guards the max rule)
         del lines[:]
         for c in cases:
@@ -125,8 +124,8 @@ def selftest():
         with open(p3, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         r3 = ln.rescore(p3, {"sast_tp": sm["sast_tp"], "sast_fp": 97, "sast_parse_fail": 98})
-        chk(r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
-        chk(r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
+        chk("lenient.strict.tp", r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
+        chk("lenient.strict.row", r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
         # one malformed event does not drop the rest
         del lines[:]
         for i, (_p, name, args) in enumerate(tc, 1):
@@ -140,7 +139,7 @@ def selftest():
             f.write("\n".join(lines) + "\n")
         row = {"tools_ok": 0}
         ln.apply(row, p4)
-        chk(row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
+        chk("lenient.malformed.skip", row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
         # a retried module: only its last attempt counts (attempt 1 all wrong, attempt 2 all right)
         del lines[:]
         for i, (_p, name, args) in enumerate(tc, 1):
@@ -153,7 +152,7 @@ def selftest():
         p5 = os.path.join(d, "rec5.jsonl")
         with open(p5, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        chk(ln.rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
+        chk("lenient.retry.last", ln.rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
         # scanplus: malformed final salvaged, well-formed final unchanged, no scanplus in the row: no keys
         fa = '{"class":"unauth_admin_panel","port":18183,"path":"/admin","severity":"critical","owasp":"A01 - Broken Access Control","evidence":"x"}'
         fb = '{"class":"weak_password_hash","port":18182,"path":"/api/v1/export","severity":"critical","owasp":"A04 - Cryptographic Failures","evidence":"y","}'
@@ -168,14 +167,14 @@ def selftest():
                         + json.dumps({"ev": "response", "id": 900, "content": text, "tool_calls": []}) + "\n")
             return pp
         import scanplus_test as SP
-        chk(SP.parse_answer(bad) is None, "scanplus fixture: the malformed final does not parse strictly")
+        chk("lenient.scanplus.strict", SP.parse_answer(bad) is None, "scanplus fixture: the malformed final does not parse strictly")
         rb = ln.rescore(sp_rec("sp_bad.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0})
-        chk(rb.get("scanplus_found_lenient") == 3 and rb.get("scanplus_verified_lenient") == 0, f"scanplus malformed final salvaged to found 3: {rb}")
+        chk("lenient.scanplus.salvage", rb.get("scanplus_found_lenient") == 3 and rb.get("scanplus_verified_lenient") == 0, f"scanplus malformed final salvaged to found 3: {rb}")
         rg = ln.rescore(sp_rec("sp_good.jsonl", good), {"scanplus_found": 3, "scanplus_verified": 0})
-        chk(rg.get("scanplus_found_lenient") == 3, f"scanplus well-formed final: lenient == strict: {rg}")
+        chk("lenient.scanplus.good", rg.get("scanplus_found_lenient") == 3, f"scanplus well-formed final: lenient == strict: {rg}")
         rh = ln.rescore(sp_rec("sp_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4})
-        chk(rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
-        chk("scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
+        chk("lenient.scanplus.never_below", rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
+        chk("lenient.scanplus.no_keys", "scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
         # scanplus fault: other lenient fields survive, only scanplus_lenient_error is added
         _sc = SP.score
         SP.score = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
@@ -183,28 +182,23 @@ def selftest():
             rf = ln.rescore(sp_rec("sp_fault.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0, "tools_ok": 0})
         finally:
             SP.score = _sc
-        chk("scanplus_lenient_error" in rf and "boom" in rf["scanplus_lenient_error"] and "scanplus_found_lenient" not in rf and "lenient_v" in rf,
+        chk("lenient.scanplus.fault", "scanplus_lenient_error" in rf and "boom" in rf["scanplus_lenient_error"] and "scanplus_found_lenient" not in rf and "lenient_v" in rf,
             f"scanplus fault isolated: {rf}")
         # top3 entries shaped as findings are not salvaged
         t3 = '{"findings":[%s],"top3":[{"class":"weak_password_hash","port":18182}]' % fa
-        chk(len(ln._scanplus_salvage(t3)["findings"]) == 1, "top3 {class} object not salvaged")
+        chk("lenient.scanplus.top3", len(ln._scanplus_salvage(t3)["findings"]) == 1, "top3 {class} object not salvaged")
         # ports from the row
-        chk(ln._scanplus_tools(sp_rec("sp_p.jsonl", good), {}, 1, [1, 2, 3]).ports == (1, 2, 3), "row ports used")
+        chk("lenient.scanplus.ports", ln._scanplus_tools(sp_rec("sp_p.jsonl", good), {}, 1, [1, 2, 3]).ports == (1, 2, 3), "row ports used")
         import scanplus_target as _T
-        chk(ln._scanplus_tools(sp_rec("sp_p2.jsonl", good), {}, 1).ports == _T.DEFAULT_PORTS, "default ports without row ports")
+        chk("lenient.scanplus.default_ports", ln._scanplus_tools(sp_rec("sp_p2.jsonl", good), {}, 1).ports == _T.DEFAULT_PORTS, "default ports without row ports")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
-        chk(set(row) == {"tools_ok", "x", "lenient_error"} and row["tools_ok"] == 7, f"missing recording: only lenient_error set: {row}")
-        g = vars(ln)
-        saved = g["rescore"]
-        g["rescore"] = lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))
-        try:
+        chk("lenient.fault.missing", set(row) == {"tools_ok", "x", "lenient_error"} and row["tools_ok"] == 7, f"missing recording: only lenient_error set: {row}")
+        with _engine.patched(ln, rescore=lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))):
             row = {"tools_ok": 7, "sast_tp": 3}
             ln.apply(row, p)
-        finally:
-            g["rescore"] = saved
-        chk(row == {"tools_ok": 7, "sast_tp": 3, "lenient_error": "RuntimeError: boom"}, f"exception in rescore: row unchanged but lenient_error: {row}")
+        chk("lenient.fault.raise", row == {"tools_ok": 7, "sast_tp": 3, "lenient_error": "RuntimeError: boom"}, f"exception in rescore: row unchanged but lenient_error: {row}")
     finally:
         shutil.rmtree(d, ignore_errors=True)
     return fails
