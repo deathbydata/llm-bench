@@ -453,47 +453,7 @@
     "runs": 1
    },
    "engine_rbudget.py:selftest_rbudget": {
-    "checks": 0,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_forks": {
-    "checks": 8,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_fp": {
-    "checks": 17,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_hard": {
-    "checks": 10,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_launch": {
-    "checks": 17,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_record": {
-    "checks": 5,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_rows": {
-    "checks": 2,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_settings": {
-    "checks": 34,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_rbudget.py:selftest_rbudget_tokens": {
-    "checks": 64,
+    "checks": 157,
     "failed": 0,
     "runs": 1
    },
