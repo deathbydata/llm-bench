@@ -2,7 +2,8 @@
 
   http()            one request: sampling extras, --force-json, a fork's replay, the hold and End test signals, the send
                     loop with its retries and the key/kill polls, then empty-reply retry, continuation and forced-final
-                    re-ask (_empty_retry, _continue, _final_reask); a hosted endpoint (set_remote, _remote_request)
+                    re-ask (_empty_retry, _continue, _final_reask; their recorder bookkeeping is _RecStage); a hosted
+                    endpoint (set_remote, _remote_request)
   thinking budget   the per-request limit added to max_tokens (_budget_body, _rec_request, rbudget_setup)
   settings          load_settings, continue_setup, empty_setup, rbudget_setup (settings.json)
   run control       hold (live/<id>.hold), End test and force end (.endtest, .kill; SIG, _SigRecorder), run edits
@@ -37,7 +38,7 @@ import scan_test
 import scanplus_test
 import scenario_hard
 
-from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
+from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 from engine.server import BASE
 from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop, temp_set
 
@@ -69,6 +70,7 @@ CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
 CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
 EMPTY_RETRIES_LIMIT = 5
+SEED_WRAP = 2 ** 32 - 1     # empty_retry_reseed: seed + i stays in 0..2^32-2 (llama.cpp's seeds; 2^32-1 and -1 mean random)
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
 EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
@@ -292,6 +294,60 @@ def _rec_request(inner, messages, tools, max_tokens, sent=True):
         else:
             d.pop("ev", None)
 
+class _RecStage:
+    """The recorder bookkeeping shared by the reply stages (_empty_retry, _continue, _final_reask), next to _rec_request.
+    At the start: whether a recording is on (sig), the first request's id (chat() holds it: REC.last_id), the label base
+    (base=True: the held label without a trailing " empty retry <n>", so a retry's label does not stick; base=False:
+    none yet, _final_reask fills it at its first re-ask, final_base()) and the recorder's per-module counters (restore()
+    puts them back; _final_reask never calls it, so a re-ask keeps the request counter).  Per extra request: reply()
+    records the previous reply, request() the stage event and, with a recording, the request '<base> <suffix> <i>'.
+    failed() is the stage's failure message and problem.  The stages keep their own logic and side channels
+    (FINAL_REASK_DONE, EMPTY_REDIRECT, their counts, _kill_check).
+    Not _SigRecorder.request: a continuation, retry or re-ask decides no end test and takes no fork step."""
+    def __init__(self, m, event, suffix, what, kept, problem, base=True):
+        self.m, self.event, self.suffix, self.what, self.kept, self.problem = m, event, suffix, what, kept, problem
+        self.sig = isinstance(state.REC, _SigRecorder)
+        self.first = state.REC.last_id if self.sig else None
+        self.label = (_EMPTY_LABEL.sub("", _hold_label() or str(m)) if self.sig else None) if base else None
+        self.sent = getattr(state.REC, "sent", None) if self.sig else None    # the recorder's last-request key of this module (new_messages)
+        self.skey = getattr(state.REC, "module", None) or "?"
+        self.sent0 = self.sent.get(self.skey) if isinstance(self.sent, dict) else None
+        self.nreq = getattr(state.REC, "n", None) if self.sig else None       # the recorder's request counter of this module (default labels)
+        self.nreq0 = self.nreq.get(self.skey) if isinstance(self.nreq, dict) else None
+
+    def final_base(self):
+        """_final_reask's label base: the continued request's label, else the held label, else '<module> final'."""
+        self.label = self.label or _hold_label() or f"{self.m} final"
+
+    def reply(self, rid, r, t0, held):
+        """Records reply r to request rid, sent at t0.  + held: t0 was taken after the hold, and response() takes it out."""
+        state.REC.response(rid, r, time.time() - t0 + held)
+
+    def request(self, n, i, messages, tools, max_tokens, seed=None):
+        """The stage event {module, n} (+ seed: the seed this request sends when the stage varies it), then (a recording)
+        extra request i under its own label; its id, else None."""
+        state.REC.ev(self.event, module=self.m, n=n, **({"seed": seed} if seed is not None else {}))
+        if not self.sig:
+            return None
+        state.REC.set_label(f"{self.label} {self.suffix} {i}")
+        return _rec_request(state.REC._sig_inner, messages, tools, max_tokens)
+
+    def restore(self):
+        """The recorder's counters as at the start: the conversation goes on from the test request, and the stage's
+        requests do not count, so the next request gets the label it would have had."""
+        if self.sent0 is not None:
+            self.sent[self.skey] = self.sent0
+        if self.nreq0 is not None:
+            self.nreq[self.skey] = self.nreq0
+
+    def failed(self, e):
+        """A stage's extra request failed (any Exception): say so and record a problem; never raises."""
+        try:
+            state.R.say(f"{self.m}: {self.what} failed ({req_label(e)[:120]}); {self.kept}")
+            state.REC.problem(self.problem, req_label(e))
+        except Exception:
+            pass
+
 def check_final_reask(v):
     """A model entry's "final_reask" value: absent/None = FINAL_REASK_DEFAULT (1), else an integer 0..FINAL_REASK_MAX;
     ValueError otherwise."""
@@ -425,11 +481,11 @@ def _final_reask(r, body, timeout, t0, cont=None):
     st["missed"] += 1
     st["kinds"].append(kind)
     state.REC.ev("final_missed", module=m, kind=kind)
-    sig = isinstance(state.REC, _SigRecorder)       # a recording: chat() holds the first request's id (REC.last_id)
-    first = rid = state.REC.last_id if sig else None
-    label = None
+    rs = _RecStage(m, "final_reask", "re-ask", "forced-final re-ask", "the first reply is kept", "final_reask_error", base=False)
+    sig = rs.sig                            # a recording: chat() holds the first request's id (REC.last_id)
+    first = rid = rs.first
     if sig and cont:                        # continued: every piece's response is recorded; chat()'s is dropped already
-        first, rid, label = cont
+        first, rid, rs.label = cont
     rid0 = rid
     r0 = r                                  # what the test gets unless a re-ask answers
     try:
@@ -441,25 +497,18 @@ def _final_reask(r, body, timeout, t0, cont=None):
             body = dict(body, messages=msgs)
             n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
             if sig:
-                label = label or _hold_label() or f"{m} final"
-                if rid != rid0 or not cont:     # + the held seconds: t0 was taken after the hold, and response() takes them out
-                    state.REC.response(rid, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
+                rs.final_base()
+                if rid != rid0 or not cont:
+                    rs.reply(rid, r, t0, state.HOLD.get("req") or 0.0)
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            state.REC.ev("final_reask", module=m, n=n)
-            if sig:
-                state.REC.set_label(f"{label} re-ask {i}")
-                rid = _rec_request(state.REC._sig_inner, msgs, None, body.get("max_tokens"))     # not _SigRecorder.request: no end test or fork step here
+            rid = rs.request(n, i, msgs, None, body.get("max_tokens"))     # no counter restore: a re-ask keeps the bump
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
         if sig and rid != rid0:
             state.REC.response(rid, r, time.time() - t0)
     except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
         st["unrecovered"] += 1
-        try:
-            state.R.say(f"{m}: forced-final re-ask failed ({req_label(e)[:120]}); the first reply is kept")
-            state.REC.problem("final_reask_error", req_label(e))
-        except Exception:
-            pass
+        rs.failed(e)
         return r0                           # (chat()'s response call for the first request stays dropped when it was recorded here)
     except BaseException:                   # the user's stop: skip, force end, Ctrl+C
         st["unrecovered"] += 1
@@ -472,12 +521,13 @@ def _final_reask(r, body, timeout, t0, cont=None):
 
 def load_settings(path=None):
     """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12,
-    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768, "empty_retries": int 0..5}.
+    "reasoning_budget_global": bool, "reasoning_budget": int -1 or 0..32768, "empty_retries": int 0..5, "empty_retry_reseed": bool}.
     A missing file gives the defaults silently; an unreadable file, one over SETTINGS_MAX_BYTES, bad JSON, a non-object or a
     bad value gives the default for what is bad and one warning line; never raises.  Unknown keys are ignored (the dashboard
     stores others there)."""
     out = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT,
-           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT, "empty_retries": EMPTY_RETRIES_DEFAULT}
+           "reasoning_budget_global": RBUDGET_GLOBAL_DEFAULT, "reasoning_budget": RBUDGET_DEFAULT, "empty_retries": EMPTY_RETRIES_DEFAULT,
+           "empty_retry_reseed": EMPTY_RETRY_RESEED_DEFAULT}
     path = SETTINGS_PATH if path is None else path
     bad = []
     try:
@@ -531,6 +581,11 @@ def load_settings(path=None):
             out["empty_retries"] = v
         else:
             bad.append(f"empty_retries must be an integer from 0 to {EMPTY_RETRIES_LIMIT} (got {v!r:.40})")
+    if "empty_retry_reseed" in d:
+        if isinstance(d["empty_retry_reseed"], bool):
+            out["empty_retry_reseed"] = d["empty_retry_reseed"]
+        else:
+            bad.append(f"empty_retry_reseed must be true or false (got {d['empty_retry_reseed']!r:.40})")
     if bad:
         print(f"warning: {os.path.basename(path)}: {'; '.join(bad)}; the default is used for it", flush=True)
     return out
@@ -651,28 +706,20 @@ def _continue(r, body, timeout, t0):
     if (not state.CONTINUE or state.CONTINUE_MAX < 1 or state.TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or body.get("response_format")
             or not _cont_wanted(r)):        # response_format (--force-json): a continuation would start a fresh JSON object
         return r, None
-    sig = isinstance(state.REC, _SigRecorder)
-    first = rid = state.REC.last_id if sig else None
-    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None     # after empty-reply retries: the test request's label
+    rs = _RecStage(m, "continue", "continue", "continuation", "the reply so far is kept", "continue_error")
+    sig = rs.sig
+    first = rid = rs.first
     msgs = list(body.get("messages") or [])
     joined = r
-    sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
-    skey = getattr(state.REC, "module", None) or "?"
-    sent0 = sent.get(skey) if isinstance(sent, dict) else None
-    nreq = getattr(state.REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
-    nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
     try:
         for i in range(1, state.CONTINUE_MAX + 1):
             cbody = dict(body, messages=msgs + [{"role": "assistant", "content": _final_content(joined)},
                                                 {"role": "user", "content": CONTINUE_PROMPT}])
             n = CONTINUE_N[m] = CONTINUE_N.get(m, 0) + 1
-            if sig and i == 1:      # + the held seconds: t0 was taken after the hold, and response() takes them out
-                state.REC.response(first, r, time.time() - t0 + (state.HOLD.get("req") or 0.0))
+            if sig and i == 1:
+                rs.reply(first, r, t0, state.HOLD.get("req") or 0.0)
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            state.REC.ev("continue", module=m, n=n)
-            if sig:
-                state.REC.set_label(f"{label} continue {i}")
-                rid = _rec_request(state.REC._sig_inner, cbody["messages"], body.get("tools"), body.get("max_tokens"))
+            rid = rs.request(n, i, cbody["messages"], body.get("tools"), body.get("max_tokens"))
             t1 = time.time()
             piece = _http_send("POST", "/v1/chat/completions", cbody, timeout)
             if sig:
@@ -687,20 +734,13 @@ def _continue(r, body, timeout, t0):
             if not _cont_wanted(joined):
                 break
     except Exception as e:                      # keep what was joined so far
-        try:
-            state.R.say(f"{m}: continuation failed ({req_label(e)[:120]}); the reply so far is kept")
-            state.REC.problem("continue_error", req_label(e))
-        except Exception:
-            pass
+        rs.failed(e)
     except BaseException:                       # the user's stop: chat() records no response after it
         FINAL_REASK_DONE.discard(first)
         raise
     finally:        # the conversation goes on from body's messages, not the continuation prompt: its next request records the joined reply
-        if sent0 is not None:
-            sent[skey] = sent0
-        if nreq0 is not None:       # and continuation requests do not count: the next request gets the label it would have had
-            nreq[skey] = nreq0
-    return joined, ((first, rid, label) if sig and rid != first else None)
+        rs.restore()
+    return joined, ((first, rid, rs.label) if sig and rid != first else None)
 
 _EMPTY_LABEL = re.compile(r" empty retry \d+$")     # _empty_retry's label of a retry: '<label> empty retry <n>'
 EMPTY_REDIRECT = {}      # test request id -> (its last retry's id, the time that retry was sent), or None: _SigRecorder.response
@@ -721,72 +761,69 @@ def _empty_reply(r):
 def _empty_retry(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
     a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
-    body, up to EMPTY_RETRIES times, until a reply is not empty; the test gets that reply, or the last empty one, so an
+    body, up to EMPTY_RETRIES times, until a reply is not empty (only with EMPTY_RETRY_RESEED on, settings.json
+    "empty_retry_reseed", off by default: when body carries an integer "seed" from 0 to 2^32-2, retry i sends a shallow
+    copy with (seed + i) mod 2^32-1, so a fixed seed cannot return the same empty reply again; body itself is never
+    changed, and a seed of -1 (random) or none sends body as it is; off, every retry sends body as it is, as before the
+    setting existed); the test gets that reply, or the last empty one, so an
     empty reply ends its tool loop only after 1 + EMPTY_RETRIES of them in a row.  Never for a request without tools (a
     forced final: _final_reask's), in a tune trial, in a module ended by the user, or with response_format (as _continue);
     a fork's replayed reply, a skipped one-shot request and an End test's forced final never get here.  A retry that
     fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
     Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
-    request counter not advanced; every empty reply is recorded under its request, and chat()'s response call for the
+    request counter not advanced (the event carries the retry's seed when it was varied); every empty reply is recorded under its request, and chat()'s response call for the
     test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
             or not body.get("tools") or body.get("response_format") or not _empty_reply(r)):
         return r, t0
-    sig = isinstance(state.REC, _SigRecorder)
-    first = state.REC.last_id if sig else None
-    label = _EMPTY_LABEL.sub("", _hold_label() or str(m)) if sig else None
-    sent = getattr(state.REC, "sent", None) if sig else None     # the recorder's last-request key of this module (new_messages)
-    skey = getattr(state.REC, "module", None) or "?"
-    sent0 = sent.get(skey) if isinstance(sent, dict) else None
-    nreq = getattr(state.REC, "n", None) if sig else None         # the recorder's request counter of this module (default labels)
-    nreq0 = nreq.get(skey) if isinstance(nreq, dict) else None
+    rs = _RecStage(m, "empty_retry", "empty retry", "empty-reply retry", "the empty reply is kept", "empty_retry_error")
+    sig, first = rs.sig, rs.first
     pend = (first, t0)      # the request whose reply r is, its response not recorded yet
+    seed = body.get("seed")
+    vary = (state.EMPTY_RETRY_RESEED and isinstance(seed, int) and not isinstance(seed, bool)
+            and 0 <= seed < SEED_WRAP)      # retry i: seed + i, wrapped (issue #58); off, -1 (random) or none: the same body
     try:
         for i in range(1, state.EMPTY_RETRIES + 1):
             if not _empty_reply(r) or m in SIG["end"]:
                 break
-            if sig:             # + the held seconds of the test request: t0 was taken after the hold, and response() takes them out
-                state.REC.response(pend[0], r, time.time() - pend[1] + ((state.HOLD.get("req") or 0.0) if i == 1 else 0.0))
+            if sig:             # + the held seconds of the test request only
+                rs.reply(pend[0], r, pend[1], (state.HOLD.get("req") or 0.0) if i == 1 else 0.0)
                 if i == 1:
                     EMPTY_REDIRECT[first] = None    # from here chat()'s response call for the test request is not its own
             pend = None
             _kill_check()       # Force end: a retry is a chat request
             n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
-            state.REC.ev("empty_retry", module=m, n=n)
-            rid = None
-            if sig:
-                state.REC.set_label(f"{label} empty retry {i}")
-                rid = _rec_request(state.REC._sig_inner, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+            si = (seed + i) % SEED_WRAP if vary else None
+            sb = dict(body, seed=si) if vary else body      # a shallow copy: messages and tools are the test request's
+            rid = rs.request(n, i, body.get("messages") or [], body.get("tools"), body.get("max_tokens"), si)
             t1 = time.time()
-            r = _http_send("POST", "/v1/chat/completions", body, timeout)
+            r = _http_send("POST", "/v1/chat/completions", sb, timeout)
             pend, t0 = (rid, t1), t1
     except Exception as e:                      # the last empty reply (recorded already) goes to the test
-        try:
-            state.R.say(f"{m}: empty-reply retry failed ({req_label(e)[:120]}); the empty reply is kept")
-            state.REC.problem("empty_retry_error", req_label(e))
-        except Exception:
-            pass
+        rs.failed(e)
     except BaseException:                       # the user's stop: chat() records no response after it
         EMPTY_REDIRECT.pop(first, None)
         raise
     finally:        # retries do not count: the next request gets the label it would have had; the messages are the test request's
-        if sent0 is not None:
-            sent[skey] = sent0
-        if nreq0 is not None:
-            nreq[skey] = nreq0
+        rs.restore()
     if sig and pend is not None and pend[0] != first and first in EMPTY_REDIRECT:
         EMPTY_REDIRECT[first] = pend            # chat() records the reply returned under the last retry
     return r, t0
 
 def empty_setup(path=None, parent=None):
-    """Run start (main()): EMPTY_RETRIES from settings.json (load_settings).  parent (a fork: forkplay.take_settings's
-    {"empty_retries"} from the parent's run_start, recorded only when not the default) beats it."""
-    state.EMPTY_RETRIES = load_settings(path)["empty_retries"]
+    """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent (a fork:
+    forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start settings: empty_retries when
+    recorded, empty_retry_reseed always, absent = off) beats it, key by key.  None (not a fork, or a parent that recorded no
+    settings) = settings.json.  Returns EMPTY_RETRIES."""
+    s = load_settings(path)
+    state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = s["empty_retries"], s["empty_retry_reseed"]
     if isinstance(parent, dict) and "empty_retries" in parent:
         v = parent["empty_retries"]
         if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
             state.EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
+    if isinstance(parent, dict) and isinstance(parent.get("empty_retry_reseed"), bool):
+        state.EMPTY_RETRY_RESEED = parent["empty_retry_reseed"]
     return state.EMPTY_RETRIES
 
 HTTP_RETRIES = 3

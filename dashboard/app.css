@@ -662,3 +662,12 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .feed-sec .fs-feed { margin-left: auto; }
 .rc-strip .hs-why { flex-basis: 100%; }
 .toolbar .run-pick { display: flex; align-items: center; gap: 8px; }
+
+/* Runs [test] page (runs_test.js): test groups as expandable columns */
+.rt .runs th.rt-mem, .rt .runs td.rt-mem { background: var(--inset); }
+.rt .runs th.rt-mem { box-shadow: inset 0 2px 0 var(--accent); }
+.rt .runs th.rt-sum { box-shadow: inset 0 2px 0 var(--border-2); }
+.rt .runs th.rt-first, .rt .runs td.rt-first { border-left: 1px solid var(--border-2); }
+.rt .rt-tog { color: var(--accent); font: 11px var(--mono); margin-left: 4px; }
+.rt .rt-pick { display: inline-flex; align-items: center; gap: 4px; margin: 0 14px 4px 0; cursor: pointer; }
+.rt .k-pop-v { display: flex; flex-wrap: wrap; }

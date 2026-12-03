@@ -8,7 +8,7 @@ Two kinds of field.
 
 1. Held here, as plain attributes: every field no fingerprinted function reads.
      CLI_SAMPLING, NO_PROFILE, TEMP_SET, SAMPLING_EXTRA, SYSTEM_PREFIX, SEND_REASONING, FORCE_JSON, FINAL_REASK,
-     CONTINUE, CONTINUE_MAX, EMPTY_RETRIES, TUNE_RUN,
+     CONTINUE, CONTINUE_MAX, EMPTY_RETRIES, EMPTY_RETRY_RESEED, TUNE_RUN,
      RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK, RBUDGET_ADD, RBUDGET_CTX, RBUDGET_RUN,
      RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED, END_AFTER,
      SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC
@@ -36,10 +36,11 @@ FINAL_REASK_DEFAULT = 1  # what a model entry without "final_reask" runs with (c
 CONTINUE_DEFAULT = True  # continuation (settings.json "continue"): a chat reply cut off at max_tokens is asked to go on and joined
 CONTINUE_MAX_DEFAULT = 6 # settings.json "continue_max" (0..CONTINUE_MAX_LIMIT): most continuations of one reply
 EMPTY_RETRIES_DEFAULT = 2    # settings.json "empty_retries" (0..EMPTY_RETRIES_LIMIT): an empty reply to a request with tools is sent again up to this many times
+EMPTY_RETRY_RESEED_DEFAULT = False   # settings.json "empty_retry_reseed": retry i of an empty reply sends seed + i (a leniency option, off by default)
 RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limit, 0 = thinking off, else 1..RBUDGET_LIMIT tokens
 
 HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "FORCE_JSON", "FINAL_REASK",
-        "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "TUNE_RUN",
+        "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "EMPTY_RETRY_RESEED", "TUNE_RUN",
         "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN",
         "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED", "END_AFTER",
         "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET", "JUICE_TURNS", "JUICE_ALLOW_PUBLIC")
@@ -92,6 +93,7 @@ class State:
         self.CONTINUE = CONTINUE_DEFAULT          # main() sets both from settings.json (load_settings) and --no-continue
         self.CONTINUE_MAX = CONTINUE_MAX_DEFAULT
         self.EMPTY_RETRIES = EMPTY_RETRIES_DEFAULT    # main() sets it from settings.json (empty_setup); 0 = an empty reply ends the tool loop at once
+        self.EMPTY_RETRY_RESEED = EMPTY_RETRY_RESEED_DEFAULT  # main() sets it from settings.json (empty_setup); on: retry i sends seed + i
         # tune trials: never continued (main() sets it for --tune)
         self.TUNE_RUN = os.path.basename(str(getattr(sys.modules.get("__main__"), "__file__", "") or "")).lower() == "tune.py"
         # the thinking budget
