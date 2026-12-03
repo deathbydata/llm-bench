@@ -1,15 +1,15 @@
 name: PR checks
 
-# Trial: offline baseline checks on GitHub runners.
+# Offline baseline checks on GitHub runners for every PR to develop.
 # Left out on purpose (not run here):
 #   bench_fit.py --selftest-scan      binds port 18080
 #   bench_fit.py --selftest-scanplus  needs nmap and nuclei
 #   anything that starts llama-server, and the headless-browser checks (devtools/uitest)
+#   checkdump on Linux: several self-tests still assume Windows (IncompleteRead vs reset,
+#   drive-root paths); tracked with issue #53. Windows checkdump is the gate.
 #
-# Why the temp folder trick: fpdump's config_fp "plain" and "profile" entries hash the resolved
-# path of a stub model file in the temp folder (engine/fingerprints.py _file_sig), and the
-# baseline was made with the author's Windows temp folder. On Windows we recreate that folder.
-# On Linux that path cannot exist, so those two entries are left out of the comparison.
+# fpdump's config_fp plain/profile use a path token for the stub model (devtools/fpdump.py),
+# so the fingerprint baseline is the same on every runner and local machine.
 on:
   pull_request:
     branches: [develop]
@@ -25,47 +25,26 @@ jobs:
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
-      TEMP: C:\Users\slide\AppData\Local\Temp
-      TMP: C:\Users\slide\AppData\Local\Temp
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
       - uses: astral-sh/setup-uv@v5
-      - name: Create the temp folder the baseline was made with
-        shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
       - name: Check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
 
   ubuntu:
-    # Learning only: does it pass on Linux?
+    # Fingerprints only until the Windows-shaped self-tests are portable (#53).
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    continue-on-error: true
+    timeout-minutes: 10
     env:
       UV_PYTHON: "3.15"
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - name: Fingerprints match the baseline (config_fp plain/profile excluded, they hash a Windows temp path)
-        run: |
-          uv run --no-project python devtools/fpdump.py > "$RUNNER_TEMP/fp.json"
-          uv run --no-project python - "$RUNNER_TEMP/fp.json" <<'PY'
-          import json, sys
-          a = json.load(open("tests/baseline/fingerprints.json")); b = json.load(open(sys.argv[1]))
-          for d in (a, b):
-              for k in ("plain", "profile"):
-                  d["config_fp"].pop(k)
-          print("same" if a == b else "DIFFERENT"); sys.exit(a != b)
-          PY
-      - name: Check counts match the baseline
-        run: uv run --no-project python devtools/checkdump.py --check
-      - name: Diagnose (trial only) list failing checks
-        if: failure()
-        shell: bash
-        run: uv run --no-project python bench_fit.py --selftest 2>&1 | grep -v "^  ok" | grep -B1 -A3 -i "fail\|error\|skip" | cut -c1-400 | head -150
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
