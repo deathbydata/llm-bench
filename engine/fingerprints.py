@@ -198,6 +198,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["continue"] = False
     if state.EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key
         d["empty_retries"] = 0
+    elif state.EMPTY_RETRY_RESEED:                # a new seed on each empty retry: a variant; off (or no retries) adds no key
+        d["empty_retry_reseed"] = True
     return _fp(d)
 
 # Files whose whole content defines a module (rendering code, viz.py, is deliberately not an input of anything).

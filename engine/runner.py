@@ -241,6 +241,8 @@ def run_settings(guard, rep):
         st["continue_max"] = state.CONTINUE_MAX
     if state.EMPTY_RETRIES != EMPTY_RETRIES_DEFAULT:  # empty-reply retries, only when not the default (a fork takes it from here)
         st["empty_retries"] = state.EMPTY_RETRIES
+    if state.EMPTY_RETRY_RESEED:                      # a new seed on each empty retry, only when on (a fork takes it from here)
+        st["empty_retry_reseed"] = True
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     return st
 
