@@ -17,7 +17,7 @@ You build one small change from a brief. Your cost is your number of turns times
 - Never edit `devtools/ledger.csv`, `CHANGELOG.md` or `tests/baseline/checks.json`; put a one-line changelog entry in your report for the PR description's "Changelog:".
 - Tool-call numbers in a brief are an expectation: about N is usual. Going over is fine for reading the code you change and running the named tests. Past 2N, stop and report why.
 - Edit only the files the brief names. Never revert a change you did not make.
-- No `stash` or `reset`, and no git action in the run folder. Commit and push only your own unit branch from its worktree (AGENTS.md rules 8.2 and 8.4), with the trailer the brief gives.
+- No `stash` or `reset`, and no git action in the run folder beyond what AGENTS.md rule 7.9 allows (`git fetch`, `git worktree add/remove/prune`). Commit and push only your own unit branch from its worktree (AGENTS.md rules 8.2 and 8.4), with the trailer the brief gives.
 - If the brief cannot be met as written, stop and say so in two lines; do not widen the work yourself.
 
 Report in under 15 lines: what changed (file and line), the tests run with their counts, anything you could not do. If the brief gave a branch, add the branch and head commit.
