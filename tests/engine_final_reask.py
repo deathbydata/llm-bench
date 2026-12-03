@@ -263,9 +263,11 @@ def selftest_final_reask():
         # 5c) one request through empty-retry, continue and final-reask. Empty-retry requires tools and final-reask
         #     refuses them: the retry's send drops tools on the shared body, so the same request is continued and re-asked.
         #     The stub drops tools only so that one request reaches all three stages; a real request cannot.
-        stage_saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC)
+        stage_saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC, state.SAMPLING_SEED)
         try:
             state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK = 1, True, 1, 1
+            # no seed: with one, the empty retry sends a copy (seed + i) and the stub's tools removal would not reach the original body
+            state.SAMPLING_SEED = None
             state.REC = recorder.Recorder(os.path.join(d, "live", "rstage.jsonl"))
             recs.append(state.REC)
             bf._hold_start(os.path.join(d, "live", "rstage.hold"))
@@ -325,7 +327,7 @@ def selftest_final_reask():
                 and row_s.get("hard_empty_retries") == 1 and row_s.get("hard_continuations") == 1 and row_s.get("hard_final_reasks") == 1,
                 f"one request, three stages: retry records nothing new; the re-ask records the joined reply: {rq_s[3].get('new_messages')} {row_s}")
         finally:
-            state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC = stage_saved
+            state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC, state.SAMPLING_SEED = stage_saved
             bf._hold_start(os.path.join(d, "live", "r1.hold"))
         # 6) config_fp, the value check, where it is set
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}
