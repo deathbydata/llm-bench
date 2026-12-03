@@ -208,7 +208,47 @@
     "runs": 1
    },
    "engine_hard_loop.py:selftest_hard_loop": {
-    "checks": 39,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_atomic": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_digest": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_history": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_own": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_recorded": {
+    "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_scan": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_short": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_stage2": {
+    "checks": 2,
     "failed": 0,
     "runs": 1
    },
@@ -461,7 +501,47 @@
   "exit": 0,
   "functions": {
    "engine_hard_loop.py:selftest_hard_loop": {
-    "checks": 39,
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_atomic": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_digest": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_history": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_own": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_recorded": {
+    "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_scan": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_short": {
+    "checks": 1,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_hard_loop.py:selftest_hard_loop_stage2": {
+    "checks": 2,
     "failed": 0,
     "runs": 1
    },
