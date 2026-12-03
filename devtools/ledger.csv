@@ -247,3 +247,9 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,h12,H12i,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
 2026-12-04,h12,H10c,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); +14 checks in engine_selection
 2026-12-04,h12,H12n,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); re-split on develop after #60
+2026-12-04,s1,S1,build,opus,179990,104,ok,PR 56; row added at merge
+2026-12-04,s1,S1-check,check,opus,137448,45,ok,"full check, hard core; merge with fixes then clear go at c28aa97"
+2026-12-04,s1,S1-fix,fix,sonnet,55147,8,ok,tune recommended_sampling carries the penalties (shared PROFILE_KEYS)
+2026-12-04,s1,S1b,build,opus,0,0,ok,cost not reported; rebase onto develop with the scenario layout
+2026-12-04,s1,S1-recheck,check,opus,67292,16,ok,GO on the develop merge
+2026-12-04,gptoss-scanplus,pr60-postcheck,check,opus,77549,21,ok,CLEAR GO; 2 low -> #62

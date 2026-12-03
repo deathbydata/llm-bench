@@ -14,7 +14,7 @@ import tempfile
 import traceback
 import types
 import forkplay
-from _engine_helpers import old_tree, _overlay_deliberate, _rbudget_restore, _rbudget_save, main_setup_parents
+from _engine_helpers import old_tree, _overlay_deliberate, _pf_strip, _rbudget_restore, _rbudget_save, main_setup_parents
 from engine_continue import _CONT_FP_SCRIPT
 from engine_rbudget import _RBUDGET_DEV_SCRIPT
 
@@ -666,7 +666,7 @@ def selftest_empty_retry_base():
                 for src_dir in (b0, bf.HERE):
                     shutil.rmtree(tdir, ignore_errors=True)
                     p_ = subprocess.run([sys.executable, "-c", _RBUDGET_DEV_SCRIPT, src_dir, tdir, "off"], capture_output=True, text=True, encoding="utf-8", timeout=300)
-                    runs.append(untime(json.loads(p_.stdout.strip().splitlines()[-1])) if p_.returncode == 0 and p_.stdout.strip() else {"error": p_.stderr[-800:]})
+                    runs.append(_pf_strip(untime(json.loads(p_.stdout.strip().splitlines()[-1]))) if p_.returncode == 0 and p_.stdout.strip() else {"error": p_.stderr[-800:]})
                 o0, o1 = runs
                 chk("empty_retry.base.script", "error" not in o0 and "error" not in o1, f"develop run script: {o0.get('error')} {o1.get('error')}")
                 chk("empty_retry.base.sent", o0.get("sent") and o0.get("sent") == o1.get("sent"), "no empty reply: request bodies identical to develop")

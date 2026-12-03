@@ -216,6 +216,14 @@ def selftest():
             except fp.ForkError as e:
                 chk(want in str(e), f"prepare {over}: {e}")
         chk(fk.check_profile({"temperature": 0.0}, "", False) == "" and "differ" in fk.check_profile({"temperature": 0.7}, "", False), "profile check")
+        old5 = {"temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None}    # a parent recorded before presence/frequency existed
+        new7 = dict(old5, presence_penalty=None, frequency_penalty=None)
+        fk.plan.run_start = dict(fk.plan.run_start, sampling=old5)
+        chk(fk.check_profile(new7, "", False) == "" and "differ" in fk.check_profile(dict(new7, presence_penalty=1.5), "", False),
+            "profile check: a parent without presence/frequency matches a fork that leaves them unset, not one that sets them")
+        fk.plan.run_start = dict(fk.plan.run_start, sampling=dict(new7, frequency_penalty=0.0))
+        chk(fk.check_profile(dict(new7, frequency_penalty=0.0), "", False) == "" and "differ" in fk.check_profile(new7, "", False),
+            "profile check: a parent's frequency_penalty must match")
     except Exception as e:
         fails.append(f"raised: {e!r}")
     finally:

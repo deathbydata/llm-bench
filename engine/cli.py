@@ -284,6 +284,12 @@ def build_parser():
     ap.add_argument("--min-p", type=float, default=None, help="min_p sent with every request (default: model profile, else not sent)")
     ap.add_argument("--repeat-penalty", type=float, default=None,
                     help="repeat_penalty sent with every request (default: model profile, else not sent)")
+    ap.add_argument("--presence-penalty", type=float, default=None,
+                    help="presence_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
+                         "the profile accepts only that range on purpose, since negative values reward repetition")
+    ap.add_argument("--frequency-penalty", type=float, default=None,
+                    help="frequency_penalty sent with every request (default: model profile, else not sent). Use 0 to 2 (not range-checked on the command line): "
+                         "the profile accepts only that range on purpose, since negative values reward repetition")
     ap.add_argument("--fork-from", default=None, metavar="ID",
                     help="fork a run from its recording <results>/live/<ID>.jsonl (with --fork-rid and --fork-system-file)")
     ap.add_argument("--fork-rid", type=int, default=None, metavar="N", help="the recorded chat request id the fork goes live from")
@@ -465,7 +471,7 @@ def _run_setup(a):
                  "e.g. --target http://127.0.0.1:3000)")
     if state.JUICE_TARGET and "juiceshop" not in tests:
         print("warning: --target has no effect because the 'juiceshop' module is not selected (add --tests juiceshop)", flush=True)
-    state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty)) if v is not None}
+    state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty)) if v is not None}
     state.NO_PROFILE = a.no_profile
     state.SEND_REASONING = bool(a.send_reasoning)
     state.FORCE_JSON = bool(a.force_json)

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import traceback
 import urllib
-from _engine_helpers import old_tree, _overlay_deliberate, _logfix_strip, _rbudget_restore, _rbudget_save, split_import, main_setup_parents
+from _engine_helpers import old_tree, _overlay_deliberate, _logfix_strip, _pf_strip, _rbudget_restore, _rbudget_save, split_import, main_setup_parents
 
 _RBUDGET_BASE = "beb6f94"    # develop before the global thinking budget: fingerprints, and a run with the global off, must match it
 _RBUDGET_FP_SCRIPT = '''import json, os, sys
@@ -785,7 +785,7 @@ def selftest_rbudget_fp():
                 for src_dir, mode in ((b0, "off"), (bf.HERE, "off"), (bf.HERE, "on")):
                     shutil.rmtree(tdir, ignore_errors=True)
                     p = subprocess.run([sys.executable, "-c", _RBUDGET_DEV_SCRIPT, src_dir, tdir, mode], capture_output=True, text=True, encoding="utf-8", timeout=300)
-                    runs.append(untime(json.loads(p.stdout.strip().splitlines()[-1])) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
+                    runs.append(_pf_strip(untime(json.loads(p.stdout.strip().splitlines()[-1]))) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
                 o0, o1, o2 = runs
                 chk("rbudget.fp.run", not any("error" in o for o in runs), f"develop run script: {[o.get('error') for o in runs]}")
                 new = tuple(state.RBUDGET_RUN)

@@ -129,6 +129,14 @@ def selftest_tune_budget():
             os.makedirs(bf.RESULTS)
             c = tn.cases()
             chk("tune.budget.cases", (c["tools"], c["sqli"], c["sqli_files"], c["agent"]) == (10, 13, 12, 4), f"case counts read from the test definitions: {c}")
+            saved_state = state.snapshot("TEMPERATURE", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SAMPLING_SEED", "REC")
+            try:
+                tn.activate({"prefix": False, "temperature": 0.1, "top_p": None, "repeat_penalty": 1.05},
+                            {"sampling": {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.0, "top_p": 0.9}})
+                chk("tune.budget.activate", state.SAMPLING_EXTRA == {"top_k": 20, "repeat_penalty": 1.05, "presence_penalty": 1.5, "frequency_penalty": 0.0},
+                    f"activate keeps the profile's presence/frequency penalty as they are: {state.SAMPLING_EXTRA}")
+            finally:
+                state.restore(saved_state)
             chk("tune.budget.of", tn.budget_of(["--reasoning-budget", "0", "-b", "1"]) == "0" and tn.budget_of(["-b", "1"]) is None and tn.budget_of([]) is None, "budget_of")
             chk("tune.budget.swap", tn.with_budget(["--x", "1", "--reasoning-budget", "1024"], "0") == ["--x", "1", "--reasoning-budget", "0"]
                 and tn.with_budget(["-b", "1"], "4096") == ["-b", "1", "--reasoning-budget", "4096"] and tn.with_budget(["-b", "1"], None) == ["-b", "1"], "with_budget swaps or appends")
@@ -297,6 +305,14 @@ def selftest_tune_winners():
                 and e["recommended_score"] > e["baseline_score"] and any(l.startswith("recommended:") for l in lines), f"tune_end with winners: {e}")
             chk("tune.win.incumbent", all(x["setting"]["temperature"] == 0.7 for x in evs if x["ev"] == "trial_end" and x["param"] in ("top_p", "repeat_penalty", "reasoning")), "later parameters are tried on the new incumbent")
             chk("tune.win.args", env["args"] == ["--x", "1", "--reasoning-budget", "4096"], f"reasoning trial swaps only the value after --reasoning-budget: {env['args']}")
+            cfg = fx["cfg"]
+            cfg["models"]["pen"] = {"path": cfg["models"]["m"]["path"], "ctx": [4096], "sampling": {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.5}}
+            try:
+                code, evs, lines = run(lambda s: (8, 7, 4, 3), model_name="pen", params=["prefix"])
+            finally:
+                del cfg["models"]["pen"]
+            chk("tune.win.penalties", code == 0 and end(evs)["recommended_sampling"] == {"top_k": 20, "presence_penalty": 1.5, "frequency_penalty": 0.5},
+                f"recommended_sampling keeps the profile's presence/frequency penalty (the Apply button saves it whole): {end(evs)['recommended_sampling']}")
     except Exception as e:
         _raised(fails, e)
     return fails

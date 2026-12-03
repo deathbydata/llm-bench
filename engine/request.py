@@ -54,8 +54,10 @@ def bind_core(g):
 
 RESULTS = os.environ.get("LLMBENCH_RESULTS") or os.path.join(HERE, "results")   # the dashboard sets the env var for runs it launches
 HTTP_TIMEOUT = 1800
-SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty")     # a model entry's optional "sampling" object
-SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "min_p": (0, 1), "repeat_penalty": (0, 3)}
+SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty")     # a model entry's optional "sampling" object; new keys only at the end
+# presence/frequency_penalty: 0..2 on purpose (OpenAI allows -2..2; negative values reward repetition, not wanted here)
+SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "min_p": (0, 1), "repeat_penalty": (0, 3),
+                  "presence_penalty": (0, 2), "frequency_penalty": (0, 2)}
 PREFIX_MAX = 4000        # longest "system_prefix" of a model entry, in characters
 FORCE_JSON_SETS = ("sast", "sqli", "xss", "reasonloop")
 FINAL_REASK_MAX = 2      # most re-asks of a forced final whose reply holds no answer (state.FINAL_REASK, a model entry's "final_reask")

@@ -308,22 +308,22 @@
     "runs": 1
    },
    "engine_profile.py:selftest_profile_fingerprint": {
-    "checks": 10,
+    "checks": 18,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_profile_request": {
-    "checks": 8,
+    "checks": 9,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_profile_row": {
-    "checks": 5,
+    "checks": 8,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_profile_validation": {
-    "checks": 2,
+    "checks": 5,
     "failed": 0,
     "runs": 1
    },
@@ -438,7 +438,7 @@
     "runs": 1
    },
    "engine_profile.py:selftest_remote_target": {
-    "checks": 6,
+    "checks": 7,
     "failed": 0,
     "runs": 1
    },
@@ -584,7 +584,7 @@
    87,
    157
   ],
-  "total_checks": 7021,
+  "total_checks": 7037,
   "total_failed": 0
  },
  "--selftest-hard": {

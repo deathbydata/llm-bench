@@ -16,6 +16,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Added
 
+- New sampling settings `presence_penalty` and `frequency_penalty` (0..2): CLI flags `--presence-penalty` / `--frequency-penalty` and model-profile `sampling` keys; sent (also to remote endpoints) and added to `config_fp` only when set; recorded in the row and history.csv.
 - New global setting *New seed on each empty retry* (settings.json `empty_retry_reseed`, off by default; dashboard Settings, Test behaviour): each empty-reply retry is sent with seed+1, +2, ... so a model sampling above temperature 0 can give a different reply. A run with it on is a separate variant (config_fp); a fork follows its parent's value. (#58)
 - Lenient scanplus score: when a final answer's JSON is malformed, the findings that still decode are salvaged and scored as `scanplus_found_lenient` / `scanplus_verified_lenient` (shown on the run detail page; strict scores and fingerprints unchanged). (#57)
 - Harness: a running benchmark acts on the Live monitor's `drop`, `reorder` and `end_after` commands (`docs/contracts/run-plan-edits.md`): a dropped test that never ran is `dropped by user` and left out of the row's tests; `end_after` finishes the test in progress, drops the rest, saves the row normally and starts no further repeat, model or context size of that invocation. Each test start now writes a `plan` event (reason `start`). No fingerprint change.
