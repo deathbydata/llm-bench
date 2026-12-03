@@ -8,6 +8,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- CI: PR checks also run offline extras (scores, recorder, stores, tune, runqueue, dashboard syntax/selftest on Windows; portable subset on Ubuntu).
+- Module uploads: a symlink package path is refused with 409 before path resolution, so an outside target is not treated as a name escape and is not written through.
 - Self-tests: stable `chk` ids and `patched()` in `engine_{rescan,recorder,lenient,forkplay}` (H12p); check counts unchanged.
 - Live monitor: the Duplicate control is now a green RELAUNCH pill (same style as the ENDED tag on the control strip).
 - `--ctx` values that are not integers, and a config file that is not valid JSON, exit with a one-line error instead of a traceback. Config reads close the file; a missing file still loads as `{}` for the self-test flags.
