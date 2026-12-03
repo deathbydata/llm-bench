@@ -50,6 +50,27 @@ def _logfix_strip(old, new):
     lab = lambda e: dict(e, label=None) if e.get("ev") == "request" and e.get("id") in ids else e
     return [lab(e) for e in old], [lab(e) for e in new if not added(e)]
 
+_PF_KEYS = ("presence_penalty", "frequency_penalty")
+
+def _pf_strip(o):
+    """A whole-run script output ("row", "events", "run_start") without the two sampling keys S1 added (presence_penalty,
+    frequency_penalty) where they are None, i.e. never set: in the row and in each run_start's "sampling".  A run made by
+    an earlier develop has neither, so with them stripped the "identical to develop" checks still compare everything else;
+    a value that is set is kept and still differs."""
+    if not isinstance(o, dict):
+        return o
+    drop = lambda dct: {k: v for k, v in dct.items() if not (k in _PF_KEYS and v is None)}
+    def rs(e):
+        return dict(e, sampling=drop(e["sampling"])) if isinstance(e, dict) and isinstance(e.get("sampling"), dict) else e
+    o = dict(o)
+    if isinstance(o.get("row"), dict):
+        o["row"] = drop(o["row"])
+    if isinstance(o.get("events"), list):
+        o["events"] = [rs(e) if isinstance(e, dict) and e.get("ev") == "run_start" else e for e in o["events"]]
+    if isinstance(o.get("run_start"), dict):
+        o["run_start"] = rs(o["run_start"])
+    return o
+
 # Files whose fingerprints were changed on purpose after the base commits the "fingerprints as at <commit>" checks compare
 # with (0830882, [scores change] juiceshop).  The unpacked old tree gets the current copy, so those checks keep proving the
 # feature under test changed no fingerprint, instead of failing on a deliberate test change they do not cover.

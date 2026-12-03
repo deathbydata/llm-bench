@@ -3,6 +3,7 @@ __pycache__/
 models.json
 tools/
 models.json.bak
+models.json.bak-*
 .dashboard-auth.json
 models.opt.json
 *.bak
@@ -14,3 +15,12 @@ settings.json.tmp*
 plans/
 /prompts/
 /uploaded_modules/
+
+# Agent / Cursor scratch left in the working tree (rules under .cursor/rules/ stay tracked)
+selftest-out.txt
+*.selftest-out
+checks.json.new
+fp_local.json
+.cursor/*
+!.cursor/rules/
+!.cursor/rules/**

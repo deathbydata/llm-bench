@@ -4,8 +4,9 @@
   uv run --no-project python devtools/fpdump.py            print sorted JSON
   uv run --no-project python devtools/fpdump.py --check    compare with tests/baseline/fingerprints.json (exit 1 on a difference)
 
-Uses bench_fit's own module_fp, _fp_objects, FP_FILES and config_fp.  No model, no network, no ports.  The stub model file
-lives at a fixed temp path with a pinned mtime, so config_fp is stable between runs on one machine."""
+Uses bench_fit's own module_fp, _fp_objects, FP_FILES and config_fp.  No model, no network, no ports.  The stub model
+file lives under the process temp folder with a pinned mtime; while hashing, its resolved path is replaced with a
+fixed token so config_fp plain/profile are the same on every machine (real runs still hash the real model path)."""
 import hashlib
 import inspect
 import json
@@ -15,6 +16,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "tests", "baseline", "fingerprints.json")
+STUB_TOKEN = "<fpdump-stub>/m.gguf"     # stands in for the stub's realpath inside config_fp only
 
 
 def _sha(text):
@@ -24,6 +26,7 @@ def _sha(text):
 def dump():
     sys.path.insert(0, ROOT)
     import bench_fit as b
+    import engine.fingerprints as fingerprints
     cfg = json.load(open(os.path.join(ROOT, "models.example.json"), encoding="utf-8"))
     out = {"module_fp": {}, "module_fp_guard": {}, "module_fp_no_canary": {}, "objects": {}, "fp_files": {}, "config_fp": {}}
     for m in b.MODULES:
@@ -47,14 +50,34 @@ def dump():
     mp = os.path.join(d, "m.gguf")
     open(mp, "w").close()
     os.utime(mp, (1700000000, 1700000000))     # config_fp hashes the model file's mtime
-    entries = {
-        "plain": {"path": mp, "ctx": [4096], "args": ["-ngl", "99"]},
-        "profile": {"path": mp, "ctx": [8192], "args": [], "sampling": {"temperature": 0.7, "top_p": 0.9, "top_k": 40},
-                    "system_prefix": "You are a careful assistant."},
-        "remote": {"endpoint": "https://api.example.com/v1", "api_model": "example-model", "ctx": [16384]},
-    }
-    for n, e in entries.items():
-        out["config_fp"][n] = b.config_fp(cfg, e, e["ctx"][0])
+    stub_full = os.path.normcase(os.path.realpath(mp))
+    real_sig = fingerprints._file_sig
+
+    def _stub_sig(path):
+        """Same as _file_sig, but the fpdump stub hashes as STUB_TOKEN so the baseline is machine-portable."""
+        if not path:
+            return None
+        full = os.path.normcase(os.path.realpath(path))
+        if full == stub_full:
+            try:
+                st = os.stat(path)
+                return [STUB_TOKEN, st.st_size, int(st.st_mtime)]
+            except OSError:
+                return [STUB_TOKEN, None, None]
+        return real_sig(path)
+
+    fingerprints._file_sig = _stub_sig
+    try:
+        entries = {
+            "plain": {"path": mp, "ctx": [4096], "args": ["-ngl", "99"]},
+            "profile": {"path": mp, "ctx": [8192], "args": [], "sampling": {"temperature": 0.7, "top_p": 0.9, "top_k": 40},
+                        "system_prefix": "You are a careful assistant."},
+            "remote": {"endpoint": "https://api.example.com/v1", "api_model": "example-model", "ctx": [16384]},
+        }
+        for n, e in entries.items():
+            out["config_fp"][n] = b.config_fp(cfg, e, e["ctx"][0])
+    finally:
+        fingerprints._file_sig = real_sig
     return json.dumps(out, sort_keys=True, indent=1)
 
 

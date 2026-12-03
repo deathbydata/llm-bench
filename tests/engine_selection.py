@@ -363,6 +363,53 @@ def selftest_rerun():
             _rbudget_restore(saved_rb)
             bf.CALLS_ON = True
             bf.KEYS.source, scan_test.POLL = saved_src, saved_poll
+    # Each non-run flag reaches its handler and skips the call log. --dry-run alone is logged, then exits with its error.
+    saved_argv = sys.argv
+    saved_log = bf.call_log
+    early_names = []
+    for _flags, _dests, name, early in bf._NONRUN:
+        if early and name not in early_names:
+            early_names.append(name)
+    saved_cmds = {n: getattr(bf, n) for n in early_names}
+    hit, logged = [], []
+    try:
+        bf.call_log = lambda ev, **kw: logged.append(ev)
+        for n in early_names:
+            def _stub(a, n=n):
+                hit.append(n)
+            setattr(bf, n, _stub)
+        for flags, _dests, name, early in bf._NONRUN:
+            if not early:
+                continue
+            for flag in flags:
+                del hit[:], logged[:]
+                sys.argv = ["bench_fit.py", flag]
+                exited = None
+                try:
+                    bf.main()
+                except SystemExit as e:
+                    exited = e.code
+                chk(exited is None and hit == [name] and not logged,
+                    f"{flag} reaches {name} and skips the call log: exit={exited!r} hit={hit} log={logged}")
+        for flags, _dests, _name, early in bf._NONRUN:
+            if early:
+                continue
+            for flag in flags:
+                del logged[:]
+                sys.argv = ["bench_fit.py", flag]
+                code, msg = 0, ""
+                try:
+                    bf.main()
+                except SystemExit as e:
+                    msg = e.code if isinstance(e.code, str) else ""
+                    code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+                chk("call_start" in logged and code == 1 and msg == "error: --dry-run only applies to --rescan",
+                    f"{flag} alone is logged and exits with its error: {code} {msg!r} {logged}")
+    finally:
+        sys.argv = saved_argv
+        bf.call_log = saved_log
+        for n, fn in saved_cmds.items():
+            setattr(bf, n, fn)
     return fails
 
 

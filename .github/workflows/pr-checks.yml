@@ -1,0 +1,50 @@
+name: PR checks
+
+# Offline baseline checks on GitHub runners for every PR to develop.
+# Left out on purpose (not run here):
+#   bench_fit.py --selftest-scan      binds port 18080
+#   bench_fit.py --selftest-scanplus  needs nmap and nuclei
+#   anything that starts llama-server, and the headless-browser checks (devtools/uitest)
+#   checkdump on Linux: several self-tests still assume Windows (IncompleteRead vs reset,
+#   drive-root paths); tracked with issue #53. Windows checkdump is the gate.
+#
+# fpdump's config_fp plain/profile use a path token for the stub model (devtools/fpdump.py),
+# so the fingerprint baseline is the same on every runner and local machine.
+on:
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.15"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
+      - name: Check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
+
+  ubuntu:
+    # Fingerprints only until the Windows-shaped self-tests are portable (#53).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check

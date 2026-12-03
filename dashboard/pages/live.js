@@ -653,7 +653,7 @@
     // ---- system prompt strip and fork editor (BETA)
     const ONE_SHOT = ['gen', 'prefill', 'tools', 'sast', 'sqli', 'xss'], SYS_LIMIT = 20000;
     let curM = null;
-    // Duplicate: a finished run has a result row (Launch fills from it); a run still going is rebuilt from its run_start
+    // Relaunch: a finished run has a result row (Launch fills from it); a run still going is rebuilt from its run_start
     function dupRun(st) {
       const row = S.loaded && st.stamp ? S.rows.find((x) => x.id.startsWith(st.stamp + '-') && x.model === st.model && String(x.ctx) === String(st.ctx) && (!(st.settings && st.settings.repeat) || !x.repeat || x.repeat === st.settings.repeat)) : null;
       if (row) return go('launch', { rerun: row.id });
@@ -832,7 +832,7 @@
         h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
-      hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'link', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'Duplicate')));
+      hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'badge ok', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'RELAUNCH')));
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),

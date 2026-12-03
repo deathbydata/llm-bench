@@ -5,7 +5,7 @@ import json
 import os
 import recorder
 import sys
-from _engine_helpers import _rbudget_restore, _rbudget_save
+from _engine_helpers import _RBUDGET_STATE
 
 def selftest_recorder():
     """Recorder writes valid JSONL for a stubbed module run through the real chat()/test_tools(), and survives I/O errors."""
@@ -101,44 +101,46 @@ def selftest_calls():
     fails = []
     def chk(a, b, c=None):
         _engine.record(fails, a, b, c)
-    saved_rb = _rbudget_save()      # main() sets the thinking budget's globals
+    # main() sets the thinking budget's globals and _RBUDGET_SLOT; restore both with patched()
+    rb = {n: getattr(state, n) for n in _RBUDGET_STATE}
     d = tempfile.mkdtemp(prefix="calls-selftest-")
     try:
-        with _engine.patched(os, environ=os.environ.copy()):
-            with _engine.patched(bf, RESULTS=d, CALLS_ON=True, _main=bf._main):
-                with _engine.patched(sys, argv=list(sys.argv)):
-                    def run(fn, env=None, argv=("--models", "x")):
-                        for k in ("LLMBENCH_CALL_ID", "LLMBENCH_CALL_SOURCE", "LLMBENCH_CALL_TEXT"):
-                            os.environ.pop(k, None)
-                        os.environ.update(env or {})
-                        bf._main = fn
-                        sys.argv = ["bench_fit.py", *argv]
-                        try:
-                            bf.main()
-                        except (SystemExit, KeyboardInterrupt):
-                            pass
-                    def cancel(a): raise KeyboardInterrupt
-                    def ex(a): sys.exit(2)
-                    def good(a): bf.RUN_STAMPS.append("20260101-000000")
-                    run(good, {"LLMBENCH_CALL_ID": "abc", "LLMBENCH_CALL_SOURCE": "dashboard", "LLMBENCH_CALL_TEXT": "hard on qwen"})
-                    run(cancel); run(ex)
-                    run(good, argv=("--list-tests",))       # --list-* is not logged
-                    ev = [json.loads(l) for l in open(os.path.join(d, "calls.jsonl"), encoding="utf-8")]
-                    chk("recorder.calls.events", [e["ev"] for e in ev] == ["call_start", "call_end"] * 3, f"3 calls, start+end each: {[e['ev'] for e in ev]}")
-                    s0, e0 = ev[0], ev[1]
-                    chk("recorder.calls.env", s0["id"] == "abc" and s0["source"] == "dashboard" and s0["text"] == "hard on qwen" and s0["argv"] == ["--models", "x"], f"env vars used: {s0}")
-                    chk("recorder.calls.ok", e0["id"] == "abc" and e0["status"] == "ok" and e0["exit_code"] == 0 and e0["stamps"] == ["20260101-000000"] and "seconds" in e0, f"end ok: {e0}")
-                    chk("recorder.calls.defaults", ev[2]["source"] == "cli" and ev[2]["text"] is None and len(ev[2]["id"]) >= 8, "defaults: cli, generated id")
-                    chk("recorder.calls.status", ev[3]["status"] == "cancelled" and ev[3]["exit_code"] == 130 and ev[5]["status"] == "error" and ev[5]["exit_code"] == 2, "cancelled / error status")
-                    chk("recorder.calls.stamps", ev[3]["stamps"] == [], "stamps reset per call")
-                    open(os.path.join(d, "blocker"), "w").close()
-                    bf.RESULTS = os.path.join(d, "blocker")     # a file where the folder should be: writing fails, the run must not
-                    run(good)
-                    chk("recorder.calls.unwritable", True, "unwritable results folder does not break the call")
+        with _engine.patched(state, **rb):
+            with _engine.patched(bf, _RBUDGET_SLOT={"key": None, "val": None}):
+                with _engine.patched(os, environ=os.environ.copy()):
+                    with _engine.patched(bf, RESULTS=d, CALLS_ON=True, _main=bf._main):
+                        with _engine.patched(sys, argv=list(sys.argv)):
+                            def run(fn, env=None, argv=("--models", "x")):
+                                for k in ("LLMBENCH_CALL_ID", "LLMBENCH_CALL_SOURCE", "LLMBENCH_CALL_TEXT"):
+                                    os.environ.pop(k, None)
+                                os.environ.update(env or {})
+                                bf._main = fn
+                                sys.argv = ["bench_fit.py", *argv]
+                                try:
+                                    bf.main()
+                                except (SystemExit, KeyboardInterrupt):
+                                    pass
+                            def cancel(a): raise KeyboardInterrupt
+                            def ex(a): sys.exit(2)
+                            def good(a): bf.RUN_STAMPS.append("20260101-000000")
+                            run(good, {"LLMBENCH_CALL_ID": "abc", "LLMBENCH_CALL_SOURCE": "dashboard", "LLMBENCH_CALL_TEXT": "hard on qwen"})
+                            run(cancel); run(ex)
+                            run(good, argv=("--list-tests",))       # --list-* is not logged
+                            ev = [json.loads(l) for l in open(os.path.join(d, "calls.jsonl"), encoding="utf-8")]
+                            chk("recorder.calls.events", [e["ev"] for e in ev] == ["call_start", "call_end"] * 3, f"3 calls, start+end each: {[e['ev'] for e in ev]}")
+                            s0, e0 = ev[0], ev[1]
+                            chk("recorder.calls.env", s0["id"] == "abc" and s0["source"] == "dashboard" and s0["text"] == "hard on qwen" and s0["argv"] == ["--models", "x"], f"env vars used: {s0}")
+                            chk("recorder.calls.ok", e0["id"] == "abc" and e0["status"] == "ok" and e0["exit_code"] == 0 and e0["stamps"] == ["20260101-000000"] and "seconds" in e0, f"end ok: {e0}")
+                            chk("recorder.calls.defaults", ev[2]["source"] == "cli" and ev[2]["text"] is None and len(ev[2]["id"]) >= 8, "defaults: cli, generated id")
+                            chk("recorder.calls.status", ev[3]["status"] == "cancelled" and ev[3]["exit_code"] == 130 and ev[5]["status"] == "error" and ev[5]["exit_code"] == 2, "cancelled / error status")
+                            chk("recorder.calls.stamps", ev[3]["stamps"] == [], "stamps reset per call")
+                            open(os.path.join(d, "blocker"), "w").close()
+                            bf.RESULTS = os.path.join(d, "blocker")     # a file where the folder should be: writing fails, the run must not
+                            run(good)
+                            chk("recorder.calls.unwritable", True, "unwritable results folder does not break the call")
     except Exception as e:
         fails.append(f"raised: {e!r}")
     finally:
-        _rbudget_restore(saved_rb)
         shutil.rmtree(d, ignore_errors=True)
     return fails
 
