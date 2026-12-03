@@ -322,9 +322,10 @@ class _RecStage:
         """Records reply r to request rid, sent at t0.  + held: t0 was taken after the hold, and response() takes it out."""
         state.REC.response(rid, r, time.time() - t0 + held)
 
-    def request(self, n, i, messages, tools, max_tokens):
-        """The stage event {module, n}, then (a recording) extra request i under its own label; its id, else None."""
-        state.REC.ev(self.event, module=self.m, n=n)
+    def request(self, n, i, messages, tools, max_tokens, seed=None):
+        """The stage event {module, n} (+ seed: the seed this request sends when the stage varies it), then (a recording)
+        extra request i under its own label; its id, else None."""
+        state.REC.ev(self.event, module=self.m, n=n, **({"seed": seed} if seed is not None else {}))
         if not self.sig:
             return None
         state.REC.set_label(f"{self.label} {self.suffix} {i}")
@@ -753,13 +754,15 @@ def _empty_reply(r):
 def _empty_retry(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
     a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
-    body, up to EMPTY_RETRIES times, until a reply is not empty; the test gets that reply, or the last empty one, so an
+    body, up to EMPTY_RETRIES times, until a reply is not empty (when body carries an integer "seed", retry i sends a
+    shallow copy with seed + i, so a fixed seed cannot return the same empty reply again; body itself is never changed,
+    and without a seed every retry sends body as it is); the test gets that reply, or the last empty one, so an
     empty reply ends its tool loop only after 1 + EMPTY_RETRIES of them in a row.  Never for a request without tools (a
     forced final: _final_reask's), in a tune trial, in a module ended by the user, or with response_format (as _continue);
     a fork's replayed reply, a skipped one-shot request and an End test's forced final never get here.  A retry that
     fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
     Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
-    request counter not advanced; every empty reply is recorded under its request, and chat()'s response call for the
+    request counter not advanced (the event carries the retry's seed when it was varied); every empty reply is recorded under its request, and chat()'s response call for the
     test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
@@ -768,6 +771,8 @@ def _empty_retry(r, body, timeout, t0):
     rs = _RecStage(m, "empty_retry", "empty retry", "empty-reply retry", "the empty reply is kept", "empty_retry_error")
     sig, first = rs.sig, rs.first
     pend = (first, t0)      # the request whose reply r is, its response not recorded yet
+    seed = body.get("seed")
+    vary = isinstance(seed, int) and not isinstance(seed, bool)     # retry i: seed + i (issue #58); else the same body
     try:
         for i in range(1, state.EMPTY_RETRIES + 1):
             if not _empty_reply(r) or m in SIG["end"]:
@@ -779,9 +784,10 @@ def _empty_retry(r, body, timeout, t0):
             pend = None
             _kill_check()       # Force end: a retry is a chat request
             n = EMPTY_N[m] = EMPTY_N.get(m, 0) + 1
-            rid = rs.request(n, i, body.get("messages") or [], body.get("tools"), body.get("max_tokens"))
+            sb = dict(body, seed=seed + i) if vary else body    # a shallow copy: messages and tools are the test request's
+            rid = rs.request(n, i, body.get("messages") or [], body.get("tools"), body.get("max_tokens"), seed + i if vary else None)
             t1 = time.time()
-            r = _http_send("POST", "/v1/chat/completions", body, timeout)
+            r = _http_send("POST", "/v1/chat/completions", sb, timeout)
             pend, t0 = (rid, t1), t1
     except Exception as e:                      # the last empty reply (recorded already) goes to the test
         rs.failed(e)

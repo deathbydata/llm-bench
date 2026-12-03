@@ -114,7 +114,7 @@ def selftest_empty_retry():
     fails = []
     _nchecks[0] = 0
     for fn in (selftest_empty_retry_then, selftest_empty_retry_three, selftest_empty_retry_reasoning,
-               selftest_empty_retry_never, selftest_empty_retry_stop, selftest_empty_retry_budget,
+               selftest_empty_retry_never, selftest_empty_retry_stop, selftest_empty_retry_budget, selftest_empty_retry_seed,
                selftest_empty_retry_settings, selftest_empty_retry_fork, selftest_empty_retry_row,
                selftest_empty_retry_record, selftest_empty_retry_force, selftest_empty_retry_base):
         fails.extend(fn())
@@ -278,12 +278,64 @@ def selftest_empty_retry_budget():
             bf.KEYS.module, fx.sent[:], fx.replies[:] = "hard", [], ["", ("", "tool_calls", fx.CALLS), "never"]
             bf.msg_of(bf.chat(fx.MSGS, 100, tools=fx.TOOLS))
             state.SYSTEM_PREFIX = ""
-            chk("empty_retry.budget.prefix", len(fx.sent) == 2 and fx.same() and fx.sent[0]["messages"][0] == {"role": "system", "content": "PFX\n\ns"}, "a system prefix: sent once on the retry too")
+            chk("empty_retry.budget.prefix", len(fx.sent) == 2 and _unseeded(fx.sent[1]) == _unseeded(fx.sent[0]) and fx.sent[0]["messages"][0] == {"role": "system", "content": "PFX\n\ns"}, "a system prefix: sent once on the retry too")
             state.RBUDGET_ADD, state.RBUDGET_CTX = 4096, None
             r, m = fx.ask(["", "", ("", "tool_calls", fx.CALLS)])
             state.RBUDGET_ADD = None
             chk("empty_retry.budget.limit", len(fx.sent) == 3 and fx.same() and fx.sent[0].get("reasoning_budget_tokens") == 1024 and fx.sent[0]["max_tokens"] == 100,
                 f"the thinking budget: every retry carries the per-request limit: {[s.get('reasoning_budget_tokens') for s in fx.sent]}")
+    except Exception as e:
+        _raised(fails, e)
+    return fails
+
+
+def _unseeded(b):
+    return {k: v for k, v in b.items() if k != "seed"}
+
+
+def selftest_empty_retry_seed():
+    """Issue #58: with an integer seed in the body, retry i sends seed + i on a shallow copy (the test's body and messages
+    untouched); without one, or with a bool, every retry is the same body; an End test stops the retries; chat()'s own
+    seed with a system prefix and --send-reasoning: only the seed differs."""
+    fails = []
+    def chk(a, b, c=None):
+        _nchecks[0] += 1
+        _engine.record(fails, a, b, c)
+    try:
+        with fixture() as fx:
+            state.SAMPLING_EXTRA = {}       # http() passes the body itself on: _empty_retry must not change it
+            msgs = json.loads(json.dumps(fx.MSGS))
+            body = {"messages": msgs, "max_tokens": 100, "tools": fx.TOOLS, "seed": 42}
+            snap = json.dumps(body, sort_keys=True)
+            bf.KEYS.module, fx.sent[:], fx.replies[:] = "hard", [], ["", "", ("", "tool_calls", fx.CALLS), "never"]
+            bf.EMPTY_N.clear()
+            m = bf.msg_of(bf.http("POST", "/v1/chat/completions", body))
+            chk("empty_retry.seed.varied", [b.get("seed") for b in fx.sent] == [42, 43, 44] and m.get("tool_calls") == fx.CALLS
+                and all(_unseeded(b) == _unseeded(fx.sent[0]) for b in fx.sent), f"retries send seed + 1, seed + 2, the rest the same: {[b.get('seed') for b in fx.sent]}")
+            chk("empty_retry.seed.untouched", json.dumps(body, sort_keys=True) == snap and body["messages"] is msgs and msgs == fx.MSGS,
+                "the test's body and messages are not changed")
+            r, m = fx.ask(["", "", ("", "tool_calls", fx.CALLS)])
+            chk("empty_retry.seed.none", len(fx.sent) == 3 and fx.same() and "seed" not in fx.sent[0], "no seed: every retry the same body")
+            r, m = fx.ask(["", ("", "tool_calls", fx.CALLS)], seed=True)
+            chk("empty_retry.seed.bool", len(fx.sent) == 2 and fx.same() and fx.sent[1]["seed"] is True, "a bool seed is not varied")
+            r, m = fx.ask(["", "never"], seed=7, response_format={"type": "json_object"})
+            chk("empty_retry.seed.format", len(fx.sent) == 1, "--force-json (response_format): not retried, seed or not")
+            fx.hook.update(at=2, fn=lambda: bf.SIG["end"].__setitem__("hard", 1))
+            r, m = fx.ask(["", "", "never"], seed=7)
+            bf.SIG["end"].clear()
+            fx.hook.clear()
+            chk("empty_retry.seed.endtest", [b.get("seed") for b in fx.sent] == [7, 8] and bf.EMPTY_N == {"hard": 1}, "an End test during retry 1: no retry 2")
+            state.SYSTEM_PREFIX, state.SEND_REASONING = "PFX", True
+            conv = fx.MSGS + [{"role": "assistant", "content": "", "reasoning_content": "think", "tool_calls": fx.CALLS},
+                              {"role": "tool", "tool_call_id": "c1", "content": "log"}]
+            bf.KEYS.module, fx.sent[:], fx.replies[:] = "hard", [], ["", "", ("", "tool_calls", fx.CALLS), "never"]
+            bf.EMPTY_N.clear()
+            bf.msg_of(bf.chat(conv, 100, tools=fx.TOOLS))
+            state.SYSTEM_PREFIX, state.SEND_REASONING = "", False
+            s0 = fx.sent[0].get("seed") if fx.sent else None
+            chk("empty_retry.seed.chat", isinstance(s0, int) and [b.get("seed") for b in fx.sent] == [s0, s0 + 1, s0 + 2]
+                and all(_unseeded(b) == _unseeded(fx.sent[0]) for b in fx.sent) and fx.sent[0]["messages"][0]["content"].startswith("PFX"),
+                f"chat()'s seed with a system prefix and --send-reasoning: only the seed differs: {[b.get('seed') for b in fx.sent]}")
     except Exception as e:
         _raised(fails, e)
     return fails
@@ -442,6 +494,10 @@ def selftest_empty_retry_record():
                 idx = {id(e): i for i, e in enumerate(evs)}
                 before = all(evs[idx[id(e)] + 1].get("ev") == "request" and "empty retry" in evs[idx[id(e)] + 1].get("label", "") for e in evs if e["ev"] == "empty_retry")
                 chk("empty_retry.record.event", ers == [("hard", n) for n in range(1, 6)] and before, f"recorded run: an empty_retry {{module, n}} event right before each retry: {ers}")
+                s0 = fx.sent[0].get("seed")
+                eseeds = [e.get("seed") for e in evs if e["ev"] == "empty_retry"]
+                chk("empty_retry.record.seed", isinstance(s0, int) and eseeds == [s0 + 1, s0 + 1, s0 + 2, s0 + 1, s0 + 1] == [fx.sent[i]["seed"] for i in (1, 3, 4, 7, 10)]
+                    and fx.sent[8]["seed"] == s0, f"recorded run: each empty_retry event carries the seed its retry sent; continuation sends the test's: {eseeds}")
                 pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "empty_retry_error"]
                 chk("empty_retry.record.problem", len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 11, f"recorded run: a failed retry is an empty_retry_error problem: {pr}")
                 chk("empty_retry.record.clean", not bf.FINAL_REASK_DONE and not bf.EMPTY_REDIRECT and not [e for e in evs if e["ev"] == "forced_final"], "recorded run: nothing left to drop or redirect")
@@ -498,6 +554,8 @@ def selftest_empty_retry_force():
                 chk("empty_retry.force.during", len(fx.sent) == 2 and status.get("agent") == "force-ended by user" and row.get("agent_force_ended") is True
                     and [e["ev"] for e in evs if e["ev"] in ("request", "response", "force_end", "empty_retry")] == ["request", "response", "empty_retry", "request", "force_end"]
                     and not bf.EMPTY_REDIRECT and not bf.FINAL_REASK_DONE, f"Force end during a retry: the module force-ended: {status} {[e['ev'] for e in evs]}")
+                chk("empty_retry.force.seed", len(fx.sent) == 2 and fx.sent[1]["seed"] == fx.sent[0]["seed"] + 1
+                    and [e.get("seed") for e in evs if e["ev"] == "empty_retry"] == [fx.sent[1]["seed"]], "Force end during a retry: the retry carried the varied seed")
                 bf._hold_start(None)
                 state.REC = recorder.NullRecorder()
             finally:
