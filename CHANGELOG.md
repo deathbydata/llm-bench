@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Developing docs and AGENTS.md describe the PR CI offline extras jobs and what they do not replace; developing.md names AGENTS.md as the primary rulebase.
 - CI: PR checks also run offline extras (scores, recorder, stores, tune, runqueue, dashboard syntax/selftest on Windows; portable subset on Ubuntu).
 - Module uploads: a symlink package path is refused with 409 before path resolution, so an outside target is not treated as a name escape and is not written through.
 - Self-tests: stable `chk` ids and `patched()` in `engine_{rescan,recorder,lenient,forkplay}` (H12p); check counts unchanged.
