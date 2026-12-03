@@ -243,3 +243,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,gptoss-scanplus,reseed-setting,build,opus,130719,36,ok,"settings.json empty_retry_reseed, config_fp, dashboard row"
 2026-12-04,gptoss-scanplus,pr60-recheck,check,opus,57907,16,ok,"merge with fixes: 1 med (fork default), 2 low"
 2026-12-04,gptoss-scanplus,reseed-fork-fix,build,opus,84239,16,ok,"fork reseed default off, 5c revert; integrator fixed forkplay test, re-check MERGE"
+2026-12-04,h12,H12e,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H12i,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H10c,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); +14 checks in engine_selection
