@@ -813,8 +813,9 @@ def _empty_retry(r, body, timeout, t0):
 
 def empty_setup(path=None, parent=None):
     """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent (a fork:
-    forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start, each recorded only when
-    not the default) beats it, key by key.  Returns EMPTY_RETRIES."""
+    forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start settings: empty_retries when
+    recorded, empty_retry_reseed always, absent = off) beats it, key by key.  None (not a fork, or a parent that recorded no
+    settings) = settings.json.  Returns EMPTY_RETRIES."""
     s = load_settings(path)
     state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = s["empty_retries"], s["empty_retry_reseed"]
     if isinstance(parent, dict) and "empty_retries" in parent:

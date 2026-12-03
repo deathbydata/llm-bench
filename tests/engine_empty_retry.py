@@ -456,11 +456,26 @@ def selftest_empty_retry_fork():
             forkplay.take_settings(fb, {"empty_retries": 0}, "scan", dflt)
             fc = bf.build_parser().parse_args([])
             forkplay.take_settings(fc, {"empty_retry_reseed": True, "seed_offset": 0, "repeat": 1}, "hard", dflt)
-            chk("empty_retry.fork.parent", getattr(fa, "fork_empty", None) is None and fb.fork_empty == {"empty_retries": 0} and "empty_retries" in forkplay.SETTINGS
+            chk("empty_retry.fork.parent", fa.fork_empty == {"empty_retry_reseed": False} and fb.fork_empty == {"empty_retries": 0, "empty_retry_reseed": False}
+                and "empty_retries" in forkplay.SETTINGS
                 and forkplay.EMPTY_DEFAULTS == {"empty_retries": bf.EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": False} and "fork_after_empty_retry" in forkplay.CAPS,
-                f"fork: the parent's empty_retries taken when recorded; absent = settings.json: {vars(fb).get('fork_empty')}")
+                f"fork: the parent's empty_retries taken when recorded (absent = settings.json); reseed absent = off: {vars(fa).get('fork_empty')} {vars(fb).get('fork_empty')}")
             chk("empty_retry.fork.reseed", fc.fork_empty == {"empty_retry_reseed": True} and "empty_retry_reseed" in forkplay.SETTINGS,
                 f"fork: the parent's recorded empty_retry_reseed is taken: {vars(fc).get('fork_empty')}")
+            # E1d: settings.json on; a parent whose settings lack the key ran with it off -> off; a parent with it on -> on;
+            # a parent with no settings dict (take_settings not called, no a.fork_empty) -> settings.json's (on)
+            sp = os.path.join(fx.d, "settings.json")
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write('{"empty_retry_reseed": true}')
+            fd = bf.build_parser().parse_args([])
+            got = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                for a_ in (fa, fc, fd):
+                    bf.empty_setup(sp, parent=getattr(a_, "fork_empty", None))
+                    got.append((state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES))
+            state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = bf.EMPTY_RETRY_RESEED_DEFAULT, bf.EMPTY_RETRIES_DEFAULT
+            chk("empty_retry.fork.reseed_absent", got == [(False, 2), (True, 2), (True, 2)],
+                f"fork reseed with settings.json on: parent settings without the key = off, parent on = on, no parent settings = settings.json: {got}")
     except Exception as e:
         _raised(fails, e)
     return fails
