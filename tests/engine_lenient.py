@@ -176,6 +176,22 @@ def selftest():
         rh = ln.rescore(sp_rec("sp_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4})
         chk(rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
         chk("scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
+        # scanplus fault: other lenient fields survive, only scanplus_lenient_error is added
+        _sc = SP.score
+        SP.score = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        try:
+            rf = ln.rescore(sp_rec("sp_fault.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0, "tools_ok": 0})
+        finally:
+            SP.score = _sc
+        chk("scanplus_lenient_error" in rf and "boom" in rf["scanplus_lenient_error"] and "scanplus_found_lenient" not in rf and "lenient_v" in rf,
+            f"scanplus fault isolated: {rf}")
+        # top3 entries shaped as findings are not salvaged
+        t3 = '{"findings":[%s],"top3":[{"class":"weak_password_hash","port":18182}]' % fa
+        chk(len(ln._scanplus_salvage(t3)["findings"]) == 1, "top3 {class} object not salvaged")
+        # ports from the row
+        chk(ln._scanplus_tools(sp_rec("sp_p.jsonl", good), {}, 1, [1, 2, 3]).ports == (1, 2, 3), "row ports used")
+        import scanplus_target as _T
+        chk(ln._scanplus_tools(sp_rec("sp_p2.jsonl", good), {}, 1).ports == _T.DEFAULT_PORTS, "default ports without row ports")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
