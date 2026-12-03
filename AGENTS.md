@@ -156,3 +156,4 @@ The project-specific values the lean-build skill (`.claude/skills/lean-build/SKI
 15. **Run folder update.** The run owner pulls the run folder. The hotfix fast-forward (`git pull --ff-only`, rule 8.13) is the one agent exception, only when the user asked for the hotfix, and never while a queue is importing files (rule 7.6).
 16. **"Broken now" examples (for the hotfix tier).** The run queue, the dashboard, a live run.
 17. **Merge-gate and release rules.** The merge gate is rule 8.5, the release and run-folder rule is 8.7, and the hotfix exception is 8.13.
+18. **Playbook:** this repo carries agentic-dev-playbook v1.0.0 (00d481a). Improvements to the lean-build skill, role agents or generic rules go back to that repo as a PR.
