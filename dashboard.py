@@ -422,7 +422,7 @@ def infer_modules(row):
         if _non_metric(k) or "_" not in k:
             continue
         m = KNOWN[k][2] if k in KNOWN else k.split("_", 1)[0]
-        if m in ("system", "run") or m in mods:
+        if m in ("system", "run", "suite") or m in mods:
             continue
         if k in KNOWN or _num(v) is not None:
             if m in KNOWN_MODULE_SET or k not in KNOWN and m not in IGNORE_PREFIX:
@@ -7813,6 +7813,8 @@ def selftest():
         ok(all(err.get(k) == v for k, v in erf.items()) and not (regk & set(erf)) and {"hard_score", "scan_found"} <= regk
            and err["modules"] == ["hard", "scan"] and infer_modules(erf) == [],
            f"empty-retry counts pass through as plain row fields, never metrics or modules: {sorted(regk & set(erf))} {err['modules']} {infer_modules(erf)}")
+        sfr = {"model": "m", "suite": "agentic", "suite_v": "1.1", "suite_dev": True, "guard": True, "hard_not_investigated": 2}
+        ok("suite" not in infer_modules(sfr), f"suite fields are not a module: {infer_modules(sfr)}")
         code, _, body = get(f"/api/scores?common=1&ids={oldr['id']},{newr['id']}")
         j = json.loads(body)
         ok(code == 200 and j["common"] == ["tools"] and j["scores"][oldr["id"]]["total"] == 90.0 and j["scores"][newr["id"]]["total"] == 100.0

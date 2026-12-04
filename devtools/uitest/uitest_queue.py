@@ -129,9 +129,9 @@ def main():
 
         # ---------------- Launch page: Add to queue and the hosted-endpoint confirmation
         ok(goto(base + "/#tab=launch", launch_ready), "launch: loads")
-        setv(CMD, "--models okm --ctx 4096 --tests tools"); time.sleep(0.8)
+        setv(CMD, "--models okm --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
         click(BTN("Add to queue"))
-        ok(until("/Added to queue \\(position 1\\)/.test(document.querySelector('#main').innerText)") and any(i["state"] == "waiting" and "okm" in i["args"] for i in items()),
+        ok(until("/Added to queue: baseline \\(position 1\\)/.test(document.querySelector('#main').innerText)") and any(i["state"] == "waiting" and "okm" in i["args"] for i in items()),
            f"launch: Add to queue adds the command and shows the position: {items()}")
         click(BTN("show queue"))
         ok(until("document.querySelector('#crumb').textContent.endsWith('Queue')") and ev("!document.querySelector('input[aria-label=\"llmbench command (editable)\"]')") and not ev("!!document.querySelector('.panel.launch')"),
@@ -140,7 +140,7 @@ def main():
         for i in items():
             post("/api/control/queue/remove", {"id": i["id"]})
         ok(items() == [], "launch: test item removed through the API")
-        setv(CMD, "--models pubr --ctx 4096 --tests tools"); time.sleep(0.8)
+        setv(CMD, "--models pubr --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
         vis = lambda: ev("(() => { const l = [...document.querySelectorAll('label')].find((x) => x.textContent.includes('I confirm')); return !!l && !l.parentElement.hidden; })()")
         ok(vis() and "api.example.com" in text() and ev("document.querySelector('#allowremote').checked") is False, "launch: public remote model shows the notice and an unticked confirmation")
         click(BTN("Run now")); time.sleep(1.0)
@@ -150,9 +150,9 @@ def main():
            f"launch: Run is refused by the server until the box is ticked (calls {len(calls)}): {msgtxt[-250:]!r}")
         click("document.querySelector('#allowremote')")
         ok("--allow-remote" in ev(CMD + ".value"), f"launch: ticking adds --allow-remote: {ev(CMD + '.value')}")
-        setv(CMD, "--models okm --ctx 4096 --tests tools --allow-remote"); time.sleep(0.8)
+        setv(CMD, "--models okm --ctx 4096 --tests tools --allow-remote --suite baseline"); time.sleep(0.8)
         ok("--allow-remote" not in ev(CMD + ".value") and not vis(), f"launch: changing the model unticks the confirmation: {ev(CMD + '.value')}")
-        setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
+        setv(CMD, "--models loopr --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
         ok(not vis(), "launch: loopback remote model shows no confirmation")
         # Launch history: a hosted run's consent is never re-used: "run again" loads it without --allow-remote, box unticked, nothing starts
         r = post("/api/control/launch", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"]})
@@ -180,7 +180,7 @@ def main():
         ok("--allow-remote" in ticked and "pubr" in ev(CMD + ".value") and "--allow-remote" not in ev(CMD + ".value")
            and ev("document.querySelector('#allowremote').checked") is False,
            f"launch: a reload never restores the consent from the saved draft: {ticked!r} -> {ev(CMD + '.value')!r}")
-        setv(CMD, "--models loopr --ctx 4096 --tests tools"); time.sleep(0.8)
+        setv(CMD, "--models loopr --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
 
         # ---------------- Tune and Configurations
         ok(goto(base + "/#tab=tune", "document.querySelectorAll('select option').length > 1"), "tune: loads")
@@ -272,7 +272,7 @@ def main():
         click(BTN("Cancel running item"))
         ok(until("[...document.querySelectorAll('.k-row')].some((r) => /\\[--\\]/.test(r.innerText) && /stopped by you/.test(r.innerText))"), "queue: Cancel gives a [--] 'stopped by you' row in Finished")
         ok(goto(base + "/#tab=launch", launch_ready), "launch: loads with the queue active")
-        setv(CMD, "--models okm --ctx 4096 --tests tools"); time.sleep(0.8)
+        setv(CMD, "--models okm --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
         ok(until("!!" + BTN("Add to front of queue")), f"launch: the front button is always shown next to Add to queue: {launch_notes()[-250:]!r}")
         ok(until("/the run queue is active/.test(document.querySelector('#main').innerText)") and ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Run now').disabled"),
            f"launch: with queued items Run now is disabled with the hint 'the run queue is active': {text()[-300:]!r}")
