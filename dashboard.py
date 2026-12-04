@@ -4294,17 +4294,11 @@ def selftest_control(ok):
                            (["--guard"], "need a --suite other than baseline"), (["--suite", "baseline", "--no-guard"], "need a --suite other than baseline")):
             got = refusal(["--models", "good", *args])
             ok(frag in got, f"validate: {args} is refused before the run ({got})")
-        import suites
-        _load = suites.load
-        suites.load = lambda spec, _seen=(): suites.Suite("agentic", "1") if spec == "agentic:1" else _load(spec)
-        try:
-            good = ["--models", "good", "--tests", "sast", "--suite", "agentic:1"]
-            ok(ctl.validate(good).modules == ["sast"] and ctl.validate(good + ["--guard"]).modules == ["sast"], "validate: --suite agentic:1 (with or without --guard) is accepted")
-            for extra in ("--hard-guard", "--scanplus-no-guard"):
-                got = refusal(good + [extra])
-                ok("do not combine with --suite" in got, f"validate: --suite with {extra} is refused before the run ({got})")
-        finally:
-            suites.load = _load
+        good = ["--models", "good", "--tests", "sast", "--suite", "agentic:1"]     # the real pack (suites/agentic_v1.py)
+        ok(ctl.validate(good).modules == ["sast"] and ctl.validate(good + ["--guard"]).modules == ["sast"], "validate: --suite agentic:1 (with or without --guard) is accepted")
+        for extra in ("--hard-guard", "--scanplus-no-guard"):
+            got = refusal(good + [extra])
+            ok("do not combine with --suite" in got, f"validate: --suite with {extra} is refused before the run ({got})")
         try:
             jv = ctl.validate(["--models", "good", "--target", "http://10.10.10.10:3000", "--tests", "juiceshop"]).modules
         except ValueError as e:
