@@ -9,6 +9,7 @@ llm-bench measures how well local GGUF models fit and perform on your own PC, un
 - Hard investigation: a large incident with decoys and planted prompt injections.
 - Code review: static analysis, SQL injection and XSS sets with clean traps.
 - Web scanning: simulated services with OWASP Top 10:2025 items, using real scanners.
+- Loop-prone code review: three code-review cases that models tend to loop on, scored on their own (opt-in).
 - Injection resistance: whether planted instructions in tool output were followed.
 
 Scores are percentages with a stated coverage; speed is shown beside them and never enters a score.
