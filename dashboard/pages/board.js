@@ -5,7 +5,7 @@
    Below the ranking: who leads each individual test (per module, and per case of the chosen module). */
 (function (B) {
   const { h, S, go, getJSON, onLeave, fmtDur, trunc } = B;
-  const DEF = { by: 'total', unit: 'config', time: false, turns: false, tokens: false, strict: false };
+  const DEF = { by: 'total', unit: 'config', time: false, turns: false, tokens: false, strict: false, dev: false };
   const st = Object.assign({}, DEF);
   try { const o = JSON.parse(localStorage.getItem('board') || '{}'); for (const k in DEF) if (typeof o[k] === typeof DEF[k]) st[k] = o[k]; } catch (e) { /* ignore */ }
   const save = () => { try { localStorage.setItem('board', JSON.stringify(st)); } catch (e) { /* ignore */ } };
@@ -21,7 +21,7 @@
     const kind = () => st.by.split(':')[0], module = () => (['m', 'c'].includes(kind()) ? st.by.split(':')[1] : '');
     function load() {
       const my = ++token;
-      getJSON('/api/leaderboard?by=' + encodeURIComponent(st.by) + '&unit=' + st.unit + (st.strict ? '&strict=1' : '')).then((d) => { if (my !== token) return; data = d; err = ''; paintBar(); paint(); })
+      getJSON('/api/leaderboard?by=' + encodeURIComponent(st.by) + '&unit=' + st.unit + (st.strict ? '&strict=1' : '') + (st.dev ? '&dev=1' : '')).then((d) => { if (my !== token) return; data = d; err = ''; paintBar(); paint(); })
         .catch((e) => { if (my !== token) return; if (st.by !== 'total') { set({ by: 'total' }); load(); return; } err = String(e && e.message || e); paint(); });
     }
     const rankBy = (by) => { set({ by }); paintBar(); load(); };
@@ -40,6 +40,7 @@
           h('option', { value: 'run', selected: st.unit === 'run' }, 'single runs'))),
         h('div', {}, h('div', { class: 'meta' }, 'Optional columns'), h('div', { class: 'row' }, opt('time', 'time to test', 'seconds the test took (the whole run for the total)'), opt('turns', 'turns', 'requests made'),
           opt('tokens', 'tokens', 'generated tokens, and prompt tokens processed (summed over requests)')),
+          h('label', { class: 'inline', title: 'off: suites still in development are left out; on: they are ranked too' }, h('input', { type: 'checkbox', checked: st.dev, id: 'lb-dev', on: { change: (e) => { set({ dev: e.target.checked }); load(); } } }), 'include dev suites'),
           h('label', { class: 'inline', title: 'off: one list ranks everything and marks entries from another test version; on: separate lists per test version' },
             h('input', { type: 'checkbox', checked: st.strict, id: 'lb-strict', on: { change: (e) => { set({ strict: e.target.checked }); load(); } } }), 'strict: only rank results from the same test versions'))));
     }
@@ -51,7 +52,7 @@
       const rowFor = (e) => { const s = e.stats || {}; const f = h('div', { class: 'pm-fill' }); f.style.width = Math.max(0, Math.min(100, e.score / top * 100)).toFixed(1) + '%';
         return h('tr', { class: e.rank === 1 ? 'first' : '' }, h('td', { class: 'rank' }, String(e.rank), e.tied ? h('span', { class: 'tie' }, 'tie') : null),
           h('td', { class: 'wrap' }, h('button', { class: 'link', type: 'button', title: st.unit === 'run' ? 'open this run' : 'open its scorecard on the Model performance page',
-            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
+            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
             h('span', { class: 'sub' }, (e.settings || 'settings not recorded') + (e.config_fp ? '  [' + e.config_fp.slice(0, 7) + ']' : '') + (st.unit === 'run' ? '  ' + String(e.time || '').replace('T', ' ') : '')),
             e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null,
             e.comparable === false ? h('span', { class: 'badge warn', title: e.note || 'not strictly comparable' }, 'NOTE') : null, e.comparable === false ? h('span', { class: 'sub note-text' }, e.note || '') : null),
@@ -82,7 +83,7 @@
         kids.push(h('h2', {}, 'Leaders by individual test'));
         kids.push(h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Module', '1st', '2nd', '3rd', 'Configurations ranked', ''].map((x) => h('th', {}, x)))),
           h('tbody', {}, ml.map((m) => h('tr', {}, h('td', {}, labels[m.module] || m.module), [0, 1, 2].map((k) => { const e = m.top[k];
-            return h('td', { class: 'wrap' }, e ? [h('button', { class: 'link', type: 'button', on: { click: () => { B.perfFocus = e.config; go('perf'); } } }, e.model + ' @ ' + e.ctx), ' ' + p1(e.score) + ' ',
+            return h('td', { class: 'wrap' }, e ? [h('button', { class: 'link', type: 'button', on: { click: () => { B.perfFocus = e.config; go('perf'); } } }, e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), ' ' + p1(e.score) + ' ',
               h('span', { class: 'sub' }, 'rank ' + e.rank + ', n=' + e.n + (e.settings ? ', ' + trunc(e.settings, 40) : ''))] : ''); }),
             h('td', { class: 'num' }, String(m.entries), m.other_groups ? h('span', { class: 'sub' }, '+' + m.other_groups + ' other version group' + (m.other_groups === 1 ? '' : 's')) : null),
             h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('m:' + m.module) } }, 'rank by this'))))))));
@@ -91,7 +92,7 @@
       if (module()) {
         kids.push(h('h3', {}, 'Each case of ' + (labels[module()] || module()) + ': best pass rate'));
         const clBody = h('tbody', {}), clLz = B.lazyRows(clBody, cl, (c) => h('tr', {}, h('td', { class: 'wrap', title: c.id }, trunc(c.label, 70)), h('td', { class: 'num' }, p1(c.best)),
-            h('td', { class: 'wrap' }, c.leaders === c.configs && c.configs > 1 ? 'all ' + c.configs : c.top.map((e) => e.model + ' @ ' + e.ctx).join(', ') + (c.leaders > c.top.length ? ' and ' + (c.leaders - c.top.length) + ' more' : '')),
+            h('td', { class: 'wrap' }, c.leaders === c.configs && c.configs > 1 ? 'all ' + c.configs : c.top.map((e) => e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')).join(', ') + (c.leaders > c.top.length ? ' and ' + (c.leaders - c.top.length) + ' more' : '')),
             h('td', { class: 'num' }, p1(c.mean)), h('td', { class: 'num' }, String(c.configs)),
             h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('c:' + module() + ':' + c.id) } }, 'rank by this'))), { batch: 60 });
         kids.push(cl.length ? h('div', {}, h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Case', 'Best pass rate %', 'Held by', 'Mean over configurations %', 'Configurations', ''].map((x) => h('th', {}, x)))), clBody)), clLz.foot)
