@@ -8,7 +8,7 @@ Branches: `main` is released, `develop` is integration, `unit/<name>` (or `curso
 
 ## Self-tests
 
-Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness's live in `tests/engine_*.py`, one file per area, each runnable alone (`uv run --no-project python tests/engine_<area>.py`; `tests/README.md` lists them); the dashboard's are still built into its scripts. `uv run --no-project python devtools/select_tests.py <changed files>` prints the commands for the files you changed; `--run` executes them under the shared lock with a hard timeout. Use `uv run --no-project python`; plain `python` is not on PATH.
+Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness's live in `tests/engine_*.py`, one file per area, each runnable alone (`uv run --no-project python tests/engine_<area>.py`; `tests/README.md` lists them); the dashboard's are still built into its scripts. `uv run --no-project python devtools/select_tests.py <changed files>` prints the commands for the files you changed; `--run` executes them under the shared lock with a hard timeout. On a platform where some checks always fail (the dashboard's process-control checks on Linux), `devtools/known_failures.json` lists them by check-name prefix; `--run` passes a test whose only failures are listed (`PASS ... (N known linux failures)`) and fails on any other. A new entry needs a line saying why; `--no-known` turns this off. Use `uv run --no-project python`; plain `python` is not on PATH.
 
 | Command | Covers |
 |---|---|
