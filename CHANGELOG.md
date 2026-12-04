@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- `devtools/select_tests.py --run` passes a self-test whose only failures are listed for this platform in `devtools/known_failures.json` (the 28 Windows-only dashboard process-control checks on Linux), and still fails on any new failure or crash; `--no-known` turns this off.
 - UI tests (`devtools/uitest/`) find Edge or Chromium on Windows or Linux by themselves; `UITEST_BROWSER` overrides the choice.
 - Fixed the Launch page failing to render ("attribute not allowed: multiple"), Relaunch dropping the suite of a suite run, and a bogus "suite" module on the Runs and Configurations pages; "Run now" now asks for a suite first (#111).
 - Docs: test suites in README.md, docs/running-benchmarks.md ("Test suites"), docs/dashboard.md and docs/scoring-and-results.md ("Suites") (#95).

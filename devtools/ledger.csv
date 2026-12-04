@@ -310,3 +310,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-browser-fixes-check,check,sonnet,43208,15,ok,"fix-mode diff check, go, 0 faults; Launch render + 1 deliberate break"
 2026-12-04,test-infra,uitest-browser,test,sonnet,80018,6,ok,browser() lookup + UITEST_BROWSER; 10 uitests use it
 2026-12-04,test-infra,uitest-browser-check,check,sonnet,31105,6,ok,"fix-mode diff check, go, 1 fault fixed (import raised with no browser)"
+2026-12-04,test-infra,known-failures,test,sonnet,84333,12,ok,known_failures.json + selector forgives listed per-platform failures
+2026-12-04,test-infra,known-failures-check,check,sonnet,34428,8,ok,"fix-mode diff check, go, 1 fault fixed (known FAIL + traceback passed)"
