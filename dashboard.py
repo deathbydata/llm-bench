@@ -1321,6 +1321,14 @@ class Results:
             age = time.time() - lt
             waiting = (not ended) and (last.get("ev") in LIVE_WAIT_EVS or (last.get("ev") == "response" and bool(last.get("tool_calls"))))
             active = (not ended) and (age < LIVE_ACTIVE_S or (waiting and age < LIVE_WAIT_S))
+            if active and waiting and age >= LIVE_ACTIVE_S:     # the extended wait only: a run whose process died is not live (#79)
+                pid, pc = start.get("pid"), start.get("pid_created")
+                if isinstance(pid, int) and not isinstance(pid, bool) and pc is not None:
+                    try:
+                        import runqueue
+                        active = bool(runqueue.pid_alive(pid, pc))
+                    except Exception:
+                        pass        # the check cannot be made: keep the wait rule
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
                          "active": active, "waiting": waiting and active, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
                          "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
@@ -7439,6 +7447,29 @@ def selftest_attempts(ok):
         ok(not w["active"] and not w["waiting"], f"live: a response without tool_calls 300 s old is not active: {w['active']} {w.get('waiting')}")
         w = _wl("w_end", {"t": _now - 10, "ev": "run_end", "status": "ok"})
         ok(not w["active"] and not w["waiting"], f"live: run_end is never active: {w['active']} {w.get('waiting')}")
+        # ---- a waiting run whose process died is not live past LIVE_ACTIVE_S (#79)
+        import runqueue as _rq
+        _pa, _pa_seen = _rq.pid_alive, []
+        def _wlp(name, last, alive, pid=None, st=None):
+            _rq.pid_alive = lambda pid_, created: (_pa_seen.append((pid_, created)), alive)[1]
+            try:
+                write(name, [st if st is not None else dict(_st, pid=pid, pid_created=1234567), last])
+                return {x["id"]: x for x in R.live_list()}[name]
+            finally:
+                _rq.pid_alive = _pa
+        _pids = lambda: {p_ for p_, _ in _pa_seen}      # live_list checks every live file: each run here has its own pid
+        w = _wlp("w_dead300", {"t": _now - 300, "ev": "request"}, False, pid=4242)
+        ok(not w["active"] and not w["waiting"] and (4242, 1234567) in _pa_seen,
+           f"live: a request 300 s old from a dead process is not active: {w['active']} {w.get('waiting')} {_pa_seen}")
+        w = _wlp("w_alive300", {"t": _now - 300, "ev": "request"}, True, pid=4243)
+        ok(w["active"] and w["waiting"] and 4243 in _pids(), f"live: a request 300 s old from a live process is active and waiting: {w['active']} {w.get('waiting')}")
+        del _pa_seen[:]
+        w = _wlp("w_nopid300", {"t": _now - 300, "ev": "request"}, False, st=_st)
+        ok(w["active"] and w["waiting"] and _pids() <= {4242, 4243}, f"live: a request 300 s old with no pid in run_start keeps today's rule: {w['active']} {w.get('waiting')} {_pids()}")
+        w = _wlp("w_nullpc300", {"t": _now - 300, "ev": "request"}, False, st=dict(_st, pid=4245, pid_created=None))
+        ok(w["active"] and w["waiting"] and 4245 not in _pids(), f"live: a null pid_created keeps today's rule: {w['active']} {w.get('waiting')} {_pids()}")
+        w = _wlp("w_dead60", {"t": _now - 60, "ev": "request"}, False, pid=4244)
+        ok(w["active"] and w["waiting"] and 4244 not in _pids(), f"live: a request 60 s old is active with no pid check: {w['active']} {w.get('waiting')} {_pids()}")
         ok("plan" not in ll["20260201-090000_old_4096"] and "edits" not in ll["20260201-090000_old_4096"] and "current_attempt" not in ll["20260201-090000_old_4096"],
            "attempts: no plan / edits / current_attempt for a recording without them")
         # ---- rows: the added module stays, the new fields pass through and are never metrics
