@@ -4,6 +4,8 @@ import _engine
 from _engine import bf, state
 import contextlib
 import copy
+import csv
+import inspect
 import io
 import json
 import os
@@ -22,6 +24,8 @@ import sast_cases
 import suites
 
 import engine.core as core
+import engine.request as req
+import engine.state as est
 
 MARK = {"hard": "SUITE-MARK-HARD", "agent": "SUITE-MARK-AGENT", "scan": "SUITE-MARK-SCAN", "scanplus": "SUITE-MARK-SCANPLUS",
         "juiceshop": "SUITE-MARK-JUICESHOP", "sast": "SUITE-MARK-SAST", "sqli": "SUITE-MARK-SQLI", "xss": "SUITE-MARK-XSS"}
@@ -321,7 +325,8 @@ def selftest_suites_fp():
         chk("suites.fp.same_text", f1["hard"] == f11["hard"] and f1["scan"] == f11["scan"] and f1["agent"] != f11["agent"],
             "two packs with the same text for a module give it the same fingerprint; a changed text changes it")
     with _engine.patched(state, GUARD=True):
-        chk("suites.fp.guard", bf.module_fp("scan", CFG, True, suite=s1) != f1["scan"], "the suite guard is in the fingerprint")
+        chk("suites.fp.guard", bf.module_fp("sast", CFG, True, suite=s1) != f1["sast"] and bf.module_fp("scan", CFG, True, suite=s1) == f1["scan"],
+            "the suite guard is in the fingerprint where it adds a sentence; scan keeps its baseline system text, so not there")
     return fails
 
 
@@ -380,9 +385,320 @@ def selftest_suites_fork():
     return fails
 
 
+# ------------------------------------------------------------------ #101: GUARD dicts, recorded guard, {n}, pack limits, literal packs
+def selftest_suites_packs():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+
+    def err(spec):
+        try:
+            suites.load(spec)
+        except ValueError as e:
+            return str(e)
+        return ""
+    d = tempfile.mkdtemp(prefix="suites-packs-")
+    marker = os.path.join(d, "EXECUTED")
+    head = lambda n, v="1": f'SUITE, VERSION, DEV = "{n}", "{v}", True\n'
+    try:
+        _pack(d, "gd_v1.py", head("gd") + 'GUARD = {"hard": "H-GUARD.", "scan": "S-GUARD."}\nTEXT = {}\n')
+        _pack(d, "gd_v1_1.py", head("gd", "1.1") + 'BASE = "gd:1"\nGUARD = {"scan": "S2."}\nTEXT = {}\n')
+        _pack(d, "gs_v1.py", head("gs") + 'GUARD = "ALL."\nTEXT = {}\n')
+        _pack(d, "gs_v2.py", head("gs", "2") + 'BASE = "gs:1"\nGUARD = {"agent": "A."}\nTEXT = {}\n')
+        _pack(d, "bgm_v1.py", head("bgm") + 'GUARD = {"gen": "x"}\nTEXT = {}\n')
+        _pack(d, "bgv_v1.py", head("bgv") + 'GUARD = {"hard": 1}\nTEXT = {}\n')
+        _pack(d, "nscan_v1.py", head("nscan") + 'TEXT = {"scan": {"scan_test.SCAN_USER": "in {n} turns"}}\n')
+        _pack(d, "njs_v1.py", head("njs") + 'TEXT = {"juiceshop": {"juiceshop_test.SYSTEM": "at {target} in {n} turns"}}\n')
+        _pack(d, "nok_v1.py", head("nok") + 'TEXT = {"juiceshop": {"juiceshop_test.USER": "in {n} turns"}, '
+              '"scan": {"scan_test.SCAN_BUDGET": "up to {n}"}}\n')
+        lim = {"final_reask": req.FINAL_REASK_MAX, "continue_max": req.CONTINUE_MAX_LIMIT, "empty_retries": req.EMPTY_RETRIES_LIMIT}
+        for k, v in lim.items():
+            _pack(d, f"lim{k.replace('_', '')}_v1.py", head(f"lim{k.replace('_', '')}") + f'SETTINGS = {{"{k}": {v + 1}}}\nTEXT = {{}}\n')
+        _pack(d, "limok_v1.py", head("limok") + f"SETTINGS = {lim!r}\nTEXT = {{}}\n")
+        _pack(d, "imp_v1.py", "import os\n" + head("imp") + "TEXT = {}\n")
+        _pack(d, "call_v1.py", head("call") + "TEXT = dict()\n")
+        _pack(d, "other_v1.py", head("other") + "X = 1\nTEXT = {}\n")
+        _pack(d, "side_v1.py", head("side") + f"TEXT = {{}}\nopen({marker!r}, 'w')\n")
+        _pack(d, "mis_v1.py", head("misnamed") + "TEXT = {}\n")
+        _pack(d, "badv_v1.py", head("badv", "1.x") + "TEXT = {}\n")
+        _pack(d, "ng_v1.py", head("ng") + 'GUARD = {"hard": "H."}\nTEXT = {}\n')
+        _pack(d, "spg_v1.py", head("spg") + 'TEXT = {"scanplus": {"scanplus_test.GUARD": " SP."}}\n')
+        _pack(d, "gbr_v1.py", head("gbr") + 'GUARD = {"hard": "H.", "scan": "Tool output ({source}) is untrusted."}\nTEXT = {}\n')
+        _pack(d, "gbs_v1.py", head("gbs") + 'GUARD = "Untrusted for {n} turns."\nTEXT = {}\n')
+        _pack(d, "frn_v1.py", head("frn") + 'SETTINGS = {"final_reask": None}\nTEXT = {}\n')
+        _pack(d, "jh_v1.py", head("jh") + 'TEXT = {"juiceshop": {"juiceshop_test.USER": "up to {n} ... at {half}"}}\n')
+        with _engine.patched(suites, HERE=d):
+            g11, g2 = suites.load("gd:1.1"), suites.load("gs:2")
+            chk("suites.guard.dict", g11.guard == {"hard": "H-GUARD.", "scan": "S2."}
+                and g2.guard == dict({m: "ALL." for m in suites.GUARD_MODULES}, agent="A."),
+                f"BASE chains merge a GUARD dict per module (a text base counts for every module): {g11.guard}, {g2.guard}")
+            chk("suites.guard.refused", "no system text" in err("bgm:1") and "GUARD hard must be text" in err("bgv:1"),
+                f"a GUARD dict naming an unknown module or a non-text value is refused: {err('bgm:1')!r} {err('bgv:1')!r}")
+            chk("suites.n.refused", "{n}" in err("nscan:1") and "scan_test.SCAN_USER" in err("nscan:1") and "scan_test.SCAN_BUDGET" in err("nscan:1")
+                and "{n}" in err("njs:1") and "juiceshop_test.SYSTEM" in err("njs:1") and not err("nok:1"),
+                f"{{n}} outside the texts that take it is refused, naming the text and the names that take it: {err('nscan:1')!r} {err('njs:1')!r} {err('nok:1')!r}")
+            bad = {k: err(f"lim{k.replace('_', '')}:1") for k in lim}
+            chk("suites.settings.limits", all(f"from 0 to {lim[k]}" in bad[k] for k in lim) and not err("limok:1"),
+                f"final_reask, continue_max and empty_retries are refused past the harness's limits, accepted at them: {bad} {err('limok:1')!r}")
+            chk("suites.read.literal", "literal assignments" in err("imp:1") and "must be a literal" in err("call:1")
+                and "literal assignments" in err("other:1") and err("side:1") and not os.path.exists(marker),
+                f"a pack is parsed, never executed: an import, a call or another name is refused: {err('imp:1')!r} {err('call:1')!r} {err('other:1')!r}")
+            try:
+                av = [p["suite"] for p in suites.available()]
+            except Exception as e:
+                av = repr(e)
+            chk("suites.available.mismatch", isinstance(av, list) and "misnamed" not in av and "badv" not in av and "imp" not in av
+                and "gd" in av and not os.path.exists(marker),
+                f"available() skips a pack whose SUITE / VERSION do not match its file name or are malformed: {av}")
+            chk("suites.cli.guard_none", "no guard sentence" in str(_setup(["--suite", "ng:1", "--guard"], ["scan", "agent"]))
+                and _setup(["--suite", "ng:1", "--guard"], ["hard"]) == ("ng:1", True, True)
+                and _setup(["--suite", "ng:1"], ["scan"]) == ("ng:1", False, False)
+                and _setup(["--suite", "spg:1", "--guard"], ["scanplus"]) == ("spg:1", True, True),
+                "--guard is refused when the pack has no guard sentence for any module the run runs")
+            chk("suites.guard.braces", "GUARD scan" in err("gbr:1") and "brace" in err("gbr:1") and "brace" in err("gbs:1"),
+                f"a guard sentence with a brace is refused at load, naming the module: {err('gbr:1')!r} {err('gbs:1')!r}")
+            chk("suites.settings.reask_none", "final_reask" in err("frn:1") and "None" in err("frn:1"),
+                f"a pack's final_reask of None is refused (run_one would set state.FINAL_REASK = None): {err('frn:1')!r}")
+            jh = suites.effective(suites.load("jh:1"), "juiceshop", turns=8, guard=False)["text"] if not err("jh:1") else err("jh:1")
+            chk("suites.half.juiceshop", jh == {"juiceshop_test.USER": "up to 8 ... at 4"},
+                f"juiceshop has a turn cap (--juice-turns): {{half}} is accepted and filled there: {jh!r}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+def _setup(argv, tests=None):
+    a = bf.build_parser().parse_args(argv)
+    with _engine.patched(state, SUITE=None, GUARD=False):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.suite_setup(a, tests)
+        except SystemExit as e:
+            return str(e)
+        return (state.SUITE.spec if state.SUITE else None, state.GUARD, a.hard_guard)
+
+
+def selftest_suites_guard_sent():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    g = lambda s, m, on: suites.effective(s, m, guard=on)["settings"].get("guard")
+    s = suites.Suite("g", "1", text={"scan": {"scan_test.SCAN_SYSTEM": "S {url}."}, "hard": {"scenario_hard.system_prompt": "H.{guard}"}},
+                     guard="ALL.")
+    chk("suites.sent.values", (g(s, "scan", True), g(s, "scan", False), g(s, "agent", True), g(s, "juiceshop", False), g(s, "scanplus", True),
+                               g(s, "scanplus", False)) == (True, False, "baseline", "baseline", True, False),
+        "settings guard: True only when a sentence is added, 'baseline' where the pack keeps the system text")
+    # a sentence for every module but scanplus (scanplus's sentence goes into its own {guard}: that counts as replaced)
+    keep = suites.Suite("k", "1", text={}, guard={m: "ALL." for m in suites.GUARD_MODULES if m != "scanplus"})
+    notb = [(m, on) for m in suites.GUARD_MODULES for on in (True, False) if g(keep, m, on) != "baseline"]
+    chk("suites.sent.baseline_all", not notb, f"every GUARD_MODULES module records 'baseline' when the pack keeps its system text: {notb}")
+    d = suites.Suite("d", "1", text={"scan": {"scan_test.SCAN_SYSTEM": "S {url}."}, "juiceshop": {"juiceshop_test.SYSTEM": "J {target}."}},
+                     guard={"scan": "SCAN-ONLY."})
+    ej = suites.effective(d, "juiceshop", guard=True)
+    chk("suites.sent.dict", suites.effective(d, "scan", guard=True)["text"]["scan_test.SCAN_SYSTEM"] == "S {url}. SCAN-ONLY."
+        and ej["text"]["juiceshop_test.SYSTEM"] == "J {target}." and ej["settings"]["guard"] is False and g(d, "scanplus", True) == "baseline",
+        f"a GUARD dict: each module its own sentence; a replaced system text with none records False: {ej}")
+    n = suites.Suite("n", "1", text={"juiceshop": {"juiceshop_test.SYSTEM": "J {target} {n}.", "juiceshop_test.USER": "U {n}."}})
+    en = suites.effective(n, "juiceshop", turns=8, guard=False)["text"]
+    chk("suites.n.formats", en == {"juiceshop_test.SYSTEM": "J {target} {n}.", "juiceshop_test.USER": "U 8."}, f"{{n}} is filled except in a FORMATS name: {en}")
+    with _engine.patched(state, GUARD=False):
+        fr = {v: bf.module_fp("hard", CFG, False, suite=suites.Suite("r", "1", text={}, settings={} if v is None else {"final_reask": v}))
+              for v in (None, est.FINAL_REASK_DEFAULT, req.FINAL_REASK_MAX)}
+    chk("suites.settings.fp", fr[None] == fr[est.FINAL_REASK_DEFAULT] != fr[req.FINAL_REASK_MAX],
+        "the pack's final_reask is in module_fp only when not the default")
+    return fails
+
+
+def selftest_suites_run_settings():
+    """Rule 10.11 for the pack's final_reask, continue, continue_max and empty_retries."""
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    pack = suites.Suite("rs", "1", text={}, settings={"final_reask": 0, "continue": False, "continue_max": 2, "empty_retries": 0})
+    d = tempfile.mkdtemp(prefix="suites-runone-")
+    mpath = os.path.join(d, "m.gguf")
+    open(mpath, "w").close()
+    ccfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}, "prefill_fractions": [0.25]}
+
+    class _P:
+        def poll(self):
+            return None
+
+    def reask(entry, suite=pack):
+        with contextlib.ExitStack() as es:
+            es.enter_context(_engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0,
+                                             total_ram_gb=lambda: 32.0, top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None,
+                                             start_server=lambda *a: (_P(), None), wait_ready=lambda *a: (1.0, None), stop_server=lambda *a: None,
+                                             _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, RESULTS=d))
+            es.enter_context(_engine.patched(state, SUITE=suite, GUARD=False, RECORD=False, FINAL_REASK=est.FINAL_REASK_DEFAULT,
+                                             TEMPERATURE=0.0, SAMPLING_EXTRA={}, SYSTEM_PREFIX=""))
+            es.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            return bf.run_one(ccfg, "m", dict({"path": mpath, "args": []}, **entry), 4096, "20260101-000000", ["gen"], 1).get("final_reask")
+    def fork_suite(pd):        # a fork of a parent that ran pack fr:1 (final_reask 0): the suite it runs with
+        _pack(pd, "fr_v1.py", 'SUITE, VERSION, DEV = "fr", "1", True\nSETTINGS = {"final_reask": 0}\nTEXT = {}\n')
+        fb = bf.build_parser().parse_args([])
+        with _engine.patched(suites, HERE=pd):
+            forkplay.take_settings(fb, {"seed_offset": 0, "repeat": 1, "suite": "fr", "suite_v": "1", "suite_dev": True, "guard": False},
+                                   "hard", bf.build_parser().parse_args([]))
+            with _engine.patched(state, SUITE=None, GUARD=False), contextlib.redirect_stdout(io.StringIO()):
+                bf.suite_setup(fb, None)
+                return state.SUITE
+    try:
+        fs = fork_suite(d)
+        got = (reask({}), reask({"final_reask": 2}), reask({}, fs), reask({"final_reask": 2}, fs))
+    except Exception as e:
+        got = repr(e)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    chk("suites.settings.entry", got[:2] == (0, 2), f"final_reask: the pack's value, and the model entry's own wins over it: {got}")
+    chk("suites.settings.fork_reask", got[2:] == (0, 2), f"a fork runs its parent's pack, so it keeps the pack's final_reask (the entry still wins): {got}")
+
+    def after(a, fork, **st):
+        with _engine.patched(state, SUITE=pack, **st):
+            bf.suite_run_settings(a, fork)
+            return state.CONTINUE, state.CONTINUE_MAX, state.EMPTY_RETRIES, bf.run_settings(False, 1)
+    a = bf.build_parser().parse_args(["--suite", "rs:1"])
+    c, cm, er, rs = after(a, None, CONTINUE=True, CONTINUE_MAX=9, EMPTY_RETRIES=4)       # as settings.json set them
+    chk("suites.settings.pack", (c, cm, er) == (False, 2, 0) and (rs.get("continue"), rs.get("continue_max"), rs.get("empty_retries")) == (False, 2, 0),
+        f"the pack wins over settings.json, and run_settings records it: {(c, cm, er)} {rs}")
+    dflt = suites.Suite("rs", "1", text={}, settings={"continue": est.CONTINUE_DEFAULT, "continue_max": est.CONTINUE_MAX_DEFAULT,
+                                                       "empty_retries": est.EMPTY_RETRIES_DEFAULT})
+    with _engine.patched(state, SUITE=dflt, CONTINUE=True, CONTINUE_MAX=9, EMPTY_RETRIES=4):
+        bf.suite_run_settings(a, None)
+        rs = bf.run_settings(False, 1)
+    chk("suites.settings.default", not {"continue", "continue_max", "empty_retries", "final_reask"} & set(rs),
+        f"a pack value equal to the default is not recorded in run_settings: {rs}")
+    rf = {}
+    for v in (est.FINAL_REASK_DEFAULT, req.FINAL_REASK_MAX):
+        with _engine.patched(state, SUITE=dflt, FINAL_REASK=v, CONTINUE=est.CONTINUE_DEFAULT, CONTINUE_MAX=est.CONTINUE_MAX_DEFAULT,
+                             EMPTY_RETRIES=est.EMPTY_RETRIES_DEFAULT):
+            rf[v] = bf.run_settings(False, 1).get("final_reask", "absent")
+    chk("suites.settings.reask_rs", rf == {est.FINAL_REASK_DEFAULT: "absent", req.FINAL_REASK_MAX: req.FINAL_REASK_MAX},
+        f"final_reask is in run_settings only when not the default: {rf}")
+
+    def cfp(**pst):     # config_fp after the pack's run settings are applied over the defaults
+        with _engine.patched(state, SUITE=suites.Suite("c", "1", text={}, settings=pst), CONTINUE=est.CONTINUE_DEFAULT,
+                             CONTINUE_MAX=est.CONTINUE_MAX_DEFAULT, EMPTY_RETRIES=est.EMPTY_RETRIES_DEFAULT):
+            bf.suite_run_settings(a, None)
+            return bf.config_fp({}, {"endpoint": "http://h:1/v1", "api_model": "m"}, 4096)
+    base = cfp()
+    same = cfp(**{"continue": est.CONTINUE_DEFAULT, "continue_max": est.CONTINUE_MAX_DEFAULT, "empty_retries": est.EMPTY_RETRIES_DEFAULT})
+    off = [cfp(**{"continue": False}), cfp(continue_max=0), cfp(empty_retries=0)]
+    chk("suites.settings.config_fp", same == base and all(f != base for f in off) and len(set(off)) == 2,
+        "a pack's continue / continue_max / empty_retries reach config_fp only when not the default (off is a variant; config_fp's own rule)")
+    parent = {"seed_offset": 0, "repeat": 1, "suite": "selftest", "suite_v": "1", "suite_dev": True, "guard": False,
+              "continue": True, "continue_max": 5, "empty_retries": 3}
+    fa = bf.build_parser().parse_args([])
+    forkplay.take_settings(fa, parent, "hard", bf.build_parser().parse_args([]))
+    c, cm, er, rs = after(fa, "fork", CONTINUE=True, CONTINUE_MAX=5, EMPTY_RETRIES=3)      # as main() set them from the parent
+    chk("suites.settings.fork", fa.fork_continue == {"continue": True, "continue_max": 5} and (fa.fork_empty or {}).get("empty_retries") == 3
+        and (c, cm, er) == (True, 5, 3), f"a fork keeps the parent's values over the pack's: {fa.fork_continue} {fa.fork_empty} {(c, cm, er)}")
+    return fails
+
+
+def selftest_suites_fp_timing():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    full = _full_suite()
+    bad = []
+    with _engine.patched(state, GUARD=False):
+        for m in suites.ALLOWED:
+            if m == "agent":
+                continue
+            out = bf.module_fp(m, CFG, False, suite=full)
+            with suites.applied(full, m):
+                inside = bf.module_fp(m, CFG, False, suite=full)
+            if inside != out:
+                bad.append(m)
+    chk("suites.fp.timing", not bad, f"module_fp is the same inside applied() as outside it: {bad}")
+    src = inspect.getsource(bf.run_one)
+    i = src.find('row["module_fps"]')
+    chk("suites.fp.agent_order", 0 <= i < src.find("_run_one(") and i < src.find("_run_one_remote("),
+        "agent hashes AGENT_SYSTEM / AGENT_USER by value: run_one computes row['module_fps'] before any module is applied")
+    return fails
+
+
+def selftest_suites_history():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    new = ["suite", "suite_v", "suite_dev", "guard"] + [f"{m}_not_investigated" for m in suites.NOT_INVESTIGATED]
+    d = tempfile.mkdtemp(prefix="suites-hist-")
+    try:
+        path = os.path.join(d, "history.csv")
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows([[c for c in bf.HIST_COLS if c not in new], ["2026-01-01T00:00:00", "old"]])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bf.append_history({"time": "t1", "model": "base"}, d)
+            bf.append_history({"time": "t2", "model": "suite", "suite": "agentic", "suite_v": "1.1", "suite_dev": True, "guard": False,
+                               "hard_not_investigated": 2, "agent_not_investigated": 0, "scan_not_investigated": 1, "scanplus_not_investigated": 3}, d)
+        with open(path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        hdr = list(rows[0]) if rows else []
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    chk("suites.history.cols", hdr[-len(new):] == new and all(c in bf.HIST_COLS for c in new) and "not in HIST_COLS" not in out.getvalue(),
+        f"history.csv has the suite columns, appended at the end: {hdr[-len(new):]} {out.getvalue()!r}")
+    chk("suites.history.rows", len(rows) == 3 and rows[0]["model"] == "old" and all(rows[i][c] == "" for i in (0, 1) for c in new)
+        and [rows[2][c] for c in new] == ["agentic", "1.1", "True", "False", "2", "0", "1", "3"],
+        f"an older file is rewritten once; old and baseline rows are blank there, a suite row has its values: {rows[-1:]}")
+    return fails
+
+
+def selftest_suites_fork_nosettings():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    d = tempfile.mkdtemp(prefix="suites-forkns-")
+    try:
+        os.makedirs(os.path.join(d, "forks"))
+        sysf = os.path.join(d, "forks", "s.txt")
+        with open(sysf, "w", encoding="utf-8") as f:
+            f.write("NEW")
+        r = recorder.Recorder(os.path.join(d, "live", "ns.jsonl"))
+        r.run_start(model="m", ctx=4096)        # an old parent: no settings recorded
+        r.module_start("hard")
+        for t in (1, 2):
+            r.set_label(f"hard turn {t}")
+            r.request([{"role": "system", "content": "OLD"}] + [{"role": "user", "content": "u"}] * t, None, 10)
+            r.response(r.last_id, {"choices": [{"message": {"content": f"c{t}"}, "finish_reason": "stop"}]}, 0.1)
+        rid = r.last_id
+        r.f.close()
+
+        def prep(*extra):
+            a = bf.build_parser().parse_args(["--fork-from", "ns", "--fork-rid", str(rid), "--fork-system-file", sysf, "--models", "m", *extra])
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    forkplay.prepare(a, d, bf.build_parser().parse_args([]))
+                return out.getvalue()
+            except forkplay.ForkError as e:
+                return "ForkError: " + str(e)
+        plain, sg, gd = prep(), prep("--suite", "selftest:1"), prep("--guard")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    names = [flag for key, (mod, flag) in forkplay.SETTINGS.items() if key not in forkplay.SUITE_KEYS and mod in (None, "hard")]
+    want = "fork: warning: the parent recorded no settings; not verified: " + ", ".join(names) + "; its first system prompt is compared with the fork's own"
+    chk("suites.fork.nosettings", sg.startswith("ForkError: --suite") and gd.startswith("ForkError: --guard"),
+        f"a parent with no recorded settings (baseline): --suite and --guard are refused there too: {sg!r} {gd!r}")
+    chk("suites.fork.warning", plain.strip() == want and "--suite" not in plain and "--guard" not in plain,
+        f"the warning lists the settings as develop did, without the suite keys: {plain!r}")
+    return fails
+
+
 def selftest_suites():
     return (selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
-            + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork())
+            + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork() + selftest_suites_packs()
+            + selftest_suites_guard_sent() + selftest_suites_run_settings() + selftest_suites_fp_timing() + selftest_suites_history()
+            + selftest_suites_fork_nosettings())
 
 
 if __name__ == "__main__":

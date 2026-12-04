@@ -42,7 +42,7 @@ The loop below with a feature lead. Skip the lead when the feature is one small 
 2. **Decide the tier, and split by layer.** Do not split where the parts share one file.
 3. **Budget each unit from the ledger** (settings: ledger command). Put the median tool calls in the brief.
 4. **Write each brief thin** (the six parts below) and launch it. Agent definitions in `.claude/agents/` (thin-builder, feature-lead, diff-checker) load only in a session started inside the repo after they exist. In any other session, launch a general-purpose agent on the right model and make the first line of its brief "First read `.claude/agents/<role>.md` and follow it."
-5. **Check, sized to risk** (table below). Fix what the check finds with a fresh thin unit, tests first. Faults are fixed inside the build; they do not become backlog.
+5. **Check, sized to risk** (table below). Where the settings allow it, the checker fixes small local faults itself in the same PR (fix in the check, below), and you read those fix commits before merging. Fix anything else with a fresh thin unit, tests first. Faults are fixed inside the build; they do not become backlog.
 6. **Record after every unit:** put the model, tokens and tool calls from the unit's finish notice (not from its report) under "Cost:" in the unit's PR description, with one line on why if it ran over. The unit does not edit the shared files (settings: shared files only the merger edits); the merger adds the ledger row, the changelog line and any regenerated baseline as one follow-up commit on the PR branch, as AGENTS.md says.
 7. **Once per build, at the end:** the once-per-build checks (settings), then the ledger summary against the last build.
 
@@ -104,13 +104,14 @@ Every unit that changes behaviour gets a check by an agent that did not write it
 | The unit touched | Check |
 |---|---|
 | The hard core (the settings point to the list) | A full independent check that runs things: the diff, the intended behaviour, a list of pointed questions, the selected self-tests, and two deliberate breaks to prove a self-test fails each time. Larger model, general-purpose agent. |
-| Page behaviour, a small action, a helper outside the hard core | A read-only `diff-checker`: four to six pointed questions, a stated tool-call budget, git and grep only. |
+| Page behaviour, a small action, a helper outside the hard core | A `diff-checker`: four to six pointed questions, a stated tool-call budget, git and grep only; read-only unless the brief allows fixes. |
 | Text, docs, a self-test only | None. |
 | A merged hotfix | The post-check: a diff read, or the full check for hard-core code. Sized the same way. |
 
 - The checker never sees the builder's report. It gets the diff or the file ranges, the intended behaviour in a few lines, and the questions.
 - Write the questions yourself and make them pointed. "Can a request without the token reach this handler?" finds more than "review this change".
 - A second look only when the fix adds logic, and then the diff only. The integrator reading a 50-line fix diff is often enough.
+- **Fix in the check.** A fresh fix builder and a re-check each pay to load the same code again. So, within the project's limits (settings), the checker fixes the should-fix faults and nits it found: local faults, a small total size, no redesign, nothing in the areas the project excludes. One commit per fix, with a self-test that fails without it where a test can cover it; then the checker re-runs its tests (and its deliberate breaks, for a full check). The integrator reads the fix commits' diff before merging: that read checks the fixes; the original check covers the rest. A blocker, a design fault, or anything over the limits goes to a fresh unit and a fresh check. The checker's cost stays on its ledger row, noting how many faults it fixed.
 - The independent check always belongs to an agent that did not build the unit, and it is the same check the merge gate in AGENTS.md asks for, not an extra one. A lead checking its own subagents is not independent.
 
 ## What still goes wrong
@@ -142,6 +143,7 @@ Copy this folder (`.claude/skills/lean-build/`) into the project, and optionally
 - the once-per-build checks;
 - the shared files only the merger edits;
 - the commit and PR trailers;
-- optional: the contracts folder and any standing checklist for a risky layer.
+- optional: the contracts folder and any standing checklist for a risky layer;
+- optional: the fix-in-check limits (how much a checker may fix itself, and the areas it may not touch).
 
 The project's AGENTS.md also needs a merge gate, with the hotfix exception, and a release gate on the post-check label. The settings name which rules they are.

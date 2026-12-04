@@ -6,9 +6,12 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Suites: a pack's `GUARD` may be set per module, and each module records the guard it actually sends; packs are parsed as literals, never executed; `{n}`, `{half}`, braces in guard sentences and out-of-range pack settings are checked at load; history.csv gains the suite and `not_investigated` columns; forks of parents with no recorded settings check `--suite` / `--guard` (#101).
 - `--suite NAME:VERSION` runs a versioned prompt pack (`suites/`) over the same scenarios and scorers, with one `--guard` / `--no-guard` setting; suite rows carry suite, suite_v, suite_dev, guard and `<module>_not_investigated`; baseline runs and fingerprints are unchanged (#88).
 - Dashboard Runs and Runs [test]: a Suite column, suite filter chips (all, baseline, each suite) and, on suite rows, a delta per score cell against the same model and ctx's latest baseline run (percentage points for ratio cells). Configurations are split by suite on every page that groups them, Compare included. (#90)
-- AGENTS.md cut from 4,738 to under 2,000 words, so every agent loads less; CI, merge, release, hotfix and once-per-build procedure moved to `docs/developing.md`, with every rule number kept and a pointer where a rule moved (#83).
+- AGENTS.md cut from 4,738 to about 2,100 words, so every agent loads less; CI, merge, release, hotfix and once-per-build procedure moved to `docs/developing.md`, with every rule number kept and a pointer where a rule moved (#83).
+- Agents fix faults found while checking a PR inside that PR; issues are opened only for out-of-scope work, deferred faults or post-merge findings (#102).
+- A checker fixes the small, local faults it finds in the same PR (at most about 60 lines, never in fingerprinted, scored, request-path or login code); the merger reads those fix commits before merging (#105).
 
 ## 0.7.0 - 2026-12-04
 

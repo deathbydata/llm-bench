@@ -200,6 +200,7 @@ HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
 HIST_COLS += ["reasonloop_score", "reasonloop_total", "reasonloop_fp", "reasonloop_parse_fail",
               "reasonloop_source_ok", "reasonloop_type_ok", "reasonloop_s", "reasonloop_partial", "reasonloop_partial_error",
               "reasonloop_named_early", "reasonloop_rejected_after_name", "reasonloop_tt_name_s"]
+HIST_COLS += ["suite", "suite_v", "suite_dev", "guard"] + [f"{m}_not_investigated" for m in ("hard", "agent", "scan", "scanplus")]   # blank = baseline
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
