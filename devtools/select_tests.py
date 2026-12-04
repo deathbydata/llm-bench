@@ -347,7 +347,37 @@ def run_one(argv, timeout_s, cwd=ROOT):
     return status, time.time() - t0, out.decode("utf-8", "replace")
 
 
+KNOWN_PATH = os.path.join(ROOT, "devtools", "known_failures.json")
+
+
+def load_known(path=None):
+    """{platform: {test: [prefix, ...]}}; a missing or unreadable file gives {}."""
+    try:
+        with open(path or KNOWN_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def split_known(out, prefixes):
+    """Return (n_known, unknown_lines) over the output's `FAIL ` lines."""
+    n, unknown = 0, []
+    for l in out.splitlines():
+        if l.startswith("Traceback "):
+            unknown.append(l)  # a crash: later checks never ran
+            continue
+        if not l.startswith("FAIL "):
+            continue
+        if any(l[5:].startswith(p) for p in prefixes):
+            n += 1
+        else:
+            unknown.append(l)
+    return n, unknown
+
+
 def run_selected(names, cmap, paths, args):
+    known = {} if getattr(args, "no_known", False) else load_known().get(sys.platform, {})
     os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
     if not acquire_lock(LOCK_PATH, args.lock_wait, break_stale=args.break_stale_lock):
         print("could not get the test lock within %ds; nothing was run" % args.lock_wait)
@@ -358,10 +388,16 @@ def run_selected(names, cmap, paths, args):
             if n in cmap.get("never_auto", []) and not args.include_never_auto:
                 continue
             st, secs, out = run_one(test_argv(n, cmap, paths), cmap["tests"][n]["timeout_s"])
+            nk, unk = split_known(out, known.get(n, [])) if st == "FAIL" else (0, [])
+            if st == "FAIL" and nk and not unk:
+                print("PASS %s %.1f (%d known %s failures)" % (n, secs, nk, sys.platform), flush=True)
+                continue
             print("%s %s %.1f" % (st, n, secs), flush=True)
             if st != "PASS":
                 worst = 1
                 tail = 80 if st == "TIMEOUT" else 5
+                if unk and nk:
+                    print("\n".join("    " + l for l in unk))
                 print("\n".join("    " + l for l in out.splitlines()[-tail:]))
     finally:
         release_lock(LOCK_PATH)
@@ -491,6 +527,48 @@ def selftest():
         o = buf.getvalue()
         check("syntax files", rc == 1 and "not a parser" in o and "UTF-8" in o and "does not exist" in o
               and "b.js:" in o)
+    # known failures (fake output, no real runs)
+    kp = ["alpha ", "beta"]
+    n, u = split_known("FAIL alpha 1\nFAIL beta (0)\nok\n", kp)
+    check("known all", n == 2 and not u)
+    n, u = split_known("FAIL alpha 1\nFAIL gamma 2\n", kp)
+    check("known one unknown", n == 1 and u == ["FAIL gamma 2"])
+    check("known none", split_known("boom\n", kp) == (0, []))
+    n, u = split_known("FAIL alpha 1\nTraceback (most recent call last):\n", kp)
+    check("known then crash is unknown", n == 1 and len(u) == 1)
+    with tempfile.TemporaryDirectory() as kd:
+        kf = os.path.join(kd, "k.json")
+        open(kf, "w", encoding="utf-8").write(json.dumps({"linux": {"t": ["a"]}, "win32": {"t": ["z"]}}))
+        check("other platform not used", load_known(kf).get("win32", {}).get("t") == ["z"]
+              and load_known(kf).get("darwin", {}) == {})
+        check("missing file ignored", load_known(os.path.join(kd, "none.json")) == {})
+        cm = {"tests": {"t": {"timeout_s": 20}}}
+        fake = ["-c", "print('FAIL a1');import sys;sys.exit(1)"]
+        old = (globals()["KNOWN_PATH"], globals()["test_argv"], globals()["acquire_lock"], globals()["release_lock"])
+        globals().update(KNOWN_PATH=kf, test_argv=lambda *a: fake, acquire_lock=lambda *a, **k: True,
+                         release_lock=lambda *a: None)
+        try:
+            for nk, want in ((False, 0), (True, 1)):
+                a = argparse.Namespace(lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=nk)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = run_selected(["t"], cm, [], a)
+                check("run_selected no_known=%s" % nk, rc == want)
+            sys_plat = sys.platform
+            open(kf, "w", encoding="utf-8").write(json.dumps({sys_plat: {"t": ["a"]}}))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_selected(["t"], cm, [], argparse.Namespace(
+                    lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=False))
+            check("run known platform passes", rc == 0 and "1 known" in buf.getvalue())
+            open(kf, "w", encoding="utf-8").write(json.dumps({sys_plat: {"t": ["q"]}}))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_selected(["t"], cm, [], argparse.Namespace(
+                    lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=False))
+            check("run unknown fails", rc == 1)
+        finally:
+            globals().update(KNOWN_PATH=old[0], test_argv=old[1], acquire_lock=old[2], release_lock=old[3])
     print("select_tests selftest: %s (%d failures)" % ("FAIL" if fails else "PASS", len(fails)))
     for f in fails:
         print("  failed:", f)
@@ -505,6 +583,7 @@ def main(argv=None):
     ap.add_argument("--break-stale-lock", action="store_true")
     ap.add_argument("--include-never-auto", action="store_true")
     ap.add_argument("--check-syntax", action="store_true")
+    ap.add_argument("--no-known", action="store_true", help="do not forgive known platform failures")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
