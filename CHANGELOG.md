@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
 - Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
 - `--help` lists the `--tests` aliases as they are: `code` leaves out reasonloop, `web` is listed, `all` leaves out juiceshop and reasonloop. (#50)
 - CI also runs on every push to develop; AGENTS.md says which green counts before a merge (the PR's latest head, on top of develop) and once per build (develop's own run), and re-runs a failed job once before a fix unit. (#69)
