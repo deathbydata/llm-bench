@@ -112,10 +112,21 @@ def main():
     print("pages:", ids, flush=True)
     ok(len(ids) > 0, f"the nav offers pages ({len(ids)})")
 
-    for pid in ids:
+    # pages the nav does not list: a run's detail (by hash, for a synthetic row) and the Compare tabs (clicked)
+    rid = ev("fetch('/api/runs').then((r) => r.json()).then((j) => ((j.rows || j.runs || j)[0] || {}).id || '')") or ""
+    ok(bool(rid), f"a synthetic run id for the detail page ({rid})")
+    routes = [(pid, "#tab=" + pid, None) for pid in ids]
+    if rid:
+        routes.append(("detail", "#tab=detail&run=" + rid, None))
+    if "compare" in ids:
+        for t in ("score", "trends", "tests", "details"):
+            routes.append(("compare/" + t, "#tab=compare", t))
+    for pid, hashq, sub in routes:
         ws.events.clear()
-        goto(base + "/#tab=" + pid)
+        goto(base + "/" + hashq)
         loaded = until("(() => { const m = document.querySelector('#main'); return !!m && m.children.length > 0 && !/^Loading/.test(m.innerText.trim()); })()")
+        if sub and loaded:
+            ev(f"[...document.querySelectorAll('#main .tabbtn')].find((b) => b.textContent === {json.dumps(dict(score='Scoreboard', trends='Trends', tests='Tests', details='Details')[sub])})?.click()")
         time.sleep(0.8)
         ws.drain()
         ok(loaded, f"{pid}: main has content")
