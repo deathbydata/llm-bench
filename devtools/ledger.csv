@@ -272,3 +272,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,live-waiting-check,check,opus,46806,10,ok,"diff-check: 3 edge faults; 2 fixed, 1 -> #79"
 2026-12-04,ci,live-waiting-fix,fix,sonnet,89171,9,ok,PR78 forced_final/problem waiting; tail read >64KB
 2026-12-04,ci,hardcore-patch-tier,docs,main,0,9,ok,PR80 rule 5.8 hard-core patch tier; direct edit by integrator
+2026-12-04,ci,docs-070,docs,sonnet,106792,8,ok,README + guides for 0.7.0; stale private/protection facts; merger fixed 2 split bullets
+2026-12-04,ci,ci-docs-skip,build,main,0,10,ok,CI: docs-only PRs skip Windows jobs; direct edit by integrator
+2026-12-04,ci,ci-docs-skip-check,check,opus,35100,8,ok,diff-check: failed changes job skipped required jobs; renames; README guard
+2026-12-04,ci,ci-docs-skip-recheck,check,opus,29633,2,ok,re-check of fix: clear go

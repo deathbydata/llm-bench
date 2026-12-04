@@ -50,9 +50,10 @@ Selected with `--tests` (default `gen,prefill,tools,agent`); `--skip` removes mo
 | sast | static code review, 20 files (16 vulnerabilities, 6 clean traps) |
 | sqli | SQL-injection focus set, 12 files (9 injections, 4 clean) |
 | xss | XSS focus set, 12 files (9 XSS, 4 clean) |
+| reasonloop | opt-in: one code-review case each from sast (`g10`), sqli (`q05`) and xss (`x07`), the loop-prone ones, scored on their own; `reasonloop_score` / `reasonloop_total` and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`) |
 | scanplus | harder web scan: three simulated loopback services, OWASP Top 10:2025 x 3 levels = 30 planted items (see below) |
 
-Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module.
+Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop and reasonloop. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`.
 
 Other flags:
 
@@ -96,6 +97,7 @@ A small, cheap test of one behaviour: when a model is told its turns are used up
 ### Tolerant agent loops (agent, hard, scan, scanplus)
 - A tool call whose arguments are not a JSON object (for example cut off at the token cap) is answered with the error reply and counted as invalid as before, but the copy kept in the conversation history carries `{}`, because llama-server otherwise rejects every later request with HTTP 500.
 - In scan and scanplus a request error that is not transient no longer discards the test: the loop stops, asks once for the forced final answer if a turn had completed, scores what was done and marks it partial (`scan_partial`, `scan_partial_error`; `scanplus_l<n>_partial`, `scanplus_l<n>_error`). Later scanplus levels still run and the module status stays ok.
+- In agent, hard, scan, scanplus and juiceshop a reply with no tool call and no text is sent again up to two more times, so a loop ends on empty replies only after three in a row (`settings.json` `empty_retries`, 0..5, default 2; 0 = as before). Recorded as `<label> empty retry <n>` requests, `empty_retry` events and `<module>_empty_retries`. Forks skip the retries.
 - New counters `agent_calls_truncated`, `hard_calls_truncated`, `scan_calls_truncated`, `scanplus_calls_truncated`: replies with a tool call that ended at the token cap.
 
 ### Hard without canaries (`--hard-no-canary`)

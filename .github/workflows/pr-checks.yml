@@ -28,7 +28,29 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Docs-only PRs (every changed file is *.md, *.mdc or the ledger, devtools/ledger.csv) skip windows-baselines, windows-extras and
+    # ubuntu; a skipped job counts as passed for required checks. If this job fails, everything runs. Pushes to develop and manual
+    # runs always run everything. The docsizes job always runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2     # a PR is checked out as its merge commit: HEAD^1 is the base tip
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)     # --no-renames: a code file renamed to .md lists its old name too
+          echo "$files"
+          if [ -z "$files" ] || echo "$files" | grep -qvE '(\.mdc?|^devtools/ledger\.csv)$'; then code=true; else code=false; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   windows-baselines:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -45,6 +67,8 @@ jobs:
         run: uv run --no-project python devtools/checkdump.py --check
 
   windows-extras:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # Offline suites checkdump does not cover. Parallel to baselines so wall time stays ~checkdump.
     runs-on: windows-latest
     timeout-minutes: 25
@@ -87,7 +111,27 @@ jobs:
           uv run --no-project python dashboard.py --selftest
           exit $LASTEXITCODE
 
+  docsizes:
+    # The line-count tables in AGENTS.md section 4 and docs/architecture.md: always runs, docs-only PRs included.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: docsizes self-test
+        run: uv run --no-project python devtools/docsizes.py --selftest
+      - name: README.md and CHANGELOG.md exist and are under 512 KB (the dashboard serves them)
+        run: |
+          for f in README.md CHANGELOG.md; do
+            test -f "$f" || { echo "$f is missing"; exit 1; }
+            test "$(stat -c %s "$f")" -le 524288 || { echo "$f is over 512 KB"; exit 1; }
+          done
+
   ubuntu:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # Fingerprints, the engine self-tests and cheap portable scripts. No dashboard: its Control self-test is Windows-only.
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -100,8 +144,6 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
-      - name: docsizes self-test
-        run: uv run --no-project python devtools/docsizes.py --selftest
       - name: Self-test check counts match the baseline
         run: uv run --no-project python devtools/checkdump.py --check
       - name: scores
