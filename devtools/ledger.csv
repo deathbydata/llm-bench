@@ -261,3 +261,8 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,linux-selftests-check,check,claude,28401,5,ok,diff-checker CLEAR GO on PR68
 2026-12-04,ci,ci-offload-rules,build,cursor,0,0,ok,PR67 hybrid CI offload rules; integrator review approved with changes (PR69)
 2026-12-04,ci,ci-gate-followup,build,claude,0,0,ok,PR69 follow-up to PR67 review; docs+workflow; cloud integrator direct edit
+2026-12-04,ci,help-tests-alias,build,claude,0,0,ok,PR70 #50 help text; cloud integrator direct edit; CI green
+2026-12-04,ci,arch-doc-refresh,docs,sonnet,82285,5,ok,PR71 #33 size tables + architecture status
+2026-12-04,ci,trash-collision,build,sonnet,85473,11,ok,PR75 #51 same-second trash folders
+2026-12-04,ci,docsizes-guard,build,sonnet,88005,7,ok,PR76 docsizes check tool
+2026-12-04,ci,docsizes-autowrite,build,sonnet,88886,15,ok,PR76 --write adds rows; merger runs it

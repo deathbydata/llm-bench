@@ -8,6 +8,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
+- Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
+- Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
+- `--help` lists the `--tests` aliases as they are: `code` leaves out reasonloop, `web` is listed, `all` leaves out juiceshop and reasonloop. (#50)
 - CI also runs on every push to develop; AGENTS.md says which green counts before a merge (the PR's latest head, on top of develop) and once per build (develop's own run), and re-runs a failed job once before a fix unit. (#69)
 - Agents use hybrid CI offload: the selector runs locally per unit, PR CI is the gate for the rest, and a red CI run gets a thin fix unit. (#67)
 - Engine self-tests pass on Linux (fake-server reset, fork config paths, bare drive roots in rescan); PR CI runs checkdump on Ubuntu too. (#53)

@@ -212,7 +212,7 @@ def build_parser():
     ap = argparse.ArgumentParser(
         description="Benchmark local GGUF models via llama-server (see module docstring).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss,reasonloop; all = every module\n"
+        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss; web = scan,scanplus; all = every module except juiceshop and reasonloop (name those to run them)\n"
                "Default selection: gen,prefill,tools,agent. Execution order is always the fixed module order.\n"
                "Examples:\n  run-bench.cmd --tests sqli,xss\n  run-bench.cmd --tests all --skip prefill\n"
                "  run-bench.cmd --tests hard --hard-guard\n  run-bench.cmd --list-tests\n  run-bench.cmd --list-models\n"
