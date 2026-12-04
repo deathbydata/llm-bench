@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
 import uihelp
 
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+EDGE = uihelp.EDGE
 DBG = None      # a free port picked per run, so two runs can overlap
 fails, passes = [], [0]
 

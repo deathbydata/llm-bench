@@ -24,7 +24,7 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 | `devtools/qctl.py --selftest` | the queue command-line client |
 | `bench_fit.py --selftest-scanplus` | real nmap and nuclei, several minutes: never in a unit; once per build only if scanplus changed |
 
-Dashboard pages have no test runner. A page change is checked once per build by driving it in one headless Edge instance against a temp results folder.
+Dashboard pages have no test runner. A page change is checked once per build by driving it in one headless Edge instance against a temp results folder. The UI tests find Edge or Chromium themselves; set `UITEST_BROWSER` to override the choice.
 
 ## CI on pull requests
 

@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- UI tests (`devtools/uitest/`) find Edge or Chromium on Windows or Linux by themselves; `UITEST_BROWSER` overrides the choice.
 - Fixed the Launch page failing to render ("attribute not allowed: multiple"), Relaunch dropping the suite of a suite run, and a bogus "suite" module on the Runs and Configurations pages; "Run now" now asks for a suite first (#111).
 - Docs: test suites in README.md, docs/running-benchmarks.md ("Test suites"), docs/dashboard.md and docs/scoring-and-results.md ("Suites") (#95).
 - Dashboard Leaderboard and Model performance show each entry's suite (e.g. "agentic 1.1 dev"); the Leaderboard's new "include dev suites" switch (off by default) ranks dev-pack runs too (#99).
