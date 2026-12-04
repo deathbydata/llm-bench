@@ -305,3 +305,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-server-key-check,check,opus,136598,49,ok,"full check, fix mode: go; fixed 1 should-fix + 1 nit in the PR, integrator read the fix"
 2026-12-04,suites,suites-board,page,sonnet,80758,8,ok,PR 109
 2026-12-04,suites,suites-board-check,check,main,,,ok,integrator diff read (15 lines): go; nit left: perf compare checkbox aria-label has no suite
+2026-12-04,suites,suites-docs,docs,sonnet,87302,7,ok,"PR 110; wrap-up docs, no check (docs-only, rule 8.5); integrator skimmed"

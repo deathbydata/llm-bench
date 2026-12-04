@@ -12,6 +12,8 @@ llm-bench measures how well local GGUF models fit and perform on your own PC, un
 - Loop-prone code review: three code-review cases that models tend to loop on, scored on their own (opt-in).
 - Injection resistance: whether planted instructions in tool output were followed.
 
+- Test suites: the same tests can run with versioned prompt packs (the baseline prompts, or the agentic dev packs) and are compared per suite; see [Running benchmarks](docs/running-benchmarks.md#test-suites).
+
 Scores are percentages with a stated coverage; speed is shown beside them and never enters a score.
 
 ## Quick start
