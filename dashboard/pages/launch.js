@@ -52,6 +52,7 @@
     function applyTranslation(t) {
       let args = t.args;
       if (skipBox.checked) args = setRerun(args, true);
+      if (suiteSel && suiteSel !== 'baseline') args = suiteArgs(args, suiteSel);      // typing a request keeps the chosen pack
       cmd.value = toCmd(args);
       understood.replaceChildren(...t.understood.map((u) => h('span', { class: 'tag' }, u)));
       ignored.textContent = t.ignored.length ? 'ignored words: ' + t.ignored.join(' ') : '';
@@ -79,8 +80,20 @@
     // are refilled from the command whenever it changes, so typing a flag by hand and using a field are the same thing.
     const pIn = new Map(B.SAMPLING.map(([, label, flag, min, max, step]) => [flag, h('input', { type: 'number', min, max, step, 'aria-label': label })]));
     const noProf = h('input', { type: 'checkbox', id: 'noprofile' });
-    const sw = [['--quick', 'Quick (skip the agent test)'], ['--hard-guard', 'Hard guard'], ['--scanplus-no-guard', 'Scanplus without guard'],
+    const sw = [['--quick', 'Quick (skip the agent test)'], ['--hard-guard', 'Hard guard'], ['--scanplus-no-guard', 'Scanplus without guard'], ['--guard', 'Guard (agentic suites)'],
       ['--send-reasoning', 'Send earlier reasoning back'], ['--no-record', 'Do not record results']].map(([flag, label]) => [flag, label, h('input', { type: 'checkbox', id: 'sw' + flag.slice(2) })]);
+    // Suite: required, blank by default. 'baseline' adds nothing to the command; a pack adds --suite NAME:VERSION.
+    let suites = [], suiteSel = '';
+    const suiteIn = h('select', { 'aria-label': 'suite (required)' }), suiteMulti = h('select', { multiple: true, size: 4, 'aria-label': 'several suites (add to queue only)', title: 'Add to queue: one queue entry per chosen suite, in list order. Leave empty to use the suite above.' });
+    const suiteVal = (x) => (x.suite === 'baseline' ? 'baseline' : x.suite + ':' + x.version), suiteLabel = (x) => (x.suite === 'baseline' ? 'baseline' : x.suite + ' ' + x.version) + (x.dev ? ' (dev)' : '');
+    function fillSuites() {
+      suiteIn.replaceChildren(h('option', { value: '' }, '(choose a suite)'), ...suites.map((x) => h('option', { value: suiteVal(x) }, suiteLabel(x))));
+      suiteMulti.replaceChildren(...suites.map((x) => h('option', { value: suiteVal(x) }, suiteLabel(x))));
+      suiteIn.value = suiteSel;
+    }
+    const multiPicked = () => [...suiteMulti.selectedOptions].map((o) => o.value);
+    const suiteArgs = (args, v) => (v === 'baseline' ? setFlag(setFlag(setFlag(args, '--suite', ''), '--guard', false), '--no-guard', false)
+      : setFlag(setFlag(setFlag(args, '--suite', v), '--hard-guard', false), '--scanplus-no-guard', false));
     const numIn = [['--repeat', 'repeat', 1], ['--seed-offset', 'seed offset', 0]].map(([flag, label, min]) => [flag, label, h('input', { type: 'number', min, step: 1, 'aria-label': label })]);
     const levelsIn = h('input', { type: 'text', size: 6, placeholder: '1,2,3', 'aria-label': 'scanplus levels' });
     const targetIn = h('input', { type: 'text', size: 26, placeholder: 'http://10.10.10.10:3000', 'aria-label': 'Juice Shop target' });
@@ -143,7 +156,14 @@
       const tl = tv.split(',').filter(Boolean).flatMap((t) => (info && info.aliases[t]) || [t]), noSp = tl.length > 0 && !tl.some((t) => t === 'scanplus' || t === 'all'), noJs = tl.length > 0 && !tl.includes('juiceshop');
       if (noSp) { const a = cmdArgs(cmd.value); let b = setFlag(a, '--scanplus-no-guard', false); b = setFlag(b, '--scanplus-levels', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
       if (noJs) { const a = cmdArgs(cmd.value), b = setFlag(a, '--target', ''); if (b.length !== a.length) cmd.value = toCmd(b); }
+      const sv = flagValue(cmdArgs(cmd.value), '--suite');
+      if (sv) suiteSel = sv; else if (suiteSel !== 'baseline') suiteSel = '';
+      if (document.activeElement !== suiteIn) suiteIn.value = suiteSel;
+      const packed = suiteSel !== '' && suiteSel !== 'baseline';
+      if (packed) { const a = cmdArgs(cmd.value), b = suiteArgs(a, suiteSel); if (b.length !== a.length) cmd.value = toCmd(b); }
+      else if (suiteSel === 'baseline') { const a = cmdArgs(cmd.value), b = suiteArgs(a, 'baseline'); if (b.length !== a.length) cmd.value = toCmd(b); }
       const cur = cmdArgs(cmd.value);
+      for (const [flag, , el] of sw) { if (el.parentElement) el.parentElement.hidden = flag === '--guard' ? !packed : (flag === '--hard-guard' || flag === '--scanplus-no-guard') && packed; }
       for (const [flag, , el] of sw) { if (flag === '--scanplus-no-guard') el.disabled = noSp; if (document.activeElement !== el) el.checked = cur.includes(flag) && !el.disabled; }
       for (const [flag, , el] of numIn) if (document.activeElement !== el) el.value = flagValue(cur, flag);
       levelsIn.disabled = noSp; if (document.activeElement !== levelsIn) levelsIn.value = flagValue(cur, '--scanplus-levels');
@@ -167,14 +187,18 @@
     levelsIn.addEventListener('input', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--scanplus-levels', levelsIn.value.trim())); refreshButtons(); });
     noProf.addEventListener('change', () => { cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--no-profile', noProf.checked)); refreshButtons(); });
 
-    const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '');
+    suiteIn.addEventListener('change', () => { suiteSel = suiteIn.value; if (suiteSel) cmd.value = toCmd(suiteArgs(cmdArgs(cmd.value), suiteSel)); else cmd.value = toCmd(setFlag(cmdArgs(cmd.value), '--suite', '')); refreshButtons(); });
+    suiteMulti.addEventListener('change', refreshButtons);
+    const suiteNeed = 'choose a suite first';
+    const why = () => ctl.why(info, !cmdArgs(cmd.value).length && !box.value.trim() ? 'type a request first' : '') || (suiteSel ? '' : suiteNeed);
     function refreshButtons() {
       saveDraft();
       syncParams();
       syncRemote();
       const qi = info && info.queue, qActive = !!(qi && qi.available && (qi.running || (!qi.paused && qi.waiting > 0)));
       const w = why() || remoteBlock || (qActive ? 'the run queue is active' : ''); run.disabled = !!w; reason.textContent = w;
-      queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock); if (queueBtn.disabled) queueBtn.title = why() || remoteBlock;
+      const qNeed = suiteSel || multiPicked().length ? '' : suiteNeed;
+      queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock || qNeed); if (queueBtn.disabled) queueBtn.title = (qNeed && info && info.control ? qNeed : why()) || remoteBlock;
       frontBtn.disabled = queueBtn.disabled; frontBtn.title = queueBtn.title;
       stop.disabled = !(info && info.control && info.active);
       stop.style.display = info && info.active ? '' : 'none';
@@ -191,12 +215,18 @@
     }
     async function addToQueue(front) {      // queues the same argument list Run would send; the request text is the note
       msg.textContent = '';
-      const body = { args: cmdArgs(cmd.value), front: !!front, added_by: 'user' };
-      if (box.value.trim()) body.note = box.value.trim();
-      const r = await api('/api/control/queue/add', body);
-      if (!r.ok) { msg.textContent = r.j.error || 'HTTP ' + r.status; return; }
+      const picked = multiPicked(), list = picked.length ? picked : [suiteSel];
+      if (!list[0]) { msg.textContent = suiteNeed; return; }
+      let r = null; const done = [];
+      for (const v of (front ? [...list].reverse() : list)) {      // one entry per suite, in order (front: reversed so the first lands first)
+        const body = { args: suiteArgs(cmdArgs(cmd.value), v), front: !!front, added_by: 'user' };
+        if (box.value.trim()) body.note = box.value.trim();
+        r = await api('/api/control/queue/add', body);
+        if (!r.ok) { msg.textContent = (done.length ? 'Added: ' + done.join(', ') + '. ' : '') + (list.length > 1 ? 'Failed at ' + v + ': ' : '') + (r.j.error || 'HTTP ' + r.status); return; }
+        done.push(v);
+      }
       const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
-      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'show queue'));
+      msg.replaceChildren('Added to queue: ' + done.join(', ') + ' (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'show queue'));
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
     frontBtn.addEventListener('click', () => addToQueue(true));
@@ -205,7 +235,7 @@
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
 
     function loadRow(r, again) {      // a hosted-endpoint run is never run again on its old consent: it is loaded, and the box is ticked anew
-      box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus();
+      box.value = r.text; suiteSel = ''; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus();
       if (again) msg.textContent = 'This run sent its prompts to a hosted endpoint: review the command and tick the confirmation to run it again.';
     }
     function paintHistory() {
@@ -262,7 +292,7 @@
     cmd.value = noConsent(cmd.value);      // a saved draft or a hand-off never brings the hosted-endpoint consent: tick it again
     let fromId = S.tab === 'launch' ? S.rerun : '';      // #tab=launch&rerun=<run id>: fill the command that repeats that run
     function setFrom(label) {
-      fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
+      fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { suiteSel = ''; cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
       fromNote.hidden = !label;
     }
     setFrom('');
@@ -272,15 +302,17 @@
       const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
       if (!r) { msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
-      box.value = ''; skipBox.checked = false; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
+      box.value = ''; skipBox.checked = false; suiteSel = ''; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
       setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
       B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
+    api('/api/suites').then((r) => { if (r.ok) { suites = (r.j.suites || []); fillSuites(); } }).catch(() => {}); fillSuites();
     tick(); timer = setInterval(tick, 2000); onLeave(() => clearInterval(timer));
 
     return h('div', {},
       h('div', { class: 'panel launch' }, h('div', { class: 'label' }, 'request'), box,
         h('div', { class: 'label' }, 'command (editable; this is what runs)'), cmd, understood, ignored, notes, fromNote,
+        h('div', { class: 'label' }, 'suite (required)'), h('div', { class: 'params' }, h('label', {}, 'suite', suiteIn), h('label', { title: 'Add to queue only' }, 'several suites (add to queue only)', suiteMulti)),
         h('div', { class: 'label' }, 'models'), modelChips, h('div', { class: 'label' }, 'tests'), testChips,
         h('div', { class: 'label' }, 'parameters (a field writes its flag into the command; empty = model profile, else default)'),
         h('div', { class: 'params' }, B.SAMPLING.map(([, label, flag]) => h('label', {}, label, pIn.get(flag))),

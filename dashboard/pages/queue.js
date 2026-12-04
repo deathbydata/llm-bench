@@ -18,11 +18,11 @@
     if (!a) return null;
     const rest = [];
     for (let i = 0; i < a.length; i++) {
-      if (['--models', '--ctx', '--tests'].includes(a[i])) { i++; continue; }
-      if (/^--(models|ctx|tests)=/.test(a[i])) continue;
+      if (['--models', '--ctx', '--tests', '--suite'].includes(a[i])) { i++; continue; }
+      if (/^--(models|ctx|tests|suite)=/.test(a[i])) continue;
       rest.push(a[i]);
     }
-    return { models: val(a, '--models') || 'all', ctx: val(a, '--ctx') || '-', tests: val(a, '--tests') || 'all', rest };
+    return { models: val(a, '--models') || 'all', ctx: val(a, '--ctx') || '-', tests: val(a, '--tests') || 'all', suite: (val(a, '--suite') || 'baseline').replace(':', ' '), rest };
   }
   const FLAG_TAG = { '--hard-no-canary': 'no canary', '--no-continue': 'no continue', '--no-profile': 'no profile', '--quick': 'quick', '--force-json': 'force json' };
   function tagsOf(p) {      // test names, then the other flags as tags
@@ -133,7 +133,7 @@
         const w = q.waiting_on, p = parts(ws[0] && ws[0].args), wo = typeof w === 'object' ? w : {};
         const rs = wo.reasons || wo.reason || (typeof w === 'string' ? w : '');
         const rsT = Array.isArray(rs) ? rs.join('; ') : String(rs);
-        const who = wo.models ? wo.models + ' at ' + (wo.ctx || '-') : p ? p.models + ' at ' + p.ctx : 'queue';
+        const who = wo.models ? wo.models + ' at ' + (wo.ctx || '-') : p ? p.models + ' at ' + p.ctx + ', ' + p.suite : 'queue';
         wait = 'Next item (' + who + ') is held: ' + rsT + '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.';
       } else if (!q.paused && !q.current && nb) wait = 'Next start in about ' + nb + ' s';
       const retryWait = !!(nb && ws[0] && ws[0].attempts > 0);
@@ -176,7 +176,7 @@
       tickEl._upd();
       fill(running, h('div', { class: 'qrun' },
         h('div', { class: 'qrunrow' },
-          h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
+          h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
             h('span', { class: 'k-muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
           h('div', { class: 'k-acts' }, it.call_id ? h('a', { class: 'k-act k-pri', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
             linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, 'link'))),
@@ -200,7 +200,7 @@
         }
         const tg = tagsOf(p); if (it.min_free_ram_gb != null) tg.push('ram ' + it.min_free_ram_gb + ' GB');
         return h('div', { class: 'k-row qrow qwait' }, h('span', { class: 'k-dim' }, String(idx + 1)),
-          h('div', { class: 'k-line' }, h('b', { class: 'k-bright' }, p ? p.models : HIDDEN), idx === 0 ? h('span', { class: 'k-tag' }, 'next') : null,
+          h('div', { class: 'k-line' }, h('b', { class: 'k-bright' }, p ? p.models : HIDDEN), p ? h('span', { class: 'k-tag' }, p.suite) : null, idx === 0 ? h('span', { class: 'k-tag' }, 'next') : null,
             it.attempts > 0 ? h('span', { class: 'k-tag k-warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null, it.note ? h('div', { class: 'note' }, it.note) : null),
           h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tg), h('span', { class: 'k-dim', title: it.time_limit_min ? it.time_limit_min + ' min' : '' }, lim(it.time_limit_min)),
           h('span', { class: 'k-acts' }, btn('up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), btn('down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'),
@@ -252,7 +252,7 @@
     }
     function buildRow(it, r, lf) {
       const p = parts(it.args), enc = encodeURIComponent;
-      return [glyph(it.state), h('span', { class: 'k-muted' }, it.ended_t ? hm(it.ended_t) : '-'), h('b', { class: 'k-bright', title: p ? p.models : '' }, p ? p.models : HIDDEN),
+      return [glyph(it.state), h('span', { class: 'k-muted' }, it.ended_t ? hm(it.ended_t) : '-'), h('span', {}, h('b', { class: 'k-bright', title: p ? p.models : '' }, p ? p.models : HIDDEN), p ? h('span', { class: 'k-tag' }, p.suite) : null),
         h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tagsOf(p)), resultNodes(it, r),
         h('span', { class: 'k-muted k-r' }, it.started_t && it.ended_t ? dur(it.ended_t - it.started_t) : '-'),
         rowActions({ replay: lf ? { href: '#tab=live&lf=' + enc(lf) } : { off: 'no recording was made' },
