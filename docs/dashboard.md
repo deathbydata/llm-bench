@@ -18,6 +18,7 @@ The Live monitor follows the newest active run. For an active run the right-hand
 - a header per test with its progress, elapsed time, status and headline;
 - one-line pass/fail rows for one-shot tests, collapsed when the test has finished;
 - problem rows;
+- while a run waits on one long model call, a forced final answer, an HTTP retry or a long tool run (up to 31 minutes without events) the hero label reads LIVE (waiting on model) instead of STALE;
 - dim "waiting" headers for tests that have not started yet.
 
 The header shows the run's start time, and its end time once it has ended (local time; the date is added when it is not today). The Run file picker has previous and next buttons that step through the list like choosing from it, which stops following the newest run. A reply that was cut off and continued, a re-asked final answer and an empty reply sent again are pieces of one turn: they show as extra cards, are not counted as turns and are not fork points. An empty retry shows a quiet note, and a fork from a later turn needs the `fork_after_empty_retry` capability.
@@ -98,6 +99,7 @@ Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan`
 - Holds the global parameters kept in `settings.json` next to the dashboard (for example whether continuation applies to all tests, on by default). The page is built from the list of settings the server reports, grouped by topic; each row shows its help text, its default and a "changed from default" mark.
 - The thinking budget is a global setting (on by default, 8192 tokens; -1 = no limit, 0 = thinking off): when on, every local model uses it instead of its entry's own `--reasoning-budget`. The Launch page and Query builder show the budget each selected model will use and where it comes from.
 - "Retries of an empty reply" (0 to 5, default 2): in the multi-turn tests a reply with no text and no tool calls is sent again up to this many times before it ends the test's loop; 0 = an empty reply ends it at once.
+- "New seed on each empty retry" (`empty_retry_reseed`, off by default): each empty-reply retry is sent with seed+1, +2, ... so a model sampling above temperature 0 can give a different reply. A run with it on is a separate variant (`config_fp`); a fork follows its parent's value.
 - Nothing is saved until Save is pressed. "Reset to defaults" changes the form only. Changes apply from the next run that starts; a run in progress keeps the settings it started with.
 - Settings can be saved only on the PC that runs the dashboard; other devices see the values read-only. If the file changed meanwhile, the page reloads the values and keeps your edits as pending.
 - A second section, Run queue, shows the queue settings (the same ones as on the Queue page) and saves them through the queue.
@@ -128,6 +130,8 @@ Off by default: without `--control` the page is read-only ("restart with --contr
 
 - The Parameters panel has a number field for temperature, top-p, top-k, min-p and repeat penalty and a "run without model profile" box: a field writes or removes its flag in the command, and the fields follow a hand-edited command; when the command names exactly one model with a profile, its values are the placeholders and its system prefix is shown read-only.
 - Launch controls also cover quick, repeat, seed offset, hard guard, scanplus guard and levels, send reasoning and no record, plus `--force-json` and `--hard-no-canary` (the second only with the hard test selected), and a tick box for `--no-continue` (do not continue cut-off replies for this run only; the global default is on the Settings page). Runs with continued replies show a "continued N" tag, and runs with continuation off a NO CONTINUE badge.
+- A launch or queued run can take `--target <url>` and `--juice-turns` (1..200) for the `juiceshop` test; the target is checked on submit and must be loopback or private (`--target-allow-public` stays command-line only).
+- Relaunch and Duplicate (on Runs and Finished rows and in the Live monitor) open Launch filled with that run's command (`#tab=launch&rerun=<run id>`); Launch keeps its draft across tab changes and reloads.
 - Nothing runs until you press Run. One call at a time (for several runs in a row, use the [run queue](run-control.md#run-queue-control--queue)); "Add to queue" queues the command instead.
 - Stop sends CTRL_BREAK (the run cancels like Ctrl+C and saves finished rows), and after 15 s the process tree is killed by PID parentage.
 - Console output is tailed on the page; History lists every call, including ones made from the terminal (`results/calls.jsonl`, written by `bench_fit.py` itself; console text in `results/calls/<id>.log`).
