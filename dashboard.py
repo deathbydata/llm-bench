@@ -138,12 +138,13 @@ DEFS_SCRIPT = (
     "    out['code'][n] = {c['id']: s.build_prompt(c, n) for c in s.load(n)}\n"
     "out['suites'] = {}\n"
     "try:\n"
-    "    import suites\n"
+    "    import suites, engine.state as es\n"
     "    for p in suites.available():\n"
-    "        sp, st, f = p['suite'] + ':' + p['version'], suites.load(p['suite'] + ':' + p['version']), {}\n"
-    "        for m in ('gen', 'tools', 'sast', 'sqli', 'xss'):\n"
-    "            f[m] = b.module_fp(m, {}, suite=st)\n"
-    "        out['suites'][sp] = {'fps': f, 'code_system': suites.effective(st, 'sast').get('text', {}).get('sast_cases.SYSTEM', s.SYSTEM)}\n"
+    "        sp, st = p['suite'] + ':' + p['version'], suites.load(p['suite'] + ':' + p['version'])\n"
+    "        for g in (False, True):\n"     # the guard is in the sast/sqli/xss fingerprints: key 'name:version' and 'name:version|g'
+    "            es.state.GUARD = g\n"
+    "            f = {m: b.module_fp(m, {}, suite=st) for m in ('gen', 'tools', 'sast', 'sqli', 'xss')}\n"
+    "            out['suites'][sp + ('|g' if g else '')] = {'fps': f, 'code_system': suites.effective(st, 'sast').get('text', {}).get('sast_cases.SYSTEM', s.SYSTEM)}\n"
     "except Exception:\n"
     "    pass\n"
     "sys.stdout.write(json.dumps(out))\n")
@@ -152,11 +153,11 @@ _code_sig = [None]
 
 
 def row_defs(defs, row):
-    """(module fingerprints, SAST system prompt) of the suite `row` ran in; absent suite = baseline; ({}, None) for an unknown one."""
+    """(module fingerprints, SAST system prompt) of the suite `row` ran in, with its guard; absent suite = baseline; ({}, None) for an unknown one."""
     sv = (row or {}).get("suite")
     if not sv or sv == "baseline":
         return defs["fps"], defs["code_system"]
-    s = (defs.get("suites") or {}).get(f"{sv}:{row.get('suite_v')}") or {}
+    s = (defs.get("suites") or {}).get(f"{sv}:{row.get('suite_v')}" + ("|g" if row.get("guard") else "")) or {}
     return s.get("fps", {}), s.get("code_system")
 
 
@@ -7294,6 +7295,17 @@ def selftest_fill(ok):
         sdefs = dict(defs, suites={"agentic:1.1": {"fps": sfps, "code_system": "AGENTIC SYSTEM"}})
         ok(row_defs(sdefs, {"suite": "agentic", "suite_v": "1.1"}) == (sfps, "AGENTIC SYSTEM") and row_defs(sdefs, {})[0] is defs["fps"]
            and row_defs(sdefs, {"suite": "agentic", "suite_v": "9"}) == ({}, None), "suites: a row's fingerprints and system prompt are its suite's; absent = baseline; an unknown suite has none")
+        gfps = dict(sfps, sast="dddddddddddd")
+        gdefs = dict(defs, suites={"agentic:1.1": {"fps": sfps, "code_system": "A"}, "agentic:1.1|g": {"fps": gfps, "code_system": "AG"}})
+        ok(row_defs(gdefs, {"suite": "agentic", "suite_v": "1.1", "guard": True}) == (gfps, "AG") and row_defs(gdefs, {"suite": "agentic", "suite_v": "1.1", "guard": False}) == (sfps, "A"),
+           "suites: a row run with the guard on is compared with its suite's guarded fingerprints")
+        import subprocess       # the real DEFS_SCRIPT over the self-test packs (available() lists them only with selftest=True)
+        r = subprocess.run([sys.executable, "-c", "import suites\n_av = suites.available\nsuites.available = lambda: _av(selftest=True)\n" + DEFS_SCRIPT],
+                           cwd=HERE, capture_output=True, timeout=90, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL)
+        ds = json.loads(r.stdout.decode("utf-8")).get("suites", {}) if r.returncode == 0 else {}
+        s0, s1 = ds.get("selftest:1", {}), ds.get("selftest:1|g", {})
+        ok(s0 and s1 and s0["fps"]["gen"] == s1["fps"]["gen"] and s0["fps"]["sast"] != s1["fps"]["sast"] and "SUITE-GUARD" in s1["code_system"] and "SUITE-GUARD" not in s0["code_system"],
+           f"suites: DEFS_SCRIPT computes each pack's fingerprints with the guard off and on ({sorted(ds)})")
         recording("20260105-100000_suiteok_4096", old=True)
         recording("20260105-100000_suitebase_4096", old=True)
         srow = lambda m, fp: dict(row("20260105-100000", m, fp), suite="agentic", suite_v="1.1")
