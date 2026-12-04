@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- The live monitor no longer drops to STALE while a run waits on one long model call, a forced final answer, an HTTP retry or a long tool run (up to 31 minutes); the hero label reads LIVE (waiting on model). A run whose last log line is over 64 KB is still shown. (#64)
 - A fork whose parent ran with the default `empty_retries` (including the oldest recordings with no settings) now runs with the default too, instead of today's settings.json value. (#61, #62)
 - The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
 - Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
