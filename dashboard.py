@@ -106,6 +106,7 @@ PAGE_RE = re.compile(r"^/pages/([a-z0-9_-]+)\.js$")
 LIVE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.I)   # Windows device names: never a recording id
 FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
+LIVE_WAIT_S = 1860   # the engine's HTTP_TIMEOUT (1800 s) plus a minute: the longest a run can wait on one call
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
@@ -1313,8 +1314,11 @@ class Results:
             start, last = (x if isinstance(x, dict) else {} for x in (start, last))     # a line can be JSON but not an object
             lt = last.get("t") or start.get("t") or 0
             ended = last.get("ev") == "run_end"
+            age = time.time() - lt
+            waiting = (not ended) and (last.get("ev") == "request" or (last.get("ev") == "response" and bool(last.get("tool_calls"))))
+            active = (not ended) and (age < LIVE_ACTIVE_S or (waiting and age < LIVE_WAIT_S))
             rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
-                         "active": (not ended) and (time.time() - lt) < LIVE_ACTIVE_S, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
+                         "active": active, "waiting": waiting and active, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
                          "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
             try:
                 pg = self._live_progress(path, size)
@@ -7356,7 +7360,7 @@ def selftest_attempts(ok):
                ('t01', 1, 0, 1, {'mean': 10.0, 'min': 10, 'max': 10, 'n': 1}), ('t02', 0, 1, 1, {'mean': 20.0, 'min': 20, 'max': 20, 'n': 1}), ('t03', 1, 0, 1, {'mean': 30.0, 'min': 30, 'max': 30, 'n': 1})],
            "attempts: an old-style recording's cases, /api/cases and config cases are exactly the previous answers")
         ll = {x["id"]: x for x in R.live_list()}
-        lo = {k: v for k, v in ll["20260201-090000_old_4096"].items() if k not in ("active", "run_start", "size")}
+        lo = {k: v for k, v in ll["20260201-090000_old_4096"].items() if k not in ("active", "waiting", "run_start", "size")}
         ok(lo == {'id': '20260201-090000_old_4096', 'last_t': 111, 'ended': True, 'end_status': 'ok', 'held': False, 'ending': None, 'force_ending': None}
            and R.live_fill("20260201-090000_old_4096") == {'prompts': {}, 'missing': {}, 'scores': {}, 'recorder_fix': RECORDER_FIX},
            f"attempts: an old-style recording's live list entry and fill are exactly the previous answers ({sorted(lo)})")
@@ -7407,6 +7411,22 @@ def selftest_attempts(ok):
                                              {"t": 14, "ev": "end_after", "id": "c8", "module": "sast", "on": False}], "ab")
         lr = {x["id"]: x for x in R.live_list()}["20260201-100000_retry_4096"]
         ok(lr.get("edits") == 7, f"attempts: live list counts test_dropped (not one with why), test_moved and end_after as edits: {lr.get('edits')}")
+        # ---- a run waiting on one long model call stays live (#64)
+        _now = time.time()
+        _st = {"t": _now - 3000, "ev": "run_start", "v": 1, "model": "w", "ctx": 4096, "tests": ["hard"]}
+        def _wl(name, last):
+            write(name, [_st, last])
+            return {x["id"]: x for x in R.live_list()}[name]
+        w = _wl("w_req300", {"t": _now - 300, "ev": "request"})
+        ok(w["active"] and w["waiting"], f"live: a request 300 s old is active and waiting: {w['active']} {w.get('waiting')}")
+        w = _wl("w_req2000", {"t": _now - 2000, "ev": "request"})
+        ok(not w["active"] and not w["waiting"], f"live: a request 2000 s old is not active: {w['active']} {w.get('waiting')}")
+        w = _wl("w_tool300", {"t": _now - 300, "ev": "response", "tool_calls": [{"name": "x"}]})
+        ok(w["active"] and w["waiting"], f"live: a response with tool_calls 300 s old is active: {w['active']} {w.get('waiting')}")
+        w = _wl("w_resp300", {"t": _now - 300, "ev": "response", "tool_calls": []})
+        ok(not w["active"] and not w["waiting"], f"live: a response without tool_calls 300 s old is not active: {w['active']} {w.get('waiting')}")
+        w = _wl("w_end", {"t": _now - 10, "ev": "run_end", "status": "ok"})
+        ok(not w["active"] and not w["waiting"], f"live: run_end is never active: {w['active']} {w.get('waiting')}")
         ok("plan" not in ll["20260201-090000_old_4096"] and "edits" not in ll["20260201-090000_old_4096"] and "current_attempt" not in ll["20260201-090000_old_4096"],
            "attempts: no plan / edits / current_attempt for a recording without them")
         # ---- rows: the added module stays, the new fields pass through and are never metrics
