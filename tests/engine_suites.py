@@ -527,23 +527,34 @@ def selftest_suites_run_settings():
         def poll(self):
             return None
 
-    def reask(entry):
+    def reask(entry, suite=pack):
         with contextlib.ExitStack() as es:
             es.enter_context(_engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0,
                                              total_ram_gb=lambda: 32.0, top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None,
                                              start_server=lambda *a: (_P(), None), wait_ready=lambda *a: (1.0, None), stop_server=lambda *a: None,
                                              _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, RESULTS=d))
-            es.enter_context(_engine.patched(state, SUITE=pack, GUARD=False, RECORD=False, FINAL_REASK=est.FINAL_REASK_DEFAULT,
+            es.enter_context(_engine.patched(state, SUITE=suite, GUARD=False, RECORD=False, FINAL_REASK=est.FINAL_REASK_DEFAULT,
                                              TEMPERATURE=0.0, SAMPLING_EXTRA={}, SYSTEM_PREFIX=""))
             es.enter_context(contextlib.redirect_stdout(io.StringIO()))
             return bf.run_one(ccfg, "m", dict({"path": mpath, "args": []}, **entry), 4096, "20260101-000000", ["gen"], 1).get("final_reask")
+    def fork_suite(pd):        # a fork of a parent that ran pack fr:1 (final_reask 0): the suite it runs with
+        _pack(pd, "fr_v1.py", 'SUITE, VERSION, DEV = "fr", "1", True\nSETTINGS = {"final_reask": 0}\nTEXT = {}\n')
+        fb = bf.build_parser().parse_args([])
+        with _engine.patched(suites, HERE=pd):
+            forkplay.take_settings(fb, {"seed_offset": 0, "repeat": 1, "suite": "fr", "suite_v": "1", "suite_dev": True, "guard": False},
+                                   "hard", bf.build_parser().parse_args([]))
+            with _engine.patched(state, SUITE=None, GUARD=False), contextlib.redirect_stdout(io.StringIO()):
+                bf.suite_setup(fb, None)
+                return state.SUITE
     try:
-        got = (reask({}), reask({"final_reask": 2}))
+        fs = fork_suite(d)
+        got = (reask({}), reask({"final_reask": 2}), reask({}, fs), reask({"final_reask": 2}, fs))
     except Exception as e:
         got = repr(e)
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    chk("suites.settings.entry", got == (0, 2), f"final_reask: the pack's value, and the model entry's own wins over it: {got}")
+    chk("suites.settings.entry", got[:2] == (0, 2), f"final_reask: the pack's value, and the model entry's own wins over it: {got}")
+    chk("suites.settings.fork_reask", got[2:] == (0, 2), f"a fork runs its parent's pack, so it keeps the pack's final_reask (the entry still wins): {got}")
 
     def after(a, fork, **st):
         with _engine.patched(state, SUITE=pack, **st):
@@ -560,6 +571,24 @@ def selftest_suites_run_settings():
         rs = bf.run_settings(False, 1)
     chk("suites.settings.default", not {"continue", "continue_max", "empty_retries", "final_reask"} & set(rs),
         f"a pack value equal to the default is not recorded in run_settings: {rs}")
+    rf = {}
+    for v in (est.FINAL_REASK_DEFAULT, req.FINAL_REASK_MAX):
+        with _engine.patched(state, SUITE=dflt, FINAL_REASK=v, CONTINUE=est.CONTINUE_DEFAULT, CONTINUE_MAX=est.CONTINUE_MAX_DEFAULT,
+                             EMPTY_RETRIES=est.EMPTY_RETRIES_DEFAULT):
+            rf[v] = bf.run_settings(False, 1).get("final_reask", "absent")
+    chk("suites.settings.reask_rs", rf == {est.FINAL_REASK_DEFAULT: "absent", req.FINAL_REASK_MAX: req.FINAL_REASK_MAX},
+        f"final_reask is in run_settings only when not the default: {rf}")
+
+    def cfp(**pst):     # config_fp after the pack's run settings are applied over the defaults
+        with _engine.patched(state, SUITE=suites.Suite("c", "1", text={}, settings=pst), CONTINUE=est.CONTINUE_DEFAULT,
+                             CONTINUE_MAX=est.CONTINUE_MAX_DEFAULT, EMPTY_RETRIES=est.EMPTY_RETRIES_DEFAULT):
+            bf.suite_run_settings(a, None)
+            return bf.config_fp({}, {"endpoint": "http://h:1/v1", "api_model": "m"}, 4096)
+    base = cfp()
+    same = cfp(**{"continue": est.CONTINUE_DEFAULT, "continue_max": est.CONTINUE_MAX_DEFAULT, "empty_retries": est.EMPTY_RETRIES_DEFAULT})
+    off = [cfp(**{"continue": False}), cfp(continue_max=0), cfp(empty_retries=0)]
+    chk("suites.settings.config_fp", same == base and all(f != base for f in off) and len(set(off)) == 2,
+        "a pack's continue / continue_max / empty_retries reach config_fp only when not the default (off is a variant; config_fp's own rule)")
     parent = {"seed_offset": 0, "repeat": 1, "suite": "selftest", "suite_v": "1", "suite_dev": True, "guard": False,
               "continue": True, "continue_max": 5, "empty_retries": 3}
     fa = bf.build_parser().parse_args([])
