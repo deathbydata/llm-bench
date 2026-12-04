@@ -20,13 +20,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = os.path.join(HERE, "ledger.csv")
 COLS = ["date", "build", "unit", "kind", "model", "tokens", "tool_calls", "outcome", "note"]
 FACTOR = 1.5
-UNKNOWN_COST_MODELS = ("main", "cursor", "claude")
 KIND_ALIASES = {
     "build-core": "core", "fix-core": "core", "server": "core", "control": "core",
     "build-thin": "build", "build-wide": "build", "config": "build",
     "fix-thin": "fix", "check-diff": "check",
     "test": "test", "tests": "test",
-    "wrap-up": "docs", "investigate": "research",
+    "wrap-up": "docs", "investigate": "research", "check_fix": "fix", "hard_core": "core",
 }
 
 
@@ -42,7 +41,7 @@ def read_rows(path):
     for r in rows:
         r["tokens"] = int(r["tokens"]) if (r["tokens"] or "").strip() else None
         r["tool_calls"] = int(r["tool_calls"]) if (r["tool_calls"] or "").strip() else None
-        if r["tokens"] == 0 and r["model"] in UNKNOWN_COST_MODELS:
+        if r["tokens"] == 0:     # no unit costs 0 tokens: older rows wrote 0 when the cost was not captured
             r["tokens"] = None
     return rows
 
@@ -157,8 +156,11 @@ def do_summary(path, build=None):
         if not br:
             out.append("build %s: no rows" % b)
             continue
-        out.append("build %s: units %d, tokens %d, tool calls %d" %
-                   (b, len(br), sum(r["tokens"] or 0 for r in br), sum(r["tool_calls"] or 0 for r in br)))
+        nt = sum(r["tokens"] is None for r in br)
+        nc = sum(r["tool_calls"] is None for r in br)
+        out.append("build %s: units %d, tokens %d%s, tool calls %d%s" %
+                   (b, len(br), sum(r["tokens"] for r in br if r["tokens"] is not None), " (%d unknown)" % nt if nt else "",
+                    sum(r["tool_calls"] for r in br if r["tool_calls"] is not None), " (%d unknown)" % nc if nc else ""))
         out.append("  %-12s %-10s %3s %14s %17s" % ("kind", "model", "n", "median tokens", "median tool calls"))
         keys = sorted({(canon(r["kind"]), r["model"]) for r in br})
         for k, m in keys:
@@ -234,7 +236,12 @@ def selftest():
         with open(p, "a", encoding="utf-8") as f:
             f.write("2026-01-01,b1,z,fix,main,0,5,ok,\n2026-01-01,b1,z2,fix,opus,0,5,ok,\n")
         rr = read_rows(p)
-        check("0-token main is None", rr[-2]["tokens"] is None and rr[-1]["tokens"] == 0)
+        check("0-token rows are None", rr[-2]["tokens"] is None and rr[-1]["tokens"] is None)
+        check("summary says unknown", any("(" in x and "unknown)" in x for x in do_summary(p, "b1")))
+        check("old stray labels map", canon("check_fix") == "fix" and canon("hard_core") == "core")
+        q = p + ".cli"
+        main(["--file", q, "add", "--build", "b", "--unit", "u", "--kind", "core", "--model", "opus", "--outcome", "ok"])
+        check("CLI add without cost", read_rows(q)[-1]["tokens"] is None and read_rows(q)[-1]["tool_calls"] is None)
     print("ledger selftest: %s (%d failures)" % ("FAIL" if fails else "PASS", len(fails)))
     for f in fails:
         print("  failed:", f)
@@ -251,8 +258,8 @@ def main(argv=None):
     a.add_argument("--unit", required=True)
     a.add_argument("--kind", required=True)
     a.add_argument("--model", required=True)
-    a.add_argument("--tokens", type=int, required=True)
-    a.add_argument("--tool-calls", type=int, required=True, dest="tool_calls")
+    a.add_argument("--tokens", type=int, default=None, help="leave out when the cost is unknown")
+    a.add_argument("--tool-calls", type=int, default=None, dest="tool_calls", help="leave out when unknown")
     a.add_argument("--outcome", choices=["ok", "redo", "failed"], required=True)
     a.add_argument("--note", default="")
     a.add_argument("--date", default=None)
