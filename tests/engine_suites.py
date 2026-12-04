@@ -490,6 +490,10 @@ def selftest_suites_guard_sent():
     chk("suites.sent.values", (g(s, "scan", True), g(s, "scan", False), g(s, "agent", True), g(s, "juiceshop", False), g(s, "scanplus", True),
                                g(s, "scanplus", False)) == (True, False, "baseline", "baseline", True, False),
         "settings guard: True only when a sentence is added, 'baseline' where the pack keeps the system text")
+    # a sentence for every module but scanplus (scanplus's sentence goes into its own {guard}: that counts as replaced)
+    keep = suites.Suite("k", "1", text={}, guard={m: "ALL." for m in suites.GUARD_MODULES if m != "scanplus"})
+    notb = [(m, on) for m in suites.GUARD_MODULES for on in (True, False) if g(keep, m, on) != "baseline"]
+    chk("suites.sent.baseline_all", not notb, f"every GUARD_MODULES module records 'baseline' when the pack keeps its system text: {notb}")
     d = suites.Suite("d", "1", text={"scan": {"scan_test.SCAN_SYSTEM": "S {url}."}, "juiceshop": {"juiceshop_test.SYSTEM": "J {target}."}},
                      guard={"scan": "SCAN-ONLY."})
     ej = suites.effective(d, "juiceshop", guard=True)
