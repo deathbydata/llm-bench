@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Fixed the Launch page failing to render ("attribute not allowed: multiple"), Relaunch dropping the suite of a suite run, and a bogus "suite" module on the Runs and Configurations pages; "Run now" now asks for a suite first (#111).
 - Docs: test suites in README.md, docs/running-benchmarks.md ("Test suites"), docs/dashboard.md and docs/scoring-and-results.md ("Suites") (#95).
 - Dashboard Leaderboard and Model performance show each entry's suite (e.g. "agentic 1.1 dev"); the Leaderboard's new "include dev suites" switch (off by default) ranks dev-pack runs too (#99).
 - Leaderboard, Model performance and `/api/configs` keep each suite (and version) as its own configuration, so baseline and agentic runs are never averaged together; dev-pack rows are left off the Leaderboard unless `/api/leaderboard?dev=1` (#98).
