@@ -32,6 +32,7 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 
 ```python
 SUITE, VERSION, DEV = "agentic", "1.1", True
+BASE = "agentic:1"                     # optional: start from another pack's TEXT and SETTINGS, then apply this one's
 SETTINGS = {"guard": False}            # defaults the pack may set; an explicit run flag wins
 TEXT = {                               # module -> {name: replacement}
     "hard": {"scenario_hard.HARD_USER": "...", "scenario_hard.HARD_BUDGET": "... {n} ... {half} ...", ...},
@@ -42,6 +43,8 @@ TEXT = {                               # module -> {name: replacement}
 - **Allowed names** are a fixed allow-list in `suites/__init__.py`, per module (the prompt constants, `scenario_hard.system_prompt`'s text, the `search_all` tool description). A pack naming anything else is refused at load. Scenarios, tools' behaviour, targets and scorers cannot be named.
 - **Allowed settings:** the guard, turn budgets, and harness recovery (final re-ask, continuation, empty-reply retries). An explicit run flag wins over the pack.
 - **Placeholders:** the frozen harness formats only the placeholders it formats today (`{n}`, `{url}`, `{lo}`, `{hi}`, `{guard}`, `{target}`). `{half}` (and `{n}` where the harness formats nothing, as in agent and juiceshop) is filled in by the loader from the module's turn cap before the text is applied.
+- `BASE` lets a version state only what differs (v1.1 = v1 + the checkpoint; v2 = v1 with the framing changed). A base chain is resolved at load; a cycle or a missing base is refused. The fingerprint uses the resolved texts, so a base edit shows up as a changed fingerprint in every version built on it.
+- `suites.available()` lists the packs on disk (suite, version, dev, base) for the dashboard and `qctl`.
 - Modules a pack does not name run their baseline text: gen, prefill, tools, cap and reasonloop in agentic.
 
 ## How a suite is applied
@@ -69,7 +72,7 @@ TEXT = {                               # module -> {name: replacement}
 | `suite_dev` | non-baseline rows | true while the version is dev |
 | `guard` | non-baseline rows | the suite-wide guard setting |
 | `<module>_not_investigated` | non-baseline rows of hard, agent, scan, scanplus | answer fields set to `"not_investigated"`; scored like a wrong or empty value (scorers unchanged) |
-| `tmpl_parallel_tools` | every row, when llama-server reports it | the chat template's parallel tool-call capability (llama-server's default for `parallel_tool_calls`); calls per turn is derivable from existing calls/turns fields |
+| `tmpl_parallel_tools` | deferred (issue) | the chat template's parallel tool-call capability (llama-server's default for `parallel_tool_calls`); calls per turn is derivable today from existing calls/turns fields |
 
 ## Run settings and forks
 
@@ -79,15 +82,19 @@ TEXT = {                               # module -> {name: replacement}
 ## Choosing a suite
 
 - **CLI:** `--suite agentic:1.1` (default baseline; a suite name without a version is refused, so a run never picks a version silently). Existing scripts and `run-bench.cmd` keep working.
-- **Queue:** entries gain `suite` and `suite_v`. Entries without them run as baseline. `qctl add --suite baseline,agentic:1.1` adds one entry per suite, in order.
+- **Queue:** the suite travels in the entry's `args` like any other flag (`--suite agentic:1.1`); no new entry field. Entries without it run as baseline. `qctl add --suite baseline,agentic:1.1` adds one entry per suite, in order.
 - **Launcher pages:** a required suite drop-down, blank by default, so the user must choose; it includes a "several suites" choice that queues one entry per suite.
 
 ## Dashboard
 
-- **Runs and Runs [test]:** both show a suite badge per run (with "dev") and a suite filter.
-- **Leaderboard, compare pages:** a suite selector (default baseline). One ranking never mixes suites or versions.
-- **Uplift view:** per model, baseline against a chosen suite version, score for score, with the difference.
-- The dashboard's "is this result current" check passes the row's suite to `module_fp`.
+Comparing suites is the point, so suites sit side by side; they are never averaged together.
+
+- **Configuration identity.** `cfgKey` / `cfgLabel` / `cfgLabelKey` (`dashboard/app.js`) include the suite for non-baseline rows (`model @ ctx · agentic 1.1`). Every page that groups by configuration (Leaderboard, Compare, Configurations, Over time, Model performance) then shows each suite as its own entry next to the baseline one, with no page-by-page selector. Baseline keys are unchanged.
+- **Runs and Runs [test]** (the main comparison view): a Suite column (badge, with "dev"), suite filter chips (default: all), and on each non-baseline row a small delta per score column against the same model and ctx's most recent baseline run.
+- **Launcher:** a required suite drop-down, blank by default, filled from `GET /api/suites`; a "several suites" choice adds one queue entry per suite. The Queue page shows each entry's suite (read from its `--suite` argument).
+- The launch and queue routes accept `--suite`, `--guard` and `--no-guard` (the `ALLOWED_FLAGS` allow-list).
+- The "is this result current" check (`DEFS_SCRIPT`) computes the sast/sqli/xss fingerprints for the row's suite.
+- Deferred (issue): a dedicated uplift column or view on the Leaderboard.
 
 ## Out of scope for agentic v1
 
