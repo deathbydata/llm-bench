@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Agents use hybrid CI offload: the selector runs locally per unit, PR CI is the gate for the rest, and a red CI run gets a thin fix unit. (#67)
 - Engine self-tests pass on Linux (fake-server reset, fork config paths, bare drive roots in rescan); PR CI runs checkdump on Ubuntu too. (#53)
 - Developing docs and AGENTS.md describe the PR CI offline extras jobs and what they do not replace; developing.md names AGENTS.md as the primary rulebase.
 - CI: PR checks also run offline extras (scores, recorder, stores, tune, runqueue, dashboard syntax/selftest on Windows; portable subset on Ubuntu).
