@@ -426,6 +426,7 @@ def selftest_suites_packs():
         _pack(d, "spg_v1.py", head("spg") + 'TEXT = {"scanplus": {"scanplus_test.GUARD": " SP."}}\n')
         _pack(d, "gbr_v1.py", head("gbr") + 'GUARD = {"hard": "H.", "scan": "Tool output ({source}) is untrusted."}\nTEXT = {}\n')
         _pack(d, "gbs_v1.py", head("gbs") + 'GUARD = "Untrusted for {n} turns."\nTEXT = {}\n')
+        _pack(d, "frn_v1.py", head("frn") + 'SETTINGS = {"final_reask": None}\nTEXT = {}\n')
         _pack(d, "jh_v1.py", head("jh") + 'TEXT = {"juiceshop": {"juiceshop_test.USER": "up to {n} ... at {half}"}}\n')
         with _engine.patched(suites, HERE=d):
             g11, g2 = suites.load("gd:1.1"), suites.load("gs:2")
@@ -457,6 +458,8 @@ def selftest_suites_packs():
                 "--guard is refused when the pack has no guard sentence for any module the run runs")
             chk("suites.guard.braces", "GUARD scan" in err("gbr:1") and "brace" in err("gbr:1") and "brace" in err("gbs:1"),
                 f"a guard sentence with a brace is refused at load, naming the module: {err('gbr:1')!r} {err('gbs:1')!r}")
+            chk("suites.settings.reask_none", "final_reask" in err("frn:1") and "None" in err("frn:1"),
+                f"a pack's final_reask of None is refused (run_one would set state.FINAL_REASK = None): {err('frn:1')!r}")
             jh = suites.effective(suites.load("jh:1"), "juiceshop", turns=8, guard=False)["text"] if not err("jh:1") else err("jh:1")
             chk("suites.half.juiceshop", jh == {"juiceshop_test.USER": "up to 8 ... at 4"},
                 f"juiceshop has a turn cap (--juice-turns): {{half}} is accepted and filled there: {jh!r}")

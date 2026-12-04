@@ -164,6 +164,8 @@ def _check(mod, spec, path):
             raise ValueError(f"{rel}: SETTINGS names {k!r}, which a suite cannot set (allowed: {', '.join(SETTINGS_ALLOWED)})")
         if k == "final_reask":
             try:
+                if v is None:       # check_final_reask takes None as "absent" (a model entry); a pack's None would reach the run
+                    raise ValueError("final_reask must be an integer, not None")
                 check_final_reask(v)
             except ValueError as e:
                 raise ValueError(f"{rel}: SETTINGS {e} (got {v!r})") from None
