@@ -94,10 +94,11 @@ Dashboard pages have no test runner. A page change is checked once per build by 
 
 **CI offload (every PR to `develop`):** `.github/workflows/pr-checks.yml` runs `fpdump`/`checkdump` on Windows, a parallel Windows extras job (scores, recorder, tune, reasonloop, stores, qctl, runqueue, dashboard syntax and `dashboard.py --selftest` with one retry), and a portable Ubuntu subset. It does not run scan/scanplus, llama-server, uitests, or Linux checkdump (issue #53). Details: `docs/developing.md`.
 
-Agents must use that offload:
-1. **Per unit:** run only what `select_tests.py --run` names for the files this unit changed (and anything the brief names). Do not add CI-covered suites on top (scores, recorder, tune, reasonloop, stores, qctl, runqueue, dashboard syntax/`dashboard.py --selftest`) unless the selector or brief selected them.
-2. **Before merge:** wait for this PR's CI to go green for the CI-covered slice; do not re-run those suites locally to "confirm" CI.
-3. **Once per build:** skip repeating CI-covered extras when every merged unit PR in the build already had green CI for them; still run locally what CI does not cover (section 10.7).
+Hybrid offload (selector is the local inner loop; CI is the gate for extras the unit did not touch):
+1. **Per unit:** run only what `select_tests.py --run` names for the files this unit changed (and anything the brief names). That is how a builder self-fixes in context. Do not pile on CI-covered suites (scores, recorder, tune, reasonloop, stores, qctl, runqueue, dashboard syntax/`dashboard.py --selftest`) unless the selector or brief selected them.
+2. **Before merge:** wait for this PR's CI to go green for the CI-covered slice; do not re-run those suites locally only to "confirm" CI.
+3. **CI red:** open a **thin fix unit** (rule 3.4: a new ask, not an addition to a finished builder) with the failing job name and log pasted into the brief. Prefer that over resuming the original builder (resume replays its whole context). If CI caught a suite the selector should have run for the changed files, add a `devtools/test_map.json` rule in that fix unit so the next builder gets it locally.
+4. **Once per build:** skip repeating CI-covered extras when every merged unit PR in the build already had green CI for them; still run locally what CI does not cover (section 10.7). Env-only CI fails (local machine cannot reproduce) stay on the thin-fix path.
 
 Use `uv run --no-project python`; plain `python` is not on PATH.
 
@@ -141,7 +142,7 @@ Rules that apply only to Cursor agents (cloud or Cursor IDE). Repo-general rules
 The project-specific values the lean-build skill (`.claude/skills/lean-build/SKILL.md`) asks for. The skill itself names no path, command or label of this repo; it points here.
 
 1. **Worktree root and naming.** Worktrees live under `c:\Users\slide\dev\llm-bench-wt\<unit>`, on branch `unit/<name>`, made with `git fetch origin` then `git worktree add -b unit/<name> <path> origin/develop`, run against the run folder's repository where no other checkout exists (allowed by rule 7.9: neither changes the run folder's checkout). The base branch is `origin/develop`.
-2. **Test selector.** `uv run --no-project python devtools/select_tests.py <changed files>` prints the test commands; `--run` executes them under the shared test lock with a hard timeout. The map is `devtools/test_map.json`; a test that mattered but was not selected gets a rule there, inside the unit. Lock rule: rule 7.10.
+2. **Test selector.** `uv run --no-project python devtools/select_tests.py <changed files>` prints the test commands; `--run` executes them under the shared test lock with a hard timeout. The map is `devtools/test_map.json`; a test that mattered but was not selected gets a rule there, inside the unit (including when CI caught it first — section 6 item 3). Lock rule: rule 7.10.
 3. **Hard core and large files.** The hard-core list is section 5; the large-file list is section 4.
 4. **Run folder and run owner.** The run folder is `c:\Users\slide\dev\llm-bench` (a queue may be running from it); nobody edits it (rules 7.9 and 8.7). The run owner is the user (section 1): starts benchmarks, restarts the dashboard, pulls the run folder. The agent actions allowed there are `git fetch` and `git worktree add/remove/prune` (rule 7.9) and the hotfix fast-forward in rule 8.13.
 5. **Ledger.** `uv run --no-project python devtools/ledger.py budget <kind> <model>` gives the median tool calls for a brief; `devtools/ledger.py add` records a unit; `devtools/ledger.py summary` compares with the last build. The file is `devtools/ledger.csv`.
