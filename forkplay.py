@@ -284,7 +284,7 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
 CONTINUE_DEFAULTS = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
 # run_settings records empty_retries / empty_retry_reseed only when not engine.state.EMPTY_RETRIES_DEFAULT /
 # EMPTY_RETRY_RESEED_DEFAULT: a.fork_empty, applied by bench_fit.empty_setup.  A parent with settings but no
-# empty_retry_reseed ran with it off, so take_settings records that default; empty_retries absent = settings.json decides.
+# empty_retry_reseed ran with it off, so take_settings records that default; empty_retries absent = the default (EMPTY_RETRIES_DEFAULT), never settings.json.
 EMPTY_DEFAULTS = {"empty_retries": EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": EMPTY_RETRY_RESEED_DEFAULT}
 # The thinking budget's keys (always recorded since the global budget): a.fork_rbudget, applied by bench_fit.rbudget_setup.
 RBUDGET_KEYS = ("reasoning_budget_global", "reasoning_budget", "reasoning_budget_source")
@@ -317,7 +317,7 @@ def take_settings(a, st, module, defaults):
     Continuation: a.fork_continue = the parent's {"continue", "continue_max"} (only the keys it recorded), which main() applies
     over settings.json (bench_fit.continue_setup).  Empty-reply retries: a.fork_empty = the parent's empty_retries when recorded,
     and always its empty_retry_reseed (absent = off, EMPTY_RETRY_RESEED_DEFAULT: run_settings records it only when on), which
-    main() applies over settings.json (bench_fit.empty_setup)."""
+    main() applies over settings.json (bench_fit.empty_setup); a fork's empty_retries not recorded = the default, not settings.json."""
     st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
     for key, (mod, flag) in SETTINGS.items():
         if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
@@ -338,7 +338,7 @@ def take_settings(a, st, module, defaults):
             a.fork_continue = dict(getattr(a, "fork_continue", None) or {}, **{key: pv})
         elif key in RBUDGET_KEYS:      # the parent's thinking budget; none recorded = the entry's own (bench_fit main passes {})
             a.fork_rbudget = dict(getattr(a, "fork_rbudget", None) or {}, **{key: pv})
-        elif key in EMPTY_DEFAULTS:    # the parent's empty-reply retries and reseed; empty_retries not recorded = settings.json decides
+        elif key in EMPTY_DEFAULTS:    # the parent's empty-reply retries and reseed; empty_retries not recorded = the default (empty_setup)
             a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, **{key: pv})
         else:
             setattr(a, key, pv)

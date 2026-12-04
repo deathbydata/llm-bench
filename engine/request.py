@@ -814,16 +814,18 @@ def _empty_retry(r, body, timeout, t0):
     return r, t0
 
 def empty_setup(path=None, parent=None):
-    """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent (a fork:
-    forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start settings: empty_retries when
-    recorded, empty_retry_reseed always, absent = off) beats it, key by key.  None (not a fork, or a parent that recorded no
-    settings) = settings.json.  Returns EMPTY_RETRIES."""
+    """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent = a fork (main
+    passes a dict for every fork: forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start
+    settings, empty_retries when recorded, empty_retry_reseed always; {} for a parent that recorded no settings) beats it, key by
+    key.  A fork never takes today's settings.json empty_retries: a parent with no valid recorded value ran with the default
+    (EMPTY_RETRIES_DEFAULT; run_settings records it only when not the default).  empty_retry_reseed: the parent's when a bool,
+    else settings.json's.  None (not a fork) = settings.json.  Returns EMPTY_RETRIES."""
     s = load_settings(path)
     state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = s["empty_retries"], s["empty_retry_reseed"]
-    if isinstance(parent, dict) and "empty_retries" in parent:
-        v = parent["empty_retries"]
-        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT:
-            state.EMPTY_RETRIES = v       # a hand-edited recording's bad value: settings.json's
+    if isinstance(parent, dict):
+        v = parent.get("empty_retries")
+        ok = isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= EMPTY_RETRIES_LIMIT
+        state.EMPTY_RETRIES = v if ok else EMPTY_RETRIES_DEFAULT       # none recorded, or a hand-edited recording's bad value: the default
     if isinstance(parent, dict) and isinstance(parent.get("empty_retry_reseed"), bool):
         state.EMPTY_RETRY_RESEED = parent["empty_retry_reseed"]
     return state.EMPTY_RETRIES
