@@ -44,7 +44,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `dashboard.py` | 7,920 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,170 |
 | `runqueue.py` | 1,990 |
-| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 750 / 620 |
+| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 790 / 670 |
 | `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,570 / 820 / 720 |
 | `scanplus_test.py`, `scanplus_target.py` | 1,310 / 780 |
 | `scenario_hard.py` | 1,170 |

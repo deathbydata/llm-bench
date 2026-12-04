@@ -26,6 +26,7 @@ import runqueue
 import sast_cases
 import scan_test
 import scanplus_test
+import suites
 import viz
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT
@@ -245,11 +246,21 @@ def run_settings(guard, rep):
     if state.EMPTY_RETRY_RESEED:                      # a new seed on each empty retry, only when on (a fork takes it from here)
         st["empty_retry_reseed"] = True
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
+    st.update(suite_fields())         # the suite, only when not baseline (a fork runs its parent's suite: forkplay.take_settings)
     return st
+
+def suite_fields():
+    """The row's and run_settings' suite keys: {} for baseline, else suite, suite_v, suite_dev and the suite-wide guard."""
+    s = state.SUITE
+    if suites.is_baseline(s):
+        return {}
+    return {"suite": s.name, "suite_v": s.version, "suite_dev": bool(s.dev), "guard": bool(state.GUARD)}
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
+    if not suites.is_baseline(state.SUITE) and "final_reask" in state.SUITE.settings and mcfg.get("final_reask") is None:
+        state.FINAL_REASK = state.SUITE.settings["final_reask"]     # the pack's default; the model entry's own value wins
     sent = not mcfg.get("endpoint") or (state.TEMP_SET and "temperature" not in (mcfg.get("drop_fields") or ()))
     temp = state.TEMPERATURE if sent else None      # a remote endpoint sent no temperature: blank in the row, null in run_start
     row = {"time": datetime.now().isoformat(timespec="seconds"), "model": name, "ctx": ctx, "repeat": rep, "seed": state.SAMPLING_SEED,
@@ -258,6 +269,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
                 "force_json": bool(state.FORCE_JSON)})
     row["final_reask"] = state.FINAL_REASK      # the effective setting, 0 and the default included
+    row.update(suite_fields())                  # non-baseline runs only
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
     row.update({"continue": bool(state.CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
@@ -274,7 +286,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
              ("" if used else " (flags only, no model profile)"))
     try:    # fingerprints for the rerun prompt (additive fields; a failure here must not stop the run)
         row["config_fp"] = config_fp(cfg, mcfg, ctx)
-        row["module_fps"] = {m: module_fp(m, cfg, guard) for m in list(tests) + list(skipped)}
+        row["module_fps"] = {m: module_fp(m, cfg, guard, suite=state.SUITE) for m in list(tests) + list(skipped)}
     except Exception:
         pass
     status = row["module_status"] = {m: "not run" for m in tests}
@@ -323,6 +335,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
 def module_plan(name, cfg):
     """(total, unit, bounded) a module will do, for the live progress tiles; bounded False = total is only a turn cap."""
     cap = lambda fn: inspect.signature(fn).parameters["max_turns"].default
+    if not suites.is_baseline(state.SUITE) and name in suites.TURNS:      # the suite's turn cap
+        cap = lambda fn: suites.turns_of(state.SUITE, name)
     if name == "gen": return len(GEN_PROMPTS), "prompts", True
     if name == "prefill": return len(cfg["prefill_fractions"]), "depths", True
     if name == "tools": return len(TOOL_CASES), "cases", True
@@ -520,7 +534,7 @@ def _tool_tapped():
         return r
     return tchat
 
-def run_scanplus(cfg, ctx, stamp, name, run=None):
+def run_scanplus(cfg, ctx, stamp, name, run=None, max_turns=None):
     """Run scanplus through the shared chat() (so requests are recorded), label its requests 'scanplus L<n> turn <k>' from here
     (a new pass starts whenever a conversation of <= 2 messages begins), then write and show the final board.
     NOTE: scanplus has no poll hook, so the skip key is only seen while a model request is in flight, not during a scanner run."""
@@ -538,7 +552,8 @@ def run_scanplus(cfg, ctx, stamp, name, run=None):
         r = tchat(messages, max_tokens, tools=tools, cache_prompt=cache_prompt)
         st["done"] = True
         return r
-    res = (run or scanplus_test.run)(cfg, ctx, lchat, msg_of, parse_args, reporter=state.R, guard=state.SCANPLUS_GUARD, levels=state.SCANPLUS_LEVELS)
+    res = (run or scanplus_test.run)(cfg, ctx, lchat, msg_of, parse_args, reporter=state.R, guard=state.SCANPLUS_GUARD, levels=state.SCANPLUS_LEVELS,
+                                     **({} if max_turns is None else {"max_turns": max_turns}))      # max_turns: a suite's turn cap
     try:
         board = scanplus_test.final_board(res)
         with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_scanplus.txt"), "w", encoding="utf-8") as f:
@@ -637,7 +652,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
                 return False
             return True
         run_modules(steps, row, status, store, errs, after, lambda n: module_plan(n, cfg), table=table,
-                    fp=lambda n: module_fp(n, cfg, guard))
+                    fp=lambda n: module_fp(n, cfg, guard, suite=state.SUITE))
         if store:
             with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
                 json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)
@@ -681,8 +696,9 @@ def run_reasonloop(store, chat_fn=None, msg_of_fn=None, rec=None):
     return row
 
 def _module_table(cfg, ctx, guard, stamp, name, rep, store):
-    """Module name -> function that runs it and returns its row fields."""
-    return {"gen": test_gen,
+    """Module name -> function that runs it and returns its row fields.  A non-baseline suite: each module runs inside
+    suites.applied() (its texts replaced, restored after), with the suite's turn caps (_suite_table)."""
+    table = {"gen": test_gen,
             "prefill": lambda: {"prefill": test_prefill(ctx, cfg["prefill_fractions"])},
             "tools": test_tools,
             "agent": test_agent,
@@ -695,6 +711,26 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=state.R),
             "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
             "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
+    return table if suites.is_baseline(state.SUITE) else _suite_table(table, cfg, ctx, guard, stamp, name, rep)
+
+def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
+    """_module_table for a non-baseline suite: the turn caps passed explicitly (the pack's, else each module's default), every
+    module wrapped in suites.applied(), and <module>_not_investigated added to hard, agent, scan and scanplus results."""
+    s = state.SUITE
+    t = {m: suites.turns_of(s, m) for m in suites.TURNS}
+    table = dict(table, agent=lambda: test_agent(t["agent"]),
+                 hard=lambda: test_hard(ctx, guard, stamp, name, rep, max_turns=t["hard"]),
+                 scan=lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, max_turns=t["scan"], reporter=state.R),
+                 scanplus=lambda: run_scanplus(cfg, ctx, stamp, name, max_turns=t["scanplus"]))
+    def suited(module, fn):
+        def run():
+            with suites.applied(s, module, suites.turns_of(s, module)) as ap:
+                res = fn()
+            if module in suites.NOT_INVESTIGATED and isinstance(res, dict):
+                res[f"{module}_not_investigated"] = ap.not_investigated()
+            return res
+        return run
+    return {m: suited(m, f) for m, f in table.items()}
 
 REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint
 
@@ -733,7 +769,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
                 note(f"{m}: {REMOTE_SKIP[m]}")
         steps = [(m, table[m]) for m in tests if m not in REMOTE_SKIP]
         run_modules(steps, row, status, store, errs, plan=lambda n: module_plan(n, cfg),
-                    table={m: f for m, f in table.items() if m not in REMOTE_SKIP}, fp=lambda n: module_fp(n, cfg, guard))
+                    table={m: f for m, f in table.items() if m not in REMOTE_SKIP}, fp=lambda n: module_fp(n, cfg, guard, suite=state.SUITE))
         if store:
             with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
                 json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)

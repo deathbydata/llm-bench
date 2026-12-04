@@ -279,7 +279,12 @@ SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "
             "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max"),
             "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
             "reasoning_budget": (None, "settings.json reasoning_budget"), "reasoning_budget_source": (None, "the entry's reasoning_budget_pin"),
-            "empty_retries": (None, "settings.json empty_retries"), "empty_retry_reseed": (None, "settings.json empty_retry_reseed")}
+            "empty_retries": (None, "settings.json empty_retries"), "empty_retry_reseed": (None, "settings.json empty_retry_reseed"),
+            "suite": (None, "--suite"), "suite_v": (None, "--suite"), "suite_dev": (None, "--suite"), "guard": (None, "--guard / --no-guard")}
+# run_settings records suite, suite_v, suite_dev and guard only for a non-baseline run: absent = baseline.  take_settings gives
+# the fork its parent's suite (a.suite = "name:version") and guard (a.guard); the parent's hard_guard / scanplus_guard then
+# follow from that guard (bench_fit.suite_setup), so they are not taken as flags.  A pack file deleted since: refused.
+SUITE_KEYS = ("suite", "suite_v", "suite_dev", "guard")
 # run_settings records continue / continue_max only when not engine.state.CONTINUE_DEFAULT / CONTINUE_MAX_DEFAULT: absent = these.
 CONTINUE_DEFAULTS = {"continue": CONTINUE_DEFAULT, "continue_max": CONTINUE_MAX_DEFAULT}
 # run_settings records empty_retries / empty_retry_reseed only when not engine.state.EMPTY_RETRIES_DEFAULT /
@@ -319,9 +324,12 @@ def take_settings(a, st, module, defaults):
     and always its empty_retry_reseed (absent = off, EMPTY_RETRY_RESEED_DEFAULT: run_settings records it only when on), which
     main() applies over settings.json (bench_fit.empty_setup); a fork's empty_retries not recorded = the default, not settings.json."""
     st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
+    take_suite(a, st, defaults)
     for key, (mod, flag) in SETTINGS.items():
-        if key == "repeat" or key not in st or st[key] is None or mod not in (None, module):
+        if key == "repeat" or key not in st or st[key] is None or mod not in (None, module) or key in SUITE_KEYS:
             continue
+        if key in ("hard_guard", "scanplus_guard") and st.get("suite"):
+            continue        # a suite run: its guard (take_suite) drives both
         pv, cv = st[key], _cli_setting(a, key)
         if cv != _cli_setting(defaults, key) and cv != pv:
             raise ForkError(f"{flag}: the parent ran with {key} {pv!r}; the fork takes it from the parent (drop the flag or match it)")
@@ -344,6 +352,31 @@ def take_settings(a, st, module, defaults):
             setattr(a, key, pv)
     if st.get("empty_retry_reseed") is None:     # recorded only when on: a parent with settings but no key ran with it off
         a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, empty_retry_reseed=EMPTY_RETRY_RESEED_DEFAULT)
+
+
+def take_suite(a, st, defaults):
+    """The parent's suite and guard (SUITE_KEYS) onto a; ForkError when --suite / --guard / --no-guard contradict them, or when the
+    parent's pack file no longer exists."""
+    import suites
+    parent = f"{st['suite']}:{st.get('suite_v')}" if st.get("suite") else None
+    given = getattr(a, "suite", None)
+    if given is not None and given != getattr(defaults, "suite", None):
+        try:
+            same = suites.load(given).spec == (parent or "baseline:1")
+        except ValueError:
+            same = False
+        if not same:
+            raise ForkError(f"--suite: the parent ran suite {parent or 'baseline'}; the fork takes it from the parent (drop the flag or match it)")
+    g = getattr(a, "guard", None)
+    if g is not None and g != getattr(defaults, "guard", None) and (parent is None or bool(g) != bool(st.get("guard"))):
+        raise ForkError(f"--guard / --no-guard: the parent ran with guard {st.get('guard')!r}; the fork takes it from the parent (drop the flag)")
+    if parent is None:
+        return
+    try:
+        suites.load(parent)
+    except ValueError as e:
+        raise ForkError(f"the parent ran suite {parent}, which can no longer be run or forked: {e}")
+    a.suite, a.guard = parent, bool(st.get("guard"))
 
 
 class Fork:

@@ -223,8 +223,9 @@ def _fp_objects(module):
             "sast": [h.test_code, h.chat], "sqli": [h.test_code, h.chat], "xss": [h.test_code, h.chat], "scan": [], "scanplus": [],
             "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": [h.chat]}[module]
 
-def module_fp(module, cfg, guard=False, no_canary=None):
-    """Fingerprint of one test module's content and scoring; editing a test changes only that module's value."""
+def module_fp(module, cfg, guard=False, no_canary=None, suite=None):
+    """Fingerprint of one test module's content and scoring; editing a test changes only that module's value.  suite: the run's
+    suites.Suite; baseline (None) adds nothing, any other adds its name and the module's effective texts and settings."""
     parts = []
     for o in _fp_objects(module):
         parts.append(inspect.getsource(o) if callable(o) else json.dumps(o, sort_keys=True, default=str))
@@ -235,4 +236,7 @@ def module_fp(module, cfg, guard=False, no_canary=None):
     extra = {"prefill": cfg.get("prefill_fractions"), "hard": [bool(guard), "no_canary"] if nc else bool(guard), "scan": cfg.get("scan"),
              "scanplus": [cfg.get("scan"), cfg.get("scanplus"), list(state.SCANPLUS_LEVELS), bool(state.SCANPLUS_GUARD)],
              "juiceshop": [cfg.get("juiceshop"), state.JUICE_TARGET, int(state.JUICE_TURNS)]}.get(module)
+    if suite is not None and suite.name != "baseline":
+        import suites
+        extra = [extra, suite.name, suites.effective(suite, module)]
     return _fp([module, parts, extra])

@@ -542,6 +542,46 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_suites.py:selftest_suites": {
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_applied": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_effective": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_fork": {
+    "checks": 7,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_fp": {
+    "checks": 4,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_load": {
+    "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_markers": {
+    "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_scorers": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
    "nl2cmd.py:selftest": {
     "checks": 11,
     "failed": 0,
@@ -584,7 +624,7 @@
    91,
    157
   ],
-  "total_checks": 7042,
+  "total_checks": 7095,
   "total_failed": 0
  },
  "--selftest-hard": {
