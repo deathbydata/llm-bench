@@ -477,7 +477,7 @@ def _run_setup(a):
     state.FORCE_JSON = bool(a.force_json)
     continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
     rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)     # the thinking budget: settings.json; a fork: its parent's ({} = none recorded)
-    empty_setup(parent=getattr(a, "fork_empty", None))     # empty-reply retries: settings.json; a fork: its parent's when recorded
+    empty_setup(parent=(getattr(a, "fork_empty", None) or {}) if fork is not None else None)     # empty-reply retries: settings.json; a fork: its parent's (none recorded = the default)
     state.TEMPERATURE, state.SAMPLING_EXTRA, state.SYSTEM_PREFIX = state.CLI_SAMPLING.get("temperature", 0.0), {}, ""    # run_one() sets them per model
     state.RECORD = not a.no_record
     if viz.viz_enabled(a.viz):
