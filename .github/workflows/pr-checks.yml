@@ -7,8 +7,8 @@ name: PR checks
 #   bench_fit.py --selftest-scanplus  needs nmap and nuclei (full)
 #   anything that starts llama-server
 #   headless-browser uitests (devtools/uitest; need Edge + never_auto)
-#   checkdump on Linux: Windows-shaped self-tests (IncompleteRead vs reset, drive-root);
-#     tracked with issue #53. Windows checkdump remains the engine gate.
+#
+# checkdump runs on both Windows and Ubuntu: the engine self-tests are portable since issue #53.
 #
 # fpdump's config_fp plain/profile use a path token for the stub model (devtools/fpdump.py),
 # so the fingerprint baseline is the same on every runner and local machine.
@@ -81,9 +81,9 @@ jobs:
           exit $LASTEXITCODE
 
   ubuntu:
-    # Fingerprints + cheap portable scripts. No checkdump / dashboard until #53 and Windows flakes are settled.
+    # Fingerprints, the engine self-tests and cheap portable scripts. No dashboard: its Control self-test is Windows-only.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       UV_PYTHON: "3.15"
     steps:
@@ -93,6 +93,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Fingerprints match the baseline
         run: uv run --no-project python devtools/fpdump.py --check
+      - name: Self-test check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
       - name: scores
         run: uv run --no-project python scores.py
       - name: recorder

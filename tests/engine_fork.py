@@ -18,7 +18,7 @@ import forkplay
 from _engine_helpers import old_tree, _overlay_deliberate, _pf_strip, _rbudget_restore, _rbudget_save, split_import
 
 _FORK_NORMAL_SCRIPT = r'''
-import contextlib, io, json, os, sys
+import contextlib, io, json, os, re, sys
 D, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, D)
 os.chdir(D)
@@ -43,13 +43,15 @@ with contextlib.redirect_stdout(io.StringIO()):
     b.run_modules([("hard", lambda: b.test_hard(16384, False, "s", "m", 1, max_turns=4)), ("tools", b.test_tools)], row, st, {}, errs)
 S.REC.f.close()
 cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+if os.name != "nt":      # off Windows "C:/..." is relative, so realpath would hash this tree's folder into config_fp
+    cfg = json.loads(re.sub(r'"([A-Za-z]):/', r'"/\1:/', json.dumps(cfg)))
 mc = cfg["models"][next(iter(cfg["models"]))]
 print(json.dumps({"sent": sent, "row": sorted(row), "fps": {m: b.module_fp(m, cfg, False) for m in b.MODULES}, "config_fp": b.config_fp(cfg, mc, 4096)}))
 '''
 _FORK_NORMAL_SCRIPT = split_import(_FORK_NORMAL_SCRIPT)
 
 _FORK_SETTINGS_SCRIPT = r"""
-import contextlib, io, json, os, sys
+import contextlib, io, json, os, re, sys
 D, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, D)
 os.chdir(D)
@@ -73,6 +75,8 @@ def fake(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
 b._http_once, b._run_one, b.RESULTS, S.RECORD, b.KEYS.source = stub, fake, T, True, None
 S.SAMPLING_SEED = b.SEED + 1        # as main() sets it for repeat 2
 cfg = json.load(open(os.path.join(D, "models.example.json"), encoding="utf-8"))
+if os.name != "nt":      # off Windows "C:/..." is relative, so realpath would hash this tree's folder into config_fp
+    cfg = json.loads(re.sub(r'"([A-Za-z]):/', r'"/\1:/', json.dumps(cfg)))
 name = next(iter(cfg["models"]))
 mc = cfg["models"][name]
 with contextlib.redirect_stdout(io.StringIO()):
