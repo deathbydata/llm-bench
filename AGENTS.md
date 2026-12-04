@@ -30,7 +30,7 @@ These replace "the main session". One session or person can hold more than one r
 ## 3. If you are writing a brief
 
 1. Split a feature by layer before briefing it: the hard core is one unit; the page, the tests and the docs are each their own thin unit. Do not split where the parts share one file.
-2. Pick the model by the layer: the larger model only for the hard core (section 5), the cheaper model for pages, text, tests and docs.
+2. Pick the model by the layer: the larger model only for the hard core (section 5), the cheaper model for pages, text, tests and docs. A hard-core patch (rule 5.8) may use the cheaper builder; its check stays on the larger model.
 3. One or two items a unit.
 4. Never give a running agent an addition. A new ask is a new small unit; resuming an agent replays its whole context.
 5. The full engine self-test, the browser checks and README.md run once per build, at the end. Never once per unit. Suites CI already covers on every PR (section 6) are not re-run locally in that wrap-up when `develop`'s CI is green (rule 10.7).
@@ -62,7 +62,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few lines but very long ones: a 200-line page can be 20,000 characters. Grep for the function you need and read a narrow range.
 
-## 5. The hard core (larger model, full independent check)
+## 5. The hard core (larger model, full independent check; a patch may use the cheaper builder, rule 5.8)
 
 1. **Test content and scoring:** anything that feeds `module_fps` or `config_fp`: the `test_*` functions, `chat`, the constants in `_fp_objects`, and the `FP_FILES` files (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A changed fingerprint makes old results non-comparable, so it is never a side effect.
 2. **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling and system-prefix handling, `--send-reasoning`.
@@ -71,6 +71,14 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few line
 5. **`recorder.py`:** every run imports it; a fault loses data silently.
 6. **Dashboard control and security:** the `Control` class, every `/api/control/*` route, login and sessions, the `--lan` address and Host checks, deleting and restoring runs, anything that writes `models.json`.
 7. **`scores.py` formulas and `scoring.json` weights.**
+8. **Hard-core patch: cheaper builder, larger checker.** A hard-core unit that is a patch, fix or tweak may be built by the cheaper model (`thin-builder`) when all of these hold. If any one fails, or you are unsure, build it on the larger model.
+    - It is a patch, fix or tweak, not a feature. A new option, setting, route, event type, request, or field in a recording or a run row is a feature. The integrator may allow a change slightly beyond a patch when it is well bounded, and says why in the brief.
+    - It changes at most 100 lines of non-test code, in at most two source files. Self-test lines do not count.
+    - It changes no fingerprint and no score: nothing in item 1, the byte-frozen block in item 4, or item 7. `fpdump` shows `config_fp` and `module_fps` unchanged.
+    - It does not touch login, sessions, the `--lan` address or the Host checks.
+    - It is not a request-layer unit that adds, repeats or rewrites a request (the rule 10.11 checklist).
+
+    The check does not shrink: the full independent check by the larger model, run by a Claude agent (rule 8.5). The brief names the unit a hard-core patch, quotes the 100-line limit and gives the selected tests. A builder that finds the fix needs more stops and reports (rule 2.6), and the integrator re-briefs it on the larger model. The ledger row uses kind `core` with the cheaper model, so `ledger.py budget core sonnet` measures the tier.
 
 Everything else is the cheaper model's work: dashboard pages and CSS, `nl2cmd.py` phrases, `viz.py` rendering, README text, self-test additions for the above.
 
@@ -145,7 +153,7 @@ The project-specific values the lean-build skill (`.claude/skills/lean-build/SKI
 
 1. **Worktree root and naming.** Worktrees live under `c:\Users\slide\dev\llm-bench-wt\<unit>`, on branch `unit/<name>`, made with `git fetch origin` then `git worktree add -b unit/<name> <path> origin/develop`, run against the run folder's repository where no other checkout exists (allowed by rule 7.9: neither changes the run folder's checkout). The base branch is `origin/develop`.
 2. **Test selector.** `uv run --no-project python devtools/select_tests.py <changed files>` prints the test commands; `--run` executes them under the shared test lock with a hard timeout. The map is `devtools/test_map.json`; a test that mattered but was not selected gets a rule there, inside the unit (including when CI caught it first, rule 6.3). Lock rule: rule 7.10.
-3. **Hard core and large files.** The hard-core list is section 5; the large-file list is section 4.
+3. **Hard core and large files.** The hard-core list is section 5, and the hard-core patch threshold (cheaper builder, larger checker) is rule 5.8; the large-file list is section 4.
 4. **Run folder and run owner.** The run folder is `c:\Users\slide\dev\llm-bench` (a queue may be running from it); nobody edits it (rules 7.9 and 8.7). The run owner is the user (section 1): starts benchmarks, restarts the dashboard, pulls the run folder. The agent actions allowed there are `git fetch` and `git worktree add/remove/prune` (rule 7.9) and the hotfix fast-forward in rule 8.13.
 5. **Ledger.** `uv run --no-project python devtools/ledger.py budget <kind> <model>` gives the median tool calls for a brief; `devtools/ledger.py add` records a unit; `devtools/ledger.py summary` compares with the last build. The file is `devtools/ledger.csv`.
 6. **Issue and PR labels.** Issues: `waiting` (logged, not approved), `build` (approved to build), `finding` (from an independent check). Pull requests: the hotfix label `hotfix` and the post-check label `post-check` (rule 8.13).
