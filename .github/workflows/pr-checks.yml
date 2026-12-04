@@ -28,7 +28,28 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Docs-only PRs (every changed file is *.md, *.mdc or the ledger, devtools/ledger.csv) skip the two Windows jobs; a skipped job counts as passed
+    # for required checks. Pushes to develop and manual runs always run everything. The ubuntu job always runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2     # a PR is checked out as its merge commit: HEAD^1 is the base tip
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(git diff --name-only HEAD^1 HEAD)
+          echo "$files"
+          if [ -z "$files" ] || echo "$files" | grep -qvE '(\.mdc?|^devtools/ledger\.csv)$'; then code=true; else code=false; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   windows-baselines:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -45,6 +66,8 @@ jobs:
         run: uv run --no-project python devtools/checkdump.py --check
 
   windows-extras:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Offline suites checkdump does not cover. Parallel to baselines so wall time stays ~checkdump.
     runs-on: windows-latest
     timeout-minutes: 25
