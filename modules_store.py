@@ -161,7 +161,11 @@ class ModuleStore:
             raise ModuleError(404, f"no uploaded module {name}")
         trash = os.path.join(self.folder, ".trash")
         os.makedirs(trash, exist_ok=True)
-        dest = os.path.join(trash, f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
+        base = os.path.join(trash, f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
+        dest, n = base, 1
+        while os.path.exists(dest):
+            n += 1
+            dest = f"{base}-{n}"
         if not _inside(os.path.realpath(self.folder), os.path.abspath(dest)):
             raise ModuleError(400, "trash path escapes the store")
         shutil.move(path, dest)
@@ -234,6 +238,18 @@ def selftest():
             chk(False, "get after delete")
         except ModuleError as e:
             chk(e.code == 404, f"missing: {e}")
+        real_strftime = time.strftime
+        time.strftime = lambda *a_, **k_: "20200101-000000"
+        try:
+            outs = []
+            for i in (1, 2):
+                st.apply("save", {"name": "demo", "source": f"VALUE = {i}\n"})
+                outs.append(st.delete("demo")["trash"])
+        finally:
+            time.strftime = real_strftime
+        tr = os.path.join(st.folder, ".trash")
+        chk(len(set(outs)) == 2, f"same-second trash names: {outs}")
+        chk(all(os.path.isfile(os.path.join(tr, o, "demo_test.py")) for o in outs), f"same-second trash contents: {outs}")
         try:
             st.apply("nope", {"name": "demo"})
             chk(False, "unknown op")
