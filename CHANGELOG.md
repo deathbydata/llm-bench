@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
 - Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
 - Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
 - `--help` lists the `--tests` aliases as they are: `code` leaves out reasonloop, `web` is listed, `all` leaves out juiceshop and reasonloop. (#50)
