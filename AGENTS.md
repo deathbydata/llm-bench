@@ -70,11 +70,11 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very lon
 8. **Hard-core patch.** The cheaper builder may build a hard-core unit only when all hold (if unsure, the larger model):
     - a patch, not a feature (a new option, setting, route, event type, request, or recording or run-row field is a feature; the integrator may allow slightly more, saying why);
     - at most 100 lines of non-test code, in at most two source files;
-    - no fingerprint or score change (items 1, 4, 7; `fpdump` unchanged);
+    - no fingerprint or score change (items 1 and 7, and the byte-frozen block in item 4; `fpdump` unchanged);
     - no login, sessions, `--lan` or Host checks;
     - no request added, repeated or rewritten (rule 10.11).
 
-    The check stays full, on the larger model, by a Claude agent. The brief says "hard-core patch", quotes the 100-line limit and names the tests. A builder needing more stops (rule 2.6). Ledger kind `core`, cheaper model.
+    The check stays full, on the larger model, by a Claude agent. The brief says "hard-core patch", quotes the 100-line limit and names the tests. A builder needing more stops (rule 2.6), and the integrator re-briefs it on the larger model. Ledger kind `core`, cheaper model.
 
 ## 6. Tests
 
@@ -95,7 +95,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 6. **A queue may import `bench_fit.py`, `engine/`, `recorder.py` and test modules at any moment:** one write per edit, then compile-check.
 7. **Other sessions work here.** Edit only the files your brief names (merger follow-up excepted, rule 8.6). Never revert a change you did not make.
 8. **Keep load low:** one headless browser, no long CPU-heavy loops, downloads at idle priority.
-9. **No `git stash` or `git reset`; nothing that changes a run folder** (`c:\Users\slide\dev\llm-bench`, and `c:\Users\slide\dev\llm-bench-main` if it exists). Allowed: `git fetch`, `git worktree add/remove/prune`, and rule 8.13's fast-forward.
+9. **No `git stash` or `git reset`; nothing that changes a run folder** (`c:\Users\slide\dev\llm-bench`, and `c:\Users\slide\dev\llm-bench-main` if it exists): no checkout, switch, merge, rebase, commit, pull, clean or file edit there. Allowed: `git fetch`, `git worktree add/remove/prune`, and rule 8.13's fast-forward.
 10. **Take the shared test lock** (the selector's `--run` does). If held, wait; never remove a lock you did not make.
 
 ## 8. Git
@@ -110,14 +110,14 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
     - "Merge with fixes" means fix and re-check first.
     - After the go, only: updating from `origin/develop` with no conflict outside the shared files, and the follow-up commit. Other conflict resolution voids the check.
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
-6. **PRs never edit the three shared files** (rule 10.8). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
+6. **PRs never edit the three shared files** (rule 10.8), except the release PR's `CHANGELOG.md` (rule 8.7). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
 7. **Releases:** the user runs and pulls the run folder; `main` gets a PR from `develop`, `VERSION` and a tag, never while a PR is labelled `post-check` (`docs/developing.md`, "Releases and run folders").
 8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
-9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`) or `Brief: none` and why. No line, no merge.
+9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`; a brief kept elsewhere in the repo gives that path) or `Brief: none` and why. No line, no merge.
 10. One logical change per commit; test content or scoring changes say `[scores change]` in the subject.
 11. Every user-visible change has a changelog line in its PR description.
 12. Untracked on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
-13. **Hotfix** (skill tier 1): broken now (rule 10.16) or a one- or two-line fix; one or two files; nothing fingerprinted or scored; hard-core code only to unbreak a live run, with a Claude post-check. Labels `hotfix`, `post-check`; the builder may merge at once. If the user asked, the agent may `git pull --ff-only` the run folder, never while a queue imports files. Procedure: `docs/developing.md`, "Hotfix procedure".
+13. **Hotfix** (skill tier 1): broken now (rule 10.16) or a one- or two-line fix; one or two files; nothing fingerprinted or scored; hard-core code only to unbreak a live run, with a Claude post-check. Labels `hotfix`, `post-check`; the builder may merge at once. If the user asked for the hotfix, the agent may `git pull --ff-only` the run folder, never while a queue imports files. Procedure: `docs/developing.md`, "Hotfix procedure".
 
 ## 9. Cursor agents
 
@@ -142,4 +142,4 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 15. **Run folder update:** the run owner pulls; rule 8.13 is the one exception.
 16. **"Broken now":** the run queue, the dashboard, a live run.
 17. **Gates:** merge 8.5, release 8.7, hotfix 8.13.
-18. **Playbook:** agentic-dev-playbook v1.0.0 (tag `v1.0.0`, 406ed5a); skill and generic-rule improvements go back there as a PR.
+18. **Playbook:** agentic-dev-playbook v1.0.0 (tag `v1.0.0`, 406ed5a); improvements to the skill, role agents or generic rules go back there as a PR.
