@@ -99,8 +99,31 @@
     cell: (r) => rowActions({ replay: hasReplay(r) ? { href: '#tab=live&lf=' + encodeURIComponent(lfOf(r)) } : { off: lfOf(r) ? 'the recording file is gone' : 'no recording was made for this run' },
       relaunch: { click: () => go('launch', { rerun: r.id }) }, detail: false }) };
   // layout: plain columns and groups in display order; a group is its summary plus its members
-  const LAYOUT = [C_SEL, C_STATUS, C_TS, C_MODEL, C_CTX, C_TOTAL, C_GEN, GROUPS[0], GROUPS[1], GROUPS[2], C_PREFILL, C_RLOOP, C_TIME, C_ACTS];
+  // suites: tag filter (module-local, not in the URL) and a signed delta against the same model and ctx's most recent baseline run
+  let suiteF = '';
+  const isBase = (r) => !B.suiteTag(r);
+  const baseBy = (() => { let rows = null, m = null; return () => { if (rows !== S.rows) { rows = S.rows; m = new Map(); for (const r of S.rows) if (isBase(r) && r.status === 'ok') { const k = r.model + '|' + r.ctx, a = m.get(k); if (!a) m.set(k, [r]); else a.push(r); } for (const a of m.values()) a.sort((x, y) => String(y.ts || '').localeCompare(String(x.ts || ''))); } return m; }; })();
+  function suiteDelta(r, col) {
+    if (isBase(r) || !col.sort) return null;
+    const v = col.sort(r); if (typeof v !== 'number') return null;
+    const a = baseBy().get(r.model + '|' + r.ctx); if (!a) return null;
+    let b; for (const x of a) { const bv = col.sort(x); if (typeof bv === 'number') { b = bv; break; } }
+    if (b === undefined) return null;
+    const d = v - b, ad = Math.abs(d), digits = col.id === 'total' || col.id === 'gen' || col.id === 'prefill' ? 1 : ad < 1 ? 2 : 1;
+    if (Math.round(ad * Math.pow(10, digits)) === 0) return h('span', { class: 'k-dim', title: 'same as the latest baseline run' }, ' =');
+    return h('small', { class: d > 0 ? 'k-ok' : 'k-fail', title: 'change against the latest baseline run of this model and ctx' }, ' ' + (d > 0 ? '+' : '-') + ad.toFixed(digits));
+  }
+  const SUITE_COL = { id: 'suite', key: 'suite', label: 'Suite', tip: 'The test suite the run used. Blank is the baseline suite. Each suite is shown on its own, never averaged with another.', sort: (r) => B.suiteTag(r),
+    cell: (r) => { const t = B.suiteTag(r); return t ? h('span', { class: 'k-tag' + (r.suite_dev ? ' k-dim' : ''), title: t }, t) : null; } };
+  function addDeltas(cols) { for (const c of cols) { if (!c.num || c.id === 'ctx' || c.id === 'time' || !c.cell || c.sdelta) continue; const o = c.cell; c.sdelta = 1; c.cell = (r) => { const x = o(r), d = suiteDelta(r, c); return d ? [x, d] : x; }; } }
+  function suiteChips() {
+    const tags = [...new Set(S.rows.map(B.suiteTag).filter(Boolean))].sort();
+    if (!tags.length) return null;
+    return filterChips([['', 'all suites']].concat(tags.map((t) => [t, t])), suiteF, (k) => { suiteF = k; update(); });
+  }
+  const LAYOUT = [C_SEL, C_STATUS, C_TS, C_MODEL, SUITE_COL, C_CTX, C_TOTAL, C_GEN, GROUPS[0], GROUPS[1], GROUPS[2], C_PREFILL, C_RLOOP, C_TIME, C_ACTS];
   const COLS = LAYOUT.flatMap((x) => (x.members ? [x.sum].concat(x.members) : [x]));
+  addDeltas(COLS);
   // saved view state of this page only (not in the URL hash): grouping on/off, expanded groups, hidden columns
   const VKEY = 'rt:view';
   function loadView() {
@@ -122,7 +145,7 @@
 
   const keyed = (th, k) => { th.setAttribute('data-col', k); return th; };
   function resetView() {
-    S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }; S.sel = []; S.rs = 'ts'; S.rd = 'desc'; S.note = ''; asking = false;
+    S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }; suiteF = ''; S.sel = []; S.rs = 'ts'; S.rd = 'desc'; S.note = ''; asking = false;
     try { for (const k of Object.keys(localStorage)) if (k.indexOf('tbl:runs-test|') === 0) localStorage.removeItem(k); } catch (e) { /* ignore */ }
     update(); B.saveHash();
     for (const w of document.querySelectorAll('#main .tablewrap')) w.scrollLeft = 0;
@@ -134,6 +157,7 @@
       if (f.model && r.model !== f.model) return false;
       if (f.ctx && String(r.ctx) !== f.ctx) return false;
       if (f.mod && !modsOf(r).includes(f.mod)) return false;
+      if (suiteF && B.suiteTag(r) !== suiteF) return false;
       const d = (r.ts || '').slice(0, 10);
       if (f.from && d < f.from) return false;
       if (f.to && d > f.to) return false;
@@ -208,8 +232,8 @@
       selectEl('Module run', S.f.mod, mods, (v) => { S.f.mod = v; update(); }),
       h('label', {}, 'From', h('input', { type: 'date', value: S.f.from, on: { change: (e) => { S.f.from = e.target.value; update(); } } })),
       h('label', {}, 'To', h('input', { type: 'date', value: S.f.to, on: { change: (e) => { S.f.to = e.target.value; update(); } } })),
-      chips,
-      h('button', { class: 'btn', type: 'button', on: { click: () => { S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }; update(); } } }, 'Clear filters'),
+      chips, suiteChips(),
+      h('button', { class: 'btn', type: 'button', on: { click: () => { S.f = { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }; suiteF = ''; update(); } } }, 'Clear filters'),
       h('button', { class: 'btn', type: 'button', title: 'Reset this page: default column order and widths, default sort (newest first), no filters, no ticked runs, scrolled back to the left. Runs are not changed.', on: { click: resetView } }, 'Reset view'),
       h('span', { class: 'spacer' }),
       h('span', { class: 'meta' }, S.sel.length + ' selected'),

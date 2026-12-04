@@ -127,9 +127,10 @@
   }
   function modLabel(m) { return S.modules[m] || m; }
   function modOrder(m) { const i = S.order.indexOf(m); return i < 0 ? (m === 'system' ? 50 : m === 'run' ? 60 : 70) : i; }
-  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : ''); }
-  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : ''); }
-  function cfgLabelKey(k) { const p = k.split('|'); return p[0] + ' @ ' + p[1] + (p[2] ? ' [' + p[2].slice(0, 7) + ']' : ''); }
+  function suiteTag(r) { return r && r.suite && r.suite !== 'baseline' ? r.suite + (r.suite_v ? ' ' + r.suite_v : '') + (r.suite_dev ? ' dev' : '') : ''; }
+  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + suiteTag(r) : ''); }
+  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : '') + (suiteTag(r) ? ' \u00b7 ' + suiteTag(r) : ''); }
+  function cfgLabelKey(k) { const p = k.split('|'), su = p.slice(2).find((x) => x.indexOf('s:') === 0), fp = p.slice(2).find((x) => x.indexOf('s:') !== 0); return p[0] + ' @ ' + p[1] + (fp ? ' [' + fp.slice(0, 7) + ']' : '') + (su ? ' \u00b7 ' + su.slice(2) : ''); }
   function fmtTime(ts) { return (ts || '').replace('T', ' '); }
   function trunc(s, n) { s = String(s); return s.length > n ? s.slice(0, n) + '...' : s; }
   function cmp(a, b, dir) { // nulls last regardless of direction
@@ -748,7 +749,7 @@
     while (ref) { const nx = ref.nextSibling; container.removeChild(ref); ref = nx; }
     return want.length;
   }
-  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
