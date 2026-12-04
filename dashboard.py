@@ -169,9 +169,10 @@ def test_defs():
     """Today's test definitions (module fingerprints, the tools / gen prompts, every code-review prompt), read by a short
     child process that imports the harness fresh, so a long-running dashboard never answers from stale modules.
     Cached until one of the definition files changes; None when they cannot be loaded (retried after a minute)."""
-    import subprocess
-    try:
-        sig = tuple((n, os.path.getmtime(os.path.join(HERE, n)), os.path.getsize(os.path.join(HERE, n))) for n in DEFS_FILES)
+    import glob, subprocess
+    try:        # the suites code and every pack file too: a pack added, edited or deleted changes the signature
+        names = DEFS_FILES + ("suites/__init__.py",) + tuple("suites/" + os.path.basename(p) for p in sorted(glob.glob(os.path.join(HERE, "suites", "*_v*.py"))))
+        sig = tuple((n, os.path.getmtime(os.path.join(HERE, n)), os.path.getsize(os.path.join(HERE, n))) for n in names)
     except OSError:
         return None
     if _defs[0] == sig and (_defs[1] is not None or time.time() - _defs[2] < 60):
@@ -7227,6 +7228,8 @@ def selftest_fill(ok):
     defs = test_defs()
     ok(defs is not None and set(defs["fps"]) == {"gen", "tools", "sast", "sqli", "xss"} and len(defs["tools"]) == 10 and len(defs["code"]["sast"]) == 20
        and test_defs() is defs, "fill: today's test definitions load through a fresh child process and are cached")
+    ok({"suites/__init__.py", "suites/selftest_v1.py", "suites/selftest_v1_1.py"} <= {n for n, *_ in _defs[0]},
+       "suites: the cached test definitions are refreshed when suites/__init__.py or a pack file changes, appears or goes")
     tmp = tempfile.mkdtemp(prefix="dash-fill-")
     try:
         os.makedirs(os.path.join(tmp, "live"))
