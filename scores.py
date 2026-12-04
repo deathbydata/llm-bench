@@ -800,6 +800,10 @@ def selftest():
     chk([(c["suite"], c["suite_v"], c["suite_dev"]) for c in a] == [(None, None, None), ("agentic", "1", True)]
         and {e["suite_dev"] for e in leaderboard([base, agdev], cfg, "m:tools", "config", strict=True)["groups"][0]["entries"]} == {None, True},
         "aggregate and leaderboard entries carry suite, suite_v and suite_dev")
+    old_dev = dict(agdev, time="2026-02-01T09:00:00")
+    chk(aggregate([ag, agdev], cfg)[0]["suite_dev"] is True and aggregate([old_dev, ag], cfg)[0]["suite_dev"] is False
+        and leaderboard([old_dev, ag], cfg, "m:tools", "config", strict=True)["groups"][0]["entries"][0]["suite_dev"] is False,
+        "an entry's suite fields come from its newest row")
     lb = leaderboard(rows, cfg, "m:tools", "run", strict=True)
     chk(len(lb["groups"][0]["entries"]) == 6 and lb["groups"][0]["entries"][-1]["key"] in ("a1", "c1") and all(e["n"] == 1 for e in lb["groups"][0]["entries"]), "leaderboard: unit 'run' ranks every single run")
     lb = leaderboard(rows, cfg, "total", "config", strict=True)
