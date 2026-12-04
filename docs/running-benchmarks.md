@@ -136,6 +136,15 @@ The key is off when stdin is not a terminal, when `msvcrt` is unavailable, or wi
 ### Connection retries
 A request that fails to connect or to be sent (the server never received it) is retried up to 3 times with a short backoff and a live-view line. In the hard module, if `/tokenize` still fails the context manager uses a chars/3.5 estimate instead, and a failed run records which request failed, e.g. `hard turn 2: POST /v1/chat/completions (after 3 retries): ...`.
 
+## Test suites
+A suite is a versioned prompt pack in `suites/<name>_v<ver>.py`. It is data only (literals, read with `ast`, never executed) and replaces the allowed prompt texts per module: hard, agent, scan, scanplus, juiceshop and sast/sqli/xss. Scenarios, tools, targets and scorers do not change. Without `--suite` the run is the baseline: today's prompts, fingerprints unchanged.
+- `--suite NAME:VERSION` (for example `--suite agentic:1.1`) runs a pack. A name without a version is refused.
+- `--guard` / `--no-guard` turn the pack's guard sentence on or off for every module; they need a non-baseline suite. `--hard-guard` and `--scanplus-no-guard` stay baseline-only and are refused with `--suite`. The dashboard refuses a bad suite or guard combination before the run starts.
+- The agentic packs are dev packs (guard off by default). They give a real-case framing with method lines, evidence lines and "Notes:" lines, a turn budget that says when to stop, `"not_investigated"` for fields the model could not check, and a per-module guard sentence. v1: penetration-tester framing for scan, scanplus and juiceshop. v1.1: v1 plus a checkpoint at half the turns. v2: application-security-engineer framing for scan, scanplus, juiceshop and SAST (hard and agent as in v1). v2.1: v2 plus the checkpoint. Modules a pack does not name (gen, prefill, tools, cap, reasonloop) run their baseline text.
+- Dev packs: a pack's texts may still change. Each module's fingerprint includes the suite's effective texts and settings, so an edit shows up as a changed fingerprint. Dev rows are left off the Leaderboard unless "include dev suites" is on.
+- To run several suites, queue one entry per suite: `uv run --no-project python devtools/qctl.py add --suite baseline,agentic:1.1 -- --models X` adds them in order (`--front` included); the Launch page has "Several suites (add to queue only)".
+- Suites are compared, never averaged: a configuration includes its suite and version (see [Scoring and results](scoring-and-results.md#suites)).
+
 ## RAM baseline
 Before each server start the harness records free system RAM (ram_baseline_gb), total RAM (ram_total_gb), RAM in use (ram_in_use_gb) and the top five processes by working set plus vmmem if present (ram_top_procs, json only). ram_used_by_model_gb = baseline minus free RAM after load. ram_baseline_gb and ram_used_by_model_gb are also in the .md table and history.csv. Compare free-RAM and speed numbers only between runs with similar baselines.
 
