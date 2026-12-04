@@ -2770,6 +2770,18 @@ class Control:
         except SystemExit:
             lines = err.getvalue().strip().splitlines()
             raise ValueError(lines[-1] if lines else "cannot parse the arguments")
+        if ns.suite is not None or ns.guard is not None:      # what engine/cli.py suite_setup refuses, refused before the run starts
+            import suites
+            try:
+                s = suites.load(ns.suite)       # parses the pack (ast), executes nothing
+            except Exception as e:
+                raise ValueError(f"--suite: {e}")
+            if suites.is_baseline(s) and ns.guard is not None:
+                raise ValueError("--guard / --no-guard need a --suite other than baseline (baseline keeps --hard-guard and --scanplus-no-guard)")
+            if not suites.is_baseline(s) and s.name == suites.SELFTEST:
+                raise ValueError("--suite: the self-test packs are not for runs")
+            if not suites.is_baseline(s) and (ns.hard_guard or ns.scanplus_no_guard):
+                raise ValueError("--hard-guard and --scanplus-no-guard do not combine with --suite: use --guard or --no-guard")
         is_fork = any(a.split("=", 1)[0] in FORK_FLAGS for a in args)
         fork_mod = self._check_fork_args(args, ns) if is_fork else None
         models = {m["name"]: m for m in self.models()}
@@ -4271,6 +4283,28 @@ def selftest_control(ok):
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
         ok(ctl.validate(["--models", "good", "--tests", "cap"]).modules == ["cap"] and ctl.validate(["--models", "good", "--tests", "hard,cap,sast"]).modules == ["hard", "cap", "sast"],
            "validate: --tests cap is accepted, after hard")
+        def refusal(args):
+            try:
+                ctl.validate(args)
+                return "accepted"
+            except ValueError as e:
+                return str(e)
+        for args, frag in ((["--suite", "agentic"], "has no version"), (["--suite", "../x:1"], "not name:version"), (["--suite=-x"], "has no version"),
+                           (["--suite", "nope:1"], "unknown suite"), (["--suite", "selftest:1"], "self-test packs"),
+                           (["--guard"], "need a --suite other than baseline"), (["--suite", "baseline", "--no-guard"], "need a --suite other than baseline")):
+            got = refusal(["--models", "good", *args])
+            ok(frag in got, f"validate: {args} is refused before the run ({got})")
+        import suites
+        _load = suites.load
+        suites.load = lambda spec, _seen=(): suites.Suite("agentic", "1") if spec == "agentic:1" else _load(spec)
+        try:
+            good = ["--models", "good", "--tests", "sast", "--suite", "agentic:1"]
+            ok(ctl.validate(good).modules == ["sast"] and ctl.validate(good + ["--guard"]).modules == ["sast"], "validate: --suite agentic:1 (with or without --guard) is accepted")
+            for extra in ("--hard-guard", "--scanplus-no-guard"):
+                got = refusal(good + [extra])
+                ok("do not combine with --suite" in got, f"validate: --suite with {extra} is refused before the run ({got})")
+        finally:
+            suites.load = _load
         try:
             jv = ctl.validate(["--models", "good", "--target", "http://10.10.10.10:3000", "--tests", "juiceshop"]).modules
         except ValueError as e:
