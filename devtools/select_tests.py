@@ -383,8 +383,8 @@ def selftest():
     check("norm dot-slash", normalise("./a/b.py") == "a/b.py")
     # rules
     names, notes = select(["dashboard/pages/runs.js"], cmap)
-    check("** nested", names == ["syntax"] and not notes)
-    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-columns", "syntax"])
+    check("** nested", names == ["ui-render", "syntax"] and not notes)
+    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-render", "ui-columns", "syntax"])
     check("sast_data glob", select(["sast_data_xss.py"], cmap)[0] == ["bench-sast"])
     names, _ = select(["recorder.py", "bench_fit.py", "scores.py"], cmap)
     check("dedupe + map order", names == ["bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"] or
