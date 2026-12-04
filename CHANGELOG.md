@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Docs: test suites in README.md, docs/running-benchmarks.md ("Test suites"), docs/dashboard.md and docs/scoring-and-results.md ("Suites") (#95).
 - Dashboard Leaderboard and Model performance show each entry's suite (e.g. "agentic 1.1 dev"); the Leaderboard's new "include dev suites" switch (off by default) ranks dev-pack runs too (#99).
 - Leaderboard, Model performance and `/api/configs` keep each suite (and version) as its own configuration, so baseline and agentic runs are never averaged together; dev-pack rows are left off the Leaderboard unless `/api/leaderboard?dev=1` (#98).
 - Dashboard Launch: a required Suite drop-down (blank until chosen: baseline or a pack such as agentic 1.1, dev packs marked) adds `--suite`; with a pack, one Guard switch replaces the hard and scanplus guard switches; "several suites" adds one queue entry per suite in order. The Queue page shows each entry's suite (#91).
