@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- Build ledger (`devtools/ledger.py`): 21 kind labels fold into 9 canonical kinds, a unit's cost may be left blank when unknown (old 0-token rows count as unknown and are left out of medians; `summary` says how many), and `add` warns when a unit goes past twice its tool-call budget.
 - The live monitor no longer shows a run as live for up to 31 minutes after its benchmark process died mid-call: `run_start` records the run's process id and start time, and once a waiting run is 2 minutes old the dashboard checks that the process is still there (Windows; elsewhere the old rule applies). (#79)
 - The live monitor no longer drops to STALE while a run waits on one long model call, a forced final answer, an HTTP retry or a long tool run (up to 31 minutes); the hero label reads LIVE (waiting on model). A run whose last log line is over 64 KB is still shown. (#64)
 - A fork whose parent ran with the default `empty_retries` (including the oldest recordings with no settings) now runs with the default too, instead of today's settings.json value. (#61, #62)
