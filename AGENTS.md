@@ -112,7 +112,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
 6. **PRs never edit the three shared files** (rule 10.8), except the release PR's `CHANGELOG.md` (rule 8.7). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
 7. **Releases:** the user runs and pulls the run folder; `main` gets a PR from `develop`, `VERSION` and a tag, never while a PR is labelled `post-check` (`docs/developing.md`, "Releases and run folders").
-8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
+8. **Work items are GitHub issues**, labelled `waiting`, `build` (approved) or `finding`. A fault found checking a PR is fixed in that PR and recorded in its comments; issues only for out-of-scope work, deferred faults or post-merge findings. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
 9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`; a brief kept elsewhere in the repo gives that path) or `Brief: none` and why. No line, no merge.
 10. One logical change per commit; test content or scoring changes say `[scores change]` in the subject.
 11. Every user-visible change has a changelog line in its PR description.
@@ -130,7 +130,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 3. **Hard core:** section 5 (rule 5.8). **Large files:** section 4.
 4. **Run folder:** `c:\Users\slide\dev\llm-bench`. Run owner: the user (rule 1.2).
 5. **Ledger:** `devtools/ledger.py budget <kind> <model>` (median tool calls), `add`, `summary`; `devtools/ledger.csv`.
-6. **Labels:** issues `waiting`, `build`, `finding`; PRs `hotfix`, `post-check`.
+6. **Labels:** issues `waiting`, `build`, `finding` (post-merge faults, repeat CI flakes); PRs `hotfix`, `post-check`.
 7. **Once-per-build checks:** skip CI-covered suites when `develop`'s final CI is green; `docs/developing.md`, "Once-per-build checks", lists what stays local.
 8. **Shared files:** `devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`.
 9. **Trailers:** the brief's.
