@@ -15,7 +15,14 @@ name: PR checks
 on:
   pull_request:
     branches: [develop]
+  push:
+    branches: [develop]
   workflow_dispatch:
+
+# A newer push to a PR cancels its older run; every develop commit keeps its own result.
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
