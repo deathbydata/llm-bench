@@ -24,7 +24,7 @@ In 0.5.0 the fingerprints of tools, agent, hard, scan and scanplus changed, so r
 ## Lenient second scores (`lenient.py`)
 After a run, its live recording is read again and a second score is computed that tolerates formatting faults: a tool call written as a JSON object or fenced block that is (nearly) the whole reply; a final answer written as a Python dict; code-review JSON with mismatched closing brackets. Fields: `tools_lenient`, `agent_score_lenient`, and for sast, sqli, xss `<set>_tp_lenient`, `<set>_fp_lenient`, `<set>_parse_fail_lenient`; `lenient_v`; `lenient_error` if the step failed (the run itself is never affected). The strict scores are unchanged and are the ones used for totals.
 - scanplus: when a final answer's JSON is malformed, the findings that still decode are salvaged and scored as `scanplus_found_lenient` / `scanplus_verified_lenient`; the strict scores and fingerprints are unchanged.
- a tool call quoted inside prose, and an answer cut off in the middle of a string.
+- Not repaired on purpose: a tool call quoted inside prose, and an answer cut off in the middle of a string.
 - The recording keeps the first 20,000 characters of a reply, and the step needs the live recording (not available with `--no-record`).
 - Run detail shows the lenient scores.
 
