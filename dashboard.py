@@ -7367,8 +7367,18 @@ def selftest_fill(ok):
                     return e.code, None
             c, j = get("/api/live/20260101-100000_same_4096/fill")
             ok(c == 200 and len(j["prompts"]) == 7 and j["recorder_fix"] == RECORDER_FIX, "fill: served at /api/live/<id>/fill")
-            c, j = get("/api/suites")
-            ok(c == 200 and j["suites"][0] == {"suite": "baseline", "version": "1", "dev": False} and all(set(x) >= {"suite", "version", "dev"} for x in j["suites"]), "suites: GET /api/suites lists baseline first, then the packs")
+            import suites
+            _av, bl = suites.available, {"suite": "baseline", "version": "1", "dev": False}
+            fake = {"suite": "agentic", "version": "1.1", "dev": True, "base": "agentic:1"}
+            try:
+                suites.available = lambda: [fake]
+                c, j = get("/api/suites")
+                suites.available = lambda: 1 / 0
+                c2, j2 = get("/api/suites")
+            finally:
+                suites.available = _av
+            ok(c == 200 and j == {"suites": [bl, fake]}, f"suites: GET /api/suites lists baseline first, then the packs ({j})")
+            ok(c2 == 200 and j2 == {"suites": [bl]}, f"suites: GET /api/suites lists baseline alone when the packs cannot be read ({j2})")
             ok(all(get(p)[0] == 404 for p in ("/api/live/nope/fill", "/api/live/..%2f..%2fdashboard.py/fill", "/api/live/20260101-100000_same_4096/fill/x", "/api/live/20260101-100000_same_4096/other")), "fill: unknown ids and traversal are 404")
         finally:
             srv.shutdown(); srv.server_close()
