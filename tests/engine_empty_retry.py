@@ -378,14 +378,17 @@ def selftest_empty_retry_settings():
                 chk("empty_retry.settings.bad", got == 2 and len(lines) == 1 and "empty_retries" in lines[0], f"bad {text}: the default, one warning: {got} {lines}")
             with open(sp, "w", encoding="utf-8") as f:
                 f.write('{"empty_retries": 4}')
-            with contextlib.redirect_stdout(io.StringIO()):
-                g = [bf.empty_setup(sp), bf.empty_setup(sp, parent={"empty_retries": 0}), bf.empty_setup(sp, parent={}), bf.empty_setup(sp, parent=None),
-                     bf.empty_setup(sp, parent={"empty_retries": 9}), bf.empty_setup(sp, parent={"empty_retries": True})]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    g = [bf.empty_setup(sp), bf.empty_setup(sp, parent={"empty_retries": 0}), bf.empty_setup(sp, parent={}), bf.empty_setup(sp, parent=None),
+                         bf.empty_setup(sp, parent={"empty_retries": 9}), bf.empty_setup(sp, parent={"empty_retries": True})]
+                    after = state.EMPTY_RETRIES
+            finally:
+                state.EMPTY_RETRIES, state.EMPTY_RETRY_RESEED = bf.EMPTY_RETRIES_DEFAULT, bf.EMPTY_RETRY_RESEED_DEFAULT
             em_parent = {"empty_retries": 0}
             wired = main_setup_parents(fork_empty=em_parent)
-            chk("empty_retry.settings.setup", g == [4, 0, 4, 4, 4, 4] and state.EMPTY_RETRIES == 4 and wired["empty"] is em_parent,
-                f"empty_setup: settings.json; a fork's recorded parent value beats it; a bad one is ignored: {g}")
-            state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+            chk("empty_retry.settings.setup", g == [4, 0, 2, 4, 2, 2] and after == 2 and wired["empty"] is em_parent,
+                f"empty_setup: settings.json when not a fork; a fork's recorded parent value beats it; a fork parent with none (or a bad one) ran with the default: {g}")
             st = []
             for v in (bf.EMPTY_RETRIES_DEFAULT, 0, 3):
                 state.EMPTY_RETRIES = v
@@ -459,23 +462,43 @@ def selftest_empty_retry_fork():
             chk("empty_retry.fork.parent", fa.fork_empty == {"empty_retry_reseed": False} and fb.fork_empty == {"empty_retries": 0, "empty_retry_reseed": False}
                 and "empty_retries" in forkplay.SETTINGS
                 and forkplay.EMPTY_DEFAULTS == {"empty_retries": bf.EMPTY_RETRIES_DEFAULT, "empty_retry_reseed": False} and "fork_after_empty_retry" in forkplay.CAPS,
-                f"fork: the parent's empty_retries taken when recorded (absent = settings.json); reseed absent = off: {vars(fa).get('fork_empty')} {vars(fb).get('fork_empty')}")
+                f"fork: the parent's empty_retries taken when recorded (absent = the default); reseed absent = off: {vars(fa).get('fork_empty')} {vars(fb).get('fork_empty')}")
             chk("empty_retry.fork.reseed", fc.fork_empty == {"empty_retry_reseed": True} and "empty_retry_reseed" in forkplay.SETTINGS,
                 f"fork: the parent's recorded empty_retry_reseed is taken: {vars(fc).get('fork_empty')}")
             # E1d: settings.json on; a parent whose settings lack the key ran with it off -> off; a parent with it on -> on;
-            # a parent with no settings dict (take_settings not called, no a.fork_empty) -> settings.json's (on)
+            # a parent with no settings dict (take_settings not called, no a.fork_empty; engine.cli main passes {}) -> settings.json's (on)
             sp = os.path.join(fx.d, "settings.json")
             with open(sp, "w", encoding="utf-8") as f:
                 f.write('{"empty_retry_reseed": true}')
             fd = bf.build_parser().parse_args([])
             got = []
-            with contextlib.redirect_stdout(io.StringIO()):
-                for a_ in (fa, fc, fd):
-                    bf.empty_setup(sp, parent=getattr(a_, "fork_empty", None))
-                    got.append((state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES))
-            state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = bf.EMPTY_RETRY_RESEED_DEFAULT, bf.EMPTY_RETRIES_DEFAULT
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for a_ in (fa, fc, fd):
+                        bf.empty_setup(sp, parent=getattr(a_, "fork_empty", None) or {})
+                        got.append((state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES))
+            finally:
+                state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = bf.EMPTY_RETRY_RESEED_DEFAULT, bf.EMPTY_RETRIES_DEFAULT
             chk("empty_retry.fork.reseed_absent", got == [(False, 2), (True, 2), (True, 2)],
                 f"fork reseed with settings.json on: parent settings without the key = off, parent on = on, no parent settings = settings.json: {got}")
+            # #61/#62: a fork never takes today's settings.json empty_retries; a parent that recorded none ran with the default
+            with open(sp, "w", encoding="utf-8") as f:
+                f.write('{"empty_retries": 0}')
+            fe = bf.build_parser().parse_args([])
+            forkplay.take_settings(fe, {"empty_retries": 5, "seed_offset": 0, "repeat": 1}, "hard", dflt)
+            try:
+                w_fork, w_plain = main_setup_parents()["empty"], main_setup_parents(fork=False)["empty"]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ga, gb, gc, gd = (bf.empty_setup(sp, parent=fa.fork_empty), bf.empty_setup(sp, parent=w_fork),
+                                      bf.empty_setup(sp, parent=w_plain), bf.empty_setup(sp, parent=fe.fork_empty))
+            finally:
+                state.EMPTY_RETRY_RESEED, state.EMPTY_RETRIES = bf.EMPTY_RETRY_RESEED_DEFAULT, bf.EMPTY_RETRIES_DEFAULT
+            chk("empty_retry.fork.default_unrecorded", ga == bf.EMPTY_RETRIES_DEFAULT,
+                f"fork, parent settings without empty_retries, settings.json 0: the default, not settings.json: {ga} {fa.fork_empty}")
+            chk("empty_retry.fork.default_nosettings", w_fork == {} and gb == bf.EMPTY_RETRIES_DEFAULT,
+                f"fork, parent with no settings dict, settings.json 0: main passes {{}}, the default: {w_fork!r} {gb}")
+            chk("empty_retry.fork.default_notfork", w_plain is None and gc == 0, f"not a fork: settings.json's 0: {w_plain!r} {gc}")
+            chk("empty_retry.fork.default_recorded", gd == 5, f"fork, parent recorded 5, settings.json 0: the recorded value: {gd} {fe.fork_empty}")
     except Exception as e:
         _raised(fails, e)
     return fails
