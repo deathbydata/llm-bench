@@ -71,14 +71,14 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few line
 5. **`recorder.py`:** every run imports it; a fault loses data silently.
 6. **Dashboard control and security:** the `Control` class, every `/api/control/*` route, login and sessions, the `--lan` address and Host checks, deleting and restoring runs, anything that writes `models.json`.
 7. **`scores.py` formulas and `scoring.json` weights.**
-8. **Hard-core patch: cheaper builder, larger checker.** A hard-core unit that is only a patch, fix or tweak may be built by the cheaper model (`thin-builder`) when all of these hold. If any one fails, or you are unsure, build it on the larger model.
-    - It adds no feature: no new option, setting, route, event type, request, or field in a recording or a run row.
-    - It changes at most 40 lines of non-test code, in at most two source files. Self-test lines do not count.
+8. **Hard-core patch: cheaper builder, larger checker.** A hard-core unit that is a patch, fix or tweak may be built by the cheaper model (`thin-builder`) when all of these hold. If any one fails, or you are unsure, build it on the larger model.
+    - It is a patch, fix or tweak, not a feature. A new option, setting, route, event type, request, or field in a recording or a run row is a feature. The integrator may allow a change slightly beyond a patch when it is well bounded, and says why in the brief.
+    - It changes at most 100 lines of non-test code, in at most two source files. Self-test lines do not count.
     - It changes no fingerprint and no score: nothing in item 1, the byte-frozen block in item 4, or item 7. `fpdump` shows `config_fp` and `module_fps` unchanged.
     - It does not touch login, sessions, the `--lan` address or the Host checks.
     - It is not a request-layer unit that adds, repeats or rewrites a request (the rule 10.11 checklist).
 
-    The check does not shrink: the full independent check by the larger model, run by a Claude agent (rule 8.5). The brief names the unit a hard-core patch, quotes the 40-line limit and gives the selected tests. A builder that finds the fix needs more stops and reports (rule 2.6), and the integrator re-briefs it on the larger model. The ledger row uses kind `core` with the cheaper model, so `ledger.py budget core sonnet` measures the tier.
+    The check does not shrink: the full independent check by the larger model, run by a Claude agent (rule 8.5). The brief names the unit a hard-core patch, quotes the 100-line limit and gives the selected tests. A builder that finds the fix needs more stops and reports (rule 2.6), and the integrator re-briefs it on the larger model. The ledger row uses kind `core` with the cheaper model, so `ledger.py budget core sonnet` measures the tier.
 
 Everything else is the cheaper model's work: dashboard pages and CSS, `nl2cmd.py` phrases, `viz.py` rendering, README text, self-test additions for the above.
 
