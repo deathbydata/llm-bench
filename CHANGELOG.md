@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agentic suite packs v1, v1.1, v2 and v2.1 (dev): `--suite agentic:1` (or 1.1, 2, 2.1) runs an evidence-first, real-case prompt framing with a stop-when-done turn budget, notes and `not_investigated`, against baseline on the same scenarios and scorers; v1.1 and v2.1 add a checkpoint at half the turns, v2 an application-security-engineer framing; guard off by default (#92).
 - Suites: a pack's `GUARD` may be set per module, and each module records the guard it actually sends; packs are parsed as literals, never executed; `{n}`, `{half}`, braces in guard sentences and out-of-range pack settings are checked at load; history.csv gains the suite and `not_investigated` columns; forks of parents with no recorded settings check `--suite` / `--guard` (#101).
 - `--suite NAME:VERSION` runs a versioned prompt pack (`suites/`) over the same scenarios and scorers, with one `--guard` / `--no-guard` setting; suite rows carry suite, suite_v, suite_dev, guard and `<module>_not_investigated`; baseline runs and fingerprints are unchanged (#88).
 - Dashboard Runs and Runs [test]: a Suite column, suite filter chips (all, baseline, each suite) and, on suite rows, a delta per score cell against the same model and ctx's latest baseline run (percentage points for ratio cells). Configurations are split by suite on every page that groups them, Compare included. (#90)
