@@ -266,3 +266,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,trash-collision,build,sonnet,85473,11,ok,PR75 #51 same-second trash folders
 2026-12-04,ci,docsizes-guard,build,sonnet,88005,7,ok,PR76 docsizes check tool
 2026-12-04,ci,docsizes-autowrite,build,sonnet,88886,15,ok,PR76 --write adds rows; merger runs it
+2026-12-04,ci,fork-empty-default,core,opus,99766,20,ok,PR77 #61 #62 fork empty_retries default
+2026-12-04,ci,fork-empty-default-check,check,opus,101093,22,ok,full check: merge with fixes (comments); 2 breaks caught

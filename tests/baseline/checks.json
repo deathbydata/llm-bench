@@ -128,7 +128,7 @@
     "runs": 1
    },
    "engine_empty_retry.py:selftest_empty_retry_fork": {
-    "checks": 3,
+    "checks": 7,
     "failed": 0,
     "runs": 1
    },
@@ -581,10 +581,10 @@
   "last_line": "SELFTEST OK",
   "reported_counts": [
    127,
-   87,
+   91,
    157
   ],
-  "total_checks": 7037,
+  "total_checks": 7041,
   "total_failed": 0
  },
  "--selftest-hard": {

@@ -8,6 +8,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ### Changed
 
+- A fork whose parent ran with the default `empty_retries` (including the oldest recordings with no settings) now runs with the default too, instead of today's settings.json value. (#61, #62)
 - The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
 - Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
 - Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
