@@ -236,12 +236,12 @@ def config_key(row):
     fingerprint fall back to model + context)."""
     k = f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
     # a non-baseline suite is its own configuration (never averaged with another suite or suite version); baseline keys are unchanged
-    return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") else "")
+    return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") and row["suite"] != "baseline" else "")
 
 
 def suite_fields(row):
     """suite, suite_v and suite_dev of a row, None for baseline (entries carry them from their newest row)."""
-    s = row.get("suite")
+    s = row.get("suite") if row.get("suite") != "baseline" else None
     return {"suite": s or None, "suite_v": (row.get("suite_v") or "1") if s else None, "suite_dev": bool(row.get("suite_dev")) if s else None}
 
 
@@ -791,6 +791,8 @@ def selftest():
     agdev = dict(ag, id="sa3", suite_dev=True, time="2026-02-04T10:00:00")
     chk(config_key(base) == "S|8192|f1" and config_key(ag) == "S|8192|f1|s:agentic 1" and config_key(dict(ag, suite_v=None)) == config_key(ag) and config_key(ag11).endswith("|s:agentic 1.1"),
         "config key: baseline unchanged, a suite adds |s:<suite> <version>")
+    chk(config_key(dict(base, suite="baseline", suite_v="1")) == "S|8192|f1" and suite_fields(dict(base, suite="baseline")) == {"suite": None, "suite_v": None, "suite_dev": None},
+        "config key: suite 'baseline' is baseline (same as the dashboard's cfgKey)")
     chk(len(aggregate([base, ag], cfg)) == 2 and len(leaderboard([base, ag], cfg, "m:tools", "config", strict=True)["groups"][0]["entries"]) == 2,
         "a baseline and an agentic row of one model, ctx and config_fp are two configurations, not one")
     chk(len(aggregate([ag, ag11], cfg)) == 2 and len(aggregate([ag, agdev], cfg)) == 1, "suite v1 and v1.1 are two configurations; dev and frozen rows of one suite version share one")
