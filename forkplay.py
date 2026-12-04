@@ -469,8 +469,9 @@ def prepare(a, results, defaults=None):
         if isinstance(rs.get("settings"), dict):
             take_settings(a, rs["settings"], plan.module, defaults)
         else:
+            take_suite(a, {}, defaults)     # a parent with no recorded settings ran baseline: --suite / --guard are checked here too
             check = not rs.get("fork")      # a fork parent recorded its own edited system message: nothing to compare
-            names = [flag for flag_mod, flag in SETTINGS.values() if flag_mod in (None, plan.module)]
+            names = [flag for key, (flag_mod, flag) in SETTINGS.items() if key not in SUITE_KEYS and flag_mod in (None, plan.module)]
             print("fork: warning: the parent recorded no settings; not verified: " + ", ".join(names) +
                   ("; its first system prompt is compared with the fork's own" if check else ""), flush=True)
     a.tests, a.ctx, a.rerun = plan.module, str(rs.get("ctx")), "always"
