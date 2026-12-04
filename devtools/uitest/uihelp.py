@@ -1,7 +1,34 @@
 """Small shared helpers for the headless-Edge UI tests: a free debug port, an Edge launch that is not throttled, and a connect that waits for the browser."""
-import json, os, socket, subprocess, time, urllib.request
+import glob, json, re, os, shutil, socket, subprocess, sys, time, urllib.request
 
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+WIN_EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+
+
+def browser():
+    """First browser that exists: UITEST_BROWSER, the Windows Edge path, msedge/chromium/chrome on PATH, then the newest Playwright chromium."""
+    env = os.environ.get("UITEST_BROWSER")
+    if env:
+        if os.path.exists(env):
+            return env
+        raise RuntimeError("UITEST_BROWSER is set to %r but that file does not exist; point UITEST_BROWSER at an Edge or Chromium executable" % env)
+    if os.path.exists(WIN_EDGE):
+        return WIN_EDGE
+    for name in ("msedge", "chromium", "chromium-browser", "google-chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    pw = sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux*/chrome"), key=lambda p: [int(x) if x.isdigit() else 0 for x in re.split(r"(\d+)", p)])
+    if pw:
+        return pw[-1]
+    raise RuntimeError("no Edge or Chromium found; install one or set UITEST_BROWSER to its executable path")
+
+
+def browser_args():
+    """Extra launch args: --no-sandbox when running as root off Windows."""
+    return ["--no-sandbox"] if sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() == 0 else []
+
+
+EDGE = browser()
 
 
 def free_port():
@@ -13,7 +40,7 @@ def free_port():
 
 
 def start_edge(tmp, port, size="1500,1100"):
-    return subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={port}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=" + size,
+    return subprocess.Popen([EDGE, *browser_args(), "--headless=new", f"--remote-debugging-port={port}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=" + size,
                              "--no-first-run", "--disable-gpu", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
                              "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
