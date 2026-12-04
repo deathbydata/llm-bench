@@ -31,7 +31,7 @@ The brief format, tiers and checks are in the lean-build skill.
 4. Never give a running agent an addition; a new ask is a new unit.
 5. The full engine self-test, browser checks and README.md run once per build, at the end (rule 10.7).
 6. The integrator writes briefs, not code, and reads only reports.
-7. Every unit's cost goes in its PR description; the merger adds the ledger row (rule 8.6).
+7. Measure every unit and compare it with the last one like it. Its cost goes in its PR description; the merger adds the ledger row (rule 8.6).
 8. Tool-call numbers are an expectation (about N). Over is fine for reading the changed code and running named tests; past 2N, stop and report why. Read-only checkers keep a hard budget.
 9. Small mechanical changes need no agent.
 
@@ -88,7 +88,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 ## 7. Never do on this machine
 
 1. **No model run.** No llama-server; `bench_fit.py` and `tune.py` only with `--selftest*`, `--list-*` or `--rescan --dry-run`. The user starts benchmarks, or is asked first.
-2. **Ports 8080, 8090, 8765, 18080 are taken.** Never bind them; never stop or restart the dashboard (rule 1.2).
+2. **Ports 8080, 8090, 8765, 18080 are taken:** 8090 the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them. Never stop or restart the dashboard unless the run owner delegates it to a named session (rule 1.2); that includes the integrator.
 3. Queue actions only through `devtools/qctl.py`, never inline scripts.
 4. **Never write under the real `results/`.** Tests use temp folders.
 5. **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.**
@@ -100,9 +100,9 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 
 ## 8. Git
 
-1. **GitHub's `develop` is the only `develop`.** Local `develop` only fast-forwards. Never push to `develop` or `main`; `main` changes only by the release PR (rule 8.7).
-2. **Every change is a unit branch** `unit/<short-name>` from `origin/develop` after `git fetch`, in a worktree (rule 10.1), with a PR into `develop`.
-3. **Before opening or updating a PR,** `git diff --stat origin/develop HEAD` (two dots) shows only this unit, with no unintended deletions.
+1. **GitHub's `develop` is the only `develop`.** Local `develop` only fast-forwards: no local commits, no merges into it. Never push to `develop` or `main`, and never commit on `main`; it changes only by the release PR (rule 8.7).
+2. **Every change is a unit branch** `unit/<short-name>` from `origin/develop` after `git fetch`, in a worktree (rule 10.1), with a PR into `develop`. A worktree from local `develop` does not fix a stale base.
+3. **Before opening or updating a PR,** `git diff --stat origin/develop HEAD` (two dots) must show only this unit. Refuse if it includes another unit or deletes files this unit did not mean to remove.
 4. **Push your own unit branch and open its PR without asking.** Only the merger's follow-up (rule 8.6) touches another branch. Use the brief's trailer.
 5. **Merge gate** (hotfix exception: rule 8.13).
     - Never merge your own PR. Merge only after another agent's check gave a clear go; your own build or tests do not count. CI must be green too (rule 6.2).
@@ -112,7 +112,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
 6. **PRs never edit the three shared files** (rule 10.8), except the release PR's `CHANGELOG.md` (rule 8.7). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
 7. **Releases:** the user runs and pulls the run folder; `main` gets a PR from `develop`, `VERSION` and a tag, never while a PR is labelled `post-check` (`docs/developing.md`, "Releases and run folders").
-8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
+8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A fault found checking a PR is fixed in that PR and recorded in its comments; open an issue only for work outside the PR's scope, a fault you defer, or a post-merge finding. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
 9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`; a brief kept elsewhere in the repo gives that path) or `Brief: none` and why. No line, no merge.
 10. One logical change per commit; test content or scoring changes say `[scores change]` in the subject.
 11. Every user-visible change has a changelog line in its PR description.
@@ -130,7 +130,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 3. **Hard core:** section 5 (rule 5.8). **Large files:** section 4.
 4. **Run folder:** `c:\Users\slide\dev\llm-bench`. Run owner: the user (rule 1.2).
 5. **Ledger:** `devtools/ledger.py budget <kind> <model>` (median tool calls), `add`, `summary`; `devtools/ledger.csv`.
-6. **Labels:** issues `waiting`, `build`, `finding`; PRs `hotfix`, `post-check`.
+6. **Labels:** issues `waiting`, `build`, `finding` (post-merge faults, repeat CI flakes); PRs `hotfix`, `post-check`.
 7. **Once-per-build checks:** skip CI-covered suites when `develop`'s final CI is green; `docs/developing.md`, "Once-per-build checks", lists what stays local.
 8. **Shared files:** `devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`.
 9. **Trailers:** the brief's.
