@@ -77,9 +77,14 @@
     {"match": "devtools/new_test_module.py", "tests": ["scaffold"]},
     {"match": "devtools/checkdump.py", "tests": ["testkit", "checkdump"]},
     {"match": "devtools/**", "tests": []},
-    {"match": ".claude/**", "tests": []}
+    {"match": ".claude/**", "tests": []},
+    {"match": "AGENTS.md", "tests": ["docsizes"]},
+    {"match": "docs/architecture.md", "tests": ["docsizes"]},
+    {"match": "devtools/docsizes.py", "tests": ["docsizes-selftest"]}
   ],
   "tests": {
+    "docsizes": {"cmd": ["devtools/docsizes.py", "--check"], "timeout_s": 60},
+    "docsizes-selftest": {"cmd": ["devtools/docsizes.py", "--selftest"], "timeout_s": 60},
     "bench": {"cmd": ["bench_fit.py", "--selftest"], "timeout_s": 600},
     "fpdump": {"cmd": ["devtools/fpdump.py", "--check"], "timeout_s": 120},
     "checkdump": {"cmd": ["devtools/checkdump.py", "--check"], "timeout_s": 1800},
