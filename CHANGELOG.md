@@ -6,29 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
-### Changed
-
-- Build ledger (`devtools/ledger.py`): 21 kind labels fold into 9 canonical kinds, a unit's cost may be left blank when unknown (old 0-token rows count as unknown and are left out of medians; `summary` says how many), and `add` warns when a unit goes past twice its tool-call budget.
-- The live monitor no longer shows a run as live for up to 31 minutes after its benchmark process died mid-call: `run_start` records the run's process id and start time, and once a waiting run is 2 minutes old the dashboard checks that the process is still there (Windows; elsewhere the old rule applies). (#79)
-- The live monitor no longer drops to STALE while a run waits on one long model call, a forced final answer, an HTTP retry or a long tool run (up to 31 minutes); the hero label reads LIVE (waiting on model). A run whose last log line is over 64 KB is still shown. (#64)
-- A fork whose parent ran with the default `empty_retries` (including the oldest recordings with no settings) now runs with the default too, instead of today's settings.json value. (#61, #62)
-- The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
-- Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
-- Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
-- `--help` lists the `--tests` aliases as they are: `code` leaves out reasonloop, `web` is listed, `all` leaves out juiceshop and reasonloop. (#50)
-- CI also runs on every push to develop; AGENTS.md says which green counts before a merge (the PR's latest head, on top of develop) and once per build (develop's own run), and re-runs a failed job once before a fix unit. (#69)
-- Agents use hybrid CI offload: the selector runs locally per unit, PR CI is the gate for the rest, and a red CI run gets a thin fix unit. (#67)
-- Engine self-tests pass on Linux (fake-server reset, fork config paths, bare drive roots in rescan); PR CI runs checkdump on Ubuntu too. (#53)
-- Developing docs and AGENTS.md describe the PR CI offline extras jobs and what they do not replace; developing.md names AGENTS.md as the primary rulebase.
-- CI: PR checks also run offline extras (scores, recorder, stores, tune, runqueue, dashboard syntax/selftest on Windows; portable subset on Ubuntu).
-- Module uploads: a symlink package path is refused with 409 before path resolution, so an outside target is not treated as a name escape and is not written through.
-- Self-tests: stable `chk` ids and `patched()` in `engine_{rescan,recorder,lenient,forkplay}` (H12p); check counts unchanged.
-- Live monitor: the Duplicate control is now a green RELAUNCH pill (same style as the ENDED tag on the control strip).
-- `--ctx` values that are not integers, and a config file that is not valid JSON, exit with a one-line error instead of a traceback. Config reads close the file; a missing file still loads as `{}` for the self-test flags.
-- A cancelled queue item now says who cancelled it: the error text ends with the action (Queue page cancel, Stop button or dashboard shutdown), the client (`browser` or the User-Agent's first token, plus the address when not local) and, if given, `user` or `agent`; `qctl.py cancel [--by agent|user]` cancels the running item.
-- Result files are written safely: `history.csv` (when a build adds columns) and each run's `.json` and `.md` are written to a temporary file and then swapped in, so a crash mid-write no longer loses or truncates them. A row field that is not a history column now prints one warning instead of being dropped silently.
-- A local request whose connection is reset after llama-server took it (WinError 10054/10053, or closed with no reply) is retried once (a reset can come after minutes of generation; a second reset ends the request), with a `retry` problem that says the connection was reset; a refused connect is still retried up to 3 times in all, and a remote endpoint's reset is still not retried.
-- Dashboard: the run queue is back on its own Queue page (after Launch in the navigation); Launch no longer mounts the queue and Finished panels. Relaunch and Duplicate from the Queue page open Launch with the command filled in.
+## 0.7.0 - 2026-12-04
 
 ### Added
 
@@ -38,7 +16,6 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Harness: a running benchmark acts on the Live monitor's `drop`, `reorder` and `end_after` commands (`docs/contracts/run-plan-edits.md`): a dropped test that never ran is `dropped by user` and left out of the row's tests; `end_after` finishes the test in progress, drops the rest, saves the row normally and starts no further repeat, model or context size of that invocation. Each test start now writes a `plan` event (reason `start`). No fingerprint change.
 - **reasonloop**: one code-review case from each of sast (`g10`), sqli (`q05`) and xss (`x07`), copied into the module so those three loop-prone files can be scored on their own. Opt-in via `--tests reasonloop` (not part of `code` or `all`, so existing queue aliases stay the same size). The row carries `reasonloop_score` / `reasonloop_total` (strict hits, same rules as the full sets) and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`). `devtools/new_test_module.py` prints the engine registration checklist, and `POST /api/control/modules/save` stores an uploaded module as pending without importing it (loopback-only, like the config editor).
 - Live monitor: unstarted tests of a running benchmark can be dropped (Drop button) and reordered (drag, Earlier / Later, Alt+arrow), and the run controls have "End after this test" with a cancel; the control route `/api/control/test-cmd` accepts `drop`, `reorder` and `end_after` (contract `docs/contracts/run-plan-edits.md`), up to 300 commands a run. Needs a harness that knows the commands; an older one refuses them with `unknown op`.
-- Engine split: `bench_fit.py` is now the entry script and the harness code lives in `engine/` (`state`, `server`, `fingerprints`, `results`, `request`, `core`, `runner`, `cli`). The harness self-tests moved to `tests/engine_*.py`, each runnable alone. Structure only: command lines, results, scores and test fingerprints are unchanged. `docs/refactor-review.md` has the code quality review.
 - Dashboard: a launch or queued run can now take `--target <url>` and `--juice-turns` (1..200) for the `juiceshop` test. The target is checked when the run is submitted and must be loopback or private; `--target-allow-public` stays command-line only.
 - Empty replies: in `agent`, `hard`, `scan`, `scanplus` and `juiceshop`, a reply with no tool call and no text is sent again up to two more times, so a tool loop ends on empty replies only after three in a row. `settings.json` key `empty_retries` (0..5, default 2; 0 = as before). Recorded as `<label> empty retry <n>` requests, `empty_retry` events and `<module>_empty_retries`. Forks skip the retries (`fork_after_empty_retry`). Contract in `docs/contracts/empty-retry.md`. No fingerprint change.
 - Queue page: the running item, the waiting list and a rebuilt Finished list (grouped by day, filter chips, Replay, Relaunch and Detail on every row; it scrolls with the page and updates in place). "Add to front of queue" sits under Run now and Add to queue.
@@ -54,21 +31,46 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Empty-reply retries: a Settings entry (`empty_retries`, 0 to 5, default 2); the Live monitor shows a retried empty reply as part of its turn with a note, and offers no fork from it unless the replayer can fork there. Row fields `empty_retries` and `<test>_empty_retries` are counts, not scores.
 - Saved system prompts: an edited prompt can be kept under a name with numbered versions (nothing is overwritten; a delete moves the data to `prompts/.trash/`, capped at 50 MB). A Prompts page lists, views, edits as a new version, renames, duplicates, deletes and compares them; the fork editor has Save as and Load saved, also on turns that cannot be forked. Stored in an untracked `prompts/` folder. API: `GET /api/prompts`, `GET /api/prompts/<name>[?version=N]`, `POST /api/control/prompts/{save,rename,duplicate,delete}`, protected like Fork (`docs/contracts/prompts.md`).
 - Forks of a run on a hosted endpoint: the fork editor shows a tick box to confirm each fork; the confirmation names the endpoint host and is refused if the model now points elsewhere (`remote_host` on `POST /api/control/fork`).
-- `docs/code-map.md` and `devtools/areas.json`: where the code is, by area, with line ranges for the large files.
 
 ### Changed
 
+- The live monitor no longer shows a run as live for up to 31 minutes after its benchmark process died mid-call: `run_start` records the run's process id and start time, and once a waiting run is 2 minutes old the dashboard checks that the process is still there (Windows; elsewhere the old rule applies). (#79)
+- The live monitor no longer drops to STALE while a run waits on one long model call, a forced final answer, an HTTP retry or a long tool run (up to 31 minutes); the hero label reads LIVE (waiting on model). A run whose last log line is over 64 KB is still shown. (#64)
+- `--help` lists the `--tests` aliases as they are: `code` leaves out reasonloop, `web` is listed, `all` leaves out juiceshop and reasonloop. (#50)
+- Module uploads: a symlink package path is refused with 409 before path resolution, so an outside target is not treated as a name escape and is not written through.
+- Live monitor: the Duplicate control is now a green RELAUNCH pill (same style as the ENDED tag on the control strip).
+- `--ctx` values that are not integers, and a config file that is not valid JSON, exit with a one-line error instead of a traceback. Config reads close the file; a missing file still loads as `{}` for the self-test flags.
+- A cancelled queue item now says who cancelled it: the error text ends with the action (Queue page cancel, Stop button or dashboard shutdown), the client (`browser` or the User-Agent's first token, plus the address when not local) and, if given, `user` or `agent`; `qctl.py cancel [--by agent|user]` cancels the running item.
+- Result files are written safely: `history.csv` (when a build adds columns) and each run's `.json` and `.md` are written to a temporary file and then swapped in, so a crash mid-write no longer loses or truncates them. A row field that is not a history column now prints one warning instead of being dropped silently.
+- A local request whose connection is reset after llama-server took it (WinError 10054/10053, or closed with no reply) is retried once (a reset can come after minutes of generation; a second reset ends the request), with a `retry` problem that says the connection was reset; a refused connect is still retried up to 3 times in all, and a remote endpoint's reset is still not retried.
+- Dashboard: the run queue is back on its own Queue page (after Launch in the navigation); Launch no longer mounts the queue and Finished panels. Relaunch and Duplicate from the Queue page open Launch with the command filled in.
 - Hosted endpoints: `temperature` is sent only when it is set (`--temp`, or the entry's `sampling` without `--no-profile`), so models that refuse a temperature below 1 need no `drop_fields` entry for it. Without it the row's `temperature` is blank, `run_start` records null and `config_fp` changes for such remote entries (an entry that drops it with `drop_fields` keeps its fingerprint). Local runs are unchanged.
 - Hosted endpoints: the `--allow-remote` confirmation is never re-used. Launch history shows commands without it and "run again" on a hosted run only fills the command with the box unticked; reloaded drafts and relaunches from other pages arrive unticked; duplicating a queued hosted run is refused; editing a waiting item no longer pre-fills the flag and cannot keep it while changing `--models`.
 - Forks are checked as the test of the forked request: a hosted fork of a scan, scanplus or juiceshop request needs ports 8090 and 18080 free, the confirmation notice names that test, only tests the fork player can replay can be forked, and a symlinked recording is never forked.
-- Self-tests: one test lock for the main checkout and all git worktrees (it was one per worktree, so tests overlapped).
 
 ### Fixed
 
+- A fork whose parent ran with the default `empty_retries` (including the oldest recordings with no settings) now runs with the default too, instead of today's settings.json value. (#61, #62)
+- Deleting a module twice within the same second gives each delete its own trash folder instead of nesting the second inside the first. (#51)
 - `juiceshop`: the scoreboard read (preflight and final) is no longer cut off at 28 KB, so Juice Shop 20.5 (a 68 KB `GET /api/Challenges/`) is no longer reported unreachable. The juiceshop fingerprint changes; no earlier juiceshop results exist.
 - Live monitor: a module's done count no longer rises after the module ends (per-finding scores); a re-asked final answer counts as part of its request, not as a turn.
 - Launch page: thinking budget lines are shown only for models named in the command.
 - Dashboard: the test-definitions cache now follows `engine/core.py` and `engine/fingerprints.py`, so it refreshes after an engine edit.
+
+### Development (agents, CI, tests, ledger)
+
+- Build ledger (`devtools/ledger.py`): 21 kind labels fold into 9 canonical kinds, a unit's cost may be left blank when unknown (old 0-token rows count as unknown and are left out of medians; `summary` says how many), and `add` warns when a unit goes past twice its tool-call budget.
+- The size tables in AGENTS.md section 4 and docs/architecture.md are refreshed with every merge by `devtools/docsizes.py --write`, which also adds rows for new 500+ line files. (#76)
+- Docs: the size tables in AGENTS.md section 4 and docs/architecture.md are current, and architecture.md marks migration stages 0 and 4 as done. (#33)
+- CI also runs on every push to develop; AGENTS.md says which green counts before a merge (the PR's latest head, on top of develop) and once per build (develop's own run), and re-runs a failed job once before a fix unit. (#69)
+- Agents use hybrid CI offload: the selector runs locally per unit, PR CI is the gate for the rest, and a red CI run gets a thin fix unit. (#67)
+- Engine self-tests pass on Linux (fake-server reset, fork config paths, bare drive roots in rescan); PR CI runs checkdump on Ubuntu too. (#53)
+- Developing docs and AGENTS.md describe the PR CI offline extras jobs and what they do not replace; developing.md names AGENTS.md as the primary rulebase.
+- CI: PR checks also run offline extras (scores, recorder, stores, tune, runqueue, dashboard syntax/selftest on Windows; portable subset on Ubuntu).
+- Self-tests: stable `chk` ids and `patched()` in `engine_{rescan,recorder,lenient,forkplay}` (H12p); check counts unchanged.
+- Engine split: `bench_fit.py` is now the entry script and the harness code lives in `engine/` (`state`, `server`, `fingerprints`, `results`, `request`, `core`, `runner`, `cli`). The harness self-tests moved to `tests/engine_*.py`, each runnable alone. Structure only: command lines, results, scores and test fingerprints are unchanged. `docs/refactor-review.md` has the code quality review.
+- `docs/code-map.md` and `devtools/areas.json`: where the code is, by area, with line ranges for the large files.
+- Self-tests: one test lock for the main checkout and all git worktrees (it was one per worktree, so tests overlapped).
 - Browser tests: free debug port per run, an un-hidden page, waits on conditions and a summary that always prints; the Live monitor test no longer uses a server it has shut down.
 
 ## 0.6.0 - 2026-12-01
