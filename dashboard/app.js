@@ -128,7 +128,7 @@
   function modLabel(m) { return S.modules[m] || m; }
   function modOrder(m) { const i = S.order.indexOf(m); return i < 0 ? (m === 'system' ? 50 : m === 'run' ? 60 : 70) : i; }
   function suiteTag(r) { return r && r.suite && r.suite !== 'baseline' ? r.suite + (r.suite_v ? ' ' + r.suite_v : '') + (r.suite_dev ? ' dev' : '') : ''; }
-  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + suiteTag(r) : ''); }
+  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : ''); }
   function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : '') + (suiteTag(r) ? ' \u00b7 ' + suiteTag(r) : ''); }
   function cfgLabelKey(k) { const p = k.split('|'), su = p.slice(2).find((x) => x.indexOf('s:') === 0), fp = p.slice(2).find((x) => x.indexOf('s:') !== 0); return p[0] + ' @ ' + p[1] + (fp ? ' [' + fp.slice(0, 7) + ']' : '') + (su ? ' \u00b7 ' + su.slice(2) : ''); }
   function fmtTime(ts) { return (ts || '').replace('T', ' '); }

@@ -47,7 +47,7 @@
   }
   const f1Col = (m) => ({ id: 'm_' + m, key: m + ' f1', label: m + ' F1', tip: 'F1 (0 to 1) of the ' + m + ' code-review test.', num: 1, sort: (r) => num(r, m + '_f1'),
     cell: (r) => (num(r, m + '_f1') === undefined ? dash() : sc(num(r, m + '_f1'), num(r, m + '_f1').toFixed(2))) });
-  const mk = (id, key, label, tip, o, rest) => Object.assign({ id, key, label, tip, num: 1, sort: (r) => ratioSort(o(r)), cell: (r) => pairCell(o(r)) }, rest || {});
+  const mk = (id, key, label, tip, o, rest) => Object.assign({ id, key, label, tip, num: 1, rat: (r) => { const p = pctOf(o(r)); return p === null ? undefined : p; }, sort: (r) => ratioSort(o(r)), cell: (r) => pairCell(o(r)) }, rest || {});
   const cTools = mk('tools', 'tools /10', 'Tools', 'Tool-calling tasks right, out of 10.', (r) => outOf(r, 'tools_ok', 'tools_total', 10), { sort: (r) => num(r, 'tools_ok') });
   const cAgent = { id: 'agent', key: 'agent /4', label: 'Agent', tip: 'Score out of 4 for the multi-step agent investigation.', num: 1, sort: (r) => num(r, 'agent_score'), cell: (r) => (num(r, 'agent_score') === undefined ? dash() : sc(num(r, 'agent_score'), num(r, 'agent_score') + '/4')) };
   const cHard = { id: 'hard', key: 'hard /10', label: 'Hard', tip: 'Score out of 10 for the hard incident-analysis test.', num: 1, sort: (r) => num(r, 'hard_score'), cell: (r) => (num(r, 'hard_score') === undefined ? dash() : sc(num(r, 'hard_score'), num(r, 'hard_score') + '/10')) };
@@ -71,6 +71,8 @@
       (r) => { const s = scanOf(r); return s ? sc(s.best.x, pairText(s.best), s.all.map((p) => p[0] + ' ' + pairText(p[1])).join(', ')) : dash(); }),
       members: [cScanWeb, cScanPlus, cJuice] },
   ];
+  GROUPS[0].sum.rat = (r) => { const a = agenticOf(r); return a ? a.mean : undefined; };
+  GROUPS[2].sum.rat = (r) => { const s = scanOf(r); return s && s.best.y ? s.best.x / s.best.y : undefined; };
   GROUPS.forEach((g) => g.members.forEach((m) => { m.group = g.id; m.mem = 1; }));
   const C_SEL = { id: 'sel', key: 'select', label: '', tip: 'Tick runs to compare or delete.', fixed: 1, cell: (r) => { const on = S.sel.includes(r.id);
     return h('input', { type: 'checkbox', checked: on, 'aria-label': 'select run ' + r.id, on: { change: (e) => {
@@ -103,12 +105,19 @@
   let suiteF = '';
   const isBase = (r) => !B.suiteTag(r);
   const baseBy = (() => { let rows = null, m = null; return () => { if (rows !== S.rows) { rows = S.rows; m = new Map(); for (const r of S.rows) if (isBase(r) && r.status === 'ok') { const k = r.model + '|' + r.ctx, a = m.get(k); if (!a) m.set(k, [r]); else a.push(r); } for (const a of m.values()) a.sort((x, y) => String(y.ts || '').localeCompare(String(x.ts || ''))); } return m; }; })();
+  const suiteEff = () => (suiteF === '-' || S.rows.some((r) => B.suiteTag(r) === suiteF) ? suiteF : '');   // a tag no row has any more counts as all
   function suiteDelta(r, col) {
-    if (isBase(r) || !col.sort) return null;
-    const v = col.sort(r); if (typeof v !== 'number') return null;
+    const val = col.rat || col.sort;   // rat: the ratio behind an x/y or percent cell, undefined when the total is 0 or missing; its delta is in pp
+    if (isBase(r) || !val) return null;
+    const v = val(r); if (typeof v !== 'number' || !isFinite(v)) return null;
     const a = baseBy().get(r.model + '|' + r.ctx); if (!a) return null;
-    let b; for (const x of a) { const bv = col.sort(x); if (typeof bv === 'number') { b = bv; break; } }
+    let b; for (const x of a) { const bv = val(x); if (typeof bv === 'number' && isFinite(bv)) { b = bv; break; } }
     if (b === undefined) return null;
+    if (col.rat) {
+      const pp = Math.round((v - b) * 100);
+      if (pp === 0) return h('span', { class: 'k-dim', title: 'same as the latest baseline run' }, ' =');
+      return h('small', { class: pp > 0 ? 'k-ok' : 'k-fail', title: 'change in percentage points against the latest baseline run of this model and ctx' }, ' ' + (pp > 0 ? '+' : '-') + Math.abs(pp) + 'pp');
+    }
     const d = v - b, ad = Math.abs(d), digits = col.id === 'total' || col.id === 'gen' || col.id === 'prefill' ? 1 : ad < 1 ? 2 : 1;
     if (Math.round(ad * Math.pow(10, digits)) === 0) return h('span', { class: 'k-dim', title: 'same as the latest baseline run' }, ' =');
     return h('small', { class: d > 0 ? 'k-ok' : 'k-fail', title: 'change against the latest baseline run of this model and ctx' }, ' ' + (d > 0 ? '+' : '-') + ad.toFixed(digits));
@@ -119,7 +128,7 @@
   function suiteChips() {
     const tags = [...new Set(S.rows.map(B.suiteTag).filter(Boolean))].sort();
     if (!tags.length) return null;
-    return filterChips([['', 'all suites']].concat(tags.map((t) => [t, t])), suiteF, (k) => { suiteF = k; update(); });
+    return filterChips([['', 'all suites'], ['-', 'baseline']].concat(tags.map((t) => [t, t])), suiteEff(), (k) => { suiteF = k; update(); });
   }
   const LAYOUT = [C_SEL, C_STATUS, C_TS, C_MODEL, SUITE_COL, C_CTX, C_TOTAL, C_GEN, GROUPS[0], GROUPS[1], GROUPS[2], C_PREFILL, C_RLOOP, C_TIME, C_ACTS];
   const COLS = LAYOUT.flatMap((x) => (x.members ? [x.sum].concat(x.members) : [x]));
@@ -157,7 +166,7 @@
       if (f.model && r.model !== f.model) return false;
       if (f.ctx && String(r.ctx) !== f.ctx) return false;
       if (f.mod && !modsOf(r).includes(f.mod)) return false;
-      if (suiteF && B.suiteTag(r) !== suiteF) return false;
+      const sf = suiteEff(); if (sf === '-' ? !isBase(r) : sf && B.suiteTag(r) !== sf) return false;
       const d = (r.ts || '').slice(0, 10);
       if (f.from && d < f.from) return false;
       if (f.to && d > f.to) return false;
