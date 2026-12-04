@@ -3656,7 +3656,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                 cases = []
                 if kind in ("m", "c"):
                     mod = rest.split(":")[0]
-                    cases = [{"id": c["id"], "label": c["label"]} for c in results.config_cases([r for r in rows if r["status"] == "ok" and mod in (r.get("modules") or [])][:60], index, mod)["cases"]]
+                    cases = [{"id": c["id"], "label": c["label"]} for c in results.config_cases([r for r in lrows if r["status"] == "ok" and mod in (r.get("modules") or [])][:60], index, mod)["cases"]]
                 lb.update({"cases": cases, "runs": len(rows), "failed": sum(1 for r in rows if r["status"] != "ok"), "scoring": scores.public_config(cfg, err), "modules": MODULE_LABELS})
                 return self._json(lb, 200, head)
             if path in ("/api/scores", "/api/cases"):
