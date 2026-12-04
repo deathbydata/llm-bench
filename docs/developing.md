@@ -8,7 +8,7 @@ Branches: `main` is released, `develop` is integration, `unit/<name>` (or `curso
 
 ## CI on pull requests
 
-Every PR into `develop`, and every push to `develop`, runs `.github/workflows/pr-checks.yml` on GitHub runners. A newer push to a PR cancels its older run. `develop` requires all three jobs green, on a branch up to date with `develop`, before a PR merges. Three jobs in parallel:
+Every PR into `develop`, and every push to `develop`, runs `.github/workflows/pr-checks.yml` on GitHub runners. A newer push to a PR cancels its older run. Branch protection on `develop` is planned to require all three jobs green and up to date; until it is on, the merger checks green CI on the PR's latest head by hand (rule 6.2 in AGENTS.md). Three jobs in parallel:
 
 | Job | Runner | Runs |
 |---|---|---|
