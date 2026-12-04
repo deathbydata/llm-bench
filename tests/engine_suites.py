@@ -424,6 +424,7 @@ def selftest_suites_packs():
         _pack(d, "badv_v1.py", head("badv", "1.x") + "TEXT = {}\n")
         _pack(d, "ng_v1.py", head("ng") + 'GUARD = {"hard": "H."}\nTEXT = {}\n')
         _pack(d, "spg_v1.py", head("spg") + 'TEXT = {"scanplus": {"scanplus_test.GUARD": " SP."}}\n')
+        _pack(d, "jh_v1.py", head("jh") + 'TEXT = {"juiceshop": {"juiceshop_test.USER": "up to {n} ... at {half}"}}\n')
         with _engine.patched(suites, HERE=d):
             g11, g2 = suites.load("gd:1.1"), suites.load("gs:2")
             chk("suites.guard.dict", g11.guard == {"hard": "H-GUARD.", "scan": "S2."}
@@ -452,6 +453,9 @@ def selftest_suites_packs():
                 and _setup(["--suite", "ng:1"], ["scan"]) == ("ng:1", False, False)
                 and _setup(["--suite", "spg:1", "--guard"], ["scanplus"]) == ("spg:1", True, True),
                 "--guard is refused when the pack has no guard sentence for any module the run runs")
+            jh = suites.effective(suites.load("jh:1"), "juiceshop", turns=8, guard=False)["text"] if not err("jh:1") else err("jh:1")
+            chk("suites.half.juiceshop", jh == {"juiceshop_test.USER": "up to 8 ... at 4"},
+                f"juiceshop has a turn cap (--juice-turns): {{half}} is accepted and filled there: {jh!r}")
     finally:
         shutil.rmtree(d, ignore_errors=True)
     return fails

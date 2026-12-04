@@ -49,6 +49,7 @@ SYSTEM_NAME = {"hard": "scenario_hard.system_prompt", "agent": "engine.core.AGEN
 GUARD_MODULES = tuple(SYSTEM_NAME) + ("scanplus",)
 # The turn-cap settings (the module's max_turns); juiceshop keeps --juice-turns.
 TURNS = {"hard": "hard_turns", "agent": "agent_turns", "scan": "scan_turns", "scanplus": "scanplus_turns"}
+CAPPED = tuple(TURNS) + ("juiceshop",)      # the modules with a turn cap ({half} is filled there; juiceshop's is --juice-turns)
 RUN_SETTINGS = ("final_reask", "continue", "continue_max", "empty_retries")     # run-wide: applied by engine/cli.py, engine/runner.py
 SETTINGS_ALLOWED = ("guard",) + tuple(TURNS.values()) + RUN_SETTINGS
 # Placeholders the frozen harness formats (str.format) in a name: a pack text must format with them.
@@ -144,7 +145,7 @@ def _check(mod, spec, path):
                 raise ValueError(f"{rel}: {module} names {n!r}, which a suite cannot replace (allowed: {', '.join(ALLOWED[module])})")
             if not isinstance(v, str):
                 raise ValueError(f"{rel}: {module} {n} must be text")
-            if "{half}" in v and module not in TURNS:
+            if "{half}" in v and module not in CAPPED:
                 raise ValueError(f"{rel}: {module} {n} uses {{half}}, but {module} has no turn cap")
             if "{n}" in v and "n" not in FORMATS.get(n, ()) and not (module in N_FILLED and n not in FORMATS):
                 takes = ", ".join(sorted(k for k, ks in FORMATS.items() if "n" in ks))
