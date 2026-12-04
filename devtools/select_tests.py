@@ -364,6 +364,9 @@ def split_known(out, prefixes):
     """Return (n_known, unknown_lines) over the output's `FAIL ` lines."""
     n, unknown = 0, []
     for l in out.splitlines():
+        if l.startswith("Traceback "):
+            unknown.append(l)  # a crash: later checks never ran
+            continue
         if not l.startswith("FAIL "):
             continue
         if any(l[5:].startswith(p) for p in prefixes):
@@ -531,6 +534,8 @@ def selftest():
     n, u = split_known("FAIL alpha 1\nFAIL gamma 2\n", kp)
     check("known one unknown", n == 1 and u == ["FAIL gamma 2"])
     check("known none", split_known("boom\n", kp) == (0, []))
+    n, u = split_known("FAIL alpha 1\nTraceback (most recent call last):\n", kp)
+    check("known then crash is unknown", n == 1 and len(u) == 1)
     with tempfile.TemporaryDirectory() as kd:
         kf = os.path.join(kd, "k.json")
         open(kf, "w", encoding="utf-8").write(json.dumps({"linux": {"t": ["a"]}, "win32": {"t": ["z"]}}))
