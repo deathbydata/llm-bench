@@ -278,3 +278,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,ci-docs-skip-recheck,check,opus,29633,2,ok,re-check of fix: clear go
 2026-12-04,ci,live-crash-pid,core,opus,120864,29,ok,PR #79 pid in run_start; live_list checks a waiting run's process
 2026-12-04,ci,live-crash-pid-check,check,opus,115916,23,ok,full check: clear go; 2 breaks caught
+2026-12-04,ci,ledger-kinds,build,sonnet,90607,5,ok,"kind aliases, blank cost, past-2x line"
+2026-12-04,ci,ledger-kinds-check,check,opus,35917,4,ok,"diff-check: required args, summary unknowns, 2 stray labels"
+2026-12-04,ci,ledger-kinds-recheck,check,opus,32117,4,ok,re-check: clear go; 0-median note fixed by merger
+2026-12-04,ci,ledger-kinds-fix,fix,main,,,ok,merger fixed check findings directly
