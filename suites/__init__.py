@@ -186,6 +186,10 @@ def _check(mod, spec, path):
                 raise ValueError(f"{rel}: GUARD {m} must be text")
     elif guard is not None and not isinstance(guard, str):
         raise ValueError(f"{rel}: GUARD must be text, or a dict {{module: text}}")
+    for m, v in (guard.items() if isinstance(guard, dict) else [("", guard)] if guard else []):
+        if "{" in v or "}" in v:        # added after the placeholders are filled: a brace would reach the model or break a format
+            raise ValueError(f"{rel}: GUARD{' ' + m if m else ''} has a brace: a guard sentence takes no placeholders "
+                             f"(it is added after they are filled), so write it without {{ or }}")
     base = getattr(mod, "BASE", None)
     if base is not None and not (isinstance(base, str) and _SPEC.match(base)):
         raise ValueError(f"{rel}: BASE must be 'name:version', got {base!r}")
