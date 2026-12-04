@@ -52,6 +52,7 @@
     function applyTranslation(t) {
       let args = t.args;
       if (skipBox.checked) args = setRerun(args, true);
+      if (suiteSel && suiteSel !== 'baseline') args = suiteArgs(args, suiteSel);      // typing a request keeps the chosen pack
       cmd.value = toCmd(args);
       understood.replaceChildren(...t.understood.map((u) => h('span', { class: 'tag' }, u)));
       ignored.textContent = t.ignored.length ? 'ignored words: ' + t.ignored.join(' ') : '';
@@ -216,15 +217,16 @@
       msg.textContent = '';
       const picked = multiPicked(), list = picked.length ? picked : [suiteSel];
       if (!list[0]) { msg.textContent = suiteNeed; return; }
-      let r = null;
+      let r = null; const done = [];
       for (const v of (front ? [...list].reverse() : list)) {      // one entry per suite, in order (front: reversed so the first lands first)
         const body = { args: suiteArgs(cmdArgs(cmd.value), v), front: !!front, added_by: 'user' };
         if (box.value.trim()) body.note = box.value.trim();
         r = await api('/api/control/queue/add', body);
-        if (!r.ok) { msg.textContent = (list.length > 1 ? v + ': ' : '') + (r.j.error || 'HTTP ' + r.status); return; }
+        if (!r.ok) { msg.textContent = (done.length ? 'Added: ' + done.join(', ') + '. ' : '') + (list.length > 1 ? 'Failed at ' + v + ': ' : '') + (r.j.error || 'HTTP ' + r.status); return; }
+        done.push(v);
       }
       const w = (r.j.items || []).filter((i) => i.state === 'waiting'), n = front ? 1 : w.length;
-      msg.replaceChildren('Added to queue (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'show queue'));
+      msg.replaceChildren('Added to queue: ' + done.join(', ') + ' (position ' + n + ') ', h('button', { class: 'link', type: 'button', on: { click: () => go('queue') } }, 'show queue'));
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
     frontBtn.addEventListener('click', () => addToQueue(true));
@@ -233,7 +235,7 @@
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
 
     function loadRow(r, again) {      // a hosted-endpoint run is never run again on its old consent: it is loaded, and the box is ticked anew
-      box.value = r.text; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus();
+      box.value = r.text; suiteSel = ''; cmd.value = r.line; skipBox.checked = r.args.join(' ').includes('--rerun never'); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); box.focus();
       if (again) msg.textContent = 'This run sent its prompts to a hosted endpoint: review the command and tick the confirmation to run it again.';
     }
     function paintHistory() {
@@ -290,7 +292,7 @@
     cmd.value = noConsent(cmd.value);      // a saved draft or a hand-off never brings the hosted-endpoint consent: tick it again
     let fromId = S.tab === 'launch' ? S.rerun : '';      // #tab=launch&rerun=<run id>: fill the command that repeats that run
     function setFrom(label) {
-      fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
+      fromNote.replaceChildren(...(label ? ['filled from ' + label + ' ', h('button', { class: 'link', type: 'button', on: { click: () => { suiteSel = ''; cmd.value = ''; box.value = ''; setFrom(''); understood.replaceChildren(); ignored.textContent = ''; notes.textContent = ''; refreshButtons(); } } }, 'clear')] : []));
       fromNote.hidden = !label;
     }
     setFrom('');
@@ -300,7 +302,7 @@
       const r = B.S.rows.find((x) => x.id === fromId), id = fromId; fromId = '';
       if (!r) { msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
-      box.value = ''; skipBox.checked = false; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
+      box.value = ''; skipBox.checked = false; suiteSel = ''; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
       setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
       B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
