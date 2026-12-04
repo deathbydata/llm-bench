@@ -45,18 +45,20 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 7,500 (section ranges in `docs/code-map.md`) |
-| `engine/request.py` | 1,990 |
-| `runqueue.py` | 1,940 |
-| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 720 / 520 |
+| `dashboard.py` | 7,860 (section ranges in `docs/code-map.md`) |
+| `engine/request.py` | 2,170 |
+| `runqueue.py` | 1,990 |
+| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 750 / 620 |
 | `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,570 / 820 / 720 |
 | `scanplus_test.py`, `scanplus_target.py` | 1,310 / 780 |
 | `scenario_hard.py` | 1,170 |
 | `scores.py`, `viz.py` | 900 / 800 |
 | `prompts_store.py`, `juiceshop_test.py`, `scan_test.py` | 970 / 650 / 590 |
-| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runcontrol.py`, `tests/engine_runedit.py` | 730 / 570 / 510 / 500 |
-| `tune.py` | 460 |
-| `dashboard/pages/live.js`, `dashboard/pages/configedit.js` | 910 / 420 (very long lines) |
+| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,290 / 840 / 770 / 710 / 680 / 540 / 520 |
+| `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 530 / 1,020 |
+| `tune.py` | 450 |
+| `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 750 (very long lines) |
+| `dashboard/pages/configedit.js` | 420 (very long lines) |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have few lines but very long ones: a 200-line page can be 20,000 characters. Grep for the function you need and read a narrow range.
 
