@@ -130,7 +130,7 @@ def main():
     # picker
     click_text("Columns"); pause()
     npick = ev("document.querySelectorAll('.k-pop input[type=checkbox]').length")
-    ok(npick == 21, f"picker lists every column ({npick})")
+    ok(npick == 22, f"picker lists every column ({npick})")
     click_js('.k-pop input[name="pick-ctx"]'); pause()
     ok("Ctx" not in heads() and ev("!!document.querySelector('.k-pop-back')"), "unticking Ctx hides the column")
     goto(RT, LOADED)

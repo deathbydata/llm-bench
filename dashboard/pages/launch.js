@@ -230,7 +230,7 @@
     }
     queueBtn.addEventListener('click', () => addToQueue(false));
     frontBtn.addEventListener('click', () => addToQueue(true));
-    run.addEventListener('click', () => launch(cmdArgs(cmd.value), box.value.trim() || null));
+    run.addEventListener('click', () => { if (!suiteSel) { msg.textContent = suiteNeed; return; } launch(cmdArgs(cmd.value), box.value.trim() || null); });
     stop.addEventListener('click', async () => { const r = await api('/api/control/stop', {}); msg.textContent = r.j.message || r.j.error || ''; });
     filter.addEventListener('input', () => { sig = ''; paintHistory(); });
 

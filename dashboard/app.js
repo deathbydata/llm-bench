@@ -21,7 +21,7 @@
       if (v === undefined || v === null || v === false) continue;
       if (key === 'text') n.textContent = String(v);
       else if (key === 'on') { for (const ev in v) n.addEventListener(ev, v[ev]); }
-      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') n[key] = v;
+      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open' || key === 'multiple') n[key] = v;
       else if (SAFE_ATTRS.has(key)) n.setAttribute(key, String(v));
       else if (key === 'href' && String(v).startsWith('#')) n.setAttribute(key, String(v)); // in-page links only
       else throw new Error('attribute not allowed: ' + key);
@@ -665,6 +665,7 @@
       else if (!models) notes.push('--no-profile not derived');
       for (const [k, , flag] of SAMPLING) if (typeof r[k] === 'number' && !(k === 'temperature' && r[k] === 0)) a.push(flag, String(r[k]));
     }
+    if (r.suite && r.suite !== 'baseline') { a.push('--suite', r.suite + ':' + r.suite_v); if (r.guard === true) a.push('--guard'); }
     if (r.hard_guard === true && mods.includes('hard')) a.push('--hard-guard');
     if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
     if (r.force_json === true) a.push('--force-json');
