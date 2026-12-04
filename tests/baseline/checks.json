@@ -562,8 +562,28 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_suites.py:selftest_suites_fork_nosettings": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_suites.py:selftest_suites_fp": {
     "checks": 4,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_fp_timing": {
+    "checks": 2,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_guard_sent": {
+    "checks": 5,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_history": {
+    "checks": 2,
     "failed": 0,
     "runs": 1
    },
@@ -574,6 +594,16 @@
    },
    "engine_suites.py:selftest_suites_markers": {
     "checks": 13,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_packs": {
+    "checks": 10,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_suites.py:selftest_suites_run_settings": {
+    "checks": 7,
     "failed": 0,
     "runs": 1
    },
@@ -624,7 +654,7 @@
    91,
    157
   ],
-  "total_checks": 7095,
+  "total_checks": 7123,
   "total_failed": 0
  },
  "--selftest-hard": {

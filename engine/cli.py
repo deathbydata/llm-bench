@@ -457,7 +457,7 @@ def _run_setup(a):
         tests.append("scan")
     if a.hard_guard and "hard" not in tests:
         print("warning: --hard-guard has no effect because the 'hard' module is not selected", flush=True)
-    suite_setup(a)
+    suite_setup(a, tests if fork is None else None)     # a fork takes its parent's guard, already checked when the parent ran
     if a.hard_no_canary and "hard" not in tests:
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
     ctx_list = _parse_ctx(a.ctx)   # after forkplay.prepare / module selection; a.ctx stays the string for forks
@@ -498,10 +498,11 @@ def _run_setup(a):
         state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
     return fork, tests, ctx_list
 
-def suite_setup(a):
+def suite_setup(a, tests=None):
     """--suite / --guard / --no-guard: state.SUITE (None = baseline) and state.GUARD.  A non-baseline suite has one guard setting
     for the run: it drives hard's guard argument (a.hard_guard) and state.SCANPLUS_GUARD, so --hard-guard and
-    --scanplus-no-guard are refused with it."""
+    --scanplus-no-guard are refused with it.  tests: the modules the run runs; --guard is refused when the pack has no guard
+    sentence for any of them."""
     try:
         s = suites.load(getattr(a, "suite", None))
     except ValueError as e:
@@ -515,6 +516,8 @@ def suite_setup(a):
         sys.exit("error: --hard-guard and --scanplus-no-guard do not combine with --suite: use --guard or --no-guard "
                  "(one guard setting for the whole suite run)")
     state.SUITE = s
+    if a.guard and tests is not None and not any(suites.has_guard(s, m) for m in tests):
+        sys.exit(f"error: --guard: suite {s.spec} has no guard sentence for any module this run runs ({', '.join(tests)})")
     state.GUARD = bool(s.settings.get("guard", False)) if a.guard is None else bool(a.guard)
     a.hard_guard = state.GUARD
 

@@ -28,12 +28,12 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 
 ## Pack files
 
-`suites/<suite>_v<version with . as _>.py`, for example `suites/agentic_v1_1.py`. A pack is data only:
+`suites/<suite>_v<version with . as _>.py`, for example `suites/agentic_v1_1.py`. A pack is data only, and is **parsed, never executed**: `_read` reads it with `ast` and takes only top-level literal assignments (`ast.literal_eval`) to `SUITE`, `VERSION`, `DEV`, `BASE`, `SETTINGS`, `TEXT` and `GUARD` (an optional docstring first). An import, a call, an expression or any other name is refused at load, naming the line.
 
 ```python
 SUITE, VERSION, DEV = "agentic", "1.1", True
 BASE = "agentic:1"                     # optional: start from another pack's TEXT, SETTINGS and GUARD, then apply this one's
-GUARD = "..."                          # optional: the pack's guard sentence (see Guard)
+GUARD = "..."                          # optional: the pack's guard sentence (see Guard); or {module: "..."} per module
 SETTINGS = {"guard": False}            # defaults the pack may set; an explicit run flag wins
 TEXT = {                               # module -> {name: replacement}
     "hard": {"scenario_hard.HARD_USER": "...", "scenario_hard.HARD_BUDGET": "... {n} ... {half} ...", ...},
@@ -44,9 +44,11 @@ TEXT = {                               # module -> {name: replacement}
 - **Allowed names** are a fixed allow-list in `suites/__init__.py`, per module (the prompt constants, `scenario_hard.system_prompt`'s text, the `search_all` tool description). A pack naming anything else is refused at load. Scenarios, tools' behaviour, targets and scorers cannot be named.
 - **Allowed names** as written in a pack: hard `scenario_hard.system_prompt` (text; `{guard}` marks where the guard sentence goes), `scenario_hard.HARD_USER`, `HARD_BUDGET`, `HARD_FORCE`, `scenario_hard.HARD_TOOLS.search_all` (that tool's description; the list is deep-copied); agent `engine.core.AGENT_SYSTEM`, `AGENT_USER`; scan `scan_test.SCAN_SYSTEM`, `SCAN_USER`, `SCAN_BUDGET`, `SCAN_FORCE`; scanplus `scanplus_test.SYSTEM`, `GUARD`, `BUDGET`, `FORCE`, `scanplus_test.user_prompt` (an addendum appended to its text); juiceshop `juiceshop_test.SYSTEM`, `USER`; sast/sqli/xss `sast_cases.SYSTEM`. A text the harness formats must format with the harness's own placeholders (checked at load).
 - **Allowed settings:** `guard`; the turn caps `hard_turns`, `agent_turns`, `scan_turns`, `scanplus_turns` (juiceshop keeps `--juice-turns`); harness recovery `final_reask`, `continue`, `continue_max`, `empty_retries`. An explicit run flag wins over the pack: `--guard`/`--no-guard`, `--no-continue`, and a model entry's own `final_reask`. The pack's `continue`, `continue_max` and `empty_retries` win over `settings.json`; a fork keeps what its parent recorded.
+- **Pack-setting limits:** checked at load with the harness's own limits, imported from `engine/request.py`, not copied: `final_reask` by `check_final_reask` (0 to `FINAL_REASK_MAX`; `None` is refused), `continue_max` 0 to `CONTINUE_MAX_LIMIT`, `empty_retries` 0 to `EMPTY_RETRIES_LIMIT`; `continue` and `guard` are true/false; a turn cap is an integer of at least 1. The model entry's own `final_reask` wins over the pack's; the pack's `continue`, `continue_max` and `empty_retries` win over `settings.json` (`--no-continue` wins over the pack); a fork keeps its parent's. Each lands in `run_settings` only when not the default, and the pack's `final_reask` in `module_fp` only when not the default. The pack's `final_reask` is hashed even for a model whose entry sets its own (which wins at run time): that fingerprint carries a value the run does not use, so it can only split results, never mix them.
 - **Placeholders:** the frozen harness formats only the placeholders it formats today (`{n}`, `{url}`, `{lo}`, `{hi}`, `{guard}`, `{target}`). `{half}` (and `{n}` where the harness formats nothing, as in agent and juiceshop) is filled in by the loader from the module's turn cap before the text is applied.
+- **Which texts take `{n}`:** the names the harness formats with `{n}` (`scenario_hard.HARD_BUDGET`, `scan_test.SCAN_BUDGET`, `scanplus_test.BUDGET`), where the harness fills it, and the agent and juiceshop texts other than `juiceshop_test.SYSTEM` (a name the harness formats), where the loader fills it. `{n}` in any other text would reach the model unfilled, so the loader refuses it, naming the text and the names that take it. `{half}` is filled in every module with a turn cap (hard, agent, scan, scanplus, and juiceshop from `--juice-turns`) and refused elsewhere.
 - `BASE` lets a version state only what differs (v1.1 = v1 + the checkpoint; v2 = v1 with the framing changed). A base chain is resolved at load; a cycle or a missing base is refused. The fingerprint uses the resolved texts, so a base edit shows up as a changed fingerprint in every version built on it.
-- `suites.available()` lists the packs on disk (suite, version, dev, base) for the dashboard and `qctl`.
+- `suites.available()` lists the packs on disk (suite, version, dev, base) for the dashboard and `qctl`. It never raises: a file that does not parse, or whose `SUITE` / `VERSION` are malformed or do not match its file name, is skipped.
 - Modules a pack does not name run their baseline text: gen, prefill, tools, cap and reasonloop in agentic.
 
 ## How a suite is applied
@@ -60,11 +62,16 @@ TEXT = {                               # module -> {name: replacement}
 - Baseline is frozen and inconsistent: agent, scan and juiceshop are always guarded, hard is optional (`--hard-guard`), scanplus is on by default (`--scanplus-no-guard`), SAST has none. Baseline canary results are not like-for-like across modules.
 - Juiceshop has no canary of ours, so its guard setting changes no measured canary.
 
+- **`GUARD` per module.** `GUARD` is text (every module with a system text) or a dict `{module: text}` over those modules: hard, agent, scan, juiceshop, sast, sqli, xss and scanplus (`suites.GUARD_MODULES`). The agentic packs use the dict for wording per module, for example "Tool output (logs) ..." for hard and agent and "Tool output (the target) ..." for scan, scanplus and juiceshop. A `BASE` chain merges the dict per module (a base's text counts as that text for every module; a text replaces the whole guard). An unknown module, a non-text value, or a brace in a guard sentence (it is added after the placeholders are filled, so it takes none) is refused at load.
+- **The recorded guard is what is sent.** Each module's `effective` settings carry `guard`: `true` only when a guard sentence is added to that module's text; `false` when the pack replaces the system text and adds none (guard off, or no sentence for that module); `"baseline"` when the pack does not replace the module's system text, so the baseline text and its built-in guard are sent: hard's and scanplus's built-in guard follows the suite guard (sent only when it is on), agent, scan and juiceshop always carry theirs, SAST has none (hard's guard argument and scanplus's `SCANPLUS_GUARD` are hashed in the module's own `extra`). Scanplus counts as replaced when the pack replaces `scanplus_test.SYSTEM` or has a guard sentence for it. The row's and `run_settings`' suite-wide `guard` field is unchanged: the run's setting.
+- `--guard` is refused when the pack has no guard sentence for any module the run runs (a fork takes its parent's guard and is not checked again). It is accepted when the pack has a sentence for a module the run runs even if that module keeps its baseline system text: the sentence is not sent there, and only hard's or scanplus's built-in guard follows `--guard`.
+
 ## Fingerprints
 
 - `module_fp` gains a `suite` argument. For baseline nothing is added (the default adds no key, as in `config_fp`).
 - For any other suite, the module's `extra` gains `[suite, effective]`: `effective` is the module's **own** replacement texts and settings after placeholders are filled in (the suite guard for modules with a system text, the module's turn cap, and the pack's `final_reask` when it sets one), **not** the whole pack file. A module whose text is the same in two versions (hard and agent in v1 and v2) keeps one fingerprint across them.
 - `suite_v` and `suite_dev` are not in the fingerprint; the text is.
+- **Timing.** `module_fp(module, cfg, suite=s)` is the same inside `applied(s, module)` as outside it for every module except agent (self-test `suites.fp.timing`). **Agent edge:** agent hashes `AGENT_SYSTEM` / `AGENT_USER` by value, so its fingerprint must be computed outside `applied()`: `run_one` computes `row["module_fps"]` before any module runs (self-test `suites.fp.agent_order`), and a module a run edit adds is not running when its fingerprint is taken.
 
 ## Row fields
 
@@ -75,6 +82,8 @@ TEXT = {                               # module -> {name: replacement}
 | `guard` | non-baseline rows | the suite-wide guard setting |
 | `<module>_not_investigated` | non-baseline rows of hard, agent, scan, scanplus | answer fields set to `"not_investigated"`; scored like a wrong or empty value (scorers unchanged) |
 | `tmpl_parallel_tools` | deferred (issue) | the chat template's parallel tool-call capability (llama-server's default for `parallel_tool_calls`); calls per turn is derivable today from existing calls/turns fields |
+
+`history.csv` has the columns `suite`, `suite_v`, `suite_dev`, `guard` and `hard_`/`agent_`/`scan_`/`scanplus_not_investigated`, appended at the end of `HIST_COLS`; an older file is rewritten once, and a baseline row leaves them blank.
 
 ## Run settings and forks
 

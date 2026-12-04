@@ -292,3 +292,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-core,core,opus,253000,72,ok,"PR 100; 72 calls vs brief ~50 (1,000 lines, 12 files)"
 2026-12-04,suites,suites-core-check,check,opus,164063,43,ok,"full check, 2 breaks caught (b3 only by fpdump): go with 6 should-fixes -> fix unit"
 2026-12-04,process,findings-in-pr,docs,main,,4,ok,"PR 102: fix PR-check faults in the PR; integrator, no agent"
+2026-12-04,suites,suites-fixes,core,opus,190717,47,ok,PR 103 (#101 findings from the #100 check)
+2026-12-04,suites,suites-fixes-check,check,opus,199631,59,ok,"full check: no-go on 1 blocker + 3 should-fix; checker fixed 4 faults + test gaps in the PR (~24 of 59 calls), integrator read the fix diff"
