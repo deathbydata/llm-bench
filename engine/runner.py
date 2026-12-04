@@ -22,6 +22,7 @@ import cap_test
 import juiceshop_test
 import recorder
 import reasonloop_test
+import runqueue
 import sast_cases
 import scan_test
 import scanplus_test
@@ -289,7 +290,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
         state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=temp, seed=state.SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
-                      settings=run_settings(guard, rep),
+                      settings=run_settings(guard, rep), pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
     try:

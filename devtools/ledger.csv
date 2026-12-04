@@ -276,3 +276,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,ci-docs-skip,build,main,0,10,ok,CI: docs-only PRs skip Windows jobs; direct edit by integrator
 2026-12-04,ci,ci-docs-skip-check,check,opus,35100,8,ok,diff-check: failed changes job skipped required jobs; renames; README guard
 2026-12-04,ci,ci-docs-skip-recheck,check,opus,29633,2,ok,re-check of fix: clear go
+2026-12-04,ci,live-crash-pid,core,opus,120864,29,ok,PR #79 pid in run_start; live_list checks a waiting run's process
+2026-12-04,ci,live-crash-pid-check,check,opus,115916,23,ok,full check: clear go; 2 breaks caught

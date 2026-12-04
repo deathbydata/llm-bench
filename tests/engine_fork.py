@@ -83,7 +83,7 @@ with contextlib.redirect_stdout(io.StringIO()):
     row = b.run_one(cfg, name, mc, 4096, "20260101-000000", ["hard", "tools"], 2, True)
 rs = json.loads(open(os.path.join(T, row["live_file"]), encoding="utf-8").readline())
 rs.pop("t", None)
-print(json.dumps({"sent": sent, "row": {k: v for k, v in row.items() if k != "time"}, "run_start": rs}, default=str))
+print(json.dumps({"sent": sent, "row": {k: v for k, v in row.items() if k != "time"}, "run_start": rs, "pid": [os.getpid(), rs.get("pid"), "pid_created" in rs]}, default=str))
 """
 _FORK_SETTINGS_SCRIPT = split_import(_FORK_SETTINGS_SCRIPT)
 
@@ -647,6 +647,8 @@ def selftest_fork_old_settings():
                 s0, s1 = outs
                 rs0, rs1 = dict(s0.get("run_start") or {}), dict(s1.get("run_start") or {})
                 st1 = rs1.pop("settings", None)
+                pid1 = s1.get("pid") or [None, None, False]     # [the script's pid, run_start's pid, run_start has pid_created] (#79)
+                chk("fork.oldsettings.pid", isinstance(pid1[1], int) and pid1[1] == pid1[0] and pid1[2], f"run_start carries the run's pid and pid_created: {pid1}")
                 r0, r1 = s0.get("row") or {}, s1.get("row") or {}
                 chk("fork.oldsettings.script", "error" not in s0 and "error" not in s1, f"settings run script: {s0.get('error')} {s1.get('error')}")
                 chk("fork.oldsettings.bodies", s0.get("sent") and s0.get("sent") == s1.get("sent"), "settings: request bodies identical to 387bb44")

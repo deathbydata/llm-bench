@@ -61,6 +61,8 @@ def _pf_strip(o):
         return o
     drop = lambda dct: {k: v for k, v in dct.items() if not (k in _PF_KEYS and v is None)}
     def rs(e):
+        if isinstance(e, dict):     # the run's process (pid, pid_created, #79) differs between any two processes
+            e = {k: v for k, v in e.items() if k not in ("pid", "pid_created")}
         return dict(e, sampling=drop(e["sampling"])) if isinstance(e, dict) and isinstance(e.get("sampling"), dict) else e
     o = dict(o)
     if isinstance(o.get("row"), dict):
