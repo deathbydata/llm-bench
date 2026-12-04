@@ -1239,7 +1239,7 @@ class Results:
                 return (defs["code"].get(module) or {}).get(rest)
             lst = defs.get(module) if module in ("tools", "gen") else None
             return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
-        fps, _sysp = row_defs(defs, row) if defs is not None else ({}, None)
+        fps = row_defs(defs, row)[0] if defs is not None else {}
         usable = {}     # (module, attempt) -> reason it cannot be rebuilt ("" = it can)
         for module, att in {(e["module"], attempt_of(e)) for e in gaps}:
             f1 = first.get((module, att))
