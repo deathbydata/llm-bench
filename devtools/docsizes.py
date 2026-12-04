@@ -122,10 +122,10 @@ def check(root=ROOT, docs=DOCS):
 
 
 def write(root=ROOT, docs=DOCS):
-    """Rewrite the numbers in parseable rows. Returns the list of missing files."""
+    """Rewrite the numbers in parseable rows and append rows for missing files. Returns the missing files."""
     tr = tracked(root)
     _, missing = check(root, docs)
-    for doc, heading in docs:
+    for k, (doc, heading) in enumerate(docs):
         p = os.path.join(root, doc)
         if not os.path.exists(p):
             continue
@@ -139,6 +139,11 @@ def write(root=ROOT, docs=DOCS):
             paths, nums, (a, b), _ = info
             new = " / ".join(f"{(x + 5) // 10 * 10:,}" for x in actuals(root, paths, nums))
             lines[n] = line[:a] + new + line[b:]
+        if k == 0 and rows and missing:
+            last = rows[-1][0]
+            eol = "\r" if lines[last].endswith("\r") else ""
+            add = [f"| `{f}` | {(count_lines(root, f) + 5) // 10 * 10:,} |{eol}" for f in missing]
+            lines[last + 1:last + 1] = add
         with open(p, "w", newline="", encoding="utf-8") as f:
             f.write("\n".join(lines))
     return missing
@@ -150,7 +155,7 @@ def main(argv):
         return selftest()
     if mode == "--write":
         for f in write():
-            print(f"missing row: {f}")
+            print(f"added row: {f}")
         return 0
     if mode != "--check":
         print(__doc__)
@@ -222,6 +227,13 @@ def selftest():
         strip = lambda s: re.sub(r"\d[\d,]*", "#", s)
         ok(strip(before) == strip(after), "non-number text unchanged")
         ok("\r\n" in open(os.path.join(d, "docs/architecture.md"), newline="").read(), "line endings kept")
+    with tempfile.TemporaryDirectory() as d:
+        build(d, "| `a.py` | 1,000 | x |\r\n", "| `b.py` | 100 | x |\n", extra=(("big.py", 604),))
+        ok(len(check(d)[0]) == 1, "missing file found before write")
+        ok(write(d) == ["big.py"], "write reports the missing file")
+        t = open(os.path.join(d, "AGENTS.md"), newline="").read()
+        ok("| `big.py` | 600 |\r\n" in t, "write adds a row with CRLF kept")
+        ok(check(d)[0] == [], "check passes after write adds rows")
     ok(re.search(r"\b2,170\b", "".join(f"{(x + 5) // 10 * 10:,}" for x in [2169])) is not None, "2,169 rounds to 2,170")
     print(f"docsizes selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0
