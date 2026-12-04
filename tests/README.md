@@ -23,6 +23,7 @@ The code under test lives in `engine/*.py` (`bench_fit.py` is only the entry scr
 | `engine_runcontrol.py` | hold between requests, end test, force end |
 | `engine_runedit.py` | run edits (retry, goto, add) |
 | `engine_selection.py` | module selection, fingerprints, rerun prompt, --list-models |
+| `engine_suites.py` | test suites (`suites/`): packs and BASE chains, applied texts restored, markers in each module's first request, fingerprints, forks, `not_investigated` |
 | `engine_tune.py` | `tune.py`: stubbed server and tests |
 
 Run one file (prints failures and a `PASS`/`FAIL` line with the check count; exit 0 on pass):
