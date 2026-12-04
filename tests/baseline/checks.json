@@ -223,7 +223,7 @@
     "runs": 1
    },
    "engine_fork.py:selftest_fork_old_settings": {
-    "checks": 8,
+    "checks": 9,
     "failed": 0,
     "runs": 1
    },
@@ -584,7 +584,7 @@
    91,
    157
   ],
-  "total_checks": 7041,
+  "total_checks": 7042,
   "total_failed": 0
  },
  "--selftest-hard": {
