@@ -289,3 +289,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,agents-md,agents-md-check,check,opus,52871,9,ok,"diff-check: no go, 3 should-fix + 3 nits (dropped rule details)"
 2026-12-04,agents-md,agents-md-fix,fix,main,,,ok,merger applied 6 one-line wording fixes directly
 2026-12-04,agents-md,agents-md-recheck,check,opus,3999,1,ok,"resumed checker, clear go; finish notice cumulative 56,870 / 10"
+2026-12-04,suites,suites-core,core,opus,253000,72,ok,"PR 100; 72 calls vs brief ~50 (1,000 lines, 12 files)"
+2026-12-04,suites,suites-core-check,check,opus,164063,43,ok,"full check, 2 breaks caught (b3 only by fpdump): go with 6 should-fixes -> fix unit"
