@@ -268,3 +268,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,ci,docsizes-autowrite,build,sonnet,88886,15,ok,PR76 --write adds rows; merger runs it
 2026-12-04,ci,fork-empty-default,core,opus,99766,20,ok,PR77 #61 #62 fork empty_retries default
 2026-12-04,ci,fork-empty-default-check,check,opus,101093,22,ok,full check: merge with fixes (comments); 2 breaks caught
+2026-12-04,ci,live-waiting,build,sonnet,87792,16,ok,PR78 #64 waiting state
+2026-12-04,ci,live-waiting-check,check,opus,46806,10,ok,"diff-check: 3 edge faults; 2 fixed, 1 -> #79"
+2026-12-04,ci,live-waiting-fix,fix,sonnet,89171,9,ok,PR78 forced_final/problem waiting; tail read >64KB
