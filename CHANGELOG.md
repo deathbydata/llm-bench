@@ -6,6 +6,9 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Dashboard Runs and Runs [test]: a Suite column, suite filter chips (all, baseline, each suite) and, on suite rows, a delta per score cell against the same model and ctx's latest baseline run (percentage points for ratio cells). Configurations are split by suite on every page that groups them, Compare included. (#90)
+- AGENTS.md cut from 4,738 to under 2,000 words, so every agent loads less; CI, merge, release, hotfix and once-per-build procedure moved to `docs/developing.md`, with every rule number kept and a pointer where a rule moved (#83).
+
 ## 0.7.0 - 2026-12-04
 
 ### Added
