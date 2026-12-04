@@ -285,3 +285,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-runs,page,sonnet,98373,9,ok,PR 96
 2026-12-04,suites,suites-runs-check,check,sonnet,51485,10,ok,diff-check: go with should-fix (delta units); integrator found server config_key gap -> #98/#99
 2026-12-04,suites,suites-runs-fix,fix,sonnet,91615,6,ok,"delta pp units, stale filter, baseline chip, key without dev, compare.js suite key"
+2026-12-04,agents-md,agents-md-rewrite,docs,opus,128556,19,ok,"#83 rewrite on opus (no fable); 4,738 to 1,914 words"
+2026-12-04,agents-md,agents-md-check,check,opus,52871,9,ok,"diff-check: no go, 3 should-fix + 3 nits (dropped rule details)"
+2026-12-04,agents-md,agents-md-fix,fix,main,,,ok,merger applied 6 one-line wording fixes directly
+2026-12-04,agents-md,agents-md-recheck,check,opus,3999,1,ok,"resumed checker, clear go; finish notice cumulative 56,870 / 10"
