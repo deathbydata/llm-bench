@@ -24,11 +24,16 @@ def browser():
 
 
 def browser_args():
-    """Extra launch args: --no-sandbox when running as root off Windows."""
+    """Extra launch args: --no-sandbox when running as root off Windows. Raises the browser lookup error, so a launch fails clearly."""
+    if _EDGE_ERR:
+        raise _EDGE_ERR
     return ["--no-sandbox"] if sys.platform != "win32" and hasattr(os, "geteuid") and os.geteuid() == 0 else []
 
 
-EDGE = browser()
+try:
+    EDGE, _EDGE_ERR = browser(), None
+except RuntimeError as e:      # import must not fail; every launch calls browser_args(), which raises this
+    EDGE, _EDGE_ERR = WIN_EDGE, e
 
 
 def free_port():
