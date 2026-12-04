@@ -85,13 +85,18 @@ def cmd_list(base, a):
 def cmd_add(base, a):
     if not a.args:
         raise QErr("add needs bench arguments after --")
-    body = {"args": a.args, "note": a.note or "", "front": a.front, "added_by": a.by}
-    if a.limit is not None:
-        body["time_limit_min"] = a.limit
-    if a.ram is not None:
-        body["min_free_ram_gb"] = a.ram
-    r = post(base, "add", body)
-    print(r.get("id") or (r.get("item") or {}).get("id") or json.dumps(r)[:100])
+    specs = [x.strip() for x in a.suite.split(",") if x.strip()] if a.suite else [None]
+    if a.suite and any(x == "--suite" or x.startswith("--suite=") for x in a.args):
+        raise QErr("--suite given twice: use qctl's --suite or put it in the bench arguments, not both")
+    for sp in (reversed(specs) if a.front else specs):     # --front: reversed, so the entries end up in the given order
+        args = a.args + (["--suite", sp] if sp not in (None, "baseline", "baseline:1") else [])
+        body = {"args": args, "note": a.note or "", "front": a.front, "added_by": a.by}
+        if a.limit is not None:
+            body["time_limit_min"] = a.limit
+        if a.ram is not None:
+            body["min_free_ram_gb"] = a.ram
+        r = post(base, "add", body)
+        print(r.get("id") or (r.get("item") or {}).get("id") or json.dumps(r)[:100])
 
 
 def cmd_edit(base, a):
@@ -161,6 +166,7 @@ def parser():
     x.add_argument("--ram", type=float)
     x.add_argument("--note")
     x.add_argument("--by", choices=("agent", "user"), default="agent")
+    x.add_argument("--suite", help="a,b: one entry per suite, in order (e.g. baseline,agentic:1.1)")
     x.add_argument("args", nargs="*")
     x.set_defaults(f=cmd_add)
     x = s.add_parser("move")
@@ -263,6 +269,11 @@ def selftest():
     ok(body["front"] is False and body["added_by"] == "agent" and body["time_limit_min"] == 20 and body["args"] == ["--model", "m"], "add body")
     run("add", "--front", "--by", "user", "--", "--a")
     ok(seen[-1][2]["front"] is True and seen[-1][2]["added_by"] == "user", "add --front")
+    rc, o = run("add", "--suite", "baseline,agentic:1.1", "--", "--models", "m")
+    ok(rc == 0 and [b["args"] for _p, _t, b in seen[-2:]] == [["--models", "m"], ["--models", "m", "--suite", "agentic:1.1"]], "add --suite: one entry per suite, in order; baseline adds nothing")
+    nseen = len(seen)
+    rc, o = run("add", "--suite", "agentic:1.1", "--", "--suite", "x:1")
+    ok(rc == 1 and "--suite" in o and len(seen) == nseen, "add --suite with --suite already in the args is refused")
     rc, o = run("add", "--", "bad")
     ok(rc == 1 and "bad args" in o, "400 error printed, exit 1")
     rc, o = run("remove", "cc33")

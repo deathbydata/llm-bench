@@ -136,9 +136,28 @@ DEFS_SCRIPT = (
     "        pass\n"
     "for n in s.SET_NAMES:\n"
     "    out['code'][n] = {c['id']: s.build_prompt(c, n) for c in s.load(n)}\n"
+    "out['suites'] = {}\n"
+    "try:\n"
+    "    import suites\n"
+    "    for p in suites.available():\n"
+    "        sp, st, f = p['suite'] + ':' + p['version'], suites.load(p['suite'] + ':' + p['version']), {}\n"
+    "        for m in ('gen', 'tools', 'sast', 'sqli', 'xss'):\n"
+    "            f[m] = b.module_fp(m, {}, suite=st)\n"
+    "        out['suites'][sp] = {'fps': f, 'code_system': suites.effective(st, 'sast').get('text', {}).get('sast_cases.SYSTEM', s.SYSTEM)}\n"
+    "except Exception:\n"
+    "    pass\n"
     "sys.stdout.write(json.dumps(out))\n")
 _defs = [None, None, 0.0]       # (file signature, definitions or None, time of the last attempt)
 _code_sig = [None]
+
+
+def row_defs(defs, row):
+    """(module fingerprints, SAST system prompt) of the suite `row` ran in; absent suite = baseline; ({}, None) for an unknown one."""
+    sv = (row or {}).get("suite")
+    if not sv or sv == "baseline":
+        return defs["fps"], defs["code_system"]
+    s = (defs.get("suites") or {}).get(f"{sv}:{row.get('suite_v')}") or {}
+    return s.get("fps", {}), s.get("code_system")
 
 
 def test_defs():
@@ -1214,6 +1233,7 @@ class Results:
                 return (defs["code"].get(module) or {}).get(rest)
             lst = defs.get(module) if module in ("tools", "gen") else None
             return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
+        fps, _sysp = row_defs(defs, row) if defs is not None else ({}, None)
         usable = {}     # (module, attempt) -> reason it cannot be rebuilt ("" = it can)
         for module, att in {(e["module"], attempt_of(e)) for e in gaps}:
             f1 = first.get((module, att))
@@ -1223,7 +1243,7 @@ class Results:
                 usable[ma] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
             elif defs is None:
                 usable[ma] = not_rec + "; the test definitions could not be loaded to rebuild it"
-            elif run_fp is not None and run_fp != defs["fps"].get(module):
+            elif run_fp is not None and run_fp != fps.get(module):
                 usable[ma] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
             elif f1 is None:
                 usable[ma] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
@@ -1259,7 +1279,7 @@ class Results:
                 for e in pending:
                     module = e["module"]
                     run_fp = (row.get("module_fps") or {}).get(module) if row else None
-                    if run_fp is not None and run_fp != defs["fps"].get(module):
+                    if run_fp is not None and run_fp != fps.get(module):
                         continue
                     cid = str(e.get("label")).partition(" ")[2]
                     c = next((x for x in sast_cases.load(module) if x["id"] == cid), None)
@@ -1763,7 +1783,7 @@ ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat"
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
                  "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file",
-                 "--target", "--juice-turns"}     # never --target-allow-public: public targets stay CLI-only
+                 "--target", "--juice-turns", "--suite", "--guard", "--no-guard"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them one --models, one --ctx and,
 #   for a hosted endpoint that needs consent, one --allow-remote given for that fork (validate refuses it otherwise)
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
@@ -3675,6 +3695,13 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return self._json({"error": MODULES_DISK_READ}, 500, head)
             if parts == ["api", "trash"]:
                 return self._json({"trash": results.trash_list()}, 200, head)
+            if parts == ["api", "suites"]:
+                try:
+                    import suites
+                    packs = suites.available()
+                except Exception:
+                    packs = []
+                return self._json({"suites": [{"suite": "baseline", "version": "1", "dev": False}] + packs}, 200, head)
             if parts == ["api", "tune"]:
                 return self._json({"files": results.tune_list(), "now": time.time()}, 200, head)
             if len(parts) == 3 and parts[:2] == ["api", "tune"]:
@@ -7262,6 +7289,24 @@ def selftest_fill(ok):
         sc = f["scores"]
         ok(set(sc) == {f"sast {c}" for c in sast_ids} | {f"xss {c}" for c in xss_ids} and all(v["provisional"] and v["checks"] for v in sc.values())
            and any(not all(c["ok"] for c in v["checks"]) for v in sc.values()), f"fill: answered code cases without a score event get a provisional outcome from the test's own scoring ({len(sc)})")
+        ok({"--suite", "--guard", "--no-guard"} <= ALLOWED_FLAGS, "suites: the launch allow-list accepts --suite, --guard and --no-guard")
+        sfps = dict(cur, sast="aaaaaaaaaaaa", xss="bbbbbbbbbbbb", tools="cccccccccccc")
+        sdefs = dict(defs, suites={"agentic:1.1": {"fps": sfps, "code_system": "AGENTIC SYSTEM"}})
+        ok(row_defs(sdefs, {"suite": "agentic", "suite_v": "1.1"}) == (sfps, "AGENTIC SYSTEM") and row_defs(sdefs, {})[0] is defs["fps"]
+           and row_defs(sdefs, {"suite": "agentic", "suite_v": "9"}) == ({}, None), "suites: a row's fingerprints and system prompt are its suite's; absent = baseline; an unknown suite has none")
+        recording("20260105-100000_suiteok_4096", old=True)
+        recording("20260105-100000_suitebase_4096", old=True)
+        srow = lambda m, fp: dict(row("20260105-100000", m, fp), suite="agentic", suite_v="1.1")
+        json.dump({"meta": {}, "rows": [srow("suiteok", sfps), srow("suitebase", cur)]}, open(os.path.join(tmp, "20260105-100000.json"), "w"))
+        saved = list(_defs)
+        try:
+            _defs[1] = sdefs        # the cached definitions (same file signature), with a suite entry
+            R = Results(tmp)
+            f1, f2 = R.live_fill("20260105-100000_suiteok_4096"), R.live_fill("20260105-100000_suitebase_4096")
+        finally:
+            _defs[:] = saved
+        ok(len(f1["prompts"]) == 7 and all("test has changed since this run" in f2["missing"][k] for k in ("2", "3", "4")),
+           "suites: an agentic row with its suite's fingerprints is current; with the baseline fingerprints it is not")
         ok(R.live_fill("nope") is None, "fill: unknown recording -> None")
         srv = make_server(tmp, 0)
         srv.ctl.port_busy = lambda port=BENCH_PORT: False
@@ -7275,6 +7320,8 @@ def selftest_fill(ok):
                     return e.code, None
             c, j = get("/api/live/20260101-100000_same_4096/fill")
             ok(c == 200 and len(j["prompts"]) == 7 and j["recorder_fix"] == RECORDER_FIX, "fill: served at /api/live/<id>/fill")
+            c, j = get("/api/suites")
+            ok(c == 200 and j["suites"][0] == {"suite": "baseline", "version": "1", "dev": False} and all(set(x) >= {"suite", "version", "dev"} for x in j["suites"]), "suites: GET /api/suites lists baseline first, then the packs")
             ok(all(get(p)[0] == 404 for p in ("/api/live/nope/fill", "/api/live/..%2f..%2fdashboard.py/fill", "/api/live/20260101-100000_same_4096/fill/x", "/api/live/20260101-100000_same_4096/other")), "fill: unknown ids and traversal are 404")
         finally:
             srv.shutdown(); srv.server_close()
