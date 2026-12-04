@@ -42,11 +42,11 @@
     if (r.send_reasoning) parts.push('reasoning sent back');
     return parts.join(', ');
   }
-  const cfgKey = (r) => r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint');
+  const cfgKey = (r) => r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
   function groupConfigs(runs) {
     const m = new Map();
     for (const r of runs) { const k = cfgKey(r); if (!m.has(k)) m.set(k, { key: k, model: r.model, ctx: r.ctx, fp: r.config_fp || '', runs: [] }); m.get(k).runs.push(r); }
-    for (const c of m.values()) { c.runs.sort((a, b) => (a.ts < b.ts ? 1 : -1)); c.label = c.model + ' @ ' + c.ctx; c.sub = (settingText(c.runs[0]) || 'settings not recorded') + (c.fp ? '  [' + c.fp.slice(0, 7) + ']' : '  [no fingerprint: older runs, grouped by model and ctx]'); }
+    for (const c of m.values()) { c.runs.sort((a, b) => (a.ts < b.ts ? 1 : -1)); c.label = c.model + ' @ ' + c.ctx + (B.suiteTag(c.runs[0]) ? ' \u00b7 ' + B.suiteTag(c.runs[0]) : ''); c.sub = (settingText(c.runs[0]) || 'settings not recorded') + (c.fp ? '  [' + c.fp.slice(0, 7) + ']' : '  [no fingerprint: older runs, grouped by model and ctx]'); }
     return [...m.values()];
   }
   function bar(v, cls) {      // a percentage as a bar with the number printed
