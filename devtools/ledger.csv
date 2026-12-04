@@ -308,3 +308,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-docs,docs,sonnet,87302,7,ok,"PR 110; wrap-up docs, no check (docs-only, rule 8.5); integrator skimmed"
 2026-12-04,suites,suites-browser-fixes,fix,sonnet,120611,56,ok,4 browser-check faults (#111); also updated uitest_queue for the required suite
 2026-12-04,suites,suites-browser-fixes-check,check,sonnet,43208,15,ok,"fix-mode diff check, go, 0 faults; Launch render + 1 deliberate break"
+2026-12-04,test-infra,uitest-browser,test,sonnet,80018,6,ok,browser() lookup + UITEST_BROWSER; 10 uitests use it
+2026-12-04,test-infra,uitest-browser-check,check,sonnet,31105,6,ok,"fix-mode diff check, go, 1 fault fixed (import raised with no browser)"
