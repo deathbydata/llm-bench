@@ -301,3 +301,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,suites,suites-launch-check,check,opus,169774,65,ok,"full check: go with fixes; fix mode (#105): checker fixed 7 faults in the PR (~35 calls, +34 non-test lines), integrator read the fix diff"
 2026-12-04,suites,suites-launcher,page,sonnet,93368,10,ok,PR 107
 2026-12-04,suites,suites-launcher-check,check,sonnet,46486,10,ok,"diff-check, fix mode: go; fixed 3 faults in the PR (14 lines), integrator read the fix"
+2026-12-04,suites,suites-server-key,core,sonnet,99089,24,ok,PR 108; hard-core patch (rule 5.8)
+2026-12-04,suites,suites-server-key-check,check,opus,136598,49,ok,"full check, fix mode: go; fixed 1 should-fix + 1 nit in the PR, integrator read the fix"

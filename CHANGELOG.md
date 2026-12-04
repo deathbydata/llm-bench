@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Leaderboard, Model performance and `/api/configs` keep each suite (and version) as its own configuration, so baseline and agentic runs are never averaged together; dev-pack rows are left off the Leaderboard unless `/api/leaderboard?dev=1` (#98).
 - Dashboard Launch: a required Suite drop-down (blank until chosen: baseline or a pack such as agentic 1.1, dev packs marked) adds `--suite`; with a pack, one Guard switch replaces the hard and scanplus guard switches; "several suites" adds one queue entry per suite in order. The Queue page shows each entry's suite (#91).
 - Dashboard and queue know suites: launches and the queue accept `--suite` / `--guard` / `--no-guard`, and a bad suite or guard combination is refused before the run starts; `GET /api/suites` lists baseline and the packs; a result's "current" check compares it with its own suite's fingerprints (guard included); `qctl add --suite baseline,agentic:1.1` queues one entry per suite (#89).
 - Agentic suite packs v1, v1.1, v2 and v2.1 (dev): `--suite agentic:1` (or 1.1, 2, 2.1) runs an evidence-first, real-case prompt framing with a stop-when-done turn budget, notes and `not_investigated`, against baseline on the same scenarios and scorers; v1.1 and v2.1 add a checkpoint at half the turns, v2 an application-security-engineer framing; guard off by default (#92).
