@@ -257,3 +257,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,h12,H12p-recheck,check,grok,0,0,ok,CLEAR GO after patched() fix @2f1c64d
 2026-12-04,ci,ci-extras,build,grok,0,0,ok,PR65 offline extras + symlink 409 order; CI green
 2026-12-04,ci,ci-docs,build,composer,0,0,ok,docs CI offload + AGENTS pointer
+2026-12-04,ci,linux-selftests,build,claude,0,0,ok,PR68 Linux self-tests + Ubuntu checkdump; cloud integrator direct edit; CI green
+2026-12-04,ci,linux-selftests-check,check,claude,28401,5,ok,diff-checker CLEAR GO on PR68
+2026-12-04,ci,ci-offload-rules,build,cursor,0,0,ok,PR67 hybrid CI offload rules; integrator review approved with changes (PR69)

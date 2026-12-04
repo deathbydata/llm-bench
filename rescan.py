@@ -58,7 +58,8 @@ def default_dirs(models):
     out = []
     for p in parents:
         up = fwd(os.path.dirname(p))
-        is_root = not up or norm(up) == norm(os.path.dirname(up)) or norm(up) == norm(p)
+        # a bare drive ("D:" or "D:/") is a root on every platform: off Windows, dirname("D:/m1") is "D:", not "D:/"
+        is_root = not up or re.fullmatch(r"[A-Za-z]:/?", up) or norm(up) == norm(os.path.dirname(up)) or norm(up) == norm(p)
         if not is_root and (norm(up) in keys or sum(1 for q in parents if norm(os.path.dirname(q)) == norm(up)) > 1):
             p = up
         if norm(p) not in [norm(x) for x in out]:
