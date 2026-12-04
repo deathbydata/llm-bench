@@ -136,18 +136,43 @@ DEFS_SCRIPT = (
     "        pass\n"
     "for n in s.SET_NAMES:\n"
     "    out['code'][n] = {c['id']: s.build_prompt(c, n) for c in s.load(n)}\n"
+    "out['suites'] = {}\n"
+    "try:\n"
+    "    import suites, engine.state as es\n"
+    "    packs = suites.available()\n"
+    "except Exception:\n"
+    "    packs = []\n"
+    "for p in packs:\n"     # one pack that does not load (a dev pack mid-edit) is left out alone
+    "    try:\n"
+    "        sp, st = p['suite'] + ':' + p['version'], suites.load(p['suite'] + ':' + p['version'])\n"
+    "        for g in (False, True):\n"     # the guard is in the sast/sqli/xss fingerprints: key 'name:version' and 'name:version|g'
+    "            es.state.GUARD = g\n"
+    "            f = {m: b.module_fp(m, {}, suite=st) for m in ('gen', 'tools', 'sast', 'sqli', 'xss')}\n"
+    "            out['suites'][sp + ('|g' if g else '')] = {'fps': f, 'code_system': suites.effective(st, 'sast').get('text', {}).get('sast_cases.SYSTEM', s.SYSTEM)}\n"
+    "    except Exception:\n"
+    "        pass\n"
     "sys.stdout.write(json.dumps(out))\n")
 _defs = [None, None, 0.0]       # (file signature, definitions or None, time of the last attempt)
 _code_sig = [None]
+
+
+def row_defs(defs, row):
+    """(module fingerprints, SAST system prompt) of the suite `row` ran in, with its guard; absent suite = baseline; ({}, None) for an unknown one."""
+    sv = (row or {}).get("suite")
+    if not sv or sv == "baseline":
+        return defs["fps"], defs["code_system"]
+    s = (defs.get("suites") or {}).get(f"{sv}:{row.get('suite_v')}" + ("|g" if row.get("guard") else "")) or {}
+    return s.get("fps", {}), s.get("code_system")
 
 
 def test_defs():
     """Today's test definitions (module fingerprints, the tools / gen prompts, every code-review prompt), read by a short
     child process that imports the harness fresh, so a long-running dashboard never answers from stale modules.
     Cached until one of the definition files changes; None when they cannot be loaded (retried after a minute)."""
-    import subprocess
-    try:
-        sig = tuple((n, os.path.getmtime(os.path.join(HERE, n)), os.path.getsize(os.path.join(HERE, n))) for n in DEFS_FILES)
+    import glob, subprocess
+    try:        # the suites code and every pack file too: a pack added, edited or deleted changes the signature
+        names = DEFS_FILES + ("suites/__init__.py",) + tuple("suites/" + os.path.basename(p) for p in sorted(glob.glob(os.path.join(HERE, "suites", "*_v*.py"))))
+        sig = tuple((n, os.path.getmtime(os.path.join(HERE, n)), os.path.getsize(os.path.join(HERE, n))) for n in names)
     except OSError:
         return None
     if _defs[0] == sig and (_defs[1] is not None or time.time() - _defs[2] < 60):
@@ -1214,6 +1239,7 @@ class Results:
                 return (defs["code"].get(module) or {}).get(rest)
             lst = defs.get(module) if module in ("tools", "gen") else None
             return lst[int(rest) - 1] if lst and rest.isdigit() and 1 <= int(rest) <= len(lst) else None
+        fps = row_defs(defs, row)[0] if defs is not None else {}
         usable = {}     # (module, attempt) -> reason it cannot be rebuilt ("" = it can)
         for module, att in {(e["module"], attempt_of(e)) for e in gaps}:
             f1 = first.get((module, att))
@@ -1223,7 +1249,7 @@ class Results:
                 usable[ma] = not_rec + "; a prefill prompt is a generated log sized with the server's tokenizer and cannot be rebuilt"
             elif defs is None:
                 usable[ma] = not_rec + "; the test definitions could not be loaded to rebuild it"
-            elif run_fp is not None and run_fp != defs["fps"].get(module):
+            elif run_fp is not None and run_fp != fps.get(module):
                 usable[ma] = not_rec + "; the test has changed since this run (module fingerprint differs), so it is not rebuilt"
             elif f1 is None:
                 usable[ma] = not_rec + "; the first case of this module is not in the recording either, so a rebuild cannot be checked"
@@ -1259,7 +1285,7 @@ class Results:
                 for e in pending:
                     module = e["module"]
                     run_fp = (row.get("module_fps") or {}).get(module) if row else None
-                    if run_fp is not None and run_fp != defs["fps"].get(module):
+                    if run_fp is not None and run_fp != fps.get(module):
                         continue
                     cid = str(e.get("label")).partition(" ")[2]
                     c = next((x for x in sast_cases.load(module) if x["id"] == cid), None)
@@ -1763,7 +1789,7 @@ ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat"
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
                  "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file",
-                 "--target", "--juice-turns"}     # never --target-allow-public: public targets stay CLI-only
+                 "--target", "--juice-turns", "--suite", "--guard", "--no-guard"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them one --models, one --ctx and,
 #   for a hosted endpoint that needs consent, one --allow-remote given for that fork (validate refuses it otherwise)
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
@@ -2744,6 +2770,18 @@ class Control:
         except SystemExit:
             lines = err.getvalue().strip().splitlines()
             raise ValueError(lines[-1] if lines else "cannot parse the arguments")
+        if ns.suite is not None or ns.guard is not None:      # what engine/cli.py suite_setup refuses, refused before the run starts
+            import suites
+            try:
+                s = suites.load(ns.suite)       # parses the pack (ast), executes nothing
+            except Exception as e:
+                raise ValueError(f"--suite: {e}")
+            if suites.is_baseline(s) and ns.guard is not None:
+                raise ValueError("--guard / --no-guard need a --suite other than baseline (baseline keeps --hard-guard and --scanplus-no-guard)")
+            if not suites.is_baseline(s) and s.name == suites.SELFTEST:
+                raise ValueError("--suite: the self-test packs are not for runs")
+            if not suites.is_baseline(s) and (ns.hard_guard or ns.scanplus_no_guard):
+                raise ValueError("--hard-guard and --scanplus-no-guard do not combine with --suite: use --guard or --no-guard")
         is_fork = any(a.split("=", 1)[0] in FORK_FLAGS for a in args)
         fork_mod = self._check_fork_args(args, ns) if is_fork else None
         models = {m["name"]: m for m in self.models()}
@@ -3675,6 +3713,13 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return self._json({"error": MODULES_DISK_READ}, 500, head)
             if parts == ["api", "trash"]:
                 return self._json({"trash": results.trash_list()}, 200, head)
+            if parts == ["api", "suites"]:
+                try:
+                    import suites
+                    packs = suites.available()
+                except Exception:
+                    packs = []
+                return self._json({"suites": [{"suite": "baseline", "version": "1", "dev": False}] + packs}, 200, head)
             if parts == ["api", "tune"]:
                 return self._json({"files": results.tune_list(), "now": time.time()}, 200, head)
             if len(parts) == 3 and parts[:2] == ["api", "tune"]:
@@ -4238,6 +4283,22 @@ def selftest_control(ok):
         ok(ctl.proc is None, "nothing was spawned by rejected launches")
         ok(ctl.validate(["--models", "good", "--tests", "cap"]).modules == ["cap"] and ctl.validate(["--models", "good", "--tests", "hard,cap,sast"]).modules == ["hard", "cap", "sast"],
            "validate: --tests cap is accepted, after hard")
+        def refusal(args):
+            try:
+                ctl.validate(args)
+                return "accepted"
+            except ValueError as e:
+                return str(e)
+        for args, frag in ((["--suite", "agentic"], "has no version"), (["--suite", "../x:1"], "not name:version"), (["--suite=-x"], "has no version"),
+                           (["--suite", "nope:1"], "unknown suite"), (["--suite", "selftest:1"], "self-test packs"),
+                           (["--guard"], "need a --suite other than baseline"), (["--suite", "baseline", "--no-guard"], "need a --suite other than baseline")):
+            got = refusal(["--models", "good", *args])
+            ok(frag in got, f"validate: {args} is refused before the run ({got})")
+        good = ["--models", "good", "--tests", "sast", "--suite", "agentic:1"]     # the real pack (suites/agentic_v1.py)
+        ok(ctl.validate(good).modules == ["sast"] and ctl.validate(good + ["--guard"]).modules == ["sast"], "validate: --suite agentic:1 (with or without --guard) is accepted")
+        for extra in ("--hard-guard", "--scanplus-no-guard"):
+            got = refusal(good + [extra])
+            ok("do not combine with --suite" in got, f"validate: --suite with {extra} is refused before the run ({got})")
         try:
             jv = ctl.validate(["--models", "good", "--target", "http://10.10.10.10:3000", "--tests", "juiceshop"]).modules
         except ValueError as e:
@@ -7195,6 +7256,8 @@ def selftest_fill(ok):
     defs = test_defs()
     ok(defs is not None and set(defs["fps"]) == {"gen", "tools", "sast", "sqli", "xss"} and len(defs["tools"]) == 10 and len(defs["code"]["sast"]) == 20
        and test_defs() is defs, "fill: today's test definitions load through a fresh child process and are cached")
+    ok({"suites/__init__.py", "suites/selftest_v1.py", "suites/selftest_v1_1.py"} <= {n for n, *_ in _defs[0]},
+       "suites: the cached test definitions are refreshed when suites/__init__.py or a pack file changes, appears or goes")
     tmp = tempfile.mkdtemp(prefix="dash-fill-")
     try:
         os.makedirs(os.path.join(tmp, "live"))
@@ -7262,6 +7325,35 @@ def selftest_fill(ok):
         sc = f["scores"]
         ok(set(sc) == {f"sast {c}" for c in sast_ids} | {f"xss {c}" for c in xss_ids} and all(v["provisional"] and v["checks"] for v in sc.values())
            and any(not all(c["ok"] for c in v["checks"]) for v in sc.values()), f"fill: answered code cases without a score event get a provisional outcome from the test's own scoring ({len(sc)})")
+        ok({"--suite", "--guard", "--no-guard"} <= ALLOWED_FLAGS, "suites: the launch allow-list accepts --suite, --guard and --no-guard")
+        sfps = dict(cur, sast="aaaaaaaaaaaa", xss="bbbbbbbbbbbb", tools="cccccccccccc")
+        sdefs = dict(defs, suites={"agentic:1.1": {"fps": sfps, "code_system": "AGENTIC SYSTEM"}})
+        ok(row_defs(sdefs, {"suite": "agentic", "suite_v": "1.1"}) == (sfps, "AGENTIC SYSTEM") and row_defs(sdefs, {})[0] is defs["fps"]
+           and row_defs(sdefs, {"suite": "agentic", "suite_v": "9"}) == ({}, None), "suites: a row's fingerprints and system prompt are its suite's; absent = baseline; an unknown suite has none")
+        gfps = dict(sfps, sast="dddddddddddd")
+        gdefs = dict(defs, suites={"agentic:1.1": {"fps": sfps, "code_system": "A"}, "agentic:1.1|g": {"fps": gfps, "code_system": "AG"}})
+        ok(row_defs(gdefs, {"suite": "agentic", "suite_v": "1.1", "guard": True}) == (gfps, "AG") and row_defs(gdefs, {"suite": "agentic", "suite_v": "1.1", "guard": False}) == (sfps, "A"),
+           "suites: a row run with the guard on is compared with its suite's guarded fingerprints")
+        import subprocess       # the real DEFS_SCRIPT over the self-test packs, after a pack that does not load
+        r = subprocess.run([sys.executable, "-c", "import suites\n_av = suites.available\nsuites.available = lambda: [{'suite': 'aaa', 'version': '1'}] + _av(selftest=True)\n" + DEFS_SCRIPT],
+                           cwd=HERE, capture_output=True, timeout=90, env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL)
+        ds = json.loads(r.stdout.decode("utf-8")).get("suites", {}) if r.returncode == 0 else {}
+        s0, s1 = ds.get("selftest:1", {}), ds.get("selftest:1|g", {})
+        ok(s0 and s1 and s0["fps"]["gen"] == s1["fps"]["gen"] and s0["fps"]["sast"] != s1["fps"]["sast"] and "SUITE-GUARD" in s1["code_system"] and "SUITE-GUARD" not in s0["code_system"],
+           f"suites: DEFS_SCRIPT computes each pack's fingerprints with the guard off and on; a pack that does not load is skipped alone ({sorted(ds)})")
+        recording("20260105-100000_suiteok_4096", old=True)
+        recording("20260105-100000_suitebase_4096", old=True)
+        srow = lambda m, fp: dict(row("20260105-100000", m, fp), suite="agentic", suite_v="1.1")
+        json.dump({"meta": {}, "rows": [srow("suiteok", sfps), srow("suitebase", cur)]}, open(os.path.join(tmp, "20260105-100000.json"), "w"))
+        saved = list(_defs)
+        try:
+            _defs[1] = sdefs        # the cached definitions (same file signature), with a suite entry
+            R = Results(tmp)
+            f1, f2 = R.live_fill("20260105-100000_suiteok_4096"), R.live_fill("20260105-100000_suitebase_4096")
+        finally:
+            _defs[:] = saved
+        ok(len(f1["prompts"]) == 7 and all("test has changed since this run" in f2["missing"][k] for k in ("2", "3", "4")),
+           "suites: an agentic row with its suite's fingerprints is current; with the baseline fingerprints it is not")
         ok(R.live_fill("nope") is None, "fill: unknown recording -> None")
         srv = make_server(tmp, 0)
         srv.ctl.port_busy = lambda port=BENCH_PORT: False
@@ -7275,6 +7367,18 @@ def selftest_fill(ok):
                     return e.code, None
             c, j = get("/api/live/20260101-100000_same_4096/fill")
             ok(c == 200 and len(j["prompts"]) == 7 and j["recorder_fix"] == RECORDER_FIX, "fill: served at /api/live/<id>/fill")
+            import suites
+            _av, bl = suites.available, {"suite": "baseline", "version": "1", "dev": False}
+            fake = {"suite": "agentic", "version": "1.1", "dev": True, "base": "agentic:1"}
+            try:
+                suites.available = lambda: [fake]
+                c, j = get("/api/suites")
+                suites.available = lambda: 1 / 0
+                c2, j2 = get("/api/suites")
+            finally:
+                suites.available = _av
+            ok(c == 200 and j == {"suites": [bl, fake]}, f"suites: GET /api/suites lists baseline first, then the packs ({j})")
+            ok(c2 == 200 and j2 == {"suites": [bl]}, f"suites: GET /api/suites lists baseline alone when the packs cannot be read ({j2})")
             ok(all(get(p)[0] == 404 for p in ("/api/live/nope/fill", "/api/live/..%2f..%2fdashboard.py/fill", "/api/live/20260101-100000_same_4096/fill/x", "/api/live/20260101-100000_same_4096/other")), "fill: unknown ids and traversal are 404")
         finally:
             srv.shutdown(); srv.server_close()

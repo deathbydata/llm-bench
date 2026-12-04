@@ -297,3 +297,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,process,checker-fixes,docs,main,,4,ok,"PR 105: checkers fix small local faults in the PR; integrator, no agent"
 2026-12-04,suites,suites-agentic,docs,main,,,ok,"PR 106; integrator copied approved #92 text into 4 packs (rule 3.9), mechanical text and placeholder probe"
 2026-12-04,suites,suites-agentic-check,check,sonnet,48900,8,ok,"diff-check vs #92 text: go, no faults"
+2026-12-04,suites,suites-launch,core,sonnet,109425,23,ok,PR 104; hard-core patch (rule 5.8)
+2026-12-04,suites,suites-launch-check,check,opus,169774,65,ok,"full check: go with fixes; fix mode (#105): checker fixed 7 faults in the PR (~35 calls, +34 non-test lines), integrator read the fix diff"
