@@ -3603,6 +3603,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return
                 rows, index = results.filtered(q)
                 cfg, err = results.scoring()
+                lrows = rows if one("dev") == "1" else [r for r in rows if not r.get("suite_dev")]   # dev-suite rows stay off the Leaderboard unless dev=1
                 if path == "/api/ranks":
                     return self._json({"ranks": scores.run_ranks(rows, cfg, strict=one("strict") == "1")}, 200, head)
                 if path == "/api/configs":
@@ -3626,19 +3627,19 @@ def make_handler(results, ctl, lan=False, auth=None):
                         memo[k] = {c["id"]: {"pass": c["pass"], "n": c["n"], "label": c["label"]} for c in results.config_cases(rs, index, module)["cases"]}
                     return memo[k]
                 st = one("strict") == "1"
-                lb = scores.leaderboard(rows, cfg, by, unit, results.run_stats, rates, strict=st)
+                lb = scores.leaderboard(lrows, cfg, by, unit, results.run_stats, rates, strict=st)
                 brief = lambda e: {k: e[k] for k in ("config", "key", "model", "ctx", "settings", "score", "n", "rank", "single")}
                 # who leads each test: per module always; per case of the chosen module (largest comparable group only)
                 lb["module_leaders"] = []
                 for m in scores.MODULES:
-                    g = scores.leaderboard(rows, cfg, "m:" + m, "config", strict=st)["groups"]
+                    g = scores.leaderboard(lrows, cfg, "m:" + m, "config", strict=st)["groups"]
                     if g:
                         lb["module_leaders"].append({"module": m, "group": g[0]["label"], "entries": len(g[0]["entries"]), "other_groups": len(g) - 1, "top": [brief(e) for e in g[0]["entries"][:3]]})
                 lb["case_leaders"] = []
                 if kind in ("m", "c"):
                     mod = rest.split(":")[0]
-                    g = scores.leaderboard(rows, cfg, "m:" + mod, "config", strict=st)["groups"]
-                    by_id = {r["id"]: r for r in rows}
+                    g = scores.leaderboard(lrows, cfg, "m:" + mod, "config", strict=st)["groups"]
+                    by_id = {r["id"]: r for r in lrows}
                     per = [(e, rates([by_id[i] for i in e["runs"] if i in by_id and mod in (by_id[i].get("modules") or [])], mod)) for e in (g[0]["entries"] if g else [])]
                     order = []
                     for _e, rt in per:
@@ -7844,6 +7845,16 @@ def selftest():
            and len(lb["case_leaders"]) == 10 and len(lb["cases"]) == 10, f"/api/leaderboard by module: ranked entries, leaders per module and per case ({len(lb['case_leaders'])})")
         ok(json.loads(get("/api/leaderboard?by=total&unit=run")[2])["unit"] == "run" and json.loads(get("/api/leaderboard?by=s:gen")[2])["groups"][0]["entries"][0]["model"] == "m-new"
            and json.loads(get("/api/leaderboard?by=c:tools:t01")[2])["groups"][0]["entries"][0]["score"] == 100.0 and json.loads(get("/api/leaderboard?by=d:investigation")[2])["groups"], "/api/leaderboard: total, single runs, a speed, a domain, one case")
+        # a dev-suite row: off the Leaderboard unless dev=1, still a configuration of its own on /api/configs
+        devrow = {"time": "2026-01-06T10:00:00", "model": "m-dev", "ctx": 16384, "repeat": 1, "error": "", "tools_ok": 10, "tools_total": 10, "tests": "tools",
+                  "config_fp": "abc123def456", "module_status": {"tools": "ok"}, "suite": "agentic", "suite_v": "1.1", "suite_dev": True}
+        put("20260106-100000.json", {"meta": {}, "rows": [devrow]})
+        lbd = lambda q: [e["model"] for g in json.loads(get("/api/leaderboard?by=m:tools" + q)[2])["groups"] for e in g["entries"]]
+        mld = lambda q: [m["top"] for m in json.loads(get("/api/leaderboard?by=m:tools" + q)[2])["module_leaders"] if m["module"] == "tools"]
+        cfd = [c for c in json.loads(get("/api/configs")[2])["configs"] if c["model"] == "m-dev"]
+        ok("m-dev" not in lbd("") and "m-dev" in lbd("&dev=1") and "m-dev" not in str(mld("")) and "m-dev" in str(mld("&dev=1"))
+           and len(cfd) == 1 and cfd[0]["suite_dev"] is True and cfd[0]["key"].endswith("|s:agentic 1.1"), f"/api/leaderboard leaves dev-suite rows out unless dev=1; /api/configs lists them ({lbd('')}, {cfd})")
+        os.remove(os.path.join(tmp, "20260106-100000.json"))
         for bad in ("/api/leaderboard?by=nope", "/api/leaderboard?by=m:nope", "/api/leaderboard?by=d:nope", "/api/leaderboard?by=s:x", "/api/leaderboard?by=..%2f..", "/api/configs?module=..%2f", "/api/configs?models=" + "x" * 4001):
             ok(get(bad)[0] == 400, f"{bad[:44]} -> 400")
         ok(get("/api/config-cases?key=nope&module=tools")[0] == 404 and get("/api/config-cases?key=" + urllib.parse.quote(cm["key"]) + "&module=sqli")[0] == 404, "/api/config-cases: unknown configuration or module -> 404")

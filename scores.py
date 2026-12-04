@@ -234,7 +234,15 @@ STAT_KEYS = ("seconds", "turns", "gen_tokens", "prompt_tokens")
 def config_key(row):
     """The "same configuration" identity used everywhere: model + context + config fingerprint (runs older than the
     fingerprint fall back to model + context)."""
-    return f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
+    k = f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
+    # a non-baseline suite is its own configuration (never averaged with another suite or suite version); baseline keys are unchanged
+    return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") else "")
+
+
+def suite_fields(row):
+    """suite, suite_v and suite_dev of a row, None for baseline (entries carry them from their newest row)."""
+    s = row.get("suite")
+    return {"suite": s or None, "suite_v": (row.get("suite_v") or "1") if s else None, "suite_dev": bool(row.get("suite_dev")) if s else None}
 
 
 def setting_label(row):
@@ -296,7 +304,7 @@ def aggregate(rows, cfg, stats=None):
             for m, v in x["injection"].items():
                 inj.setdefault(m, {"followed": 0, "of": 0})
                 inj[m]["followed"] += v["followed"]; inj[m]["of"] += v["of"]
-        out.append({"key": key, "model": first.get("model"), "ctx": first.get("ctx"), "config_fp": first.get("config_fp") or "", "settings": setting_label(first),
+        out.append({"key": key, "model": first.get("model"), "ctx": first.get("ctx"), "config_fp": first.get("config_fp") or "", "settings": setting_label(first), **suite_fields(first),
                     "runs": [r.get("id") for r in good], "times": [r.get("time") for r in good], "n_ok": len(good), "n_failed": len(rs) - len(good),
                     "failed": [{"id": r.get("id"), "time": r.get("time"), "error": str(r.get("error"))[:120]} for r in rs if r.get("error")],
                     "total": agg([x["total"] for _r, x in sc]),
@@ -446,7 +454,7 @@ def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=Non
         if kind in ("total", "s"):
             st["seconds"] = agg([r.get("run_s") for r in rs]) if kind == "total" else None
         entries.append({"key": key, "config": config_key(rs[0]), "model": rs[0].get("model"), "ctx": rs[0].get("ctx"), "settings": setting_label(rs[0]),
-                        "config_fp": rs[0].get("config_fp") or "", "score": a["mean"], "min": a["min"], "max": a["max"], "n": a["n"], "single": a["n"] == 1,
+                        "config_fp": rs[0].get("config_fp") or "", **suite_fields(rs[0]), "score": a["mean"], "min": a["min"], "max": a["max"], "n": a["n"], "single": a["n"] == 1,
                         "mixed": len(vers) > 1, "runs": [r.get("id") for r in rs], "time": rs[0].get("time"), "stats": st, "_ver": ver,
                         "remote": any(r.get("remote") for r in rs), "approx_runs": sum(1 for r in rs if r.get("hard_approx") or r.get("scanplus_approx"))})
     groups = {}
@@ -776,6 +784,20 @@ def selftest():
     chk(next(e for e in es if e["model"] == "A")["n"] == 2 and next(e for e in es if e["model"] == "A")["single"] is False and es[0]["single"] is True and next(e for e in es if e["model"] == "A")["min"] == 80.0, "leaderboard: run count and range per entry; single-run entries are marked")
     lb = leaderboard(rows, cfg, "m:sqli", "config", strict=True)
     chk([g["label"] for g in lb["groups"]] == ["sqli s1", "sqli s2"] and [e["model"] for e in lb["groups"][1]["entries"]] == ["B"] and [e["rank"] for e in lb["groups"][0]["entries"]] == [1, 1, 3], f"leaderboard: other test versions form their own labelled group: {[g['label'] for g in lb['groups']]}")
+    # ---- suites: a non-baseline suite (and its version) is its own configuration; baseline keys are unchanged
+    base = {"id": "sb", "model": "S", "ctx": 8192, "config_fp": "f1", "status": "ok", "module_status": ok("tools"), "tools_ok": 8, "tools_total": 10, "time": "2026-02-01T10:00:00"}
+    ag = dict(base, id="sa", suite="agentic", suite_v="1", suite_dev=False, time="2026-02-02T10:00:00")
+    ag11 = dict(base, id="sa2", suite="agentic", suite_v="1.1", suite_dev=False, time="2026-02-03T10:00:00")
+    agdev = dict(ag, id="sa3", suite_dev=True, time="2026-02-04T10:00:00")
+    chk(config_key(base) == "S|8192|f1" and config_key(ag) == "S|8192|f1|s:agentic 1" and config_key(dict(ag, suite_v=None)) == config_key(ag) and config_key(ag11).endswith("|s:agentic 1.1"),
+        "config key: baseline unchanged, a suite adds |s:<suite> <version>")
+    chk(len(aggregate([base, ag], cfg)) == 2 and len(leaderboard([base, ag], cfg, "m:tools", "config", strict=True)["groups"][0]["entries"]) == 2,
+        "a baseline and an agentic row of one model, ctx and config_fp are two configurations, not one")
+    chk(len(aggregate([ag, ag11], cfg)) == 2 and len(aggregate([ag, agdev], cfg)) == 1, "suite v1 and v1.1 are two configurations; dev and frozen rows of one suite version share one")
+    a = aggregate([base, agdev], cfg)
+    chk([(c["suite"], c["suite_v"], c["suite_dev"]) for c in a] == [(None, None, None), ("agentic", "1", True)]
+        and {e["suite_dev"] for e in leaderboard([base, agdev], cfg, "m:tools", "config", strict=True)["groups"][0]["entries"]} == {None, True},
+        "aggregate and leaderboard entries carry suite, suite_v and suite_dev")
     lb = leaderboard(rows, cfg, "m:tools", "run", strict=True)
     chk(len(lb["groups"][0]["entries"]) == 6 and lb["groups"][0]["entries"][-1]["key"] in ("a1", "c1") and all(e["n"] == 1 for e in lb["groups"][0]["entries"]), "leaderboard: unit 'run' ranks every single run")
     lb = leaderboard(rows, cfg, "total", "config", strict=True)

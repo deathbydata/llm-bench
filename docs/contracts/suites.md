@@ -101,6 +101,7 @@ TEXT = {                               # module -> {name: replacement}
 Comparing suites is the point, so suites sit side by side; they are never averaged together.
 
 - **Configuration identity.** `cfgKey` / `cfgLabel` / `cfgLabelKey` (`dashboard/app.js`) include the suite for non-baseline rows (`model @ ctx · agentic 1.1`). Every page that groups by configuration (Leaderboard, Compare, Configurations, Over time, Model performance) then shows each suite as its own entry next to the baseline one, with no page-by-page selector. Baseline keys are unchanged.
+- **Server configuration key.** `scores.config_key` includes the suite as well (`|s:<suite> <version>`, no " dev"), so `/api/configs`, the Leaderboard and `/api/config-cases` keep suites apart; `/api/leaderboard` leaves dev-suite rows out unless `dev=1`.
 - **Runs and Runs [test]** (the main comparison view): a Suite column (badge, with "dev"), suite filter chips (default: all), and on each non-baseline row a small delta per score column against the same model and ctx's most recent baseline run.
 - **Launcher:** a required suite drop-down, blank by default, filled from `GET /api/suites`; a "several suites" choice adds one queue entry per suite. The Queue page shows each entry's suite (read from its `--suite` argument).
 - The launch and queue routes accept `--suite`, `--guard` and `--no-guard` (the `ALLOWED_FLAGS` allow-list).
