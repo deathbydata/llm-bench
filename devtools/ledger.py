@@ -8,6 +8,7 @@
   ledger.py --selftest
 """
 import argparse
+import contextlib
 import csv
 import datetime
 import io
@@ -81,9 +82,9 @@ def over(row, ref):
         return None
     mt, mc = medians(ref)
     why = []
-    if row["tokens"] is not None and mt is not None and row["tokens"] > FACTOR * mt:
+    if row["tokens"] is not None and mt and row["tokens"] > FACTOR * mt:
         why.append("tokens %d vs median %g" % (row["tokens"], mt))
-    if row["tool_calls"] is not None and mc is not None and row["tool_calls"] > FACTOR * mc:
+    if row["tool_calls"] is not None and mc and row["tool_calls"] > FACTOR * mc:
         why.append("tool calls %d vs median %g" % (row["tool_calls"], mc))
     return "; ".join(why) or None
 
@@ -107,7 +108,7 @@ def do_add(path, a):
     if why:
         lines.append("OVER 1.5x median for %s/%s (%d earlier rows): %s" % (row["kind"], a.model, len(earlier), why))
     mc = medians(earlier)[1] if earlier else None
-    if mc is not None and row["tool_calls"] is not None and row["tool_calls"] > 2 * mc:
+    if mc and row["tool_calls"] is not None and row["tool_calls"] > 2 * mc:     # a 0 or missing median flags nothing
         lines.append("PAST 2x BUDGET: tool calls %d vs median %g (rule 3.8)" % (row["tool_calls"], mc))
     return lines
 
@@ -240,7 +241,9 @@ def selftest():
         check("summary says unknown", any("(" in x and "unknown)" in x for x in do_summary(p, "b1")))
         check("old stray labels map", canon("check_fix") == "fix" and canon("hard_core") == "core")
         q = p + ".cli"
-        main(["--file", q, "add", "--build", "b", "--unit", "u", "--kind", "core", "--model", "opus", "--outcome", "ok"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["--file", q, "add", "--build", "b", "--unit", "u", "--kind", "core", "--model", "opus", "--outcome", "ok"])
+        check("0 median flags nothing", over({"tokens": 5, "tool_calls": 5}, [{"tokens": 0 or None, "tool_calls": 0}]) is None)
         check("CLI add without cost", read_rows(q)[-1]["tokens"] is None and read_rows(q)[-1]["tool_calls"] is None)
     print("ledger selftest: %s (%d failures)" % ("FAIL" if fails else "PASS", len(fails)))
     for f in fails:
