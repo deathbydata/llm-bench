@@ -51,7 +51,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `scores.py`, `viz.py` | 930 / 800 |
 | `prompts_store.py`, `juiceshop_test.py`, `scan_test.py` | 970 / 650 / 590 |
 | `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,290 / 840 / 770 / 710 / 710 / 540 / 520 |
-| `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 530 / 1,020 |
+| `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
 | `tune.py` | 450 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 760 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |

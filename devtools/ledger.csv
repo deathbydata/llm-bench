@@ -312,3 +312,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,test-infra,uitest-browser-check,check,sonnet,31105,6,ok,"fix-mode diff check, go, 1 fault fixed (import raised with no browser)"
 2026-12-04,test-infra,known-failures,test,sonnet,84333,12,ok,known_failures.json + selector forgives listed per-platform failures
 2026-12-04,test-infra,known-failures-check,check,sonnet,34428,8,ok,"fix-mode diff check, go, 1 fault fixed (known FAIL + traceback passed)"
+2026-12-04,test-infra,uitest-render,test,sonnet,110146,54,ok,render test for every nav page; test_map auto rule; windows-extras CI step
+2026-12-04,test-infra,uitest-render-check,check,sonnet,40544,13,ok,"fix-mode diff check, go, 1 fault fixed (detail + Compare tabs not visited); #111 mutation caught"
