@@ -424,7 +424,7 @@ def selftest_rbudget_tokens():
                         elif how == "mid":          # a partial reply, then a reset
                             c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"choi')
                         if how in ("mid", "rst"):
-                            c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))    # the close is a reset
+                            c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))    # the close is a reset (struct linger: two u_shorts on Windows, two ints elsewhere)
                     except OSError:
                         pass
                     finally:
