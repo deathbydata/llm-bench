@@ -623,7 +623,7 @@
     "runs": 1
    },
    "sast_cases.py:selftest_set": {
-    "checks": 68,
+    "checks": 74,
     "failed": 0,
     "runs": 3
    },
@@ -654,7 +654,7 @@
    91,
    157
   ],
-  "total_checks": 7123,
+  "total_checks": 7129,
   "total_failed": 0
  },
  "--selftest-hard": {
@@ -734,14 +734,14 @@
   "exit": 0,
   "functions": {
    "sast_cases.py:selftest_set": {
-    "checks": 68,
+    "checks": 74,
     "failed": 0,
     "runs": 3
    }
   },
   "last_line": "SELFTEST OK",
   "reported_counts": [],
-  "total_checks": 68,
+  "total_checks": 74,
   "total_failed": 0
  },
  "--selftest-viz": {

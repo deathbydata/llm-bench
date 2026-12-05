@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- **[scores change]** SAST, SQLi and XSS: a clean file whose answer does not parse counts only in `<set>_parse_fail`, no longer also as `clean_ok`; the sast, sqli, xss and reasonloop module fingerprints change (reasonloop only because it hashes sast_cases.py; its scores do not) (#123).
 - Lenient hard score: `lenient.rescore` adds `hard_score_lenient` and `hard_attack_hits_lenient` (never below strict), scoring the best hard final in the recording after turning a Python-literal dict into JSON; a fault sets only `hard_lenient_error`, and the run detail page shows them (#117).
 - Agentic suite packs v3 and v3.1 (dev): v2 with hard, scan and scanplus finals asked as valid JSON alone (no Notes line, no tool call written as text), a hard method that confirms the initial access before naming it, and SAST/SQLi/XSS findings that need a named input, sink and path; v3.1 adds the halfway checkpoint (#116).
 - New `devtools/uitest/uitest_render.py` loads every dashboard page (plus a run's detail and the four Compare tabs) in headless Edge or Chromium and fails on "Rendering failed", a JS exception or a console error; the selector runs it for any dashboard change and CI runs it on Windows.
