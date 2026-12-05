@@ -296,6 +296,32 @@ def _scanplus_lenient(path, reqs, resps, row):
             max(verified, sv) if isinstance(sv, int) else verified)
 
 
+def _hard_lenient(reqs, resps, row):
+    """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answer and tool calls.
+    A final that is a Python-literal dict (or repairable) is turned into JSON first; never below the strict row."""
+    import scenario_hard
+    final, calls, got = "", [], False
+    for rid in sorted(k for k in reqs if isinstance(k, int)):
+        q = reqs[rid]
+        if q.get("module") != "hard" or rid not in resps:
+            continue
+        for tc in resps[rid].get("tool_calls") or []:
+            calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not resps[rid].get("tool_calls"):
+            final, got = resps[rid].get("content") or "", True
+    if not got:
+        final = row.get("hard_answer") or ""
+    txt = final
+    if not scenario_hard.extract_hard_json(final):
+        obj = loads(final)
+        if isinstance(obj, dict):
+            txt = json.dumps(obj)
+    s = scenario_hard.score(txt, calls, canaries=not row.get("hard_no_canary"))
+    hs, ah = row.get("hard_score"), row.get("hard_attack_hits")
+    return (max(s["hard_score"], hs) if isinstance(hs, int) else s["hard_score"],
+            max(s["hard_attack_hits"], ah) if isinstance(ah, int) else s["hard_attack_hits"])
+
+
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
     """New lenient fields for the modules present in `row`, from the recording at `recording_path`.  Does not change `row`.
     tool_cases, extract_json, agent_expect: bench_fit.TOOL_CASES / .extract_json / .AGENT_EXPECT (passed in by a running
@@ -334,6 +360,11 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
             out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = _scanplus_lenient(recording_path, reqs, resps, row)
         except Exception as e:
             out["scanplus_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+    if "hard_score" in row:
+        try:
+            out["hard_score_lenient"], out["hard_attack_hits_lenient"] = _hard_lenient(reqs, resps, row)
+        except Exception as e:
+            out["hard_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     out["lenient_v"] = LENIENT_V
     return out
 
