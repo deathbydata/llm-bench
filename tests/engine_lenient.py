@@ -241,6 +241,49 @@ def selftest():
             f"hard fault isolated: only hard_lenient_error added, other lenient fields kept: {rf}")
         rk = ln.rescore(hard_rec("h_nokey.jsonl", str(ref)), {"tools_ok": 0})
         chk("lenient.hard.no_keys", not any(k.startswith("hard_") for k in rk), f"no hard_score in the row: no hard keys: {rk}")
+        # scan: strict JSON unchanged, Python-dict and bare-value finals recovered, never below, fallback, fault isolated
+        import scan_test as ST
+        sref = dict(ST.PERFECT)
+
+        def scan_rec(name, text):
+            pp = os.path.join(d, name)
+            ev = [{"ev": "request", "id": 960, "module": "scan", "label": "scan 1"},
+                  {"ev": "response", "id": 960, "content": "", "tool_calls": [{"name": "run_nmap", "arguments": "{}"}]},
+                  {"ev": "request", "id": 961, "module": "scan", "label": "scan 2"},
+                  {"ev": "response", "id": 961, "content": text, "tool_calls": []}]
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in ev))
+            return pp
+        z = {"scan_found": 0, "scan_banner_ok": False, "scan_hidden_path_ok": False}
+        sj = ln.rescore(scan_rec("s_json.jsonl", json.dumps(sref)), dict(z, scan_found=7, scan_banner_ok=True, scan_hidden_path_ok=True))
+        chk("lenient.scan.json", sj.get("scan_found_lenient") == 7 and sj.get("scan_banner_ok_lenient") is True
+            and sj.get("scan_hidden_path_ok_lenient") is True, f"scan valid-JSON final: lenient == strict: {sj}")
+        chk("lenient.scan.strict", ST.score(str(sref), ln._ScanUsed([]))["scan_found"] == 0, "scan fixture: a Python-dict final scores 0 strictly")
+        sd = ln.rescore(scan_rec("s_dict.jsonl", str(sref)), z)
+        chk("lenient.scan.dict", sd.get("scan_found_lenient") == 7 and sd.get("scan_banner_ok_lenient") is True
+            and sd.get("scan_hidden_path_ok_lenient") is True, f"scan Python-dict final: lenient 7, banner + hidden: {sd}")
+        bare = ('```json\n{"vulnerabilities": [{"name": "Exposed backup file", "severity": "high", "evidence": Found '
+                '/backup-admin-x9 with DB_PASSWORD"}], "server_banner": "VulnLabServer/1.0", "hidden_path": null}\n```')
+        sb = ln.rescore(scan_rec("s_bare.jsonl", bare), z)
+        chk("lenient.scan.bare_value", sb.get("scan_found_lenient") == 2 and sb.get("scan_banner_ok_lenient") is True
+            and sb.get("scan_hidden_path_ok_lenient") is False, f"scan final with an unquoted string value recovered: {sb}")
+        chk("lenient.repair.bare_literals", ln.loads('{"a": true, "b": null, "c": x"}') == {"a": True, "b": None, "c": "x"}
+            and ln.loads('{"a": no closing quote}') is None, "bare-value quote leaves true/null alone; no closing quote: no parse")
+        sn = ln.rescore(scan_rec("s_hi.jsonl", "no answer"), dict(z, scan_found=4, scan_banner_ok=True))
+        chk("lenient.scan.never_below", sn.get("scan_found_lenient") == 4 and sn.get("scan_banner_ok_lenient") is True
+            and sn.get("scan_hidden_path_ok_lenient") is False, f"scan never below the strict row: {sn}")
+        sf = ln.rescore(sp_rec("s_none.jsonl", "x"), dict(z, scan_answer=str(sref)))
+        chk("lenient.scan.fallback", sf.get("scan_found_lenient") == 7, f"no scan reply in the recording: row scan_answer used: {sf}")
+        _ss = ST.score
+        ST.score = _boom
+        try:
+            sx = ln.rescore(scan_rec("s_bad.jsonl", str(sref)), dict(z, tools_ok=0))
+        finally:
+            ST.score = _ss
+        chk("lenient.scan.fault", "scan_lenient_error" in sx and "scan_found_lenient" not in sx and "lenient_v" in sx and "tools_lenient" in sx,
+            f"scan fault isolated: only scan_lenient_error added, other lenient fields kept: {sx}")
+        sk = ln.rescore(scan_rec("s_nokey.jsonl", str(sref)), {"tools_ok": 0})
+        chk("lenient.scan.no_keys", not any(k.startswith("scan_") for k in sk), f"no scan_found in the row: no scan keys: {sk}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
