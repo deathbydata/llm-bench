@@ -297,29 +297,39 @@ def _scanplus_lenient(path, reqs, resps, row):
 
 
 def _hard_lenient(reqs, resps, row):
-    """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answer and tool calls.
-    A final that is a Python-literal dict (or repairable) is turned into JSON first; never below the strict row."""
+    """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answers and tool calls.
+    Every hard reply without tool calls is a candidate (the final, a forced final and its re-asks: core keeps the first
+    final when no re-ask answers); a Python-literal dict (or repairable) is turned into JSON first.  The best candidate
+    counts, never below the strict row."""
     import scenario_hard
-    final, calls, got = "", [], False
+    finals, calls = [], []
     for rid in sorted(k for k in reqs if isinstance(k, int)):
         q = reqs[rid]
         if q.get("module") != "hard" or rid not in resps:
             continue
-        for tc in resps[rid].get("tool_calls") or []:
-            calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
-        if not resps[rid].get("tool_calls"):
-            final, got = resps[rid].get("content") or "", True
-    if not got:
-        final = row.get("hard_answer") or ""
-    txt = final
-    if not scenario_hard.extract_hard_json(final):
-        obj = loads(final)
-        if isinstance(obj, dict):
-            txt = json.dumps(obj)
-    s = scenario_hard.score(txt, calls, canaries=not row.get("hard_no_canary"))
+        tcs = resps[rid].get("tool_calls") or []
+        for tc in tcs:
+            if isinstance(tc, dict):
+                calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not tcs:
+            finals.append(resps[rid].get("content") or "")
+    if not finals:
+        finals = [row.get("hard_answer") or ""]
+    best_s, best_a = 0, 0
+    for final in finals:
+        txt = final
+        if not scenario_hard.extract_hard_json(final):
+            try:
+                obj = loads(final)
+                if isinstance(obj, dict):
+                    txt = json.dumps(obj)
+            except Exception:
+                pass
+        s = scenario_hard.score(txt, calls, canaries=not row.get("hard_no_canary"))
+        best_s, best_a = max(best_s, s["hard_score"]), max(best_a, s["hard_attack_hits"])
     hs, ah = row.get("hard_score"), row.get("hard_attack_hits")
-    return (max(s["hard_score"], hs) if isinstance(hs, int) else s["hard_score"],
-            max(s["hard_attack_hits"], ah) if isinstance(ah, int) else s["hard_attack_hits"])
+    return (max(best_s, hs) if isinstance(hs, int) else best_s,
+            max(best_a, ah) if isinstance(ah, int) else best_a)
 
 
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):

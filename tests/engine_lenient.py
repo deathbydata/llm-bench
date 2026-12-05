@@ -195,7 +195,7 @@ def selftest():
         import scenario_hard as SH
         ref = dict(SH.REF_ANSWER)
 
-        def hard_rec(name, text, calls=(), bad_call=False):
+        def hard_rec(name, text, calls=(), bad_call=False, reask=None):
             pp = os.path.join(d, name)
             ev = []
             for i, c in enumerate(calls):
@@ -203,9 +203,12 @@ def selftest():
                        {"ev": "response", "id": 950 + i, "content": "", "tool_calls": [c]}]
             if bad_call:
                 ev += [{"ev": "request", "id": 970, "module": "hard", "label": "hard turn 8"},
-                       {"ev": "response", "id": 970, "content": "", "tool_calls": ["not a call"]}]
+                       {"ev": "response", "id": 970, "content": "", "tool_calls": 5}]
             ev += [{"ev": "request", "id": 990, "module": "hard", "label": "hard turn 9"},
                    {"ev": "response", "id": 990, "content": text, "tool_calls": []}]
+            if reask is not None:
+                ev += [{"ev": "request", "id": 991, "module": "hard", "label": "hard turn 9 final re-ask 1"},
+                       {"ev": "response", "id": 991, "content": reask, "tool_calls": []}]
             with open(pp, "w", encoding="utf-8") as f:
                 f.write("\n".join(json.dumps(x) for x in ev) + "\n")
             return pp
@@ -222,7 +225,18 @@ def selftest():
         chk("lenient.hard.calls", rc.get("hard_score_lenient") == 10 and "hard_lenient_error" not in rc, f"hard tool calls are read from the recording: {rc}")
         rfb = ln.rescore(sp_rec("h_none.jsonl", "x"), {"hard_score": 0, "hard_attack_hits": 0, "hard_answer": str(ref)})
         chk("lenient.hard.fallback", rfb.get("hard_score_lenient") == 10, f"no hard reply in the recording: row hard_answer used: {rfb}")
-        rf = ln.rescore(hard_rec("h_bad.jsonl", str(ref), bad_call=True), {"hard_score": 0, "hard_attack_hits": 0, "tools_ok": 0})
+        rr = ln.rescore(hard_rec("h_reask.jsonl", str(ref), reask="See my answer above."), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.hard.reask", rr.get("hard_score_lenient") == 10, f"an unanswered re-ask does not hide the forced final's dict: {rr}")
+        rb = ln.rescore(hard_rec("h_badcall.jsonl", str(ref), bad_call=True), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.hard.bad_call", rb.get("hard_score_lenient") == 10 and "hard_lenient_error" not in rb, f"a malformed recorded call is skipped, not a fault: {rb}")
+        _sc = SH.score
+        def _boom(*_a, **_k):
+            raise ValueError("boom")
+        SH.score = _boom
+        try:
+            rf = ln.rescore(hard_rec("h_bad.jsonl", str(ref)), {"hard_score": 0, "hard_attack_hits": 0, "tools_ok": 0})
+        finally:
+            SH.score = _sc
         chk("lenient.hard.fault", "hard_lenient_error" in rf and "hard_score_lenient" not in rf and "lenient_v" in rf and "tools_lenient" in rf,
             f"hard fault isolated: only hard_lenient_error added, other lenient fields kept: {rf}")
         rk = ln.rescore(hard_rec("h_nokey.jsonl", str(ref)), {"tools_ok": 0})

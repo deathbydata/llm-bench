@@ -100,6 +100,7 @@
       ['sast', 'sqli', 'xss'].forEach((m) => ['tp', 'fp', 'parse_fail'].forEach((f) => { const l = m + '_' + f + '_lenient'; if (has(l)) len.push(l + ' ' + r[l] + ' (strict ' + (has(m + '_' + f) ? r[m + '_' + f] : '?') + ')'); }));
       if (has('lenient_v')) len.push('lenient_v ' + r.lenient_v);
       if (has('lenient_error')) len.push('lenient_error ' + r.lenient_error);
+      if (has('hard_lenient_error')) len.push('hard_lenient_error ' + r.hard_lenient_error);
       if (len.length) sdRows.push(['Lenient scores', len.join('; ')]);
       if (has('hard_reprompts')) sdRows.push(['Hard: extra answer-now prompts', String(r.hard_reprompts)]);
       if (has('hard_error_original')) sdRows.push(['Hard: original error', String(r.hard_error_original)]);
