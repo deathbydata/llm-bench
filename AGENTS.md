@@ -48,7 +48,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,570 / 820 / 720 |
 | `scanplus_test.py`, `scanplus_target.py` | 1,310 / 780 |
 | `scenario_hard.py` | 1,170 |
-| `scores.py`, `viz.py` | 930 / 800 |
+| `scores.py`, `viz.py` | 1,000 / 800 |
 | `prompts_store.py`, `juiceshop_test.py`, `scan_test.py` | 970 / 650 / 610 |
 | `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,410 / 840 / 770 / 710 / 720 / 540 / 520 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
