@@ -319,3 +319,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,lenient-hard,L2-lenient-hard,build,sonnet,82739,33,ok,pf_strip touched (not in brief)
 2026-12-05,lenient-hard,L2-lenient-hard-check,check,opus,54726,16,ok,"go after fixes 1,3; 2 as finding"
 2026-12-05,lenient-hard,L2-check-fixes,fix,opus,,,ok,"best-of finals, bad-call skip, hard_lenient_error shown, 2 tests"
+2026-12-05,sast-clean-parse,S3-sast-clean-parse,build,opus,69807,18,ok,selector ran bench-sast only; full selftest 9 fails found in check
+2026-12-05,sast-clean-parse,S3-check,check,opus,114529,52,ok,go after fixes 1-3; 4 (clean_ok_lenient) as finding
+2026-12-05,sast-clean-parse,S3-check-fixes,fix,opus,,,ok,"_DELIBERATE_FP_FILES, test_map importers, sqli/xss fp selftest"
