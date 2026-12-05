@@ -416,6 +416,9 @@ def selftest_final_reask():
             with contextlib.redirect_stdout(buf):
                 bf.append_history(dict({k: v for k, v in row.items() if "final_" in k}, time="t1", model="m"), hd)
             chk("not in HIST_COLS" not in buf.getvalue(), f"history.csv: natural-final fields are skipped without a warning: {buf.getvalue()!r}")
+            line = bf.final_missed_line(dict(row, model="m", ctx=4096, final_missed=1, hard_final_missed=1, hard_final_missed_kinds=["empty"]))
+            chk(line.startswith("m ctx=4096: forced final ignored: hard 1 (empty), re-asked ") and "natural" not in line,
+                f"report: natural misses are not listed as forced finals ignored: {line!r}")
             row = nrow(1, [GOOD, GOOD])
             chk({k: v for k, v in row.items() if "final_" in k} == {"final_forced": 0, "final_missed": 0, "final_unrecovered": 0} and len(sent) == 2,
                 f"answered natural finals only: no natural field, as before: {row}")

@@ -94,7 +94,8 @@ def xss_table(rows):
 def final_missed_line(r):
     """One report line for a row with final_missed > 0: the forced finals whose first reply held no answer, per module
     with their kinds, the re-asks sent and the misses still without an answer."""
-    mods = [k[:-len("_final_missed")] for k in r if k.endswith("_final_missed") and isinstance(r[k], int) and r[k] > 0]
+    mods = [k[:-len("_final_missed")] for k in r if k.endswith("_final_missed") and not k.endswith("_natural_final_missed")
+            and isinstance(r[k], int) and r[k] > 0]     # (natural finals' misses are not forced finals)
     per = ", ".join(f"{m} {r[m + '_final_missed']} ({', '.join(str(x) for x in r.get(m + '_final_missed_kinds') or [])})" for m in mods)
     asked = sum(v for k, v in r.items() if k.endswith("_final_reasks") and isinstance(v, int))
     return (f"{r.get('model')} ctx={r.get('ctx')}: forced final ignored: " + (per + ", " if per else f"{r.get('final_missed')}, ")
