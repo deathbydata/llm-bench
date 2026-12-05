@@ -213,7 +213,8 @@ HIST_SKIP = frozenset(
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
     + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
        for k in ("final_reasks", "continuations", "empty_retries", "final_missed", "final_missed_kinds")])
-HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered")   # per-module detail fields (found in real rows, 2026-12-02)
+HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered",
+                    "_natural_final_missed")   # per-module detail fields (found in real rows, 2026-12-02; natural finals' misses)
 _WARNED = set()
 
 def _replace_atomic(path, write, newline=None):

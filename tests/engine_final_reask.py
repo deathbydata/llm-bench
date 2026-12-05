@@ -409,6 +409,13 @@ def selftest_final_reask():
                 "scan_natural_final_missed": 1, "scan_natural_final_missed_kinds": ["no_json"], "scan_natural_final_unrecovered": 1, "scan_final_reasks": 1,
                 "final_forced": 0, "final_missed": 0, "final_unrecovered": 0} and (row.get("hard_final"), row.get("scan_final")) == (GOOD, "notes"),
                 f"natural finals: row fields per module, the test gets the re-ask's answer or its first reply: {row}")
+            hd = os.path.join(d, "hist")
+            os.makedirs(hd, exist_ok=True)
+            sys.modules[bf.append_history.__module__]._WARNED.difference_update(k for k in row if "natural" in k)   # (warns once per process)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                bf.append_history(dict({k: v for k, v in row.items() if "final_" in k}, time="t1", model="m"), hd)
+            chk("not in HIST_COLS" not in buf.getvalue(), f"history.csv: natural-final fields are skipped without a warning: {buf.getvalue()!r}")
             row = nrow(1, [GOOD, GOOD])
             chk({k: v for k, v in row.items() if "final_" in k} == {"final_forced": 0, "final_missed": 0, "final_unrecovered": 0} and len(sent) == 2,
                 f"answered natural finals only: no natural field, as before: {row}")
