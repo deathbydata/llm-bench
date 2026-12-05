@@ -27,10 +27,19 @@ def _literal_ok(v, depth=0):
     return False
 
 
-def _repair(s):
-    """Bracket repair outside JSON strings: drop a closer that does not match the open bracket, close what is left."""
-    out, stack, in_str, esc = [], [], False, False
-    for ch in s:
+_BARE = re.compile(r"(?:true|false|null)\b")
+
+
+def _repair(s, quote_bare=False):
+    """Bracket repair outside JSON strings: drop a closer that does not match the open bracket, close what is left.
+    quote_bare: also open the missing quote of a string value whose closing quote is there (`"k": some text"`)."""
+    out, stack, in_str, esc, prev = [], [], False, False, ""
+    for i, ch in enumerate(s):
+        if quote_bare and not in_str and ch.isalpha() and prev == ":" and not _BARE.match(s, i):
+            out.append('"')
+            in_str, prev = True, '"'
+        if not in_str and not ch.isspace():
+            prev = ch
         if in_str:
             out.append(ch)
             if esc:
@@ -70,13 +79,14 @@ def _try(s):
             return v
     except Exception:
         pass
-    try:
-        r = _repair(s)
-        v = json.loads(r) if r is not None else None
-        if isinstance(v, (dict, list)):
-            return v
-    except Exception:
-        pass
+    for bare in (False, True):           # the bare-value quote only when plain bracket repair does not parse
+        try:
+            r = _repair(s, bare)
+            v = json.loads(r) if r is not None else None
+            if isinstance(v, (dict, list)):
+                return v
+        except Exception:
+            pass
     return None
 
 
@@ -332,6 +342,58 @@ def _hard_lenient(reqs, resps, row):
             max(best_a, ah) if isinstance(ah, int) else best_a)
 
 
+class _ScanUsed:
+    """What scan_test.score reads from its ScanTools: the tools used (from the recorded call names) and out-of-scope
+    attempts (not rescored here: only found, banner and hidden path are lenient fields)."""
+    def __init__(self, calls):
+        names = {c.get("name") for c in calls}
+        self.used = {u for n, u in (("run_nmap", "nmap"), ("run_web_scan", "web_scan")) if n in names}
+        self.oos = 0
+
+
+def _scan_lenient(reqs, resps, row):
+    """(scan_found, scan_banner_ok, scan_hidden_path_ok) re-scored from the scan module's recorded replies without tool
+    calls (the best one counts; the row's scan_answer when there is none); a final whose JSON does not parse strictly is
+    repaired by loads() first.  Never below the strict row."""
+    import scan_test
+    finals, calls = [], []
+    for rid in sorted(k for k in reqs if isinstance(k, int)):
+        if reqs[rid].get("module") != "scan" or rid not in resps:
+            continue
+        tcs = resps[rid].get("tool_calls") or []
+        for tc in tcs:
+            if isinstance(tc, dict):
+                calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not tcs:
+            finals.append(resps[rid].get("content") or "")
+    if not finals:
+        finals = [row.get("scan_answer") or ""]
+    tools = _ScanUsed(calls)
+    best, banner, hidden = 0, False, False
+    for final in finals:
+        txt = final
+        if not _scan_strict_json(final):
+            obj = loads(final)
+            if isinstance(obj, dict):
+                txt = json.dumps(obj)
+        s = scan_test.score(txt, tools)
+        best, banner, hidden = max(best, s["scan_found"]), banner or s["scan_banner_ok"], hidden or s["scan_hidden_path_ok"]
+    sf = row.get("scan_found")
+    return (max(best, sf) if isinstance(sf, int) else best,
+            banner or bool(row.get("scan_banner_ok")), hidden or bool(row.get("scan_hidden_path_ok")))
+
+
+def _scan_strict_json(text):
+    """True when scan_test.score's own parse finds a JSON object in `text` (its first `{...}` span that loads)."""
+    for cand in re.finditer(r"\{.*\}", text or "", re.S):
+        try:
+            json.loads(cand.group(0))
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
     """New lenient fields for the modules present in `row`, from the recording at `recording_path`.  Does not change `row`.
     tool_cases, extract_json, agent_expect: bench_fit.TOOL_CASES / .extract_json / .AGENT_EXPECT (passed in by a running
@@ -375,6 +437,12 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
             out["hard_score_lenient"], out["hard_attack_hits_lenient"] = _hard_lenient(reqs, resps, row)
         except Exception as e:
             out["hard_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+    if "scan_found" in row:
+        try:
+            (out["scan_found_lenient"], out["scan_banner_ok_lenient"],
+             out["scan_hidden_path_ok_lenient"]) = _scan_lenient(reqs, resps, row)
+        except Exception as e:
+            out["scan_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     out["lenient_v"] = LENIENT_V
     return out
 
