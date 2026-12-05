@@ -22,6 +22,7 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 | `scores.py` | score formulas, weights, coverage |
 | `recorder.py` | what a recording stores |
 | `devtools/qctl.py --selftest` | the queue command-line client |
+| `devtools/lenient_backfill.py --selftest` | the lenient back-fill of stored runs (the tool itself: `devtools/lenient_backfill.py [--results DIR] [--write]`, dry run by default) |
 | `bench_fit.py --selftest-scanplus` | real nmap and nuclei, several minutes: never in a unit; once per build only if scanplus changed |
 
 `devtools/uitest/uitest_render.py` loads every dashboard page in one headless browser against a temp results folder (no `--control`) and fails on a "Rendering failed" message, a JS exception or a console error. The selector runs it for dashboard changes and CI runs it in `windows-extras`. The deeper per-page UI tests still run once per build, driving each page in one headless Edge instance against a temp results folder. The UI tests find Edge or Chromium themselves; set `UITEST_BROWSER` to override the choice.

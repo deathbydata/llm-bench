@@ -165,6 +165,7 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 | `devtools/test_map.json` | 110 | path to test rules |
 | `devtools/ledger.py` | 236 | build-unit ledger commands |
 | `devtools/ledger.csv` | 161 | the ledger |
+| `devtools/lenient_backfill.py` | 215 | re-apply the lenient pass to stored runs (dry run; `--write`) |
 | `devtools/move_code.py` | 335 | move functions between modules and rewrite them |
 | `devtools/move_plans/*.json` | 139, 16, 16, 16, 16 | plans for `move_code.py` (r1_selftests, r2_forkplay, r2_lenient, r2_rescan, r2_tune) |
 | `devtools/checkdump.py` | 139 | self-test check counts against `tests/baseline/` |
