@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- **[scores change]** Lenient scores read a final cut at max_tokens and continued as one joined text (agent, hard, scan, scanplus, sast/sqli/xss), a continuation after an empty retry joins the retry's reply, and scanplus lenient reads re-ask and empty-retry replies; `lenient_v` is 2 (#120, #129).
 - **[scores change]** Final re-ask for natural finals: in hard, scan and scanplus a reply that ends the loop on its own (no API tool calls) with no answer (tool-call text or no JSON) is re-asked once without tools under the same `final_reask` setting as forced finals; rows gain `<module>_natural_final_missed`, `_natural_final_missed_kinds` and `_natural_final_unrecovered` (only when above 0), and the events carry `natural: true`; no fingerprint changes (#124).
 - **[scores change]** Scan (scoring v3): `http_get` keeps the query string (percent-encoding spaces, control and non-ASCII characters), so query-borne findings such as reflected XSS can be found; any scheme or host in the path is still dropped; `scan_answer` is kept up to 20,000 characters (#121).
 - Lenient scan score: `lenient.rescore` adds `scan_found_lenient`, `scan_banner_ok_lenient` and `scan_hidden_path_ok_lenient` (never below strict), scoring the best scan final after repairing bare values; a fault sets only `scan_lenient_error`, shown on the run detail page (#122).

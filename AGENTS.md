@@ -57,6 +57,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
 | `tests/engine_suites.py` | 710 |
 | `tests/engine_final_reask.py` | 510 |
+| `lenient.py` | 510 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 
