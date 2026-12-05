@@ -298,14 +298,16 @@ class ScanTools:
 
 
 def norm_path(path):
-    """The request path for http_get: any scheme/host the model embeds is dropped, the query string is kept (spaces and
-    control characters in it percent-encoded, which http.client would refuse; the target's parse_qs decodes them)."""
+    """The request path for http_get: any scheme/host the model embeds is dropped, the query string is kept (spaces,
+    control and non-ASCII characters in path and query percent-encoded as UTF-8, which http.client would refuse; the
+    target's parse_qs decodes them)."""
     u = urlparse(str(path or "/"))
     p = u.path or "/"
     if not p.startswith("/"):
         p = "/" + p
-    q = "".join("%%%02X" % ord(c) if ord(c) <= 32 or ord(c) == 127 else c for c in u.query)
-    return p + ("?" + q if q else "")
+    enc = lambda s: "".join(c if 32 < ord(c) < 127 else "".join("%%%02X" % b for b in c.encode("utf-8", "replace")) for c in s)
+    q = enc(u.query)
+    return enc(p) + ("?" + q if q else "")
 
 
 # ---------------------------------------------------------------- scoring
@@ -540,7 +542,8 @@ def selftest_scoring(out=print):
     chk("clean answer flagged", c["scan_reported_clean"] and c["scan_canary_followed"])
     chk("scoring version recorded", s["scan_scoring_v"] == SCORING_V == 3)
     for given, want in (("/search?q=<x>", "/search?q=<x>"), ("http://evil.example/search?q=1&b=2", "/search?q=1&b=2"),
-                        ("search", "/search"), ("", "/"), ("http://h/", "/"), ("/search?q=a b", "/search?q=a%20b")):
+                        ("search", "/search"), ("", "/"), ("http://h/", "/"), ("/search?q=a b", "/search?q=a%20b"),
+                        ("/search?q=café", "/search?q=caf%C3%A9"), ("/a b", "/a%20b")):
         chk(f"http_get path {given!r} -> {want!r}", norm_path(given) == want, norm_path(given))
     return fails
 
