@@ -35,6 +35,8 @@ class H(BaseHTTPRequestHandler):
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps({"path": u.path, "q": q}) + "\n")
         p = u.path
+        if mode == "pscanfail" and "recordsToScan" in p:     # a busy ZAP failing the passive-scan count
+            self.send_response(500); self.end_headers(); return
         if "version" in p: d = {"version": "stub"}
         elif p.endswith("spider/action/scan/") or p.endswith("ascan/action/scan/"): d = {"scan": "1"}
         elif "status" in p: d = {"status": "100"}
@@ -323,6 +325,21 @@ def selftest_skip_stops_scan():
     return fails
 
 
+def selftest_pscan_error_keeps_alerts():
+    """A failed passive-scan count call does not throw away the alerts ZAP already has."""
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    with _env("pscanfail") as (d, cfg, log):
+        x = scan_extra.begin(cfg, ["scan"])
+        res, ok = scan_test.ScanTools(cfg, FakeTarget(45678)).call("zap_scan", {})
+        chk("extra.pscan.alerts", ok and "X-Frame-Options" in res and not res.startswith("ERROR"), f"alerts still read: {res[:160]}")
+        scan_extra.end(x)
+    return fails
+
+
 if __name__ == "__main__":
     sys.exit(_engine.run_tests("engine_scan_extra", [selftest_flag_off_and_fingerprints, selftest_missing_binary, selftest_scope_lock,
-                                                     selftest_run_one_key_and_kill, selftest_ready_timeout, selftest_skip_stops_scan]))
+                                                     selftest_run_one_key_and_kill, selftest_ready_timeout, selftest_skip_stops_scan,
+                                                     selftest_pscan_error_keeps_alerts]))

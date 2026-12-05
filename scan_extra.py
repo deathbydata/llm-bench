@@ -274,8 +274,11 @@ def zap_scan(zd, host, port, poll=None):
             zd.api("ascan/action/stop", scanId=aid)
         aid = None
         end = time.time() + 10      # let the passive scanner finish what it has queued
-        while time.time() < end and int(zd.api("pscan/view/recordsToScan").get("recordsToScan", 0)) > 0:
-            time.sleep(1)
+        try:
+            while time.time() < end and int(zd.api("pscan/view/recordsToScan").get("recordsToScan", 0)) > 0:
+                time.sleep(1)
+        except OSError:
+            pass        # a busy ZAP missed the passive-scan count: read the alerts anyway
         alerts = zd.api("core/view/alerts", baseurl=url, start=0, count=2000, timeout=30).get("alerts", [])
     except BaseException as e:      # SkipModule (the skip key, via poll) is a BaseException: stop the scans for it too
         for view, i in (("spider/action/stop", sid), ("ascan/action/stop", aid)):
