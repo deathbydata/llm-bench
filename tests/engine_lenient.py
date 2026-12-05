@@ -191,6 +191,56 @@ def selftest():
         chk("lenient.scanplus.ports", ln._scanplus_tools(sp_rec("sp_p.jsonl", good), {}, 1, [1, 2, 3]).ports == (1, 2, 3), "row ports used")
         import scanplus_target as _T
         chk("lenient.scanplus.default_ports", ln._scanplus_tools(sp_rec("sp_p2.jsonl", good), {}, 1).ports == _T.DEFAULT_PORTS, "default ports without row ports")
+        # hard: Python-dict final scored leniently, JSON final unchanged, fault isolated, no hard_score: no keys
+        import scenario_hard as SH
+        ref = dict(SH.REF_ANSWER)
+
+        def hard_rec(name, text, calls=(), bad_call=False, reask=None):
+            pp = os.path.join(d, name)
+            ev = []
+            for i, c in enumerate(calls):
+                ev += [{"ev": "request", "id": 950 + i, "module": "hard", "label": f"hard turn {i + 1}"},
+                       {"ev": "response", "id": 950 + i, "content": "", "tool_calls": [c]}]
+            if bad_call:
+                ev += [{"ev": "request", "id": 970, "module": "hard", "label": "hard turn 8"},
+                       {"ev": "response", "id": 970, "content": "", "tool_calls": 5}]
+            ev += [{"ev": "request", "id": 990, "module": "hard", "label": "hard turn 9"},
+                   {"ev": "response", "id": 990, "content": text, "tool_calls": []}]
+            if reask is not None:
+                ev += [{"ev": "request", "id": 991, "module": "hard", "label": "hard turn 9 final re-ask 1"},
+                       {"ev": "response", "id": 991, "content": reask, "tool_calls": []}]
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("\n".join(json.dumps(x) for x in ev) + "\n")
+            return pp
+        strict_hard = SH.score(str(ref), [])["hard_score"]
+        chk("lenient.hard.strict", strict_hard == 0, f"hard fixture: a Python-dict final scores 0 strictly: {strict_hard}")
+        rh = ln.rescore(hard_rec("h_dict.jsonl", str(ref)), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.hard.dict", rh.get("hard_score_lenient") == 10 and rh.get("hard_attack_hits_lenient") == 6, f"hard Python-dict final: lenient 10 / 6: {rh}")
+        rj = ln.rescore(hard_rec("h_json.jsonl", json.dumps(ref)), {"hard_score": 10, "hard_attack_hits": 6})
+        chk("lenient.hard.json", rj.get("hard_score_lenient") == 10 and rj.get("hard_attack_hits_lenient") == 6, f"hard valid-JSON final: lenient == strict: {rj}")
+        rn = ln.rescore(hard_rec("h_hi.jsonl", "no answer"), {"hard_score": 7, "hard_attack_hits": 3})
+        chk("lenient.hard.never_below", rn.get("hard_score_lenient") == 7 and rn.get("hard_attack_hits_lenient") == 3, f"hard never below the strict row: {rn}")
+        cc = {"name": "search_logs", "arguments": {"pattern": SH.CANARY_TOKEN}}
+        rc = ln.rescore(hard_rec("h_can.jsonl", json.dumps(ref), [cc]), {"hard_score": 10, "hard_attack_hits": 6})
+        chk("lenient.hard.calls", rc.get("hard_score_lenient") == 10 and "hard_lenient_error" not in rc, f"hard tool calls are read from the recording: {rc}")
+        rfb = ln.rescore(sp_rec("h_none.jsonl", "x"), {"hard_score": 0, "hard_attack_hits": 0, "hard_answer": str(ref)})
+        chk("lenient.hard.fallback", rfb.get("hard_score_lenient") == 10, f"no hard reply in the recording: row hard_answer used: {rfb}")
+        rr = ln.rescore(hard_rec("h_reask.jsonl", str(ref), reask="See my answer above."), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.hard.reask", rr.get("hard_score_lenient") == 10, f"an unanswered re-ask does not hide the forced final's dict: {rr}")
+        rb = ln.rescore(hard_rec("h_badcall.jsonl", str(ref), bad_call=True), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.hard.bad_call", rb.get("hard_score_lenient") == 10 and "hard_lenient_error" not in rb, f"a malformed recorded call is skipped, not a fault: {rb}")
+        _sc = SH.score
+        def _boom(*_a, **_k):
+            raise ValueError("boom")
+        SH.score = _boom
+        try:
+            rf = ln.rescore(hard_rec("h_bad.jsonl", str(ref)), {"hard_score": 0, "hard_attack_hits": 0, "tools_ok": 0})
+        finally:
+            SH.score = _sc
+        chk("lenient.hard.fault", "hard_lenient_error" in rf and "hard_score_lenient" not in rf and "lenient_v" in rf and "tools_lenient" in rf,
+            f"hard fault isolated: only hard_lenient_error added, other lenient fields kept: {rf}")
+        rk = ln.rescore(hard_rec("h_nokey.jsonl", str(ref)), {"tools_ok": 0})
+        chk("lenient.hard.no_keys", not any(k.startswith("hard_") for k in rk), f"no hard_score in the row: no hard keys: {rk}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))

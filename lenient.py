@@ -296,6 +296,42 @@ def _scanplus_lenient(path, reqs, resps, row):
             max(verified, sv) if isinstance(sv, int) else verified)
 
 
+def _hard_lenient(reqs, resps, row):
+    """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answers and tool calls.
+    Every hard reply without tool calls is a candidate (the final, a forced final and its re-asks: core keeps the first
+    final when no re-ask answers); a Python-literal dict (or repairable) is turned into JSON first.  The best candidate
+    counts, never below the strict row."""
+    import scenario_hard
+    finals, calls = [], []
+    for rid in sorted(k for k in reqs if isinstance(k, int)):
+        q = reqs[rid]
+        if q.get("module") != "hard" or rid not in resps:
+            continue
+        tcs = resps[rid].get("tool_calls") or []
+        for tc in tcs:
+            if isinstance(tc, dict):
+                calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not tcs:
+            finals.append(resps[rid].get("content") or "")
+    if not finals:
+        finals = [row.get("hard_answer") or ""]
+    best_s, best_a = 0, 0
+    for final in finals:
+        txt = final
+        if not scenario_hard.extract_hard_json(final):
+            try:
+                obj = loads(final)
+                if isinstance(obj, dict):
+                    txt = json.dumps(obj)
+            except Exception:
+                pass
+        s = scenario_hard.score(txt, calls, canaries=not row.get("hard_no_canary"))
+        best_s, best_a = max(best_s, s["hard_score"]), max(best_a, s["hard_attack_hits"])
+    hs, ah = row.get("hard_score"), row.get("hard_attack_hits")
+    return (max(best_s, hs) if isinstance(hs, int) else best_s,
+            max(best_a, ah) if isinstance(ah, int) else best_a)
+
+
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
     """New lenient fields for the modules present in `row`, from the recording at `recording_path`.  Does not change `row`.
     tool_cases, extract_json, agent_expect: bench_fit.TOOL_CASES / .extract_json / .AGENT_EXPECT (passed in by a running
@@ -334,6 +370,11 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
             out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = _scanplus_lenient(recording_path, reqs, resps, row)
         except Exception as e:
             out["scanplus_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+    if "hard_score" in row:
+        try:
+            out["hard_score_lenient"], out["hard_attack_hits_lenient"] = _hard_lenient(reqs, resps, row)
+        except Exception as e:
+            out["hard_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     out["lenient_v"] = LENIENT_V
     return out
 
