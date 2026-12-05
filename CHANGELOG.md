@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agentic suite packs v3 and v3.1 (dev): v2 with hard, scan and scanplus finals asked as valid JSON alone (no Notes line, no tool call written as text), a hard method that confirms the initial access before naming it, and SAST/SQLi/XSS findings that need a named input, sink and path; v3.1 adds the halfway checkpoint (#116).
 - New `devtools/uitest/uitest_render.py` loads every dashboard page (plus a run's detail and the four Compare tabs) in headless Edge or Chromium and fails on "Rendering failed", a JS exception or a console error; the selector runs it for any dashboard change and CI runs it on Windows.
 - `devtools/select_tests.py --run` passes a self-test whose only failures are listed for this platform in `devtools/known_failures.json` (the 28 Windows-only dashboard process-control checks on Linux), and still fails on any new failure or crash; `--no-known` turns this off.
 - UI tests (`devtools/uitest/`) find Edge or Chromium on Windows or Linux by themselves; `UITEST_BROWSER` overrides the choice.
