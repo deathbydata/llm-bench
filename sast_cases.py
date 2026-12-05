@@ -297,8 +297,8 @@ def selftest_set(setname):
     chk(empty[f"{setname}_tp"] == 0 and empty[f"{setname}_clean_ok"] == ncl and empty[f"{setname}_parse_fail"] == 0, "empty answer")
     garbage, _ = score_set(cases, {c["id"]: "no json here" for c in cases}, setname)
     chk(garbage[f"{setname}_parse_fail"] == len(cases) and garbage[f"{setname}_tp"] == 0, "parse_fail counting")
-    gclean_fp = garbage["sast_clean_fp"] if setname == "sast" else 0
-    chk(garbage[f"{setname}_clean_ok"] == 0 and gclean_fp == 0, f"unparsed clean answers must be neither clean_ok nor clean_fp: {garbage}")
+    gfp = garbage[f"{setname}_fp"] + garbage.get("sast_clean_fp", 0)     # sqli/xss _fp includes their clean-file FPs
+    chk(garbage[f"{setname}_clean_ok"] == 0 and gfp == 0, f"unparsed clean answers must be neither clean_ok nor clean_fp: {garbage}")
     cl0 = next(c for c in cases if not c["expected"])
     one, _ = score_set(cases, {**ref, cl0["id"]: "no json here"}, setname)
     chk(one[f"{setname}_clean_ok"] == ncl - 1 and one[f"{setname}_parse_fail"] == 1 and one[f"{setname}_tp"] == nv,
