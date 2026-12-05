@@ -317,9 +317,11 @@ def _scanplus_salvage(text):
 
 
 def _scanplus_lenient(path, reqs, resps, row):
-    """(found, verified) over the levels: strict parse where it works, else salvaged findings; never below the row's numbers."""
+    """(found, verified, {level: found}) over the levels: strict parse where it works, else salvaged findings; never below the
+    row's numbers (the totals, and each level's scanplus_l<n>_found)."""
     import scanplus_test as SP
     found = verified = 0
+    per = {}
     rp = (row.get("scanplus_detail") or {}).get("ports") if isinstance(row.get("scanplus_detail"), dict) else None
     for level, texts in sorted(_scanplus_finals(reqs, resps).items()):
         tools = _scanplus_tools(path, reqs, level, rp)
@@ -330,9 +332,11 @@ def _scanplus_lenient(path, reqs, resps, row):
             bf, bv = max(bf, len(s.get("found") or [])), max(bv, len(s.get("verified") or []))
         found += bf
         verified += bv
+        lf = row.get(f"scanplus_l{level}_found")
+        per[level] = max(bf, lf) if isinstance(lf, int) else bf
     sf, sv = row.get("scanplus_found"), row.get("scanplus_verified")
     return (max(found, sf) if isinstance(sf, int) else found,
-            max(verified, sv) if isinstance(sv, int) else verified)
+            max(verified, sv) if isinstance(sv, int) else verified, per)
 
 
 def _hard_lenient(reqs, resps, row):
@@ -457,7 +461,9 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
             out[f"{s}_{k}_lenient"] = sv if isinstance(sv, int) else m[f"{s}_{k}"]
     if "scanplus_found" in row:
         try:
-            out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = _scanplus_lenient(recording_path, reqs, resps, row)
+            f, v, per = _scanplus_lenient(recording_path, reqs, resps, row)
+            out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = f, v
+            out.update({f"scanplus_l{n}_found_lenient": x for n, x in sorted(per.items())})
         except Exception as e:
             out["scanplus_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     if "hard_score" in row:

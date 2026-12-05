@@ -175,6 +175,15 @@ def selftest():
         rh = ln.rescore(sp_rec("sp_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4})
         chk("lenient.scanplus.never_below", rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
         chk("lenient.scanplus.no_keys", "scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
+        # per-level twins (#132): scanplus_l<n>_found_lenient for each level with a final, never below that level's strict field
+        rl = ln.rescore(sp_rec("sp_lv.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0, "scanplus_l1_found": 2, "scanplus_l2_found": 0})
+        chk("lenient.scanplus.levels", rl.get("scanplus_l1_found_lenient") == 3 and "scanplus_l2_found_lenient" not in rl and rl.get("scanplus_found_lenient") == 3,
+            f"scanplus per-level lenient: L1 salvaged to 3; no L2 final, no L2 key; total kept: {rl}")
+        rl = ln.rescore(sp_rec("sp_lv_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4, "scanplus_l1_found": 9})
+        chk("lenient.scanplus.levels.never_below", rl.get("scanplus_l1_found_lenient") == 9 and rl.get("scanplus_found_lenient") == 9, f"scanplus per-level never below strict: {rl}")
+        chk("lenient.scanplus.levels.no_strict", ln.rescore(sp_rec("sp_lv_ns.jsonl", bad), {"scanplus_found": 0, "scanplus_verified": 0}).get("scanplus_l1_found_lenient") == 3,
+            "scanplus per-level without a strict level field: the lenient count")
+        chk("lenient.scanplus.levels.no_keys", not any(k.startswith("scanplus_l") for k in r), "no scanplus in the row: no per-level keys")
         # scanplus fault: other lenient fields survive, only scanplus_lenient_error is added
         _sc = SP.score
         SP.score = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
