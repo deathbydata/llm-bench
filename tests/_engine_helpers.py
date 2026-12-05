@@ -75,9 +75,10 @@ def _pf_strip(o):
     return o
 
 # Files whose fingerprints were changed on purpose after the base commits the "fingerprints as at <commit>" checks compare
-# with (0830882, [scores change] juiceshop).  The unpacked old tree gets the current copy, so those checks keep proving the
-# feature under test changed no fingerprint, instead of failing on a deliberate test change they do not cover.
-_DELIBERATE_FP_FILES = ("juiceshop_test.py",)
+# with (0830882 juiceshop, b038fb0 sast_cases; both [scores change]).  The unpacked old tree gets the current copy, so those
+# checks keep proving the feature under test changed no fingerprint, instead of failing on a deliberate test change they do
+# not cover.
+_DELIBERATE_FP_FILES = ("juiceshop_test.py", "sast_cases.py")
 
 def _overlay_deliberate(base_dir):
     import shutil, os
