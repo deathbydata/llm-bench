@@ -342,6 +342,31 @@ def selftest():
         chk("lenient.reask.label", not ln._SP_LABEL.match("scanplus L1 turn 5 continue 1") and not ln._SP_LABEL.match("scanplus L1 turn 5 re-ask 1"),
             "only the engine's own re-ask labels match; a continue piece never does")
         chk("lenient.version", ln.LENIENT_V == 2 and r.get("lenient_v") == 2, f"LENIENT_V is 2: {ln.LENIENT_V}")
+        # checker fixes: an empty retry before a continuation (the piece joins the retry's reply), scanplus retry labels, sast/sqli/xss pieces
+        def raw_rec(name, evs):
+            pp = os.path.join(d, name)
+            ev = []
+            for i, (module, label, content, calls) in enumerate(evs, 1):
+                ev += [{"ev": "request", "id": i, "module": module, "label": label}, {"ev": "response", "id": i, "content": content, "tool_calls": calls}]
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in ev))
+            return pp
+        ht = str(ref)
+        rq, rs_ = ln._events(raw_rec("e_retry.jsonl", [("hard", "hard turn 4", "", []), ("hard", "hard turn 4 empty retry 1", ht[:50], []),
+                                                       ("hard", "hard turn 4 continue 1", ht[50:], [])]))
+        rr_ = ln._replies(rq, rs_)
+        chk("lenient.pieces.retry", [r["content"] for _q, r in rr_] == ["", ht],
+            f"a continuation after an empty retry (labelled with the turn, not the retry) joins the retry's reply, not the empty first reply: {[r['content'][:20] for _q, r in rr_]}")
+        rpr = ln.rescore(raw_rec("e_retry_hard.jsonl", [("hard", "hard turn 4", "", []), ("hard", "hard turn 4 empty retry 1", ht[:50], []),
+                                                        ("hard", "hard turn 4 continue 1", ht[50:], [])]), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.pieces.retry.hard", rpr.get("hard_score_lenient") == 10, f"hard final after an empty retry and a continuation scores joined: {rpr}")
+        rsr = ln.rescore(raw_rec("e_retry_sp.jsonl", [("scanplus", "scanplus L1 turn 4", "", []), ("scanplus", "scanplus L1 turn 4 empty retry 1", good[:40], []),
+                                                      ("scanplus", "scanplus L1 turn 4 continue 1", good[40:], [])]), z0)
+        chk("lenient.retry.scanplus", rsr.get("scanplus_found_lenient") == n_ok, f"scanplus final under an empty retry's label, continued: found {n_ok}: {rsr}")
+        pt = raw_rec("e_retry_tool.jsonl", [("scanplus", "scanplus L1 turn 1", "", []), ("scanplus", "scanplus L1 turn 1 empty retry 1", "", [{"name": "http_request", "arguments": "{}"}])])
+        with open(pt, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ev": "tool_result", "id": 2, "name": "http_request", "result": "HTTP 200 OK\nx", "arguments": {"port": 18183, "path": "/"}}) + "\n")
+        chk("lenient.retry.scanplus.tools", len(ln._scanplus_tools(pt, ln._events(pt)[0], 1).log) == 1, "a tool call made under an empty retry's label is counted")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))

@@ -220,6 +220,7 @@ def _repaired(ans):
     return json.dumps(obj) if obj is not None else ans
 
 
+_RETRY = re.compile(r" empty retry \d+$")      # engine/request.py _empty_retry: '<label> empty retry <n>'; a continuation after it is labelled '<label> continue <n>'
 _PIECE = re.compile(r"^(.*) continue \d+$")      # engine/request.py _continue: a cut reply's pieces are '<label> continue <n>'
 
 
@@ -233,7 +234,7 @@ def _replies(reqs, resps):
         if r is None:
             continue
         m = _PIECE.match(q.get("label") or "")
-        key = (q.get("module"), m.group(1) if m else q.get("label"))
+        key = (q.get("module"), m.group(1) if m else _RETRY.sub("", q.get("label") or ""))     # the latest retry holds the reply a piece continues
         if m:       # a piece: joined onto its base reply when that is in the recording, else dropped (never a reply of its own)
             if key in base and not r.get("tool_calls"):
                 base[key]["content"] = (base[key].get("content") or "") + (r.get("content") or "")
@@ -252,9 +253,9 @@ def _agent_final(reqs, resps):
     return final
 
 
-# 'scanplus L<n> turn <k>' or '... final' (a forced final), and their re-asks: '... final re-ask <i>' (natural, after the
-# turn) or '... re-ask <i>' (forced final).  A re-ask is sent without tools.
-_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+(?: final re-ask \d+)?|final(?: re-ask \d+)?)$")
+# 'scanplus L<n> turn <k>' (or '... empty retry <i>': the retry's reply) or '... final' (a forced final), and their re-asks:
+# '... turn <k> final re-ask <i>' (natural) or '... final re-ask <i>' (forced).  A re-ask is sent without tools.
+_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+(?: empty retry \d+| final re-ask \d+)?|final(?: re-ask \d+)?)$")
 
 
 def _scanplus_finals(reqs, resps):
