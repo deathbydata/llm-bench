@@ -114,6 +114,22 @@ The model drives nmap, a nuclei scan and a raw `http_request` tool against three
 
 Output: a `scanplus` table, `results/<stamp>_<model>_<ctx>_scanplus.txt` (final board) and `scanplus_detail` in the run json (not in history.csv). The target's default ports are 18181-18183; set `"scanplus": {"ports": [...]}` in the config to move them.
 
+### Extra scanners: ZAP and Wapiti (opt-in, scan and scanplus)
+Off by default. With `"extra_tools": true` in the config's `"scan"` section, scan and scanplus also offer `zap_scan` (spider, then an active scan capped at 3 minutes with a low-strength policy, then the alerts) and `wapiti_scan` (one Wapiti run, JSON output, capped at 4 minutes). Both are locked to the lab target: the host is fixed, and the port is the target's (scan) or one in-scope port (scanplus). Output is one line per finding (risk, name, URL, parameter), capped like the nuclei output. A missing binary answers `ERROR: zap is not available` (or wapiti) and the test goes on. The code is `scan_extra.py`; `engine/runner.py` swaps the tools in for the run and back out after it.
+
+```json
+"scan": {"extra_tools": true,
+         "zap": "C:/Users/slide/opt/zap/ZAP_2.17.1",
+         "zap_java": "C:/Users/slide/opt/jre/jdk-21.0.13.1+2-jre/bin/java.exe",
+         "wapiti": "C:/Users/slide/.local/bin/wapiti.exe"}
+```
+
+- `zap`: the ZAP install folder (the cross-platform zip, unpacked) or its `zap-<version>.jar`. `zap_java`: a Java 17+ `java.exe` (optional; default `java` on PATH). `wapiti`: from `uv tool install wapiti3 --python 3.13` (on Python 3.15 a dependency, lz4, needs a C compiler).
+- **Fingerprints:** `module_fp` of scan and scanplus hashes the whole `"scan"` section, so these runs never pool with plain ones. Adding any of these keys changes that fingerprint, even with `extra_tools` false: add them only when you turn the tools on.
+- **The ZAP daemon:** one per run, started when the run includes scan or scanplus, so it boots while the model loads (about 15-20 s). It listens on 127.0.0.1 on a free port with a random API key per run (never written to results, logs or recordings), runs with `-silent` (no update checks) and a fresh temporary home, and is killed when the run ends, also on a crash or a stop. The first `zap_scan` waits up to 120 s for it; if it is not ready, the tool answers with an ERROR line and the run goes on.
+- **RAM:** the JVM heap is capped at `-Xmx1g`; ZAP used about 360 MB idle and about 780 MB after one scan of the scan target. Count about 1 GB on top of the model.
+- Wapiti runs only the modules that talk to the target alone (`scan_extra.WAPITI_MODULES`): ssrf, xxe and log4shell call an outside endpoint, and the database and brute-force modules are left out.
+
 ### Rerun prompt (`--rerun ask|always|never`)
 Every row records `config_fp` (hash of the model file path/size/mtime, mmproj path/size/mtime, the server arguments as launched without host/port, the llama-server executable's size/mtime, the temperature, and the seed only when temperature > 0), `module_fps` (per module, a hash of that test's code, prompts, cases and scoring, so editing one test invalidates only that test; the live-view code is not part of it) and `module_status` (`ok`, `error: ...`, `skipped`, `cancelled`).
 
