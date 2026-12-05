@@ -330,3 +330,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,natural-final-reask,R1-check-fixes,fix,opus,91111,31,ok,"empty_retry fixture keeps FINAL_REASK=1, HIST skip, final_missed_line, wording; full selftest green"
 2026-12-05,lenient-pieces,L3-lenient-pieces,build,sonnet,116927,47,ok,2 out-of-brief test lines (lenient_v pins)
 2026-12-05,lenient-pieces,L3-check,check,sonnet,123136,46,ok,"go after 4 fixes (retry join, scanplus retry labels, sast joined, comment); looped piece left"
+2026-12-05,score-badges,B1-info-badges,page,sonnet,89039,26,ok,PR 135
+2026-12-05,score-badges,B1-check,check,sonnet,130653,64,ok,"go after 2 fixes (percent title, empty scores.lenient); waited 40+ min on a held test lock"

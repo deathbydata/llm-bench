@@ -53,7 +53,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,290 / 840 / 770 / 710 / 720 / 540 / 520 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
 | `tune.py` | 450 |
-| `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 760 (very long lines) |
+| `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 790 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
 | `tests/engine_suites.py` | 710 |
 | `tests/engine_final_reask.py` | 510 |
