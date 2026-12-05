@@ -103,6 +103,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
 PAGE_RE = re.compile(r"^/pages/([a-z0-9_-]+)\.js$")
+PAGE_FILES = {n[:-3]: os.path.join(STATIC_DIR, "pages", n) for n in os.listdir(os.path.join(STATIC_DIR, "pages"))
+              if re.fullmatch(r"[a-z0-9_-]+\.js", n)}   # built once at startup; the route looks the name up here and never builds a path from the request
 LIVE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.I)   # Windows device names: never a recording id
 FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
@@ -3574,8 +3576,9 @@ def make_handler(results, ctl, lan=False, auth=None):
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
             m = PAGE_RE.match(path)
-            if m and os.path.isfile(os.path.join(STATIC_DIR, "pages", m.group(1) + ".js")):
-                with open(os.path.join(STATIC_DIR, "pages", m.group(1) + ".js"), "rb") as f:
+            page = PAGE_FILES.get(m.group(1)) if m else None
+            if page:
+                with open(page, "rb") as f:
                     return self._send(200, f.read(), "text/javascript; charset=utf-8", head)
             if path in STATIC:
                 fn, ct = STATIC[path]
@@ -7949,6 +7952,10 @@ def selftest():
         ok("<script>" not in re.sub(r"<script[^>]*\bsrc=[^>]*></script>", "", html) and " style=" not in html
            and not re.search(r"\son\w+=", html), "index.html has no inline script/style/handlers")
         ok(get("/pages/nope.js")[0] == 404 and get("/pages/..%2fapp.js")[0] == 404 and get("/pages/live.js/../../dashboard.py")[0] == 404, "pages: unknown or traversal is 404")
+        ok(set(PAGE_FILES) == {n[:-3] for n in os.listdir(os.path.join(STATIC_DIR, "pages")) if n.endswith(".js")} and {"live", "inspect"} <= set(PAGE_FILES)
+           and all(os.path.dirname(v) == os.path.join(STATIC_DIR, "pages") for v in PAGE_FILES.values())
+           and all(get(f"/pages/{k}.js")[0] == 200 for k in PAGE_FILES) and get("/pages/..%2fx.js")[0] == 404 and get("/pages/nope.js")[0] == 404,
+           f"pages: the table holds every page file, each is served, an unknown or encoded name is 404 ({sorted(PAGE_FILES)})")
         # new file appears on next request; results untouched
         before = sorted(os.listdir(tmp))
         put("20260106-100000.json", {"meta": {}, "rows": [dict(old, time="2026-01-06T10:00:00")]})

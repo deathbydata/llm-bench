@@ -336,3 +336,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,parallel-tools,P1-check,check,opus,135423,59,ok,"go after 2 fixes (non-metric, config editor key); a full selftest hung 50 min holding the lock"
 2026-12-05,score-badges,K1-score-higher,build,opus,104380,42,ok,PR 136
 2026-12-05,score-badges,K1-check,check,opus,102893,39,ok,"go, no fixes; 2 minor left (breakdown display strict, _L2_KEYS latent)"
+2026-12-05,F5,F5-page-table,thin,sonnet-5.5,,14,ok,serve /pages from startup table (CodeQL #5)
+2026-12-05,F5,F5-check,check,sonnet-5.5,18412,3,ok,"go, no fixes; 4 minor (open() after mid-run delete gives 500, dir named x.js, test filter endswith, restart needed)"
