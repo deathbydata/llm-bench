@@ -24,9 +24,12 @@ Runs made with `--suite` (see [Test suites](running-benchmarks.md#test-suites)) 
 ## Test versions
 In 0.5.0 the fingerprints of tools, agent, hard, scan and scanplus changed, so results from before it are listed as a different test version; gen, prefill, sast, sqli, xss and juiceshop are unchanged. A run with only valid tool calls sends exactly the same requests as before. How fingerprints decide what is re-run is in [Rerun prompt](running-benchmarks.md#rerun-prompt---rerun-askalwaysnever).
 
+Scan scoring v3 (`scan_scoring_v` 3): `http_get` keeps the query string (before, `/search?q=...` was fetched as `/search`, so the reflected XSS could not be seen); the scan fingerprint changed. `scan_answer` now keeps the final answer up to 20,000 characters (was 300).
+
 ## Lenient second scores (`lenient.py`)
 After a run, its live recording is read again and a second score is computed that tolerates formatting faults: a tool call written as a JSON object or fenced block that is (nearly) the whole reply; a final answer written as a Python dict; code-review JSON with mismatched closing brackets. Fields: `tools_lenient`, `agent_score_lenient`, and for sast, sqli, xss `<set>_tp_lenient`, `<set>_fp_lenient`, `<set>_parse_fail_lenient`; `lenient_v`; `lenient_error` if the step failed (the run itself is never affected). The strict scores are unchanged and are the ones used for totals.
 - scanplus: when a final answer's JSON is malformed, the findings that still decode are salvaged and scored as `scanplus_found_lenient` / `scanplus_verified_lenient`; the strict scores and fingerprints are unchanged.
+- scan: the best scan reply without tool calls (or the row's `scan_answer`) is re-scored, repaired first when its JSON does not parse (a Python dict, bad brackets, a string value missing its opening quote): `scan_found_lenient`, `scan_banner_ok_lenient`, `scan_hidden_path_ok_lenient` (never below strict); `scan_lenient_error` if only that step failed.
 - Not repaired on purpose: a tool call quoted inside prose, and an answer cut off in the middle of a string.
 - The recording keeps the first 20,000 characters of a reply, and the step needs the live recording (not available with `--no-record`).
 - Run detail shows the lenient scores.
