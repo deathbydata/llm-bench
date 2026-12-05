@@ -309,7 +309,7 @@ def reasoning_fixture():
 def selftest_profile():
     """Per-model profile: precedence, unchanged fingerprint and request body without one, prefix on a copy, row and run_start fields."""
     fails = []
-    for fn in (selftest_profile_fingerprint, selftest_profile_validation, selftest_profile_request, selftest_profile_row):
+    for fn in (selftest_profile_fingerprint, selftest_profile_validation, selftest_profile_request, selftest_profile_row, selftest_profile_parallel_tools):
         fails.extend(fn())
     return fails
 
@@ -504,6 +504,118 @@ def selftest_profile_row():
                 and lines[1].endswith("MISSING"), f"--list-models shows the profile: {lines}")
     except Exception as e:
         fails.append(f"raised: {e!r}")
+    return fails
+
+
+def selftest_profile_parallel_tools():
+    """A model entry's "parallel_tool_calls" (#93): validation and the start-up refusal, config_fp only when set, the field on
+    requests with tools only (none when unset), row and run_start settings; tmpl_parallel_tools from a stubbed /props."""
+    import argparse
+    import urllib.request
+    import engine.cli as cli
+    import engine.request as rq
+    import engine.server as srv
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    saved_ptc = rq.PARALLEL_TOOL_CALLS
+    try:
+        with profile_fixture() as d:
+            cfg, plain, prof, old_fp = _profile_models(d)
+            on, off = dict(plain, parallel_tool_calls=True), dict(plain, parallel_tool_calls=False)
+            # validation, and main()'s refusal before the run
+            chk("profile.ptc.valid", (rq.check_parallel_tool_calls(None), rq.check_parallel_tool_calls(True), rq.check_parallel_tool_calls(False)) == (None, True, False),
+                "check_parallel_tool_calls: absent = None, true/false kept")
+            for bad in ("true", 1, 0, "false", [True]):
+                try:
+                    rq.check_parallel_tool_calls(bad); chk("profile.ptc.reject", False, f"check_parallel_tool_calls must reject {bad!r}")
+                except ValueError:
+                    pass
+            cpath = os.path.join(d, "ptc.json")
+            with open(cpath, "w", encoding="utf-8") as f:
+                json.dump(dict(cfg, models={"bad": dict(plain, parallel_tool_calls="yes")}), f)
+            try:
+                cli._load_models(argparse.Namespace(config=cpath, models="bad"), None, ["gen"]); msg = ""
+            except SystemExit as e:
+                msg = str(e.code)
+            chk("profile.ptc.refused", "parallel_tool_calls must be true or false" in msg and "'bad'" in msg, f"a bad value is refused at start: {msg!r}")
+            # config_fp: unchanged when absent, the key only when set
+            chk("profile.ptc.fpabsent", bf.config_fp(cfg, plain, 4096) == old_fp(plain, 0.0, 42), "no parallel_tool_calls: config_fp as before")
+            chk("profile.ptc.fpset", bf.config_fp(cfg, on, 4096) == old_fp(plain, 0.0, 42, parallel_tool_calls=True)
+                and bf.config_fp(cfg, off, 4096) == old_fp(plain, 0.0, 42, parallel_tool_calls=False) != old_fp(plain, 0.0, 42), "true and false each change config_fp")
+            # request bodies
+            sent = []
+            reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+            bf._http_once = lambda method, path, body, timeout, box=None: sent.append((path, json.loads(json.dumps(body)))) or reply
+            msgs, tools = [{"role": "user", "content": "hi"}], [{"type": "function", "function": {"name": "t"}}]
+            bf.activate_profile(plain)
+            bf.chat(msgs, 50, tools=tools)
+            bf.chat(msgs, 50)
+            chk("profile.ptc.absent", rq.PARALLEL_TOOL_CALLS is None and not any("parallel_tool_calls" in b for _p, b in sent), f"unset: never sent: {sent}")
+            for entry, want in ((on, True), (off, False)):
+                del sent[:]
+                bf.activate_profile(entry)
+                bf.chat(msgs, 50, tools=tools)
+                bf.chat(msgs, 50)
+                bf.http("POST", "/tokenize", {"content": "x"})
+                chk(f"profile.ptc.sent{want}", len(sent) == 3 and sent[0][1].get("parallel_tool_calls") is want and "parallel_tool_calls" not in sent[1][1]
+                    and sent[2] == ("/tokenize", {"content": "x"}), f"{want}: on the request with tools only: {[(p, b.get('parallel_tool_calls', '-')) for p, b in sent]}")
+            with _engine.patched(state, REMOTE={"endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "api_key_env": None, "drop_fields": [], "max_tokens_field": "max_tokens"},
+                                 TEMP_SET=True):
+                rb = bf._remote_request({"messages": msgs, "tools": tools, "parallel_tool_calls": False})[3]
+            chk("profile.ptc.remote", rb.get("parallel_tool_calls") is False, f"a remote request keeps the field: {rb}")
+            # row and run_start settings (the model file is absent, so run_one stops before any server start)
+            bf.RESULTS, state.RECORD, state.REC = d, True, recorder.NullRecorder()
+            with contextlib.redirect_stdout(io.StringIO()):
+                row = bf.run_one(cfg, "plain", off, 4096, "20260101-000010", ["gen"], 1)
+            ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+            chk("profile.ptc.row", row.get("parallel_tool_calls") is False and ev["settings"].get("parallel_tool_calls") is False
+                and row["config_fp"] == bf.config_fp(cfg, off, 4096), f"row and run_start settings record the value: {row.get('parallel_tool_calls')!r} {ev['settings']}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                row = bf.run_one(cfg, "plain", plain, 4096, "20260101-000011", ["gen"], 1)
+            ev = json.loads(open(os.path.join(d, row["live_file"]), encoding="utf-8").readline())
+            chk("profile.ptc.rowabsent", "parallel_tool_calls" not in row and "parallel_tool_calls" not in ev["settings"], "unset: no row or settings key")
+            chk("profile.ptc.cols", {"parallel_tool_calls", "tmpl_parallel_tools"} <= set(bf.HIST_COLS), "history.csv has both columns")
+            # tmpl_parallel_tools: /props chat_template_caps.supports_parallel_tool_calls
+            asked = []
+            class _R:
+                def __init__(self, data): self.data = data
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self): return self.data
+            for props, want in (({"chat_template_caps": {"supports_parallel_tool_calls": True}}, True), ({"chat_template_caps": {"supports_parallel_tool_calls": False}}, False),
+                                ({"chat_template_caps": {"supports_tool_calls": True}}, None), ({}, None), ({"chat_template_caps": {"supports_parallel_tool_calls": "yes"}}, None),
+                                (None, None)):
+                def fake(url, timeout=None, _p=props):
+                    asked.append(url)
+                    if _p is None:
+                        raise OSError("refused")
+                    return _R(json.dumps(_p).encode())
+                with _engine.patched(urllib.request, urlopen=fake):
+                    got = srv.template_parallel_tools()
+                chk("profile.ptc.props", got is want, f"/props {props} -> {got!r}, want {want!r}")
+            chk("profile.ptc.propsurl", asked and all(u == srv.BASE + "/props" for u in asked), f"GET /props on the harness's server: {asked[:1]}")
+            # a local run records it after the load
+            mpath = os.path.join(d, "m.gguf")
+            open(mpath, "w").close()
+            class _P:
+                def poll(self):
+                    return None
+            for caps in (True, None):
+                with _engine.patched(state, FINAL_REASK=state.FINAL_REASK, FORK=state.FORK, R=viz.NullReporter()):
+                    with _engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
+                                         top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
+                                         wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None,
+                                         _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, template_parallel_tools=lambda _c=caps: _c):
+                        with _engine.patched(bf.KEYS, module=bf.KEYS.module):
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                row = bf.run_one(cfg, "plain", plain, 4096, f"20260101-00002{int(bool(caps))}", ["gen"], 1)
+                chk("profile.ptc.localrow", "tmpl_parallel_tools" in row and row["tmpl_parallel_tools"] is caps and not row.get("error"),
+                    f"local run: row tmpl_parallel_tools {caps!r}: {row.get('tmpl_parallel_tools', '-')!r} {row.get('error')!r}")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-400:]}")
+    finally:
+        rq.PARALLEL_TOOL_CALLS = saved_ptc
     return fails
 
 
@@ -939,6 +1051,7 @@ def selftest_remote_run_flow():
             jr = (json.load(open(js[0], encoding="utf-8")).get("rows") or [{}])[-1] if js else {}
             chk("profile.flow.row", jr.get("module_status") == {"gen": "ok", "tools": "ok"} and jr.get("remote") is True and not jr.get("error"),
                 f"run flow: row JSON status and remote: {jr.get('module_status')} {jr.get('error')!r}")
+            chk("profile.flow.notmplcaps", jr and "tmpl_parallel_tools" not in jr and "parallel_tool_calls" not in jr, "run flow: a remote row has no tmpl_parallel_tools (no /props) and no unset parallel_tool_calls")
             chk("profile.flow.live", glob.glob(os.path.join(bf.RESULTS, "live", "*.jsonl")) and os.path.isfile(os.path.join(bf.RESULTS, "calls.jsonl")), "run flow: live recording and call log written")
             lives = glob.glob(os.path.join(bf.RESULTS, "live", "*_rm_4096.jsonl"))
             ev0 = _run_start_of(lives[0]) if lives else {}

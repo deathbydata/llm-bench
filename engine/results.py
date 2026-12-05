@@ -196,6 +196,7 @@ HIST_COLS += ["juiceshop_held_s", "juiceshop_ended_by_user", "juiceshop_ended_at
 HIST_COLS += cap_test.HIST_FIELDS + ["cap_force_ended"]
 HIST_COLS += ["final_reask", "final_forced", "final_missed", "final_unrecovered"]
 HIST_COLS += ["continue", "continuations"]
+HIST_COLS += ["parallel_tool_calls", "tmpl_parallel_tools"]
 HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
 HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
 HIST_COLS += ["reasonloop_score", "reasonloop_total", "reasonloop_fp", "reasonloop_parse_fail",
