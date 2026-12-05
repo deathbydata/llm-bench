@@ -127,7 +127,7 @@ Off by default. With `"extra_tools": true` in the config's `"scan"` section, sca
 - `zap`: the ZAP install folder (the cross-platform zip, unpacked) or its `zap-<version>.jar`. `zap_java`: a Java 17+ `java.exe` (optional; default `java` on PATH). `wapiti`: from `uv tool install wapiti3 --python 3.13` (on Python 3.15 a dependency, lz4, needs a C compiler).
 - **Fingerprints:** `module_fp` of scan and scanplus hashes the whole `"scan"` section, so these runs never pool with plain ones. Adding any of these keys changes that fingerprint, even with `extra_tools` false: add them only when you turn the tools on.
 - **The ZAP daemon:** one per run, started when the run includes scan or scanplus, so it boots while the model loads (about 15-20 s). It listens on 127.0.0.1 on a free port with a random API key per run (never written to results, logs or recordings), runs with `-silent` (no update checks) and a fresh temporary home, and is killed when the run ends, also on a crash or a stop. The first `zap_scan` waits up to 120 s for it; if it is not ready, the tool answers with an ERROR line and the run goes on.
-- **RAM:** the JVM heap is capped at `-Xmx1g`; ZAP used about 350 MB idle and about 740 MB after one scan of the scan target. Count about 1 GB on top of the model.
+- **RAM:** the JVM heap is capped at `-Xmx1g`; ZAP used about 360 MB idle and about 780 MB after one scan of the scan target. Count about 1 GB on top of the model.
 - Wapiti runs only the modules that talk to the target alone (`scan_extra.WAPITI_MODULES`): ssrf, xxe and log4shell call an outside endpoint, and the database and brute-force modules are left out.
 
 ### Rerun prompt (`--rerun ask|always|never`)
