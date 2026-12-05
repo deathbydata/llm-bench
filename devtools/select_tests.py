@@ -434,6 +434,8 @@ def selftest():
     check("wide msg", names == [] and notes[0].startswith("wide change: models.example.json (run the full set"))
     names, _ = select(["scanplus_test.py"], cmap)
     check("never_auto listed", names == ["scanplus"] and "scanplus" in cmap["never_auto"])
+    names, _ = select(["scan_test.py"], cmap)       # its scoring self-test runs in bench; it is fingerprinted
+    check("scan_test auto tests", {"bench", "fpdump", "checkdump"} <= set(names))
     check("syntax argv", test_argv("syntax", cmap, ["a.js", "b.py"])[-1] == "a.js")
     tdir = os.path.join(ROOT, "tests")
     for f in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
