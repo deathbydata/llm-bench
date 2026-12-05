@@ -51,7 +51,7 @@ def _logfix_strip(old, new):
     return [lab(e) for e in old], [lab(e) for e in new if not added(e)]
 
 _PF_KEYS = ("presence_penalty", "frequency_penalty")
-_L2_KEYS = ("hard_score_lenient", "hard_attack_hits_lenient")     # L2: lenient hard fields, absent in an old tree
+_L2_KEYS = ("hard_score_lenient", "hard_attack_hits_lenient", "lenient_v")     # L2: lenient hard fields, absent in an old tree; lenient_v (L3: 1 -> 2) differs from it
 _P1_KEYS = ("tmpl_parallel_tools",)     # P1 (#93): None with a stubbed server start, absent in an old tree
 
 def _pf_strip(o):
