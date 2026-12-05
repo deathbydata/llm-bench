@@ -44,7 +44,7 @@
     {"match": "rescan.py", "tests": ["engine-rescan", "bench"]},
     {"match": "viz.py", "tests": ["bench-viz"]},
     {"match": "scenario_hard.py", "tests": ["bench-hard"]},
-    {"match": "sast_cases.py", "tests": ["bench-sast"]},
+    {"match": "sast_cases.py", "tests": ["bench-sast", "bench-reasonloop", "engine-lenient", "engine-cap", "engine-continue", "engine-empty-retry", "engine-fork", "engine-rbudget"]},
     {"match": "sast_data_*.py", "tests": ["bench-sast"]},
     {"match": "scan_test.py", "tests": ["bench-scan"]},
     {"match": "scan_target.py", "tests": ["bench-scan"]},
