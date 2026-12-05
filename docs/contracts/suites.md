@@ -83,7 +83,7 @@ TEXT = {                               # module -> {name: replacement}
 | `suite_dev` | non-baseline rows | true while the version is dev |
 | `guard` | non-baseline rows | the suite-wide guard setting |
 | `<module>_not_investigated` | non-baseline rows of hard, agent, scan, scanplus | answer fields set to `"not_investigated"`; scored like a wrong or empty value (scorers unchanged) |
-| `tmpl_parallel_tools` | deferred (issue) | the chat template's parallel tool-call capability (llama-server's default for `parallel_tool_calls`); calls per turn is derivable today from existing calls/turns fields |
+| `tmpl_parallel_tools` | rows of local (llama-server) runs; absent on remote entries (#93) | the chat template's parallel tool-call capability, read from `/props` `chat_template_caps.supports_parallel_tool_calls` after the load (llama-server's default for `parallel_tool_calls`); `None` when the server does not report it |
 
 `history.csv` has the columns `suite`, `suite_v`, `suite_dev`, `guard` and `hard_`/`agent_`/`scan_`/`scanplus_not_investigated`, appended at the end of `HIST_COLS`; an older file is rewritten once, and a baseline row leaves them blank.
 
