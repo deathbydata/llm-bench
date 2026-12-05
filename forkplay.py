@@ -156,7 +156,7 @@ def load(path, rid, rec_id=None):
                         f"retried{f' (request {of})' if of is not None else ''}")
     if any(e.get("ev") == "final_reask" and same(e) for e in evs[:at]):
         # a re-ask is a request the test itself never made (bench_fit._final_reask): the replay would be one request off
-        raise ForkError("the parent run re-asked a forced final before this point; fork from an earlier request or from a run with final_reask 0")
+        raise ForkError("the parent run sent a final re-ask (forced or natural) before this point; fork from an earlier request or from a run with final_reask 0")
     p.mode = "continue" if p.module in CONTINUE_MODULES else "single"
     p.run_start = next((e for e in evs if e.get("ev") == "run_start"), {})
     # Continuation (bench_fit._continue): each piece is its own recorded request ('<label> continue <n>', after a continue

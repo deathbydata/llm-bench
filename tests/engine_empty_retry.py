@@ -611,7 +611,7 @@ def selftest_empty_retry_record():
                     forkplay.load(rp, 11)
                     chk("empty_retry.record.after_reask", False, "a fork after the natural re-ask should fail")
                 except forkplay.ForkError as e:
-                    chk("empty_retry.record.after_reask", "re-asked" in str(e), f"a fork after the natural re-ask refused: {e}")
+                    chk("empty_retry.record.after_reask", "final re-ask" in str(e), f"a fork after the natural re-ask refused: {e}")
                 p3 = forkplay.load(rp, 3)
                 chk("empty_retry.record.live", (p3.k, p3.reqs[1]["resp"], p3.reqs[0]["resp"]["choices"][0]["message"]["tool_calls"][0]["function"]["name"]) == (2, None, "read_log"),
                     "fork at the retried request: it goes live (its retries then run live)")

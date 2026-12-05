@@ -2161,10 +2161,10 @@ def timings(resp):
 class _ToolTap:
     """scan, scanplus and juiceshop record no tool results themselves (their files are fingerprinted whole and cannot import
     bench_fit), so their chat wrapper does: after(messages, resp) keeps a reply's tool calls, the id of the request it
-    answered (REC.last_id: a reply with tool calls is never continued, and re-asks are only for forced finals) and the
+    answered (REC.last_id: a reply with tool calls is never continued, and a final re-ask, forced or natural, only follows a reply without them) and the
     test's message list; before(messages), ahead of the next request on that same list object, records the tool messages
     the test appended behind that reply's assistant message as tool_result events with that id, then forgets them.  So a
-    retried request, a later turn, a forced final or a new pass (a new list) never records one twice or under another
+    retried request, a later turn, a final re-ask or a new pass (a new list) never records one twice or under another
     reply.  Name and arguments come from the reply's own call (by tool_call_id, else by position), parsed as the test
     parses them; valid is False only when they do not parse to an object.  Results after a conversation's last request
     (none normally: the final reply calls no tools) are not recorded.  Never raises."""
