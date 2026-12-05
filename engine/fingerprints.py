@@ -194,6 +194,9 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         reask = FINAL_REASK_DEFAULT     # an invalid value never runs (main() refuses it)
     if reask != FINAL_REASK_DEFAULT:    # the default adds no key: an entry without the field hashes as it did before the setting existed
         d["final_reask"] = reask
+    ptc = mcfg.get("parallel_tool_calls")
+    if isinstance(ptc, bool):   # only when set (true or false): an entry without it hashes as before; another value never runs (main() refuses it)
+        d["parallel_tool_calls"] = ptc
     if not state.CONTINUE or state.CONTINUE_MAX < 1:    # continuation off (or continue_max 0): a variant; on adds no key, so runs hash as before it existed
         d["continue"] = False
     if state.EMPTY_RETRIES < 1:                   # empty-reply retries off: a variant; any other value adds no key

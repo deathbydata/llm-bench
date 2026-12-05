@@ -26,7 +26,7 @@ import viz
 from engine.state import state
 from engine.fingerprints import KEYS, console_key, config_fp, module_fp
 from engine.results import append_history, report_md, save
-from engine.request import (HERE, RESULTS, SAMPLING_KEYS, check_final_reask, check_prefix, check_sampling, profile_of,
+from engine.request import (HERE, RESULTS, SAMPLING_KEYS, check_final_reask, check_parallel_tool_calls, check_prefix, check_sampling, profile_of,
                             continue_setup, empty_setup, rbudget_setup)
 from engine.core import SEED
 from engine.runner import (MODULES, MODULE_DESC, ALIASES, DEFAULT_MODULES, select_modules, endpoint_host, remote_needs_consent,
@@ -544,6 +544,7 @@ def _load_models(a, fork, tests):
         try:        # a model's optional profile (ignored entirely with --no-profile)
             check_entry(cfg["models"][n])
             check_final_reask(cfg["models"][n].get("final_reask"))
+            check_parallel_tool_calls(cfg["models"][n].get("parallel_tool_calls"))
             if not state.NO_PROFILE:
                 check_sampling(cfg["models"][n].get("sampling") or {})
                 check_prefix(cfg["models"][n].get("system_prefix") or "")

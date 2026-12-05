@@ -31,7 +31,7 @@ import viz
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT
 from engine.server import (PORT, free_ram_gb, total_ram_gb, top_ram_procs, vm_ram_mb, vram_used_mib, port_in_use, launch_args,
-                           effective_budget, budget_add, start_server, stop_server, wait_ready)
+                           effective_budget, budget_add, start_server, stop_server, wait_ready, template_parallel_tools)
 from engine.fingerprints import SkipModule, note, KEYS, _fp, config_fp, module_fp
 from engine.results import fmt
 from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, FINAL_REASK_N, SIG, ENDTEST_ONESHOT, _ToolTap,
@@ -40,6 +40,7 @@ from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, FINAL_R
                             _cmd_row_end, _cmd_sast_attempts, _endtest_counts, _endtest_oneshot, _final_delta, _final_snap,
                             _hard_file_force_ended, _hold_adjust, _hold_end, _hold_since, _hold_snap, _hold_start, _sig_module_end)
 import engine.core as _core
+import engine.request as _request
 from engine.core import (SEED, GEN_PROMPTS, TOOL_CASES, AGENT_EXPECT, chat, parse_args, extract_json,
                          test_gen, test_prefill, test_tools, test_agent, test_hard, test_cap, test_code)
 
@@ -237,6 +238,8 @@ def run_settings(guard, rep):
           "seed_offset": state.SAMPLING_SEED - SEED - (rep - 1) if isinstance(state.SAMPLING_SEED, int) else None, "repeat": rep}
     if state.FINAL_REASK != FINAL_REASK_DEFAULT:
         st["final_reask"] = state.FINAL_REASK     # the model entry's value when not the default, for the record only (a fork reads its own model entry)
+    if _request.PARALLEL_TOOL_CALLS is not None:  # the model entry's "parallel_tool_calls", only when set (for the record)
+        st["parallel_tool_calls"] = _request.PARALLEL_TOOL_CALLS
     if state.CONTINUE != CONTINUE_DEFAULT:        # continuation, only when not the default (a fork takes it from here: forkplay.take_settings)
         st["continue"] = bool(state.CONTINUE)
     if state.CONTINUE_MAX != CONTINUE_MAX_DEFAULT:
@@ -269,6 +272,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
                 "force_json": bool(state.FORCE_JSON)})
     row["final_reask"] = state.FINAL_REASK      # the effective setting, 0 and the default included
+    if _request.PARALLEL_TOOL_CALLS is not None:
+        row["parallel_tool_calls"] = _request.PARALLEL_TOOL_CALLS     # sent in every request with tools; absent = not sent
     row.update(suite_fields())                  # non-baseline runs only
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
     row.update({"continue": bool(state.CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
@@ -640,6 +645,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
             state.R.server_fail(err)
             return row
         row["load_s"] = round(load_s, 1)
+        row["tmpl_parallel_tools"] = template_parallel_tools(proc)   # the template's parallel tool-call caps (/props); None = not reported
         v = vram_used_mib()
         row["vram_model_mib"] = (v - base) if (v is not None and base is not None) else None
         sample()

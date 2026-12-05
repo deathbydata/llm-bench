@@ -61,6 +61,8 @@ SAMPLING_RANGE = {"temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "m
 PREFIX_MAX = 4000        # longest "system_prefix" of a model entry, in characters
 FORCE_JSON_SETS = ("sast", "sqli", "xss", "reasonloop")
 FINAL_REASK_MAX = 2      # most re-asks of a forced final whose reply holds no answer (state.FINAL_REASK, a model entry's "final_reask")
+PARALLEL_TOOL_CALLS = None   # a model entry's "parallel_tool_calls" (True/False), set per model by activate_profile(); sent in every
+                             # chat request that offers tools (_http_send); None = never sent (llama-server then uses the template's own caps)
 FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer available and no further searching is possible. "
                       "Reply now with only the final JSON answer in the required format, using what you have already found.")
 FINAL_REASK_EMPTY = "(no reply text)"     # the assistant message of a re-ask when the reply had no content (never an empty assistant turn)
@@ -146,6 +148,8 @@ def _http_send(method, path, body, timeout):
     """http()'s sending loop: the request in a worker thread, the key and kill polls, the retries.  Returns the response.
     The per-request thinking limit is set here, once per call (_budget_body): every retry sends the same body, and a
     continuation piece or re-ask is built from the test's own body and computed from it, so nothing is added twice."""
+    if PARALLEL_TOOL_CALLS is not None and body is not None and path == "/v1/chat/completions" and body.get("tools"):
+        body = dict(body, parallel_tool_calls=PARALLEL_TOOL_CALLS)     # a request without tools (re-ask, forced final) never gets it
     body = _budget_body(method, path, body)
     attempt = rattempt = resets = 0
     while True:
@@ -361,6 +365,12 @@ def check_final_reask(v):
     if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= FINAL_REASK_MAX:
         raise ValueError(f"final_reask must be an integer from 0 to {FINAL_REASK_MAX}")
     return v
+
+def check_parallel_tool_calls(v):
+    """A model entry's "parallel_tool_calls" value: absent/None = None (not sent), else true or false; ValueError otherwise."""
+    if v is None or isinstance(v, bool):
+        return v
+    raise ValueError("parallel_tool_calls must be true or false")
 
 def _final_prompts():
     """The forced-final user texts of the modules that send one at their turn cap (hard, scan, scanplus)."""
@@ -2136,7 +2146,9 @@ def profile_of(mcfg):
 
 def activate_profile(mcfg):
     """Make one model entry's effective settings the ones chat() sends; returns profile_of(mcfg)."""
+    global PARALLEL_TOOL_CALLS
     state.FINAL_REASK = check_final_reask(mcfg.get("final_reask"))     # not part of the profile: --no-profile leaves it on
+    PARALLEL_TOOL_CALLS = check_parallel_tool_calls(mcfg.get("parallel_tool_calls"))     # likewise not part of the profile
     eff, prefix, used = profile_of(mcfg)
     state.TEMPERATURE = eff["temperature"]
     state.TEMP_SET = temp_set(mcfg)     # False: a remote endpoint gets no temperature (_remote_request); local requests unchanged
