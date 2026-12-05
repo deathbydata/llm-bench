@@ -336,7 +336,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
                               "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
-                              "_continuations", "_empty_retries")
+                              "_continuations", "_empty_retries", "_refused")     # _refused: provider refusals (#144)
 # <module>_attempts / <module>_attempts_log: a retried module's attempt count and its earlier attempts (the plain fields are the
 # last).  Matched on the whole key, not as a suffix: scan_oos_attempts, juice_oos_attempts ... are real metrics.
 ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
