@@ -64,6 +64,9 @@ json.dump({"vulnerabilities": {"Cross Site Scripting": [{"method": "GET", "path"
 '''
 
 
+PLUS = {"ports": [45681, 45682, 45683], "range": [45680, 45689]}     # scanplus scope in the tests: never the live 18xxx ports
+
+
 class FakeTarget:
     def __init__(self, port):
         self.host, self.port, self.url = "127.0.0.1", port, f"http://127.0.0.1:{port}"
@@ -76,7 +79,7 @@ def _stubs(d, mode="ok"):
     open(ws, "w").write(WAPITI_STUB)
     scan_extra.zap_command = lambda java, jar, port, key, home: [sys.executable, "-I", zs, str(port), key, log, mode]
     scan_extra.wapiti_command = lambda exe, url, out, sess: [sys.executable, "-I"] + _REAL_WAPITI(exe, url, out, sess)
-    return {"scan": {"extra_tools": True, "zap": zs, "zap_java": sys.executable, "wapiti": ws}}, log
+    return {"scan": {"extra_tools": True, "zap": zs, "zap_java": sys.executable, "wapiti": ws}, "scanplus": dict(PLUS)}, log
 
 
 _REAL_ZAP, _REAL_WAPITI, _REAL_READY = scan_extra.zap_command, scan_extra.wapiti_command, scan_extra.READY_TIMEOUT_S
@@ -139,7 +142,7 @@ def selftest_missing_binary():
     def chk(a, b, c=None):
         _engine.record(fails, a, b, c)
     with _env() as (d, _cfg, _log_):
-        cfg = {"scan": {"extra_tools": True, "zap": os.path.join(d, "nope"), "wapiti": os.path.join(d, "nope.exe")}}
+        cfg = {"scan": {"extra_tools": True, "zap": os.path.join(d, "nope"), "wapiti": os.path.join(d, "nope.exe")}, "scanplus": dict(PLUS)}
         x = scan_extra.begin(cfg, ["scan"])
         chk("extra.missing.on", x is not None and "zap_scan" in _names(scan_test.TOOLS) and "wapiti_scan" in _names(scanplus_test.TOOLS),
             "flag on: the tools are offered")
@@ -339,7 +342,39 @@ def selftest_pscan_error_keeps_alerts():
     return fails
 
 
+def selftest_port_avoid():
+    """The daemon's OS-assigned port is never a target's port, scanplus's scope or nmap range (as configured) or rule 7.2's."""
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    av = scan_extra._avoid_ports({"scan": {"target_port": 45600}, "scanplus": dict(PLUS)})
+    chk("extra.port.set", {8080, 8090, 8765, 18080, 45600, 45681, 45683, 45689} <= av and 18181 not in av, f"avoid set: {sorted(av)[:12]}")
+    dflt = scan_extra._avoid_ports({})
+    chk("extra.port.default", {18080, 18180, 18181, 18182, 18183, 18189} <= dflt, "defaults: the 18xxx target ports and range")
+    seq = iter([18181, 18080, 8090, 45685, 45601])
+
+    class FakeSock:
+        def __init__(self, *a):
+            self.p = next(seq)
+        def bind(self, addr):
+            pass
+        def getsockname(self):
+            return ("127.0.0.1", self.p)
+        def close(self):
+            pass
+    real = scan_extra.socket.socket
+    scan_extra.socket.socket = FakeSock
+    try:
+        z = scan_extra.ZapDaemon({}, dflt | {45685})
+        got = scan_extra._free_port(z.avoid)
+    finally:
+        scan_extra.socket.socket = real
+    chk("extra.port.skip", got == 45601, f"skips avoided ports: {got}")
+    return fails
+
+
 if __name__ == "__main__":
     sys.exit(_engine.run_tests("engine_scan_extra", [selftest_flag_off_and_fingerprints, selftest_missing_binary, selftest_scope_lock,
                                                      selftest_run_one_key_and_kill, selftest_ready_timeout, selftest_skip_stops_scan,
-                                                     selftest_pscan_error_keeps_alerts]))
+                                                     selftest_pscan_error_keeps_alerts, selftest_port_avoid]))

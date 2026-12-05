@@ -102,7 +102,20 @@ def _kill_tree(proc):
         pass
 
 
-def _free_port():
+def _avoid_ports(cfg):
+    """Ports the daemon must never take (it binds before the targets do, and this machine's dynamic range starts at 1024):
+    rule 7.2's, the scan target's port, scanplus's in-scope ports and its nmap range, as configured."""
+    avoid = set(TAKEN_PORTS)
+    try:
+        avoid.add(int(((cfg or {}).get("scan") or {}).get("target_port", 18080)))
+        _h, ports, lo, hi = scanplus_test.scope(cfg)
+        avoid.update(ports, range(lo, hi + 1))
+    except (TypeError, ValueError):
+        avoid.update(range(18080, 18190))
+    return avoid
+
+
+def _free_port(avoid=TAKEN_PORTS):
     for _ in range(50):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -110,7 +123,7 @@ def _free_port():
             port = s.getsockname()[1]
         finally:
             s.close()
-        if port not in TAKEN_PORTS:
+        if port not in avoid:
             return port
     raise OSError("no free port")
 
@@ -146,8 +159,9 @@ def wapiti_command(exe, url, out, session):
 class ZapDaemon:
     """One ZAP daemon: started once (start), probed (ready), driven over its JSON API, killed (stop)."""
 
-    def __init__(self, sc):
+    def __init__(self, sc, avoid=TAKEN_PORTS):
         self.paths = zap_paths(sc)
+        self.avoid = set(avoid)
         self.proc = self.home = self.port = None
         self.key = secrets.token_hex(16)
         self.t0 = None
@@ -163,7 +177,7 @@ class ZapDaemon:
             return
         java, jar = self.paths
         self.home = tempfile.mkdtemp(prefix="llmbench-zap-")
-        self.port = _free_port()
+        self.port = _free_port(self.avoid)
         self.t0 = time.time()
         try:
             self.proc = subprocess.Popen(zap_command(java, jar, self.port, self.key, self.home), cwd=os.path.dirname(jar),
@@ -365,7 +379,7 @@ class Extra:
 
     def __init__(self, cfg):
         sc = (cfg or {}).get("scan") or {}
-        self.zap = ZapDaemon(sc)
+        self.zap = ZapDaemon(sc, _avoid_ports(cfg))
         self.wapiti = sc.get("wapiti")
         self.saved = None
 
