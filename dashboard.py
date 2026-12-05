@@ -329,6 +329,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "final_reask", "final_forced", "final_missed", "final_unrecovered",     # forced-final run totals and the entry's setting
               "continue", "continuations",          # settings.json continuation: the run's setting and its total
               "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
+              "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
@@ -6534,6 +6535,8 @@ def selftest_settings(ok):
            "settings: continue, continuations and <module>_continuations are never score metrics")
         ok(all(_non_metric(k) for k in ("empty_retries", "hard_empty_retries", "scan_empty_retries", "juiceshop_empty_retries")),
            "settings: empty_retries and <module>_empty_retries are never score metrics")
+        ok(_non_metric("parallel_tool_calls") and _non_metric("tmpl_parallel_tools"),
+           "settings: the entry's parallel_tool_calls and the template's tmpl_parallel_tools (#93) are never score metrics")
         ok(all(os.path.isfile(os.path.join(HERE, n)) for n in DEFS_FILES) and {"engine/core.py", "engine/fingerprints.py"} <= set(DEFS_FILES),
            f"defs: every DEFS_FILES entry exists on disk, engine/core.py and engine/fingerprints.py among them ({[n for n in DEFS_FILES if not os.path.isfile(os.path.join(HERE, n))]})")
         # ---- no file: defaults
