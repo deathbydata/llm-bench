@@ -314,3 +314,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-04,test-infra,known-failures-check,check,sonnet,34428,8,ok,"fix-mode diff check, go, 1 fault fixed (known FAIL + traceback passed)"
 2026-12-04,test-infra,uitest-render,test,sonnet,110146,54,ok,render test for every nav page; test_map auto rule; windows-extras CI step
 2026-12-04,test-infra,uitest-render-check,check,sonnet,40544,13,ok,"fix-mode diff check, go, 1 fault fixed (detail + Compare tabs not visited); #111 mutation caught"
+2026-12-05,suites-v3,agentic-v3-packs,build,opus,,,ok,"integrator-written packs (rule 3.9), PR #118"
+2026-12-05,suites-v3,agentic-v3-packs-check,check,opus,43439,10,ok,"diff check, go, 2 cosmetic notes not fixed"
