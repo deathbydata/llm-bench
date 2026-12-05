@@ -86,8 +86,10 @@ Compare has four tabs over one set of filters (models, context, dates, tests, co
 - Details: the side-by-side table for the first 6 runs ticked on the Runs page (the Runs selection holds up to 200), with the summary scores as its first group.
 
 Error and cancelled runs are excluded from every score and counted in a note; modules run with different test versions (`module_fps`) are flagged as not strictly comparable. The Runs list and the run detail page show the total with its coverage. API: scores come with `/api/runs`; `GET /api/scores?ids=..&common=1`, `GET /api/cases?module=..&ids=..`.
+Provider refusals (#144): a chat reply whose first choice has `finish_reason` `content_filter` or `refusal` (hosted models such as Claude 5.x refusing a security task) is a refusal. It is never sent again as an empty retry (the same request is refused again), the recording gets one `problem` event of kind `refused` (text: the finish_reason) instead of `empty`, and the row gets `<module>_refused`, the number of refused replies in that module, only when above 0 (not a score metric and not a `history.csv` column). Scores do not change: the module scores what it found.
 
 ## Badges on runs
+- refused N (warn): replies refused by the provider's content filter, from `<module>_refused`; hover lists them per module.
 - REMOTE: the run used a hosted endpoint (hover shows host and API model).
 - EST. SPEED: its tok/s is an estimate from wall time.
 - APPROX: its hard score was replaced by a replayed final answer; hover and run detail show the note and the original values. Replayed scanplus results get it too.

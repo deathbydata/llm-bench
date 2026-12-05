@@ -35,7 +35,7 @@ from engine.server import (PORT, free_ram_gb, total_ram_gb, top_ram_procs, vm_ra
                            effective_budget, budget_add, start_server, stop_server, wait_ready, template_parallel_tools)
 from engine.fingerprints import SkipModule, note, KEYS, _fp, config_fp, module_fp
 from engine.results import fmt
-from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, FINAL_REASK_N, SIG, ENDTEST_ONESHOT, _ToolTap,
+from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, REFUSED_N, FINAL_REASK_N, SIG, ENDTEST_ONESHOT, _ToolTap,
                             msg_of, activate_profile, sampling_text, set_remote,
                             _cmd_attempt_end, _cmd_attempt_start, _cmd_begin, _cmd_drop_stale, _cmd_ends, _cmd_finish, _cmd_next,
                             _cmd_row_end, _cmd_sast_attempts, _endtest_counts, _endtest_oneshot, _final_delta, _final_snap,
@@ -386,6 +386,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         reask0 = FINAL_REASK_N.get(sname, 0)
         cont0 = CONTINUE_N.get(sname, 0)
         empty0 = EMPTY_N.get(sname, 0)
+        refused0 = REFUSED_N.get(sname, 0)
         fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
@@ -405,6 +406,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res[f"{sname}_continuations"] = CONTINUE_N[sname] - cont0
             if EMPTY_N.get(sname, 0) > empty0 and isinstance(res, dict):     # empty-reply retries sent by http() (settings.json "empty_retries")
                 res[f"{sname}_empty_retries"] = EMPTY_N[sname] - empty0
+            if REFUSED_N.get(sname, 0) > refused0 and isinstance(res, dict):     # replies refused by the provider (#144)
+                res[f"{sname}_refused"] = REFUSED_N[sname] - refused0
             fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
             if isinstance(res, dict):
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})

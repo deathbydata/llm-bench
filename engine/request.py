@@ -79,6 +79,8 @@ EMPTY_RETRIES_LIMIT = 5
 SEED_WRAP = 2 ** 32 - 1     # empty_retry_reseed: seed + i stays in 0..2^32-2 (llama.cpp's seeds; 2^32-1 and -1 mean random)
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
 EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
+REFUSED_N = {}           # module -> chat replies refused by the provider's content filter in this run (row field <module>_refused)
+REFUSAL_REASONS = ("content_filter", "refusal")   # a first choice's finish_reason that marks a provider refusal (#144)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 RBUDGET_GLOBAL_DEFAULT = True   # settings.json "reasoning_budget_global": the global thinking budget replaces a local entry's --reasoning-budget
@@ -170,6 +172,8 @@ def _http_send(method, path, body, timeout):
             _abandon(box)
             raise
         if "e" not in box:
+            if path == "/v1/chat/completions" and _refusal(box["r"]):
+                REFUSED_N[KEYS.module] = REFUSED_N.get(KEYS.module, 0) + 1     # every live refused reply, once (#144)
             return box["r"]
         e = box["e"]
         reset = state.REMOTE is None and isinstance(e, _RESET_ERRORS)
@@ -803,6 +807,15 @@ def _empty_reply(r):
     except Exception:
         return False
 
+def _refusal(r):
+    """The finish_reason of chat reply r when its first choice was refused by the provider (REFUSAL_REASONS), else None.
+    A refusal is never retried (_empty_retry): the same request is refused again (#144)."""
+    try:
+        fin = r["choices"][0].get("finish_reason")
+        return fin if fin in REFUSAL_REASONS else None
+    except Exception:
+        return None
+
 def _empty_retry(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
     a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
@@ -817,10 +830,12 @@ def _empty_retry(r, body, timeout, t0):
     fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
     Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
     request counter not advanced (the event carries the retry's seed when it was varied); every empty reply is recorded under its request, and chat()'s response call for the
-    test request records the reply returned under the last retry (EMPTY_REDIRECT).  Returns (reply, time its request was sent)."""
+    test request records the reply returned under the last retry (EMPTY_REDIRECT).  A provider refusal (_refusal: finish_reason
+    content_filter or refusal) is never sent again, neither the test request's reply nor a retry's (#144).
+    Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
-            or not body.get("tools") or body.get("response_format") or not _empty_reply(r)):
+            or not body.get("tools") or body.get("response_format") or not _empty_reply(r) or _refusal(r)):
         return r, t0
     rs = _RecStage(m, "empty_retry", "empty retry", "empty-reply retry", "the empty reply is kept", "empty_retry_error")
     sig, first = rs.sig, rs.first
@@ -830,7 +845,7 @@ def _empty_retry(r, body, timeout, t0):
             and 0 <= seed < SEED_WRAP)      # retry i: seed + i, wrapped (issue #58); off, -1 (random) or none: the same body
     try:
         for i in range(1, state.EMPTY_RETRIES + 1):
-            if not _empty_reply(r) or m in SIG["end"]:
+            if not _empty_reply(r) or _refusal(r) or m in SIG["end"]:
                 break
             if sig:             # + the held seconds of the test request only
                 rs.reply(pend[0], r, pend[1], (state.HOLD.get("req") or 0.0) if i == 1 else 0.0)
