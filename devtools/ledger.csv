@@ -328,3 +328,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,natural-final-reask,R1-natural-final-reask,build,opus,152802,60,ok,left engine-empty-retry red (file outside brief)
 2026-12-05,natural-final-reask,R1-check,check,opus,128590,50,ok,read-only agent type: no fixes/tests; no-go on fault 1
 2026-12-05,natural-final-reask,R1-check-fixes,fix,opus,91111,31,ok,"empty_retry fixture keeps FINAL_REASK=1, HIST skip, final_missed_line, wording; full selftest green"
+2026-12-05,lenient-pieces,L3-lenient-pieces,build,sonnet,116927,47,ok,2 out-of-brief test lines (lenient_v pins)
+2026-12-05,lenient-pieces,L3-check,check,sonnet,123136,46,ok,"go after 4 fixes (retry join, scanplus retry labels, sast joined, comment); looped piece left"

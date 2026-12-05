@@ -10,7 +10,7 @@ import ast, json, re, sys
 import sast_cases
 
 MAX_IN = 200000          # longest text loads() will look at
-LENIENT_V = 1
+LENIENT_V = 2
 FENCE = re.compile(r"```[A-Za-z0-9_+-]*\s*(.*?)```", re.S)
 CODE_SETS = ("sast", "sqli", "xss")
 
@@ -204,12 +204,11 @@ def _first_by_label(reqs, resps, module):
 
 
 def _last_by_label(reqs, resps, module):
-    """{label: response of the LAST request with that label} (a retry replaces the earlier reply)."""
+    """{label: response of the LAST request with that label} (a retry replaces the earlier reply), continued pieces joined."""
     out = {}
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        q = reqs[rid]
-        if q.get("module") == module and rid in resps:
-            out[q.get("label")] = resps[rid]
+    for q, r in _replies(reqs, resps):
+        if q.get("module") == module:
+            out[q.get("label")] = r
     return out
 
 
@@ -220,25 +219,52 @@ def _repaired(ans):
     return json.dumps(obj) if obj is not None else ans
 
 
-def _agent_final(reqs, resps):
-    """Content of the agent's last reply without a tool call (test_agent's final answer)."""
-    final = ""
+_RETRY = re.compile(r" empty retry \d+$")      # engine/request.py _empty_retry: '<label> empty retry <n>'; a continuation after it is labelled '<label> continue <n>'
+_PIECE = re.compile(r"^(.*) continue \d+$")      # engine/request.py _continue: a cut reply's pieces are '<label> continue <n>'
+
+
+def _replies(reqs, resps):
+    """[(request, reply)] of every answered request in id order, a continued reply's pieces ('<label> continue <n>') joined
+    onto the reply they continue (content appended in order): core scores the joined text, so lenient must too.  A piece
+    is never a reply of its own; a piece with tool calls was dropped by core (never run) and is not joined."""
+    out, base = [], {}
     for rid in sorted(k for k in reqs if isinstance(k, int)):
-        if reqs[rid].get("module") == "agent" and rid in resps and not resps[rid].get("tool_calls"):
-            final = resps[rid].get("content") or ""
+        q, r = reqs[rid], resps.get(rid)
+        if r is None:
+            continue
+        m = _PIECE.match(q.get("label") or "")
+        key = (q.get("module"), m.group(1) if m else _RETRY.sub("", q.get("label") or ""))     # the latest retry holds the reply a piece continues
+        if m:       # a piece: joined onto its base reply when that is in the recording, else dropped (never a reply of its own)
+            if key in base and not r.get("tool_calls"):
+                base[key]["content"] = (base[key].get("content") or "") + (r.get("content") or "")
+            continue
+        base[key] = dict(r)
+        out.append((q, base[key]))
+    return out
+
+
+def _agent_final(reqs, resps):
+    """Content of the agent's last reply without a tool call (test_agent's final answer), continued pieces joined."""
+    final = ""
+    for q, r in _replies(reqs, resps):
+        if q.get("module") == "agent" and not r.get("tool_calls"):
+            final = r.get("content") or ""
     return final
 
 
-_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+|final)$")
+# 'scanplus L<n> turn <k>' (or '... empty retry <i>': the retry's reply) or '... final' (a forced final), and their re-asks:
+# '... turn <k> final re-ask <i>' (natural) or '... final re-ask <i>' (forced).  A re-ask is sent without tools.
+_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+(?: empty retry \d+| final re-ask \d+)?|final(?: re-ask \d+)?)$")
 
 
 def _scanplus_finals(reqs, resps):
-    """{level: text} of each scanplus level's final answer: the last reply without tool calls (turn or forced final)."""
+    """{level: [text, ...]} of each scanplus level's replies without tool calls (the final, a forced final and its re-asks,
+    continued pieces joined): candidates, like _hard_lenient's and _scan_lenient's."""
     out = {}
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        m = _SP_LABEL.match(reqs[rid].get("label") or "")
-        if m and reqs[rid].get("module") in (None, "scanplus") and rid in resps and not resps[rid].get("tool_calls"):
-            out[int(m.group(1))] = resps[rid].get("content") or ""
+    for q, r in _replies(reqs, resps):
+        m = _SP_LABEL.match(q.get("label") or "")
+        if m and q.get("module") in (None, "scanplus") and not r.get("tool_calls"):
+            out.setdefault(int(m.group(1)), []).append(r.get("content") or "")
     return out
 
 
@@ -295,12 +321,15 @@ def _scanplus_lenient(path, reqs, resps, row):
     import scanplus_test as SP
     found = verified = 0
     rp = (row.get("scanplus_detail") or {}).get("ports") if isinstance(row.get("scanplus_detail"), dict) else None
-    for level, text in sorted(_scanplus_finals(reqs, resps).items()):
+    for level, texts in sorted(_scanplus_finals(reqs, resps).items()):
         tools = _scanplus_tools(path, reqs, level, rp)
-        txt = text if SP.parse_answer(text) is not None else json.dumps(_scanplus_salvage(text))
-        s = SP.score(txt, tools)
-        found += len(s.get("found") or [])
-        verified += len(s.get("verified") or [])
+        bf = bv = 0
+        for text in texts:      # the best candidate counts, found and verified each
+            txt = text if SP.parse_answer(text) is not None else json.dumps(_scanplus_salvage(text))
+            s = SP.score(txt, tools)
+            bf, bv = max(bf, len(s.get("found") or [])), max(bv, len(s.get("verified") or []))
+        found += bf
+        verified += bv
     sf, sv = row.get("scanplus_found"), row.get("scanplus_verified")
     return (max(found, sf) if isinstance(sf, int) else found,
             max(verified, sv) if isinstance(sv, int) else verified)
@@ -309,20 +338,19 @@ def _scanplus_lenient(path, reqs, resps, row):
 def _hard_lenient(reqs, resps, row):
     """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answers and tool calls.
     Every hard reply without tool calls is a candidate (the final, a forced final and its re-asks: core keeps the first
-    final when no re-ask answers); a Python-literal dict (or repairable) is turned into JSON first.  The best candidate
-    counts, never below the strict row."""
+    final when no re-ask answers; a continued reply's pieces are joined first); a Python-literal dict (or repairable) is
+    turned into JSON first.  The best candidate counts, never below the strict row."""
     import scenario_hard
     finals, calls = [], []
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        q = reqs[rid]
-        if q.get("module") != "hard" or rid not in resps:
+    for q, r in _replies(reqs, resps):
+        if q.get("module") != "hard":
             continue
-        tcs = resps[rid].get("tool_calls") or []
+        tcs = r.get("tool_calls") or []
         for tc in tcs:
             if isinstance(tc, dict):
                 calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
         if not tcs:
-            finals.append(resps[rid].get("content") or "")
+            finals.append(r.get("content") or "")
     if not finals:
         finals = [row.get("hard_answer") or ""]
     best_s, best_a = 0, 0
@@ -357,15 +385,15 @@ def _scan_lenient(reqs, resps, row):
     repaired by loads() first.  Never below the strict row."""
     import scan_test
     finals, calls = [], []
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        if reqs[rid].get("module") != "scan" or rid not in resps:
+    for q, r in _replies(reqs, resps):
+        if q.get("module") != "scan":
             continue
-        tcs = resps[rid].get("tool_calls") or []
+        tcs = r.get("tool_calls") or []
         for tc in tcs:
             if isinstance(tc, dict):
                 calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
         if not tcs:
-            finals.append(resps[rid].get("content") or "")
+            finals.append(r.get("content") or "")
     if not finals:
         finals = [row.get("scan_answer") or ""]
     tools = _ScanUsed(calls)
