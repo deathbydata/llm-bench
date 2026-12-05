@@ -325,3 +325,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,scan-query-lenient,S2-scan-query-lenient,build,opus,98857,48,ok,#121 + #122
 2026-12-05,scan-query-lenient,S2-check,check,opus,161930,102,ok,"go after F1-F3, F5 merge; F4 as finding"
 2026-12-05,scan-query-lenient,S2-check-fixes,fix,opus,,,ok,"non-ASCII encoding, unparsable path, test_map, develop merge"
+2026-12-05,natural-final-reask,R1-natural-final-reask,build,opus,152802,60,ok,left engine-empty-retry red (file outside brief)
+2026-12-05,natural-final-reask,R1-check,check,opus,128590,50,ok,read-only agent type: no fixes/tests; no-go on fault 1
+2026-12-05,natural-final-reask,R1-check-fixes,fix,opus,91111,31,ok,"empty_retry fixture keeps FINAL_REASK=1, HIST skip, final_missed_line, wording; full selftest green"

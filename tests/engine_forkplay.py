@@ -89,7 +89,7 @@ def selftest():
             try:
                 got.append(fp.load(os.path.join(d, "live", "p2.jsonl"), rid).k)
             except fp.ForkError as e:
-                got.append("re-asked a forced final before this point" in str(e) and "final_reask 0" in str(e))
+                got.append("a final re-ask (forced or natural) before this point" in str(e) and "final_reask 0" in str(e))
         chk("forkplay.reask.block", got == [1, 2, True, True, 1], f"a fork at or after a re-asked forced final is refused; before it, and in another module, allowed: {got}")
         # a parent that continued replies cut at max_tokens (bench_fit._continue: a continue event, then the piece as its own
         # request '<label> continue <n>'): pieces are not test requests; a continued reply is replayed joined

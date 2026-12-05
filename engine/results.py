@@ -94,7 +94,8 @@ def xss_table(rows):
 def final_missed_line(r):
     """One report line for a row with final_missed > 0: the forced finals whose first reply held no answer, per module
     with their kinds, the re-asks sent and the misses still without an answer."""
-    mods = [k[:-len("_final_missed")] for k in r if k.endswith("_final_missed") and isinstance(r[k], int) and r[k] > 0]
+    mods = [k[:-len("_final_missed")] for k in r if k.endswith("_final_missed") and not k.endswith("_natural_final_missed")
+            and isinstance(r[k], int) and r[k] > 0]     # (natural finals' misses are not forced finals)
     per = ", ".join(f"{m} {r[m + '_final_missed']} ({', '.join(str(x) for x in r.get(m + '_final_missed_kinds') or [])})" for m in mods)
     asked = sum(v for k, v in r.items() if k.endswith("_final_reasks") and isinstance(v, int))
     return (f"{r.get('model')} ctx={r.get('ctx')}: forced final ignored: " + (per + ", " if per else f"{r.get('final_missed')}, ")
@@ -213,7 +214,8 @@ HIST_SKIP = frozenset(
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
     + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
        for k in ("final_reasks", "continuations", "empty_retries", "final_missed", "final_missed_kinds")])
-HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered")   # per-module detail fields (found in real rows, 2026-12-02)
+HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered",
+                    "_natural_final_missed")   # per-module detail fields (found in real rows, 2026-12-02; natural finals' misses)
 _WARNED = set()
 
 def _replace_atomic(path, write, newline=None):
