@@ -340,3 +340,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,F5,F5-check,check,sonnet-5.5,18412,3,ok,"go, no fixes; 4 minor (open() after mid-run delete gives 500, dir named x.js, test filter endswith, restart needed)"
 2026-12-06,z1,Z1,build,opus,180981,90,ok,
 2026-12-06,z1,Z1-check,check,opus,154679,61,ok,"full check, GO; fixed 3 faults in-check"
+2026-12-06,rules,rules-issue-ask,docs,opus,0,0,ok,coordinator inline
