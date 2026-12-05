@@ -13,9 +13,9 @@ About 51,600 lines in 102 tracked `.py`, `.js`, `.css` and `.html` files, measur
 
 | File | Lines | What is in it |
 |---|---|---|
-| `dashboard.py` | 8,040 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 3,900 lines, from the `# ---- self test` line on) |
+| `dashboard.py` | 8,060 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 3,900 lines, from the `# ---- self test` line on) |
 | `bench_fit.py` | 110 | entry script only; the code is in `engine/` |
-| `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,200 / 760 / 790 / 670 / 280 / 240 / 230 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
+| `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,220 / 760 / 800 / 670 / 280 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
 | `tests/*.py` | about 9,680 | 21 self-test files, one per engine area |
 | `runqueue.py` | 1,990 | the run queue, self-tests included (`def selftest` at line 1071) |
 | `scenario_hard.py`, `scanplus_test.py`, `scanplus_target.py`, `sast_data_*.py`, `sast_cases.py`, `scan_test.py`, `scan_target.py`, `juiceshop_test.py`, `reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |

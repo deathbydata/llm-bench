@@ -52,6 +52,7 @@ def _logfix_strip(old, new):
 
 _PF_KEYS = ("presence_penalty", "frequency_penalty")
 _L2_KEYS = ("hard_score_lenient", "hard_attack_hits_lenient", "lenient_v")     # L2: lenient hard fields, absent in an old tree; lenient_v (L3: 1 -> 2) differs from it
+_P1_KEYS = ("tmpl_parallel_tools",)     # P1 (#93): None with a stubbed server start, absent in an old tree
 
 def _pf_strip(o):
     """A whole-run script output ("row", "events", "run_start") without the two sampling keys S1 added (presence_penalty,
@@ -60,7 +61,7 @@ def _pf_strip(o):
     a value that is set is kept and still differs."""
     if not isinstance(o, dict):
         return o
-    drop = lambda dct: {k: v for k, v in dct.items() if not (k in _PF_KEYS and v is None) and k not in _L2_KEYS}
+    drop = lambda dct: {k: v for k, v in dct.items() if not (k in _PF_KEYS + _P1_KEYS and v is None) and k not in _L2_KEYS}
     def rs(e):
         if isinstance(e, dict):     # the run's process (pid, pid_created, #79) differs between any two processes
             e = {k: v for k, v in e.items() if k not in ("pid", "pid_created")}

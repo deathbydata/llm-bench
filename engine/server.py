@@ -18,6 +18,7 @@ from engine.state import state
 
 PORT = 8090
 BASE = f"http://127.0.0.1:{PORT}"
+_POPEN = subprocess.Popen       # the real class, kept at import: self-tests replace subprocess.Popen with a function
 RBUDGET_UNLIMITED_ADD = 8192    # what a budget of -1 counts as in the per-request thinking limit
 
 # ----------------------------------------------------------------- system helpers
@@ -221,6 +222,20 @@ def wait_ready(proc, timeout_s, logpath):
             pass
         time.sleep(2)
     return None, f"load timeout after {timeout_s}s"
+
+def template_parallel_tools(proc):
+    """After a load: the chat template's own parallel tool-call capability, which llama-server uses for a request without
+    "parallel_tool_calls" (False: one tool call per reply).  /props "chat_template_caps"."supports_parallel_tool_calls"
+    (llama.cpp tools/server: get_res_props, oaicompat_chat_params_parse); None when absent, not a bool or unreadable.
+    Asked only of a server this harness launched (proc a Popen): a stubbed start (self-tests) gets None and sends nothing."""
+    if not (isinstance(_POPEN, type) and isinstance(proc, _POPEN)):
+        return None
+    try:
+        with urllib.request.urlopen(BASE + "/props", timeout=10) as r:
+            v = (json.loads(r.read()).get("chat_template_caps") or {}).get("supports_parallel_tool_calls")
+    except Exception:
+        return None
+    return v if isinstance(v, bool) else None
 
 def log_tail(path):
     try:
