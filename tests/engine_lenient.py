@@ -367,6 +367,13 @@ def selftest():
         with open(pt, "a", encoding="utf-8") as f:
             f.write(json.dumps({"ev": "tool_result", "id": 2, "name": "http_request", "result": "HTTP 200 OK\nx", "arguments": {"port": 18183, "path": "/"}}) + "\n")
         chk("lenient.retry.scanplus.tools", len(ln._scanplus_tools(pt, ln._events(pt)[0], 1).log) == 1, "a tool call made under an empty retry's label is counted")
+        cx = next(c for c in cases if c["expected"])
+        txt = sast_cases.reference_answers(cases, "sast")[cx["id"]]
+        want = sast_cases.score_set(cases, {cx["id"]: txt}, "sast")[0]
+        pp = raw_rec("e_sast.jsonl", [("sast", f"sast {cx['id']}", txt[:30], []), ("sast", f"sast {cx['id']} continue 1", txt[30:], [])])
+        rsa = ln.rescore(pp, {"sast_tp": 0})
+        chk("lenient.pieces.sast", want["sast_tp"] > 0 and rsa.get("sast_tp_lenient") == want["sast_tp"] and rsa.get("sast_parse_fail_lenient") == want["sast_parse_fail"],
+            f"a continued sast answer is scored joined (tp {want['sast_tp']}, parse_fail {want['sast_parse_fail']}): {rsa}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))

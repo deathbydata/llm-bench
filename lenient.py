@@ -204,12 +204,11 @@ def _first_by_label(reqs, resps, module):
 
 
 def _last_by_label(reqs, resps, module):
-    """{label: response of the LAST request with that label} (a retry replaces the earlier reply)."""
+    """{label: response of the LAST request with that label} (a retry replaces the earlier reply), continued pieces joined."""
     out = {}
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        q = reqs[rid]
-        if q.get("module") == module and rid in resps:
-            out[q.get("label")] = resps[rid]
+    for q, r in _replies(reqs, resps):
+        if q.get("module") == module:
+            out[q.get("label")] = r
     return out
 
 
