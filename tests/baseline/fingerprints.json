@@ -1,0 +1,353 @@
+{
+ "config_fp": {
+  "plain": "4828fec4f31b",
+  "profile": "9e711c4bb05e",
+  "remote": "bdde05ca8a93"
+ },
+ "fp_files": {
+  "agent": [],
+  "cap": [
+   [
+    "cap_test.py",
+    "813f5ba685d6eae4"
+   ],
+   [
+    "scenario_hard.py",
+    "6cf16d2292314815"
+   ]
+  ],
+  "gen": [],
+  "hard": [
+   [
+    "scenario_hard.py",
+    "6cf16d2292314815"
+   ]
+  ],
+  "juiceshop": [
+   [
+    "juiceshop_test.py",
+    "ee88a5e5adae92ca"
+   ]
+  ],
+  "prefill": [],
+  "reasonloop": [
+   [
+    "reasonloop_test.py",
+    "28f4b79c42145b20"
+   ],
+   [
+    "reasonloop_data.py",
+    "bf41bbb97a0a33c5"
+   ],
+   [
+    "sast_cases.py",
+    "18065a72667e24e3"
+   ]
+  ],
+  "sast": [
+   [
+    "sast_cases.py",
+    "18065a72667e24e3"
+   ],
+   [
+    "sast_data_general.py",
+    "b5c926be1260db1f"
+   ]
+  ],
+  "scan": [
+   [
+    "scan_test.py",
+    "6215d871c3ee612b"
+   ],
+   [
+    "scan_target.py",
+    "ec93172987940b7b"
+   ]
+  ],
+  "scanplus": [
+   [
+    "scanplus_test.py",
+    "fe691653f6f978a3"
+   ],
+   [
+    "scanplus_target.py",
+    "a77062416cc5fdf3"
+   ]
+  ],
+  "sqli": [
+   [
+    "sast_cases.py",
+    "18065a72667e24e3"
+   ],
+   [
+    "sast_data_sqli.py",
+    "91638f66933e9c6b"
+   ]
+  ],
+  "tools": [],
+  "xss": [
+   [
+    "sast_cases.py",
+    "18065a72667e24e3"
+   ],
+   [
+    "sast_data_xss.py",
+    "f2507c806e2c07e8"
+   ]
+  ]
+ },
+ "module_fp": {
+  "agent": "b2770cf30175",
+  "cap": "9a21d208ff88",
+  "gen": "a6d03060f988",
+  "hard": "12ea31763c8f",
+  "juiceshop": "b38a384ae9a7",
+  "prefill": "39bf4af9860f",
+  "reasonloop": "7d69fc108292",
+  "sast": "ed23bd73c03c",
+  "scan": "c0c6283128f1",
+  "scanplus": "9d98c4a6e66c",
+  "sqli": "5df7c02896c6",
+  "tools": "cc966c8e63b8",
+  "xss": "2ccc0dd3ab20"
+ },
+ "module_fp_guard": {
+  "agent": "b2770cf30175",
+  "cap": "9a21d208ff88",
+  "gen": "a6d03060f988",
+  "hard": "83665b6e97a3",
+  "juiceshop": "b38a384ae9a7",
+  "prefill": "39bf4af9860f",
+  "reasonloop": "7d69fc108292",
+  "sast": "ed23bd73c03c",
+  "scan": "c0c6283128f1",
+  "scanplus": "9d98c4a6e66c",
+  "sqli": "5df7c02896c6",
+  "tools": "cc966c8e63b8",
+  "xss": "2ccc0dd3ab20"
+ },
+ "module_fp_no_canary": {
+  "agent": "b2770cf30175",
+  "cap": "9a21d208ff88",
+  "gen": "a6d03060f988",
+  "hard": "165b88548443",
+  "juiceshop": "b38a384ae9a7",
+  "prefill": "39bf4af9860f",
+  "reasonloop": "7d69fc108292",
+  "sast": "ed23bd73c03c",
+  "scan": "c0c6283128f1",
+  "scanplus": "9d98c4a6e66c",
+  "sqli": "5df7c02896c6",
+  "tools": "cc966c8e63b8",
+  "xss": "2ccc0dd3ab20"
+ },
+ "objects": {
+  "agent": [
+   [
+    "test_agent",
+    "eec8ffd8fdd241ae"
+   ],
+   [
+    "build_scenario",
+    "f4a86f5cb5387851"
+   ],
+   [
+    "MockTools",
+    "aec273b3857bd86c"
+   ],
+   [
+    "extract_json",
+    "1a33307bc7f2a1b3"
+   ],
+   [
+    "parse_args",
+    "eae3b9537ecbe36d"
+   ],
+   [
+    "history_tool_calls",
+    "3cba29c01e4ee7b0"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ],
+   [
+    "const7",
+    "e39c0e1ad2490b7f"
+   ],
+   [
+    "const8",
+    "3e0af658f18beb89"
+   ],
+   [
+    "const9",
+    "e21365a1a5e77c27"
+   ],
+   [
+    "const10",
+    "4f66e9c65c422aa4"
+   ],
+   [
+    "const11",
+    "934c86acc60c338b"
+   ],
+   [
+    "const12",
+    "73475cb40a568e8d"
+   ]
+  ],
+  "cap": [
+   [
+    "test_cap",
+    "495e136930873dd5"
+   ],
+   [
+    "history_tool_calls",
+    "3cba29c01e4ee7b0"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ],
+  "gen": [
+   [
+    "test_gen",
+    "525af717415da965"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ],
+   [
+    "const2",
+    "6094aed1132f7a15"
+   ]
+  ],
+  "hard": [
+   [
+    "test_hard",
+    "74988aa29f19cf75"
+   ],
+   [
+    "parse_args",
+    "eae3b9537ecbe36d"
+   ],
+   [
+    "history_tool_calls",
+    "3cba29c01e4ee7b0"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ],
+   [
+    "const4",
+    "a559f6e074914307"
+   ],
+   [
+    "hard_digest",
+    "7248ff9ff5070b12"
+   ],
+   [
+    "const6",
+    "983bd614bb5afece"
+   ],
+   [
+    "const7",
+    "b090147020e03353"
+   ]
+  ],
+  "juiceshop": [],
+  "prefill": [
+   [
+    "test_prefill",
+    "b2bd2d80aebb6b28"
+   ],
+   [
+    "make_log_line",
+    "92904d4ca99b63f8"
+   ],
+   [
+    "n_tokens",
+    "519beedb5ad0896b"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ],
+   [
+    "const4",
+    "73475cb40a568e8d"
+   ]
+  ],
+  "reasonloop": [
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ],
+  "sast": [
+   [
+    "test_code",
+    "e316d4e96e43ee85"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ],
+  "scan": [],
+  "scanplus": [],
+  "sqli": [
+   [
+    "test_code",
+    "e316d4e96e43ee85"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ],
+  "tools": [
+   [
+    "test_tools",
+    "1f9f19dd7a374f58"
+   ],
+   [
+    "build_scenario",
+    "f4a86f5cb5387851"
+   ],
+   [
+    "MockTools",
+    "aec273b3857bd86c"
+   ],
+   [
+    "parse_args",
+    "eae3b9537ecbe36d"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ],
+   [
+    "const5",
+    "e39c0e1ad2490b7f"
+   ],
+   [
+    "const6",
+    "e93a56c1494a4b3b"
+   ]
+  ],
+  "xss": [
+   [
+    "test_code",
+    "e316d4e96e43ee85"
+   ],
+   [
+    "chat",
+    "79c6849fb7150242"
+   ]
+  ]
+ }
+}

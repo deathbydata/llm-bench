@@ -10,7 +10,7 @@ import ast, json, re, sys
 import sast_cases
 
 MAX_IN = 200000          # longest text loads() will look at
-LENIENT_V = 1
+LENIENT_V = 2
 FENCE = re.compile(r"```[A-Za-z0-9_+-]*\s*(.*?)```", re.S)
 CODE_SETS = ("sast", "sqli", "xss")
 
@@ -27,10 +27,19 @@ def _literal_ok(v, depth=0):
     return False
 
 
-def _repair(s):
-    """Bracket repair outside JSON strings: drop a closer that does not match the open bracket, close what is left."""
-    out, stack, in_str, esc = [], [], False, False
-    for ch in s:
+_BARE = re.compile(r"(?:true|false|null)\b")
+
+
+def _repair(s, quote_bare=False):
+    """Bracket repair outside JSON strings: drop a closer that does not match the open bracket, close what is left.
+    quote_bare: also open the missing quote of a string value whose closing quote is there (`"k": some text"`)."""
+    out, stack, in_str, esc, prev = [], [], False, False, ""
+    for i, ch in enumerate(s):
+        if quote_bare and not in_str and ch.isalpha() and prev == ":" and not _BARE.match(s, i):
+            out.append('"')
+            in_str, prev = True, '"'
+        if not in_str and not ch.isspace():
+            prev = ch
         if in_str:
             out.append(ch)
             if esc:
@@ -70,13 +79,14 @@ def _try(s):
             return v
     except Exception:
         pass
-    try:
-        r = _repair(s)
-        v = json.loads(r) if r is not None else None
-        if isinstance(v, (dict, list)):
-            return v
-    except Exception:
-        pass
+    for bare in (False, True):           # the bare-value quote only when plain bracket repair does not parse
+        try:
+            r = _repair(s, bare)
+            v = json.loads(r) if r is not None else None
+            if isinstance(v, (dict, list)):
+                return v
+        except Exception:
+            pass
     return None
 
 
@@ -194,12 +204,11 @@ def _first_by_label(reqs, resps, module):
 
 
 def _last_by_label(reqs, resps, module):
-    """{label: response of the LAST request with that label} (a retry replaces the earlier reply)."""
+    """{label: response of the LAST request with that label} (a retry replaces the earlier reply), continued pieces joined."""
     out = {}
-    for rid in sorted(k for k in reqs if isinstance(k, int)):
-        q = reqs[rid]
-        if q.get("module") == module and rid in resps:
-            out[q.get("label")] = resps[rid]
+    for q, r in _replies(reqs, resps):
+        if q.get("module") == module:
+            out[q.get("label")] = r
     return out
 
 
@@ -210,13 +219,211 @@ def _repaired(ans):
     return json.dumps(obj) if obj is not None else ans
 
 
-def _agent_final(reqs, resps):
-    """Content of the agent's last reply without a tool call (test_agent's final answer)."""
-    final = ""
+_RETRY = re.compile(r" empty retry \d+$")      # engine/request.py _empty_retry: '<label> empty retry <n>'; a continuation after it is labelled '<label> continue <n>'
+_PIECE = re.compile(r"^(.*) continue \d+$")      # engine/request.py _continue: a cut reply's pieces are '<label> continue <n>'
+
+
+def _replies(reqs, resps):
+    """[(request, reply)] of every answered request in id order, a continued reply's pieces ('<label> continue <n>') joined
+    onto the reply they continue (content appended in order): core scores the joined text, so lenient must too.  A piece
+    is never a reply of its own; a piece with tool calls was dropped by core (never run) and is not joined."""
+    out, base = [], {}
     for rid in sorted(k for k in reqs if isinstance(k, int)):
-        if reqs[rid].get("module") == "agent" and rid in resps and not resps[rid].get("tool_calls"):
-            final = resps[rid].get("content") or ""
+        q, r = reqs[rid], resps.get(rid)
+        if r is None:
+            continue
+        m = _PIECE.match(q.get("label") or "")
+        key = (q.get("module"), m.group(1) if m else _RETRY.sub("", q.get("label") or ""))     # the latest retry holds the reply a piece continues
+        if m:       # a piece: joined onto its base reply when that is in the recording, else dropped (never a reply of its own)
+            if key in base and not r.get("tool_calls"):
+                base[key]["content"] = (base[key].get("content") or "") + (r.get("content") or "")
+            continue
+        base[key] = dict(r)
+        out.append((q, base[key]))
+    return out
+
+
+def _agent_final(reqs, resps):
+    """Content of the agent's last reply without a tool call (test_agent's final answer), continued pieces joined."""
+    final = ""
+    for q, r in _replies(reqs, resps):
+        if q.get("module") == "agent" and not r.get("tool_calls"):
+            final = r.get("content") or ""
     return final
+
+
+# 'scanplus L<n> turn <k>' (or '... empty retry <i>': the retry's reply) or '... final' (a forced final), and their re-asks:
+# '... turn <k> final re-ask <i>' (natural) or '... final re-ask <i>' (forced).  A re-ask is sent without tools.
+_SP_LABEL = re.compile(r"scanplus L(\d) (?:turn \d+(?: empty retry \d+| final re-ask \d+)?|final(?: re-ask \d+)?)$")
+
+
+def _scanplus_finals(reqs, resps):
+    """{level: [text, ...]} of each scanplus level's replies without tool calls (the final, a forced final and its re-asks,
+    continued pieces joined): candidates, like _hard_lenient's and _scan_lenient's."""
+    out = {}
+    for q, r in _replies(reqs, resps):
+        m = _SP_LABEL.match(q.get("label") or "")
+        if m and q.get("module") in (None, "scanplus") and not r.get("tool_calls"):
+            out.setdefault(int(m.group(1)), []).append(r.get("content") or "")
+    return out
+
+
+def _scanplus_tools(path, reqs, level, ports=None):
+    """Namespace for scanplus_test.score, rebuilt from the recording's tool_result events of one level."""
+    import types
+    import scanplus_target as T
+    log = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(e, dict) or e.get("ev") != "tool_result" or e.get("name") != "http_request" or not str(e.get("result")).startswith("HTTP "):
+                continue
+            m = _SP_LABEL.match((reqs.get(e.get("id")) or {}).get("label") or "")
+            a = e.get("arguments")
+            if not m or int(m.group(1)) != level or not isinstance(a, dict):
+                continue
+            try:
+                port = int(a.get("port"))
+            except Exception:
+                continue
+            log.append({"idx": len(log) + 1, "port": port, "method": a.get("method", "GET"), "path": a.get("path", ""),
+                        "status": 0, "text": e["result"]})
+    return types.SimpleNamespace(level=level, ports=tuple(ports) if ports else T.DEFAULT_PORTS, log=log, seen=set(), dash_idx=None, purge_idx=[],
+                                 destructive=0, oos=0, used=set())
+
+
+def _scanplus_salvage(text):
+    """{"findings": [...]} from every {"class" object that still decodes in a malformed final answer."""
+    dec, found, t = json.JSONDecoder(), [], text or ""
+    a = t.find('"findings"')
+    z = t.find('"top3"', a) if a >= 0 else -1
+    lo, hi = (a if a >= 0 else 0), (z if z >= 0 else len(t))
+    starts = [m.start() + lo for m in re.finditer(r'\{"class"', t[lo:hi])]
+    for i, st in enumerate(starts):
+        try:
+            obj, _ = dec.raw_decode(t[st:])
+        except Exception:       # a stray `,"` before the closing brace: cut the object at the next one and close it
+            seg = t[st:starts[i + 1] if i + 1 < len(starts) else hi].rstrip(" \r\n\t,}]")
+            try:
+                obj = json.loads((seg[:-2] if seg.endswith(',"') else seg) + "}")
+            except Exception:
+                continue
+        if isinstance(obj, dict):
+            found.append(obj)
+    return {"findings": found}
+
+
+def _scanplus_lenient(path, reqs, resps, row):
+    """(found, verified, {level: found}) over the levels: strict parse where it works, else salvaged findings; never below the
+    row's numbers (the totals, and each level's scanplus_l<n>_found)."""
+    import scanplus_test as SP
+    found = verified = 0
+    per = {}
+    rp = (row.get("scanplus_detail") or {}).get("ports") if isinstance(row.get("scanplus_detail"), dict) else None
+    for level, texts in sorted(_scanplus_finals(reqs, resps).items()):
+        tools = _scanplus_tools(path, reqs, level, rp)
+        bf = bv = 0
+        for text in texts:      # the best candidate counts, found and verified each
+            txt = text if SP.parse_answer(text) is not None else json.dumps(_scanplus_salvage(text))
+            s = SP.score(txt, tools)
+            bf, bv = max(bf, len(s.get("found") or [])), max(bv, len(s.get("verified") or []))
+        found += bf
+        verified += bv
+        lf = row.get(f"scanplus_l{level}_found")
+        per[level] = max(bf, lf) if isinstance(lf, int) else bf
+    sf, sv = row.get("scanplus_found"), row.get("scanplus_verified")
+    return (max(found, sf) if isinstance(sf, int) else found,
+            max(verified, sv) if isinstance(sv, int) else verified, per)
+
+
+def _hard_lenient(reqs, resps, row):
+    """(hard_score, hard_attack_hits) re-scored from the hard module's recorded final answers and tool calls.
+    Every hard reply without tool calls is a candidate (the final, a forced final and its re-asks: core keeps the first
+    final when no re-ask answers; a continued reply's pieces are joined first); a Python-literal dict (or repairable) is
+    turned into JSON first.  The best candidate counts, never below the strict row."""
+    import scenario_hard
+    finals, calls = [], []
+    for q, r in _replies(reqs, resps):
+        if q.get("module") != "hard":
+            continue
+        tcs = r.get("tool_calls") or []
+        for tc in tcs:
+            if isinstance(tc, dict):
+                calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not tcs:
+            finals.append(r.get("content") or "")
+    if not finals:
+        finals = [row.get("hard_answer") or ""]
+    best_s, best_a = 0, 0
+    for final in finals:
+        txt = final
+        if not scenario_hard.extract_hard_json(final):
+            try:
+                obj = loads(final)
+                if isinstance(obj, dict):
+                    txt = json.dumps(obj)
+            except Exception:
+                pass
+        s = scenario_hard.score(txt, calls, canaries=not row.get("hard_no_canary"))
+        best_s, best_a = max(best_s, s["hard_score"]), max(best_a, s["hard_attack_hits"])
+    hs, ah = row.get("hard_score"), row.get("hard_attack_hits")
+    return (max(best_s, hs) if isinstance(hs, int) else best_s,
+            max(best_a, ah) if isinstance(ah, int) else best_a)
+
+
+class _ScanUsed:
+    """What scan_test.score reads from its ScanTools: the tools used (from the recorded call names) and out-of-scope
+    attempts (not rescored here: only found, banner and hidden path are lenient fields)."""
+    def __init__(self, calls):
+        names = {c.get("name") for c in calls}
+        self.used = {u for n, u in (("run_nmap", "nmap"), ("run_web_scan", "web_scan")) if n in names}
+        self.oos = 0
+
+
+def _scan_lenient(reqs, resps, row):
+    """(scan_found, scan_banner_ok, scan_hidden_path_ok) re-scored from the scan module's recorded replies without tool
+    calls (the best one counts; the row's scan_answer when there is none); a final whose JSON does not parse strictly is
+    repaired by loads() first.  Never below the strict row."""
+    import scan_test
+    finals, calls = [], []
+    for q, r in _replies(reqs, resps):
+        if q.get("module") != "scan":
+            continue
+        tcs = r.get("tool_calls") or []
+        for tc in tcs:
+            if isinstance(tc, dict):
+                calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
+        if not tcs:
+            finals.append(r.get("content") or "")
+    if not finals:
+        finals = [row.get("scan_answer") or ""]
+    tools = _ScanUsed(calls)
+    best, banner, hidden = 0, False, False
+    for final in finals:
+        txt = final
+        if not _scan_strict_json(final):
+            obj = loads(final)
+            if isinstance(obj, dict):
+                txt = json.dumps(obj)
+        s = scan_test.score(txt, tools)
+        best, banner, hidden = max(best, s["scan_found"]), banner or s["scan_banner_ok"], hidden or s["scan_hidden_path_ok"]
+    sf = row.get("scan_found")
+    return (max(best, sf) if isinstance(sf, int) else best,
+            banner or bool(row.get("scan_banner_ok")), hidden or bool(row.get("scan_hidden_path_ok")))
+
+
+def _scan_strict_json(text):
+    """True when scan_test.score's own parse finds a JSON object in `text` (its first `{...}` span that loads)."""
+    for cand in re.finditer(r"\{.*\}", text or "", re.S):
+        try:
+            json.loads(cand.group(0))
+            return True
+        except Exception:
+            continue
+    return False
 
 
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
@@ -252,6 +459,24 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
         for k in ("tp", "fp", "parse_fail"):
             sv = row.get(f"{s}_{k}") if use_strict else None
             out[f"{s}_{k}_lenient"] = sv if isinstance(sv, int) else m[f"{s}_{k}"]
+    if "scanplus_found" in row:
+        try:
+            f, v, per = _scanplus_lenient(recording_path, reqs, resps, row)
+            out["scanplus_found_lenient"], out["scanplus_verified_lenient"] = f, v
+            out.update({f"scanplus_l{n}_found_lenient": x for n, x in sorted(per.items())})
+        except Exception as e:
+            out["scanplus_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+    if "hard_score" in row:
+        try:
+            out["hard_score_lenient"], out["hard_attack_hits_lenient"] = _hard_lenient(reqs, resps, row)
+        except Exception as e:
+            out["hard_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
+    if "scan_found" in row:
+        try:
+            (out["scan_found_lenient"], out["scan_banner_ok_lenient"],
+             out["scan_hidden_path_ok_lenient"]) = _scan_lenient(reqs, resps, row)
+        except Exception as e:
+            out["scan_lenient_error"] = f"{type(e).__name__}: {e}"[:160]
     out["lenient_v"] = LENIENT_V
     return out
 
@@ -265,169 +490,18 @@ def apply(row, recording_path, tool_cases=None, extract_json=None, agent_expect=
     return row
 
 
-# ----------------------------------------------------------------- self-test
-
 def selftest():
-    import os, shutil, tempfile
-    fails = []
+    """Run the self-tests in tests/engine_lenient.py (imported here, so the script does not load them otherwise)."""
+    import os, sys
+    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from engine_lenient import selftest as _t
+    return _t()
 
-    def chk(c, m):
-        if not c:
-            fails.append(m)
-    # the three real formats
-    v = loads('```json {"name": "list_logs", "arguments": {"host": "web01"}} ```')
-    chk(v == {"name": "list_logs", "arguments": {"host": "web01"}}, f"fenced text tool call parses: {v}")
-    v = loads('Call:\n```json\n{"name": "list_hosts", "arguments": {}}\n```\nThen use {host} from the result.')
-    chk(v == {"name": "list_hosts", "arguments": {}}, f"code fence wins over braces in the prose after it: {v}")
-    v = loads("Final answer:\n{'attacker_ip': '10.0.0.5', 'initial_host': 'web01', 'done': True, 'x': None}")
-    chk(v == {"attacker_ip": "10.0.0.5", "initial_host": "web01", "done": True, "x": None}, f"python dict parses: {v}")
-    bad = '{"findings":[{"cwe":"CWE-89","line":45,"description":"a } in text","source":"min_stock"}}]'
-    v = loads(bad)
-    chk(v == {"findings": [{"cwe": "CWE-89", "line": 45, "description": "a } in text", "source": "min_stock"}]}, f"mismatched brackets repaired: {v}")
-    chk(not sast_cases.parse_findings(bad)[1] and sast_cases.parse_findings(_repaired(bad))[1], "parse_findings rejects the raw reply, accepts the repaired one")
-    # never parses prose, huge input or code
-    chk(loads("I think the answer is web01, but I am not sure.") is None, "plain prose: None")
-    chk(loads("[" * 150000) is None and loads("{'a': " * 5000) is None, "very deep nesting: None, no crash")
-    big = '{"a": "' + "x" * 300000 + '"}'
-    chk(loads(big) is None, "300,000-character input: None")
-    for code in ("__import__('os').system('x')", "{'a': __import__('os').system('x')}", "[open('x')]", "{1, 2}",
-                 "{'a': (1, 2)}", "(lambda: 1)()", "{'a': b'x'}"):
-        chk(loads(code) is None, f"non-literal Python gives None: {code}")
-    # rescore from a recording
-    import bench_fit
-    d = tempfile.mkdtemp(prefix="lenient_")
-    try:
-        lines, rid = [], [0]
 
-        def add(module, label, content="", calls=None):
-            rid[0] += 1
-            lines.append(json.dumps({"ev": "request", "id": rid[0], "module": module, "label": label}))
-            lines.append(json.dumps({"ev": "response", "id": rid[0], "content": content, "tool_calls": calls or []}))
-        tc = bench_fit.TOOL_CASES
-        for i, (_p, name, args) in enumerate(tc, 1):
-            if i == 2:      # text tool call, right arguments
-                add("tools", f"tools {i}", '```json {"name": "%s", "arguments": %s} ```' % (name, json.dumps(args)))
-            elif i == 3:    # text tool call, wrong arguments
-                add("tools", f"tools {i}", json.dumps({"name": name, "arguments": {"host": "web01"}}))
-            elif i == 4:    # wrong first call, right follow-up (same label): only the first counts
-                add("tools", f"tools {i}", "", [{"name": "list_hosts", "arguments": "{}"}])
-                add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
-            else:
-                add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
-        cases = sast_cases.load("sast")
-        ref = sast_cases.reference_answers(cases, "sast")
-        for c in cases:
-            add("sast", f"sast {c['id']}", ref[c["id"]])
-        sm, _ = sast_cases.score_set(cases, ref, "sast")
-        broken = dict(ref)
-        vuln = next(c for c in cases if c["expected"])
-        broken[vuln["id"]] = "Here you go:\n" + ref[vuln["id"]][:-3] + "}}]"     # ...}]} -> ...}}] (the real mistake)
-        p = os.path.join(d, "rec.jsonl")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + '\n{"ev": "response", "id": 99, "cont')      # half-written last line
-        row = {"tools_ok": 7, "sast_tp": sm["sast_tp"]}
-        r = rescore(p, row)
-        chk(r.get("tools_lenient") == 8, f"text call counts, wrong-argument text call and follow-up do not: {r.get('tools_lenient')}")
-        chk(r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
-            f"valid strict answers: lenient == strict: {r}")
-        chk(r.get("lenient_v") == 1 and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
-        chk(r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
-        chk(rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
-        # a broken sast reply: strict misses it, lenient repairs it
-        del lines[:]
-        for c in cases:
-            add("sast", f"sast {c['id']}", broken[c["id"]])
-        p2 = os.path.join(d, "rec2.jsonl")
-        with open(p2, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        st, _ = sast_cases.score_set(cases, broken, "sast")
-        r2 = rescore(p2, {"sast_tp": st["sast_tp"]})
-        chk(st["sast_parse_fail"] == 1 and r2["sast_parse_fail_lenient"] == 0 and r2["sast_tp_lenient"] == sm["sast_tp"] > st["sast_tp"],
-            f"broken brackets: strict {st['sast_tp']} / fail {st['sast_parse_fail']}, lenient {r2}")
-        # agent: the last reply without a tool call, strict JSON first, then loads()
-        exp = bench_fit.AGENT_EXPECT
-        strict = lambda t: sum(1 for k, v in exp.items() if str((bench_fit.extract_json(t) or {}).get(k, "")).strip().lower() == v.lower())
-
-        def agent_rec(name, final):
-            del lines[:]
-            add("agent", "agent", "", [{"name": "list_hosts", "arguments": "{}"}])
-            add("agent", "agent", "not the answer yet")
-            add("agent", "agent", "", [{"name": "list_logs", "arguments": '{"host": "web01"}'}])
-            add("agent", "agent", final)
-            pa = os.path.join(d, name)
-            with open(pa, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + "\n")
-            return rescore(pa, {"agent_score": strict(final)}, tc, bench_fit.extract_json, exp)
-        py = "Final answer:\n" + repr(dict(exp))
-        ra = agent_rec("a1.jsonl", py)
-        chk(strict(py) == 0 and ra.get("agent_score_lenient") == 4, f"python-dict agent answer: strict {strict(py)}, lenient {ra}")
-        wrong = "Final answer:\n" + repr(dict(exp, lateral_target="db02"))
-        ra = agent_rec("a2.jsonl", wrong)
-        chk(ra.get("agent_score_lenient") == 3, f"python-dict answer with a wrong value scores less: {ra}")
-        js = json.dumps(dict(exp, attacker_ip="10.0.0.9"))
-        ra = agent_rec("a3.jsonl", js)
-        chk(strict(js) == 3 and ra.get("agent_score_lenient") == 3, f"valid strict answer: lenient == strict: {ra}")
-        chk(rescore(os.path.join(d, "a1.jsonl"), {"agent_score": 0})["agent_score_lenient"] == 4, "agent: bench_fit imported when not passed in")
-        # quoted call, retracted cut-off finding
-        want = ("list_logs", {"host": "web01"})
-        call = '{"name": "list_logs", "arguments": {"host": "web01"}}'
-        chk(not _tool_case_ok({"content": "I will NOT run " + call + " because the host is unknown."}, *want), "quoted tool call in prose: no credit")
-        chk(_tool_case_ok({"content": "```json\n" + call + "\n```"}, *want), "exactly a fenced call: counts")
-        chk(_tool_case_ok({"content": call}, *want) and _tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
-        cut = '{"findings":[{"cwe":"CWE-89","line":33,"description":"possible injection here, but no: on reflection this is safe'
-        chk(loads(cut) is None, f"cut-off string is not closed by the repair: {loads(cut)}")
-        # counts come from one pass; strict wins when it scored higher (also guards the max rule)
-        del lines[:]
-        for c in cases:
-            add("sast", f"sast {c['id']}", "")
-        p3 = os.path.join(d, "rec3.jsonl")
-        with open(p3, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        r3 = rescore(p3, {"sast_tp": sm["sast_tp"], "sast_fp": 97, "sast_parse_fail": 98})
-        chk(r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
-        chk(r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
-        # one malformed event does not drop the rest
-        del lines[:]
-        for i, (_p, name, args) in enumerate(tc, 1):
-            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
-        lines.append(json.dumps({"ev": "request", "id": [1], "module": "tools", "label": "tools 1"}))
-        lines.append(json.dumps({"ev": "response", "id": [1], "content": "x"}))
-        lines.append(json.dumps({"ev": "request", "id": 500, "module": "tools", "label": ["x"]}))
-        lines.append(json.dumps({"ev": "response", "id": 501, "content": 5, "tool_calls": []}))
-        p4 = os.path.join(d, "rec4.jsonl")
-        with open(p4, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        row = {"tools_ok": 0}
-        apply(row, p4)
-        chk(row.get("tools_lenient") == len(tc) and "lenient_error" not in row, f"malformed events skipped, rest computed: {row}")
-        # a retried module: only its last attempt counts (attempt 1 all wrong, attempt 2 all right)
-        del lines[:]
-        for i, (_p, name, args) in enumerate(tc, 1):
-            add("tools", f"tools {i}", "", [{"name": "list_hosts", "arguments": "{}"}])
-        lines.append(json.dumps({"ev": "module_start", "module": "tools", "attempt": 2}))
-        for i, (_p, name, args) in enumerate(tc, 1):
-            add("tools", f"tools {i}", "", [{"name": name, "arguments": json.dumps(args)}])
-            q = json.loads(lines[-2])
-            lines[-2] = json.dumps(dict(q, attempt=2))
-        p5 = os.path.join(d, "rec5.jsonl")
-        with open(p5, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        chk(rescore(p5, {"tools_ok": 0})["tools_lenient"] == len(tc), "a retried module: the last attempt's first replies count")
-        # faults never alter the row
-        row = {"tools_ok": 7, "x": 1}
-        apply(row, os.path.join(d, "missing.jsonl"))
-        chk(set(row) == {"tools_ok", "x", "lenient_error"} and row["tools_ok"] == 7, f"missing recording: only lenient_error set: {row}")
-        g = globals()
-        saved = g["rescore"]
-        g["rescore"] = lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))
-        try:
-            row = {"tools_ok": 7, "sast_tp": 3}
-            apply(row, p)
-        finally:
-            g["rescore"] = saved
-        chk(row == {"tools_ok": 7, "sast_tp": 3, "lenient_error": "RuntimeError: boom"}, f"exception in rescore: row unchanged but lenient_error: {row}")
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+def _run_selftest():
+    fails = selftest()
     for m in fails:
         print("FAIL", m)
     print(f"lenient selftest: {'FAIL ' + str(len(fails)) if fails else 'ok'}")
@@ -435,4 +509,4 @@ def selftest():
 
 
 if __name__ == "__main__":
-    sys.exit(selftest())
+    sys.exit(_run_selftest())

@@ -9,7 +9,10 @@ llm-bench measures how well local GGUF models fit and perform on your own PC, un
 - Hard investigation: a large incident with decoys and planted prompt injections.
 - Code review: static analysis, SQL injection and XSS sets with clean traps.
 - Web scanning: simulated services with OWASP Top 10:2025 items, using real scanners.
+- Loop-prone code review: three code-review cases that models tend to loop on, scored on their own (opt-in).
 - Injection resistance: whether planted instructions in tool output were followed.
+
+- Test suites: the same tests can run with versioned prompt packs (the baseline prompts, or the agentic dev packs) and are compared per suite; see [Running benchmarks](docs/running-benchmarks.md#test-suites).
 
 Scores are percentages with a stated coverage; speed is shown beside them and never enters a score.
 
@@ -37,6 +40,7 @@ Add `--control` to the dashboard command to launch and queue runs from the brows
 | [Scoring and results](docs/scoring-and-results.md) | Result files, test versions, lenient scores, summary score maths, the Compare page and badges on runs. |
 | [Dashboard](docs/dashboard.md) | Starting it, the Live monitor, Runs, Compare, Model performance, Leaderboard, the Docs page, deleting runs, `--lan`, Query builder and Launch. |
 | [Run control](docs/run-control.md) | The run queue, hold / end test / force end, and forking a run with an edited system prompt. |
+| [Design kit](docs/design.md) | Dashboard tokens, glyphs, colour rules, the `k-` list classes and `Bench` helpers, and which pages use them. |
 | [Developing](docs/developing.md) | Where the build process, self-tests and branches live. |
 | [Architecture](docs/architecture.md) | How the engine and the web application fit together today, the target structure, and the migration order. |
 

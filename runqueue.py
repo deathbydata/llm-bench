@@ -39,10 +39,14 @@ RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions
 
 Operations (thread-safe; each returns the queue state dict or raises ValueError; add/duplicate also set state["added"]):
   state() / list(), add(req, front=False), edit(id, req), remove(id), move(id, to), duplicate(id, front=False,
-  added_by="user"), clear_finished(), pause(), resume(), cancel_running(), set_settings(req), reset().
+  added_by="user"), clear_finished(), pause(), resume(), cancel_running(by=None), set_settings(req), reset().
   req fields for add: args (required), note, time_limit_min, min_free_ram_gb, added_by; edit: the same without added_by.
   move `to`: "top", "bottom", "up", "down" or an index among the waiting items.  edit/remove/move: waiting items only.
-  cancel_running() during the wait before a load-failure retry records that item cancelled.
+  duplicate copies args without --allow-remote (a hosted endpoint's consent is for one launch), so validate refuses a copy
+  of a hosted run (validate raises ConsentRequired for it; only then does duplicate add its relaunch hint).  edit refuses
+  new args that keep --allow-remote with a --models value other than the item's own (the consent was for those models).
+  cancel_running() during the wait before a load-failure retry records that item cancelled.  cancel_running(by) also
+  stores by (cut to 200 chars) as the item's cancelled_by and ends its text with ": <by>"; by=None leaves both as before.
   extend_running(id, add_min, reason, ext_id) adds minutes to the running item's time limit (capped at 1440) and records
   {id: ext_id, min, reason, t} in its limit_extensions; the same ext_id twice extends once.  running_item() -> a copy
   of the item the runner holds now (adopted included), or None.
@@ -72,8 +76,31 @@ SETTINGS_RANGE = {"min_free_ram_gb": (0, 1024), "settle_s": (0, 3600), "precheck
 ADD_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb", "added_by"))
 EDIT_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb"))
 ITEM_KEYS = ("id", "added_by", "added_t", "args", "note", "time_limit_min", "min_free_ram_gb", "state", "reason", "error",
-             "attempts", "call_id", "pid", "proc_created", "argv", "started_t", "ended_t", "limit_extensions")
+             "attempts", "call_id", "pid", "proc_created", "argv", "started_t", "ended_t", "limit_extensions",
+             "cancelled_by")
 NOTE_MAX = 500
+BY_MAX = 200                         # cancelled_by: who asked for the cancel
+CONSENT_FLAG = "--allow-remote"      # one launch's consent to a hosted endpoint: never copied by duplicate()
+
+
+class ConsentRequired(ValueError):
+    """validate's refusal of a run on a hosted endpoint that needs consent (no --allow-remote).  A subclass so duplicate()
+    adds its hint only for this refusal, and the dashboard's fork route can tell it from any other 400."""
+
+
+def _has_consent(args):
+    return any(isinstance(a, str) and a.split("=", 1)[0] == CONSENT_FLAG for a in args)
+
+
+def _models_of(args):
+    """Every --models value in args, in order (the models a run sends prompts to; none = every model)."""
+    out = []
+    for i, a in enumerate(args):
+        if a == "--models":
+            out.append(args[i + 1] if i + 1 < len(args) else None)
+        elif isinstance(a, str) and a.startswith("--models="):
+            out.append(a.split("=", 1)[1])
+    return out
 EXT_MAX = 200                # limit_extensions entries kept on one item
 PRECHECK_RETRY_S = 15
 BENCH_PORT = 8090
@@ -142,6 +169,9 @@ def _check_stored(it, i):
         v = it.get(k)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != v):
             raise ValueError(f"item {i} {k} must be a number or null")
+    cb = it.get("cancelled_by")            # absent in queue files written before it existed
+    if cb is not None and (not isinstance(cb, str) or len(cb) > BY_MAX):
+        raise ValueError(f"item {i}: cancelled_by must be a string of at most {BY_MAX} chars")
     ext = it.get("limit_extensions")
     if ext is None:                        # queue files written before limit extensions existed
         ext = []
@@ -573,7 +603,16 @@ class RunQueue:
 
     def edit(self, item_id, req):
         f = self._fields(req, EDIT_FIELDS)
-        return self._edit(lambda d: _need(d, item_id, waiting=True).update(f))
+
+        def fn(d):
+            it = _need(d, item_id, waiting=True)
+            # the consent (--allow-remote) was given for the models the item names: an edit may keep it only with those models
+            if "args" in f and _has_consent(f["args"]) and _has_consent(it["args"]) and _models_of(f["args"]) != _models_of(it["args"]):
+                raise ValueError(f"this item's {CONSENT_FLAG} was given for its models ({', '.join(map(str, _models_of(it['args']))) or 'every model'}); "
+                                 "an edit cannot keep it while changing --models. Remove the item and add the run again for the new "
+                                 "models, confirming the hosted endpoint for them.")
+            it.update(f)
+        return self._edit(fn)
 
     def remove(self, item_id):
         def fn(d):
@@ -606,11 +645,20 @@ class RunQueue:
         return self._edit(fn)
 
     def duplicate(self, item_id, front=False, added_by="user"):
+        """A copy never carries the hosted-endpoint consent (--allow-remote): it is dropped, so validate refuses a copy of a
+        hosted run (the user launches it again and ticks the confirmation for that launch)."""
         with self._lock:
             src = _need(self._data, item_id)
-            req = {"args": list(src["args"]), "note": src.get("note") or "", "time_limit_min": src["time_limit_min"],
+            args = [a for a in src["args"] if not (isinstance(a, str) and a.split("=", 1)[0] == CONSENT_FLAG)]
+            req = {"args": args, "note": src.get("note") or "", "time_limit_min": src["time_limit_min"],
                    "min_free_ram_gb": src.get("min_free_ram_gb"), "added_by": added_by}
-        f = self._fields(req, ADD_FIELDS)
+        try:
+            f = self._fields(req, ADD_FIELDS)
+        except ConsentRequired as e:            # the hint only for the consent refusal itself, not for any other failure
+            if len(args) == len(src["args"]):
+                raise
+            raise ValueError(f"{e}  A copy does not carry the consent for a hosted endpoint ({CONSENT_FLAG}): launch the run "
+                             "again from the Launch page and tick the confirmation.") from None
 
         def fn(d):
             it = self._new_item(d, f)
@@ -661,7 +709,8 @@ class RunQueue:
             self.paused_reason, self._dirty = None, False
             return self.state()
 
-    def cancel_running(self):
+    def cancel_running(self, by=None):
+        by = None if by is None else str(by)[:BY_MAX]
         with self._lock:
             if self._cur is None:
                 rid = self._retry_id
@@ -669,12 +718,22 @@ class RunQueue:
                 if w is None or w["state"] != "waiting":
                     raise ValueError("no queue item is running")
                 d = copy.deepcopy(self._data)        # waiting to retry after a load failure: cancel it there
-                _find(d, rid).update(state="cancelled", reason="cancelled by request while waiting to retry",
-                                     ended_t=self._clock())
+                _find(d, rid).update(state="cancelled", reason="cancelled by request while waiting to retry"
+                                     + (f": {by}" if by is not None else ""), ended_t=self._clock())
+                if by is not None:
+                    _find(d, rid)["cancelled_by"] = by
                 self._commit(d)
                 self._retry_id = None
                 return self.state()
             self._cancel = True
+            if by is not None:
+                d = copy.deepcopy(self._data)
+                _find(d, self._cur)["cancelled_by"] = by
+                try:
+                    self._commit(d)
+                except OSError as e:                  # keep it in memory; tick() retries the save
+                    self._data, self._dirty = d, True
+                    self.last_error = f"could not save the cancel request (will retry): {e}"
             h, adopted = self._handle, self._adopted
             it = copy.deepcopy(_find(self._data, self._cur)) or {}
         if adopted:
@@ -989,6 +1048,8 @@ class RunQueue:
                               reason=f"model load failed; starting it once more after {s['load_retry_wait_s']} s")
                     _insert(d["items"], it, front=True)
                 else:
+                    if state == "cancelled" and it.get("cancelled_by"):
+                        err = f"{err}: {it['cancelled_by']}"
                     it.update(state=state, error=err, ended_t=now)
             try:
                 self._commit(d)
@@ -1054,6 +1115,8 @@ def selftest():
         def val(s, args):
             if s.reject or "--bad" in args:
                 raise ValueError("rejected by validate")
+            if any(str(x).startswith("hosted") for x in args) and "--allow-remote" not in args:   # stands in for the dashboard's consent rule
+                raise ConsentRequired("hosted endpoint: needs --allow-remote")
 
         def pre(s, item):
             s.seen_ram.append(item["min_free_ram_gb"])
@@ -1220,6 +1283,64 @@ def selftest():
         dup = e.q.duplicate(a)["added"]
         chk(e.st(dup)["state"] == "waiting" and e.st(dup)["args"] == ["--model", "m1"] and e.st(dup)["attempts"] == 0
             and dup != a, "duplicate a finished item as a new waiting one")
+        # a hosted run's consent is never copied: the copy is refused (validate wants the flag), nothing is added
+        hz = e.q.add({"args": ["--model", "hosted", "--allow-remote"]})["added"]
+        n_items = len(e.q.state()["items"])
+        try:
+            e.q.duplicate(hz)
+            herr = ""
+        except ValueError as ex:
+            herr = str(ex)
+        chk("needs --allow-remote" in herr and "Launch page" in herr and len(e.q.state()["items"]) == n_items
+            and not [i for i in e.q.state()["items"] if i["id"] != hz and "--allow-remote" in i["args"]],
+            f"duplicate of a hosted item drops --allow-remote and is refused: {herr!r}")
+        e.q.remove(hz)
+        # with a validator that would accept it, the copy still carries no consent
+        e.q._validate = lambda args: None
+        hz = e.q.add({"args": ["--model", "hosted", "--allow-remote"]})["added"]
+        hd = e.q.duplicate(hz)["added"]
+        chk(e.st(hd)["args"] == ["--model", "hosted"], f"duplicate never copies --allow-remote: {e.st(hd)['args']}")
+        e.q._validate = e.val
+        e.q.remove(hz)
+        e.q.remove(hd)
+        # the relaunch hint only when the copy's failure is the consent refusal itself
+        hz = e.q.add({"args": ["--model", "hosted", "--allow-remote"]})["added"]
+        e.reject = True
+        try:
+            e.q.duplicate(hz)
+            herr = ""
+        except ValueError as ex:
+            herr = str(ex)
+        e.reject = False
+        chk(herr == "rejected by validate", f"duplicate: another validation failure carries no consent hint: {herr!r}")
+        e.q.remove(hz)
+        # edit: the consent was given for the item's models; it cannot be kept while --models changes
+        hz = e.q.add({"args": ["--models", "hostedA", "--allow-remote"]})["added"]
+        for new in (["--models", "hostedB", "--allow-remote"], ["--models=hostedB", "--allow-remote"],
+                    ["--models", "hostedA,hostedB", "--allow-remote"], ["--allow-remote"]):
+            try:
+                e.q.edit(hz, {"args": new})
+                herr = ""
+            except ValueError as ex:
+                herr = str(ex)
+            chk("cannot keep it while changing --models" in herr and e.st(hz)["args"] == ["--models", "hostedA", "--allow-remote"],
+                f"edit keeping --allow-remote with other models {new} is refused, item unchanged: {herr!r}")
+        try:
+            e.q.edit(hz, {"args": ["--models", "hostedB"]})
+            herr = ""
+        except ConsentRequired as ex:
+            herr = str(ex)
+        chk("needs --allow-remote" in herr and e.st(hz)["args"] == ["--models", "hostedA", "--allow-remote"],
+            f"edit of a hosted item without the flag is refused by ordinary validation: {herr!r}")
+        for new in (["--models", "hostedA", "--ctx", "4096", "--allow-remote"], ["--models=hostedA", "--allow-remote"]):
+            e.q.edit(hz, {"args": new})
+            chk(e.st(hz)["args"] == new, f"edit keeping --allow-remote with the same models is accepted: {e.st(hz)['args']}")
+        e.q.remove(hz)
+        lz = e.q.add({"args": ["--models", "m1"]})["added"]
+        e.q.edit(lz, {"args": ["--models", "hostedB", "--allow-remote"]})
+        chk(e.st(lz)["args"] == ["--models", "hostedB", "--allow-remote"],
+            "edit of an item without consent to a hosted model with the flag typed in the edit is accepted")
+        e.q.remove(lz)
         e.q.remove(x3)
         chk(e.st(x3) is None, "remove a waiting item")
         e.q.clear_finished()
@@ -1698,6 +1819,37 @@ def selftest():
             chk(ok and cr.st(k)["state"] == "cancelled" and len(cr.spawned) == 1,
                 "cancel_retry: cancel during the load-retry wait cancels the item")
 
+        def t_cancel_by():
+            cb = Env("cancel-by")
+            cb.q.set_settings({"paused": False, "settle_s": 0})
+            a, b = cb.add("m1"), cb.add("m2")
+            cb.adv(0)
+            cb.q.cancel_running(by="agent, Queue page cancel, Python-urllib/3.12")
+            chk(cb.st(a)["cancelled_by"] == "agent, Queue page cancel, Python-urllib/3.12",
+                "cancel_by: the cancel request is stored on the item at once")
+            cb.adv(1)
+            ia = cb.st(a)
+            chk(ia["state"] == "cancelled" and ia["error"] == "cancelled by request: agent, Queue page cancel, Python-urllib/3.12",
+                f"cancel_by: the ended item's text names who cancelled ({ia['error']!r})")
+            cb.adv(45)
+            cb.q.cancel_running()
+            cb.adv(1)
+            ib = cb.st(b)
+            chk(ib["state"] == "cancelled" and ib["error"] == "cancelled by request" and ib["cancelled_by"] is None,
+                f"cancel_by: without by the item is as before ({ib['error']!r})")
+            c = cb.add("m3")
+            cb.adv(45)
+            cb.q.cancel_running(by="x" * 300)
+            cb.adv(1)
+            chk(cb.st(c)["cancelled_by"] == "x" * 200, "cancel_by: a long by is cut to 200 chars")
+            for name, val in (("too long", "y" * 201), ("not a string", 5)):
+                os.makedirs(os.path.join(root, "cbbad-" + name.replace(" ", "")))
+                bp = os.path.join(root, "cbbad-" + name.replace(" ", ""), "q.json")
+                bad = dict(cb.st(a), cancelled_by=val)
+                with open(bp, "w", encoding="utf-8") as f:
+                    json.dump({"version": VERSION, "settings": dict(SETTINGS_DEFAULT), "items": [bad]}, f)
+                chk(bool(Env("cbbad-" + name.replace(" ", "")).q.state()["broken"]), f"cancel_by: a cancelled_by {name} is refused on load")
+
         def t_check_error():
             pe = Env("pre-error")
             pe.q.set_settings({"paused": False, "settle_s": 0})
@@ -1802,9 +1954,11 @@ def selftest():
                 json.dump({"version": VERSION, "settings": dict(SETTINGS_DEFAULT), "items": [old_item]}, f)
             ol = Env("oldfile")
             chk(not ol.q.state()["broken"] and ol.st("o1")["limit_extensions"] == [], f"extend: an old queue file without the key loads ({ol.q.state()['broken']})")
+            chk(not ol.q.state()["broken"] and ol.st("o1").get("cancelled_by", "absent") is None,
+                "cancel_by: an old queue item without cancelled_by loads")
 
         for fn in (t_lock, t_spawn_fail, t_kill_retry, t_poll_raises, t_validate_raises, t_oversize, t_restart_runner,
-                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_check_error, t_reset_dir, t_extend):
+                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_cancel_by, t_check_error, t_reset_dir, t_extend):
             try:
                 fn()
             except Exception as ex2:
