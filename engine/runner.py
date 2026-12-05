@@ -645,7 +645,7 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
             state.R.server_fail(err)
             return row
         row["load_s"] = round(load_s, 1)
-        row["tmpl_parallel_tools"] = template_parallel_tools()   # the template's parallel tool-call caps (/props); None = not reported
+        row["tmpl_parallel_tools"] = template_parallel_tools(proc)   # the template's parallel tool-call caps (/props); None = not reported
         v = vram_used_mib()
         row["vram_model_mib"] = (v - base) if (v is not None and base is not None) else None
         sample()

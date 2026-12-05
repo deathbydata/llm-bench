@@ -515,6 +515,7 @@ def selftest_profile_parallel_tools():
     import engine.cli as cli
     import engine.request as rq
     import engine.server as srv
+    import subprocess
     fails = []
     def chk(a, b, c=None):
         _engine.record(fails, a, b, c)
@@ -578,6 +579,9 @@ def selftest_profile_parallel_tools():
             chk("profile.ptc.cols", {"parallel_tool_calls", "tmpl_parallel_tools"} <= set(bf.HIST_COLS), "history.csv has both columns")
             # tmpl_parallel_tools: /props chat_template_caps.supports_parallel_tool_calls
             asked = []
+            class _Pop(subprocess.Popen):       # passes the "server this harness launched" test without starting anything
+                def __init__(self): pass
+                def __del__(self): pass
             class _R:
                 def __init__(self, data): self.data = data
                 def __enter__(self): return self
@@ -592,9 +596,13 @@ def selftest_profile_parallel_tools():
                         raise OSError("refused")
                     return _R(json.dumps(_p).encode())
                 with _engine.patched(urllib.request, urlopen=fake):
-                    got = srv.template_parallel_tools()
+                    got = srv.template_parallel_tools(_Pop())
                 chk("profile.ptc.props", got is want, f"/props {props} -> {got!r}, want {want!r}")
             chk("profile.ptc.propsurl", asked and all(u == srv.BASE + "/props" for u in asked), f"GET /props on the harness's server: {asked[:1]}")
+            n = len(asked)
+            with _engine.patched(urllib.request, urlopen=fake):
+                got = srv.template_parallel_tools(object())
+            chk("profile.ptc.stubproc", got is None and len(asked) == n, "a stubbed server start (no Popen): None, no /props request")
             # a local run records it after the load
             mpath = os.path.join(d, "m.gguf")
             open(mpath, "w").close()
@@ -606,7 +614,7 @@ def selftest_profile_parallel_tools():
                     with _engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
                                          top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
                                          wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None,
-                                         _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, template_parallel_tools=lambda _c=caps: _c):
+                                         _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, template_parallel_tools=lambda _p, _c=caps: _c):
                         with _engine.patched(bf.KEYS, module=bf.KEYS.module):
                             with contextlib.redirect_stdout(io.StringIO()):
                                 row = bf.run_one(cfg, "plain", plain, 4096, f"20260101-00002{int(bool(caps))}", ["gen"], 1)
