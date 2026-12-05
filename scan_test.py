@@ -284,8 +284,8 @@ class ScanTools:
         return "ERROR: no web scanner available"
 
     def _http(self, args):
-        req = urllib.request.Request(self.t.url + norm_path(args.get("path", "/")))
         try:
+            req = urllib.request.Request(self.t.url + norm_path(args.get("path", "/")))
             r = urllib.request.urlopen(req, timeout=5)
             body = r.read().decode("utf-8", "replace")
             hdrs = "".join(f"{k}: {v}\n" for k, v in r.getheaders())
@@ -545,6 +545,13 @@ def selftest_scoring(out=print):
                         ("search", "/search"), ("", "/"), ("http://h/", "/"), ("/search?q=a b", "/search?q=a%20b"),
                         ("/search?q=café", "/search?q=caf%C3%A9"), ("/a b", "/a%20b")):
         chk(f"http_get path {given!r} -> {want!r}", norm_path(given) == want, norm_path(given))
+    class _NoNet:       # the path fails to parse before any request is made
+        host, port, url = "127.0.0.1", 9, "http://127.0.0.1:9"
+    try:
+        res = ScanTools({}, _NoNet()).call("http_get", {"path": "http://[::1/x"})
+    except Exception as e:
+        res = (f"raised {e!r}", None)
+    chk("http_get: an unparsable path is a failed request, not an exception", res[1] is False and res[0].startswith("ERROR: request failed"), res)
     return fails
 
 
