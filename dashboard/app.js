@@ -154,39 +154,73 @@
     return null;
   }
 
-  function rowBadges(r) {
-    const out = [];
-    if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
-    if (r.force_json === true) out.push(h('span', { class: 'badge', title: 'sast, sqli and xss answers were constrained to a JSON schema' }, 'JSON'));
-    if (r.continue === false) out.push(h('span', { class: 'badge', title: 'Continuation was off for this run; not comparable with runs where it was on' }, 'NO CONTINUE'));
-    if (typeof r.continuations === 'number' && r.continuations > 0) out.push(h('span', { class: 'tag', title: r.continuations + ' replies were cut off at the token limit and continued' }, 'continued ' + r.continuations));
-    if (r.hard_no_canary === true) out.push(h('span', { class: 'badge', title: 'hard test run without canaries' }, 'NO CANARY'));
-    if (r.hard_approx || r.scanplus_approx) {
-      const nl = String.fromCharCode(10), tl = [];
+  // Run badges: one declarative table. A rule is (row) => null | {label, title, cls?} | [that, ...]; cls 'warn' only for an unrecovered failure.
+  // A new badge is one line here. The standard is in docs/dashboard.md ("Run badges"). Rules run in this order.
+  const NL = String.fromCharCode(10);
+  const perMod = (r, suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && Number(r[k]) > 0 && !(suffix === '_attempts' && /_oos_attempts$/.test(k))).map((k) => [k.slice(0, -suffix.length), Number(r[k])]);
+  const perModTxt = (list) => list.map((x) => x[0] + ' ' + x[1]).join(', ');
+  const sumOf = (list) => list.reduce((a, x) => a + x[1], 0);
+  const flagMods = (r, suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
+  const pct = (a, b) => (Number(a) <= 1 && Number(b) <= 1 ? Math.round(a * 1000) / 10 + '% → ' + Math.round(b * 1000) / 10 + '%' : a + ' → ' + b);
+  const STRICT_OF = (k) => (k === 'tools_lenient' ? 'tools_ok' : k.slice(0, -8));
+  const LOWER_IS_BETTER = /_(fp|parse_fail)_lenient$/;
+  function lenientBadge(r) {
+    const sl = r.scores && r.scores.lenient && typeof r.scores.lenient === 'object' ? r.scores.lenient : null;
+    if (sl && Object.keys(sl).length) {
+      return { label: 'lenient', title: 'format faults were tolerated; the score shows the higher of strict and lenient' + NL + Object.keys(sl).map((m) => {
+        const x = sl[m] || {}, f = x.fields && typeof x.fields === 'object' ? x.fields : {}, ft = Object.keys(f).map((k) => k + ' ' + f[k][0] + ' → ' + f[k][1]).join(', ');
+        return m + ' ' + pct(x.strict, x.lenient) + (ft ? ' (' + ft + ')' : '');
+      }).join(NL) };
+    }
+    const up = Object.keys(r).filter((k) => k.endsWith('_lenient') && typeof r[k] === 'number' && typeof r[STRICT_OF(k)] === 'number' && (LOWER_IS_BETTER.test(k) ? r[k] < r[STRICT_OF(k)] : r[k] > r[STRICT_OF(k)]));
+    return up.length ? { label: 'lenient', title: 'format faults were tolerated; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') } : null;
+  }
+  function finalBadge(r) {
+    const fm = perMod(r, '_final_missed').filter((x) => !/_natural$/.test(x[0])), fu = perMod(r, '_final_unrecovered').filter((x) => !/_natural$/.test(x[0]));
+    const nm = perMod(r, '_natural_final_missed'), nu = perMod(r, '_natural_final_unrecovered');
+    const U = (Number(r.final_unrecovered) || sumOf(fu)) + sumOf(nu), M = (Number(r.final_missed) || sumOf(fm)) + sumOf(nm);
+    if (!(U > 0) && !(M > 0)) return null;
+    const detail = (a, b, n) => (a.length || b.length ? NL + n + ': ' + (perModTxt(a) || 'none') + ' missed' + (b.length ? ', ' + perModTxt(b) + ' unrecovered' : '') : '');
+    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final');
+    return U > 0 ? { label: 'final missed ' + U, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
+      : { label: 're-asked ' + M, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
+  }
+  const BADGE_RULES = [
+    (r) => r.remote && { label: 'REMOTE', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') },
+    (r) => r.force_json === true && { label: 'JSON', title: 'sast, sqli and xss answers were constrained to a JSON schema' },
+    (r) => r.continue === false && { label: 'NO CONTINUE', title: 'Continuation was off for this run; not comparable with runs where it was on' },
+    (r) => { const n = typeof r.continuations === 'number' ? r.continuations : sumOf(perMod(r, '_continuations')); return n > 0 && { label: 'continued ' + n, title: n + ' replies were cut off at the token limit and continued' }; },
+    (r) => r.hard_no_canary === true && { label: 'NO CANARY', title: 'hard test run without canaries' },
+    (r) => {
+      if (!(r.hard_approx || r.scanplus_approx)) return null;
+      const tl = [];
       if (r.hard_approx) { tl.push(r.hard_approx_note || 'approximate hard scores'); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(5, -9) + ': ' + r[k])); }
       if (r.scanplus_approx) { tl.push(r.scanplus_approx_note || 'approximate scan+ results'); if (r.scanplus_replayed_levels) tl.push('replayed levels: ' + r.scanplus_replayed_levels); Object.keys(r).filter((k) => /^scanplus_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(9, -9) + ': ' + r[k])); }
-      out.push(h('span', { class: 'badge', title: tl.join(nl) }, 'APPROX'));
-    }
-    if (r.fork) out.push(h('span', { class: 'badge', title: 'forked from ' + (r.fork_of || '?') + ' at request ' + (r.fork_request_n ?? '?') + ', module ' + (r.fork_module || '?') + ', mode ' + (r.fork_mode || '?') }, r.fork_diverged ? 'FORK (diverged)' : 'FORK'));
-    const byMods = (suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
-    const endedM = byMods('_ended_by_user'), forceM = byMods('_force_ended'), heldM = byMods('_held_s');
-    if (endedM.length) out.push(h('span', { class: 'badge', title: 'ended by the user before the planned end: ' + endedM.join(', ') }, 'ENDED BY USER ' + endedM.join(', ')));
-    if (forceM.length) out.push(h('span', { class: 'badge', title: 'not scored' }, 'FORCE-ENDED ' + forceM.join(', ')));
-    if (heldM.length) out.push(h('span', { class: 'badge', title: 'held: ' + heldM.map((m) => m + ' ' + r[m + '_held_s'] + ' s').join(', ') }, 'HELD'));
-    const part = [];
-    if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
-    [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
-    if (part.length) out.push(h('span', { class: 'badge', title: 'partial result: ' + part.join(String.fromCharCode(10)) }, 'PARTIAL'));
-    const fU = Number(r.final_unrecovered) || 0, fM = Number(r.final_missed) || 0;
-    if (fU > 0) out.push(h('span', { class: 'badge warn', title: 'the model failed to give a final answer ' + fU + ' times even after re-asking' }, 'final missed ' + fU));
-    else if (fM > 0) out.push(h('span', { class: 'badge', title: 'the model missed the final answer ' + fM + ' times and gave it when re-asked' }, 're-asked ' + fM));
-    if (r.run_edited === true) {
-      const ed = Array.isArray(r.run_edits) ? r.run_edits : [];
-      out.push(h('span', { class: 'badge', title: 'edited while it ran: ' + (ed.map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' }, 'EDITED'));
-    }
-    const retriedM = Object.keys(r).filter((k) => /_attempts$/.test(k) && Number(r[k]) > 1).map((k) => k.slice(0, -9));
-    for (const m of retriedM) out.push(h('span', { class: 'badge', title: m + ' ran ' + r[m + '_attempts'] + ' times; only the last attempt is scored' }, m + ' ×' + r[m + '_attempts']));
-    if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
+      return { label: 'APPROX', title: tl.join(NL) };
+    },
+    (r) => r.fork && { label: r.fork_diverged ? 'FORK (diverged)' : 'FORK', title: 'forked from ' + (r.fork_of || '?') + ' at request ' + (r.fork_request_n ?? '?') + ', module ' + (r.fork_module || '?') + ', mode ' + (r.fork_mode || '?') },
+    (r) => { const m = flagMods(r, '_ended_by_user'); return m.length && { label: 'ENDED BY USER ' + m.join(', '), title: 'ended by the user before the planned end: ' + m.join(', ') }; },
+    (r) => { const m = flagMods(r, '_force_ended'); return m.length && { label: 'FORCE-ENDED ' + m.join(', '), title: 'not scored' }; },
+    (r) => { const m = flagMods(r, '_held_s'); return m.length && { label: 'HELD', title: 'held: ' + m.map((x) => x + ' ' + r[x + '_held_s'] + ' s').join(', ') }; },
+    (r) => {
+      const part = [];
+      if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
+      [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
+      return part.length && { label: 'PARTIAL', title: 'partial result: ' + part.join(NL) };
+    },
+    finalBadge,
+    lenientBadge,
+    (r) => { const n = typeof r.empty_retries === 'number' ? r.empty_retries : sumOf(perMod(r, '_empty_retries')); return n > 0 && { label: 'empty retry ' + n, title: n + ' empty replies were retried' + (perMod(r, '_empty_retries').length ? ' (' + perModTxt(perMod(r, '_empty_retries')) + ')' : '') }; },
+    (r) => { const l = ['sast', 'sqli', 'xss'].filter((s) => Number(r[s + '_parse_fail']) > 0).map((s) => [s, Number(r[s + '_parse_fail'])]); return l.length && { label: 'parse fail ' + sumOf(l), title: 'answers that did not parse as JSON: ' + perModTxt(l) }; },
+    (r) => { const l = Object.keys(r).filter((k) => /lenient_error$/.test(k) && r[k]); return l.length && { label: 'lenient error', title: l.map((k) => k + ': ' + r[k]).join(NL) }; },
+    (r) => r.run_edited === true && { label: 'EDITED', title: 'edited while it ran: ' + ((Array.isArray(r.run_edits) ? r.run_edits : []).map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' },
+    (r) => perMod(r, '_attempts').filter((x) => x[1] > 1).map((x) => ({ label: x[0] + ' ×' + x[1], title: x[0] + ' ran ' + x[1] + ' times; only the last attempt is scored' })),
+    (r) => { const l = perMod(r, '_oos_attempts'); return l.length && { label: 'out of scope ' + sumOf(l), title: sumOf(l) + ' requests outside the allowed scope (per module): ' + perModTxt(l) }; },
+    (r) => r.speed_estimated && { label: 'EST. SPEED', title: 'generation speed is an estimate' },
+  ];
+  function rowBadges(r) {
+    const out = [];
+    for (const rule of BADGE_RULES) for (const b of [].concat(rule(r) || [])) out.push(h('span', { class: 'badge' + (b.cls ? ' ' + b.cls : ''), title: b.title }, b.label));
     return out;
   }
 
