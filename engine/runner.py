@@ -26,6 +26,7 @@ import runqueue
 import sast_cases
 import scan_test
 import scanplus_test
+import scan_extra
 import suites
 import viz
 
@@ -310,6 +311,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
                       settings=run_settings(guard, rep), pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
+    xtra = scan_extra.begin(cfg, tests)     # opt-in ZAP/Wapiti tools (scan.extra_tools, #140): None when off; ZAP boots while the model loads
     try:
         if remote:
             return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
@@ -322,6 +324,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
                 status[m] = "cancelled"
         raise
     finally:
+        scan_extra.end(xtra)        # kills only the ZAP daemon this run started (also on a crash or stop)
         if rec_status == "ok" and row.get("error"):
             rec_status = "error"
         _cmd_finish()           # run edits: unread commands refused, the command file deleted
