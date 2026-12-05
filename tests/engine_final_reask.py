@@ -31,7 +31,7 @@ def selftest_final_reask():
             x = replies.pop(0)
             if isinstance(x, BaseException):
                 raise x
-            return {"choices": [{"message": {"role": "assistant", "content": x}, "finish_reason": "stop"}],
+            return {"choices": [{"message": x if isinstance(x, dict) else {"role": "assistant", "content": x}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 5}}
         bf._http_once = stub
         BAD = "<tool_call><function=read_log><parameter=host>web01</parameter></function></tool_call>"
@@ -161,8 +161,9 @@ def selftest_final_reask():
         # 4) never: another last message, tools present, an answer at once; the scan and scanplus texts do trigger
         got, body = ask(2, [BAD], last="Continue.")
         chk(len(sent) == 1 and got == BAD, "a no-tools request that is not a forced final is not re-asked")
-        got, body = ask(2, [BAD], tools=[{"type": "function", "function": {"name": "read_log"}}])
-        chk(len(sent) == 1, "a request with tools is not re-asked")
+        got, body = ask(2, [BAD, GOOD], tools=[{"type": "function", "function": {"name": "read_log"}}])
+        chk(len(sent) == 2 and got == GOOD and bf.FINAL_STATS["hard"]["forced"] == 0 and bf.FINAL_STATS["hard"]["natural_missed"] == 1,
+            f"a request with tools is no forced final (its reply without tool calls is a natural final, re-asked as one): {bf.FINAL_STATS}")
         got, body = ask(2, [GOOD])
         chk(len(sent) == 1 and got == GOOD and not bf.FINAL_REASK_N, "a forced final with a JSON object is not re-asked")
         for text in (scan_test.SCAN_FORCE, scanplus_test.FORCE):
@@ -326,6 +327,122 @@ def selftest_final_reask():
                 f"one request, three stages: retry records nothing new; the re-ask records the joined reply: {rq_s[3].get('new_messages')} {row_s}")
         finally:
             state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC = stage_saved
+            bf._hold_start(os.path.join(d, "live", "r1.hold"))
+        chk("natural" not in fe[0] and all("natural" not in e for e in evs if e["ev"] == "final_missed"),
+            "recorded run: a forced final's final_missed and final_reask events carry no natural flag")
+        # 5d) a natural final (#124): a reply without API tool calls to a request with tools in hard, scan or scanplus ends
+        #     the module's loop as its final answer; without an answer it is counted apart and re-asked like a forced one
+        TOOLS = [{"type": "function", "function": {"name": "http_get", "parameters": {"type": "object", "properties": {}}}}]
+        GEMMA = '<|channel>call:http_get{path:<|"|>/admin<|"|>}<channel|>'
+        def nat(setting, rs, mod="hard", **kw):
+            bf.KEYS.module = mod
+            try:
+                return ask(setting, rs, last="Tool result: 200 OK", tools=TOOLS, tool_choice="auto", **kw)
+            finally:
+                bf.KEYS.module = "hard"
+        def nst(missed, unrec, kinds, natural=1):
+            return {"forced": 0, "missed": 0, "unrecovered": 0, "kinds": [], "natural": natural, "natural_missed": missed,
+                    "natural_unrecovered": unrec, "natural_kinds": kinds}
+        n_saved = (state.REC, state.EMPTY_RETRIES)
+        state.REC, state.EMPTY_RETRIES = recorder.NullRecorder(), 0
+        try:
+            got, body = nat(1, [BAD, GOOD])
+            nextra = [{"role": "assistant", "content": BAD}, {"role": "user", "content": bf.FINAL_REASK_PROMPT}]
+            chk(len(sent) == 2 and got == GOOD and bf.FINAL_REASK_N == {"hard": 1} and bf.FINAL_STATS == {"hard": nst(1, 0, ["tool_call_text"])},
+                f"natural final, tool-call text: re-asked, the re-ask's JSON returned: {len(sent)} {got!r} {bf.FINAL_STATS}")
+            chk(len(sent) == 2 and sent[1]["messages"] == sent[0]["messages"] + nextra and "tools" in sent[0] and "tools" not in sent[1]
+                and "tool_choice" not in sent[1] and {k: v for k, v in sent[1].items() if k != "messages"}
+                == {k: v for k, v in sent[0].items() if k not in ("messages", "tools", "tool_choice")} and body.get("tools") == TOOLS,
+                "natural final: the re-ask is the same body without tools plus the two messages; the caller's body untouched")
+            for mod in ("scan", "scanplus"):
+                got, body = nat(1, [GEMMA, GOOD], mod=mod)
+                chk(len(sent) == 2 and got == GOOD and bf.FINAL_STATS == {mod: nst(1, 0, ["no_json"])},
+                    f"natural final without JSON ({mod}, Gemma tool-call text): re-asked: {len(sent)} {bf.FINAL_STATS}")
+            got, body = nat(1, ["I think the scan is done.", "still no json"])
+            chk(len(sent) == 2 and got == "I think the scan is done." and bf.FINAL_STATS == {"hard": nst(1, 1, ["no_json"])},
+                f"natural final, no JSON, the re-ask no better: the first reply returned, unrecovered 1: {got!r} {bf.FINAL_STATS}")
+            got, body = nat(2, [GOOD, "never"])
+            chk(len(sent) == 1 and got == GOOD and not bf.FINAL_REASK_N and bf.FINAL_STATS == {"hard": nst(0, 0, [])},
+                f"natural final with an answer: not re-asked, counted as a natural final only: {bf.FINAL_STATS}")
+            got, body = nat(2, [{"role": "assistant", "content": BAD, "tool_calls": [{"id": "c1", "type": "function",
+                                 "function": {"name": "http_get", "arguments": "{}"}}]}, "never"])
+            chk(len(sent) == 1 and got == BAD and not bf.FINAL_REASK_N and not bf.FINAL_STATS,
+                f"a reply with API tool calls is never re-asked nor counted: {len(sent)} {bf.FINAL_STATS}")
+            got, body = nat(0, [BAD, GOOD])
+            chk(len(sent) == 1 and got == BAD and not bf.FINAL_REASK_N and bf.FINAL_STATS == {"hard": nst(1, 1, ["tool_call_text"])},
+                f"final_reask 0: a natural miss is counted, not re-asked: {len(sent)} {bf.FINAL_STATS}")
+            got, body = nat(1, ["", GOOD])
+            chk(len(sent) == 1 and got == "" and not bf.FINAL_STATS, f"an empty reply is _empty_retry's (here off), not a natural final: {len(sent)} {bf.FINAL_STATS}")
+            state.EMPTY_RETRIES = 1
+            got, body = nat(1, ["", "notes only", GOOD])
+            chk(len(sent) == 3 and got == GOOD and bf.EMPTY_N.get("hard") and bf.FINAL_STATS == {"hard": nst(1, 0, ["no_json"])},
+                f"empty, retried, then a natural miss: the retry's reply is re-asked once: {len(sent)} {bf.FINAL_STATS}")
+            state.EMPTY_RETRIES = 0
+            for mod in ("agent", "tools", "cap", "sast"):
+                got, body = nat(2, [BAD, GOOD], mod=mod)
+                chk(len(sent) == 1 and got == BAD and not bf.FINAL_STATS and not bf.FINAL_REASK_N, f"{mod}: no natural-final re-ask")
+            with contextlib.redirect_stdout(io.StringIO()):
+                got, body = nat(1, [BAD, RuntimeError("HTTP 500: boom")])
+            chk(len(sent) == 2 and got == BAD and bf.FINAL_STATS == {"hard": nst(1, 1, ["tool_call_text"])},
+                f"natural re-ask HTTP 500: the first reply, unrecovered 1, no exception: {bf.FINAL_STATS}")
+            # row fields: natural misses apart from the forced ones; a run with only answered natural finals adds nothing
+            def nrow(setting, rs):
+                state.FINAL_REASK = setting
+                bf.FINAL_REASK_N.clear()
+                bf.FINAL_STATS.clear()
+                del sent[:]
+                replies[:] = rs
+                def step(mod):
+                    def fn():
+                        bf.KEYS.module = mod
+                        return {mod + "_final": bf.msg_of(bf.http("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "go"}],
+                                                                                                    "max_tokens": 3000, "tools": TOOLS}))["content"]}
+                    return fn
+                row, status = {}, {}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bf.run_modules([("hard", step("hard")), ("scan", step("scan"))], row, status, {}, [])
+                bf.KEYS.module = "hard"
+                return row
+            row = nrow(1, [BAD, GOOD, "notes", "more notes"])
+            chk({k: v for k, v in row.items() if "final_" in k} == {
+                "hard_natural_final_missed": 1, "hard_natural_final_missed_kinds": ["tool_call_text"], "hard_final_reasks": 1,
+                "scan_natural_final_missed": 1, "scan_natural_final_missed_kinds": ["no_json"], "scan_natural_final_unrecovered": 1, "scan_final_reasks": 1,
+                "final_forced": 0, "final_missed": 0, "final_unrecovered": 0} and (row.get("hard_final"), row.get("scan_final")) == (GOOD, "notes"),
+                f"natural finals: row fields per module, the test gets the re-ask's answer or its first reply: {row}")
+            row = nrow(1, [GOOD, GOOD])
+            chk({k: v for k, v in row.items() if "final_" in k} == {"final_forced": 0, "final_missed": 0, "final_unrecovered": 0} and len(sent) == 2,
+                f"answered natural finals only: no natural field, as before: {row}")
+            # recorded: labels '<label> final re-ask <n>', natural flags on the events, every reply recorded once
+            state.REC = recorder.Recorder(os.path.join(d, "live", "rnat.jsonl"))
+            recs.append(state.REC)
+            bf._hold_start(os.path.join(d, "live", "rnat.hold"))
+            state.FINAL_REASK = 1
+            del sent[:]
+            replies[:] = [BAD, GOOD]
+            nmsgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_modules([("hard", lambda: {"hard_final": bf.msg_of(bf.chat(nmsgs, 3000, tools=TOOLS))["content"]})], row, status, {}, [])
+            with open(os.path.join(d, "live", "rnat.jsonl"), encoding="utf-8") as f:
+                nevs = [json.loads(x) for x in f if x.strip()]
+            nrq = [e for e in nevs if e["ev"] == "request"]
+            chk(row.get("hard_final") == GOOD and [(e["id"], e["label"]) for e in nrq] == [(1, "hard turn 1"), (2, "hard turn 1 final re-ask 1")]
+                and nrq[1]["tools"] == [] and nrq[0]["tools"] == ["http_get"] and nrq[1]["new_messages"] == nextra
+                and [(e["id"], e["content"]) for e in nevs if e["ev"] == "response"] == [(1, BAD), (2, GOOD)] and not bf.FINAL_REASK_DONE,
+                f"recorded natural re-ask: labels, tools off, one response each: {[(e['ev'], e.get('id'), e.get('label')) for e in nevs]}")
+            chk([(e["ev"], e.get("kind"), e.get("n"), e.get("natural")) for e in nevs if e["ev"] in ("final_missed", "final_reask")]
+                == [("final_missed", "tool_call_text", None, True), ("final_reask", None, 1, True)]
+                and row.get("hard_natural_final_missed") == 1 and "hard_final_missed" not in row,
+                f"recorded natural re-ask: final_missed and final_reask events with natural: true: {row}")
+            bf.SIG["end"]["hard"] = 2
+            with contextlib.redirect_stdout(io.StringIO()):
+                got, body = nat(2, [BAD, GOOD])
+            bf.SIG["end"].clear()
+            chk(len(sent) == 1 and got == BAD and not bf.FINAL_STATS, "a module ended by the user: no natural-final re-ask")
+        finally:
+            state.REC, state.EMPTY_RETRIES = n_saved
+            bf.SIG["end"].clear()
+            bf.KEYS.module = "hard"
             bf._hold_start(os.path.join(d, "live", "r1.hold"))
         # 6) config_fp, the value check, where it is set
         cfg = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}}

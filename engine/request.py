@@ -66,6 +66,8 @@ FINAL_REASK_PROMPT = ("That reply was not the final answer. Tools are no longer 
 FINAL_REASK_EMPTY = "(no reply text)"     # the assistant message of a re-ask when the reply had no content (never an empty assistant turn)
 FINAL_REASK_N = {}       # module -> extra prompts sent in this run (row field <module>_final_reasks)
 FINAL_STATS = {}         # module -> {"forced", "missed", "unrecovered", "kinds"}: this run's forced finals and those whose first reply held no answer
+                         # (+ "natural", "natural_missed", "natural_unrecovered", "natural_kinds" once the module had a natural final: _final_reask)
+NATURAL_FINAL_MODULES = ("hard", "scan", "scanplus")    # their tool loops take a reply without API tool calls as the final answer
 FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; chat()'s own response call for them is dropped
 CONTINUE_MAX_LIMIT = 12
 CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
@@ -137,7 +139,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if method == "POST" and path == "/v1/chat/completions" and body is not None:
         r, t0 = _empty_retry(r, body, timeout, t0)     # an empty reply to a request with tools is sent again (settings.json "empty_retries")
         r, cont = _continue(r, body, timeout, t0)     # a reply cut at max_tokens is continued and joined (settings.json "continue")
-        return _final_reask(r, body, timeout, t0, cont)     # a forced final without an answer is counted and, with "final_reask" > 0, asked again
+        return _final_reask(r, body, timeout, t0, cont)     # a forced or natural final without an answer is counted and, with "final_reask" > 0, asked again
     return r
 
 def _http_send(method, path, body, timeout):
@@ -316,6 +318,7 @@ class _RecStage:
         self.sent0 = self.sent.get(self.skey) if isinstance(self.sent, dict) else None
         self.nreq = getattr(state.REC, "n", None) if self.sig else None       # the recorder's request counter of this module (default labels)
         self.nreq0 = self.nreq.get(self.skey) if isinstance(self.nreq, dict) else None
+        self.extra = {}     # more fields of the stage event (a natural final's re-ask: natural=True)
 
     def final_base(self):
         """_final_reask's label base: the continued request's label, else the held label, else '<module> final'."""
@@ -328,7 +331,7 @@ class _RecStage:
     def request(self, n, i, messages, tools, max_tokens, seed=None):
         """The stage event {module, n} (+ seed: the seed this request sends when the stage varies it), then (a recording)
         extra request i under its own label; its id, else None."""
-        state.REC.ev(self.event, module=self.m, n=n, **({"seed": seed} if seed is not None else {}))
+        state.REC.ev(self.event, module=self.m, n=n, **({"seed": seed} if seed is not None else {}), **self.extra)
         if not self.sig:
             return None
         state.REC.set_label(f"{self.label} {self.suffix} {i}")
@@ -444,17 +447,34 @@ def _final_miss_kind(r):
 
 def _final_snap(module):
     st = FINAL_STATS.get(module) or {}
-    return (st.get("forced", 0), st.get("missed", 0), st.get("unrecovered", 0), len(st.get("kinds") or []))
+    return (st.get("forced", 0), st.get("missed", 0), st.get("unrecovered", 0), len(st.get("kinds") or []),
+            st.get("natural", 0), st.get("natural_missed", 0), st.get("natural_unrecovered", 0), len(st.get("natural_kinds") or []))
 
 def _final_delta(module, snap):
-    """What the module's forced finals added to FINAL_STATS since _final_snap(module): forced, missed, unrecovered, kinds."""
+    """What the module's forced and natural finals added to FINAL_STATS since _final_snap(module): forced, missed,
+    unrecovered, kinds, and the same for its natural finals (natural, natural_missed, natural_unrecovered, natural_kinds)."""
     st = FINAL_STATS.get(module) or {}
     return {"forced": st.get("forced", 0) - snap[0], "missed": st.get("missed", 0) - snap[1],
-            "unrecovered": st.get("unrecovered", 0) - snap[2], "kinds": list((st.get("kinds") or [])[snap[3]:])}
+            "unrecovered": st.get("unrecovered", 0) - snap[2], "kinds": list((st.get("kinds") or [])[snap[3]:]),
+            "natural": st.get("natural", 0) - snap[4], "natural_missed": st.get("natural_missed", 0) - snap[5],
+            "natural_unrecovered": st.get("natural_unrecovered", 0) - snap[6], "natural_kinds": list((st.get("natural_kinds") or [])[snap[7]:])}
+
+def _natural_final(r):
+    """True when chat reply r ends a tool loop on its own: a choice with a message, no API tool calls, not empty
+    (_empty_reply: _empty_retry's), no error."""
+    try:
+        if not isinstance(r, dict) or r.get("error") is not None or _empty_reply(r):
+            return False
+        msg = r["choices"][0]["message"]
+        return isinstance(msg, dict) and not msg.get("tool_calls")
+    except Exception:
+        return False
 
 def _final_reask(r, body, timeout, t0, cont=None):
     """http(), after a live chat reply r to body (sent at t0): when body is a module's forced final (no tools, last
-    message one of _final_prompts()) it is counted in FINAL_STATS, and when r holds no answer (_final_answered) it is
+    message one of _final_prompts()), or r is a natural final (body offered tools in hard, scan or scanplus and r has no
+    API tool calls and is not empty, _natural_final: the module's loop takes it as the final answer), it is counted in
+    FINAL_STATS ("forced", else the "natural_" keys), and when r holds no answer (_final_answered) it is
     counted as missed with its kind (_final_miss_kind; a final_missed event), whatever FINAL_REASK is.  Then, FINAL_REASK > 0,
     the same body is sent again with r's content (FINAL_REASK_EMPTY when it has none) as
     an assistant message plus FINAL_REASK_PROMPT, up to FINAL_REASK times, until a reply has one.  Returns the re-ask's
@@ -465,25 +485,38 @@ def _final_reask(r, body, timeout, t0, cont=None):
     forced final whose request failed is not counted, so a test's retry of it is counted once.
     Not after an end test.  With a recording each extra request and each reply
     is recorded as its own request/response, with a final_reask event in front of each extra request.
+    A natural final's re-ask is the same, with tools and tool_choice taken out of the body (its reply cannot start a
+    new turn), natural=True on its final_missed and final_reask events and labels '<label> final re-ask <i>'.
     cont (from _continue): r is a joined reply whose pieces are recorded already: (first request id, last id, label)."""
     m = KEYS.module
     try:
         msgs = list(body.get("messages") or [])
         last = msgs[-1] if msgs else None
-        if (body.get("tools") or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
-                or not isinstance(last.get("content"), str) or last["content"] not in _final_prompts()):
+        natural = bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _natural_final(r)
+        if not natural and (body.get("tools") or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
+                            or not isinstance(last.get("content"), str) or last["content"] not in _final_prompts()):
             return r
     except Exception:
         return r
     st = FINAL_STATS.setdefault(m, {"forced": 0, "missed": 0, "unrecovered": 0, "kinds": []})
-    st["forced"] += 1
+    pre = "natural_" if natural else ""
+    if natural:     # its own keys, added at the module's first natural final (a forced-only module's entry is unchanged)
+        for k in ("natural", "natural_missed", "natural_unrecovered"):
+            st.setdefault(k, 0)
+        st.setdefault("natural_kinds", [])
+    st["natural" if natural else "forced"] += 1
     if _final_answered(r):
         return r
     kind = _final_miss_kind(r)
-    st["missed"] += 1
-    st["kinds"].append(kind)
-    state.REC.ev("final_missed", module=m, kind=kind)
-    rs = _RecStage(m, "final_reask", "re-ask", "forced-final re-ask", "the first reply is kept", "final_reask_error", base=False)
+    st[pre + "missed"] += 1
+    st[pre + "kinds"].append(kind)
+    state.REC.ev("final_missed", module=m, kind=kind, **({"natural": True} if natural else {}))
+    if natural:     # the turn's label (without an empty retry's suffix): '<label> final re-ask <i>'
+        rs = _RecStage(m, "final_reask", "final re-ask", "natural-final re-ask", "the first reply is kept", "final_reask_error")
+        rs.extra = {"natural": True}
+        body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}    # the re-ask offers no tools
+    else:
+        rs = _RecStage(m, "final_reask", "re-ask", "forced-final re-ask", "the first reply is kept", "final_reask_error", base=False)
     sig = rs.sig                            # a recording: chat() holds the first request's id (REC.last_id)
     first = rid = rs.first
     if sig and cont:                        # continued: every piece's response is recorded; chat()'s is dropped already
@@ -509,15 +542,15 @@ def _final_reask(r, body, timeout, t0, cont=None):
         if sig and rid != rid0:
             state.REC.response(rid, r, time.time() - t0)
     except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
-        st["unrecovered"] += 1
+        st[pre + "unrecovered"] += 1
         rs.failed(e)
         return r0                           # (chat()'s response call for the first request stays dropped when it was recorded here)
     except BaseException:                   # the user's stop: skip, force end, Ctrl+C
-        st["unrecovered"] += 1
+        st[pre + "unrecovered"] += 1
         FINAL_REASK_DONE.discard(first)     # chat() records no response after an error; nothing to drop
         raise
     if not _final_answered(r):
-        st["unrecovered"] += 1
+        st[pre + "unrecovered"] += 1
         return r0
     return r
 

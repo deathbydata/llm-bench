@@ -402,6 +402,10 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})
                 if fd["missed"] > 0:
                     res[f"{sname}_final_missed_kinds"] = fd["kinds"]
+                if fd["natural_missed"] > 0:    # natural finals (no tool calls, ended on its own) without an answer, apart from forced ones
+                    res.update({f"{sname}_natural_final_missed": fd["natural_missed"], f"{sname}_natural_final_missed_kinds": fd["natural_kinds"]})
+                    if fd["natural_unrecovered"] > 0:
+                        res[f"{sname}_natural_final_unrecovered"] = fd["natural_unrecovered"]
             if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
                 res = _endtest_oneshot(sname, res, store)
             elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
