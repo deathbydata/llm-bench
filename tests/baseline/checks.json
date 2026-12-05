@@ -1,6 +1,6 @@
 {
  "--selftest": {
-  "exit": 1,
+  "exit": 0,
   "functions": {
    "engine_agent_loops.py:selftest_bad_tool_args": {
     "checks": 79,
@@ -369,7 +369,7 @@
    },
    "engine_profile.py:selftest_remote": {
     "checks": 0,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_remote_401": {
@@ -384,7 +384,7 @@
    },
    "engine_profile.py:selftest_remote_5xx": {
     "checks": 1,
-    "failed": 1,
+    "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_remote_env": {
@@ -648,14 +648,14 @@
     "runs": 1
    }
   },
-  "last_line": "  FAIL remote: profile.5xx.raises: remote: 503 retried 5 times then raises: ConnectionResetError(10054, 'An existing connection was forcibly closed by the remote host', None, 10054, None) [2.0]",
+  "last_line": "SELFTEST OK",
   "reported_counts": [
    127,
    93,
    157
   ],
   "total_checks": 7163,
-  "total_failed": 2
+  "total_failed": 0
  },
  "--selftest-hard": {
   "exit": 0,
