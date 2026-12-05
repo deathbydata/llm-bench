@@ -70,7 +70,7 @@ def selftest():
         chk("lenient.rescore.tools", r.get("tools_lenient") == 8, f"text call counts, wrong-argument text call and follow-up do not: {r.get('tools_lenient')}")
         chk("lenient.rescore.equal", r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
             f"valid strict answers: lenient == strict: {r}")
-        chk("lenient.rescore.only", r.get("lenient_v") == 1 and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
+        chk("lenient.rescore.only", r.get("lenient_v") == ln.LENIENT_V and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
         chk("lenient.rescore.floor", r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
         chk("lenient.rescore.max", ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
         # a broken sast reply: strict misses it, lenient repairs it
@@ -284,6 +284,64 @@ def selftest():
             f"scan fault isolated: only scan_lenient_error added, other lenient fields kept: {sx}")
         sk = ln.rescore(scan_rec("s_nokey.jsonl", str(sref)), {"tools_ok": 0})
         chk("lenient.scan.no_keys", not any(k.startswith("scan_") for k in sk), f"no scan_found in the row: no scan keys: {sk}")
+        # continued finals (#120): the pieces of a reply cut at max_tokens ('<label> continue <n>') are joined before lenient scores it
+        def pieces_rec(name, module, label, text, calls=(), cut=0.5):
+            pp = os.path.join(d, name)
+            k = int(len(text) * cut)
+            ev = []
+            for i, c in enumerate(calls):
+                ev += [{"ev": "request", "id": 800 + i, "module": module, "label": f"{module} turn {i + 1}"},
+                       {"ev": "response", "id": 800 + i, "content": "", "tool_calls": [c]}]
+            ev += [{"ev": "request", "id": 880, "module": module, "label": label}, {"ev": "response", "id": 880, "content": text[:k], "tool_calls": []},
+                   {"ev": "request", "id": 881, "module": module, "label": label + " continue 1"},
+                   {"ev": "response", "id": 881, "content": text[k:k + 40], "tool_calls": []},
+                   {"ev": "request", "id": 882, "module": module, "label": label + " continue 2"},
+                   {"ev": "response", "id": 882, "content": text[k + 40:], "tool_calls": []}]
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in ev))
+            return pp
+        rq, rs_ = ln._events(pieces_rec("c_ev.jsonl", "hard", "hard turn 9", "A" * 30 + "B" * 30 + "C" * 30))
+        rr_ = ln._replies(rq, rs_)
+        chk("lenient.pieces.joined", len(rr_) == 1 and rr_[0][1]["content"] == "A" * 30 + "B" * 30 + "C" * 30 and rs_[880]["content"] == "A" * 30 + "B" * 15,
+            f"three recorded pieces make one reply (and the recorded response is not changed): {[(q.get('label'), len(r['content'])) for q, r in rr_]}")
+        chk("lenient.pieces.orphan", ln._replies({1: {"module": "hard", "label": "hard turn 2 continue 1"}}, {1: {"content": "x"}}) == [],
+            "a piece whose base reply is not recorded is never a reply of its own")
+        rhc = ln.rescore(pieces_rec("c_hard.jsonl", "hard", "hard turn 9", str(ref)), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.pieces.hard", rhc.get("hard_score_lenient") == 10 and rhc.get("hard_attack_hits_lenient") == 6, f"hard dict final cut in three pieces: lenient 10 / 6: {rhc}")
+        rsc = ln.rescore(pieces_rec("c_scan.jsonl", "scan", "scan 2", str(sref), [{"name": "run_nmap", "arguments": "{}"}]), z)
+        chk("lenient.pieces.scan", rsc.get("scan_found_lenient") == 7, f"scan dict final cut in three pieces: lenient 7: {rsc}")
+        rag = ln.rescore(pieces_rec("c_agent.jsonl", "agent", "agent", "Final answer:\n" + repr(dict(exp))), {"agent_score": 0}, tc, bench_fit.extract_json, exp)
+        chk("lenient.pieces.agent", rag.get("agent_score_lenient") == 4, f"agent dict final cut in three pieces: lenient 4: {rag}")
+        # scanplus: a continued final, and re-ask replies (natural and forced) are candidates; a re-ask adds no tool calls
+        z0 = {"scanplus_found": 0, "scanplus_verified": 0}
+        n_ok = ln.rescore(sp_rec("sp_one.jsonl", good), z0).get("scanplus_found_lenient")        # the same final in one piece
+        rsp = ln.rescore(pieces_rec("c_sp.jsonl", "scanplus", "scanplus L1 turn 4", good), z0)
+        chk("lenient.pieces.scanplus", n_ok and n_ok > 0 and rsp.get("scanplus_found_lenient") == n_ok, f"scanplus final cut in three pieces scores as in one ({n_ok}): {rsp}")
+
+        def sp_reask(name, labels, texts, tool=True):
+            pp = os.path.join(d, name)
+            ev = []
+            if tool:
+                ev += [{"ev": "request", "id": 700, "module": "scanplus", "label": "scanplus L1 turn 1"},
+                       {"ev": "response", "id": 700, "content": "", "tool_calls": [{"name": "http_request", "arguments": "{}"}]},
+                       {"ev": "tool_result", "id": 700, "name": "http_request", "result": "HTTP 200 OK\nx", "arguments": {"port": 18183, "path": "/"}}]
+            for i, (lab, t) in enumerate(zip(labels, texts)):
+                ev += [{"ev": "request", "id": 710 + i, "module": "scanplus", "label": lab}, {"ev": "response", "id": 710 + i, "content": t, "tool_calls": []}]
+            with open(pp, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(e) + "\n" for e in ev))
+            return pp
+        for nm, labs in (("nat", ["scanplus L1 turn 5", "scanplus L1 turn 5 final re-ask 1"]), ("forced", ["scanplus L1 final", "scanplus L1 final re-ask 1"])):
+            pp = sp_reask(f"sp_{nm}.jsonl", labs, ["I have nothing more to add.", good])
+            rra = ln.rescore(pp, {"scanplus_found": 0, "scanplus_verified": 0})
+            chk(f"lenient.reask.{nm}", rra.get("scanplus_found_lenient") == n_ok, f"scanplus {nm} re-ask reply is a candidate: found {n_ok}: {rra}")
+            q_, r_ = ln._events(pp)
+            chk(f"lenient.reask.{nm}.tools", len(ln._scanplus_tools(pp, q_, 1).log) == 1, "the re-ask adds no tool call (one http_request from turn 1)")
+        pp = sp_reask("sp_both.jsonl", ["scanplus L1 turn 5", "scanplus L1 turn 5 final re-ask 1", "scanplus L1 turn 5 final re-ask 2"], [good, "no", "no"])
+        chk("lenient.reask.best", ln.rescore(pp, {"scanplus_found": 0, "scanplus_verified": 0}).get("scanplus_found_lenient") == n_ok,
+            "the best candidate counts: an unanswered re-ask does not hide the final")
+        chk("lenient.reask.label", not ln._SP_LABEL.match("scanplus L1 turn 5 continue 1") and not ln._SP_LABEL.match("scanplus L1 turn 5 re-ask 1"),
+            "only the engine's own re-ask labels match; a continue piece never does")
+        chk("lenient.version", ln.LENIENT_V == 2 and r.get("lenient_v") == 2, f"LENIENT_V is 2: {ln.LENIENT_V}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
