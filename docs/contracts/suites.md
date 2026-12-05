@@ -20,6 +20,8 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 | agentic | 1.1 | v1 + a checkpoint at half the turns |
 | agentic | 2 | application security engineer framing; as v1 otherwise |
 | agentic | 2.1 | v2 + the checkpoint |
+| agentic | 3 | v2 + final answers as valid JSON alone, a hard method that confirms initial access, SAST findings need input, sink and path (A/B of 2026-12-05) |
+| agentic | 3.1 | v3 + the checkpoint |
 
 - Every agentic version is **dev** until the user freezes it; losing versions are deleted. A dev row carries `suite_dev: true`, is labelled dev on the dashboard, and is off leaderboards by default.
 - A frozen version's file never changes; a change is a new version (a new file).
