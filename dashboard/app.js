@@ -161,14 +161,15 @@
   const perModTxt = (list) => list.map((x) => x[0] + ' ' + x[1]).join(', ');
   const sumOf = (list) => list.reduce((a, x) => a + x[1], 0);
   const flagMods = (r, suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
-  const pct = (a, b) => (Number(a) <= 1 && Number(b) <= 1 ? Math.round(a * 1000) / 10 + '% → ' + Math.round(b * 1000) / 10 + '%' : a + ' → ' + b);
+  const pct = (a, b) => Math.round(a * 10) / 10 + '% → ' + Math.round(b * 10) / 10 + '%';   // scores.lenient strict/lenient are percent (0-100), as scores.py gives them
   const STRICT_OF = (k) => (k === 'tools_lenient' ? 'tools_ok' : k.slice(0, -8));
   const LOWER_IS_BETTER = /_(fp|parse_fail)_lenient$/;
   function lenientBadge(r) {
     const sl = r.scores && r.scores.lenient && typeof r.scores.lenient === 'object' ? r.scores.lenient : null;
-    if (sl && Object.keys(sl).length) {
+    if (sl) {      // the key is there (scores.py always writes it): it alone decides, empty = no badge; the _lenient fields below are for rows without it
+      if (!Object.keys(sl).length) return null;
       return { label: 'lenient', title: 'format faults were tolerated; the score shows the higher of strict and lenient' + NL + Object.keys(sl).map((m) => {
-        const x = sl[m] || {}, f = x.fields && typeof x.fields === 'object' ? x.fields : {}, ft = Object.keys(f).map((k) => k + ' ' + f[k][0] + ' → ' + f[k][1]).join(', ');
+        const x = sl[m] || {}, f = x.fields && typeof x.fields === 'object' ? x.fields : {}, ft = Object.keys(f).filter((k) => Array.isArray(f[k])).map((k) => k + ' ' + f[k][0] + ' → ' + f[k][1]).join(', ');
         return m + ' ' + pct(x.strict, x.lenient) + (ft ? ' (' + ft + ')' : '');
       }).join(NL) };
     }

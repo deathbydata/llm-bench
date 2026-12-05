@@ -237,7 +237,9 @@ def main():
         lab = lambda row: [x.split("|")[0] for x in rb(row)]
         clean = {"model": "m", "sast_parse_fail": 0, "sast_tp": 5, "sast_tp_lenient": 5, "sast_fp": 1, "sast_fp_lenient": 1, "continuations": 0, "empty_retries": 0, "scan_oos_attempts": 0, "hard_attempts": 1}
         ok(rb(clean) == [], f"badges: a clean row has none: {rb(clean)}")
-        ok(lab({"scores": {"lenient": {"hard": {"strict": 0.2, "lenient": 0.5, "fields": {"hard_score": [2, 5]}}}}}) == ["lenient"] and "hard 20% → 50% (hard_score 2 → 5)" in rb({"scores": {"lenient": {"hard": {"strict": 0.2, "lenient": 0.5, "fields": {"hard_score": [2, 5]}}}}})[0], "badges: lenient from the scores contract, title per module")
+        sc = {"scores": {"lenient": {"hard": {"strict": 20.0, "lenient": 50.0, "fields": {"hard_score": [2, 5]}}}}}
+        ok(lab(sc) == ["lenient"] and "hard 20% → 50% (hard_score 2 → 5)" in rb(sc)[0], f"badges: lenient from the scores contract (percent), title per module: {rb(sc)}")
+        ok(lab({"scores": {"lenient": {}}, "sast_tp": 3, "sast_tp_lenient": 5}) == [] and lab({"scores": {}, "sast_tp": 3, "sast_tp_lenient": 5}) == ["lenient"], "badges: an empty scores.lenient is no badge; a scores without the key falls back to the _lenient fields")
         ok(lab({"sast_tp": 3, "sast_tp_lenient": 5, "sast_fp": 2, "sast_fp_lenient": 1}) == ["lenient"] and lab({"sast_tp": 5, "sast_tp_lenient": 5, "sast_fp": 1, "sast_fp_lenient": 1}) == [], "badges: lenient from an older row's _lenient fields only when above strict")
         ok(lab({"hard_natural_final_missed": 2}) == ["re-asked 2"] and lab({"final_missed": 1, "hard_natural_final_missed": 2}) == ["re-asked 3"] and "natural final: hard 2" in rb({"final_missed": 1, "hard_final_missed": 1, "hard_natural_final_missed": 2})[0], "badges: one re-asked badge counts forced and natural misses")
         x = rb({"scan_natural_final_missed": 1, "scan_natural_final_unrecovered": 1})
