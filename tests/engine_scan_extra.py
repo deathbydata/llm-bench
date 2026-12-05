@@ -299,6 +299,30 @@ def selftest_ready_timeout():
     return fails
 
 
+def selftest_skip_stops_scan():
+    """The skip key (poll raises SkipModule, a BaseException) during a zap_scan stops ZAP's running scan and goes on as a skip."""
+    from engine.fingerprints import SkipModule
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    with _env() as (d, cfg, log):
+        x = scan_extra.begin(cfg, ["scan"])
+
+        def skip():
+            raise SkipModule()
+        raised = False
+        try:
+            x.run_tool("zap_scan", "127.0.0.1", 45678, poll=skip)
+        except SkipModule:
+            raised = True
+        paths = [e["path"] for e in _log(log)]
+        chk("extra.skip.stops", raised and any(p.endswith("spider/action/stop/") for p in paths),
+            f"skip: raised {raised}, the spider was stopped: {[p for p in paths if 'stop' in p]}")
+        scan_extra.end(x)
+    return fails
+
+
 if __name__ == "__main__":
     sys.exit(_engine.run_tests("engine_scan_extra", [selftest_flag_off_and_fingerprints, selftest_missing_binary, selftest_scope_lock,
-                                                     selftest_run_one_key_and_kill, selftest_ready_timeout]))
+                                                     selftest_run_one_key_and_kill, selftest_ready_timeout, selftest_skip_stops_scan]))

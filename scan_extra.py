@@ -277,15 +277,15 @@ def zap_scan(zd, host, port, poll=None):
         while time.time() < end and int(zd.api("pscan/view/recordsToScan").get("recordsToScan", 0)) > 0:
             time.sleep(1)
         alerts = zd.api("core/view/alerts", baseurl=url, start=0, count=2000, timeout=30).get("alerts", [])
-    except Exception as e:
+    except BaseException as e:      # SkipModule (the skip key, via poll) is a BaseException: stop the scans for it too
         for view, i in (("spider/action/stop", sid), ("ascan/action/stop", aid)):
             if i is not None:
                 try:
                     zd.api(view, scanId=i, timeout=5)
                 except Exception:
                     pass
-        if type(e).__name__ == "SkipModule":
-            raise           # the skip key (poll): the scans are stopped, the skip goes on as before
+        if not isinstance(e, Exception):
+            raise           # the skip key or Ctrl+C: the scans are stopped, the skip goes on as before
         return zd.scrub(f"ERROR: zap scan failed: {type(e).__name__}: {e}")[:300]
     rows = {}
     for a in alerts:
