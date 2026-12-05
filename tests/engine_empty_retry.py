@@ -135,8 +135,8 @@ def selftest_empty_retry_then():
                 r, m = fx.ask([e, ("", "tool_calls", fx.CALLS), "never"])
                 chk("empty_retry.then.calls", len(fx.sent) == 2 and fx.same() and m.get("tool_calls") == fx.CALLS and bf.EMPTY_N == {"hard": 1} and fx.sent[0]["top_p"] == 0.9,
                     f"empty {e!r} then tool calls: one retry of the same body: {len(fx.sent)} {bf.EMPTY_N}")
-            r, m = fx.ask(["", "Final answer: done", "never"])
-            chk("empty_retry.then.final", len(fx.sent) == 2 and m.get("content") == "Final answer: done" and bf.EMPTY_N == {"hard": 1}, "empty then a final answer: the answer")
+            r, m = fx.ask(["", '{"done": true}', "never"])
+            chk("empty_retry.then.final", len(fx.sent) == 2 and m.get("content") == '{"done": true}' and bf.EMPTY_N == {"hard": 1}, "empty then a final answer: the answer")
     except Exception as e:
         _raised(fails, e)
     return fails
@@ -256,9 +256,9 @@ def selftest_empty_retry_stop():
                     chk("empty_retry.stop.raised", False, f"a retry ended by {type(stop).__name__} must raise it")
                 except BaseException as e:
                     chk("empty_retry.stop.propagates", e is stop and not bf.EMPTY_REDIRECT and not bf.FINAL_REASK_DONE, f"a user's stop during a retry propagates: {e!r}")
-            r, m = fx.ask(["", ("half", "length"), (" done", "stop"), "never"])
-            chk("empty_retry.stop.continue", len(fx.sent) == 3 and m.get("content") == "half done" and bf.EMPTY_N == {"hard": 1} and bf.CONTINUE_N == {"hard": 1} and fx.sent[1] == fx.sent[0]
-                and fx.sent[2]["messages"] == fx.MSGS + [{"role": "assistant", "content": "half"}, {"role": "user", "content": bf.CONTINUE_PROMPT}],
+            r, m = fx.ask(["", ('{"done"', "length"), (': true}', "stop"), "never"])     # (an answer: no final re-ask)
+            chk("empty_retry.stop.continue", len(fx.sent) == 3 and m.get("content") == '{"done": true}' and bf.EMPTY_N == {"hard": 1} and bf.CONTINUE_N == {"hard": 1} and fx.sent[1] == fx.sent[0]
+                and fx.sent[2]["messages"] == fx.MSGS + [{"role": "assistant", "content": '{"done"'}, {"role": "user", "content": bf.CONTINUE_PROMPT}],
                 f"retry first, then continuation of the reply returned: {len(fx.sent)} {m}")
     except Exception as e:
         _raised(fails, e)
@@ -545,7 +545,8 @@ def selftest_empty_retry_record():
             try:
                 # 10) a recording: each retry its own request '<label> empty retry <n>' (nothing new recorded), an empty_retry event before
                 #     each, the counter not advanced, every reply recorded once, the reply returned under the last retry, then continuation
-                #     (empty_retry_reseed on: each event carries its retry's seed)
+                #     (empty_retry_reseed on: each event carries its retry's seed); turn 4's joined reply holds no answer: a natural final,
+                #     re-asked once without tools ('hard turn 4 final re-ask 1', no "empty retry" in it), its answer to the test
                 state.EMPTY_RETRY_RESEED = True
                 state.REC = recorder.Recorder(os.path.join(fx.d, "live", "r1.jsonl"))
                 rec = state.REC
@@ -553,7 +554,7 @@ def selftest_empty_retry_record():
                 state.RBUDGET_ADD, state.RBUDGET_CTX = 4096, None
                 del fx.sent[:]
                 fx.replies[:] = ["", ("", "tool_calls", fx.CALLS), "", None, "  ", ("ok", "tool_calls", fx.CALLS), "", ("half", "length"), (" done", "stop"),
-                                 "", RuntimeError("HTTP 500: boom")]
+                                 '{"done": true}', "", RuntimeError("HTTP 500: boom")]
                 out = []
                 def conv(t):
                     return fx.MSGS + [{"role": "user", "content": f"u{i}"} for i in range(1, t)]
@@ -571,15 +572,15 @@ def selftest_empty_retry_record():
                     evs = [json.loads(x) for x in f if x.strip()]
                 rq, rs = [e for e in evs if e["ev"] == "request"], [e for e in evs if e["ev"] == "response"]
                 lab = {e["id"]: e["label"] for e in rq}
-                chk("empty_retry.record.got", out == [("", True), ("  ", False), ("ok", True), ("half done", False), ("", False)] and len(fx.sent) == 11 and status.get("hard") == "ok"
+                chk("empty_retry.record.got", out == [("", True), ("  ", False), ("ok", True), ('{"done": true}', False), ("", False)] and len(fx.sent) == 12 and status.get("hard") == "ok"
                     and row.get("hard_empty_retries") == 5 and row.get("empty_retries") == 5, f"recorded run: what the test got: {out} {row}")
                 chk("empty_retry.record.labels", lab == {1: "hard turn 1", 2: "hard turn 1 empty retry 1", 3: "hard turn 2", 4: "hard turn 2 empty retry 1", 5: "hard turn 2 empty retry 2",
-                            6: "hard turn 3", 7: "hard turn 4", 8: "hard turn 4 empty retry 1", 9: "hard turn 4 continue 1", 10: "hard turn 5",
-                            11: "hard turn 5 empty retry 1"}, f"recorded run: labels, the counter not advanced: {lab}")
+                            6: "hard turn 3", 7: "hard turn 4", 8: "hard turn 4 empty retry 1", 9: "hard turn 4 continue 1", 10: "hard turn 4 final re-ask 1",
+                            11: "hard turn 6", 12: "hard turn 6 empty retry 1"}, f"recorded run: labels, the counter not advanced by a retry (a re-ask keeps its bump): {lab}")
                 chk("empty_retry.record.replies", [(e["id"], e["content"], bool(e.get("tool_calls"))) for e in rs] == [(1, "", False), (2, "", True), (3, "", False), (4, "", False),
-                    (5, "  ", False), (6, "ok", True), (7, "", False), (8, "half", False), (9, " done", False), (10, "", False)],
+                    (5, "  ", False), (6, "ok", True), (7, "", False), (8, "half", False), (9, " done", False), (10, '{"done": true}', False), (11, "", False)],
                     f"recorded run: every reply once, under its own request: {[(e['id'], e['content']) for e in rs]}")
-                chk("empty_retry.record.same", all(rq[i]["new_messages"] == [] and rq[i]["n_messages"] == rq[i - 1]["n_messages"] for i in (1, 3, 4, 7, 10))
+                chk("empty_retry.record.same", all(rq[i]["new_messages"] == [] and rq[i]["n_messages"] == rq[i - 1]["n_messages"] for i in (1, 3, 4, 7, 11))
                     and all(e.get("reasoning_budget_sent") == 1024 and e.get("tools") == ["read_log"] for e in rq if "empty retry" in e["label"]),
                     "recorded run: a retry records nothing new, offers the same tools and carries the thinking limit")
                 ers = [(e["module"], e["n"]) for e in evs if e["ev"] == "empty_retry"]
@@ -588,23 +589,33 @@ def selftest_empty_retry_record():
                 chk("empty_retry.record.event", ers == [("hard", n) for n in range(1, 6)] and before, f"recorded run: an empty_retry {{module, n}} event right before each retry: {ers}")
                 s0 = fx.sent[0].get("seed")
                 eseeds = [e.get("seed") for e in evs if e["ev"] == "empty_retry"]
-                chk("empty_retry.record.seed", isinstance(s0, int) and eseeds == [s0 + 1, s0 + 1, s0 + 2, s0 + 1, s0 + 1] == [fx.sent[i]["seed"] for i in (1, 3, 4, 7, 10)]
+                chk("empty_retry.record.seed", isinstance(s0, int) and eseeds == [s0 + 1, s0 + 1, s0 + 2, s0 + 1, s0 + 1] == [fx.sent[i]["seed"] for i in (1, 3, 4, 7, 11)]
                     and fx.sent[8]["seed"] == s0, f"recorded run: each empty_retry event carries the seed its retry sent; continuation sends the test's: {eseeds}")
                 pr = [e for e in evs if e["ev"] == "problem" and e["kind"] == "empty_retry_error"]
-                chk("empty_retry.record.problem", len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 11, f"recorded run: a failed retry is an empty_retry_error problem: {pr}")
+                chk("empty_retry.record.problem", len(pr) == 1 and "HTTP 500" in pr[0]["text"] and pr[0]["request"] == 12, f"recorded run: a failed retry is an empty_retry_error problem: {pr}")
+                rids = [e["id"] for e in rs]
+                fr = [e for e in evs if e["ev"] == "final_reask"]
+                chk("empty_retry.record.reask", rids == sorted(set(rids)) == list(range(1, 12)) and len(fr) == 1 and fr[0].get("natural") is True
+                    and "tools" not in fx.sent[9] and fx.sent[9]["messages"][-2] == {"role": "assistant", "content": "half done"},
+                    f"recorded run: empty retry, continuation, then the natural re-ask (no tools, the joined reply): one response per request: {rids} {fr}")
                 chk("empty_retry.record.clean", not bf.FINAL_REASK_DONE and not bf.EMPTY_REDIRECT and not [e for e in evs if e["ev"] == "forced_final"], "recorded run: nothing left to drop or redirect")
                 # 11) forks of that recording: after a retry (the last retry's reply replayed, continuation pieces joined onto it), at the
-                #     retried request (live), at a retry (refused)
+                #     retried request (live), at a retry (refused), after the final re-ask (refused)
                 rp = os.path.join(fx.d, "live", "r1.jsonl")
-                p = forkplay.load(rp, 10)
+                p = forkplay.load(rp, 7)
                 got = [(x["resp"] or {}).get("choices", [{}])[0].get("message", {}).get("content") if x["resp"] else None for x in p.reqs]
-                chk("empty_retry.record.fork", (p.k, len(p.reqs)) == (5, 5) and got == ["", "  ", "ok", "half done", None]
+                chk("empty_retry.record.fork", p.k == 4 and got[:4] == ["", "  ", "ok", None]
                     and p.reqs[0]["resp"]["choices"][0]["message"].get("tool_calls") and not p.reqs[1]["resp"]["choices"][0]["message"].get("tool_calls"),
-                    f"fork after retries: test requests only, the last retry's reply (a replacement), continuation joined onto it: {(p.k, len(p.reqs))} {got}")
+                    f"fork after retries: test requests only, the last retry's reply (a replacement): {(p.k, len(p.reqs))} {got}")
+                try:
+                    forkplay.load(rp, 11)
+                    chk("empty_retry.record.after_reask", False, "a fork after the natural re-ask should fail")
+                except forkplay.ForkError as e:
+                    chk("empty_retry.record.after_reask", "re-asked" in str(e), f"a fork after the natural re-ask refused: {e}")
                 p3 = forkplay.load(rp, 3)
                 chk("empty_retry.record.live", (p3.k, p3.reqs[1]["resp"], p3.reqs[0]["resp"]["choices"][0]["message"]["tool_calls"][0]["function"]["name"]) == (2, None, "read_log"),
                     "fork at the retried request: it goes live (its retries then run live)")
-                for bad, of in ((4, 3), (5, 3), (11, 10)):
+                for bad, of in ((4, 3), (5, 3), (12, 11)):
                     try:
                         forkplay.load(rp, bad)
                         chk("empty_retry.record.refused", False, f"a fork at retry {bad} should fail")
