@@ -1808,7 +1808,7 @@ CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields",
-                  "final_reask", "reasoning_budget_pin")
+                  "final_reask", "reasoning_budget_pin", "parallel_tool_calls")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"
 CFG_USERINFO_RE = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)?[^/?#]*@")   # a user name / password before the host
@@ -2445,6 +2445,13 @@ class Control:
                     continue
                 try:
                     bench_fit.check_final_reask(v)
+                except ValueError as x:
+                    bad = str(x)
+            elif k == "parallel_tool_calls":    # bench_fit's rule (true or false, #93); null = absent = not sent, dropped
+                if v is None:
+                    continue
+                try:
+                    bench_fit.check_parallel_tool_calls(v)
                 except ValueError as x:
                     bad = str(x)
             elif k == "reasoning_budget_pin":   # strict bool; null = absent = false, dropped
@@ -6320,6 +6327,8 @@ def selftest_config_editor(ok):
                   for fr in (3, -1, True, "1", 1.5)),
                 *((f"reasoning_budget_pin {pv!r}", "save-entry", dict(name="v1", entry={**V, "reasoning_budget_pin": pv}), 'reasoning_budget_pin" must be true or false')   # the harness's config check answers first
                   for pv in (1, 0, "true", 1.5, [True])),
+                *((f"parallel_tool_calls {pv!r}", "save-entry", dict(name="v1", entry={**V, "parallel_tool_calls": pv}), "parallel_tool_calls must be true or false")
+                  for pv in (1, 0, "true", [True])),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
                 ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
@@ -6360,6 +6369,9 @@ def selftest_config_editor(ok):
         pins = [post("save-entry", name=f"pin{pv}", entry={**V, "reasoning_budget_pin": pv}) for pv in (True, False)]
         ok([c for c, _ in pins] == [200] * 2 and disk()[1]["models"].get("pinTrue") == {**V, "reasoning_budget_pin": True}
            and disk()[1]["models"].get("pinFalse") == {**V, "reasoning_budget_pin": False}, f"config editor: reasoning_budget_pin true and false are saved as given ({[(c, r.get('error')) for c, r in pins]})")
+        ptcs = [post("save-entry", name=f"ptc{pv}", entry={**V, "parallel_tool_calls": pv}) for pv in (True, False)]
+        ok([c for c, _ in ptcs] == [200] * 2 and disk()[1]["models"].get("ptcTrue") == {**V, "parallel_tool_calls": True}
+           and disk()[1]["models"].get("ptcFalse") == {**V, "parallel_tool_calls": False}, f"config editor: parallel_tool_calls true and false are saved as given (#93) ({[(c, r.get('error')) for c, r in ptcs]})")
         frs = [post("save-entry", name=f"fr{fr}", entry={**V, "final_reask": fr}) for fr in (0, 1, 2)]
         mm = {m["name"]: m for m in frs[-1][1].get("models") or []}
         ok([c for c, _ in frs] == [200] * 3 and all(disk()[1]["models"].get(f"fr{fr}") == {**V, "final_reask": fr} and mm.get(f"fr{fr}", {}).get("problems") == []
