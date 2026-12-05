@@ -116,7 +116,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
 6. **PRs never edit the three shared files** (rule 10.8), except the release PR's `CHANGELOG.md` (rule 8.7). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
 7. **Releases:** the user runs and pulls the run folder; `main` gets a PR from `develop`, `VERSION` and a tag, never while a PR is labelled `post-check` (`docs/developing.md`, "Releases and run folders").
-8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A fault found checking a PR is fixed in that PR and recorded in its comments; open an issue only for work outside the PR's scope, a fault you defer, or a post-merge finding. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
+8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A fault found checking a PR is fixed in that PR and recorded in its comments; an issue is only for work outside the PR's scope, a fault you defer, or a post-merge finding. **No agent opens an issue without the owner's yes.** Propose the issue (title, label, one line) to the owner, or in your report to whoever started you, and open it only after the owner agrees. This overrides every "opens an issue" elsewhere in this file, `docs/developing.md` and the lean-build skill. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
 9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`; a brief kept elsewhere in the repo gives that path) or `Brief: none` and why. No line, no merge.
 10. One logical change per commit; test content or scoring changes say `[scores change]` in the subject.
 11. Every user-visible change has a changelog line in its PR description.
@@ -142,7 +142,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 11. **Request-layer checklist:** `docs/developing.md`, "Request-layer checklist".
 12. (moved: see `docs/developing.md`, "Failure notes")
 13. **Release branch:** `main` (rule 8.7).
-14. **Hotfix labels:** `hotfix`, `post-check` (rule 8.13); a post-check finding opens a `finding` issue.
+14. **Hotfix labels:** `hotfix`, `post-check` (rule 8.13); a post-check finding is proposed as a `finding` issue (rule 8.8).
 15. **Run folder update:** the run owner pulls; rule 8.13 is the one exception.
 16. **"Broken now":** the run queue, the dashboard, a live run.
 17. **Gates:** merge 8.5, release 8.7, hotfix 8.13.

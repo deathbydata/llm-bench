@@ -47,7 +47,7 @@ The merger's follow-up commit runs `devtools/docsizes.py --write`, so the size t
 
 1. **Per unit (rule 6.1):** run only what `select_tests.py --run` names for the files this unit changed, and anything the brief names. Do not pile on CI-covered suites (scores, recorder, tune, reasonloop, stores, qctl, runqueue, dashboard syntax, `dashboard.py --selftest`) unless the selector or the brief selected them.
 2. **Before merge (rule 6.2):** the PR's latest head commit (after the rule 8.6 follow-up) has green CI, run on top of the current `develop`. If `develop` moved since, bring the branch up to date (rule 8.5) and let CI run again. Do not re-run CI-covered suites locally to "confirm" CI. Green CI is not the check sized to risk: the merge gate still applies. Until branch protection is on, the merger checks this by hand.
-3. **CI red (rule 6.3):** first re-run the failed jobs once (`gh api -X POST repos/deathbydata/llm-bench/actions/runs/<run_id>/rerun-failed-jobs`). Green on the re-run is a flake: note it in the ledger row, and open a `finding` issue if the same check flakes twice. Still red: open a thin fix unit (a new ask, not an addition to a finished builder, rule 3.4) with the failing job name and the failing step's last ~60 log lines pasted into the brief, not the whole log. Prefer that over resuming the original builder. If CI caught a suite the selector should have run for the changed files, add a `devtools/test_map.json` rule in that fix unit.
+3. **CI red (rule 6.3):** first re-run the failed jobs once (`gh api -X POST repos/deathbydata/llm-bench/actions/runs/<run_id>/rerun-failed-jobs`). Green on the re-run is a flake: note it in the ledger row, and propose a `finding` issue (rule 8.8) if the same check flakes twice. Still red: open a thin fix unit (a new ask, not an addition to a finished builder, rule 3.4) with the failing job name and the failing step's last ~60 log lines pasted into the brief, not the whole log. Prefer that over resuming the original builder. If CI caught a suite the selector should have run for the changed files, add a `devtools/test_map.json` rule in that fix unit.
 4. **Once per build (rule 6.4):** skip the CI-covered suites when the CI run on `develop`'s final build commit (the push run) is green; still run locally what CI does not cover (see "Once-per-build checks"). A failure only CI shows (it passes locally on the same commit) is still red: no merge, thin fix unit.
 
 ## Merging a pull request
@@ -86,7 +86,7 @@ The detail behind `AGENTS.md` rules 8.7 and 8.11.
 3. The builder may merge it straight away: the one exception to the merge gate (rule 8.5).
 4. Limits: one or two files; no change to anything fingerprinted or scored; hard-core code only to unbreak a live run, and that needs a Claude post-check.
 5. The run owner pulls. When the user asked for the hotfix themselves, the agent may fast-forward the run folder with `git pull --ff-only` (the one exception to rules 7.9 and 8.7), not while a queue is importing files (rule 7.6).
-6. After the merge, the next check sized to risk reviews every merged PR still labelled `post-check` and removes the label once it is cleared; a finding opens a `finding` issue. `develop` does not go to `main` while any PR is labelled `post-check`.
+6. After the merge, the next check sized to risk reviews every merged PR still labelled `post-check` and removes the label once it is cleared; a finding is proposed as a `finding` issue (rule 8.8). `develop` does not go to `main` while any PR is labelled `post-check`.
 
 ## Once-per-build checks
 
