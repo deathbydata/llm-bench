@@ -312,6 +312,11 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_profile.py:selftest_profile_parallel_tools": {
+    "checks": 21,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_profile.py:selftest_profile_request": {
     "checks": 9,
     "failed": 0,
@@ -423,7 +428,7 @@
     "runs": 1
    },
    "engine_profile.py:selftest_remote_run_flow": {
-    "checks": 35,
+    "checks": 36,
     "failed": 0,
     "runs": 1
    },
@@ -654,7 +659,7 @@
    93,
    157
   ],
-  "total_checks": 7163,
+  "total_checks": 7185,
   "total_failed": 0
  },
  "--selftest-hard": {

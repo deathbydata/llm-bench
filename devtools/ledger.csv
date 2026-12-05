@@ -332,3 +332,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-05,lenient-pieces,L3-check,check,sonnet,123136,46,ok,"go after 4 fixes (retry join, scanplus retry labels, sast joined, comment); looped piece left"
 2026-12-05,score-badges,B1-info-badges,page,sonnet,89039,26,ok,PR 135
 2026-12-05,score-badges,B1-check,check,sonnet,130653,64,ok,"go after 2 fixes (percent title, empty scores.lenient); waited 40+ min on a held test lock"
+2026-12-05,parallel-tools,P1-parallel-tools,build,opus,142595,51,ok,PR 133; /props read only from a launched server
+2026-12-05,parallel-tools,P1-check,check,opus,135423,59,ok,"go after 2 fixes (non-metric, config editor key); a full selftest hung 50 min holding the lock"
