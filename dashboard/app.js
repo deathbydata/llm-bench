@@ -174,7 +174,8 @@
       }).join(NL) };
     }
     const up = Object.keys(r).filter((k) => k.endsWith('_lenient') && typeof r[k] === 'number' && typeof r[STRICT_OF(k)] === 'number' && (LOWER_IS_BETTER.test(k) ? r[k] < r[STRICT_OF(k)] : r[k] > r[STRICT_OF(k)]));
-    return up.length ? { label: 'lenient', title: 'format faults were tolerated; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') } : null;
+    const ra = perMod(r, '_lenient_reask'), raTxt = ra.length ? NL + 'answers recovered by re-asking after an empty final: ' + perModTxt(ra) : '';
+    return up.length || ra.length ? { label: 'lenient', title: 'format faults were tolerated' + (up.length ? '; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') : '') + raTxt } : null;
   }
   function finalBadge(r) {
     const fm = perMod(r, '_final_missed').filter((x) => !/_natural$/.test(x[0])), fu = perMod(r, '_final_unrecovered').filter((x) => !/_natural$/.test(x[0]));
@@ -182,9 +183,13 @@
     const U = (Number(r.final_unrecovered) || sumOf(fu)) + sumOf(nu), M = (Number(r.final_missed) || sumOf(fm)) + sumOf(nm);
     if (!(U > 0) && !(M > 0)) return null;
     const detail = (a, b, n) => (a.length || b.length ? NL + n + ': ' + (perModTxt(a) || 'none') + ' missed' + (b.length ? ', ' + perModTxt(b) + ' unrecovered' : '') : '');
-    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final');
-    return U > 0 ? { label: 'final missed ' + U, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
-      : { label: 're-asked ' + M, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
+    const emp = {};
+    Object.keys(r).filter((k) => /_final_missed_kinds$/.test(k) && Array.isArray(r[k])).forEach((k) => { const n = r[k].filter((x) => x === 'empty').length; if (n > 0) { const m = k.replace(/_natural_final_missed_kinds$/, '').replace(/_final_missed_kinds$/, ''); emp[m] = (emp[m] || 0) + n; } });
+    const empL = Object.keys(emp).map((m) => [m, emp[m]]), E = sumOf(empL);
+    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final') + (E > 0 ? NL + 'empty final (no reply text): ' + perModTxt(empL) : '');
+    const eTxt = E > 0 ? ' · ' + E + ' empty' : '';
+    return U > 0 ? { label: 'final missed ' + U + eTxt, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
+      : { label: 're-asked ' + M + eTxt, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
   }
   const BADGE_RULES = [
     (r) => r.remote && { label: 'REMOTE', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') },
