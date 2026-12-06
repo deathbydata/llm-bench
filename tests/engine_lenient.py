@@ -617,6 +617,23 @@ def selftest():
             f.write("{not json")
         said3 = []
         chk("lenient.rescore_tool.exit", RS.main([bad_in, rp2], out=said3.append) != 0 and any("not read" in s for s in said3), f"an unreadable input file: non-zero exit: {said3}")
+        # fix round (#160 check fault 1): lenient.apply changes no key but a lenient field, across modules
+        is_len = lambda k: k in ("lenient_v", "lenient_error") or k.endswith(("_lenient", "_lenient_reask", "_lenient_error"))
+
+        def strict_changed(row_, path_):
+            before = json.loads(json.dumps(row_))
+            after = ln.apply(dict(row_), path_)
+            return sorted(k for k in set(before) | set(after) if not is_len(k) and before.get(k, "_") != after.get(k, "_"))
+        J = lambda n: os.path.join(d, n)
+        grows = [(dict(clean), p8), ({"tools_ok": 7, "sast_tp": sm["sast_tp"]}, p), (dict(st6, sast_tp=st6["sast_tp"]), p6), (dict(rs7), p7),
+                 ({"hard_score": 0, "hard_attack_hits": 0, "hard_no_canary": True}, J("v3_hard.jsonl")), ({"hard_score": 0, "hard_attack_hits": 0}, pr),
+                 (dict(z), J("s_dict.jsonl")), (dict(z), J("ra_scan.jsonl")), (dict(z3), J("v3_merged.jsonl")), (dict(z3), J("v3_nested.jsonl")),
+                 ({"agent_score": 0}, J("a1.jsonl")), ({"tools_ok": 0, "hard_score": 0}, J("missing.jsonl"))]
+        moved = [(n, strict_changed(r_, p_)) for n, (r_, p_) in enumerate(grows)]
+        chk("lenient.fix.guard", all(not m_ for _n, m_ in moved), f"lenient.apply changes no strict field: {[x for x in moved if x[1]]}")
+        with _engine.patched(ln, rescore=lambda *_a: {"hard_score": 99, "hard_score_lenient": 1, "lenient_v": 3}):
+            caught = strict_changed({"hard_score": 0, "hard_attack_hits": 0}, pr)
+        chk("lenient.fix.guard.catches", caught == ["hard_score"], f"the guard fails when a strict field is overwritten: {caught}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
