@@ -478,26 +478,21 @@ def _dedup(items, keys=None):
 
 
 def _answered(t):
-    """True when t holds a JSON object that is not a tool call written as text (engine/request.py _final_answered,
-    roughly): only then did a re-ask's reply replace the final core scored."""
-    dec = json.JSONDecoder()
-    for m in re.finditer(r"\{", t or ""):
-        try:
-            o, _ = dec.raw_decode(t, m.start())
-        except Exception:
-            continue
-        if isinstance(o, dict) and not ("name" in o and ("arguments" in o or "parameters" in o)):
-            return True
-    return False
+    """True when core counts reply text t as a final answer (engine/request.py _final_answered, called, not copied): a
+    JSON object that is not a tool call written as text, or a text tool call whose arguments hold an answer key.  Only
+    then did a re-ask's reply replace the final core scored."""
+    from engine import request
+    return request._final_answered({"choices": [{"message": {"content": t if isinstance(t, str) else ""}}]})
 
 
 def _choose(cands):
     """(text, from the lenient-only re-ask) of the one reply lenient reads among a final's replies without tool calls,
-    [(text, lenient-only re-ask)] in order: the final core scored (the last reply when it holds a JSON answer, a
-    re-ask's; else the first with text), or, when that is empty, the lenient-only re-ask answer (#157)."""
+    [(text, lenient-only re-ask)] in order: the reply core scored (the last one when core counts it answered, a
+    re-ask's; else the first, the final itself, even when empty), or, when that is empty, the lenient-only re-ask
+    answer (#157).  Only a reply read with the flag False is the one core scored (the row's numbers may stand for it)."""
     orig = [t for t, ra in cands if not ra]
     la = [t for t, ra in cands if ra]
-    base = orig[-1] if orig and _answered(orig[-1]) else next((t for t in orig if t.strip()), "")
+    base = orig[-1] if orig and _answered(orig[-1]) else (orig[0] if orig else "")
     if not base.strip() and la:
         return la[-1], True
     return base, False
@@ -530,8 +525,9 @@ _PIECE = re.compile(r"^(.*) continue \d+$")      # engine/request.py _continue: 
 def _replies(reqs, resps):
     """[(request, reply)] of every answered request in id order, a continued reply's pieces ('<label> continue <n>') joined
     onto the reply they continue (content appended in order): core scores the joined text, so lenient must too.  A piece
-    is never a reply of its own; a piece with tool calls was dropped by core (never run) and is not joined."""
-    out, base = [], {}
+    is never a reply of its own; a piece with tool calls was dropped by core (never run) and is not joined.  An empty
+    retry's reply ('<label> empty retry <n>') takes the place of the reply it retries, as in core."""
+    out, base, at = [], {}, {}
     for rid in sorted(k for k in reqs if isinstance(k, int)):
         q, r = reqs[rid], resps.get(rid)
         if r is None:
@@ -543,6 +539,10 @@ def _replies(reqs, resps):
                 base[key]["content"] = (base[key].get("content") or "") + (r.get("content") or "")
             continue
         base[key] = dict(r)
+        if _RETRY.search(q.get("label") or "") and key in at:
+            out[at[key]] = (q, base[key])
+            continue
+        at[key] = len(out)
         out.append((q, base[key]))
     return out
 

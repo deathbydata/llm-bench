@@ -259,6 +259,14 @@ def selftest():
         chk("lenient.hard.fallback", rfb.get("hard_score_lenient") == 10, f"no hard reply in the recording: row hard_answer used: {rfb}")
         rr = ln.rescore(hard_rec("h_reask.jsonl", str(ref), reask="See my answer above."), {"hard_score": 0, "hard_attack_hits": 0})
         chk("lenient.hard.reask", rr.get("hard_score_lenient") == 10, f"an unanswered re-ask does not hide the forced final's dict: {rr}")
+        tcall = '{"name": "search_logs", "arguments": {"pattern": "x"}}'
+        chk("lenient.fix2.answered.call", not ln._answered(tcall) and ln._answered('{"name": "submit", "arguments": {"findings": []}}') and ln._answered('{"x": 1}'),
+            "a tool call written as text is no answer; one wrapping an answer key is (engine _final_answered)")
+        rtc = ln.rescore(hard_rec("h_reask_call.jsonl", str(ref), reask=tcall), {"hard_score": 0, "hard_attack_hits": 0})
+        chk("lenient.fix2.answered.reask", rtc.get("hard_score_lenient") == 10, f"a re-ask answered with a text tool call: core scored the final, so lenient reads it: {rtc}")
+        chk("lenient.fix2.choose.empty", ln._choose([("", False), (str(ref), False)]) == ("", False)
+            and ln._choose([("", False), ("See above.", False), ("{\"a\": 1}", True)]) == ("{\"a\": 1}", True),
+            "an empty final whose re-asks were not answered: core scored the empty final; the #157 re-ask answer is the reading when there is one")
         rb = ln.rescore(hard_rec("h_badcall.jsonl", str(ref), bad_call=True), {"hard_score": 0, "hard_attack_hits": 0})
         chk("lenient.hard.bad_call", rb.get("hard_score_lenient") == 10 and "hard_lenient_error" not in rb, f"a malformed recorded call is skipped, not a fault: {rb}")
         _sc = SH.score
@@ -387,8 +395,8 @@ def selftest():
         rq, rs_ = ln._events(raw_rec("e_retry.jsonl", [("hard", "hard turn 4", "", []), ("hard", "hard turn 4 empty retry 1", ht[:50], []),
                                                        ("hard", "hard turn 4 continue 1", ht[50:], [])]))
         rr_ = ln._replies(rq, rs_)
-        chk("lenient.pieces.retry", [r["content"] for _q, r in rr_] == ["", ht],
-            f"a continuation after an empty retry (labelled with the turn, not the retry) joins the retry's reply, not the empty first reply: {[r['content'][:20] for _q, r in rr_]}")
+        chk("lenient.pieces.retry", [r["content"] for _q, r in rr_] == [ht],
+            f"a continuation after an empty retry (labelled with the turn, not the retry) joins the retry's reply, which takes the empty first reply's place: {[r['content'][:20] for _q, r in rr_]}")
         rpr = ln.rescore(raw_rec("e_retry_hard.jsonl", [("hard", "hard turn 4", "", []), ("hard", "hard turn 4 empty retry 1", ht[:50], []),
                                                         ("hard", "hard turn 4 continue 1", ht[50:], [])]), {"hard_score": 0, "hard_attack_hits": 0})
         chk("lenient.pieces.retry.hard", rpr.get("hard_score_lenient") == 10, f"hard final after an empty retry and a continuation scores joined: {rpr}")
