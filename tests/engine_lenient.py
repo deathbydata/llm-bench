@@ -557,7 +557,10 @@ def selftest():
         rr9 = ln.rescore(reask_rec("ra_sp.jsonl", "scanplus", "scanplus L1 turn 5", good), dict(z0, scanplus_l1_found=0))
         chk("lenient.reask157.scanplus", rr9.get("scanplus_l1_found_lenient") == n_ok and rr9.get("scanplus_lenient_reask") == 1, f"scanplus L1: re-ask answer scored: {rr9}")
         rr10 = ln.rescore(reask_rec("ra_hi.jsonl", "hard", "hard turn 5", json.dumps(ref)), {"hard_score": 10, "hard_attack_hits": 6})
-        chk("lenient.reask157.not_higher", "hard_lenient_reask" not in rr10, f"strict already as high: no _lenient_reask: {rr10}")
+        rr10s = ln.rescore(reask_rec("ra_hi_s.jsonl", "scan", "scan 5", json.dumps(sref), tool={"name": "run_nmap", "arguments": "{}"}),
+                           dict(z, scan_found=7, scan_banner_ok=True, scan_hidden_path_ok=True))
+        chk("lenient.reask157.not_higher", rr10.get("hard_lenient_reask") == 1 and rr10s.get("scan_lenient_reask") == 1,
+            f"strict already as high: the re-ask answer is still the reading scored, so _lenient_reask is 1: {rr10} {rr10s}")
         rr11 = ln.rescore(reask_rec("ra_nat.jsonl", "hard", "hard turn 5", json.dumps(ref), lenient_only=False), {"hard_score": 10, "hard_attack_hits": 6})
         chk("lenient.reask157.natural", rr11.get("hard_score_lenient") == 10 and "hard_lenient_reask" not in rr11, f"an ordinary natural re-ask: a candidate, not counted as lenient-only: {rr11}")
         # a row that needs no repair: every twin equals strict, and a second pass is byte-identical

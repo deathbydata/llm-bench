@@ -644,7 +644,7 @@ def _scanplus_lenient(path, reqs, resps, row):
     """(found, verified, {level: found}, re-asks used): each level's final (_choose) read faithfully (_sp_read) and
     scored as read.  A level read as strict keeps the row's scanplus_l<n>_found / _verified when they are there; a
     level of the row with no final in the recording adds its row numbers to the totals.  re-asks used: levels read from
-    a lenient-only re-ask answer (#157) that score more than without it."""
+    a lenient-only re-ask answer (#157)."""
     import scanplus_test as SP
     found = verified = reask = 0
     per = {}
@@ -662,9 +662,7 @@ def _scanplus_lenient(path, reqs, resps, row):
             return len(s.get("found") or []), len(s.get("verified") or [])
         text, ra = _choose(cands)
         f, v = read(text, ra)
-        if ra:
-            f0, v0 = read(_choose([c for c in cands if not c[1]])[0], False)
-            reask += f > max(f0, lf if isinstance(lf, int) else 0) or v > v0
+        reask += int(ra)
         found += f
         verified += v
         per[level] = f
@@ -681,7 +679,7 @@ def _hard_lenient(reqs, resps, row):
     The replies without tool calls (the final, a forced final and its re-asks, a continued reply's pieces joined) give
     the one final core scored (_choose; the lenient-only re-ask answer, #157, when it was empty; the row's hard_answer
     when there is none), read faithfully (_reading) and scored as read; read as strict, the row's numbers are kept.
-    re-asks used is 1 when the lenient-only re-ask answer scored more than without it."""
+    re-asks used is 1 when the lenient-only re-ask answer is the reading scored."""
     import scenario_hard
     finals, calls = [], []
     for q, r in _replies(reqs, resps):
@@ -709,11 +707,7 @@ def _hard_lenient(reqs, resps, row):
         return s["hard_score"], s["hard_attack_hits"]
     text, ra = _choose(finals)
     sc, at = read(text, ra)
-    used = 0
-    if ra:
-        s0, a0 = read(_choose([c for c in finals if not c[1]])[0], False)
-        used = int(sc > max(s0, hs or 0) or at > max(a0, ah or 0))
-    return sc, at, used
+    return sc, at, int(ra)
 
 
 class _ScanUsed:
@@ -743,7 +737,7 @@ def _scan_lenient(reqs, resps, row):
     """(scan_found, scan_banner_ok, scan_hidden_path_ok, re-asks used) re-scored from the scan module's recorded replies
     without tool calls: the one final core scored (_choose; the lenient-only re-ask answer, #157, when it was empty; the
     row's scan_answer when there is none), read faithfully (_reading; repeated vulnerabilities once) and scored as read;
-    read as strict, the row's numbers are kept.  re-asks used is 1 when the lenient-only re-ask answer raised a field."""
+    read as strict, the row's numbers are kept.  re-asks used is 1 when the lenient-only re-ask answer is the reading."""
     import scan_test
     finals, calls = [], []
     for q, r in _replies(reqs, resps):
@@ -774,12 +768,7 @@ def _scan_lenient(reqs, resps, row):
         s = scan_test.score(json.dumps(v) if mode == "repair" else text, tools)
         return s["scan_found"], s["scan_banner_ok"], s["scan_hidden_path_ok"]
     text, ra = _choose(finals)
-    out = read(text, ra)
-    used = 0
-    if ra:
-        w = read(_choose([c for c in finals if not c[1]])[0], False)
-        used = int(out[0] > max(w[0], sf or 0) or (out[1] and not (w[1] or srow[1])) or (out[2] and not (w[2] or srow[2])))
-    return out + (used,)
+    return read(text, ra) + (int(ra),)
 
 
 def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expect=None):
