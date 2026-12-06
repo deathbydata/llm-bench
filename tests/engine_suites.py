@@ -644,8 +644,9 @@ def selftest_suites_history():
         hdr = list(rows[0]) if rows else []
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    chk("suites.history.cols", hdr[-len(new):] == new and all(c in bf.HIST_COLS for c in new) and "not in HIST_COLS" not in out.getvalue(),
-        f"history.csv has the suite columns, appended at the end: {hdr[-len(new):]} {out.getvalue()!r}")
+    at = hdr.index("suite") if "suite" in hdr else -1   # later columns (e.g. the lenient twins) may follow the suite block
+    chk("suites.history.cols", at >= 0 and hdr[at:at + len(new)] == new and all(c in bf.HIST_COLS for c in new) and "not in HIST_COLS" not in out.getvalue(),
+        f"history.csv has the suite columns, as one block: {hdr[at:at + len(new)] if at >= 0 else hdr} {out.getvalue()!r}")
     chk("suites.history.rows", len(rows) == 3 and rows[0]["model"] == "old" and all(rows[i][c] == "" for i in (0, 1) for c in new)
         and [rows[2][c] for c in new] == ["agentic", "1.1", "True", "False", "2", "0", "1", "3"],
         f"an older file is rewritten once; old and baseline rows are blank there, a suite row has its values: {rows[-1:]}")

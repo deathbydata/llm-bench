@@ -346,3 +346,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,badge-157,157-badge,build,sonnet,63290,15,ok,"PR #158, run badges"
 2026-12-07,badge-157,157-badge-detail,page,sonnet,55685,13,ok,detail-page unit
 2026-12-07,badge-157,157-badge-diffcheck,check,sonnet,26011,3,ok,"diff-check of the fix commits; coordinator fix 9e78325 inline, no agent cost"
+2026-12-07,history-cols,history-lenient-cols,build,opus,,,ok,"PR #161; coordinator inline, no agent cost"
+2026-12-07,history-cols,history-cols-diffcheck,check,sonnet,27546,8,ok,"diff-check, no faults"
