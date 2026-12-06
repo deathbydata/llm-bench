@@ -802,7 +802,7 @@ def rescore(recording_path, row, tool_cases=None, extract_json=None, agent_expec
         first = _first_by_label(reqs, resps, "tools")
         n = sum(1 for i, (_p, name, args) in enumerate(tool_cases, 1)
                 if f"tools {i}" in first and _tool_case_ok(first[f"tools {i}"], name, args))
-        out["tools_lenient"] = max(n, row["tools_ok"]) if isinstance(row.get("tools_ok"), int) else n
+        out["tools_lenient"] = n         # as read: no floor at the strict tools_ok
     for s in CODE_SETS:
         if f"{s}_tp" not in row:
             continue

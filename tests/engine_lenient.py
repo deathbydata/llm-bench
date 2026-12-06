@@ -93,8 +93,8 @@ def selftest():
         chk("lenient.rescore.equal", r.get("sast_tp_lenient") == sm["sast_tp"] and r.get("sast_fp_lenient") == sm["sast_fp"] and r.get("sast_parse_fail_lenient") == 0,
             f"valid strict answers: lenient == strict: {r}")
         chk("lenient.rescore.only", r.get("lenient_v") == ln.LENIENT_V and "sqli_tp_lenient" not in r and "agent_score_lenient" not in r, f"only modules in the row: {sorted(r)}")
-        chk("lenient.rescore.floor", r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "lenient never lower than strict")
-        chk("lenient.rescore.max", ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 10, "max with the strict number")
+        chk("lenient.rescore.floor", r["tools_lenient"] >= row["tools_ok"] and r["sast_tp_lenient"] >= row["sast_tp"], "this recording reads at least as high as its strict row")
+        chk("lenient.rescore.max", ln.rescore(p, {"tools_ok": 10})["tools_lenient"] == 8, "as read: no floor at the strict number")
         # a broken sast reply: strict misses it, lenient repairs it
         del lines[:]
         for c in cases:
