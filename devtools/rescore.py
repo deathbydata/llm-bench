@@ -4,9 +4,11 @@
 
 Each row with a `live_file` is re-scored as engine/runner.py `_add_lenient` does it.  Dry-run by default: one line per
 row whose lenient values change (stamp, model, repeat, each field as strict / old lenient -> new lenient, lenient_v) and
-a total.  --write rewrites a changed json in place after copying it to <file>.bak.  Only lenient fields are written
-(`*_lenient`, `*_lenient_reask`, `lenient_v`, `*lenient_error`); strict fields never change.  A file whose lenient fields
-are already current is not rewritten.
+a total.  --write rewrites a changed json in place after copying it to <file>.bak (<file>.bak.1, .bak.2, ... when that
+exists: a backup is never overwritten).  Only lenient fields are written (`*_lenient`, `*_lenient_reask`, `lenient_v`,
+`*lenient_error`); strict fields never change.  A file whose lenient fields are already current is not rewritten.  A row
+whose recording is missing or unreadable is skipped and reported, its lenient fields left as they are; an input file
+that cannot be read makes the exit code 1.
 
 The results .md (engine/results.py report_md, written from the same rows) shows no lenient field, so it is not
 regenerated; history.csv is append-only and is not changed.  Files without a "rows" list (`<stamp>_<model>_*.json`
@@ -27,7 +29,8 @@ def is_lenient(k):
 
 
 def new_fields(row, results_dir, tool_cases=None, extract_json=None, agent_expect=None):
-    """({lenient field: value}, None) re-scored from the row's recording, or (None, reason) when it has none."""
+    """({lenient field: value}, None) re-scored from the row's recording, or (None, reason) when it has none or it cannot
+    be read (lenient.apply set lenient_error): the row is then skipped, never stripped of its lenient fields."""
     import lenient
     lf = row.get("live_file")
     if not lf:
@@ -39,6 +42,8 @@ def new_fields(row, results_dir, tool_cases=None, extract_json=None, agent_expec
         from engine.core import TOOL_CASES as tool_cases, AGENT_EXPECT as agent_expect, extract_json     # as runner.py
     work = {k: v for k, v in row.items() if not is_lenient(k)}
     lenient.apply(work, path, tool_cases, extract_json, agent_expect)
+    if "lenient_error" in work:
+        return None, f"recording unreadable: {lf}: {work['lenient_error']}"
     for s in ONE_SHOT:          # engine/runner.py _add_lenient: an ended one-shot module has no lenient score
         if work.get(f"{s}_ended_by_user"):
             for k in (["tools_lenient"] if s == "tools" else [f"{s}_{x}_lenient" for x in ("tp", "fp", "parse_fail")]):
@@ -101,7 +106,11 @@ def rescore_file(path, write=False, out=print, totals=None, **kw):
             row.update(new)
     if write and dirty:
         from engine.results import _replace_atomic
-        shutil.copy2(path, path + ".bak")
+        bak, i = path + ".bak", 0
+        while os.path.exists(bak):          # never overwrite an earlier backup
+            i += 1
+            bak = f"{path}.bak.{i}"
+        shutil.copy2(path, bak)
         _replace_atomic(path, lambda f: json.dump(data, f, indent=2, default=str))       # as engine/results.py save()
     return changed
 
@@ -113,15 +122,17 @@ def main(argv=None, out=print, **kw):
     if not files or any(a.startswith("-") for a in files):
         out(__doc__.strip().split("\n\n")[1])
         return 2
-    totals, n = {}, 0
+    totals, n, bad = {}, 0, 0
     for p in files:
         try:
             n += rescore_file(p, write, out, totals, **kw)
         except (OSError, ValueError) as e:
+            bad += 1
             out(f"{p}: not read ({type(e).__name__}: {e})")
     per = ", ".join(f"{k} {v:+d}" for k, v in sorted(totals.items()) if v)
-    out(f"total: {n} row(s) changed" + (f"; {per}" if per else "") + ("" if write else " (dry run: nothing written)"))
-    return 0
+    out(f"total: {n} row(s) changed" + (f"; {per}" if per else "") + ("" if write else " (dry run: nothing written)")
+        + (f"; {bad} file(s) not read" if bad else ""))
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

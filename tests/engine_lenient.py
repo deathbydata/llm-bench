@@ -589,6 +589,34 @@ def selftest():
         RS.main([rp, "--write"], out=said.append)
         with open(rp, "rb") as f:
             chk("lenient.rescore_tool.idempotent", f.read() == once and said[-1].startswith("total: 0"), "a current file is not rewritten")
+        # fix round (#160 check faults 3 and 5): an existing .bak is kept; an unreadable recording skips its row; an unreadable input exits non-zero
+        with open(rp + ".bak", "rb") as f:
+            bak0 = f.read()
+        with open(rp, encoding="utf-8") as f:
+            dd = json.load(f)
+        dd["rows"][0]["hard_score_lenient"] = 1
+        with open(rp, "w", encoding="utf-8") as f:
+            json.dump(dd, f, indent=2)
+        RS.main([rp, "--write"], out=said.append)
+        with open(rp + ".bak", "rb") as f:
+            chk("lenient.rescore_tool.bak_kept", f.read() == bak0 and os.path.exists(rp + ".bak.1"), "an existing .bak is never overwritten: the next copy is .bak.1")
+        kept = {"model": "k", "repeat": 1, "live_file": "live/c.jsonl", "hard_score": 0, "hard_attack_hits": 0, "hard_score_lenient": 5, "lenient_v": 3}
+        rp2 = os.path.join(d, "res", "20990101-000001.json")
+        with open(rp2, "w", encoding="utf-8") as f:
+            json.dump({"meta": {"stamp": "20990101-000001"}, "rows": [kept]}, f, indent=2)
+        said2 = []
+        def _locked(_p):
+            raise PermissionError("locked")
+        with _engine.patched(ln, _events=_locked):
+            rc_ = RS.main([rp2, "--write"], out=said2.append)
+        with open(rp2, encoding="utf-8") as f:
+            chk("lenient.rescore_tool.unreadable_row", json.load(f)["rows"][0] == kept and rc_ == 0 and any("skipped" in s and "unreadable" in s for s in said2),
+                f"an unreadable recording: row skipped and reported, its lenient fields kept: {said2}")
+        bad_in = os.path.join(d, "res", "20990101-000002.json")
+        with open(bad_in, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        said3 = []
+        chk("lenient.rescore_tool.exit", RS.main([bad_in, rp2], out=said3.append) != 0 and any("not read" in s for s in said3), f"an unreadable input file: non-zero exit: {said3}")
         # faults never alter the row
         row = {"tools_ok": 7, "x": 1}
         ln.apply(row, os.path.join(d, "missing.jsonl"))
