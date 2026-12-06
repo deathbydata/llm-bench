@@ -74,7 +74,7 @@ def selftest_lenient():
                 f.write(json.dumps({"ev": "response", "id": 1, "content": '{"name": "list_logs", "arguments": {"host": "web01"}}', "tool_calls": []}) + "\n")
             row = {"live_file": "live/r.jsonl", "tools_ok": 0}
             bf._add_lenient(row)
-            chk("recorder.lenient.added", row.get("tools_lenient") == 1 and row.get("lenient_v") == 2 and "lenient_error" not in row, f"lenient fields added: {row}")
+            chk("recorder.lenient.added", row.get("tools_lenient") == 1 and row.get("lenient_v") == 3 and "lenient_error" not in row, f"lenient fields added: {row}")
             row = {"live_file": "live/missing.jsonl", "tools_ok": 3}
             bf._add_lenient(row)
             chk("recorder.lenient.fault", set(row) == {"live_file", "tools_ok", "lenient_error"} and row["tools_ok"] == 3, f"fault: only lenient_error set: {row}")
