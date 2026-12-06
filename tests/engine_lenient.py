@@ -425,6 +425,12 @@ def selftest():
         wb = [o for o in ln.salvage_objects(_REAL["sp_id999"], "class", ln.SP_FIELDS) if o.get("class") == "workflow_bypass"]
         chk("lenient.v3.salvage.quotes", len(wb) == 1 and '{"id":999}' in wb[0].get("evidence", ""), f"inner quotes escaped, the evidence kept whole: {wb}")
         chk("lenient.v3.salvage.none", ln.salvage_objects("no json here", "class", ln.SP_FIELDS) == [] and ln.salvage_objects(None, "cwe", ("cwe",)) == [], "nothing to salvage: []")
+        # fix round (#160 check nit 4): a regex-read object ends at its own closing brace or the next object start
+        pair = ln.salvage_objects('{"class":"sqli","severity":"high","evidence":"cut, {"port":18181,"path":"/x","class":"y","severity":"low"', "class", ln.SP_FIELDS)
+        chk("lenient.fix.pairing", [o.get("class") for o in pair] == ["sqli", "y"] and "port" not in pair[0] and "path" not in pair[0],
+            f"a class never takes the next object's port or path: {pair}")
+        pb = ln.salvage_objects('{"class":"idor","port":1,"path":"/u/{id}","evidence":"x "y" z, {"port":2,"path":"/b","class":"q"}', "class", ln.SP_FIELDS)
+        chk("lenient.fix.pairing.brace_in_value", pb and pb[0].get("path") == "/u/{id}" and pb[0].get("port") == 1, f"a brace inside a quoted value does not end the object: {pb}")
         # sast: unescaped quotes, an unclosed string; strict is kept when it scores as well
         sc_ = {c["id"]: c for c in cases}
         for cid, nm in (("g01", "sast_g01"), ("g04", "sast_g04"), ("g02", "sast_g02")):

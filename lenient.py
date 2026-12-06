@@ -211,13 +211,34 @@ def _field_value(m):
 _PYKW_JSON = {"true": True, "false": False, "null": None}
 
 
+_QSTR = re.compile(r'"(?:[^"\\\n]|\\.)*"(?=\s*[:,}\]])')     # a quoted key or value that ends where JSON allows
+
+
+def _obj_end(seg, a, hi):
+    """Where the object holding the key at seg[a] ends: its own closing brace or the next object start `{`, outside a
+    quoted key or value (a `"` that does not close one where JSON allows is a plain character), else hi."""
+    i = a
+    while i < hi:
+        ch = seg[i]
+        if ch == '"':
+            m = _QSTR.match(seg, i)
+            if m and m.end() <= hi:
+                i = m.end()
+                continue
+        elif ch in "{}":
+            return i
+        i += 1
+    return hi
+
+
 def _regex_objects(seg, key, fields):
     """One dict per `"<key>":` in seg (a broken object, or several merged into one), each with the named fields read by
-    regex from that key up to the next one."""
+    regex from that key up to the next one, its own closing brace or the next object start, whichever comes first (a
+    key never takes the port or path of the object after it)."""
     marks = [m.start() for m in re.finditer(r'"%s"\s*:' % re.escape(key), seg)]
     out = []
     for j, a in enumerate(marks):
-        chunk = seg[a:marks[j + 1] if j + 1 < len(marks) else len(seg)]
+        chunk = seg[a:_obj_end(seg, a, marks[j + 1] if j + 1 < len(marks) else len(seg))]
         obj = {}
         for f in (key,) + tuple(x for x in fields if x != key):
             m = re.search(r'"%s"\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|(-?\d+(?:\.\d+)?)\b|(true|false|null)\b)' % re.escape(f), chunk)
