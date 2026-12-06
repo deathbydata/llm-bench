@@ -250,6 +250,9 @@ def main():
         ok(len(x) == 1 and x[0].startswith("re-asked 1|") and "empty" not in x[0], f"badges: no empty final leaves the label and title unchanged: {x}")
         x = rb({"hard_lenient_reask": 2, "scan_lenient_reask": 0})
         ok(len(x) == 1 and x[0].startswith("lenient|") and "answers recovered by re-asking after an empty final: hard 2" in x[0] and "scan" not in x[0], f"badges: lenient from _lenient_reask alone: {x}")
+        x = rb(dict(sc, hard_lenient_reask=1)) + rb({"scores": {"lenient": {}}, "scan_lenient_reask": 1})
+        ok(len(x) == 2 and all(s.startswith("lenient|") for s in x) and "hard 20" in x[0] and "re-asking after an empty final: hard 1" in x[0]
+           and "re-asking after an empty final: scan 1" in x[1], f"badges: with scores.lenient (set or empty) the re-ask line still shows: {x}")
         x = rb({"scan_natural_final_missed": 1, "scan_natural_final_unrecovered": 1})
         ok(len(x) == 1 and x[0].startswith("final missed 1|badge warn|"), f"badges: an unrecovered natural final is the warn badge: {x}")
         ok(lab({"hard_continuations": 2}) == ["continued 2"] and lab({"hard_empty_retries": 3}) == ["empty retry 3"] and lab({"empty_retries": 1}) == ["empty retry 1"], "badges: continued N and empty retry N")
