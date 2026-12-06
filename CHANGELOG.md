@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- `history.csv` records the lenient scores (hard, scan, scanplus, reasonloop) and how many answers lenient took from a re-ask after an empty final; older rows get blanks (#161).
 - Run badges: `final missed` / `re-asked` show how many finals were empty; `lenient` shows when answers were recovered by re-asking after an empty final.
 - Tool loops (hard, scan, scanplus) whose reply stays empty after its retries now ask once more for the answer without tools; the answer is recorded for lenient scoring only, and strict scores are unchanged. Empty-reply retries are skipped at temperature 0, where they always got the same empty reply (#157).
 - Opt-in ZAP and Wapiti tools for the scan and scanplus tests (`"scan": {"extra_tools": true, "zap": ..., "zap_java": ..., "wapiti": ...}`); one ZAP daemon per run, heap capped at 1 GB; such runs get their own fingerprint (#140).

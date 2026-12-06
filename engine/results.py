@@ -203,6 +203,13 @@ HIST_COLS += ["reasonloop_score", "reasonloop_total", "reasonloop_fp", "reasonlo
               "reasonloop_source_ok", "reasonloop_type_ok", "reasonloop_s", "reasonloop_partial", "reasonloop_partial_error",
               "reasonloop_named_early", "reasonloop_rejected_after_name", "reasonloop_tt_name_s"]
 HIST_COLS += ["suite", "suite_v", "suite_dev", "guard"] + [f"{m}_not_investigated" for m in ("hard", "agent", "scan", "scanplus")]   # blank = baseline
+# lenient twins of the hard/scan/scanplus/reasonloop scores (lenient.py, LENIENT_V 2+), their errors, and the count of answers
+# lenient took from a re-ask after an empty final (#157); blank on rows from before each field existed
+HIST_COLS += (["hard_score_lenient", "hard_attack_hits_lenient", "hard_lenient_error"]
+              + ["scan_found_lenient", "scan_banner_ok_lenient", "scan_hidden_path_ok_lenient", "scan_lenient_error"]
+              + ["scanplus_found_lenient", "scanplus_verified_lenient"] + [f"scanplus_l{n}_found_lenient" for n in (1, 2, 3)] + ["scanplus_lenient_error"]
+              + [f"reasonloop_{k}_lenient" for k in ("score", "fp", "parse_fail")]
+              + [f"{m}_lenient_reask" for m in ("hard", "scan", "scanplus")])
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
