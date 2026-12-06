@@ -201,6 +201,12 @@ def selftest_empty_retry_greedy():
                 loc = (bf._greedy(body0), bf._greedy(body1), bf._greedy({"temperature": 0.0}), bf._greedy({}), bf._greedy({"temperature": False}))
             chk("empty_retry.greedy.remote", rem_unset == (False, False) and rem_set == (True, False) and loc == (True, False, True, False, False),
                 f"greedy = the temperature actually sent is 0: remote without temperature no, remote with it and local by the body: {rem_unset} {rem_set} {loc}")
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1", "drop_fields": ("temperature",)}, TEMP_SET=True):
+                rem_drop = (bf._greedy(body0), bf._greedy(body1))
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1", "drop_fields": ("top_p",)}, TEMP_SET=True):
+                rem_other = bf._greedy(body0)
+            chk("empty_retry.greedy.remote_drop", rem_drop == (False, False) and rem_other is True,
+                f"a remote entry whose drop_fields has temperature is sent none: not greedy, so it retries; other drop_fields still skip: {rem_drop} {rem_other}")
     except Exception as e:
         _raised(fails, e)
     return fails

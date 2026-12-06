@@ -10,7 +10,7 @@ Request layer only (`bench_fit.http()`): no test fingerprint changes. Order: the
 
 Not for: a request without tools (a forced final: the re-ask's), the one-shot modules and `cap`, `gen`/`prefill`, a fork's replayed request, tune runs, an error reply, a module after End test or Force end, a request with `response_format`. Applies to remote endpoints too.
 
-Temperature 0 (#157): when the request is sent with temperature 0 (the body's `temperature` is 0; a remote endpoint that is sent no temperature, and a body without one, are not), a retry would get the same reply, with or without reseed. No retry is sent; one event `{"ev": "empty_retry_skipped", "module": M, "why": "temperature 0"}` instead, and the empty reply goes on to the empty-final re-ask (`docs/contracts/empty-final-reask.md`).
+Temperature 0 (#157): when the request is sent with temperature 0 (the body's `temperature` is 0; a remote endpoint that is sent no temperature, whether TEMP_SET is off or its `drop_fields` name `temperature`, and a body without one, are not), a retry would get the same reply, with or without reseed. No retry is sent; one event `{"ev": "empty_retry_skipped", "module": M, "why": "temperature 0"}` instead, and the empty reply goes on to the empty-final re-ask (`docs/contracts/empty-final-reask.md`).
 
 ## Setting
 

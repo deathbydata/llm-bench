@@ -816,8 +816,8 @@ def _empty_reply(r):
 def _greedy(body):
     """True when chat request body is sent with temperature 0 (greedy: the same body gets the same reply): its own
     "temperature" is 0.  A body without one gets the server's default, and a remote endpoint gets none when TEMP_SET is
-    off (_remote_request): neither is greedy."""
-    if state.REMOTE is not None and not state.TEMP_SET:
+    off or its drop_fields name "temperature" (_remote_request): none of these is greedy."""
+    if state.REMOTE is not None and (not state.TEMP_SET or "temperature" in (state.REMOTE.get("drop_fields") or ())):
         return False
     t = body.get("temperature") if isinstance(body, dict) else None
     return isinstance(t, (int, float)) and not isinstance(t, bool) and t == 0
