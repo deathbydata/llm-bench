@@ -2,8 +2,8 @@
 
 Some models know the answer but format it badly: a tool call written as JSON in the reply text, a final answer as a
 Python dict, a JSON object with mismatched closing brackets.  The strict scores count those as wrong; the *_lenient
-fields here score the faithful reading of the reply's final answer block (_reading: the strict parse when it reads a
-whole block, else that block repaired, else its objects salvaged), false positives included, chosen by parse quality
+fields here score the faithful reading of the reply's final answer block (_reading: the strict parse when it reads
+that block whole, else that block repaired, else its objects salvaged), false positives included, chosen by parse quality
 and never by score, so a lenient number can be lower than its strict number.  Nothing here feeds a module fingerprint.
 Run `python lenient.py` for the offline self-test.
 """
