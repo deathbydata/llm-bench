@@ -267,6 +267,7 @@ def selftest_final_reask():
         stage_saved = (state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK, bf._http_once, state.REC)
         try:
             state.EMPTY_RETRIES, state.CONTINUE, state.CONTINUE_MAX, state.FINAL_REASK = 1, True, 1, 1
+            state.TEMPERATURE = 1.0      # chat() sends it: a retry at temperature 0 is skipped (#157)
             state.REC = recorder.Recorder(os.path.join(d, "live", "rstage.jsonl"))
             recs.append(state.REC)
             bf._hold_start(os.path.join(d, "live", "rstage.hold"))
@@ -371,8 +372,54 @@ def selftest_final_reask():
             got, body = nat(0, [BAD, GOOD])
             chk(len(sent) == 1 and got == BAD and not bf.FINAL_REASK_N and bf.FINAL_STATS == {"hard": nst(1, 1, ["tool_call_text"])},
                 f"final_reask 0: a natural miss is counted, not re-asked: {len(sent)} {bf.FINAL_STATS}")
-            got, body = nat(1, ["", GOOD])
-            chk(len(sent) == 1 and got == "" and not bf.FINAL_STATS, f"an empty reply is _empty_retry's (here off), not a natural final: {len(sent)} {bf.FINAL_STATS}")
+            # 5e) an empty final (#157): still empty after the empty retries (here off), it is a natural miss of kind "empty",
+            #     re-asked without tools for lenient scoring only: the test always gets the empty first reply
+            eextra = [{"role": "assistant", "content": bf.FINAL_REASK_EMPTY}, {"role": "user", "content": bf.FINAL_REASK_PROMPT}]
+            for mod in ("hard", "scan", "scanplus"):
+                got, body = nat(1, ["", GOOD], mod=mod)
+                chk(len(sent) == 2 and got == "" and bf.FINAL_REASK_N == {mod: 1} and bf.FINAL_STATS == {mod: nst(1, 0, ["empty"])}
+                    and sent[1]["messages"] == sent[0]["messages"] + eextra and "tools" not in sent[1] and "tool_choice" not in sent[1]
+                    and {k: v for k, v in sent[1].items() if k != "messages"} == {k: v for k, v in sent[0].items() if k not in ("messages", "tools", "tool_choice")},
+                    f"empty final ({mod}): re-asked without tools, recovered, the test still gets the empty reply: {len(sent)} {got!r} {bf.FINAL_STATS}")
+            got, body = nat(1, [{"role": "assistant", "content": None, "reasoning_content": "loop loop loop"}, GOOD], mod="scanplus")
+            chk(len(sent) == 2 and got is None and bf.FINAL_STATS == {"scanplus": nst(1, 0, ["empty"])}, f"empty final, reasoning only: re-asked, the test gets it unchanged: {got!r} {bf.FINAL_STATS}")
+            got, body = nat(2, ["", "still nothing", GOOD])
+            chk(len(sent) == 3 and got == "" and bf.FINAL_STATS == {"hard": nst(1, 0, ["empty"])}, f"empty final, final_reask 2: two re-asks, recovered, the empty reply returned: {len(sent)} {bf.FINAL_STATS}")
+            got, body = nat(1, ["", "no json here"])
+            chk(len(sent) == 2 and got == "" and bf.FINAL_STATS == {"hard": nst(1, 1, ["empty"])}, f"empty final, re-ask without an answer: unrecovered 1: {bf.FINAL_STATS}")
+            got, body = nat(0, ["", GOOD])
+            chk(len(sent) == 1 and got == "" and not bf.FINAL_REASK_N and bf.FINAL_STATS == {"hard": nst(1, 1, ["empty"])}, f"empty final, final_reask 0: counted, not re-asked: {bf.FINAL_STATS}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                got, body = nat(1, ["", RuntimeError("HTTP 500: boom")])
+            chk(len(sent) == 2 and got == "" and bf.FINAL_STATS == {"hard": nst(1, 1, ["empty"])}, f"empty final, re-ask HTTP 500: the empty reply, unrecovered 1: {bf.FINAL_STATS}")
+            for stop in (bf.SkipModule("hard"), bf.ForceEnd("hard"), KeyboardInterrupt()):
+                try:
+                    nat(1, ["", stop])
+                    chk(False, f"empty-final re-ask ended by {type(stop).__name__} must raise it")
+                except BaseException as e:
+                    chk(e is stop and bf.FINAL_STATS == {"hard": nst(1, 1, ["empty"])} and not bf.FINAL_REASK_DONE, f"a user's stop during an empty-final re-ask propagates: {e!r} {bf.FINAL_STATS}")
+            for mod in ("agent", "juiceshop", "tools"):
+                got, body = nat(2, ["", GOOD], mod=mod)
+                chk(len(sent) == 1 and got == "" and not bf.FINAL_STATS, f"{mod}: an empty reply is no empty final: {len(sent)} {bf.FINAL_STATS}")
+            got, body = ask(1, ["", GOOD], last="Tool result: 200 OK")     # a request without tools, no forced-final prompt
+            chk(len(sent) == 1 and got == "" and not bf.FINAL_STATS, f"no tools offered: no empty-final re-ask: {len(sent)} {bf.FINAL_STATS}")
+            f_saved = (state.FORCE_JSON, state.SEND_REASONING, state.SYSTEM_PREFIX)
+            state.FORCE_JSON, state.SEND_REASONING, state.SYSTEM_PREFIX = True, True, "PFX"
+            try:
+                got, body = nat(1, ["", GOOD], mod="scanplus")
+                chk(len(sent) == 2 and got == "" and all("response_format" not in b for b in sent) and sent[1]["messages"][-2:] == eextra,
+                    f"--force-json (scanplus is no force-json set), --send-reasoning, a prefix: the same empty-final re-ask: {sent[-1:]}")
+            finally:
+                state.FORCE_JSON, state.SEND_REASONING, state.SYSTEM_PREFIX = f_saved
+            state.EMPTY_RETRIES = 1
+            got, body = nat(1, ["", "", GOOD], temperature=1.0)
+            chk(len(sent) == 3 and got == "" and bf.EMPTY_N.get("hard") and "tools" in sent[1] and "tools" not in sent[2] and bf.FINAL_STATS == {"hard": nst(1, 0, ["empty"])},
+                f"empty, retried (temperature 1), still empty: then re-asked as an empty final: {len(sent)} {bf.FINAL_STATS}")
+            bf.EMPTY_N.clear()
+            got, body = nat(1, ["", GOOD], temperature=0)
+            chk(len(sent) == 2 and got == "" and not bf.EMPTY_N and "tools" not in sent[1] and bf.FINAL_STATS == {"hard": nst(1, 0, ["empty"])},
+                f"empty at temperature 0: no retry, straight to the empty-final re-ask: {len(sent)} {bf.EMPTY_N} {bf.FINAL_STATS}")
+            state.EMPTY_RETRIES = 0
             state.EMPTY_RETRIES = 1
             got, body = nat(1, ["", "notes only", GOOD])
             chk(len(sent) == 3 and got == GOOD and bf.EMPTY_N.get("hard") and bf.FINAL_STATS == {"hard": nst(1, 0, ["no_json"])},
@@ -444,11 +491,64 @@ def selftest_final_reask():
                 == [("final_missed", "tool_call_text", None, True), ("final_reask", None, 1, True)]
                 and row.get("hard_natural_final_missed") == 1 and "hard_final_missed" not in row,
                 f"recorded natural re-ask: final_missed and final_reask events with natural: true: {row}")
+            # recorded empty final (#157): events with lenient_only, labels, every reply once, the test gets the empty reply,
+            # empty_retry_skipped at temperature 0, and a fork after the re-ask is refused (forkplay: any final_reask event)
+            import forkplay
+            def erec(name, rs, temp, retries):
+                state.REC = recorder.Recorder(os.path.join(d, "live", name + ".jsonl"))
+                recs.append(state.REC)
+                bf._hold_start(os.path.join(d, "live", name + ".hold"))
+                state.FINAL_REASK, state.EMPTY_RETRIES, t_saved, state.TEMPERATURE = 1, retries, state.TEMPERATURE, temp
+                del sent[:]
+                replies[:] = rs
+                bf.FINAL_REASK_N.clear()
+                bf.FINAL_STATS.clear()
+                row, status = {}, {}
+                def mod():
+                    a = bf.msg_of(bf.chat(nmsgs, 3000, tools=TOOLS))["content"]
+                    bf.chat(nmsgs + [{"role": "user", "content": "next level"}], 3000, tools=TOOLS)
+                    return {"hard_final": a}
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        bf.run_modules([("hard", mod)], row, status, {}, [])
+                finally:
+                    state.EMPTY_RETRIES, state.TEMPERATURE = 0, t_saved
+                with open(os.path.join(d, "live", name + ".jsonl"), encoding="utf-8") as f:
+                    return row, [json.loads(x) for x in f if x.strip()]
+            row, evs = erec("remp", ["", GOOD, GOOD], 0.0, 1)     # (the next request: an answer, no re-ask)
+            rq = [(e["id"], e["label"]) for e in evs if e["ev"] == "request"]
+            chk(row.get("hard_final") == "" and rq == [(1, "hard turn 1"), (2, "hard turn 1 final re-ask 1"), (3, "hard turn 3")]    # (a re-ask keeps its bump)
+                and [(e["id"], e["content"]) for e in evs if e["ev"] == "response"] == [(1, ""), (2, GOOD), (3, GOOD)] and not bf.FINAL_REASK_DONE
+                and row.get("hard_natural_final_missed_kinds") == ["empty"] and "hard_natural_final_unrecovered" not in row and row.get("hard_final_reasks") == 1,
+                f"recorded empty final at temperature 0: labels, one response each, the test got the empty reply: {rq} {row}")
+            chk([{k: v for k, v in e.items() if k not in ("t", "ts", "attempt")} for e in evs if e["ev"] in ("final_missed", "final_reask", "empty_retry_skipped", "empty_retry")]
+                == [{"ev": "empty_retry_skipped", "module": "hard", "why": "temperature 0"},
+                    {"ev": "final_missed", "module": "hard", "kind": "empty", "natural": True, "lenient_only": True},
+                    {"ev": "final_reask", "module": "hard", "n": 1, "natural": True, "lenient_only": True}],
+                f"recorded empty final: empty_retry_skipped, then final_missed and final_reask with lenient_only: {[e for e in evs if e['ev'] not in ('request', 'response')]}")
+            fk = []
+            for rid in (1, 3):
+                try:
+                    fk.append(forkplay.load(os.path.join(d, "live", "remp.jsonl"), rid).k)
+                except forkplay.ForkError as e:
+                    fk.append("a final re-ask (forced or natural) before this point" in str(e))
+            chk(fk == [1, True], f"fork: before the empty-final re-ask allowed, after it refused: {fk}")
+            row, evs = erec("rret", ["", "", GOOD, GOOD], 1.0, 1)
+            rq = [(e["id"], e["label"]) for e in evs if e["ev"] == "request"]
+            chk(row.get("hard_final") == "" and rq == [(1, "hard turn 1"), (2, "hard turn 1 empty retry 1"), (3, "hard turn 1 final re-ask 1"), (4, "hard turn 3")]
+                and [(e["id"], e["content"]) for e in evs if e["ev"] == "response"] == [(1, ""), (2, ""), (3, GOOD), (4, GOOD)]
+                and not bf.FINAL_REASK_DONE and not bf.EMPTY_REDIRECT and not any(e["ev"] == "empty_retry_skipped" for e in evs),
+                f"recorded empty final after a retry (temperature 1): labels, one response each: {rq}")
             bf.SIG["end"]["hard"] = 2
             with contextlib.redirect_stdout(io.StringIO()):
                 got, body = nat(2, [BAD, GOOD])
             bf.SIG["end"].clear()
             chk(len(sent) == 1 and got == BAD and not bf.FINAL_STATS, "a module ended by the user: no natural-final re-ask")
+            bf.SIG["end"]["scanplus"] = 2
+            with contextlib.redirect_stdout(io.StringIO()):
+                got, body = nat(2, ["", GOOD], mod="scanplus")
+            bf.SIG["end"].clear()
+            chk(len(sent) == 1 and got == "" and not bf.FINAL_STATS, "a module ended by the user: no empty-final re-ask")
         finally:
             state.REC, state.EMPTY_RETRIES = n_saved
             bf.SIG["end"].clear()
