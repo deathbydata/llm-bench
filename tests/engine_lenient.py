@@ -309,6 +309,11 @@ def selftest():
             and sb.get("scan_hidden_path_ok_lenient") is False, f"scan final with an unquoted string value recovered: {sb}")
         chk("lenient.repair.bare_literals", ln.loads('{"a": true, "b": null, "c": x"}') == {"a": True, "b": None, "c": "x"}
             and ln.loads('{"a": no closing quote}') is None, "bare-value quote leaves true/null alone; no closing quote: no parse")
+        sdup = ln.rescore(scan_rec("s_dup.jsonl", json.dumps(dict(sref, vulnerabilities=sref["vulnerabilities"] * 2))), dict(z, scan_found=99))
+        cdup = sast_cases.parse_findings(ln._code_answer('{"findings":[{"cwe":"CWE-79","line":7},{"cwe":"CWE-79","line":7}]}'))[0]
+        spm, spt = ln._sp_read(json.dumps({"findings": [{"class": "sqli", "port": 80, "path": "/a"}] * 2}))
+        chk("lenient.fix2.dedup.strict", sdup.get("scan_found_lenient") == 7 and len(cdup) == 1 and spm == "repair" and len(json.loads(spt)["findings"]) == 1,
+            f"a strict reading with repeats is deduplicated and scored, not copied from the row: scan {sdup}, code {cdup}, scanplus {spm} {spt}")
         sn = ln.rescore(scan_rec("s_hi.jsonl", "no answer"), dict(z, scan_found=4, scan_banner_ok=True))
         chk("lenient.scan.never_below", sn.get("scan_found_lenient") == 4 and sn.get("scan_banner_ok_lenient") is True
             and sn.get("scan_hidden_path_ok_lenient") is False, f"scan never below the strict row: {sn}")

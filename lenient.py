@@ -509,14 +509,15 @@ def _code_shaped(v):
 
 def _code_answer(ans, case=None):
     """The text scored for one code-review reply (sast, sqli, xss, reasonloop): the reply as given when parse_findings
-    reads a whole block (_reading), else the last findings block repaired by loads(), else its `{"cwe"` objects
+    reads the final block whole with no repeats (_reading), else that block repaired by loads(), else its `{"cwe"` objects
     salvaged (unescaped quotes, an unclosed string); findings with the same CODE_KEYS counted once.  case is not
     used: the reading never depends on the score."""
     mode, v = _reading(ans, sast_cases.parse_findings, lambda o: o[1], _CODE_SHAPE, _code_shaped,
                        lambda b: salvage_objects(b, "cwe", CODE_KEYS))
-    if mode == "strict":
-        return ans
-    return json.dumps({"findings": _dedup(v["findings"] if isinstance(v, dict) else v, CODE_KEYS)})
+    items = v.get("findings") if isinstance(v, dict) else v
+    if mode == "strict" and not (isinstance(items, list) and len(_dedup(items, CODE_KEYS)) < len(items)):
+        return ans      # read as strict, no repeats: the reply as given
+    return json.dumps({"findings": _dedup(items, CODE_KEYS)})
 
 
 _RETRY = re.compile(r" empty retry \d+$")      # engine/request.py _empty_retry: '<label> empty retry <n>'; a continuation after it is labelled '<label> continue <n>'
@@ -625,11 +626,13 @@ SP_KEYS = ("class", "port", "path")
 
 
 def _sp_read(text):
-    """(mode, text to score) of one scanplus final read faithfully (_reading); a repaired or salvaged findings list
+    """(mode, text to score) of one scanplus final read faithfully (_reading); its findings list (a strict one too)
     without repeats (same class, port and path)."""
     import scanplus_test as SP
     ok = lambda o: isinstance(o, dict) and isinstance(o.get("findings"), list)
     mode, v = _reading(text, SP.parse_answer, ok, _SP_SHAPE, ok, lambda b: _scanplus_salvage(b)["findings"])
+    if mode == "strict" and ok(v) and len(_dedup(v["findings"], SP_KEYS)) < len(v["findings"]):
+        mode = "repair"     # read as strict, with repeats: scored without them
     if mode == "repair":
         return mode, json.dumps(dict(v, findings=_dedup(v["findings"], SP_KEYS)))
     if mode == "salvage":
@@ -762,10 +765,12 @@ def _scan_lenient(reqs, resps, row):
 
     def read(text, ra):
         mode, v = _reading(text, _scan_strict, ok, _SCAN_SHAPE, ok)
+        if isinstance(v, dict) and isinstance(v.get("vulnerabilities"), list):
+            dd = _dedup(v["vulnerabilities"])
+            if mode == "repair" or len(dd) < len(v["vulnerabilities"]):     # read as strict, with repeats: scored without them
+                mode, v = "repair", dict(v, vulnerabilities=dd)
         if mode == "strict" and not ra and sf is not None:
             return srow
-        if mode == "repair" and isinstance(v.get("vulnerabilities"), list):
-            v = dict(v, vulnerabilities=_dedup(v["vulnerabilities"]))
         s = scan_test.score(json.dumps(v) if mode == "repair" else text, tools)
         return s["scan_found"], s["scan_banner_ok"], s["scan_hidden_path_ok"]
     text, ra = _choose(finals)
