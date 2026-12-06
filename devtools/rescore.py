@@ -75,7 +75,10 @@ def rescore_file(path, write=False, out=print, totals=None, **kw):
     stamp = (data.get("meta") or {}).get("stamp") or os.path.basename(path)[:-5]
     changed, dirty = 0, False
     totals = {} if totals is None else totals
-    for row in rows:
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out(f"{stamp} row {i}: skipped (not an object)")
+            continue
         new, why = new_fields(row, results_dir, **kw)
         if new is None:
             if row.get("live_file"):

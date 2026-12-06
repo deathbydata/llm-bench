@@ -642,6 +642,15 @@ def selftest():
             f.write("{not json")
         said3 = []
         chk("lenient.rescore_tool.exit", RS.main([bad_in, rp2], out=said3.append) != 0 and any("not read" in s for s in said3), f"an unreadable input file: non-zero exit: {said3}")
+        rp3 = os.path.join(d, "res", "20990101-000003.json")
+        with open(rp3, "w", encoding="utf-8") as f:
+            json.dump({"meta": {"stamp": "20990101-000003"}, "rows": [5, "x", None]}, f)
+        said4 = []
+        try:
+            rc4 = RS.main([rp3], out=said4.append)
+        except Exception as e:
+            rc4 = f"{type(e).__name__}: {e}"
+        chk("lenient.fix2.rescore_tool.non_dict", rc4 == 0 and sum("skipped (not an object)" in s for s in said4) == 3, f"a non-dict row is skipped and reported: {rc4} {said4}")
         # fix round (#160 check fault 1): lenient.apply changes no key but a lenient field, across modules
         is_len = lambda k: k in ("lenient_v", "lenient_error") or k.endswith(("_lenient", "_lenient_reask", "_lenient_error"))
 
