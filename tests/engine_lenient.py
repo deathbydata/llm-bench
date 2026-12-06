@@ -458,6 +458,11 @@ def selftest():
         rep = '{"findings":[' + '{"cwe":"CWE-79","line":7,"description":"echoes "q" back"},' * 30 + '{"cwe":"CWE-79","line":7,"desc'
         fr, _ok = sast_cases.parse_findings(ln._code_answer(rep, sc_["g01"]))
         chk("lenient.fix.dedup", len(fr) == 1 and fr[0]["cwe"] == 79 and fr[0]["line"] == 7, f"a runaway loop repeating one object counts once: {len(fr)}")
+        two = '{"findings":[{"cwe":"CWE-89","line":10,"source":"sort","description":"a "b""},{"cwe":"CWE-89","line":10,"source":"dir","description":"a "b""},' \
+              '{"cwe":"CWE-79","line":4,"type":"reflected","description":"c "d""},{"cwe":"CWE-79","line":4,"type":"stored","description":"c "d""}]}'
+        ft = sast_cases.parse_findings(ln._code_answer(two))[0]
+        chk("lenient.fix2.dedup.identity", [(f["source"], f["type"]) for f in ft] == [("sort", ""), ("dir", ""), ("", "reflected"), ("", "stored")],
+            f"same cwe and line, another source or type: both kept (the strict scorer's identity): {ft}")
         draft = 'Draft: {"findings":[{"cwe":"CWE-89","line":33,"description":"maybe "args" here"}]}\nOn reflection this is safe.\n{"findings": []}'
         fd, okd = sast_cases.parse_findings(ln._code_answer(draft, sc_["g01"]))
         chk("lenient.fix.draft", okd and fd == [], f"a retracted draft in prose before the final block is not credited: {fd}")

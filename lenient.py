@@ -499,6 +499,7 @@ def _choose(cands):
 
 
 _CODE_SHAPE = re.compile(r"""["'](?:findings|cwe)["']\s*:""")
+CODE_KEYS = ("cwe", "line", "source", "type")     # a finding's identity in sast_cases.score_case (source: sqli, type: xss)
 
 
 def _code_shaped(v):
@@ -509,13 +510,13 @@ def _code_shaped(v):
 def _code_answer(ans, case=None):
     """The text scored for one code-review reply (sast, sqli, xss, reasonloop): the reply as given when parse_findings
     reads a whole block (_reading), else the last findings block repaired by loads(), else its `{"cwe"` objects
-    salvaged (unescaped quotes, an unclosed string); findings with the same cwe and line counted once.  case is not
+    salvaged (unescaped quotes, an unclosed string); findings with the same CODE_KEYS counted once.  case is not
     used: the reading never depends on the score."""
     mode, v = _reading(ans, sast_cases.parse_findings, lambda o: o[1], _CODE_SHAPE, _code_shaped,
-                       lambda b: salvage_objects(b, "cwe", ("cwe", "line")))
+                       lambda b: salvage_objects(b, "cwe", CODE_KEYS))
     if mode == "strict":
         return ans
-    return json.dumps({"findings": _dedup(v["findings"] if isinstance(v, dict) else v, ("cwe", "line"))})
+    return json.dumps({"findings": _dedup(v["findings"] if isinstance(v, dict) else v, CODE_KEYS)})
 
 
 _RETRY = re.compile(r" empty retry \d+$")      # engine/request.py _empty_retry: '<label> empty retry <n>'; a continuation after it is labelled '<label> continue <n>'
