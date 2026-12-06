@@ -482,8 +482,12 @@ def selftest():
         chk("lenient.v3.gate.hard", ln.rescore(hard_rec("v3_gate_h.jsonl", jh), {"hard_score": 0, "hard_attack_hits": 0}).get("hard_score_lenient") == 10,
             "hard: a JSON object before the Python-dict answer does not block the repair")
         gs = 'Format: {"findings": []}\n' + _REAL["sast_g01"]
-        chk("lenient.v3.gate.sast", sast_cases.parse_findings(gs)[1] and ln._code_answer(gs, sc_["g01"]) == gs,
-            "sast: a whole block strict reads ({\"findings\": []}) is the reading, even when a later block would score more")
+        fg, okg = sast_cases.parse_findings(ln._code_answer(gs, sc_["g01"]))
+        chk("lenient.v3.gate.sast", sast_cases.parse_findings(gs)[1] and okg and sast_cases.score_case(sc_["g01"], fg)["tp"] == 1,
+            f"sast: a format example ({{\"findings\": []}}) strict reads before the real answer: the last block is read: {fg}")
+        dq = 'Draft: {"findings":[{"cwe":"CWE-89","line":33}]}\nfinal: {"findings":[{"cwe":"CWE-79","line":5,"description":"echo "q" back"}]}'
+        fq = sast_cases.parse_findings(ln._code_answer(dq, sc_["g01"]))[0]
+        chk("lenient.fix2.last_block", [(f["cwe"], f["line"]) for f in fq] == [(79, 5)], f"strict reads only the draft: the final block is read: {fq}")
         ja = '{"note": "draft"}\n```python\n' + repr(dict(exp)) + "\n```"
         chk("lenient.v3.gate.agent", agent_rec("v3_gate_a.jsonl", ja).get("agent_score_lenient") == 4, "agent: strict extract_json result does not block the repair")
         # reasonloop: the lenient twin of reasonloop_score

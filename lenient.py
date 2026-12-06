@@ -437,28 +437,27 @@ def _blocks(t):
 
 
 def _reading(t, parse, strict_ok, shape, shaped, salvage=None):
-    """How lenient reads one reply t, chosen by parse quality and never by score: ("strict", None) when the module's
-    strict parse (parse(t), with the answer structure: strict_ok) is a whole top-level block of t (a nested or partial
-    object, like a service's empty findings list, is not); else the LAST block holding answer keys (shape, a regex)
-    read whole: ("repair", obj) by loads() when obj has the answer structure (shaped), else ("salvage", objs) by
-    salvage(block text) when that finds any.  Nothing read: ("strict", None).  Earlier draft blocks never count."""
+    """How lenient reads one reply t, chosen by parse quality and never by score.  The reading is of the LAST top-level
+    block holding answer keys (shape, a regex), the final answer block: ("strict", obj) when the module's strict parse
+    (parse(t), with the answer structure: strict_ok) is that block whole (obj: the block as JSON); else that block read
+    whole: ("repair", obj) by loads() when obj has the answer structure (shaped), else ("salvage", objs) by
+    salvage(block text) when that finds any.  Nothing read: ("strict", None).  Earlier blocks (drafts, a format example)
+    never count, even when strict reads one."""
     t = t if isinstance(t, str) else ""
     if not t.strip() or len(t) > MAX_IN:
         return "strict", None
-    blocks = _blocks(t)
-    o = parse(t)
-    if strict_ok(o):
-        for s, e in blocks:
-            try:
-                json.loads(t[s:e])
-            except Exception:
-                continue
-            if parse(t[s:e]) == o:
-                return "strict", None
-    cand = [(s, e) for s, e in blocks if shape.search(t, s, e)]
+    cand = [(s, e) for s, e in _blocks(t) if shape.search(t, s, e)]
     if not cand:
         return "strict", None
     b = t[cand[-1][0]:cand[-1][1]]
+    o = parse(t)
+    if strict_ok(o):
+        try:
+            whole = json.loads(b)
+        except Exception:
+            whole = None
+        if whole is not None and parse(b) == o:
+            return "strict", whole
     v = loads(b)
     if shaped(v):
         return "repair", v
