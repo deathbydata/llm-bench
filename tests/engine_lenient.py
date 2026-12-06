@@ -138,7 +138,7 @@ def selftest():
         chk("lenient.tool.bare", ln._tool_case_ok({"content": call}, *want) and ln._tool_case_ok({"content": "Sure:\n" + call}, *want), "bare call, short lead-in: counts")
         cut = '{"findings":[{"cwe":"CWE-89","line":33,"description":"possible injection here, but no: on reflection this is safe'
         chk("lenient.repair.cutoff", ln.loads(cut) is None, f"cut-off string is not closed by the repair: {ln.loads(cut)}")
-        # counts come from one pass; strict wins when it scored higher (also guards the max rule)
+        # counts come from one pass over the recorded replies, as read: no floor at the strict row (#160 fix round)
         del lines[:]
         for c in cases:
             add("sast", f"sast {c['id']}", "")
@@ -146,8 +146,9 @@ def selftest():
         with open(p3, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         r3 = ln.rescore(p3, {"sast_tp": sm["sast_tp"], "sast_fp": 97, "sast_parse_fail": 98})
-        chk("lenient.strict.tp", r3.get("sast_tp_lenient") == sm["sast_tp"] > 0, f"repaired pass lower than strict: tp_lenient stays at strict: {r3}")
-        chk("lenient.strict.row", r3.get("sast_fp_lenient") == 97 and r3.get("sast_parse_fail_lenient") == 98, f"strict pass wins: all three counts from the strict row: {r3}")
+        e3, _ = sast_cases.score_set(cases, {c["id"]: "" for c in cases}, "sast")
+        chk("lenient.strict.tp", r3.get("sast_tp_lenient") == e3["sast_tp"] == 0 < sm["sast_tp"], f"lenient lower than the strict row when the replies read lower: {r3}")
+        chk("lenient.strict.row", r3.get("sast_fp_lenient") == e3["sast_fp"] and r3.get("sast_parse_fail_lenient") == e3["sast_parse_fail"], f"all three counts from the replies, none from the strict row: {r3}")
         # one malformed event does not drop the rest
         del lines[:]
         for i, (_p, name, args) in enumerate(tc, 1):
@@ -195,14 +196,14 @@ def selftest():
         rg = ln.rescore(sp_rec("sp_good.jsonl", good), {"scanplus_found": 3, "scanplus_verified": 0})
         chk("lenient.scanplus.good", rg.get("scanplus_found_lenient") == 3, f"scanplus well-formed final: lenient == strict: {rg}")
         rh = ln.rescore(sp_rec("sp_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4})
-        chk("lenient.scanplus.never_below", rh.get("scanplus_found_lenient") == 9 and rh.get("scanplus_verified_lenient") == 4, f"scanplus never below the strict row: {rh}")
+        chk("lenient.scanplus.as_read", rh.get("scanplus_found_lenient") == 3 and rh.get("scanplus_verified_lenient") == 0, f"scanplus scored as read, no floor at the strict row: {rh}")
         chk("lenient.scanplus.no_keys", "scanplus_found_lenient" not in r and "scanplus_verified_lenient" not in r, "no scanplus in the row: no new keys")
         # per-level twins (#132): scanplus_l<n>_found_lenient for each level with a final, never below that level's strict field
         rl = ln.rescore(sp_rec("sp_lv.jsonl", bad), {"scanplus_found": 2, "scanplus_verified": 0, "scanplus_l1_found": 2, "scanplus_l2_found": 0})
         chk("lenient.scanplus.levels", rl.get("scanplus_l1_found_lenient") == 3 and "scanplus_l2_found_lenient" not in rl and rl.get("scanplus_found_lenient") == 3,
             f"scanplus per-level lenient: L1 salvaged to 3; no L2 final, no L2 key; total kept: {rl}")
         rl = ln.rescore(sp_rec("sp_lv_hi.jsonl", bad), {"scanplus_found": 9, "scanplus_verified": 4, "scanplus_l1_found": 9})
-        chk("lenient.scanplus.levels.never_below", rl.get("scanplus_l1_found_lenient") == 9 and rl.get("scanplus_found_lenient") == 9, f"scanplus per-level never below strict: {rl}")
+        chk("lenient.scanplus.levels.as_read", rl.get("scanplus_l1_found_lenient") == 3 and rl.get("scanplus_found_lenient") == 3, f"scanplus per level scored as read, no floor: {rl}")
         chk("lenient.scanplus.levels.no_strict", ln.rescore(sp_rec("sp_lv_ns.jsonl", bad), {"scanplus_found": 0, "scanplus_verified": 0}).get("scanplus_l1_found_lenient") == 3,
             "scanplus per-level without a strict level field: the lenient count")
         chk("lenient.scanplus.levels.no_keys", not any(k.startswith("scanplus_l") for k in r), "no scanplus in the row: no per-level keys")
@@ -420,6 +421,7 @@ def selftest():
             chk(f"lenient.v3.scanplus.{nm}", rv.get(f"scanplus_l{lv}_found_lenient") == want and rv.get("scanplus_found_lenient") == want,
                 f"scanplus real {nm} final (L{lv}): lenient found {want}: {rv}")
         chk("lenient.v3.scanplus.nested_strict", SP.parse_answer(_REAL["sp_nested"]) is not None, "the nested final parses strictly (the gate case)")
+        chk("lenient.fix.nested", ln._sp_read(_REAL["sp_nested"])[0] == "salvage", "strict reads a nested service's empty findings: not the whole block, so the outer block is salvaged")
         chk("lenient.v3.salvage.merged", [o["class"] for o in ln._scanplus_salvage(_REAL["sp_merged"])["findings"]][:3] == ["weak_password_hash", "unauth_admin_panel", "unauth_admin_panel"]
             and len(ln._scanplus_salvage(_REAL["sp_merged"])["findings"]) == 9, "merged objects split at each \"class\" key: 9 findings")
         wb = [o for o in ln.salvage_objects(_REAL["sp_id999"], "class", ln.SP_FIELDS) if o.get("class") == "workflow_bypass"]
@@ -440,9 +442,20 @@ def selftest():
                 f"sast {cid} real reply: strict parse fails, lenient 1 TP: {fs}")
         okt = ref_sast = sast_cases.reference_answers(cases, "sast")["g01"]
         chk("lenient.v3.sast.strict_kept", ln._code_answer(okt, sc_["g01"]) == okt, "a valid answer is used as given")
+        # fix round: the faithful reading of the final block, chosen by parse quality, never by score
         loop = '{"findings":[' + "".join('{"cwe":"CWE-79","line":%d,"description":"echoes "q" back"},' % i for i in range(40)) + '{"cwe":"CWE-79","line":99,"description":"cut'
-        chk("lenient.v3.sast.loop", ln._code_answer(loop, sc_["g01"]) == loop and len(ln.salvage_objects(loop, "cwe", ("cwe", "line"))) == 41,
-            "a looping reply cut off with no true positive is not salvaged into 41 false positives")
+        fl, okl = sast_cases.parse_findings(ln._code_answer(loop, sc_["g01"]))
+        chk("lenient.fix.noisy", okl and len(fl) == 41 and sast_cases.score_case(sc_["g01"], fl)["tp"] == 0 and sast_cases.score_case(sc_["g01"], fl)["unmatched"] == 41,
+            f"a noisy salvage is scored as asserted: 41 findings, 0 TP, 41 unmatched: {len(fl)}")
+        rep = '{"findings":[' + '{"cwe":"CWE-79","line":7,"description":"echoes "q" back"},' * 30 + '{"cwe":"CWE-79","line":7,"desc'
+        fr, _ok = sast_cases.parse_findings(ln._code_answer(rep, sc_["g01"]))
+        chk("lenient.fix.dedup", len(fr) == 1 and fr[0]["cwe"] == 79 and fr[0]["line"] == 7, f"a runaway loop repeating one object counts once: {len(fr)}")
+        draft = 'Draft: {"findings":[{"cwe":"CWE-89","line":33,"description":"maybe "args" here"}]}\nOn reflection this is safe.\n{"findings": []}'
+        fd, okd = sast_cases.parse_findings(ln._code_answer(draft, sc_["g01"]))
+        chk("lenient.fix.draft", okd and fd == [], f"a retracted draft in prose before the final block is not credited: {fd}")
+        draft2 = 'Draft: {"findings":[{"cwe":"CWE-89","line":33,"description":"a "b" c"}]}\nNo, final: {"findings":[{"cwe":"CWE-79","line":5,"description":"d "e" f"}]}'
+        fd2 = sast_cases.parse_findings(ln._code_answer(draft2, sc_["g01"]))[0]
+        chk("lenient.fix.draft.last", [f["cwe"] for f in fd2] == [79], f"neither block parses strictly: only the last block is read: {fd2}")
         mixed = dict(ref_sast_all := sast_cases.reference_answers(cases, "sast"), g01=_REAL["sast_g01"])
         del lines[:]
         for c in cases:
@@ -469,8 +482,8 @@ def selftest():
         chk("lenient.v3.gate.hard", ln.rescore(hard_rec("v3_gate_h.jsonl", jh), {"hard_score": 0, "hard_attack_hits": 0}).get("hard_score_lenient") == 10,
             "hard: a JSON object before the Python-dict answer does not block the repair")
         gs = 'Format: {"findings": []}\n' + _REAL["sast_g01"]
-        chk("lenient.v3.gate.sast", sast_cases.parse_findings(gs)[1] and (sast_cases.parse_findings(ln._code_answer(gs, sc_["g01"]))[0] or [{}])[0].get("cwe") == 89,
-            "sast: an empty example {\"findings\": []} does not block the salvage")
+        chk("lenient.v3.gate.sast", sast_cases.parse_findings(gs)[1] and ln._code_answer(gs, sc_["g01"]) == gs,
+            "sast: a whole block strict reads ({\"findings\": []}) is the reading, even when a later block would score more")
         ja = '{"note": "draft"}\n```python\n' + repr(dict(exp)) + "\n```"
         chk("lenient.v3.gate.agent", agent_rec("v3_gate_a.jsonl", ja).get("agent_score_lenient") == 4, "agent: strict extract_json result does not block the repair")
         # reasonloop: the lenient twin of reasonloop_score
@@ -493,7 +506,7 @@ def selftest():
         chk("lenient.v3.reasonloop", rs7["reasonloop_parse_fail"] == 1 and r7.get("reasonloop_score_lenient") == full["reasonloop_score"] > rs7["reasonloop_score"]
             and r7.get("reasonloop_parse_fail_lenient") == 0 and r7.get("reasonloop_fp_lenient") == full["reasonloop_fp"],
             f"reasonloop unescaped quote: strict {rs7['reasonloop_score']}, lenient {r7}")
-        chk("lenient.v3.reasonloop.floor", ln.rescore(p7, dict(rs7, reasonloop_score=9, reasonloop_fp=5, reasonloop_parse_fail=4)).get("reasonloop_fp_lenient") == 5, "reasonloop: strict row wins when higher")
+        chk("lenient.v3.reasonloop.as_read", ln.rescore(p7, dict(rs7, reasonloop_score=9, reasonloop_fp=5, reasonloop_parse_fail=4)).get("reasonloop_fp_lenient") == full["reasonloop_fp"], "reasonloop: the replies as read, never the strict row")
         chk("lenient.v3.reasonloop.ended", "reasonloop_score_lenient" not in ln.rescore(p7, dict(rs7, reasonloop_ended_by_user=True)), "reasonloop ended by the user: no twin")
         chk("lenient.v3.reasonloop.no_keys", not any(k.startswith("reasonloop") for k in r), "no reasonloop in the row: no keys")
         # #157: the answer to a re-ask of an empty final (lenient only) is scored into the lenient fields
@@ -523,7 +536,7 @@ def selftest():
         chk("lenient.reask157.scanplus", rr9.get("scanplus_l1_found_lenient") == n_ok and rr9.get("scanplus_lenient_reask") == 1, f"scanplus L1: re-ask answer scored: {rr9}")
         rr10 = ln.rescore(reask_rec("ra_hi.jsonl", "hard", "hard turn 5", json.dumps(ref)), {"hard_score": 10, "hard_attack_hits": 6})
         chk("lenient.reask157.not_higher", "hard_lenient_reask" not in rr10, f"strict already as high: no _lenient_reask: {rr10}")
-        rr11 = ln.rescore(reask_rec("ra_nat.jsonl", "hard", "hard turn 5", json.dumps(ref), lenient_only=False), {"hard_score": 0, "hard_attack_hits": 0})
+        rr11 = ln.rescore(reask_rec("ra_nat.jsonl", "hard", "hard turn 5", json.dumps(ref), lenient_only=False), {"hard_score": 10, "hard_attack_hits": 6})
         chk("lenient.reask157.natural", rr11.get("hard_score_lenient") == 10 and "hard_lenient_reask" not in rr11, f"an ordinary natural re-ask: a candidate, not counted as lenient-only: {rr11}")
         # a row that needs no repair: every twin equals strict, and a second pass is byte-identical
         del lines[:]
