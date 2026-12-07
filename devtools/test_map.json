@@ -60,6 +60,7 @@
     {"match": "recorder.py", "tests": ["recorder", "bench"]},
     {"match": "scores.py", "tests": ["scores", "dashboard"]},
     {"match": "lenient.py", "tests": ["engine-lenient", "bench"]},
+    {"match": "devtools/rescore.py", "tests": ["engine-lenient"]},
     {"match": "forkplay.py", "tests": ["engine-forkplay", "bench"]},
     {"match": "scoring.json", "tests": ["scores", "dashboard"]},
     {"match": "dashboard.py", "tests": ["dashboard", "ui-render"]},
