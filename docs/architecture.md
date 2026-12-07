@@ -13,19 +13,19 @@ About 57,500 lines in 120 tracked `.py`, `.js`, `.css` and `.html` files, measur
 
 | File | Lines | What is in it |
 |---|---|---|
-| `dashboard.py` | 8,060 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
-| `bench_fit.py` | 110 | entry script only; the code is in `engine/` |
+| `dashboard.py` | 8,070 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
+| `bench_fit.py` | 120 | entry script only; the code is in `engine/` |
 | `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,370 / 760 / 810 / 680 / 280 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
 | `tests/*.py` | about 12,030 | 24 self-test files, one per engine area |
 | `runqueue.py` | 1,990 | the run queue, self-tests included (`def selftest` at line 1071) |
-| `scenario_hard.py`, `scanplus_test.py`, `scanplus_target.py`, `sast_data_*.py`, `sast_cases.py`, `scan_test.py`, `scan_target.py`, `juiceshop_test.py`, `reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |
+| `modules/scenario_hard.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/sast_data_*.py`, `modules/sast_cases.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/juiceshop_test.py`, `modules/reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |
 | `dashboard/app.js` and 22 pages | about 5,850 | about 527,000 characters: few lines, long ones |
 
 The engine split moved the code and the self-tests of `bench_fit.py` into `engine/` and `tests/`. `dashboard.py` is still the one big file, and about half of it is self-tests.
 
 ### How the two sides talk today
 
-**Process.** The dashboard starts `bench_fit.py` or `tune.py` as a child process, one at a time, and passes context in `LLMBENCH_*` environment variables. It stops a child with CTRL_BREAK, then a tree kill after 15 seconds.
+**Process.** The dashboard starts `bench_fit.py` or `scripts/tune.py` as a child process, one at a time, and passes context in `LLMBENCH_*` environment variables. It stops a child with CTRL_BREAK, then a tree kill after 15 seconds.
 
 **Files.** Everything else goes through files under `results/`:
 
@@ -33,22 +33,22 @@ The engine split moved the code and the self-tests of `bench_fit.py` into `engin
 |---|---|---|
 | `<stamp>.json`, `<stamp>.md` (result rows) | engine; **also the dashboard** when a run is deleted or restored | dashboard, engine |
 | `calls.jsonl` (`call_start`, `call_end`) | engine; **also the dashboard** as a fallback `call_end` | dashboard |
-| `live/<id>.jsonl` (recording events) | engine (`recorder.py`) | dashboard, `forkplay.py`, `lenient.py` |
+| `live/<id>.jsonl` (recording events) | engine (`recorder.py`) | dashboard, `scripts/forkplay.py`, `lenient.py` |
 | `live/<id>.hold`, `.endtest`, `.kill` (signals) | dashboard | engine |
 | `forks/<id>.txt` (edited system prompt) | dashboard | engine |
-| `tune/<id>.jsonl` | engine (`tune.py`) | dashboard |
+| `tune/<id>.jsonl` | engine (`scripts/tune.py`) | dashboard |
 | `trash/` | dashboard | dashboard |
 
-Outside `results/`: `models.json` (engine reads; dashboard and `rescan.py` write), `.run-queue.json` (queue only), `scoring.json` (scores only), `.dashboard-auth.json` (dashboard only).
+Outside `results/`: `models.json` (engine reads; dashboard and `scripts/rescan.py` write), `.run-queue.json` (queue only), `scoring.json` (scores only), `.dashboard-auth.json` (dashboard only).
 
 **Imports.** This is where the boundary leaks. `dashboard.py` imports `bench_fit` inside functions for argument parsing, entry validation, the module list and `report_md`. That import pulls the test content, the terminal view and the scan modules into the web process. The dashboard also starts a child Python just to read fresh fingerprints and prompts, and reloads `sast_cases` to rebuild prompts for the Live monitor.
 
 ### What makes it hard to change
 
 - **Duplicated facts.** The allowed flags, the module list and order, the one-shot modules, the run file suffixes, port 8090, the free-RAM probe and the model entry keys each exist in two or three places. A new flag or module is several edits in files owned by different sessions.
-- **Engine state in module globals.** About 25 globals in `bench_fit.py` are set per model or per run. `tune.py` imports `bench_fit` and reassigns them. Code that moves to another file loses sight of them unless the state moves first.
+- **Engine state in module globals.** About 25 globals in `bench_fit.py` are set per model or per run. `scripts/tune.py` imports `bench_fit` and reassigns them. Code that moves to another file loses sight of them unless the state moves first.
 - **Two writers for one file.** The dashboard rewrites result files and appends to `calls.jsonl`, in the engine's format.
-- **A cycle.** `tune.py` imports `bench_fit`, and `bench_fit` imports `tune`. When `bench_fit.py` runs as a script, that loads the module twice.
+- **A cycle.** `scripts/tune.py` imports `bench_fit`, and `bench_fit` imports `tune`. When `bench_fit.py` runs as a script, that loads the module twice.
 - **Tests inside the code.** `dashboard.py --selftest` takes about 150 seconds and runs everything, for any change.
 - **Fingerprints.** See the next section. They are the one constraint that cannot be negotiated.
 
@@ -152,7 +152,7 @@ What the web side asks the engine for at run time comes from a command, not an i
 
 ### Inside the engine
 
-- **State.** The module globals become fields of one `state` object that every engine module imports. `tune.py` sets fields on it and no longer reaches into `bench_fit`. This is the first engine move, because every later one depends on it.
+- **State.** The module globals become fields of one `state` object that every engine module imports. `scripts/tune.py` sets fields on it and no longer reaches into `bench_fit`. This is the first engine move, because every later one depends on it.
 - **The frozen core.** `chat`, the test drivers and their listed helpers stay together in `core.py`. They are moved once, as a block, and afterwards changed only by a deliberate `[scores change]`.
 - **Hooks around the request.** Hold, end test, fork replay and the final re-ask are inline branches in `http()` and the run loop today. They become an ordered chain of hooks around the request (before send, after response, on end of test). A new request-layer feature is then a new file, and by construction it cannot touch a fingerprint.
 - **Test modules as plug-ins.** Each test module is one folder under `engine/modules/` that declares its name, label, driver, content files, row fields and settings. The registry builds the module list, the fingerprint inputs and the contract's module table from those declarations. Adding a test is adding a folder.
