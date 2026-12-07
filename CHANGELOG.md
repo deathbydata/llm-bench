@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Provider refusals: a reply with `finish_reason` `content_filter` or `refusal` is recorded as a `refused` problem (not `empty`), is never sent again as an empty retry or empty-final re-ask, and counts in the row field `<module>_refused`, shown as the warn run badge `refused N`; scores do not change (#144).
 ## 0.7.0 - 2026-12-07
 
 ### Added

@@ -355,3 +355,9 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,lenient-156,160-fix-2,core,opus,130476,73,ok,fix round 2: last answer block; over budget (7 items + dry run)
 2026-12-07,lenient-156,160-check-3,check,opus,92826,26,ok,re-check: go
 2026-12-07,release-070,release-070-notes,docs,opus,77047,9,ok,"PR #163, concise 0.7.0 changelog"
+2026-12-07,r2,R2-refused,build,opus,106236,47,ok,"refusals recorded as refused, not retried (#144)"
+2026-12-07,r2,R2-check,check,opus,91423,25,ok,"full check, GO; reverted shared files in-check"
+2026-12-07,r2,R2-rebase,build,opus,77508,22,ok,merged develop: request.py conflict; refusal excluded from _empty_final
+2026-12-07,r2,R2-check2,check,opus,32420,5,ok,"merge-resolution check, GO"
+2026-12-07,lb1,LB1-lenient-backfill,build,sonnet,76974,17,failed,PR #150 closed: superseded by devtools/rescore.py (17a394b)
+2026-12-07,lb1,LB1-check,check,sonnet,37395,10,ok,"diff read, GO with nits; PR then closed as superseded"
