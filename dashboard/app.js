@@ -444,7 +444,7 @@
       h('div', { class: 'label' }, 'about'),
       h('h2', { class: 'aboutname' }, a.name || 'llm-bench', a.version ? ' v' + a.version : ''),
       h('div', { class: 'aboutmeta' }, 'commit ' + (a.commit || 'unknown') + ' on ' + (a.branch || 'unknown')),
-      h('p', {}, 'Local benchmark harness for GGUF models on llama.cpp, with a dashboard for running, comparing and inspecting results.'),
+      h('p', {}, 'Security capability testing harness for language models (local GGUF models on llama.cpp and hosted API endpoints), with a dashboard for running, comparing and inspecting results.'),
       h('div', { class: 'aboutbtns' },
         h('button', { class: 'navitem', type: 'button', on: { click: () => { dlg.close(); go('changelog'); } } }, 'View changelog'),
         h('button', { class: 'navitem', type: 'button', on: { click: () => dlg.close() } }, 'Close')));
