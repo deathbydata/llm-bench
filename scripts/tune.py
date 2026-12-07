@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """tune.py - a series of short trials to find the best request settings for ONE model.
 
-    python tune.py --model NAME --ctx N [--config PATH] [--params temperature,top_p,repeat_penalty,prefix,reasoning] [--seeds 3]
-    python tune.py --selftest            (offline: stubbed server and test functions)
+    python scripts/tune.py --model NAME --ctx N [--config PATH] [--params temperature,top_p,repeat_penalty,prefix,reasoning] [--seeds 3]
+    python scripts/tune.py --selftest            (offline: stubbed server and test functions)
     run-bench.cmd --tune --model NAME --ctx N ...      (same thing through bench_fit.py)
 
 Tunes temperature, top_p, repeat_penalty, system prefix on/off and the reasoning budget.  Speed parameters (batch

@@ -15,6 +15,7 @@ Between everything that imports a test module or launches a hand-run script: the
 3. **Never edit a `modules/` file outside a test-version day** (AGENTS.md rule 5.1). The path is not part of the hash: `FP_FILES` holds bare names, read from `engine/fingerprints.py` `FP_DIR`.
 4. **An entry point that imports a moved module by name imports `repo_paths` first.** Today: `bench_fit.py`, `engine/__init__.py`, `dashboard.py`, `scores.py`, `lenient.py`, `viz.py`, `tests/_engine.py`. A script in `scripts/` puts the root on `sys.path` itself, then imports `repo_paths`.
 5. The `tests/engine_selection.py` self-test fails when an `FP_FILES` entry is missing from `modules/` or a fingerprinted file name exists at the root.
+6. **Do not run a `modules/` file directly.** Run its self-test through `bench_fit.py` (`--selftest-reasonloop`, `--selftest-scoring` and the others). A direct run sees `modules/` as its own folder: `reasonloop_test.py` cannot import `recorder`, and the direct `--selftest` of `scan_test.py` and `scanplus_test.py` looks for `tools/nuclei.exe` and `models.json` there. These lines cannot be fixed before a test-version day (rule 3).
 
 ## Where a new file goes
 

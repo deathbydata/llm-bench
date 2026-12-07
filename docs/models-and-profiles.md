@@ -100,9 +100,9 @@ CONTROL > Config editor edits the models configuration from the browser, so you 
 - A stale-file check stops a save when the config changed on disk since the page loaded.
 - Every save makes an automatic backup under `models.backups/`; the newest 50 are kept. Pick a backup and press Restore to bring it back.
 
-## Tune a model (`tune.py`, dashboard CONTROL > Tune)
+## Tune a model (`scripts/tune.py`, dashboard CONTROL > Tune)
 ```
-run-bench.cmd --tune --model qwen36 --ctx 32768             (same as: python tune.py --model ... --ctx ...)
+run-bench.cmd --tune --model qwen36 --ctx 32768             (same as: python scripts/tune.py --model ... --ctx ...)
 run-bench.cmd --tune --model qwen36 --ctx 32768 --params temperature,top_p --seeds 3
 ```
 

@@ -3,7 +3,7 @@
 Pure function, no model, no network.  Anything it does not understand is returned in "ignored", never guessed.
     translate(text, models, tests, aliases) -> {"args", "command", "understood", "ignored", "notes"}
 `models` = the config's model entries (dict name -> entry, or list of entries with "name"); `tests` = module
-names; `aliases` = {alias: [modules]}.  `python nl2cmd.py --selftest` runs the phrase table.
+names; `aliases` = {alias: [modules]}.  `python scripts/nl2cmd.py --selftest` runs the phrase table.
 """
 import re, shlex, sys
 
