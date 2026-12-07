@@ -42,9 +42,9 @@ Read these by line range only. Find the range with `grep -n`.
 | File | Lines |
 |---|---|
 | `dashboard.py` | 8,060 (section ranges in `docs/code-map.md`) |
-| `engine/request.py` | 2,260 |
+| `engine/request.py` | 2,350 |
 | `runqueue.py` | 1,990 |
-| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 800 / 670 |
+| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 810 / 680 |
 | `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,570 / 820 / 720 |
 | `scanplus_test.py`, `scanplus_target.py` | 1,310 / 780 |
 | `scenario_hard.py` | 1,170 |
@@ -55,7 +55,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `tune.py` | 450 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 800 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
-| `tests/engine_suites.py` | 710 |
+| `tests/engine_suites.py` | 760 |
 | `tests/engine_final_reask.py` | 610 |
 | `lenient.py` | 870 |
 | `tests/engine_lenient.py` | 690 |
