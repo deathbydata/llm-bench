@@ -103,6 +103,9 @@ def selftest_rerun():
         chk(not any("viz" in f for fl in bf.FP_FILES.values() for f in fl) and
             not any(getattr(o, "__module__", "") == "viz" for m in mods for o in bf._fp_objects(m)),
             "viz.py must not be a fingerprint input")
+        fpf = sorted({f for fl in bf.FP_FILES.values() for f in fl})     # docs/contracts/repo-layout.md
+        chk(all(os.path.isfile(os.path.join(bf.HERE, "modules", f)) for f in fpf) and not any(os.path.exists(os.path.join(bf.HERE, f)) for f in fpf),
+            f"every FP_FILES file is under modules/ and none is at the repo root ({[f for f in fpf if os.path.exists(os.path.join(bf.HERE, f))]})")
         # a second bind raises and leaves the one home's values as they are
         saved = state.snapshot()
         msg = ""

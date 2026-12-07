@@ -27,6 +27,7 @@ always reported with its coverage.  Weights and the module-to-domain map come fr
 built-in DEFAULT is used when the file is missing or wrong).  Speed never enters a score.  Standard library only.
 """
 import json, os, re
+import repo_paths     # modules/ on sys.path, for the lazy test-module imports (docs/contracts/repo-layout.md)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCORING_FILE = os.path.join(HERE, "scoring.json")

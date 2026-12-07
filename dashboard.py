@@ -12,6 +12,7 @@ import argparse, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
 import modules_store             # uploaded test modules (GET /api/modules, POST /api/control/modules/<op>); stdlib only, not imported into the harness
+import repo_paths                # modules/ and scripts/ on sys.path, for the flat imports below (docs/contracts/repo-layout.md)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, "dashboard")
@@ -126,7 +127,7 @@ RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts o
 ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")      # each case is a fresh conversation
 # what DEFS_SCRIPT reads: bench_fit only re-exports; the prompts, tool cases and test code are in engine/core.py, module_fp in
 # engine/fingerprints.py (chat's _profiled wrapper in engine/request.py is not hashed: getsource follows __wrapped__)
-DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "sast_cases.py", "sast_data_general.py", "sast_data_sqli.py", "sast_data_xss.py")
+DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "modules/sast_cases.py", "modules/sast_data_general.py", "modules/sast_data_sqli.py", "modules/sast_data_xss.py")
 DEFS_SCRIPT = (
     "import json, sys\n"
     "import bench_fit as b, sast_cases as s\n"
@@ -3077,7 +3078,7 @@ class Control:
         return cid
 
     def build_tune_cmd(self, args):
-        return [sys.executable, os.path.join(HERE, "tune.py"), *args]
+        return [sys.executable, os.path.join(HERE, "scripts", "tune.py"), *args]
 
     def tune(self, body):
         """Start tune.py for one model through the same process slot as launch (so Stop, the 409s and the console

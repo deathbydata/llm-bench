@@ -421,7 +421,7 @@ def selftest():
     names, notes = select(["dashboard/pages/runs.js"], cmap)
     check("** nested", names == ["ui-render", "syntax"] and not notes)
     check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-render", "ui-columns", "syntax"])
-    check("sast_data glob", select(["sast_data_xss.py"], cmap)[0] == ["bench-sast"])
+    check("sast_data glob", select(["modules/sast_data_xss.py"], cmap)[0] == ["bench-sast"])
     names, _ = select(["recorder.py", "bench_fit.py", "scores.py"], cmap)
     check("dedupe + map order", names == ["bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"] or
           names == [n for n in cmap["tests"] if n in {"bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"}])
@@ -432,9 +432,9 @@ def selftest():
     check("no mapped msg", notes == ["no mapped tests: unknown.xyz"] and names == [])
     names, notes = select(["models.example.json", "run-all.cmd"], cmap)
     check("wide msg", names == [] and notes[0].startswith("wide change: models.example.json (run the full set"))
-    names, _ = select(["scanplus_test.py"], cmap)
+    names, _ = select(["modules/scanplus_test.py"], cmap)
     check("never_auto listed", names == ["scanplus"] and "scanplus" in cmap["never_auto"])
-    names, _ = select(["scan_test.py"], cmap)       # its scoring self-test runs in bench; it is fingerprinted
+    names, _ = select(["modules/scan_test.py"], cmap)       # its scoring self-test runs in bench; it is fingerprinted
     check("scan_test auto tests", {"bench", "fpdump", "checkdump"} <= set(names))
     check("syntax argv", test_argv("syntax", cmap, ["a.js", "b.py"])[-1] == "a.js")
     tdir = os.path.join(ROOT, "tests")

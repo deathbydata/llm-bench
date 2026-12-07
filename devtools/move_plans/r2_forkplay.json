@@ -1,5 +1,5 @@
 {
- "source": "forkplay.py",
+ "source": "scripts/forkplay.py",
  "module": "forkplay",
  "alias": "fp",
  "prelude": [

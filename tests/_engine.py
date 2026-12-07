@@ -26,6 +26,7 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+import repo_paths     # modules/ and scripts/ on sys.path (docs/contracts/repo-layout.md)
 
 
 def _count_rule():

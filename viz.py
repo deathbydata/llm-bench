@@ -20,6 +20,7 @@ import json, os, re, shutil, sys, time
 from datetime import datetime
 
 import recorder
+import repo_paths     # modules/ on sys.path (docs/contracts/repo-layout.md)
 import sast_cases as S
 import scenario_hard as H
 

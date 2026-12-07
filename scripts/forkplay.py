@@ -12,6 +12,10 @@ retry's reply (then joined with its continuation pieces), never retried again.
 """
 import copy, hashlib, json, os, re, sys
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # scripts/ -> the repo root
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import repo_paths     # modules/ and scripts/ on sys.path (docs/contracts/repo-layout.md)
 import recorder
 from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT
 
@@ -483,7 +487,7 @@ def prepare(a, results, defaults=None):
 def selftest():
     """Run the self-tests in tests/engine_forkplay.py (imported here, so the script does not load them otherwise)."""
     import os, sys
-    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests")     # scripts/ -> the root
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
     from engine_forkplay import selftest as _t
