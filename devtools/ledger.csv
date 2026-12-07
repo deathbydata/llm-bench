@@ -372,3 +372,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-08,r3,R3-repo-layout,core,opus,152088,68,ok,modules/ + scripts/ move; fingerprints unchanged (#173)
 2026-12-08,r3,R3-check,check,opus,108249,44,ok,"full check, GO; 2 should-fix documented in the contract, 1 nit fixed by the merger"
 2026-12-08,r3,release-070-changelog-check,check,sonnet,18749,3,ok,"diff read of #174, GO, 2 nits left"
+2026-12-08,p5,P5-scanplus-long-pack,build,sonnet,69920,13,ok,agentic:3b = 3a + scanplus_turns 200 (#176)
+2026-12-08,p5,P5-check,check,sonnet,38845,12,ok,"diff read, GO; scanplus _compact gap at 200 turns noted"

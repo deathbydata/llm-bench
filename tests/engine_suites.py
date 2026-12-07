@@ -710,13 +710,17 @@ def selftest_suites_cutoff_guard():
         chk("suites.cutoff.3a", s3a.settings.get("cutoff_guard") is True and s3a.text == s3.text and s3a.base == "agentic:3"
             and "{half}" not in repr(s3a.text) and "{half}" in repr(s32.text) and "cutoff_guard" not in s3.settings,
             f"agentic:3a = 3's texts (no checkpoint) + cutoff_guard true; 3.1a keeps the checkpoint: {s3a.settings}")
+        s3b = suites.load("agentic:3b")
+        chk("suites.cutoff.3b", s3b.settings.get("scanplus_turns") == 200 and s3b.settings.get("cutoff_guard") is True and s3b.base == "agentic:3a"
+            and s3b.text == s3a.text and {k: v for k, v in s3b.settings.items() if k != "scanplus_turns"} == s3a.settings and s3b.guard == s3a.guard,
+            f"agentic:3b = 3a + scanplus_turns 200, guard on, other settings and texts equal: {s3b.settings}")
         gone = ""
         try:
             suites.load("agentic:3.2")
         except ValueError as e:
             gone = str(e)
         chk("suites.cutoff.gone", "unknown suite agentic:3.2" in gone, f"agentic:3.2 no longer resolves: {gone[:80]!r}")
-        for spec, want in (("agentic:3b", "unknown suite agentic:3b"), ("agentic:3ab", "not name:version"), ("agentic:3A", "not name:version"),
+        for spec, want in (("agentic:3c", "unknown suite agentic:3c"), ("agentic:3ab", "not name:version"), ("agentic:3A", "not name:version"),
                            ("agentic:3.a", "not name:version"), ("agentic:a", "not name:version")):
             try:
                 suites.load(spec)
@@ -725,10 +729,10 @@ def selftest_suites_cutoff_guard():
                 got = str(e)
             chk("suites.cutoff.spec", want in got, f"{spec} is refused with {want!r}: {got[:80]!r}")
         vs = [p["version"] for p in suites.available() if p["suite"] == "agentic"]
-        want_order = [v for v in ("3", "3a", "3.1", "3.1a") if v in vs]
-        chk("suites.cutoff.sort", want_order == ["3", "3a", "3.1", "3.1a"] and [v for v in vs if v in want_order] == want_order
-            and sorted(["3.1a", "3.1", "3a", "3", "2.1"], key=suites.version_key) == ["2.1", "3", "3a", "3.1", "3.1a"],
-            f"version order 3 < 3a < 3.1 < 3.1a: {vs}")
+        want_order = [v for v in ("3", "3a", "3b", "3.1", "3.1a") if v in vs]
+        chk("suites.cutoff.sort", want_order == ["3", "3a", "3b", "3.1", "3.1a"] and [v for v in vs if v in want_order] == want_order
+            and sorted(["3.1a", "3.1", "3b", "3a", "3", "2.1"], key=suites.version_key) == ["2.1", "3", "3a", "3b", "3.1", "3.1a"],
+            f"version order 3 < 3a < 3b < 3.1 < 3.1a: {vs}")
         odd = ["abc", "", "3..1", "3a.1", None, 3, "10", "3"]
         chk("suites.cutoff.sort_odd", sorted(odd, key=suites.version_key)[:3] == [3, "3", "10"],
             f"version_key is total: malformed versions never raise and sort last: {sorted(odd, key=suites.version_key)}")
