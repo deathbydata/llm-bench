@@ -65,9 +65,12 @@ _SPEC = re.compile(r"^([a-z][a-z0-9_]*):([0-9]+(?:\.[0-9]+)*[a-z]?)$")      # a 
 
 
 def version_key(version):
-    """Sort key: 3 < 3a < 3.1 < 3.1a (the number first, then the letter)."""
-    num, letter = re.fullmatch(r"([0-9.]+)([a-z]?)", version).groups()
-    return [int(x) for x in num.split(".")], letter
+    """Sort key: 3 < 3a < 3.1 < 3.1a (the number first, then the letter).  Total: a malformed version never raises and sorts
+    after every well-formed one, by its text."""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)([a-z]?)", str(version))
+    if not m:
+        return 1, [], str(version)
+    return 0, [int(x) for x in m.group(1).split(".")], m.group(2)
 
 
 class Suite:

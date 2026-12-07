@@ -729,6 +729,9 @@ def selftest_suites_cutoff_guard():
         chk("suites.cutoff.sort", want_order == ["3", "3a", "3.1", "3.1a"] and [v for v in vs if v in want_order] == want_order
             and sorted(["3.1a", "3.1", "3a", "3", "2.1"], key=suites.version_key) == ["2.1", "3", "3a", "3.1", "3.1a"],
             f"version order 3 < 3a < 3.1 < 3.1a: {vs}")
+        odd = ["abc", "", "3..1", "3a.1", None, 3, "10", "3"]
+        chk("suites.cutoff.sort_odd", sorted(odd, key=suites.version_key)[:3] == [3, "3", "10"],
+            f"version_key is total: malformed versions never raise and sort last: {sorted(odd, key=suites.version_key)}")
         mods = list(bf.MODULES)
         f31 = {m: bf.module_fp(m, CFG, False, suite=s31) for m in mods}
         f32 = {m: bf.module_fp(m, CFG, False, suite=s32) for m in mods}
