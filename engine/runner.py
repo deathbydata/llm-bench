@@ -424,9 +424,10 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                         res[f"{sname}_natural_final_unrecovered"] = fd["natural_unrecovered"]
             if sname in SIG["end"] and isinstance(res, dict) and sname in ENDTEST_ONESHOT:   # End test: finished cases only
                 res = _endtest_oneshot(sname, res, store)
-            elif sname in SIG["end"] and isinstance(res, dict):     # End test: scored as usual, marked
-                res[f"{sname}_ended_by_user"], res[f"{sname}_ended_at"] = True, SIG["end"][sname]
-                _endtest_counts(sname, res, SIG["end"][sname], SIG["labels"].get(sname) or [])
+            elif (sname in SIG["end"] or SIG["labels"].get(sname)) and isinstance(res, dict):     # End test: scored as usual, marked
+                if _request._endtest_by_user(sname):       # (not when only the cut-off guard ended it, #141; scanplus: its levels)
+                    res[f"{sname}_ended_by_user"], res[f"{sname}_ended_at"] = True, SIG["end"][sname]
+                _endtest_counts(sname, res, SIG["end"].get(sname, 0), SIG["labels"].get(sname) or [])
             status[sname] = "ok"
             if "hard_error" in res:
                 errs.append(res.pop("hard_error"))      # already reads "hard turn N: POST /path: ..."

@@ -1,6 +1,6 @@
 """Engine self-tests: the cut-off guard (suite setting cutoff_guard, packs agentic:3a and 3.1a, #141; engine/request.py
 _cutoff_seen / _cutoff_rewrite): a tool call cut off at the token cap is explained in the tool message sent, and two looped
-cut-off replies in a row end the module as End test does."""
+cut-off replies in a row end the module as End test does (not marked ended by the user; scanplus: only the level)."""
 import _engine
 from _engine import bf, state
 import contextlib
@@ -11,6 +11,7 @@ import os
 import sys
 
 import recorder
+import scanplus_test
 import scenario_hard
 import engine.request as req
 from engine_empty_retry import fixture, _close_rec
@@ -62,8 +63,10 @@ class _Fork:
         return {"resp": self.resps[0]} if self.resps else None
 
 
-def _run(fx, script, guard=True, record=True, mod="hard", **patch):
-    """One module through run_modules with scripted replies: (row, events, bodies sent, the test's own messages)."""
+def _run(fx, script, guard=True, record=True, mod="hard", levels=1, endtest_at=None, **patch):
+    """One module through run_modules with scripted replies: (row, events, bodies sent, the test's own messages).  levels > 1:
+    that many tool loops one after the other, each from the two first messages (scanplus's levels); endtest_at: the user's
+    End test file is written as request n is sent."""
     patch.setdefault("FINAL_REASK", 0)     # a natural final without an answer is not re-asked here (engine_final_reask's)
     _nruns[0] += 1
     path = os.path.join(fx.d, "live", f"cg{_nruns[0]}.jsonl")
@@ -74,11 +77,20 @@ def _run(fx, script, guard=True, record=True, mod="hard", **patch):
     del fx.sent[:]
     fx.replies[:] = script
     out = {}
+    fx.hook.clear()
+    if endtest_at:
+        def _endtest():
+            with open(path[:-len(".jsonl")] + ".endtest", "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": 0, "by": "dashboard", "module": mod}) + "\n")
+        fx.hook.update(at=endtest_at, fn=_endtest)
 
     def fn():
         bf.KEYS.module = mod
-        out["msgs"], final = _loop(fx)
-        return {mod + "_x": final}
+        finals = []
+        for _ in range(levels):
+            out["msgs"], final = _loop(fx)
+            finals.append(final)
+        return {mod + "_x": finals[0] if levels == 1 else finals}
     row, status = {}, {}
     try:
         with _engine.patched(req, CUTOFF_GUARD=guard), _engine.patched(state, **patch), contextlib.redirect_stdout(io.StringIO()):
@@ -154,10 +166,45 @@ def selftest_cutoff_guard():
             last = sent[-1] if sent else {}
             chk("cutoff.stop.forced", len(sent) == 3 and not last.get("tools") and last["messages"][-1].get("content") == scenario_hard.HARD_FORCE
                 and _tool(last, "b") == loop_txt, f"two looped in a row: the next request is the forced final: {len(sent)} {last.get('messages', [{}])[-1:]}")
-            chk("cutoff.stop.row", row.get("hard_loop_stopped") == 1 and row.get("hard_ended_by_user") is True and row.get("hard_x") == "done",
-                f"row: hard_loop_stopped 1, ended as End test, the final answer kept: {row}")
+            chk("cutoff.stop.row", row.get("hard_loop_stopped") == 1 and "hard_ended_by_user" not in row and "hard_ended_at" not in row
+                and row.get("hard_x") == "done", f"row: hard_loop_stopped 1, not marked ended by the user, the final answer kept: {row}")
             chk("cutoff.stop.record", len(_problems(evs, "loop_stopped")) == 1 and any(e.get("ev") == "end_test" for e in evs),
                 f"recording: a loop_stopped problem and the end_test event: {[e.get('ev') for e in evs]}")
+
+            # the user's own End test with the guard on: still marked ended by the user (alone, and after a loop stop)
+            row, evs, sent, _ = _run(fx, [GOOD("a"), GOOD("b"), FINAL], endtest_at=2)
+            chk("cutoff.user.end", len(sent) == 3 and not sent[2].get("tools") and row.get("hard_ended_by_user") is True
+                and row.get("hard_ended_at") == 3 and "hard_loop_stopped" not in row, f"a user End test: ended by the user: {len(sent)} {row}")
+            row, evs, sent, _ = _run(fx, [LOOP("a"), LOOP("b"), FINAL], endtest_at=3)
+            chk("cutoff.user.after", len(sent) == 3 and row.get("hard_loop_stopped") == 1 and row.get("hard_ended_by_user") is True,
+                f"a user End test during the guard's forced final: both marked: {row}")
+
+            # scanplus: a loop stop ends only its level; the next levels run as usual with the guard's counts reset
+            SPF = scanplus_test.FORCE
+            forced = lambda b: not b.get("tools") and b["messages"][-1].get("content") == SPF
+            row, evs, sent, _ = _run(fx, [LOOP("a"), LOOP("b"), FINAL, GOOD("g"), FINAL, GOOD("h"), FINAL], mod="scanplus", levels=3)
+            chk("cutoff.level.one", len(sent) == 7 and forced(sent[2]) and [i for i, b in enumerate(sent) if not b.get("tools")] == [2]
+                and len(sent[3]["messages"]) == 2 and len(sent[5]["messages"]) == 2 and row.get("scanplus_x") == ["done"] * 3,
+                f"level 1 forced final, levels 2 and 3 as usual: {[bool(b.get('tools')) for b in sent]} {row.get('scanplus_x')}")
+            chk("cutoff.level.row", row.get("scanplus_loop_stopped") == 1 and "scanplus_ended_by_user" not in row
+                and len(_problems(evs, "loop_stopped")) == 1, f"row: scanplus_loop_stopped 1, not ended by the user: {row}")
+            script = [LOOP("a"), LOOP("b"), FINAL, LOOP("c"), LOOP("d"), FINAL, GOOD("g"), FINAL]
+            row, evs, sent, _ = _run(fx, list(script), mod="scanplus", levels=3)
+            chk("cutoff.level.two", len(sent) == 8 and [i for i, b in enumerate(sent) if not b.get("tools")] == [2, 5] and forced(sent[5])
+                and row.get("scanplus_loop_stopped") == 2 and "scanplus_ended_by_user" not in row and len(_problems(evs, "loop_stopped")) == 2,
+                f"a loop in two levels: two levels stopped, level 3 as usual: {[bool(b.get('tools')) for b in sent]} {row}")
+            row, evs, sent, _ = _run(fx, [GOOD("g")] * 5 + [LOOP("a"), LOOP("c"), FINAL, GOOD("h"), FINAL], mod="scanplus", levels=3)
+            chk("cutoff.level.reset", len(sent) == 10 and all(b.get("tools") for b in sent) and "scanplus_loop_stopped" not in row,
+                f"a looped reply ending a level at its turn cap and one starting the next: no stop (the count is per level): {len(sent)} {row}")
+            r0, e0, s0, _ = _run(fx, list(script), guard=False, mod="scanplus", levels=3)
+            with _engine.patched(req, _cutoff_rewrite=lambda m: m, _cutoff_seen=lambda *a, **k: None):
+                r1, e1, s1, _ = _run(fx, list(script), guard=False, mod="scanplus", levels=3)
+            chk("cutoff.level.off", len(s0) == 8 and json.dumps(s0) == json.dumps(s1) and all(b.get("tools") for b in s0)
+                and "scanplus_loop_stopped" not in r0 and "scanplus_ended_by_user" not in r0, f"guard off: scanplus unchanged: {len(s0)} {r0}")
+            row, evs, sent, _ = _run(fx, [LOOP("a"), LOOP("b"), FINAL, GOOD("g"), FINAL, FINAL], mod="scanplus", levels=3, endtest_at=4)
+            chk("cutoff.level.user", len(sent) == 6 and [i for i, b in enumerate(sent) if not b.get("tools")] == [2, 4, 5]
+                and forced(sent[4]) and forced(sent[5]) and row.get("scanplus_loop_stopped") == 1 and row.get("scanplus_ended_by_user") is True,
+                f"a user End test after a level's loop stop ends the whole module: {[bool(b.get('tools')) for b in sent]} {row}")
 
             # an invalid call not cut at the cap: untouched
             row, evs, sent, _ = _run(fx, [R("", "tool_calls", _call("a", PLAIN_ARGS)), R("", "tool_calls", _call("b", LOOP_ARGS)), FINAL])

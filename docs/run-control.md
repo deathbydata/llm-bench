@@ -37,7 +37,7 @@ Routes used by the Live monitor: `POST /api/control/hold`, `/release`, `/end-tes
   - Row fields `<module>_ended_by_user` (true) and `<module>_ended_at` (the request, or the number of finished cases). The status stays `ok`, so the result counts in totals.
   - Limit: in the hard test the forced final normally trims old tool output first to make room; End test cannot, so very close to the context limit the server may reject the request.
   - Events: `end_test` (mode `forced_final` or `skip_rest`), and `skipped` for each request not sent.
-  - The suite setting `cutoff_guard` (#141, `agentic:3a` and `agentic:3.1a`) ends a multi-turn test the same way after two looped cut-off tool calls in a row; its `loop_stopped` problem comes just before the `end_test` event ([Scores and results](scoring-and-results.md)).
+  - The suite setting `cutoff_guard` (#141, `agentic:3a` and `agentic:3.1a`) ends a multi-turn test the same way after two looped cut-off tool calls in a row (scanplus: only the stuck level; the next level runs as usual); its `loop_stopped` problem comes just before the `end_test` event, and the row is not marked ended by the user ([Scores and results](scoring-and-results.md)).
 - **Force end**: same one-line format. Works on every test, also while a request is in flight: the connection to llama-server is closed (which cancels the generation), no final answer is asked for, no score or timing fields are written, the status is `force-ended by user`, the row gets `<module>_force_ended`, and the run continues with the next test; llama-server keeps running. Because the status is not `ok`, the test is left out of scores and totals instead of counting as zero. It wins over End test and Hold. Event: `force_end`.
 
 ## Fork a run with an edited system prompt
