@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- **[scores change]** Lenient scores read only the reply's final answer block (the last one with answer keys), from the reply the engine scored, repaired or salvaged when needed and scored as read: no floor at strict, so they can be lower than strict; findings are deduplicated by the strict scorer's identity, sast/sqli/xss/reasonloop get lenient twins, and `_lenient_reask` marks readings taken from the #157 re-ask. New `devtools/rescore.py` recomputes lenient fields for stored rows (dry run by default; `--write` keeps every backup and never touches strict fields) (#156, #160).
 - `history.csv` records the lenient scores (hard, scan, scanplus, reasonloop) and how many answers lenient took from a re-ask after an empty final; older rows get blanks (#161).
 - Run badges: `final missed` / `re-asked` show how many finals were empty; `lenient` shows when answers were recovered by re-asking after an empty final.
 - Tool loops (hard, scan, scanplus) whose reply stays empty after its retries now ask once more for the answer without tools; the answer is recorded for lenient scoring only, and strict scores are unchanged. Empty-reply retries are skipped at temperature 0, where they always got the same empty reply (#157).
