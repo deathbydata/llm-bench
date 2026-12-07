@@ -152,6 +152,11 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_empty_retry.py:selftest_empty_retry_refused": {
+    "checks": 6,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_empty_retry.py:selftest_empty_retry_row": {
     "checks": 2,
     "failed": 0,
@@ -661,10 +666,10 @@
   "last_line": "SELFTEST OK",
   "reported_counts": [
    127,
-   104,
+   110,
    157
   ],
-  "total_checks": 7218,
+  "total_checks": 7224,
   "total_failed": 0
  },
  "--selftest-hard": {

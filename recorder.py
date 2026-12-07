@@ -218,7 +218,9 @@ class Recorder:
                     cached_tokens=cached)
             if fin == "length":
                 self.problem("truncated", "finish_reason=length")
-            if not content.strip() and not calls and not msg.get("reasoning_content"):
+            if fin in ("content_filter", "refusal"):     # a provider refusal is "refused" only, never also "empty" (#144)
+                self.problem("refused", str(fin))
+            elif not content.strip() and not calls and not msg.get("reasoning_content"):
                 self.problem("empty", "empty response")
         except Exception as e:      # never let a odd response shape break the run
             self.ev("problem", kind="error", module=self.module, label="", text=f"recorder: {e}")

@@ -217,6 +217,7 @@
     finalBadge,
     lenientBadge,
     (r) => { const n = typeof r.empty_retries === 'number' ? r.empty_retries : sumOf(perMod(r, '_empty_retries')); return n > 0 && { label: 'empty retry ' + n, title: n + ' empty replies were retried' + (perMod(r, '_empty_retries').length ? ' (' + perModTxt(perMod(r, '_empty_retries')) + ')' : '') }; },
+    (r) => { const l = perMod(r, '_refused'); return l.length && { label: 'refused ' + sumOf(l), cls: 'warn', title: sumOf(l) + " replies refused by the provider's content filter (per module): " + perModTxt(l) }; },
     (r) => { const l = ['sast', 'sqli', 'xss'].filter((s) => Number(r[s + '_parse_fail']) > 0).map((s) => [s, Number(r[s + '_parse_fail'])]); return l.length && { label: 'parse fail ' + sumOf(l), title: 'answers that did not parse as JSON: ' + perModTxt(l) }; },
     (r) => { const l = Object.keys(r).filter((k) => /lenient_error$/.test(k) && r[k]); return l.length && { label: 'lenient error', title: l.map((k) => k + ': ' + r[k]).join(NL) }; },
     (r) => r.run_edited === true && { label: 'EDITED', title: 'edited while it ran: ' + ((Array.isArray(r.run_edits) ? r.run_edits : []).map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' },

@@ -92,6 +92,7 @@ def fixture():
                 with _engine.patched(bf.KEYS, module="hard", source=None):
                     bf._hold_start(None)
                     bf.EMPTY_N.clear()
+                    bf.REFUSED_N.clear()
                     bf.CONTINUE_N.clear()
                     bf.EMPTY_REDIRECT.clear()
                     bf.SIG["end"].clear()
@@ -101,6 +102,7 @@ def fixture():
         bf._hold_start(None)
         bf.SIG["end"].clear()
         bf.EMPTY_N.clear()
+        bf.REFUSED_N.clear()
         bf.EMPTY_REDIRECT.clear()
         shutil.rmtree(d, ignore_errors=True)
 
@@ -117,7 +119,8 @@ def selftest_empty_retry():
     for fn in (selftest_empty_retry_then, selftest_empty_retry_three, selftest_empty_retry_reasoning,
                selftest_empty_retry_never, selftest_empty_retry_stop, selftest_empty_retry_budget, selftest_empty_retry_seed,
                selftest_empty_retry_settings, selftest_empty_retry_fork, selftest_empty_retry_row,
-               selftest_empty_retry_record, selftest_empty_retry_force, selftest_empty_retry_base, selftest_empty_retry_greedy):
+               selftest_empty_retry_record, selftest_empty_retry_refused, selftest_empty_retry_force, selftest_empty_retry_base,
+               selftest_empty_retry_greedy):
         fails.extend(fn())
     selftest_empty_retry.checks = _nchecks[0]
     return fails
@@ -599,6 +602,60 @@ def selftest_empty_retry_row():
             chk("empty_retry.row.none", not any("empty_retr" in k for k in row), f"no retry: no row field at all: {row}")
     except Exception as e:
         _raised(fails, e)
+    return fails
+
+
+def selftest_empty_retry_refused():
+    """A provider refusal (finish_reason content_filter or refusal, #144): never retried, nor re-asked as an empty final
+    (#157: hard and scanplus send one request only), one 'refused' problem (no 'empty'), the row field <module>_refused; an
+    ordinary empty reply still retries."""
+    fails = []
+    def chk(a, b, c=None):
+        _nchecks[0] += 1
+        _engine.record(fails, a, b, c)
+    rec = None
+    try:
+        with fixture() as fx:
+            for fin in ("content_filter", "refusal"):
+                bf.REFUSED_N.clear()
+                r, m = fx.ask([("", fin)])
+                chk("empty_retry.refused.noretry", len(fx.sent) == 1 and not bf.EMPTY_N and bf.REFUSED_N == {"hard": 1} and m.get("content") == "",
+                    f"a {fin} reply is not retried and is counted: {len(fx.sent)} {bf.EMPTY_N} {bf.REFUSED_N}")
+            bf.REFUSED_N.clear()
+            r, m = fx.ask(["", ("", "content_filter"), "never"])
+            chk("empty_retry.refused.inretry", len(fx.sent) == 2 and bf.EMPTY_N == {"hard": 1} and bf.REFUSED_N == {"hard": 1},
+                f"an empty reply retried, the retry refused: no further retry: {len(fx.sent)} {bf.EMPTY_N} {bf.REFUSED_N}")
+            bf.REFUSED_N.clear()
+            r, m = fx.ask(["", "", ("ok", "tool_calls", fx.CALLS)])
+            chk("empty_retry.refused.ordinary", len(fx.sent) == 3 and bf.EMPTY_N == {"hard": 2} and not bf.REFUSED_N and m.get("content") == "ok",
+                f"an ordinary empty reply still retries as before: {len(fx.sent)} {bf.EMPTY_N} {bf.REFUSED_N}")
+            state.REC = recorder.Recorder(os.path.join(fx.d, "live", "rf.jsonl"))
+            rec = state.REC
+            def step(mod, rs):
+                def fn():
+                    bf.KEYS.module = mod
+                    fx.replies[:] = rs
+                    return {mod + "_x": bf.msg_of(bf.chat(fx.MSGS, 100, tools=fx.TOOLS)).get("content")}
+                return (mod, fn)
+            bf.REFUSED_N.clear()
+            del fx.sent[:]
+            row, status = {}, {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_modules([step("scanplus", [("", "content_filter")]), step("hard", ["", ("ok", "tool_calls", fx.CALLS)])], row, status, {}, [])
+            _close_rec(rec)
+            rec = None
+            state.REC = recorder.NullRecorder()
+            with open(os.path.join(fx.d, "live", "rf.jsonl"), encoding="utf-8") as f:
+                evs = [json.loads(x) for x in f if x.strip()]
+            pr = [(e["kind"], e["module"], e.get("text")) for e in evs if e["ev"] == "problem"]
+            chk("empty_retry.refused.record", pr.count(("refused", "scanplus", "content_filter")) == 1 and not any(k == "empty" and mo == "scanplus" for k, mo, _ in pr)
+                and not any(k == "refused" and mo == "hard" for k, mo, _ in pr), f"recording: one refused problem for the refusal, no empty: {pr}")
+            chk("empty_retry.refused.row", len(fx.sent) == 3 and row.get("scanplus_refused") == 1 and "hard_refused" not in row and row.get("hard_empty_retries") == 1
+                and "scanplus_empty_retries" not in row, f"row: <module>_refused only for the refused module: {row}")
+    except Exception as e:
+        _raised(fails, e)
+    finally:
+        _close_rec(rec)
     return fails
 
 
