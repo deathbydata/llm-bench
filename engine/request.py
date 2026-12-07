@@ -81,6 +81,17 @@ EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the mult
 EMPTY_N = {}             # module -> empty-reply retries sent in this run (row field <module>_empty_retries)
 REFUSED_N = {}           # module -> chat replies refused by the provider's content filter in this run (row field <module>_refused)
 REFUSAL_REASONS = ("content_filter", "refusal")   # a first choice's finish_reason that marks a provider refusal (#144)
+CUTOFF_GUARD = False     # the suite setting "cutoff_guard" (#141), set at run start (engine/cli.py suite_run_settings); off = nothing changes
+CUTOFF_MODULES = EMPTY_MODULES    # the multi-turn tool loops the cut-off guard watches
+CUTOFF_ERROR = "ERROR: arguments are not valid JSON"     # the tool loops' answer to a call whose arguments do not parse
+CUTOFF_TEXT = ("ERROR: your tool call was cut off at the token limit after {n} characters, so its arguments are incomplete. "
+               "Send a shorter, complete call.")
+CUTOFF_LOOP_TEXT = " The arguments end in {unit!r} repeated many times."
+CUTOFF_UNIT_MAX = 20     # characters of the repeated unit quoted in CUTOFF_LOOP_TEXT
+LOOP_STOP_AFTER = 2      # looped cut-off replies in a row that end the module (as End test)
+CUTOFF = {}              # module -> {"calls": {call id: replacement text}, "done": ids recorded as a cutoff problem, "streak": n}
+LOOP_END = set()         # modules the cut-off guard ended; _endtest_decide takes them as an End test
+LOOP_STOPPED_N = {}      # module -> times the cut-off guard ended it in this run (row field <module>_loop_stopped)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 RBUDGET_GLOBAL_DEFAULT = True   # settings.json "reasoning_budget_global": the global thinking budget replaces a local entry's --reasoning-budget
@@ -128,6 +139,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
         body, replay = state.FORK.route(body, state.REC)    # a fork: edited system message; a replayed reply skips the server and the hold
         if replay is not None:
             SIG["pending"] = None               # a replayed request is never ended
+            _cutoff_seen(replay, body, live=False)      # cutoff_guard: the parent's rewrite again, never a loop stop
             return replay
     if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
         return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
@@ -143,7 +155,8 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if method == "POST" and path == "/v1/chat/completions" and body is not None:
         r, t0 = _empty_retry(r, body, timeout, t0)     # an empty reply to a request with tools is sent again (settings.json "empty_retries")
         r, cont = _continue(r, body, timeout, t0)     # a reply cut at max_tokens is continued and joined (settings.json "continue")
-        return _final_reask(r, body, timeout, t0, cont)     # a forced or natural final without an answer is counted and, with "final_reask" > 0, asked again
+        r = _final_reask(r, body, timeout, t0, cont)     # a forced or natural final without an answer is counted and, with "final_reask" > 0, asked again
+        _cutoff_seen(r, body)       # cutoff_guard (#141): a tool call cut at the cap is explained next request; two looped end the module
     return r
 
 def _http_send(method, path, body, timeout):
@@ -687,6 +700,10 @@ def _looks_looped(text):
     """True when the last ~2000 characters of text end in one unit of 1-300 characters repeated: at least 8 times (and over at least 64 characters) for a
     unit of up to 40 characters, at least 4 times for a longer one (a model stuck in a repetition loop, e.g. '6464...',
     '<|channel><|channel>...' or one line over and over); a partial unit at either end is allowed."""
+    return _loop_unit(text) is not None
+
+def _loop_unit(text):
+    """_looks_looped's test: the repeated unit as it ends the text (its last n characters), else None."""
     tail = (text or "")[-2000:]
     for n in range(1, 301):
         k = max(8 * n, 64) if n <= 40 else 4 * n     # a short unit must fill 64 characters: '--------' or 'AAAAAAAA' at the cut is no loop
@@ -698,8 +715,74 @@ def _looks_looped(text):
         if s[n:] == s[:-n]:
             if not s.strip() and (tail[-400:].strip() or len(tail) < 400):
                 continue        # whitespace only (JSON indentation at the cut): a loop only when 400 characters of it
-            return True
-    return False
+            return s[-n:]
+    return None
+
+def _args_ok(a):
+    """True when tool-call arguments parse as a JSON object (the tool loops' own test, parse_args)."""
+    try:
+        return isinstance(parse_args({"arguments": a}), dict)
+    except Exception:
+        return False
+
+def _cutoff_seen(r, body, live=True):
+    """http(), after a chat reply r to body with tools, with CUTOFF_GUARD on (#141), in a multi-turn tool loop (CUTOFF_MODULES),
+    never in a tune trial: a reply cut at the token cap (finish_reason "length") whose tool call's arguments do not parse
+    gets, per call id, the CUTOFF_TEXT that _cutoff_rewrite sends in place of the loop's CUTOFF_ERROR (+ CUTOFF_LOOP_TEXT when
+    the arguments end in a repetition loop, _loop_unit).  live=False: a fork's replayed reply (its rewrite as the parent sent
+    it; never counts toward a stop).  LOOP_STOP_AFTER live looped cut-off replies in a row (any other reply resets the count)
+    end the module as End test does (LOOP_END, _endtest_decide; a recording only): a loop_stopped problem, LOOP_STOPPED_N.
+    Never raises."""
+    m = KEYS.module
+    if not CUTOFF_GUARD or state.TUNE_RUN or m not in CUTOFF_MODULES or not isinstance(body, dict) or not body.get("tools"):
+        return
+    try:
+        st = CUTOFF.setdefault(m, {"calls": {}, "done": set(), "streak": 0})
+        ch = (r.get("choices") or [{}])[0] if isinstance(r, dict) else {}
+        tcs = (ch.get("message") or {}).get("tool_calls") if isinstance(ch, dict) else None
+        cut = looped = False
+        if isinstance(ch, dict) and ch.get("finish_reason") == "length" and isinstance(tcs, list):
+            for tc in tcs:
+                a = (tc.get("function") or {}).get("arguments") if isinstance(tc, dict) else None
+                if not isinstance(tc, dict) or _args_ok(a):
+                    continue
+                text = a if isinstance(a, str) else ""
+                unit = _loop_unit(text)
+                cut, looped = True, looped or unit is not None
+                if isinstance(tc.get("id"), str) and tc["id"]:
+                    st["calls"][tc["id"]] = CUTOFF_TEXT.format(n=len(text)) + (
+                        CUTOFF_LOOP_TEXT.format(unit=unit[:CUTOFF_UNIT_MAX]) if unit is not None else "")
+        if not live or m in SIG["end"]:
+            return
+        st["streak"] = st["streak"] + 1 if cut and looped else 0
+        if st["streak"] >= LOOP_STOP_AFTER and state.HOLD_PATH is not None:     # End test needs a recording (--no-record: rewrite only)
+            st["streak"] = 0
+            LOOP_END.add(m)
+            LOOP_STOPPED_N[m] = LOOP_STOPPED_N.get(m, 0) + 1
+            state.R.say(f"{m}: {LOOP_STOP_AFTER} tool calls in a row cut off at the token cap in a repetition loop; ending the test")
+            state.REC.problem("loop_stopped", f"{LOOP_STOP_AFTER} tool calls in a row cut off at the token cap in a repetition loop: "
+                                              "the module is ended as End test does")
+    except Exception:
+        pass
+
+def _cutoff_rewrite(messages):
+    """The chat wrapper (_profiled), before chat() records and sends: with CUTOFF_GUARD on, the module's tool messages answering
+    a cut-off call (_cutoff_seen) with CUTOFF_ERROR carry its CUTOFF_TEXT instead, in a copy (the test's own list is not
+    touched), in this and every later request of the module, so the history stays the same; a cutoff problem the first time
+    each is sent.  Otherwise messages unchanged."""
+    st = CUTOFF.get(KEYS.module)
+    if not CUTOFF_GUARD or state.TUNE_RUN or not st or not st["calls"] or not isinstance(messages, list):
+        return messages
+    out = None
+    for i, x in enumerate(messages):
+        cid = x.get("tool_call_id") if isinstance(x, dict) else None
+        if isinstance(cid, str) and cid in st["calls"] and x.get("role") == "tool" and x.get("content") == CUTOFF_ERROR:
+            out = out if out is not None else list(messages)
+            out[i] = dict(x, content=st["calls"][cid])
+            if cid not in st["done"]:
+                st["done"].add(cid)
+                state.REC.problem("cutoff", f"tool call {cid}: the tool result sent says the call was cut off at the token limit")
+    return out if out is not None else messages
 
 _CONT_ANSWER_MODULES = ("hard", "scan", "scanplus", "sast", "sqli", "xss", "reasonloop")    # modules whose answer is an object with _final_answer_keys()
 
@@ -1137,6 +1220,9 @@ def _sig_start():
     CONTINUE_N.clear()
     EMPTY_N.clear()
     EMPTY_REDIRECT.clear()
+    CUTOFF.clear()
+    LOOP_END.clear()
+    LOOP_STOPPED_N.clear()
     _REASONING.update(module=None, n=0, first=None, turns={})   # --send-reasoning memory does not survive a run
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
@@ -1158,6 +1244,8 @@ def _sig_module_end(m):
     if SIG["killed"] == m:
         SIG["killed"] = None
     _REASONING.update(module=None, n=0, first=None, turns={})   # --send-reasoning memory does not survive a module or its next attempt
+    CUTOFF.pop(m, None)             # cutoff_guard: the module's cut-off calls and its loop stop end with the attempt
+    LOOP_END.discard(m)
 
 def _sig_n():
     """The running module's request number as the recorder counts it (the request being or just recorded)."""
@@ -1181,7 +1269,7 @@ def _endtest_decide(messages, max_tokens, late=False):
         return None
     first = m not in SIG["end"]
     cmd = _cmd_ends(m) if first else None       # a retry or goto ends the module in progress as End test does
-    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m))):     # Force end wins
+    if first and (SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m) or m in LOOP_END)):     # Force end wins
         return None
     n = _sig_n() + (0 if late else 1)
     if first:
@@ -2081,9 +2169,10 @@ def _profiled(inner):
     import functools
     @functools.wraps(inner)
     def chat(messages, max_tokens, tools=None, cache_prompt=False):
+        sent = _cutoff_rewrite(messages)    # cutoff_guard (#141): a cut-off call's tool message explained; else messages itself
         if not state.SEND_REASONING:
-            return inner(with_prefix(messages), max_tokens, tools=tools, cache_prompt=cache_prompt)
-        resp = inner(with_prefix(with_reasoning(messages)), max_tokens, tools=tools, cache_prompt=cache_prompt)
+            return inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        resp = inner(with_prefix(with_reasoning(sent)), max_tokens, tools=tools, cache_prompt=cache_prompt)
         remember_reasoning(messages, resp)
         return resp
     return chat

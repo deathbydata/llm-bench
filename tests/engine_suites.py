@@ -695,8 +695,59 @@ def selftest_suites_fork_nosettings():
     return fails
 
 
+def selftest_suites_cutoff_guard():
+    """#141: agentic:3.2 is agentic:3.1 plus cutoff_guard (no text change); its module_fp differs only in the multi-turn tool
+    modules; baseline's and 3.1's are unchanged by the setting; a bad value is refused; cli applies it at run start."""
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        s31, s32 = suites.load("agentic:3.1"), suites.load("agentic:3.2")
+        chk("suites.cutoff.load", s32.settings.get("cutoff_guard") is True and "cutoff_guard" not in s31.settings and s32.text == s31.text
+            and s32.base == "agentic:3.1", f"agentic:3.2 = 3.1's texts + cutoff_guard true: {s32.settings}")
+        mods = list(bf.MODULES)
+        f31 = {m: bf.module_fp(m, CFG, False, suite=s31) for m in mods}
+        f32 = {m: bf.module_fp(m, CFG, False, suite=s32) for m in mods}
+        eff = {m: suites.effective(s31, m) for m in mods}
+        chk("suites.cutoff.fp", all((f32[m] != f31[m]) == (m in suites.CUTOFF_MODULES) for m in mods)
+            and all("cutoff_guard" not in (eff[m].get("settings") or {}) for m in mods),
+            f"3.2 differs from 3.1 in the tool loops only; 3.1's effective settings have no cutoff_guard: {[m for m in mods if f32[m] != f31[m]]}")
+        off = suites.Suite("agentic", "3.1", text=s31.text, settings=dict(s31.settings, cutoff_guard=False), guard=s31.guard)
+        chk("suites.cutoff.off", {m: bf.module_fp(m, CFG, False, suite=off) for m in mods} == f31
+            and {m: bf.module_fp(m, CFG, False) for m in mods} == {m: bf.module_fp(m, CFG, False, suite=suites.BASELINE) for m in mods},
+            "cutoff_guard false hashes as absent; baseline adds nothing")
+        d = tempfile.mkdtemp(prefix="suites-cutoff-")
+        try:
+            for v in (1, "yes", None):
+                with open(os.path.join(d, "cg_v1.py"), "w", encoding="utf-8") as f:
+                    f.write('SUITE, VERSION = "cg", "1"' + chr(10) + 'SETTINGS = {"cutoff_guard": ' + repr(v) + '}' + chr(10))
+                try:
+                    suites._check(suites._read(os.path.join(d, "cg_v1.py")), "cg:1", os.path.join(d, "cg_v1.py"))
+                    got = ""
+                except ValueError as e:
+                    got = str(e)
+                chk("suites.cutoff.bad", "cutoff_guard has a bad value" in got, f"cutoff_guard {v!r} is refused: {got!r}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        import engine.cli as cli
+        saved = req.CUTOFF_GUARD
+        try:
+            got = []
+            for su in (s32, s31, None):
+                with _engine.patched(state, SUITE=su):
+                    cli.suite_run_settings(types.SimpleNamespace(no_continue=False, fork_continue=None), None)
+                got.append(req.CUTOFF_GUARD)
+            chk("suites.cutoff.cli", got == [True, False, False], f"suite_run_settings sets CUTOFF_GUARD from the pack: {got}")
+        finally:
+            req.CUTOFF_GUARD = saved
+    except Exception as e:
+        fails.append(f"suites.cutoff raised {e!r}")
+    return fails
+
+
 def selftest_suites():
-    return (selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
+    return (selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
             + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork() + selftest_suites_packs()
             + selftest_suites_guard_sent() + selftest_suites_run_settings() + selftest_suites_fp_timing() + selftest_suites_history()
             + selftest_suites_fork_nosettings())
