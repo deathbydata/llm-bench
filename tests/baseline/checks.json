@@ -132,6 +132,11 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_empty_retry.py:selftest_empty_retry_greedy": {
+    "checks": 11,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_empty_retry.py:selftest_empty_retry_never": {
     "checks": 23,
     "failed": 0,
@@ -144,11 +149,6 @@
    },
    "engine_empty_retry.py:selftest_empty_retry_record": {
     "checks": 15,
-    "failed": 0,
-    "runs": 1
-   },
-   "engine_empty_retry.py:selftest_empty_retry_refused": {
-    "checks": 6,
     "failed": 0,
     "runs": 1
    },
@@ -183,7 +183,7 @@
     "runs": 1
    },
    "engine_final_reask.py:selftest_final_reask": {
-    "checks": 99,
+    "checks": 121,
     "failed": 0,
     "runs": 1
    },
@@ -661,10 +661,10 @@
   "last_line": "SELFTEST OK",
   "reported_counts": [
    127,
-   99,
+   104,
    157
   ],
-  "total_checks": 7191,
+  "total_checks": 7218,
   "total_failed": 0
  },
  "--selftest-hard": {
