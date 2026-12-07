@@ -363,3 +363,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,lb1,LB1-check,check,sonnet,37395,10,ok,"diff read, GO with nits; PR then closed as superseded"
 2026-12-07,g1,G1-loop-guard,build,opus,191623,81,ok,"opt-in cut-off guard in the request layer, pack agentic:3.2 (#141)"
 2026-12-07,g1,G1-check,check,opus,103921,35,ok,"full check, GO; added refusal lines to two contract docs"
+2026-12-07,g1,G1-fix-crossdrive,build,sonnet,47725,6,ok,test-only fix: suite test across drives on the CI runner
+2026-12-07,p4,P4-guard-packs,build,sonnet,65215,17,ok,packs agentic:3a and 3.1a replace 3.2; version letter suffix
+2026-12-07,p4,P4-check,check,opus,79768,18,ok,"full check, GO; fixed version_key on malformed input"

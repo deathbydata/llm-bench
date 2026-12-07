@@ -6,7 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
-- New dev pack `agentic:3.2` (= 3.1 plus the suite setting `cutoff_guard`): a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
+- New dev packs `agentic:3a` (= 3 plus the suite setting `cutoff_guard`) and `agentic:3.1a` (= 3.1 plus it); suite versions may end in one lower-case letter, sorted 3 < 3a < 3.1 < 3.1a (#167). With the guard: a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
 - Provider refusals: a reply with `finish_reason` `content_filter` or `refusal` is recorded as a `refused` problem (not `empty`), is never sent again as an empty retry or empty-final re-ask, and counts in the row field `<module>_refused`, shown as the warn run badge `refused N`; scores do not change (#144).
 ## 0.7.0 - 2026-12-07
 

@@ -55,7 +55,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `tune.py` | 450 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 800 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
-| `tests/engine_suites.py` | 760 |
+| `tests/engine_suites.py` | 780 |
 | `tests/engine_final_reask.py` | 610 |
 | `lenient.py` | 870 |
 | `tests/engine_lenient.py` | 690 |

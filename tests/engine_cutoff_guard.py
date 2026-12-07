@@ -1,4 +1,4 @@
-"""Engine self-tests: the cut-off guard (suite setting cutoff_guard, pack agentic:3.2, #141; engine/request.py
+"""Engine self-tests: the cut-off guard (suite setting cutoff_guard, packs agentic:3a and 3.1a, #141; engine/request.py
 _cutoff_seen / _cutoff_rewrite): a tool call cut off at the token cap is explained in the tool message sent, and two looped
 cut-off replies in a row end the module as End test does."""
 import _engine
