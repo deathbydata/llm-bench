@@ -85,9 +85,10 @@ def fixture():
     try:
         with _engine.patched(state, EMPTY_RETRIES=bf.EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED=False, CONTINUE=True,
                              CONTINUE_MAX=bf.CONTINUE_MAX_DEFAULT, FINAL_REASK=1, TUNE_RUN=False, REMOTE=None,
-                             FORCE_JSON=False, SAMPLING_EXTRA={"top_p": 0.9}, SYSTEM_PREFIX="", TEMPERATURE=0.0,
+                             FORCE_JSON=False, SAMPLING_EXTRA={"top_p": 0.9}, SYSTEM_PREFIX="", TEMPERATURE=1.0,
                              FORK=None, RBUDGET_ADD=None, RBUDGET_CTX=None, REC=recorder.NullRecorder()):
-            with _engine.patched(bf, _http_once=stub):
+            with _engine.patched(bf, _http_once=stub, _empty_final=lambda r, body, m: False):    # retries only: the empty-final re-ask
+                                                                                                 # after them is engine_final_reask's (#157)
                 with _engine.patched(bf.KEYS, module="hard", source=None):
                     bf._hold_start(None)
                     bf.EMPTY_N.clear()
@@ -118,7 +119,8 @@ def selftest_empty_retry():
     for fn in (selftest_empty_retry_then, selftest_empty_retry_three, selftest_empty_retry_reasoning,
                selftest_empty_retry_never, selftest_empty_retry_stop, selftest_empty_retry_budget, selftest_empty_retry_seed,
                selftest_empty_retry_settings, selftest_empty_retry_fork, selftest_empty_retry_row,
-               selftest_empty_retry_record, selftest_empty_retry_refused, selftest_empty_retry_force, selftest_empty_retry_base):
+               selftest_empty_retry_record, selftest_empty_retry_refused, selftest_empty_retry_force, selftest_empty_retry_base,
+               selftest_empty_retry_greedy):
         fails.extend(fn())
     selftest_empty_retry.checks = _nchecks[0]
     return fails
@@ -143,6 +145,74 @@ def selftest_empty_retry_then():
         _raised(fails, e)
     return fails
 
+
+def selftest_empty_retry_greedy():
+    """#157: at temperature 0 a retry of the same body gets the same reply (with or without reseed): no retry, one
+    empty_retry_skipped event; temperature 1 retries as before; a body without temperature, and a remote endpoint that is
+    sent no temperature, are not greedy."""
+    fails = []
+    def chk(a, b, c=None):
+        _nchecks[0] += 1
+        _engine.record(fails, a, b, c)
+    class Ev(recorder.NullRecorder):
+        def __init__(self):
+            super().__init__()
+            self.evs = []
+        def ev(self, name, **kw):
+            self.evs.append(dict(kw, ev=name))
+    try:
+        with fixture() as fx:
+            for reseed in (False, True):
+                state.EMPTY_RETRY_RESEED = reseed
+                state.REC = rec = Ev()
+                r, m = fx.ask(["", "never", "never"], module="agent", temperature=0, seed=42)
+                chk("empty_retry.greedy.skip", len(fx.sent) == 1 and m.get("content") == "" and not bf.EMPTY_N
+                    and [e for e in rec.evs if e["ev"].startswith("empty_retry")] == [{"ev": "empty_retry_skipped", "module": "agent", "why": "temperature 0"}],
+                    f"temperature 0 (reseed {reseed}): no retry, one empty_retry_skipped event: {len(fx.sent)} {rec.evs}")
+                state.REC = rec = Ev()
+                r, m = fx.ask(["", "", "ok"], module="agent", temperature=1.0, seed=42)
+                chk("empty_retry.greedy.t1", len(fx.sent) == 3 and m.get("content") == "ok" and bf.EMPTY_N == {"agent": 2}
+                    and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                    f"temperature 1 (reseed {reseed}): the retries as before: {len(fx.sent)} {rec.evs}")
+            state.EMPTY_RETRY_RESEED = False
+            state.REC = rec = Ev()
+            r, m = fx.ask(["", "ok"], module="agent")
+            chk("empty_retry.greedy.unset", len(fx.sent) == 2 and m.get("content") == "ok" and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                "no temperature in the body (the server's default): retried as before")
+            r, m = fx.ask([{"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}], module="agent", temperature=0)
+            chk("empty_retry.greedy.notempty", len(fx.sent) == 1 and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                "a reply that is not empty: no skip event")
+            r, m = fx.ask(["", "never"], module="agent", tools=False, temperature=0)
+            chk("empty_retry.greedy.notools", len(fx.sent) == 1 and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                "a request without tools (never retried): no skip event")
+            state.EMPTY_RETRIES = 0
+            r, m = fx.ask(["", "never"], module="agent", temperature=0)
+            chk("empty_retry.greedy.off", len(fx.sent) == 1 and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                "empty_retries 0: no skip event")
+            state.EMPTY_RETRIES = bf.EMPTY_RETRIES_DEFAULT
+            bf.SIG["end"]["agent"] = 2
+            r, m = fx.ask(["", "never"], module="agent", temperature=0)
+            bf.SIG["end"].clear()
+            chk("empty_retry.greedy.ended", len(fx.sent) == 1 and not any(e["ev"] == "empty_retry_skipped" for e in rec.evs),
+                "a module ended by the user: no skip event")
+            body0, body1 = {"temperature": 0, "tools": fx.TOOLS}, {"temperature": 0.7}
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1"}, TEMP_SET=False):
+                rem_unset = (bf._greedy(body0), bf._greedy(body1))
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1"}, TEMP_SET=True):
+                rem_set = (bf._greedy(body0), bf._greedy(body1))
+            with _engine.patched(state, REMOTE=None, TEMP_SET=False):
+                loc = (bf._greedy(body0), bf._greedy(body1), bf._greedy({"temperature": 0.0}), bf._greedy({}), bf._greedy({"temperature": False}))
+            chk("empty_retry.greedy.remote", rem_unset == (False, False) and rem_set == (True, False) and loc == (True, False, True, False, False),
+                f"greedy = the temperature actually sent is 0: remote without temperature no, remote with it and local by the body: {rem_unset} {rem_set} {loc}")
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1", "drop_fields": ("temperature",)}, TEMP_SET=True):
+                rem_drop = (bf._greedy(body0), bf._greedy(body1))
+            with _engine.patched(state, REMOTE={"endpoint": "https://api.example.com/v1", "drop_fields": ("top_p",)}, TEMP_SET=True):
+                rem_other = bf._greedy(body0)
+            chk("empty_retry.greedy.remote_drop", rem_drop == (False, False) and rem_other is True,
+                f"a remote entry whose drop_fields has temperature is sent none: not greedy, so it retries; other drop_fields still skip: {rem_drop} {rem_other}")
+    except Exception as e:
+        _raised(fails, e)
+    return fails
 
 def selftest_empty_retry_three():
     """Three empty replies in a row: two retries, the last empty reply to the test."""
@@ -536,8 +606,9 @@ def selftest_empty_retry_row():
 
 
 def selftest_empty_retry_refused():
-    """A provider refusal (finish_reason content_filter or refusal, #144): never retried, one 'refused' problem (no 'empty'),
-    the row field <module>_refused; an ordinary empty reply still retries."""
+    """A provider refusal (finish_reason content_filter or refusal, #144): never retried, nor re-asked as an empty final
+    (#157: hard and scanplus send one request only), one 'refused' problem (no 'empty'), the row field <module>_refused; an
+    ordinary empty reply still retries."""
     fails = []
     def chk(a, b, c=None):
         _nchecks[0] += 1

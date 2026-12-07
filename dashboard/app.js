@@ -166,15 +166,16 @@
   const LOWER_IS_BETTER = /_(fp|parse_fail)_lenient$/;
   function lenientBadge(r) {
     const sl = r.scores && r.scores.lenient && typeof r.scores.lenient === 'object' ? r.scores.lenient : null;
-    if (sl) {      // the key is there (scores.py always writes it): it alone decides, empty = no badge; the _lenient fields below are for rows without it
-      if (!Object.keys(sl).length) return null;
+    const ra = perMod(r, '_lenient_reask'), raTxt = ra.length ? NL + 'answers recovered by re-asking after an empty final: ' + perModTxt(ra) : '';
+    if (sl) {      // the key is there (scores.py always writes it): it decides, empty = no badge unless a re-ask answer was scored; the _lenient fields below are for rows without it
+      if (!Object.keys(sl).length) return ra.length ? { label: 'lenient', title: 'format faults were tolerated' + raTxt } : null;
       return { label: 'lenient', title: 'format faults were tolerated; the score shows the higher of strict and lenient' + NL + Object.keys(sl).map((m) => {
         const x = sl[m] || {}, f = x.fields && typeof x.fields === 'object' ? x.fields : {}, ft = Object.keys(f).filter((k) => Array.isArray(f[k])).map((k) => k + ' ' + f[k][0] + ' → ' + f[k][1]).join(', ');
         return m + ' ' + pct(x.strict, x.lenient) + (ft ? ' (' + ft + ')' : '');
-      }).join(NL) };
+      }).join(NL) + raTxt };
     }
     const up = Object.keys(r).filter((k) => k.endsWith('_lenient') && typeof r[k] === 'number' && typeof r[STRICT_OF(k)] === 'number' && (LOWER_IS_BETTER.test(k) ? r[k] < r[STRICT_OF(k)] : r[k] > r[STRICT_OF(k)]));
-    return up.length ? { label: 'lenient', title: 'format faults were tolerated; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') } : null;
+    return up.length || ra.length ? { label: 'lenient', title: 'format faults were tolerated' + (up.length ? '; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') : '') + raTxt } : null;
   }
   function finalBadge(r) {
     const fm = perMod(r, '_final_missed').filter((x) => !/_natural$/.test(x[0])), fu = perMod(r, '_final_unrecovered').filter((x) => !/_natural$/.test(x[0]));
@@ -182,9 +183,13 @@
     const U = (Number(r.final_unrecovered) || sumOf(fu)) + sumOf(nu), M = (Number(r.final_missed) || sumOf(fm)) + sumOf(nm);
     if (!(U > 0) && !(M > 0)) return null;
     const detail = (a, b, n) => (a.length || b.length ? NL + n + ': ' + (perModTxt(a) || 'none') + ' missed' + (b.length ? ', ' + perModTxt(b) + ' unrecovered' : '') : '');
-    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final');
-    return U > 0 ? { label: 'final missed ' + U, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
-      : { label: 're-asked ' + M, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
+    const emp = {};
+    Object.keys(r).filter((k) => /_final_missed_kinds$/.test(k) && Array.isArray(r[k])).forEach((k) => { const n = r[k].filter((x) => x === 'empty').length; if (n > 0) { const m = k.replace(/_natural_final_missed_kinds$/, '').replace(/_final_missed_kinds$/, ''); emp[m] = (emp[m] || 0) + n; } });
+    const empL = Object.keys(emp).map((m) => [m, emp[m]]), E = sumOf(empL);
+    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final') + (E > 0 ? NL + 'empty final (no reply text): ' + perModTxt(empL) : '');
+    const eTxt = E > 0 ? ' · ' + E + ' empty' : '';
+    return U > 0 ? { label: 'final missed ' + U + eTxt, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
+      : { label: 're-asked ' + M + eTxt, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
   }
   const BADGE_RULES = [
     (r) => r.remote && { label: 'REMOTE', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') },

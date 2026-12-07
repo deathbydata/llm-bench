@@ -341,3 +341,17 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-06,z1,Z1,build,opus,180981,90,ok,
 2026-12-06,z1,Z1-check,check,opus,154679,61,ok,"full check, GO; fixed 3 faults in-check"
 2026-12-06,rules,rules-issue-ask,docs,opus,0,0,ok,coordinator inline
+2026-12-07,empty-reask,157-empty-reask,core,opus,144880,42,ok,"PR #159, empty final re-ask for lenient only + greedy retry skip"
+2026-12-07,empty-reask,157-empty-reask-fix,core,opus,57093,10,ok,fix round: greedy honours drop_fields
+2026-12-07,badge-157,157-badge,build,sonnet,63290,15,ok,"PR #158, run badges"
+2026-12-07,badge-157,157-badge-detail,page,sonnet,55685,13,ok,detail-page unit
+2026-12-07,badge-157,157-badge-diffcheck,check,sonnet,26011,3,ok,"diff-check of the fix commits; coordinator fix 9e78325 inline, no agent cost"
+2026-12-07,history-cols,history-lenient-cols,build,opus,,,ok,"PR #161; coordinator inline, no agent cost"
+2026-12-07,history-cols,history-cols-diffcheck,check,sonnet,27546,8,ok,"diff-check, no faults"
+2026-12-07,lenient-156,156-lenient-salvage,core,opus,217779,73,ok,PR #160 builder
+2026-12-07,lenient-156,160-check-1,check,opus,,,ok,first full check; cost not recorded
+2026-12-07,lenient-156,160-fix-1,core,opus,207999,60,ok,fix round 1: faithful-reading rule
+2026-12-07,lenient-156,160-check-2,check,opus,94222,24,ok,"check of fix round 1: no-go, 1 blocker"
+2026-12-07,lenient-156,160-fix-2,core,opus,130476,73,ok,fix round 2: last answer block; over budget (7 items + dry run)
+2026-12-07,lenient-156,160-check-3,check,opus,92826,26,ok,re-check: go
+2026-12-07,release-070,release-070-notes,docs,opus,77047,9,ok,"PR #163, concise 0.7.0 changelog"

@@ -34,6 +34,8 @@ Written by the harness (`_SigRecorder.request` in `bench_fit.py`, so only in a r
 
 Written by the request layer (`_final_reask` in `engine/request.py`). A forced final's: `{ev: "final_missed", module, kind}` when its first reply holds no answer, then `{ev: "final_reask", module, n}` before each re-ask (labelled `<module> final re-ask <n>`). A natural final (#124: hard, scan or scanplus, a request with tools, a non-empty reply without tool calls and without an answer) gets the same two events with `natural: true`; its re-asks are sent without tools and labelled `<label> final re-ask <i>` after the turn's label (`hard turn 7 final re-ask 1`). A fork after either kind of re-ask is refused (forkplay looks for any `final_reask` event).
 
+An empty reply still empty after the empty retries in hard, scan or scanplus (#157) is a natural final of kind `empty`: its `final_missed` and `final_reask` events also carry `lenient_only: true`, and the test keeps the empty reply (`docs/contracts/empty-final-reask.md`). `{ev: "empty_retry_skipped", module, why: "temperature 0"}`: an empty reply that would have been retried, at an effective temperature of 0, was not (`docs/contracts/empty-retry.md`).
+
 ## Verdict (`score`) events for scan, scanplus, juiceshop, agent
 
 After the test returns, `run_modules` (`_verdicts` / `_verdict_checks`) writes the per-finding `score` events, then the existing whole-row `score` event (`label == module`, `detail` = the row fields), which stays last. Shape as hard and the code tests: `{ev: "score", module, label, checks: [{id, name, ok}], detail: null}`. Nothing is written without the scored fields (e.g. a scan that failed its preflight).

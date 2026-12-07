@@ -484,6 +484,14 @@ def _natural_final(r):
     except Exception:
         return False
 
+def _empty_final(r, body, m):
+    """#157: True when chat reply r, still empty after _empty_retry (_empty_reply), ends module m's tool loop as its final
+    answer: body offered tools, m is hard, scan or scanplus, not ended by the user.  _final_reask re-asks it as a natural
+    final of kind "empty" with lenient_only events, and the test keeps r (docs/contracts/empty-final-reask.md).  A provider
+    refusal (_refusal, #144) is not: it is never sent again."""
+    return (bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _empty_reply(r)
+            and not _refusal(r))
+
 def _final_reask(r, body, timeout, t0, cont=None):
     """http(), after a live chat reply r to body (sent at t0): when body is a module's forced final (no tools, last
     message one of _final_prompts()), or r is a natural final (body offered tools in hard, scan or scanplus and r has no
@@ -501,12 +509,15 @@ def _final_reask(r, body, timeout, t0, cont=None):
     is recorded as its own request/response, with a final_reask event in front of each extra request.
     A natural final's re-ask is the same, with tools and tool_choice taken out of the body (its reply cannot start a
     new turn), natural=True on its final_missed and final_reask events and labels '<label> final re-ask <i>'.
+    An empty final (_empty_final, #157) is a natural final of kind "empty", re-asked the same way with lenient_only on both
+    events, and the test always gets its first (empty) reply: the re-ask's answer is lenient.py's only.
     cont (from _continue): r is a joined reply whose pieces are recorded already: (first request id, last id, label)."""
     m = KEYS.module
     try:
         msgs = list(body.get("messages") or [])
         last = msgs[-1] if msgs else None
-        natural = bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _natural_final(r)
+        empty = _empty_final(r, body, m)    # #157: still empty after _empty_retry: re-asked for lenient scoring only
+        natural = empty or (bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _natural_final(r))
         if not natural and (body.get("tools") or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
                             or not isinstance(last.get("content"), str) or last["content"] not in _final_prompts()):
             return r
@@ -521,13 +532,14 @@ def _final_reask(r, body, timeout, t0, cont=None):
     st["natural" if natural else "forced"] += 1
     if _final_answered(r):
         return r
-    kind = _final_miss_kind(r)
+    kind = "empty" if empty else _final_miss_kind(r)
+    lo = {"lenient_only": True} if empty else {}    # docs/contracts/empty-final-reask.md
     st[pre + "missed"] += 1
     st[pre + "kinds"].append(kind)
-    state.REC.ev("final_missed", module=m, kind=kind, **({"natural": True} if natural else {}))
+    state.REC.ev("final_missed", module=m, kind=kind, **({"natural": True} if natural else {}), **lo)
     if natural:     # the turn's label (without an empty retry's suffix): '<label> final re-ask <i>'
         rs = _RecStage(m, "final_reask", "final re-ask", "natural-final re-ask", "the first reply is kept", "final_reask_error")
-        rs.extra = {"natural": True}
+        rs.extra = dict({"natural": True}, **lo)
         body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}    # the re-ask offers no tools
     else:
         rs = _RecStage(m, "final_reask", "re-ask", "forced-final re-ask", "the first reply is kept", "final_reask_error", base=False)
@@ -536,7 +548,7 @@ def _final_reask(r, body, timeout, t0, cont=None):
     if sig and cont:                        # continued: every piece's response is recorded; chat()'s is dropped already
         first, rid, rs.label = cont
     rid0 = rid
-    r0 = r                                  # what the test gets unless a re-ask answers
+    r0 = r                                  # what the test gets unless a re-ask answers (an empty final's: always)
     try:
         for i in range(1, state.FINAL_REASK + 1):
             if _final_answered(r):
@@ -566,7 +578,7 @@ def _final_reask(r, body, timeout, t0, cont=None):
     if not _final_answered(r):
         st[pre + "unrecovered"] += 1
         return r0
-    return r
+    return r0 if empty else r             # an empty final's answer is the recording's, for lenient.py: strict scores as before
 
 def load_settings(path=None):
     """The global settings file (settings.json in the repo root, optional): {"continue": bool, "continue_max": int 0..12,
@@ -816,6 +828,15 @@ def _refusal(r):
     except Exception:
         return None
 
+def _greedy(body):
+    """True when chat request body is sent with temperature 0 (greedy: the same body gets the same reply): its own
+    "temperature" is 0.  A body without one gets the server's default, and a remote endpoint gets none when TEMP_SET is
+    off or its drop_fields name "temperature" (_remote_request): none of these is greedy."""
+    if state.REMOTE is not None and (not state.TEMP_SET or "temperature" in (state.REMOTE.get("drop_fields") or ())):
+        return False
+    t = body.get("temperature") if isinstance(body, dict) else None
+    return isinstance(t, (int, float)) and not isinstance(t, bool) and t == 0
+
 def _empty_retry(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _continue: in a multi-turn module (EMPTY_MODULES)
     a reply to a request that offered tools with no tool calls and blank content (_empty_reply) is sent again, the same
@@ -830,12 +851,16 @@ def _empty_retry(r, body, timeout, t0):
     fails (any Exception) is an empty_retry_error problem and the last empty reply is kept; a user's stop leaves here.
     Each retry: an empty_retry {module, n} event, then (a recording) its own request '<label> empty retry <i>', the
     request counter not advanced (the event carries the retry's seed when it was varied); every empty reply is recorded under its request, and chat()'s response call for the
-    test request records the reply returned under the last retry (EMPTY_REDIRECT).  A provider refusal (_refusal: finish_reason
-    content_filter or refusal) is never sent again, neither the test request's reply nor a retry's (#144).
-    Returns (reply, time its request was sent)."""
+    test request records the reply returned under the last retry (EMPTY_REDIRECT).  At temperature 0 (_greedy, #157) no
+    retry is sent, only an empty_retry_skipped {module, why} event.  A provider refusal (_refusal: finish_reason
+    content_filter or refusal) is never sent again, neither the test request's reply nor a retry's, and gets no
+    empty_retry_skipped event (#144).  Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
             or not body.get("tools") or body.get("response_format") or not _empty_reply(r) or _refusal(r)):
+        return r, t0
+    if _greedy(body):       # #157: a greedy retry of the same body gets the same reply, with or without reseed
+        state.REC.ev("empty_retry_skipped", module=m, why="temperature 0")
         return r, t0
     rs = _RecStage(m, "empty_retry", "empty retry", "empty-reply retry", "the empty reply is kept", "empty_retry_error")
     sig, first = rs.sig, rs.first
