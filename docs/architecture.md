@@ -9,17 +9,17 @@ Two goals drive the design:
 
 ## Where we are
 
-About 51,600 lines in 102 tracked `.py`, `.js`, `.css` and `.html` files, measured on 2026-12-04. Python standard library only, plain JavaScript, no build step. That part stays.
+About 57,500 lines in 120 tracked `.py`, `.js`, `.css` and `.html` files, measured on 2026-12-08. Python standard library only, plain JavaScript, no build step. That part stays.
 
 | File | Lines | What is in it |
 |---|---|---|
-| `dashboard.py` | 8,060 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 3,900 lines, from the `# ---- self test` line on) |
+| `dashboard.py` | 8,060 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
 | `bench_fit.py` | 110 | entry script only; the code is in `engine/` |
 | `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,350 / 760 / 810 / 680 / 280 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
-| `tests/*.py` | about 9,680 | 21 self-test files, one per engine area |
+| `tests/*.py` | about 12,030 | 24 self-test files, one per engine area |
 | `runqueue.py` | 1,990 | the run queue, self-tests included (`def selftest` at line 1071) |
 | `scenario_hard.py`, `scanplus_test.py`, `scanplus_target.py`, `sast_data_*.py`, `sast_cases.py`, `scan_test.py`, `scan_target.py`, `juiceshop_test.py`, `reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |
-| `dashboard/app.js` and 21 pages | about 5,710 | about 509,000 characters: few lines, long ones |
+| `dashboard/app.js` and 22 pages | about 5,850 | about 527,000 characters: few lines, long ones |
 
 The engine split moved the code and the self-tests of `bench_fit.py` into `engine/` and `tests/`. `dashboard.py` is still the one big file, and about half of it is self-tests.
 

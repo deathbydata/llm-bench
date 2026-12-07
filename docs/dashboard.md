@@ -1,6 +1,6 @@
 # Dashboard
 
-This guide covers the web dashboard: starting it, every page, the tables, deleting runs, viewing it from another device and launching runs from the browser. Read it once you have results to look at; the pages are where the numbers become opinions.
+This guide covers the web dashboard of llm-bench, a security capability testing harness for language models: starting it, every page, the tables, deleting runs, viewing it from another device and launching runs from the browser. Read it once you have results to look at; the pages are where the numbers become opinions.
 
 ## Start the dashboard
 `run-dashboard.cmd` serves the results dashboard on http://127.0.0.1:8765/ (`--port`, `--open`, `--results`, `--selftest`; loopback only). Without `--control` it is read-only. The controls (Launch, Queue, Tune, Config editor, delete runs) need `run-dashboard.cmd --control`.
