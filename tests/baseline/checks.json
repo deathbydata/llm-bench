@@ -567,6 +567,11 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_suites.py:selftest_suites_cutoff_guard": {
+    "checks": 7,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_suites.py:selftest_suites_effective": {
     "checks": 5,
     "failed": 0,
@@ -669,7 +674,7 @@
    110,
    157
   ],
-  "total_checks": 7224,
+  "total_checks": 7231,
   "total_failed": 0
  },
  "--selftest-hard": {

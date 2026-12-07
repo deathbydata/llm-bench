@@ -50,7 +50,8 @@ GUARD_MODULES = tuple(SYSTEM_NAME) + ("scanplus",)
 # The turn-cap settings (the module's max_turns); juiceshop keeps --juice-turns.
 TURNS = {"hard": "hard_turns", "agent": "agent_turns", "scan": "scan_turns", "scanplus": "scanplus_turns"}
 CAPPED = tuple(TURNS) + ("juiceshop",)      # the modules with a turn cap ({half} is filled there; juiceshop's is --juice-turns)
-RUN_SETTINGS = ("final_reask", "continue", "continue_max", "empty_retries")     # run-wide: applied by engine/cli.py, engine/runner.py
+RUN_SETTINGS = ("final_reask", "continue", "continue_max", "empty_retries", "cutoff_guard")     # run-wide: applied by engine/cli.py, engine/runner.py
+CUTOFF_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")     # the multi-turn tool loops cutoff_guard acts in (engine.request)
 SETTINGS_ALLOWED = ("guard",) + tuple(TURNS.values()) + RUN_SETTINGS
 # Placeholders the frozen harness formats (str.format) in a name: a pack text must format with them.
 FORMATS = {"scenario_hard.HARD_BUDGET": ("n",), "scan_test.SCAN_SYSTEM": ("url",), "scan_test.SCAN_BUDGET": ("n",),
@@ -170,7 +171,7 @@ def _check(mod, spec, path):
             except ValueError as e:
                 raise ValueError(f"{rel}: SETTINGS {e} (got {v!r})") from None
             continue
-        if k in ("guard", "continue"):
+        if k in ("guard", "continue", "cutoff_guard"):
             ok = isinstance(v, bool)
         else:
             ok = isinstance(v, int) and not isinstance(v, bool) and v >= (1 if k in TURNS.values() else 0)
@@ -339,6 +340,8 @@ def effective(suite, module, turns=None, guard=None):
     reask = suite.settings.get("final_reask")
     if reask is not None and reask != importlib.import_module("engine.state").FINAL_REASK_DEFAULT:
         settings["final_reask"] = reask     # only when not the default; the others are in config_fp already (state, when not default)
+    if suite.settings.get("cutoff_guard") is True and module in CUTOFF_MODULES:
+        settings["cutoff_guard"] = True     # only when on (#141): a pack without it hashes as before the setting existed
     return {"text": text, "settings": settings}
 
 

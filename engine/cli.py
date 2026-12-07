@@ -523,8 +523,11 @@ def suite_setup(a, tests=None):
 
 def suite_run_settings(a, fork):
     """The pack's run-wide defaults (continue, continue_max, empty_retries), after settings.json; --no-continue wins, and a fork
-    keeps what its parent recorded.  final_reask is applied per model by run_one (the entry's own value wins)."""
+    keeps what its parent recorded.  final_reask is applied per model by run_one (the entry's own value wins).  cutoff_guard
+    (#141): the pack's, else off; a fork runs its parent's suite, so it takes the parent's."""
+    import engine.request as _request
     s = state.SUITE
+    _request.CUTOFF_GUARD = bool(s is not None and s.settings.get("cutoff_guard") is True)
     if s is None:
         return
     parent = getattr(a, "fork_continue", None) or {}

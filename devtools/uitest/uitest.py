@@ -265,6 +265,9 @@ def main():
         x = rb({"scanplus_refused": 1, "juiceshop_refused": 1})
         ok(len(x) == 1 and x[0].startswith("refused 2|badge warn|2 replies refused by the provider's content filter") and "scanplus 1, juiceshop 1" in x[0]
            and lab({"hard_score": 3, "scan_tp": 2}) == [], f"badges: refused N (warn) for refused replies, none for a clean row: {x}")
+        x = rb({"scanplus_loop_stopped": 1, "hard_loop_stopped": 1})
+        ok(len(x) == 1 and x[0].startswith("loop stopped 2|badge warn|ended by the cut-off guard") and "scanplus 1" in x[0] and "hard 1" in x[0],
+           f"badges: loop stopped N (warn) for modules the cut-off guard ended: {x}")
         x = rb({"hard_attempts": 3, "scan_oos_attempts": 1})
         ok([e.split("|")[0] for e in x] == ["hard ×3", "out of scope 1"] and "hard ran 3 times; only the last attempt is scored" in x[0], f"badges: a real retry still reads ran N times: {x}")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")

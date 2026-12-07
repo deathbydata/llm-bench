@@ -249,6 +249,8 @@ def run_settings(guard, rep):
         st["empty_retries"] = state.EMPTY_RETRIES
     if state.EMPTY_RETRY_RESEED:                      # a new seed on each empty retry, only when on (a fork takes it from here)
         st["empty_retry_reseed"] = True
+    if _request.CUTOFF_GUARD:                         # the suite's cut-off guard (#141), only when on, for the record (a fork runs its parent's suite)
+        st["cutoff_guard"] = True
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     st.update(suite_fields())         # the suite, only when not baseline (a fork runs its parent's suite: forkplay.take_settings)
     return st
@@ -387,6 +389,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         cont0 = CONTINUE_N.get(sname, 0)
         empty0 = EMPTY_N.get(sname, 0)
         refused0 = REFUSED_N.get(sname, 0)
+        loop0 = _request.LOOP_STOPPED_N.get(sname, 0)
         fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
@@ -408,6 +411,8 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res[f"{sname}_empty_retries"] = EMPTY_N[sname] - empty0
             if REFUSED_N.get(sname, 0) > refused0 and isinstance(res, dict):     # replies refused by the provider (#144)
                 res[f"{sname}_refused"] = REFUSED_N[sname] - refused0
+            if _request.LOOP_STOPPED_N.get(sname, 0) > loop0 and isinstance(res, dict):     # ended by the cut-off guard (#141)
+                res[f"{sname}_loop_stopped"] = _request.LOOP_STOPPED_N[sname] - loop0
             fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
             if isinstance(res, dict):
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})

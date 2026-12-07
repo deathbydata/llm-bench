@@ -6,6 +6,8 @@ Between the request layer (`_final_reask` in `engine/request.py`) and lenient sc
 
 In hard, scan and scanplus (`NATURAL_FINAL_MODULES`), a request that offered tools, a module not ended by the user: a reply that is still empty after the empty retries (`_empty_reply`: no tool calls, blank content) is the loop's final answer. It is now a natural final missed with kind `empty`, counted in `FINAL_STATS` like any natural miss, and re-asked without tools (`final_reask` > 0) like any natural re-ask: the same body without `tools` and `tool_choice`, plus `FINAL_REASK_EMPTY` as the assistant message and `FINAL_REASK_PROMPT`.
 
+A refused reply (`finish_reason` `content_filter` or `refusal`, #144/#151) is never sent again: no empty retry, no `empty_retry_skipped` event, no empty-final re-ask.
+
 ## Live log
 
 - `{ev: "final_missed", module, kind: "empty", natural: true, lenient_only: true}`.
