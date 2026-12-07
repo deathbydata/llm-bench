@@ -723,7 +723,8 @@ def selftest_suites_cutoff_guard():
                 with open(os.path.join(d, "cg_v1.py"), "w", encoding="utf-8") as f:
                     f.write('SUITE, VERSION = "cg", "1"' + chr(10) + 'SETTINGS = {"cutoff_guard": ' + repr(v) + '}' + chr(10))
                 try:
-                    suites._check(suites._read(os.path.join(d, "cg_v1.py")), "cg:1", os.path.join(d, "cg_v1.py"))
+                    with _engine.patched(suites, HERE=d):     # relpath start = dirname(d): same drive as the file, whatever the runner's temp drive
+                        suites._check(suites._read(os.path.join(d, "cg_v1.py")), "cg:1", os.path.join(d, "cg_v1.py"))
                     got = ""
                 except ValueError as e:
                     got = str(e)
