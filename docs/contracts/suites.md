@@ -22,6 +22,10 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 | agentic | 2.1 | v2 + the checkpoint |
 | agentic | 3 | v2 + final answers as valid JSON alone, a hard method that confirms initial access, SAST findings need input, sink and path (A/B of 2026-12-05) |
 | agentic | 3.1 | v3 + the checkpoint |
+| agentic | 3a | v3 + the cut-off guard (`cutoff_guard`, #141), no checkpoint |
+| agentic | 3.1a | v3.1 + the cut-off guard |
+
+A version is numbers separated by dots, optionally ending in one lower-case letter (`3a`, `3.1a`): a variant of that version that changes only a setting. Order: `3` < `3a` < `3.1` < `3.1a` (`suites.version_key`). Two letters or an upper-case letter are refused.
 
 - Every agentic version is **dev** until the user freezes it; losing versions are deleted. A dev row carries `suite_dev: true`, is labelled dev on the dashboard, and is off leaderboards by default.
 - A frozen version's file never changes; a change is a new version (a new file).
@@ -30,7 +34,7 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 
 ## Pack files
 
-`suites/<suite>_v<version with . as _>.py`, for example `suites/agentic_v1_1.py`. A pack is data only, and is **parsed, never executed**: `_read` reads it with `ast` and takes only top-level literal assignments (`ast.literal_eval`) to `SUITE`, `VERSION`, `DEV`, `BASE`, `SETTINGS`, `TEXT` and `GUARD` (an optional docstring first). An import, a call, an expression or any other name is refused at load, naming the line.
+`suites/<suite>_v<version with . as _>.py`, for example `suites/agentic_v1_1.py` (`3.1a` is `agentic_v3_1a.py`). A pack is data only, and is **parsed, never executed**: `_read` reads it with `ast` and takes only top-level literal assignments (`ast.literal_eval`) to `SUITE`, `VERSION`, `DEV`, `BASE`, `SETTINGS`, `TEXT` and `GUARD` (an optional docstring first). An import, a call, an expression or any other name is refused at load, naming the line.
 
 ```python
 SUITE, VERSION, DEV = "agentic", "1.1", True

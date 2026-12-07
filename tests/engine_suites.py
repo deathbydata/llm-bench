@@ -696,23 +696,46 @@ def selftest_suites_fork_nosettings():
 
 
 def selftest_suites_cutoff_guard():
-    """#141: agentic:3.2 is agentic:3.1 plus cutoff_guard (no text change); its module_fp differs only in the multi-turn tool
+    """#141: agentic:3.1a is agentic:3.1 plus cutoff_guard (no text change); its module_fp differs only in the multi-turn tool
     modules; baseline's and 3.1's are unchanged by the setting; a bad value is refused; cli applies it at run start."""
     fails = []
 
     def chk(a, b, c=None):
         _engine.record(fails, a, b, c)
     try:
-        s31, s32 = suites.load("agentic:3.1"), suites.load("agentic:3.2")
+        s31, s32 = suites.load("agentic:3.1"), suites.load("agentic:3.1a")
         chk("suites.cutoff.load", s32.settings.get("cutoff_guard") is True and "cutoff_guard" not in s31.settings and s32.text == s31.text
-            and s32.base == "agentic:3.1", f"agentic:3.2 = 3.1's texts + cutoff_guard true: {s32.settings}")
+            and s32.base == "agentic:3.1", f"agentic:3.1a = 3.1's texts + cutoff_guard true: {s32.settings}")
+        s3, s3a = suites.load("agentic:3"), suites.load("agentic:3a")
+        chk("suites.cutoff.3a", s3a.settings.get("cutoff_guard") is True and s3a.text == s3.text and s3a.base == "agentic:3"
+            and "{half}" not in repr(s3a.text) and "{half}" in repr(s32.text) and "cutoff_guard" not in s3.settings,
+            f"agentic:3a = 3's texts (no checkpoint) + cutoff_guard true; 3.1a keeps the checkpoint: {s3a.settings}")
+        gone = ""
+        try:
+            suites.load("agentic:3.2")
+        except ValueError as e:
+            gone = str(e)
+        chk("suites.cutoff.gone", "unknown suite agentic:3.2" in gone, f"agentic:3.2 no longer resolves: {gone[:80]!r}")
+        for spec, want in (("agentic:3b", "unknown suite agentic:3b"), ("agentic:3ab", "not name:version"), ("agentic:3A", "not name:version"),
+                           ("agentic:3.a", "not name:version"), ("agentic:a", "not name:version")):
+            try:
+                suites.load(spec)
+                got = ""
+            except ValueError as e:
+                got = str(e)
+            chk("suites.cutoff.spec", want in got, f"{spec} is refused with {want!r}: {got[:80]!r}")
+        vs = [p["version"] for p in suites.available() if p["suite"] == "agentic"]
+        want_order = [v for v in ("3", "3a", "3.1", "3.1a") if v in vs]
+        chk("suites.cutoff.sort", want_order == ["3", "3a", "3.1", "3.1a"] and [v for v in vs if v in want_order] == want_order
+            and sorted(["3.1a", "3.1", "3a", "3", "2.1"], key=suites.version_key) == ["2.1", "3", "3a", "3.1", "3.1a"],
+            f"version order 3 < 3a < 3.1 < 3.1a: {vs}")
         mods = list(bf.MODULES)
         f31 = {m: bf.module_fp(m, CFG, False, suite=s31) for m in mods}
         f32 = {m: bf.module_fp(m, CFG, False, suite=s32) for m in mods}
         eff = {m: suites.effective(s31, m) for m in mods}
         chk("suites.cutoff.fp", all((f32[m] != f31[m]) == (m in suites.CUTOFF_MODULES) for m in mods)
             and all("cutoff_guard" not in (eff[m].get("settings") or {}) for m in mods),
-            f"3.2 differs from 3.1 in the tool loops only; 3.1's effective settings have no cutoff_guard: {[m for m in mods if f32[m] != f31[m]]}")
+            f"3.1a differs from 3.1 in the tool loops only; 3.1's effective settings have no cutoff_guard: {[m for m in mods if f32[m] != f31[m]]}")
         off = suites.Suite("agentic", "3.1", text=s31.text, settings=dict(s31.settings, cutoff_guard=False), guard=s31.guard)
         chk("suites.cutoff.off", {m: bf.module_fp(m, CFG, False, suite=off) for m in mods} == f31
             and {m: bf.module_fp(m, CFG, False) for m in mods} == {m: bf.module_fp(m, CFG, False, suite=suites.BASELINE) for m in mods},

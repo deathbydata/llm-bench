@@ -61,7 +61,13 @@ PACK_NAMES = ("SUITE", "VERSION", "DEV", "BASE", "SETTINGS", "TEXT", "GUARD")   
 NOT_INVESTIGATED = ("hard", "agent", "scan", "scanplus")       # rows that get <module>_not_investigated
 NI = "not_investigated"
 
-_SPEC = re.compile(r"^([a-z][a-z0-9_]*):([0-9]+(?:\.[0-9]+)*)$")
+_SPEC = re.compile(r"^([a-z][a-z0-9_]*):([0-9]+(?:\.[0-9]+)*[a-z]?)$")      # a version may end in one lower-case letter (3a, 3.1a)
+
+
+def version_key(version):
+    """Sort key: 3 < 3a < 3.1 < 3.1a (the number first, then the letter)."""
+    num, letter = re.fullmatch(r"([0-9.]+)([a-z]?)", version).groups()
+    return [int(x) for x in num.split(".")], letter
 
 
 class Suite:
@@ -208,7 +214,7 @@ def load(spec, _seen=()):
     if ":" not in spec:
         raise ValueError(f"suite {spec!r} has no version: give name:version, e.g. {spec}:1 (see suites.available())")
     if not _SPEC.match(spec):
-        raise ValueError(f"suite {spec!r} is not name:version (lower-case name, version like 1 or 1.1)")
+        raise ValueError(f"suite {spec!r} is not name:version (lower-case name, version like 1, 1.1 or 1.1a)")
     if spec in _seen:
         raise ValueError(f"suite {spec}: its BASE chain has a cycle ({' -> '.join(_seen + (spec,))})")
     name, version = _SPEC.match(spec).groups()
@@ -277,7 +283,7 @@ def available(selftest=False):
         if name == SELFTEST and not selftest:
             continue
         out.append({"suite": name, "version": version, "dev": bool(getattr(mod, "DEV", False)), "base": getattr(mod, "BASE", None)})
-    return sorted(out, key=lambda p: (p["suite"], [int(x) for x in p["version"].split(".")]))
+    return sorted(out, key=lambda p: (p["suite"], version_key(p["version"])))
 
 
 def default_turns(module):
