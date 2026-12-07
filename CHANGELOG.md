@@ -6,12 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
-- Repo layout: the test-content files now live in `modules/` and the hand-run scripts (`forkplay`, `rescan`, `nl2cmd`, `tune`) in `scripts/`; a new root `repo_paths.py` keeps the flat imports working. Every fingerprint is unchanged, so past results still match. Run the scripts as `python scripts/<name>.py` (#173).
-- Cut-off guard: a loop stop is no longer shown as ended by the user, and in scanplus it ends only the stuck level (the next levels run as usual; `scanplus_loop_stopped` counts stopped levels) (#168).
-- README, About dialog and dashboard guide now describe llm-bench as a security capability testing harness; the architecture size table is refreshed (#169).
-- New dev packs `agentic:3a` (= 3 plus the suite setting `cutoff_guard`) and `agentic:3.1a` (= 3.1 plus it); suite versions may end in one lower-case letter, sorted 3 < 3a < 3.1 < 3.1a (#167). With the guard: a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
-- Provider refusals: a reply with `finish_reason` `content_filter` or `refusal` is recorded as a `refused` problem (not `empty`), is never sent again as an empty retry or empty-final re-ask, and counts in the row field `<module>_refused`, shown as the warn run badge `refused N`; scores do not change (#144).
-## 0.7.0 - 2026-12-07
+## 0.7.0 - 2026-12-08
 
 ### Added
 
@@ -27,6 +22,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Queue page: running item, waiting list and a Finished list by day; Relaunch and Duplicate fill Launch from any run; cancels say who cancelled.
 - Run badges: one set of grey info badges (lenient, re-asked, final missed, empty retry, parse fail and more); `history.csv` gains suite, lenient and timing columns (#132, #161).
 - Launch takes `--target` and `--juice-turns` for juiceshop; forks can start after a continued reply, and hosted-endpoint forks need a confirmation each time.
+- New dev packs `agentic:3a` (= 3 plus the suite setting `cutoff_guard`) and `agentic:3.1a` (= 3.1 plus it); suite versions may end in one lower-case letter, sorted 3 < 3a < 3.1 < 3.1a (#167). With the guard: a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
+- Provider refusals: a reply with `finish_reason` `content_filter` or `refusal` is recorded as a `refused` problem (not `empty`), is never sent again as an empty retry or empty-final re-ask, and counts in the row field `<module>_refused`, shown as the warn run badge `refused N`; scores do not change (#144).
 
 ### Changed
 
@@ -36,6 +33,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - Hosted endpoints: `temperature` is sent only when set (changing such entries' `config_fp`); the `--allow-remote` confirmation is never re-used.
 - Sturdier runs: result files are written atomically, a reset llama-server connection is retried once, and bad `--ctx` or config JSON gives a one-line error.
 - Runs table in the new look (merged cells, in-line Replay and Relaunch; saved column layouts reset once); the queue is back on its own page.
+- README, About dialog and dashboard guide now describe llm-bench as a security capability testing harness; the architecture size table is refreshed (#169).
 
 ### Fixed
 
@@ -43,12 +41,14 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - `juiceshop` reads the whole scoreboard, so Juice Shop 20.5 is no longer reported unreachable (juiceshop fingerprint changes).
 - Forks of runs with the default `empty_retries` use the default; Live monitor done counts and re-asked finals are counted correctly (#61, #62).
 - Dashboard: page scripts come from a fixed table (CodeQL #5), module uploads refuse symlinks, and a double module delete keeps separate trash folders (#51).
+- Cut-off guard: a loop stop is no longer shown as ended by the user, and in scanplus it ends only the stuck level (the next levels run as usual; `scanplus_loop_stopped` counts stopped levels) (#168).
 
 ### Development
 
 - `bench_fit.py` split into `engine/` and `tests/engine_*.py`; structure only, so results and fingerprints are unchanged.
 - CI on every PR and develop push, Windows and Ubuntu, with a page-render test; checkers fix small faults in that PR (#53, #67, #69, #102, #105).
 - AGENTS.md cut to about 2,100 words; build ledger, shared test lock and docs size tables tidied (#33, #76, #83).
+- Repo layout: the test-content files now live in `modules/` and the hand-run scripts (`forkplay`, `rescan`, `nl2cmd`, `tune`) in `scripts/`; a new root `repo_paths.py` keeps the flat imports working. Every fingerprint is unchanged, so past results still match. Run the scripts as `python scripts/<name>.py` (#173).
 
 ## 0.6.0 - 2026-12-01
 
