@@ -9,6 +9,7 @@ Run `python lenient.py` for the offline self-test.
 """
 import ast, json, re, sys
 
+import repo_paths     # modules/ on sys.path (docs/contracts/repo-layout.md)
 import sast_cases
 
 MAX_IN = 200000          # longest text loads() will look at

@@ -42,7 +42,7 @@ def dump():
         out["objects"][m] = objs
         files = []
         for fname in b.FP_FILES.get(m, []):
-            with open(os.path.join(b.HERE, fname), "rb") as f:
+            with open(os.path.join(b.FP_DIR, fname), "rb") as f:
                 files.append([fname, hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:16]])
         out["fp_files"][m] = files
     d = os.path.join(tempfile.gettempdir(), "llmbench-fpdump")

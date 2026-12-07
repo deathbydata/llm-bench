@@ -84,7 +84,7 @@ _DELIBERATE_FP_FILES = ("juiceshop_test.py", "sast_cases.py", "scan_test.py")
 def _overlay_deliberate(base_dir):
     import shutil, os
     for name in _DELIBERATE_FP_FILES:
-        shutil.copy2(os.path.join(bf.HERE, name), os.path.join(base_dir, name))
+        shutil.copy2(os.path.join(bf.FP_DIR, name), os.path.join(base_dir, name))     # old trees keep them at the root
 
 def old_tree(sha, dest, chk, what, overlay=True):
     """Unpack commit `sha` into `dest` for an "as at <commit>" comparison; returns dest, or None when it is not to be run.

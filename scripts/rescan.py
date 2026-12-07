@@ -178,7 +178,7 @@ def rescan(config_path, dry_run=False, out=print, now=None):
 def selftest():
     """Run the self-tests in tests/engine_rescan.py (imported here, so the script does not load them otherwise)."""
     import os, sys
-    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests")     # scripts/ -> the root
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
     from engine_rescan import selftest as _t

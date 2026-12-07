@@ -14,11 +14,11 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 |---|---|
 | `tests/engine_<area>.py` | one engine area (request path, run control, fork, budget, tune, forkplay, lenient, rescan and so on); prefer one of these in a unit's brief |
 | `devtools/fpdump.py`, `devtools/checkdump.py --check` | the fingerprint dump and the self-test check counts against `tests/baseline/`; run both after any structural change to `engine/` |
-| `bench_fit.py --selftest` | every `tests/engine_*.py` file, plus `nl2cmd.py`, `rescan.py`, the recorder, viz, hard, sast and scan checks |
+| `bench_fit.py --selftest` | every `tests/engine_*.py` file, plus `scripts/nl2cmd.py`, `scripts/rescan.py`, the recorder, viz, hard, sast and scan checks |
 | `bench_fit.py --selftest-hard` / `--selftest-sast` / `--selftest-viz` / `--selftest-juiceshop` | one area each; prefer these in a unit's brief |
 | `bench_fit.py --selftest-scan` | the scan target and scoring. It binds port 18080, the port the live scan test uses, so it is never run while a benchmark queue is live; the selector lists it and skips it |
 | `dashboard.py --selftest` | the server, every API route, control, login, trash (about 430 checks; known to fail about 1 run in 4 with `ConnectionAbortedError` WinError 10053: rerun once before treating it as a fault) |
-| `tune.py --selftest` | the tune search and event file |
+| `scripts/tune.py --selftest` | the tune search and event file |
 | `scores.py` | score formulas, weights, coverage |
 | `recorder.py` | what a recording stores |
 | `devtools/qctl.py --selftest` | the queue command-line client |
@@ -92,7 +92,7 @@ The detail behind `AGENTS.md` rules 8.7 and 8.11.
 
 `AGENTS.md` rule 10.7 in full. After the units are merged, run only what CI did not already prove on those PRs.
 
-- **Offload (skip locally when the CI run on `develop`'s final build commit is green):** `bench_fit.py --selftest` and the other engine suites (via `checkdump`), fingerprints unchanged (`fpdump`), `dashboard.py --selftest`, `tests/engine_tune.py` / `tune.py --selftest`, `scores.py`, `recorder.py`, the stores/qctl/runqueue self-tests, and dashboard static syntax. If that CI run was red or skipped for an offloaded suite, run that suite locally before closing the build.
+- **Offload (skip locally when the CI run on `develop`'s final build commit is green):** `bench_fit.py --selftest` and the other engine suites (via `checkdump`), fingerprints unchanged (`fpdump`), `dashboard.py --selftest`, `tests/engine_tune.py` / `scripts/tune.py --selftest`, `scores.py`, `recorder.py`, the stores/qctl/runqueue self-tests, and dashboard static syntax. If that CI run was red or skipped for an offloaded suite, run that suite locally before closing the build.
 - **Still local:**
   - `devtools/docsizes.py --check` as a backstop;
   - when the build meant to change a fingerprint, proof that `config_fp` and `module_fps` changed only there;

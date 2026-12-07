@@ -17,22 +17,22 @@ Never read a file over 800 lines whole. Use its section table.
 | `scoring.json` | 33 | scoring | score weights (hard core) |
 | `lenient.py` | 287 | scoring | lenient second score from a recording |
 | `recorder.py` | 488 | engine | live event recorder, JSON Lines in `results/live/` (hard core) |
-| `forkplay.py` | 455 | engine | fork a run from its recording with an edited system prompt |
-| `tune.py` | 465 | engine | series of short trials to find the best request settings for one model |
-| `rescan.py` | 184 | engine | find new `.gguf` files and add them to the models config |
-| `nl2cmd.py` | 328 | control | plain-English request to `bench_fit` arguments |
+| `scripts/forkplay.py` | 455 | engine | fork a run from its recording with an edited system prompt |
+| `scripts/tune.py` | 465 | engine | series of short trials to find the best request settings for one model |
+| `scripts/rescan.py` | 184 | engine | find new `.gguf` files and add them to the models config |
+| `scripts/nl2cmd.py` | 328 | control | plain-English request to `bench_fit` arguments |
 | `viz.py` | 801 | engine | console board, grids and reporters; display only; see table |
-| `cap_test.py` | 145 | engine | cap module: turn-cap adherence (fingerprinted) |
-| `juiceshop_test.py` | 648 | engine | juiceshop module: Juice Shop challenges (fingerprinted) |
-| `scenario_hard.py` | 1,173 | engine | hard module: incident scenario, logs, tools, tracker; see table (fingerprinted) |
-| `sast_cases.py` | 333 | engine | static-code-review sets and their scoring (fingerprinted) |
-| `sast_data_general.py` | 1,568 | engine | sast code cases as data; see table (fingerprinted) |
-| `sast_data_sqli.py` | 819 | engine | sqli code cases as data (fingerprinted) |
-| `sast_data_xss.py` | 723 | engine | xss code cases as data (fingerprinted) |
-| `scan_target.py` | 133 | engine | small vulnerable web app for the scan module (fingerprinted) |
-| `scan_test.py` | 588 | engine | scan module: tools, scoring (fingerprinted) |
-| `scanplus_target.py` | 780 | engine | harder vulnerable lab for scanplus (fingerprinted) |
-| `scanplus_test.py` | 1,307 | engine | scanplus module: tools, scoring, board, run; see table (fingerprinted) |
+| `modules/cap_test.py` | 145 | engine | cap module: turn-cap adherence (fingerprinted) |
+| `modules/juiceshop_test.py` | 648 | engine | juiceshop module: Juice Shop challenges (fingerprinted) |
+| `modules/scenario_hard.py` | 1,173 | engine | hard module: incident scenario, logs, tools, tracker; see table (fingerprinted) |
+| `modules/sast_cases.py` | 333 | engine | static-code-review sets and their scoring (fingerprinted) |
+| `modules/sast_data_general.py` | 1,568 | engine | sast code cases as data; see table (fingerprinted) |
+| `modules/sast_data_sqli.py` | 819 | engine | sqli code cases as data (fingerprinted) |
+| `modules/sast_data_xss.py` | 723 | engine | xss code cases as data (fingerprinted) |
+| `modules/scan_target.py` | 133 | engine | small vulnerable web app for the scan module (fingerprinted) |
+| `modules/scan_test.py` | 588 | engine | scan module: tools, scoring (fingerprinted) |
+| `modules/scanplus_target.py` | 780 | engine | harder vulnerable lab for scanplus (fingerprinted) |
+| `modules/scanplus_test.py` | 1,307 | engine | scanplus module: tools, scoring, board, run; see table (fingerprinted) |
 | `models.example.json` | 142 | data | example models config |
 | `run-bench.cmd`, `run-dashboard.cmd` | 2 each | process | launchers |
 
@@ -113,19 +113,19 @@ Never read a file over 800 lines whole. Use its section table.
 | | 317-547 | `NullReporter`, `Reporter` |
 | | 548-666 | `demo` |
 | | 667-801 | `selftest` |
-| `scenario_hard.py` | 54-94 | log rendering |
+| `modules/scenario_hard.py` | 54-94 | log rendering |
 | | 95-537 | per-host log builders and `build_hard` |
 | | 538-662 | tools, `system_prompt`, `HardTools` |
 | | 663-1173 | evidence flags, `Tracker`, host naming, remaining helpers |
-| `scanplus_test.py` | 98-172 | prompt, scope, `Target`, `raw_request` |
+| `modules/scanplus_test.py` | 98-172 | prompt, scope, `Target`, `raw_request` |
 | | 173-365 | `ScanPlusTools` |
 | | 366-693 | answer parsing, `score`, `combine` |
 | | 694-770 | final board |
 | | 771-935 | run loop |
 | | 936-962 | reference answers, probes |
 | | 963-1307 | self-tests |
-| `sast_data_general.py` | 10-1568 | case source text as strings, one block per case: g01 10, g02 78, g03 147, g04 222, g05 290, g06 369, g07 435, g08 513, g09 604, g10 691, rest to end |
-| `sast_data_sqli.py` | whole | case source text as strings |
+| `modules/sast_data_general.py` | 10-1568 | case source text as strings, one block per case: g01 10, g02 78, g03 147, g04 222, g05 290, g06 369, g07 435, g08 513, g09 604, g10 691, rest to end |
+| `modules/sast_data_sqli.py` | whole | case source text as strings |
 
 ## dashboard/ (web)
 
@@ -197,17 +197,17 @@ Run one file: `uv run --no-project python tests/engine_<area>.py`. `tests/README
 | `tests/engine_empty_retry.py` | 362 | empty-reply retries |
 | `tests/engine_final_reask.py` | 308 | final re-ask |
 | `tests/engine_fork.py` | 448 | fork from a recording |
-| `tests/engine_forkplay.py` | 221 | `forkplay.py` |
+| `tests/engine_forkplay.py` | 221 | `scripts/forkplay.py` |
 | `tests/engine_hard_loop.py` | 239 | hard loop, scan report, history migration |
 | `tests/engine_lenient.py` | 176 | `lenient.py` |
 | `tests/engine_profile.py` | 682 | model profile, remote endpoint, send-reasoning |
 | `tests/engine_rbudget.py` | 576 | thinking budget |
 | `tests/engine_recorder.py` | 155 | recorder |
-| `tests/engine_rescan.py` | 128 | `rescan.py` |
+| `tests/engine_rescan.py` | 128 | `scripts/rescan.py` |
 | `tests/engine_runcontrol.py` | 508 | hold, end test, force end |
 | `tests/engine_runedit.py` | 508 | run edits |
 | `tests/engine_selection.py` | 255 | module selection, fingerprints |
-| `tests/engine_tune.py` | 235 | `tune.py` |
+| `tests/engine_tune.py` | 235 | `scripts/tune.py` |
 | `tests/baseline/checks.json`, `fingerprints.json` | 226, 330 | expected check counts and fingerprints |
 
 The dashboard, queue, scores and viz self-tests are still inside their own scripts (see the section tables). There are no `web_*`, `control_*` or `scoring_*` test files yet.

@@ -1,6 +1,6 @@
 # Contract: test suites
 
-Between the harness (`engine/`, `suites/`, the test modules, `forkplay.py`), the run queue (`runqueue.py`, `devtools/qctl.py`) and the dashboard. Decided with the user 2026-12-04. The harness side is built (`suites/__init__.py`, issue #88); the queue and dashboard sides are not yet. Whoever changes a side edits this file.
+Between the harness (`engine/`, `suites/`, the test modules, `scripts/forkplay.py`), the run queue (`runqueue.py`, `devtools/qctl.py`) and the dashboard. Decided with the user 2026-12-04. The harness side is built (`suites/__init__.py`, issue #88); the queue and dashboard sides are not yet. Whoever changes a side edits this file.
 
 ## What a suite is
 
@@ -60,7 +60,7 @@ TEXT = {                               # module -> {name: replacement}
 ## How a suite is applied
 
 - At the start of each module the runner replaces the named module attributes with the pack's texts, and restores them when the module ends (also on error, skip or force end). This is the same pattern as `remote_gen` (`engine/runner.py`): the fingerprinted functions and files are not edited.
-- `engine/core.py`, `scenario_hard.py` and the test modules do not change for this. **Baseline fingerprints stay byte-identical** (`devtools/fpdump.py` against `tests/baseline/`).
+- `engine/core.py`, `modules/scenario_hard.py` and the test modules do not change for this. **Baseline fingerprints stay byte-identical** (`devtools/fpdump.py` against `tests/baseline/`).
 
 ## Guard
 

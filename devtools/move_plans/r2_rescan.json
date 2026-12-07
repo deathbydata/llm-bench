@@ -1,5 +1,5 @@
 {
- "source": "rescan.py",
+ "source": "scripts/rescan.py",
  "module": "rescan",
  "alias": "rs",
  "prelude": [

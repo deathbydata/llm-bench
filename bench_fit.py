@@ -103,6 +103,7 @@ Code layout (this file is the entry script; the engine is the package engine/):
 This file re-imports every engine name, so bench_fit.X keeps working for dashboard.py, tune.py, tests/ and devtools/.
 """
 import importlib
+import repo_paths     # modules/ and scripts/ on sys.path (docs/contracts/repo-layout.md)
 
 # Every name of the engine modules, as bench_fit.X (the same objects: a container such as SIG or CMD exists once).  Code
 # looks names up in its own engine module, so a stub meant for it goes there (tests/_engine.py patches every holder).

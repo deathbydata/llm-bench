@@ -41,32 +41,32 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 8,060 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 8,070 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,370 |
 | `runqueue.py` | 1,990 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 810 / 680 |
-| `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py` | 1,570 / 820 / 720 |
-| `scanplus_test.py`, `scanplus_target.py` | 1,310 / 780 |
-| `scenario_hard.py` | 1,170 |
+| `modules/sast_data_general.py`, `modules/sast_data_sqli.py`, `modules/sast_data_xss.py` | 1,570 / 820 / 720 |
+| `modules/scanplus_test.py`, `modules/scanplus_target.py` | 1,310 / 780 |
+| `modules/scenario_hard.py` | 1,170 |
 | `scores.py`, `viz.py` | 1,000 / 800 |
-| `prompts_store.py`, `juiceshop_test.py`, `scan_test.py` | 970 / 650 / 610 |
+| `prompts_store.py`, `modules/juiceshop_test.py`, `modules/scan_test.py` | 970 / 650 / 610 |
 | `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,410 / 840 / 770 / 710 / 840 / 540 / 520 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
-| `tune.py` | 450 |
+| `scripts/tune.py`, `scripts/forkplay.py` | 460 / 500 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 800 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
 | `tests/engine_suites.py` | 780 |
 | `tests/engine_final_reask.py` | 610 |
-| `lenient.py` | 870 |
+| `lenient.py` | 880 |
 | `tests/engine_lenient.py` | 690 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 
 ## 5. The hard core (larger model, full independent check; a patch may use the cheaper builder, rule 5.8)
 
-1. **Test content and scoring:** anything feeding `module_fps` or `config_fp`: the `test_*` functions, `chat`, the `_fp_objects` constants, and the `FP_FILES` (`scenario_hard.py`, `sast_cases.py`, `sast_data_*.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`). A fingerprint change is never a side effect.
+1. **Test content and scoring:** anything feeding `module_fps` or `config_fp`: the `test_*` functions, `chat`, the `_fp_objects` constants, and the `FP_FILES` (`modules/scenario_hard.py`, `modules/sast_cases.py`, `modules/sast_data_*.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/juiceshop_test.py`). A fingerprint change is never a side effect.
 2. **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling, system prefix, `--send-reasoning`.
-3. **Server control:** starting and stopping llama-server (`engine/server.py`, `tune.py`).
+3. **Server control:** starting and stopping llama-server (`engine/server.py`, `scripts/tune.py`).
 4. **`engine/core.py` and `engine/state.py`.** Core's fingerprinted block (`chat`, the `test_*` functions, their constants) is byte-frozen outside a test-version day.
 5. **`recorder.py`:** every run imports it; a fault loses data silently.
 6. **Dashboard control and security:** the `Control` class, `/api/control/*` routes, login and sessions, `--lan` and Host checks, deleting and restoring runs, anything writing `models.json`.
@@ -91,12 +91,12 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 
 ## 7. Never do on this machine
 
-1. **No model run.** No llama-server; `bench_fit.py` and `tune.py` only with `--selftest*`, `--list-*` or `--rescan --dry-run`. The user starts benchmarks, or is asked first.
+1. **No model run.** No llama-server; `bench_fit.py` and `scripts/tune.py` only with `--selftest*`, `--list-*` or `--rescan --dry-run`. The user starts benchmarks, or is asked first.
 2. **Ports 8080, 8090, 8765, 18080 are taken:** 8090 the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them. Never stop or restart the dashboard unless the run owner delegates it to a named session (rule 1.2); that includes the integrator.
 3. Queue actions only through `devtools/qctl.py`, never inline scripts.
 4. **Never write under the real `results/`.** Tests use temp folders.
 5. **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.**
-6. **A queue may import `bench_fit.py`, `engine/`, `recorder.py` and test modules at any moment:** one write per edit, then compile-check.
+6. **A queue may import `bench_fit.py`, `engine/`, `recorder.py` and the test modules in `modules/` at any moment:** one write per edit, then compile-check.
 7. **Other sessions work here.** Edit only the files your brief names (merger follow-up excepted, rule 8.6). Never revert a change you did not make.
 8. **Keep load low:** one headless browser, no long CPU-heavy loops, downloads at idle priority.
 9. **No `git stash` or `git reset`; nothing that changes a run folder** (`c:\Users\slide\dev\llm-bench`, and `c:\Users\slide\dev\llm-bench-main` if it exists): no checkout, switch, merge, rebase, commit, pull, clean or file edit there. Allowed: `git fetch`, `git worktree add/remove/prune`, and rule 8.13's fast-forward.

@@ -22,7 +22,8 @@ from datetime import datetime
 from engine.server import server_args
 from engine.state import state, FINAL_REASK_DEFAULT
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # the repository root (bench_fit.HERE), where FP_FILES live
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))    # the repository root (bench_fit.HERE)
+FP_DIR = os.path.join(HERE, "modules")      # where FP_FILES live (docs/contracts/repo-layout.md); the path is not hashed
 _HOMES = []              # globals() of engine/core.py (bind); one module, a second bind raises
 SAMPLING_KEYS = None     # engine.request.SAMPLING_KEYS (a constant tuple), set by bind; config_fp reads it by bare name
 
@@ -233,7 +234,7 @@ def module_fp(module, cfg, guard=False, no_canary=None, suite=None):
     for o in _fp_objects(module):
         parts.append(inspect.getsource(o) if callable(o) else json.dumps(o, sort_keys=True, default=str))
     for fname in FP_FILES.get(module, []):
-        with open(os.path.join(HERE, fname), "rb") as f:
+        with open(os.path.join(FP_DIR, fname), "rb") as f:
             parts.append(f.read().replace(b"\r\n", b"\n").decode("utf-8", "replace"))
     nc = state.HARD_NO_CANARY if no_canary is None else no_canary
     extra = {"prefill": cfg.get("prefill_fractions"), "hard": [bool(guard), "no_canary"] if nc else bool(guard), "scan": cfg.get("scan"),

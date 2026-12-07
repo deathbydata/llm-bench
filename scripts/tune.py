@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """tune.py - a series of short trials to find the best request settings for ONE model.
 
-    python tune.py --model NAME --ctx N [--config PATH] [--params temperature,top_p,repeat_penalty,prefix,reasoning] [--seeds 3]
-    python tune.py --selftest            (offline: stubbed server and test functions)
+    python scripts/tune.py --model NAME --ctx N [--config PATH] [--params temperature,top_p,repeat_penalty,prefix,reasoning] [--seeds 3]
+    python scripts/tune.py --selftest            (offline: stubbed server and test functions)
     run-bench.cmd --tune --model NAME --ctx N ...      (same thing through bench_fit.py)
 
 Tunes temperature, top_p, repeat_penalty, system prefix on/off and the reasoning budget.  Speed parameters (batch
@@ -29,6 +29,10 @@ and the models config is never changed.  Only the llama-server this script start
 import argparse, json, os, re, signal, sys, time
 from datetime import datetime
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # scripts/ -> the repo root
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import repo_paths     # modules/ and scripts/ on sys.path (docs/contracts/repo-layout.md)
 import recorder
 import engine.server as srv     # llama-server start, wait, stop (engine/server.py)
 import engine.core as core      # bench_fit's test functions and their cases (engine/core.py)
@@ -443,7 +447,7 @@ def main(argv=None):
 def selftest():
     """Run the self-tests in tests/engine_tune.py (imported here, so the script does not load them otherwise)."""
     import os, sys
-    tests_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+    tests_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests")     # scripts/ -> the root
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
     from engine_tune import selftest as _t

@@ -1,5 +1,5 @@
 {
- "source": "tune.py",
+ "source": "scripts/tune.py",
  "module": "tune",
  "alias": "tn",
  "prelude": [
