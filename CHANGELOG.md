@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Repo layout: the test-content files now live in `modules/` and the hand-run scripts (`forkplay`, `rescan`, `nl2cmd`, `tune`) in `scripts/`; a new root `repo_paths.py` keeps the flat imports working. Every fingerprint is unchanged, so past results still match. Run the scripts as `python scripts/<name>.py` (#173).
 - Cut-off guard: a loop stop is no longer shown as ended by the user, and in scanplus it ends only the stuck level (the next levels run as usual; `scanplus_loop_stopped` counts stopped levels) (#168).
 - README, About dialog and dashboard guide now describe llm-bench as a security capability testing harness; the architecture size table is refreshed (#169).
 - New dev packs `agentic:3a` (= 3 plus the suite setting `cutoff_guard`) and `agentic:3.1a` (= 3.1 plus it); suite versions may end in one lower-case letter, sorted 3 < 3a < 3.1 < 3.1a (#167). With the guard: a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
