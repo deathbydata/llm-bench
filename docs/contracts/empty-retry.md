@@ -12,6 +12,8 @@ Not for: a request without tools (a forced final: the re-ask's), the one-shot mo
 
 Temperature 0 (#157): when the request is sent with temperature 0 (the body's `temperature` is 0; a remote endpoint that is sent no temperature, whether TEMP_SET is off or its `drop_fields` name `temperature`, and a body without one, are not), a retry would get the same reply, with or without reseed. No retry is sent; one event `{"ev": "empty_retry_skipped", "module": M, "why": "temperature 0"}` instead, and the empty reply goes on to the empty-final re-ask (`docs/contracts/empty-final-reask.md`).
 
+A refused reply (`finish_reason` `content_filter` or `refusal`, #144/#151) is never sent again: no empty retry, no `empty_retry_skipped` event, no empty-final re-ask.
+
 ## Setting
 
 | Key in `settings.json` | Type | Default | Meaning |
