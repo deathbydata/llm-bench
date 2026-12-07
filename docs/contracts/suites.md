@@ -24,9 +24,10 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 | agentic | 3.1 | v3 + the checkpoint |
 | agentic | 3a | v3 + the cut-off guard (`cutoff_guard`, #141), no checkpoint |
 | agentic | 3b | 3a + a 200-turn cap for scanplus per level (`scanplus_turns`), cut-off guard on |
+| agentic | 3c | 3b + a 200-turn cap for hard (`hard_turns`): both long caps, cut-off guard on |
 | agentic | 3.1a | v3.1 + the cut-off guard |
 
-A version is numbers separated by dots, optionally ending in one lower-case letter (`3a`, `3.1a`): a variant of that version that changes only a setting. Order: `3` < `3a` < `3b` < `3.1` < `3.1a` (`suites.version_key`). Two letters or an upper-case letter are refused.
+A version is numbers separated by dots, optionally ending in one lower-case letter (`3a`, `3.1a`): a variant of that version that changes only a setting. Order: `3` < `3a` < `3b` < `3c` < `3.1` < `3.1a` (`suites.version_key`). Two letters or an upper-case letter are refused.
 
 - Every agentic version is **dev** until the user freezes it; losing versions are deleted. A dev row carries `suite_dev: true`, is labelled dev on the dashboard, and is off leaderboards by default.
 - A frozen version's file never changes; a change is a new version (a new file).
