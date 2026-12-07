@@ -367,3 +367,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,p4,P4-guard-packs,build,sonnet,65215,17,ok,packs agentic:3a and 3.1a replace 3.2; version letter suffix
 2026-12-07,p4,P4-check,check,opus,79768,18,ok,"full check, GO; fixed version_key on malformed input"
 2026-12-08,d1,D1-security-readme,docs,sonnet,85013,16,ok,README as security capability testing harness; diff read by merger
+2026-12-07,g2,G2-loop-level,build,opus,99318,36,ok,guard stop per scanplus level; no false ended-by-user (#141)
+2026-12-07,g2,G2-check,check,opus,94565,22,ok,"full check, GO, no fixes; live.js label -> #170"

@@ -88,10 +88,10 @@ CUTOFF_TEXT = ("ERROR: your tool call was cut off at the token limit after {n} c
                "Send a shorter, complete call.")
 CUTOFF_LOOP_TEXT = " The arguments end in {unit!r} repeated many times."
 CUTOFF_UNIT_MAX = 20     # characters of the repeated unit quoted in CUTOFF_LOOP_TEXT
-LOOP_STOP_AFTER = 2      # looped cut-off replies in a row that end the module (as End test)
+LOOP_STOP_AFTER = 2      # looped cut-off replies in a row that end the module (as End test; scanplus: the level)
 CUTOFF = {}              # module -> {"calls": {call id: replacement text}, "done": ids recorded as a cutoff problem, "streak": n}
-LOOP_END = set()         # modules the cut-off guard ended; _endtest_decide takes them as an End test
-LOOP_STOPPED_N = {}      # module -> times the cut-off guard ended it in this run (row field <module>_loop_stopped)
+LOOP_END = set()         # modules the cut-off guard ended (and the user did not); _endtest_decide takes them as an End test
+LOOP_STOPPED_N = {}      # module -> times the cut-off guard ended it (scanplus: a level) in this run (row field <module>_loop_stopped)
 SETTINGS_PATH = os.path.join(HERE, "settings.json")   # the global settings file (optional, untracked); load_settings() reads it
 SETTINGS_MAX_BYTES = 64 * 1024   # a larger settings.json is not read (the defaults), as in the dashboard
 RBUDGET_GLOBAL_DEFAULT = True   # settings.json "reasoning_budget_global": the global thinking budget replaces a local entry's --reasoning-budget
@@ -732,11 +732,14 @@ def _cutoff_seen(r, body, live=True):
     the arguments end in a repetition loop, _loop_unit).  live=False: a fork's replayed reply (its rewrite as the parent sent
     it; never counts toward a stop).  LOOP_STOP_AFTER live looped cut-off replies in a row (any other reply resets the count)
     end the module as End test does (LOOP_END, _endtest_decide; a recording only): a loop_stopped problem, LOOP_STOPPED_N.
+    scanplus: only the level ends, and each level (a request of <= 2 messages) starts with the counts and call ids forgotten.
     Never raises."""
     m = KEYS.module
     if not CUTOFF_GUARD or state.TUNE_RUN or m not in CUTOFF_MODULES or not isinstance(body, dict) or not body.get("tools"):
         return
     try:
+        if m == "scanplus" and len(body.get("messages") or []) <= 2:     # a new level (run_scanplus): the guard starts afresh
+            CUTOFF.pop(m, None)
         st = CUTOFF.setdefault(m, {"calls": {}, "done": set(), "streak": 0})
         ch = (r.get("choices") or [{}])[0] if isinstance(r, dict) else {}
         tcs = (ch.get("message") or {}).get("tool_calls") if isinstance(ch, dict) else None
@@ -759,9 +762,11 @@ def _cutoff_seen(r, body, live=True):
             st["streak"] = 0
             LOOP_END.add(m)
             LOOP_STOPPED_N[m] = LOOP_STOPPED_N.get(m, 0) + 1
-            state.R.say(f"{m}: {LOOP_STOP_AFTER} tool calls in a row cut off at the token cap in a repetition loop; ending the test")
+            what = "level" if m == "scanplus" else "test"
+            state.R.say(f"{m}: {LOOP_STOP_AFTER} tool calls in a row cut off at the token cap in a repetition loop; ending the {what}")
             state.REC.problem("loop_stopped", f"{LOOP_STOP_AFTER} tool calls in a row cut off at the token cap in a repetition loop: "
-                                              "the module is ended as End test does")
+                                              + ("the level is ended (its forced final), the next starts as usual" if m == "scanplus"
+                                                 else "the module is ended as End test does"))
     except Exception:
         pass
 
@@ -1267,6 +1272,11 @@ def _endtest_decide(messages, max_tokens, late=False):
     m = KEYS.module
     if state.HOLD_PATH is None or m not in HOLD_MODULES:
         return None
+    if m in LOOP_END and (_cmd_ends(m) or _sig_named(".endtest", m)):     # cutoff_guard (#141): the user's own End test too
+        LOOP_END.discard(m)
+    elif m in LOOP_END and m == "scanplus" and len(messages) <= 2:      # a loop stop ended only its level: the next runs as usual
+        LOOP_END.discard(m)
+        SIG["end"].pop(m, None)
     first = m not in SIG["end"]
     cmd = _cmd_ends(m) if first else None       # a retry or goto ends the module in progress as End test does
     if first and (SIG["killed"] == m or _sig_named(".kill", m) or not (cmd or _sig_named(".endtest", m) or m in LOOP_END)):     # Force end wins
@@ -1281,6 +1291,16 @@ def _endtest_decide(messages, max_tokens, late=False):
         SIG["labels"].setdefault(m, []).append(label)
     text, cap = _endtest_force(m, max_tokens)
     return {"text": text, "max_tokens": cap, "messages": list(messages) + [{"role": "user", "content": text}]}
+
+def _endtest_by_user(m):
+    """run_modules: True when module m was ended by the user (End test, a run edit), so the row is marked ended_by_user; False
+    when only the cut-off guard ended it (LOOP_END, #141) or it was not ended."""
+    if m not in SIG["end"]:
+        return False
+    if m not in LOOP_END:
+        return True
+    path, who = _sig_who(".endtest")
+    return bool(_cmd_ends(m) or (path and who == m))
 
 # forced_final event (docs/contracts/recording-events.md): a request that is a module's forced final is labelled
 # '<module> final' ('scanplus L<n> final' under run_scanplus's level label) and followed by {ev: "forced_final", id, module,
