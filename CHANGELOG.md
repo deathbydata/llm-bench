@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- New dev pack `agentic:3b`: `agentic:3a` with a 200-turn cap per scanplus level (`--suite agentic:3b`) (#176).
+
 ## 0.7.0 - 2026-12-08
 
 ### Added
