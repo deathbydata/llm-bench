@@ -354,3 +354,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,lenient-156,160-check-2,check,opus,94222,24,ok,"check of fix round 1: no-go, 1 blocker"
 2026-12-07,lenient-156,160-fix-2,core,opus,130476,73,ok,fix round 2: last answer block; over budget (7 items + dry run)
 2026-12-07,lenient-156,160-check-3,check,opus,92826,26,ok,re-check: go
+2026-12-07,release-070,release-070-notes,docs,opus,77047,9,ok,"PR #163, concise 0.7.0 changelog"
