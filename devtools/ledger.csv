@@ -371,3 +371,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-07,g2,G2-check,check,opus,94565,22,ok,"full check, GO, no fixes; live.js label -> #170"
 2026-12-08,r3,R3-repo-layout,core,opus,152088,68,ok,modules/ + scripts/ move; fingerprints unchanged (#173)
 2026-12-08,r3,R3-check,check,opus,108249,44,ok,"full check, GO; 2 should-fix documented in the contract, 1 nit fixed by the merger"
+2026-12-08,r3,release-070-changelog-check,check,sonnet,18749,3,ok,"diff read of #174, GO, 2 nits left"
