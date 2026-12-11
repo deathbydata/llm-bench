@@ -93,7 +93,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 
 1. **No model run.** No llama-server; `bench_fit.py` and `scripts/tune.py` only with `--selftest*`, `--list-*` or `--rescan --dry-run`. The user starts benchmarks, or is asked first.
 2. **Ports 8080, 8090, 8765, 18080 are taken:** 8090 the benchmark port, 8080 the user's own server, 8765 the live dashboard, 18080 the scan test's target. Never bind them. Never stop or restart the dashboard unless the run owner delegates it to a named session (rule 1.2); that includes the integrator.
-3. Queue actions only through `devtools/qctl.py`, never inline scripts.
+3. Queue actions only through `devtools/qctl.py`, never inline scripts. Commands: `docs/developing.md`, "Queue client (qctl)".
 4. **Never write under the real `results/`.** Tests use temp folders.
 5. **Never edit `models.json`, `models.opt.json` or `.dashboard-auth.json`.**
 6. **A queue may import `bench_fit.py`, `engine/`, `recorder.py` and the test modules in `modules/` at any moment:** one write per edit, then compile-check.
