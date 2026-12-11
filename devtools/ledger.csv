@@ -376,3 +376,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-08,p5,P5-check,check,sonnet,38845,12,ok,"diff read, GO; scanplus _compact gap at 200 turns noted"
 2026-12-08,p6,P6-hard-long-pack,build,fable,0,0,ok,"agentic:3c = 3b + hard_turns 200 (#177); built in the main session, cost not measured"
 2026-12-08,p6,P6-check,check,sonnet,45945,20,ok,"diff read, GO, no faults; ran 20 calls against a budget of 12"
+2026-12-11,f1,F1-reasoning-context-fill,core,opus,210125,94,ok,"send-reasoning trim + context-full resend (#179, fixes #178); over the 45-call estimate: cause confirmation and a test-state leak in engine_suites"
+2026-12-11,f1,F1-check,check,opus,129668,35,ok,"full check, GO with nits; 2 breaks caught; 0 fixed (request path)"
+2026-12-11,f1,F1b-ctx-full-defaults-test,test,sonnet,86018,26,ok,"default-settings checks and doc sentences for the context-full resend (#179)"

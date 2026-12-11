@@ -390,6 +390,7 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
         empty0 = EMPTY_N.get(sname, 0)
         refused0 = REFUSED_N.get(sname, 0)
         loop0 = _request.LOOP_STOPPED_N.get(sname, 0)
+        trim0, full0 = _request.REASON_TRIM_N.get(sname, 0), _request.CTXFULL_N.get(sname, 0)
         fsnap = _final_snap(sname)
         KEYS.begin(sname)
         try:
@@ -413,6 +414,10 @@ def run_modules(steps, row, status, store, errs, after=lambda sname: True, plan=
                 res[f"{sname}_refused"] = REFUSED_N[sname] - refused0
             if _request.LOOP_STOPPED_N.get(sname, 0) > loop0 and isinstance(res, dict):     # ended by the cut-off guard (#141)
                 res[f"{sname}_loop_stopped"] = _request.LOOP_STOPPED_N[sname] - loop0
+            if _request.REASON_TRIM_N.get(sname, 0) > trim0 and isinstance(res, dict):     # --send-reasoning: oldest reasoning left off to fit (#178)
+                res[f"{sname}_reasoning_trimmed"] = _request.REASON_TRIM_N[sname] - trim0
+            if _request.CTXFULL_N.get(sname, 0) > full0 and isinstance(res, dict):     # context-full empty replies sent again (#178)
+                res[f"{sname}_ctx_full_retries"] = _request.CTXFULL_N[sname] - full0
             fd = _final_delta(sname, fsnap)     # forced finals sent, and those whose first reply held no answer (any final_reask)
             if isinstance(res, dict):
                 res.update({f"{sname}_final_{k}": fd[k] for k in ("forced", "missed", "unrecovered") if fd[k] > 0})

@@ -534,7 +534,8 @@ def selftest_suites_run_settings():
                                              start_server=lambda *a: (_P(), None), wait_ready=lambda *a: (1.0, None), stop_server=lambda *a: None,
                                              _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, RESULTS=d))
             es.enter_context(_engine.patched(state, SUITE=suite, GUARD=False, RECORD=False, FINAL_REASK=est.FINAL_REASK_DEFAULT,
-                                             TEMPERATURE=0.0, SAMPLING_EXTRA={}, SYSTEM_PREFIX=""))
+                                             TEMPERATURE=0.0, SAMPLING_EXTRA={}, SYSTEM_PREFIX="",
+                                             RBUDGET_CTX=state.RBUDGET_CTX))     # run_one sets the run's context: not left for later tests (#178)
             es.enter_context(contextlib.redirect_stdout(io.StringIO()))
             return bf.run_one(ccfg, "m", dict({"path": mpath, "args": []}, **entry), 4096, "20260101-000000", ["gen"], 1).get("final_reask")
     def fork_suite(pd):        # a fork of a parent that ran pack fr:1 (final_reask 0): the suite it runs with
