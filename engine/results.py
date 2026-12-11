@@ -221,7 +221,8 @@ HIST_SKIP = frozenset(
      "cap_scoring_v", "hard_canaries_seen", "hard_error", "juice_error", "scanplus_error", "scanplus_guard",
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
     + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
-       for k in ("final_reasks", "continuations", "empty_retries", "refused", "loop_stopped", "final_missed", "final_missed_kinds")])
+       for k in ("final_reasks", "continuations", "empty_retries", "refused", "loop_stopped", "final_missed", "final_missed_kinds",
+                 "reasoning_trimmed", "ctx_full_retries")])
 HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered",
                     "_natural_final_missed")   # per-module detail fields (found in real rows, 2026-12-02; natural finals' misses)
 _WARNED = set()

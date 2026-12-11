@@ -101,6 +101,9 @@ RBUDGET_ROOM_MIN = 1024         # context room below this: thinking limit min(bu
 RBUDGET_MARGIN = 512            # tokens of the context kept free besides the prompt, the reply limit and the thinking limit
 RBUDGET_TOK_TIMEOUT = 60        # the prompt estimate's /tokenize call (_rbudget_prompt)
 _RBUDGET_SLOT = {"key": None, "val": None}     # _rec_request's per-request result, taken by _budget_body for the same body (one estimate per request)
+REASON_TRIM_N = {}       # module -> --send-reasoning requests sent with the oldest reasoning left off to fit the context (#178; row field <module>_reasoning_trimmed)
+CTXFULL_N = {}           # module -> context-full empty replies sent again without the older reasoning (#178; row field <module>_ctx_full_retries)
+CTXFULL_MARGIN = 64      # a reply whose prompt + generated tokens come this close to the context filled it (_ctx_full)
 
 # ----------------------------------------------------------------- HTTP helpers
 
@@ -153,7 +156,11 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
     if forced:
         return _endtest_reply(r)
     if method == "POST" and path == "/v1/chat/completions" and body is not None:
-        r, t0 = _empty_retry(r, body, timeout, t0)     # an empty reply to a request with tools is sent again (settings.json "empty_retries")
+        r, t0, sb = _ctx_full_retry(r, body, timeout, t0)     # #178: a context-full empty reply is sent again once, older reasoning left off
+        if sb is None:
+            r, t0 = _empty_retry(r, body, timeout, t0)     # an empty reply to a request with tools is sent again (settings.json "empty_retries")
+        else:
+            body = sb               # the later stages build on the body sent last
         r, cont = _continue(r, body, timeout, t0)     # a reply cut at max_tokens is continued and joined (settings.json "continue")
         r = _final_reask(r, body, timeout, t0, cont)     # a forced or natural final without an answer is counted and, with "final_reask" > 0, asked again
         _cutoff_seen(r, body)       # cutoff_guard (#141): a tool call cut at the cap is explained next request; two looped end the module
@@ -225,11 +232,11 @@ def _rbudget_on(method, path, body):
 def _rbudget_key(messages, tools, max_tokens):
     return json.dumps([messages, tools or None, max_tokens], ensure_ascii=False, default=str)
 
-def _rbudget_prompt(body, enough=None):
+def _rbudget_prompt(body, enough=None, ask=True):
     """Estimated prompt tokens of a chat body: its messages' text, tool calls and reasoning, and the tools schema, + 8 a
     message and + 20 with tools (as test_hard counts) + 1.  When the UTF-8 length (more than the tokens) is at most
     'enough' that is returned without asking the server; else one /tokenize call, straight to _http_once (no recording,
-    no counter, no retry); any failure = characters / 3.5."""
+    no counter, no retry); any failure, or ask False (a remote endpoint: _fit_reasoning), = characters / 3.5."""
     msgs = body.get("messages") or []
     parts = []
     for m in msgs:
@@ -250,6 +257,8 @@ def _rbudget_prompt(body, enough=None):
     if enough is not None and upper <= enough:
         return upper
     try:
+        if not ask:
+            raise ValueError("no /tokenize")
         return len(_http_once("POST", "/tokenize", {"content": text}, RBUDGET_TOK_TIMEOUT)["tokens"]) + over
     except Exception:
         return int(len(text) / 3.5) + 1 + over
@@ -984,6 +993,75 @@ def _empty_retry(r, body, timeout, t0):
         EMPTY_REDIRECT[first] = pend            # chat() records the reply returned under the last retry
     return r, t0
 
+def _ctx_full(r):
+    """#178: True when chat reply r stopped because the context was full: finish_reason "length" and its usage's prompt +
+    completion tokens within CTXFULL_MARGIN of the run's context (state.RBUDGET_CTX; unknown = False)."""
+    ctx = state.RBUDGET_CTX
+    if not isinstance(ctx, int) or isinstance(ctx, bool) or ctx <= 0:
+        return False
+    try:
+        if r["choices"][0].get("finish_reason") != "length":
+            return False
+        u = r.get("usage") or {}
+        pt, gt = u.get("prompt_tokens"), u.get("completion_tokens")
+        return (all(isinstance(x, int) and not isinstance(x, bool) for x in (pt, gt))
+                and pt + gt >= ctx - CTXFULL_MARGIN)
+    except Exception:
+        return False
+
+def _older_reasoning_off(messages):
+    """A copy of messages with reasoning_content left off every assistant message but the last one; None when no other
+    assistant message carries it (nothing to leave off)."""
+    last = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "assistant"), default=None)
+    out, cut = list(messages), False
+    for i, m in enumerate(messages):
+        if i != last and isinstance(m, dict) and m.get("role") == "assistant" and "reasoning_content" in m:
+            out[i] = {k: v for k, v in m.items() if k != "reasoning_content"}
+            cut = True
+    return out if cut else None
+
+def _ctx_full_retry(r, body, timeout, t0):
+    """http(), after a live chat reply r to body (sent at t0) and before _empty_retry (#178): in a multi-turn module
+    (EMPTY_MODULES), a reply to a request with tools that is empty (_empty_reply) because the context was full (_ctx_full)
+    is sent again ONCE with the reasoning that --send-reasoning added left off every assistant message but the newest
+    (_older_reasoning_off); the test gets that second reply, whatever it is, and no empty retry follows.  Not when nothing
+    would be left off (flag off, or only the newest turn carries reasoning), in a tune trial, in a module ended by the
+    user, with response_format, or for a refusal; a fork's replayed reply, a skipped one-shot request and an End test's
+    forced final never get here.  The recorder sees it as _empty_retry's one retry: a ctx_full_retry {module, n} event,
+    then (a recording) its own request '<label> empty retry 1' (so forkplay replays the test request with its reply), the
+    counters restored, chat()'s response call redirected (EMPTY_REDIRECT); a failure is a ctx_full_retry_error problem
+    and the empty reply is kept.  Returns (reply, time its request was sent, the body sent again or None)."""
+    m = KEYS.module
+    if (m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict) or not body.get("tools")
+            or body.get("response_format") or not _empty_reply(r) or _refusal(r) or not _ctx_full(r)):
+        return r, t0, None
+    msgs = _older_reasoning_off(body.get("messages") or [])
+    if msgs is None:
+        return r, t0, None
+    sb = dict(body, messages=msgs)
+    rs = _RecStage(m, "ctx_full_retry", "empty retry", "context-full retry", "the empty reply is kept", "ctx_full_retry_error")
+    first, pend = rs.first, None
+    try:
+        if rs.sig:              # the test request's empty reply, + its held seconds
+            rs.reply(first, r, t0, state.HOLD.get("req") or 0.0)
+            EMPTY_REDIRECT[first] = None        # from here chat()'s response call for the test request is not its own
+        _kill_check()           # Force end: the retry is a chat request
+        n = CTXFULL_N[m] = CTXFULL_N.get(m, 0) + 1
+        rid = rs.request(n, 1, msgs, body.get("tools"), body.get("max_tokens"))
+        t1 = time.time()
+        r = _http_send("POST", "/v1/chat/completions", sb, timeout)
+        pend, t0 = (rid, t1), t1
+    except Exception as e:                      # the empty reply (recorded already) goes to the test
+        rs.failed(e)
+    except BaseException:                       # the user's stop: chat() records no response after it
+        EMPTY_REDIRECT.pop(first, None)
+        raise
+    finally:        # the retry does not count: the next request gets the label it would have had
+        rs.restore()
+    if rs.sig and pend is not None and pend[0] != first and first in EMPTY_REDIRECT:
+        EMPTY_REDIRECT[first] = pend            # chat() records the reply returned under the retry
+    return r, t0, sb
+
 def empty_setup(path=None, parent=None):
     """Run start (main()): EMPTY_RETRIES and EMPTY_RETRY_RESEED from settings.json (load_settings).  parent = a fork (main
     passes a dict for every fork: forkplay.take_settings's {"empty_retries", "empty_retry_reseed"} from the parent's run_start
@@ -1228,6 +1306,8 @@ def _sig_start():
     CUTOFF.clear()
     LOOP_END.clear()
     LOOP_STOPPED_N.clear()
+    REASON_TRIM_N.clear()
+    CTXFULL_N.clear()
     _REASONING.update(module=None, n=0, first=None, turns={})   # --send-reasoning memory does not survive a run
     for ext in (".endtest", ".kill"):
         if _sig_path(ext):
@@ -2192,10 +2272,38 @@ def _profiled(inner):
         sent = _cutoff_rewrite(messages)    # cutoff_guard (#141): a cut-off call's tool message explained; else messages itself
         if not state.SEND_REASONING:
             return inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=cache_prompt)
-        resp = inner(with_prefix(with_reasoning(sent)), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        resp = inner(with_prefix(_fit_reasoning(with_reasoning(sent), sent, max_tokens, tools)), max_tokens, tools=tools, cache_prompt=cache_prompt)
         remember_reasoning(messages, resp)
         return resp
     return chat
+
+def _fit_reasoning(withr, plain, max_tokens, tools):
+    """#178: the messages with remembered reasoning (withr, from with_reasoning(plain)) as sent: when the prompt they make
+    (with the system prefix and the tools; _rbudget_prompt, one /tokenize call only when its byte count does not fit; a
+    remote endpoint: characters / 3.5) leaves less than max_tokens + RBUDGET_MARGIN free in the run's context
+    (state.RBUDGET_CTX), the reasoning is left off the oldest assistant turns first until the estimate fits (each turn's
+    share estimated from its bytes at the prompt's own tokens-per-byte), the newest kept longest; REASON_TRIM_N counts the
+    request.  Fits, nothing remembered, or the context unknown: withr itself (the body as before)."""
+    ctx = state.RBUDGET_CTX
+    if (not isinstance(ctx, int) or isinstance(ctx, bool) or ctx <= 0 or not isinstance(max_tokens, int)
+            or isinstance(max_tokens, bool) or all(a is b for a, b in zip(withr, plain))):
+        return withr
+    limit = ctx - max_tokens - RBUDGET_MARGIN
+    body = dict({"messages": with_prefix(withr)}, **({"tools": tools} if tools else {}))
+    est = _rbudget_prompt(body, limit, ask=state.REMOTE is None)
+    if est <= limit:
+        return withr
+    ratio = est / max(1, _rbudget_prompt(body, float("inf")))      # tokens per byte (the upper bound counts bytes)
+    out = list(withr)
+    for i, m in enumerate(withr):
+        if est <= limit:
+            break
+        if m is plain[i]:
+            continue            # no reasoning added at this position
+        est -= int(len(str(m.get("reasoning_content") or "").encode("utf-8")) * ratio) + 1
+        out[i] = plain[i]
+    REASON_TRIM_N[KEYS.module] = REASON_TRIM_N.get(KEYS.module, 0) + 1      # (est > limit: at least the oldest was left off)
+    return out
 
 # --send-reasoning.  The multi-turn tests rebuild every assistant turn from content and tool_calls only, so the server
 # never sees the model's earlier reasoning.  With the flag on, the wrapper keeps each response's reasoning_content and adds
