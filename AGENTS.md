@@ -123,6 +123,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 11. Every user-visible change has a changelog line in its PR description.
 12. Untracked on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
 13. **Hotfix** (skill tier 1): broken now (rule 10.16) or a one- or two-line fix; one or two files; nothing fingerprinted or scored; hard-core code only to unbreak a live run, with a Claude post-check. Labels `hotfix`, `post-check`; the builder may merge at once. If the user asked for the hotfix, the agent may `git pull --ff-only` the run folder, never while a queue imports files. Procedure: `docs/developing.md`, "Hotfix procedure".
+14. **PR status is reported as bullets.** Any report on a PR's status, to the owner or to whoever started you (opened, checked, CI, merged, blocked), is a bullet list, one fact per bullet, no prose paragraphs: the PR number and title; its state; the check's verdict and who gave it; CI on the latest head; what is left before merge; what needs the owner. Leave out a bullet that has nothing to say.
 
 ## 9. Cursor agents
 
