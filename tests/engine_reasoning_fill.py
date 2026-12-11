@@ -17,6 +17,7 @@ import engine.request as req
 from engine_empty_retry import fixture, _close_rec
 from engine_cutoff_guard import _loop, _Fork
 
+_REAL_EMPTY_FINAL = req._empty_final      # engine_empty_retry's fixture patches it off; the default-settings checks need the real one
 _nchecks = [0]
 _nruns = [0]
 
@@ -144,6 +145,27 @@ def selftest_reasoning_fill():
             row, _evs, sent, _ = _run(fx, full_script[:3] + [R("answer", "stop")], RBUDGET_CTX=100000, record=False)
             chk("fill.full.second", len(sent) == 4 and row.get("hard_x") == "answer" and row.get("hard_ctx_full_retries") == 1,
                 f"context full, --no-record: the second reply is the test's: {row}")
+
+            # (c2) F1b: under the default settings (FINAL_REASK_DEFAULT, CONTINUE_DEFAULT) the later stages still run after the resend
+            dflt = dict(FINAL_REASK=bf.FINAL_REASK_DEFAULT, CONTINUE=bf.CONTINUE_DEFAULT, EMPTY_RETRIES=bf.EMPTY_RETRIES_DEFAULT)
+            two = full_script[:2]
+            fin = '{"result": "ok"}'
+            with _engine.patched(bf, _empty_final=_REAL_EMPTY_FINAL):       # #157's empty-final re-ask is on, as in a run
+                rowp, evp, sentp, _ = _run(fx, two + [R(fin, "stop")], RBUDGET_CTX=100000, **dflt)    # the same flow without the context-full step
+                row, evs, sent, _ = _run(fx, two + [_full(ctx=100000), _full(ctx=100000), R("", "stop")], RBUDGET_CTX=100000, **dflt)
+                row2, evs2, sent2, _ = _run(fx, two + [_full(ctx=100000), R(fin, "stop")], RBUDGET_CTX=100000, **dflt)
+            reqs = [e for e in evs if e.get("ev") == "request"]
+            chk("fill.dflt.empty", len(sent) == 5 and _reasons(sent[3]) == [None, B] and "tools" not in sent[4] and len(reqs) == 5
+                and row.get("hard_ctx_full_retries") == 1 and len([e for e in evs if e.get("ev") == "ctx_full_retry"]) == 1
+                and len([e for e in evs if e.get("ev") == "final_reask"]) == 1 and not any(e.get("ev") == "empty_retry" for e in evs),
+                f"defaults, resend also empty: one resend, then one final re-ask without tools (2 tool turns + 3 requests), no fourth: {len(sent)} {[e.get('label') for e in reqs]} {row}")
+            chk("fill.dflt.text", len(sent2) == 4 and row2.get("hard_x") == fin and row2.get("hard_ctx_full_retries") == 1
+                and not any(e.get("ev") in ("continue", "final_reask", "final_missed") for e in evs2),
+                f"defaults, resend answers with stop: 2 requests after the tool turns, no re-ask, no continue: {len(sent2)} {row2} {[e.get('ev') for e in evs2]}")
+            chk("fill.dflt.counts", row.get("hard_ctx_full_retries") == row2.get("hard_ctx_full_retries") == 1
+                and row.get("hard_empty_retries") == row2.get("hard_empty_retries") == rowp.get("hard_empty_retries")
+                and not any(e.get("ev") == "empty_retry" for e in evs + evs2),
+                f"counts: ctx_full_retries 1 in both, empty retries as without the context-full step: {row} {row2} {rowp}")
 
             # (d) an empty reply that is not context-full: this code sends nothing (the empty retries are as before)
             short = full_script[:2] + [R("", "length", None, "x")]
