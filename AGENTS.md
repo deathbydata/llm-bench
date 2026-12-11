@@ -34,6 +34,7 @@ The brief format, tiers and checks are in the lean-build skill.
 7. Measure every unit and compare it with the last one like it. Its cost goes in its PR description; the merger adds the ledger row (rule 8.6).
 8. Tool-call numbers are an expectation (about N). Over is fine for reading the changed code and running named tests; past 2N, stop and report why. A checker keeps a hard budget for its check; its fixes (rule 8.5) come on top.
 9. Small mechanical changes need no agent.
+10. **Answers first.** After the owner answers a question block (the interactive dialog), reply with your reading of each answer side by side (a short table: question, answer, what you will do) and wait for the owner's OK before briefing, building, launching agents or opening issues. A plain "yes, do X" for one fully stated action may be acted on, but still goes in the table.
 
 ## 4. Large files: never read whole
 
