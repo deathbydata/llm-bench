@@ -104,14 +104,14 @@ Every unit that changes behaviour gets a check by an agent that did not write it
 | The unit touched | Check |
 |---|---|
 | The hard core (the settings point to the list) | A full independent check that runs things: the diff, the intended behaviour, a list of pointed questions, the selected self-tests, and two deliberate breaks to prove a self-test fails each time. Larger model, general-purpose agent. |
-| Page behaviour, a small action, a helper outside the hard core | A `diff-checker`: four to six pointed questions, a stated tool-call budget, git and grep only; read-only unless the brief allows fixes. |
+| Page behaviour, a small action, a helper outside the hard core | A `diff-checker`: four to six pointed questions, a stated tool-call budget, git and grep only for the check; then it fixes its small local faults (fix in the check), unless the brief says read-only and why. |
 | Text, docs, a self-test only | None. |
 | A merged hotfix | The post-check: a diff read, or the full check for hard-core code. Sized the same way. |
 
 - The checker never sees the builder's report. It gets the diff or the file ranges, the intended behaviour in a few lines, and the questions.
 - Write the questions yourself and make them pointed. "Can a request without the token reach this handler?" finds more than "review this change".
 - A second look only when the fix adds logic, and then the diff only. The integrator reading a 50-line fix diff is often enough.
-- **Fix in the check.** A fresh fix builder and a re-check each pay to load the same code again. So, within the project's limits (settings), the checker fixes the should-fix faults and nits it found: local faults, a small total size, no redesign, nothing in the areas the project excludes. One commit per fix, with a self-test that fails without it where a test can cover it; then the checker re-runs its tests (and its deliberate breaks, for a full check). The integrator reads the fix commits' diff before merging: that read checks the fixes; the original check covers the rest. A blocker, a design fault, or anything over the limits goes to a fresh unit and a fresh check. The checker's cost stays on its ledger row, noting how many faults it fixed.
+- **Fix in the check (the default).** Every check brief is in fix mode and names the worktree, the branch, the trailer and the test command; a read-only check needs "read-only" and the reason in its brief. A fresh fix builder and a re-check each pay to load the same code again. So, within the project's limits (settings), the checker fixes the should-fix faults and nits it found: local faults, a small total size, no redesign, nothing in the areas the project excludes. One commit per fix, with a self-test that fails without it where a test can cover it; then the checker re-runs its tests (and its deliberate breaks, for a full check). The integrator reads the fix commits' diff before merging: that read checks the fixes; the original check covers the rest. A blocker, a design fault, or anything over the limits goes to a fresh unit and a fresh check. The checker's cost stays on its ledger row, noting how many faults it fixed.
 - The independent check always belongs to an agent that did not build the unit, and it is the same check the merge gate in AGENTS.md asks for, not an extra one. A lead checking its own subagents is not independent.
 
 ## What still goes wrong
@@ -128,6 +128,7 @@ Every unit that changes behaviour gets a check by an agent that did not write it
 | An agent's own count of its tool calls was lower than the harness's. | Take the figures from the finish notice. |
 | A fix round's faults came from a brief that only listed the findings. | Give a fix unit the project's checklist too; then read the fix diff yourself. |
 | A contract between two sessions took four rounds of long messages and then lived only in chat. | Write it to the contracts folder first. |
+| Checks were briefed read-only by habit, so each small fault cost a separate fix unit that loaded the code again. | Fix mode is the default; read-only must be stated with a reason. |
 
 ## Using this skill in another project
 
