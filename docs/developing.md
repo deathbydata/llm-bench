@@ -35,7 +35,45 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 - `results.py show <stamp> [--repeat N]`: settings, then per module turns used/max, how it ended, seconds and non-zero counters.
 - `results.py turns <stamp> [--module hard] [--model SUBSTR] [--repeat N] [--last K]`: the last turns of a detail file and an "ended" line (`empty reply at the context limit` when the last reply was empty at the context limit).
 - `results.py compare <stamp>[:N] <stamp>[:N] ...`: one column per row, the shared modules' headline fields, and the settings that differ.
-- `devtools/qctl.py wait <id> [--timeout S]` waits for one queue item to finish (exit 0 ok, 1 any other end state, 2 timeout); `wait-idle` waits for the whole queue.
+
+## Queue client (qctl)
+
+`devtools/qctl.py` is the only way agents act on the run queue (AGENTS.md rule 7.3). It is a client of the running dashboard's control API (standard library only, it never imports `dashboard.py`), so the dashboard must be up with `--control`; without it `qctl` stops with "dashboard gave no control token (is --control on?)". `--base URL` (before the subcommand) names the dashboard; the default is `http://127.0.0.1:8765`. Authentication: for each change, `qctl` reads the control token from the dashboard's `/api/control/info` and sends it in an `X-Bench-Token` header. There is no login and no file to read. A request that cannot connect is retried once after a second. Items are named by id; a unique prefix or suffix of the id is enough (`cc33` for `q-cc33`), an ambiguous or unknown one is an error. Every failure prints `error: ...` and exits 1. Format: `uv run --no-project python devtools/qctl.py [--base URL] <command> ...`; `--selftest` runs the offline self-test.
+
+| Command | Options and arguments | What it does |
+|---|---|---|
+| `list` | `--all` | First line `paused` or `running` (the queue's state) and the number of waiting items; then the items that are waiting, starting or running. `--all` instead shows the last 30 items of any state. A line is `state id limit-in-minutes args`, plus `ERROR: ...` when the item has one. |
+| `add` | `[--front] [--limit MIN] [--ram GB] [--note TEXT] [--by agent\|user] [--suite a,b] -- <benchmark arguments>` | Adds one queue item and prints its id. The benchmark arguments go after `--` and are required. `--front` puts it at the front of the queue. `--limit` is the item's time limit (whole minutes). `--ram` sets the item's minimum free RAM in GB. `--by` records who added it (default `agent`). `--suite a,b` adds one item per suite, in the order given (with `--front` they still end up in the given order), by appending `--suite X` to the arguments; `baseline` and `baseline:1` add nothing. Do not give `--suite` both to `qctl` and after the `--`. |
+| `move` | `<id> top\|front\|bottom\|back\|up\|down` | Moves an item in the queue. |
+| `remove` | `<id>` | Removes an item. |
+| `edit` | `<id> [--limit MIN] [--note TEXT] [--ram GB] [-- <benchmark arguments>]` | Changes only the fields given. Benchmark arguments, when given, replace the item's arguments. |
+| `pause` / `resume` | none | Pauses or resumes the whole queue (a running item is not stopped by `pause`). |
+| `cancel` | `[--by agent\|user]` | Cancels the item that is running now (no id; with none running it is an error), recording who asked (default `agent`). |
+| `wait-idle` | `[--timeout S]` | Polls every 30 s (or until the timeout) until no item is starting or running; waiting items do not count. Prints `idle` and exits 0, or `timeout: still running` and exits 2. |
+| `wait` | `<id> [--timeout S]` | Polls every 30 s (or until the timeout) until the item is no longer waiting, starting or running. Prints its line and exits 0 if it ended `ok`, 1 for any other end state (or if the item is gone), 2 on timeout (`timeout: still <state>`). |
+
+Examples (run them in the repo, with the dashboard up):
+
+```
+# add a run at the front of the queue with a 45-minute limit and a note; prints the item id
+uv run --no-project python devtools/qctl.py add --front --limit 45 --note "agentic recheck" -- --models X --suite agentic:1.1
+
+# wait for that item (up to 2 hours); exit 0 only if it ended ok
+uv run --no-project python devtools/qctl.py wait q-ab12 --timeout 7200
+
+# raise a waiting item's limit
+uv run --no-project python devtools/qctl.py edit q-ab12 --limit 120
+```
+
+Things that catch agents out:
+
+- `edit` changes waiting items only (the queue refuses any other state: "only waiting items can be changed"). To change a running item's limit, cancel it and add it again.
+- Item states: `waiting`, `starting`, `running`, `ok`, `failed`, `timed_out`, `cancelled`, `skipped`, `interrupted`. The last six are end states.
+- After a dashboard restart, an item that was starting or running is recorded `interrupted` ("the queue restarted while this item was ...") and is not re-run by itself; add it again. The one exception is a running item whose process is still alive: the queue adopts it and waits for it to end. In both cases the queue comes back paused (the restart pauses it whenever an item was active); run `resume` when you want it to continue.
+- `--limit` is the item's wall-clock time limit in whole minutes (1 to 1440). When it is reached the run is killed and the item ends `timed_out`. Without `--limit` the item gets the queue's default time limit (90 minutes unless the setting was changed).
+- `--repeat N` is a benchmark argument, so it goes after `--`. It stays one queue item that runs N repeats.
+
+To read what a finished item produced, use `devtools/results.py` ("Reading results from the command line" above).
 
 ## CI on pull requests
 
