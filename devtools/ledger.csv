@@ -142,3 +142,245 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-01,dashboard,rb-global-merge,page,main,0,20,ok,"merge with develop, budget 0 = pinned, max_tokens_sent in pages; uitest.py flaky under load"
 2026-12-01,logfix,logfix,core,opus,294563,134,ok,"compact + forced_final events, verdict events, juiceshop tool results; check running"
 2026-12-01,logfix,logfix-check,check,opus,172678,58,ok,no high or medium; 2 low
+2026-12-01,loggaps,loggaps,tests,sonnet,75600,13,ok,seconds fields skipped: need history and dashboard columns
+2026-12-01,forkcont,forkcont,core,opus,155054,54,ok,forkplay diff read by main session; no separate check (forks only)
+2026-12-01,dashboard-q1,launch-from-run,page,sonnet,102219,19,ok,"B1: cmdFromRun helper, drafts, Relaunch, budget-lines bug; uitest 56/56"
+2026-12-01,dashboard-q1,live-events,page,sonnet,85994,21,ok,"A1: new recording events in the feed, done count rule; uitest_live 119"
+2026-12-01,dashboard-q1,server-misc,server,sonnet,77048,15,ok,"S1: MODULE_ORDER, fork_caps, forced-final stats check, hard-stop finding; selftest pass on 3rd run (10054 flakes)"
+2026-12-01,secs,secs,core,sonnet,75981,17,ok,
+2026-12-01,dashboard-q1,live-feed,page,sonnet,0,0,ok,"A2: result text, fold, header score, feed toggle; uitest_live 133 (usage figures not captured)"
+2026-12-01,dashboard-q1,live-ctl,page,sonnet,0,0,ok,"A3: hard stop, fork caps, duplicate; uitest_live 149 (usage figures not captured; A2 was 101951 tokens, 25 calls)"
+2026-12-01,dashboard-q1,launch-queue,page,sonnet,192967,68,ok,"B2: queue + finished list inside Launch; uitest_queue 69, uitest 56; headline on real rows untested"
+2026-12-01,dashboard-q1,design-kit,page,sonnet,0,0,ok,"D1: k- classes, Bench helpers, docs/design.md; queue test window widened (timing); queue 69, live 149, docs 14 (usage not captured)"
+2026-12-02,dashboard-q1,secs-fields,server,sonnet,0,0,ok,"S2: gen_s/prefill_s/tools_s registry; selftest passed on 4th run (connection flakes under load), lock bypassed on the last"
+2026-12-02,dashboard-q1,runs-table,page,sonnet,0,0,ok,"B3: Runs table on the kit; columns 53, uitest 56, queue 69, live 149; uitest_perf not run"
+2026-12-02,dashboard-q1,fork-remote,control,main,0,12,ok,"main session patch: allow_remote on fork route + tick box; selftest OK (50 fork checks); no browser check of the box, no independent check"
+2026-12-02,dashboard-q1,wrap-fixes,page,sonnet,0,0,ok,"F1: hard stop target check, cap, cancelled module; live 156; queue 70 pass + 4 unexplained/time-dependent failures"
+2026-12-02,dashboard-q1,runs-fix,page,main,0,9,ok,"main session: Scan/Scan+ split, scroll kept; uitest_columns 54/54 on 2nd run"
+2026-12-02,dashboard-q1,queue-test,test,sonnet,0,0,ok,"Q1: paint-first poll, busy timeout, midnight fixture, summary on exception, headless throttling flags; 74/74 three times"
+2026-12-02,emptyretry,emptyretry,core,opus,251561,122,ok,core code read by main session; no separate check; one unexplained 600 s self-test timeout during the build
+2026-12-02,juice-target,juice-target-page,page,sonnet,51317,7,ok,main session fixed 'all' wrongly counted as including juiceshop
+2026-12-02,juice-target,juice-target-ctl,control,opus,67675,27,ok,ran over 25: wrote own lock-wrapper script to capture full selftest output
+2026-12-02,juice-target,juice-scoreboard-read,core,opus,61322,13,ok,
+2026-12-02,refactor-engine,R1-selftests-out,core,opus,196822,77,ok,"bench_fit 9680->4556 lines; 14 tests/engine_*.py; fp dump identical; 6913 checks, 5 failed before and after (old-commit fingerprint compares, since 0830882)"
+2026-12-02,refactor-engine,R2-other-selftests-out,tests,sonnet,88384,24,ok,forkplay/tune/lenient/rescan tests out; 5 stale fingerprint compares fixed; 6913 checks 0 failed
+2026-12-02,refactor-engine,R3-state-object,core,opus,181399,74,ok,"engine/state.py: 29 fields moved, 5 frozen-read globals kept behind properties; tune no longer assigns bf globals; fp identical, 6913/0"
+2026-12-02,refactor-engine,R4-server-fp-results,core,opus,224930,107,ok,"engine/server.py 212, fingerprints.py 220, results.py 234; bench_fit 3956; fp identical, 6913/0"
+2026-12-02,refactor-engine,R5-request-core-runner-cli,core,opus,288755,154,ok,"5 steps, 5 commits; bench_fit.py 114 lines; engine request 1984 core 763 runner 718 cli 525; fp identical, 6913/0; two unexplained hangs passed on rerun"
+2026-12-02,refactor-engine,R6-check,check,opus,219090,78,ok,no HIGH; MEDIUM dashboard DEFS_FILES lacks engine/core.py + fingerprints.py; hang not reproduced
+2026-12-02,refactor-engine,scan-tests-devtools,check,sonnet,82307,13,ok,read-only quality scan
+2026-12-02,refactor-engine,scan-state-server-results,check,sonnet,101372,15,ok,read-only quality scan
+2026-12-02,refactor-engine,scan-request-runner-cli,check,sonnet,145621,8,ok,read-only quality scan
+2026-12-02,dashboard-q2,queue-split,page,sonnet,100068,36,ok,Queue page split back out of Launch
+2026-12-02,dashboard-q2,a0-codemap,docs,sonnet,97902,16,ok,code map + areas.json
+2026-12-02,dashboard-q2,rv-fork-consent,check,opus,148402,40,ok,"review of hosted-fork consent; 2 medium, 5 low findings"
+2026-12-02,dashboard-q2,l1-live-small,page,sonnet,96277,30,ok,"items 21b/d, 25, 26, fork consent browser checks; did not take test lock for ui tests"
+2026-12-02,remote-temp,remote-temp,core,opus,163529,85,ok,"temperature to remote only when set; builder stopped at 3 stale config_fp compares, main session fixed tests + baseline (6928 checks)"
+2026-12-02,dashboard-q2,s1-defs-empty,core,opus,109978,50,ok,DEFS_FILES engine files; empty_retries setting + row fields
+2026-12-02,waitlist,H8-loud-tests,tests,sonnet,79054,23,ok,"old_tree helper at 7 sites, setg raises on unreachable stub (none found), checks keyed by file, no silent zero"
+2026-12-02,waitlist,H7-atomic-results,core,sonnet,76845,19,failed,"code written, uncommitted; auto mode refused the builder's test command; waiting for the user"
+2026-12-02,dashboard-q2,t1-flaky,test,sonnet,153942,35,ok,cut off by usage limit and resumed; usage not captured; causes not proven
+2026-12-02,dashboard-q2,f2-consent,core,opus,190365,36,ok,hosted consent hardening; resumed after usage limit; check pending
+2026-12-02,waitlist,H7-finish,core,main,0,8,ok,"main session ran tests on the user's word, widened HIST_SKIP after checking all real rows (30 keys would have warned), baseline 6934"
+2026-12-02,waitlist,briefs-review-actions,docs,opus,462218,130,ok,38 briefs + INDEX in plans/briefs
+2026-12-02,dashboard-q2,f2-consent-check,check,opus,148429,35,ok,merge after fixes: queue edit kept consent across model change
+2026-12-02,dashboard-q2,f2b-consent-fixes,core,opus,136544,86,ok,7 fixes from the check; symlink check skipped on this machine
+2026-12-02,dashboard-q2,p1-prompts,core,opus,178342,61,ok,saved prompts store + routes; check pending
+2026-12-02,dashboard-q2,p1-prompts-check,check,opus,133201,20,ok,"merge after fixes: unbounded trash, version null deletes whole prompt, numbers reused"
+2026-12-02,dashboard-q2,p1-prompts-fixes,core,opus,71071,37,ok,11 fixes from the check (resumed builder; tokens = delta)
+2026-12-02,dashboard-q2,l2-testcard,page,sonnet,163520,31,redo,"popover built; cut off by usage limit; test did not pass clean, second builder needed"
+2026-12-02,dashboard-q2,l2b-live-test,test,sonnet,180848,136,ok,"uitest_live hardened: closed test server reused, fixtures timing out; 5 clean runs; remote_host sent with tick"
+2026-12-02,dashboard-q2,p2-prompts-page,page,sonnet,135588,30,ok,Prompts page from the contract alone; contract lacked the test redirect
+2026-12-02,dashboard-q2,p2b-fork-save,page,sonnet,139119,54,ok,fork editor Save as / Load saved
+2026-12-02,failures-1202,reset-retry,core,opus,90705,26,ok,retry 10054/RemoteDisconnected on local requests; checkdump baseline hand-edited
+2026-12-02,failures-1202,cancel-by,core,opus,94173,41,ok,cancelled_by on queue items; dashboard builds the source; qctl cancel
+2026-12-02,failures-1202,reset-retry-check,check,opus,79098,18,ok,"no breaking faults; 1 edge (3x resend after long gen), 1 cosmetic -> fix round"
+2026-12-02,failures-1202,cancel-by-check,check,opus,88957,25,ok,"no breaking faults; 1 edge + 2 cosmetic accepted, merged 4a4685a"
+2026-12-02,failures-1202,h10a-retro-check,check,opus,82086,26,ok,retrospective full check of merged PR #3: safe to keep
+2026-12-02,failures-1202,reset-retry-fix,fix,opus,67905,11,ok,reset retried once; wording; main session read the diff
+2026-12-02,prs-1202,h9a-check,check,opus,78571,20,ok,code fix correct; test could not isolate reset vs forget -> test fix
+2026-12-02,dashboard-q3,dropped-status,test,sonnet,54995,12,ok,no code change needed
+2026-12-02,prs-1202,h12a-check,check,opus,95575,34,ok,"kit sound; 2 medium (selector rule, loop dup id) + 3 low -> fix round"
+2026-12-02,prs-1202,h11b-check,check,opus,84132,25,ok,MERGE; 2 low notes accepted
+2026-12-02,dashboard-q3,plan-cmds,core,opus,117641,55,ok,"test-cmd route: drop, reorder, end_after; check pending"
+2026-12-02,prs-1202,h9a-testfix,test,sonnet,65404,17,ok,reset and forget each isolated; 3 breaks fail 1 check each
+2026-12-02,dashboard-q3,plan-cmds-check,check,opus,102642,15,ok,verdict merge; 4 low findings
+2026-12-02,dashboard-q3,plan-cmds-fix,core,opus,108666,39,ok,stale done + edits count; diff read by main session
+2026-12-02,prs-1202,h12a-fix,fix,opus,100904,25,ok,"one counting rule, call-site ids, --only=, selector rules; main session read the diff"
+2026-12-02,dashboard-q3,plan-page,page,sonnet,209013,107,ok,score-feed check flaky 2 of 6
+2026-12-02,dashboard-q3,plan-page-fix,page,sonnet,98778,58,ok,flake not reproduced; wait added
+2026-12-03,reasonloop,reasonloop-core,hard_core,grok-4.7-high,0,0,ok,feature-lead built core+docs+API in one session; tokens unknown from finish notice
+2026-12-03,reasonloop,reasonloop-check-fix,check_fix,grok-4.7-high,0,0,ok,"diff-checker: rejected_after_name direction, sast_cases in FP_FILES, MODULE_ORDER_FALLBACK"
+2026-12-03,h6,h6-recheck,check,opus,105344,12,ok,"fix diff recheck: no HIGH/MEDIUM, 2 LOW contract wordings"
+2026-12-03,pr-checks,pr5-check,check,opus,122544,30,ok,"PRs 1,2,4 confirmed merged locally; PR 5 changes needed"
+2026-12-03,h6,h6-plan-edits,build,opus,195652,82,ok,harness half of run-plan-edits; edited 2 test files outside brief for plan start events
+2026-12-03,h6,h6-check,check,opus,152767,39,ok,"1 HIGH (queued restart droppable, result lost), 2 MEDIUM"
+2026-12-03,h6,h6-fix,build,opus,149603,53,ok,3 check findings fixed; 8 new checks
+2026-12-03,dashboard-q3,runs-test,page,sonnet,117216,29,ok,experimental page; resize-only columns
+2026-12-03,h9b,pr8-check,check,opus,92504,23,ok,"merge with fixes: 2 MEDIUM against brief, 1 test gap"
+2026-12-03,h9b,h9b-fix,build,opus,133725,44,ok,_RecStage class; explicit DONE/REDIRECT writes; 3 order checks; 22->7 ctor params
+2026-12-03,h9b,h9b-fixcheck,check,opus,85882,20,ok,MERGE; 2 breaks caught; trial merge total 6987
+2026-12-03,rules-pr,rules-pr-build,build,sonnet,76925,21,ok,AGENTS.md rulebase from PR #12 + 8 decisions
+2026-12-03,rules-pr,rules-pr-amend,build,sonnet,65340,7,ok,shared files at merge; tool-call numbers as expectations
+2026-12-03,rules-pr,rules-pr-hotfix-numbering,build,sonnet,82511,15,ok,"numbered rules, hotfix tier, portable lean-build skill"
+2026-12-03,rules-pr,rules-pr-check,check,sonnet,80697,8,ok,merge with fixes: 10 findings (3 medium)
+2026-12-03,rules-pr,rules-pr-fix,build,sonnet,74617,14,ok,"10 check findings fixed, no renumbering"
+2026-12-03,rules-pr,rules-pr-recheck,check,sonnet,64511,6,ok,merge with fixes: 2 low
+2026-12-03,rules-pr,rules-pr-shortread,check,sonnet,52087,3,ok,MERGE on 6675911 (2 low fixes by integrator)
+2026-12-03,work-list,queue-to-issues,build,sonnet,114052,28,ok,plans/queue.md -> issues #20-#51; no PR (issues only)
+2026-12-03,playbook-v1,playbook-build,build,sonnet,113560,27,ok,agentic-dev-playbook repo + install.ps1 + llm-bench PR #55
+2026-12-03,playbook-v1,playbook-check,check,sonnet,76315,11,ok,"merge with fixes: 1 HIGH (install marker safety), 1 MEDIUM, 1 LOW"
+2026-12-03,playbook-v1,playbook-fix,build,sonnet,62435,13,ok,"marker safety, Integrator role, generic example path"
+2026-12-03,playbook-v1,playbook-recheck,check,sonnet,51074,3,ok,MERGE on 71db672
+2026-12-03,playbook-v1,pr55-shortread,check,sonnet,43959,3,ok,MERGE on c26cced
+2026-12-04,gptoss-scanplus,scanplus-diagnose,investigate,opus,90683,21,ok,"0/30 cause: L1 malformed JSON, L2 empty replies same seed, L3 real miss"
+2026-12-04,gptoss-scanplus,lenient-scanplus,build,sonnet,97268,39,ok,"PR 59; salvage repair added for stray ,"
+2026-12-04,gptoss-scanplus,pr59-check,check,sonnet,37261,7,ok,"merge with fixes: 1 med-low, 3 low"
+2026-12-04,gptoss-scanplus,lenient-scanplus-fix,build,sonnet,64266,12,ok,"isolate fault, findings-only salvage, row ports; integrator re-check MERGE"
+2026-12-04,gptoss-scanplus,empty-retry-seed,build,opus,102868,38,ok,PR 60; stopped on final_reask 5c
+2026-12-04,gptoss-scanplus,final-reask-5c,build,sonnet,70102,16,ok,5c seed None; opened PR 60
+2026-12-04,gptoss-scanplus,pr60-check,check,opus,48167,16,ok,MERGE (mechanics); held: user made reseed opt-in
+2026-12-04,gptoss-scanplus,reseed-setting,build,opus,130719,36,ok,"settings.json empty_retry_reseed, config_fp, dashboard row"
+2026-12-04,gptoss-scanplus,pr60-recheck,check,opus,57907,16,ok,"merge with fixes: 1 med (fork default), 2 low"
+2026-12-04,gptoss-scanplus,reseed-fork-fix,build,opus,84239,16,ok,"fork reseed default off, 5c revert; integrator fixed forkplay test, re-check MERGE"
+2026-12-04,h12,H12e,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H12i,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); row added late in the #11 follow-up
+2026-12-04,h12,H10c,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); +14 checks in engine_selection
+2026-12-04,h12,H12n,build,cursor,0,0,ok,cost not reported (PR predates the Cost line); re-split on develop after #60
+2026-12-04,s1,S1,build,opus,179990,104,ok,PR 56; row added at merge
+2026-12-04,s1,S1-check,check,opus,137448,45,ok,"full check, hard core; merge with fixes then clear go at c28aa97"
+2026-12-04,s1,S1-fix,fix,sonnet,55147,8,ok,tune recommended_sampling carries the penalties (shared PROFILE_KEYS)
+2026-12-04,s1,S1b,build,opus,0,0,ok,cost not reported; rebase onto develop with the scenario layout
+2026-12-04,s1,S1-recheck,check,opus,67292,16,ok,GO on the develop merge
+2026-12-04,gptoss-scanplus,pr60-postcheck,check,opus,77549,21,ok,CLEAR GO; 2 low -> #62
+2026-12-04,h12,H12p,build,grok,0,0,ok,ids+patched in four small engine self-tests; CLEAR GO re-check
+2026-12-04,h12,H12p-recheck,check,grok,0,0,ok,CLEAR GO after patched() fix @2f1c64d
+2026-12-04,ci,ci-extras,build,grok,0,0,ok,PR65 offline extras + symlink 409 order; CI green
+2026-12-04,ci,ci-docs,build,composer,0,0,ok,docs CI offload + AGENTS pointer
+2026-12-04,ci,linux-selftests,build,claude,0,0,ok,PR68 Linux self-tests + Ubuntu checkdump; cloud integrator direct edit; CI green
+2026-12-04,ci,linux-selftests-check,check,claude,28401,5,ok,diff-checker CLEAR GO on PR68
+2026-12-04,ci,ci-offload-rules,build,cursor,0,0,ok,PR67 hybrid CI offload rules; integrator review approved with changes (PR69)
+2026-12-04,ci,ci-gate-followup,build,claude,0,0,ok,PR69 follow-up to PR67 review; docs+workflow; cloud integrator direct edit
+2026-12-04,ci,help-tests-alias,build,claude,0,0,ok,PR70 #50 help text; cloud integrator direct edit; CI green
+2026-12-04,ci,arch-doc-refresh,docs,sonnet,82285,5,ok,PR71 #33 size tables + architecture status
+2026-12-04,ci,trash-collision,build,sonnet,85473,11,ok,PR75 #51 same-second trash folders
+2026-12-04,ci,docsizes-guard,build,sonnet,88005,7,ok,PR76 docsizes check tool
+2026-12-04,ci,docsizes-autowrite,build,sonnet,88886,15,ok,PR76 --write adds rows; merger runs it
+2026-12-04,ci,fork-empty-default,core,opus,99766,20,ok,PR77 #61 #62 fork empty_retries default
+2026-12-04,ci,fork-empty-default-check,check,opus,101093,22,ok,full check: merge with fixes (comments); 2 breaks caught
+2026-12-04,ci,live-waiting,build,sonnet,87792,16,ok,PR78 #64 waiting state
+2026-12-04,ci,live-waiting-check,check,opus,46806,10,ok,"diff-check: 3 edge faults; 2 fixed, 1 -> #79"
+2026-12-04,ci,live-waiting-fix,fix,sonnet,89171,9,ok,PR78 forced_final/problem waiting; tail read >64KB
+2026-12-04,ci,hardcore-patch-tier,docs,main,0,9,ok,PR80 rule 5.8 hard-core patch tier; direct edit by integrator
+2026-12-04,ci,docs-070,docs,sonnet,106792,8,ok,README + guides for 0.7.0; stale private/protection facts; merger fixed 2 split bullets
+2026-12-04,ci,ci-docs-skip,build,main,0,10,ok,CI: docs-only PRs skip Windows jobs; direct edit by integrator
+2026-12-04,ci,ci-docs-skip-check,check,opus,35100,8,ok,diff-check: failed changes job skipped required jobs; renames; README guard
+2026-12-04,ci,ci-docs-skip-recheck,check,opus,29633,2,ok,re-check of fix: clear go
+2026-12-04,ci,live-crash-pid,core,opus,120864,29,ok,PR #79 pid in run_start; live_list checks a waiting run's process
+2026-12-04,ci,live-crash-pid-check,check,opus,115916,23,ok,full check: clear go; 2 breaks caught
+2026-12-04,ci,ledger-kinds,build,sonnet,90607,5,ok,"kind aliases, blank cost, past-2x line"
+2026-12-04,ci,ledger-kinds-check,check,opus,35917,4,ok,"diff-check: required args, summary unknowns, 2 stray labels"
+2026-12-04,ci,ledger-kinds-recheck,check,opus,32117,4,ok,re-check: clear go; 0-median note fixed by merger
+2026-12-04,ci,ledger-kinds-fix,fix,main,,,ok,merger fixed check findings directly
+2026-12-04,suites,suites-runs,page,sonnet,98373,9,ok,PR 96
+2026-12-04,suites,suites-runs-check,check,sonnet,51485,10,ok,diff-check: go with should-fix (delta units); integrator found server config_key gap -> #98/#99
+2026-12-04,suites,suites-runs-fix,fix,sonnet,91615,6,ok,"delta pp units, stale filter, baseline chip, key without dev, compare.js suite key"
+2026-12-04,agents-md,agents-md-rewrite,docs,opus,128556,19,ok,"#83 rewrite on opus (no fable); 4,738 to 1,914 words"
+2026-12-04,agents-md,agents-md-check,check,opus,52871,9,ok,"diff-check: no go, 3 should-fix + 3 nits (dropped rule details)"
+2026-12-04,agents-md,agents-md-fix,fix,main,,,ok,merger applied 6 one-line wording fixes directly
+2026-12-04,agents-md,agents-md-recheck,check,opus,3999,1,ok,"resumed checker, clear go; finish notice cumulative 56,870 / 10"
+2026-12-04,suites,suites-core,core,opus,253000,72,ok,"PR 100; 72 calls vs brief ~50 (1,000 lines, 12 files)"
+2026-12-04,suites,suites-core-check,check,opus,164063,43,ok,"full check, 2 breaks caught (b3 only by fpdump): go with 6 should-fixes -> fix unit"
+2026-12-04,process,findings-in-pr,docs,main,,4,ok,"PR 102: fix PR-check faults in the PR; integrator, no agent"
+2026-12-04,suites,suites-fixes,core,opus,190717,47,ok,PR 103 (#101 findings from the #100 check)
+2026-12-04,suites,suites-fixes-check,check,opus,199631,59,ok,"full check: no-go on 1 blocker + 3 should-fix; checker fixed 4 faults + test gaps in the PR (~24 of 59 calls), integrator read the fix diff"
+2026-12-04,process,checker-fixes,docs,main,,4,ok,"PR 105: checkers fix small local faults in the PR; integrator, no agent"
+2026-12-04,suites,suites-agentic,docs,main,,,ok,"PR 106; integrator copied approved #92 text into 4 packs (rule 3.9), mechanical text and placeholder probe"
+2026-12-04,suites,suites-agentic-check,check,sonnet,48900,8,ok,"diff-check vs #92 text: go, no faults"
+2026-12-04,suites,suites-launch,core,sonnet,109425,23,ok,PR 104; hard-core patch (rule 5.8)
+2026-12-04,suites,suites-launch-check,check,opus,169774,65,ok,"full check: go with fixes; fix mode (#105): checker fixed 7 faults in the PR (~35 calls, +34 non-test lines), integrator read the fix diff"
+2026-12-04,suites,suites-launcher,page,sonnet,93368,10,ok,PR 107
+2026-12-04,suites,suites-launcher-check,check,sonnet,46486,10,ok,"diff-check, fix mode: go; fixed 3 faults in the PR (14 lines), integrator read the fix"
+2026-12-04,suites,suites-server-key,core,sonnet,99089,24,ok,PR 108; hard-core patch (rule 5.8)
+2026-12-04,suites,suites-server-key-check,check,opus,136598,49,ok,"full check, fix mode: go; fixed 1 should-fix + 1 nit in the PR, integrator read the fix"
+2026-12-04,suites,suites-board,page,sonnet,80758,8,ok,PR 109
+2026-12-04,suites,suites-board-check,check,main,,,ok,integrator diff read (15 lines): go; nit left: perf compare checkbox aria-label has no suite
+2026-12-04,suites,suites-docs,docs,sonnet,87302,7,ok,"PR 110; wrap-up docs, no check (docs-only, rule 8.5); integrator skimmed"
+2026-12-04,suites,suites-browser-fixes,fix,sonnet,120611,56,ok,4 browser-check faults (#111); also updated uitest_queue for the required suite
+2026-12-04,suites,suites-browser-fixes-check,check,sonnet,43208,15,ok,"fix-mode diff check, go, 0 faults; Launch render + 1 deliberate break"
+2026-12-04,test-infra,uitest-browser,test,sonnet,80018,6,ok,browser() lookup + UITEST_BROWSER; 10 uitests use it
+2026-12-04,test-infra,uitest-browser-check,check,sonnet,31105,6,ok,"fix-mode diff check, go, 1 fault fixed (import raised with no browser)"
+2026-12-04,test-infra,known-failures,test,sonnet,84333,12,ok,known_failures.json + selector forgives listed per-platform failures
+2026-12-04,test-infra,known-failures-check,check,sonnet,34428,8,ok,"fix-mode diff check, go, 1 fault fixed (known FAIL + traceback passed)"
+2026-12-04,test-infra,uitest-render,test,sonnet,110146,54,ok,render test for every nav page; test_map auto rule; windows-extras CI step
+2026-12-04,test-infra,uitest-render-check,check,sonnet,40544,13,ok,"fix-mode diff check, go, 1 fault fixed (detail + Compare tabs not visited); #111 mutation caught"
+2026-12-05,suites-v3,agentic-v3-packs,build,opus,,,ok,"integrator-written packs (rule 3.9), PR #118"
+2026-12-05,suites-v3,agentic-v3-packs-check,check,opus,43439,10,ok,"diff check, go, 2 cosmetic notes not fixed"
+2026-12-05,lenient-hard,L2-lenient-hard,build,sonnet,82739,33,ok,pf_strip touched (not in brief)
+2026-12-05,lenient-hard,L2-lenient-hard-check,check,opus,54726,16,ok,"go after fixes 1,3; 2 as finding"
+2026-12-05,lenient-hard,L2-check-fixes,fix,opus,,,ok,"best-of finals, bad-call skip, hard_lenient_error shown, 2 tests"
+2026-12-05,sast-clean-parse,S3-sast-clean-parse,build,opus,69807,18,ok,selector ran bench-sast only; full selftest 9 fails found in check
+2026-12-05,sast-clean-parse,S3-check,check,opus,114529,52,ok,go after fixes 1-3; 4 (clean_ok_lenient) as finding
+2026-12-05,sast-clean-parse,S3-check-fixes,fix,opus,,,ok,"_DELIBERATE_FP_FILES, test_map importers, sqli/xss fp selftest"
+2026-12-05,scan-query-lenient,S2-scan-query-lenient,build,opus,98857,48,ok,#121 + #122
+2026-12-05,scan-query-lenient,S2-check,check,opus,161930,102,ok,"go after F1-F3, F5 merge; F4 as finding"
+2026-12-05,scan-query-lenient,S2-check-fixes,fix,opus,,,ok,"non-ASCII encoding, unparsable path, test_map, develop merge"
+2026-12-05,natural-final-reask,R1-natural-final-reask,build,opus,152802,60,ok,left engine-empty-retry red (file outside brief)
+2026-12-05,natural-final-reask,R1-check,check,opus,128590,50,ok,read-only agent type: no fixes/tests; no-go on fault 1
+2026-12-05,natural-final-reask,R1-check-fixes,fix,opus,91111,31,ok,"empty_retry fixture keeps FINAL_REASK=1, HIST skip, final_missed_line, wording; full selftest green"
+2026-12-05,lenient-pieces,L3-lenient-pieces,build,sonnet,116927,47,ok,2 out-of-brief test lines (lenient_v pins)
+2026-12-05,lenient-pieces,L3-check,check,sonnet,123136,46,ok,"go after 4 fixes (retry join, scanplus retry labels, sast joined, comment); looped piece left"
+2026-12-05,score-badges,B1-info-badges,page,sonnet,89039,26,ok,PR 135
+2026-12-05,score-badges,B1-check,check,sonnet,130653,64,ok,"go after 2 fixes (percent title, empty scores.lenient); waited 40+ min on a held test lock"
+2026-12-05,parallel-tools,P1-parallel-tools,build,opus,142595,51,ok,PR 133; /props read only from a launched server
+2026-12-05,parallel-tools,P1-check,check,opus,135423,59,ok,"go after 2 fixes (non-metric, config editor key); a full selftest hung 50 min holding the lock"
+2026-12-05,score-badges,K1-score-higher,build,opus,104380,42,ok,PR 136
+2026-12-05,score-badges,K1-check,check,opus,102893,39,ok,"go, no fixes; 2 minor left (breakdown display strict, _L2_KEYS latent)"
+2026-12-05,F5,F5-page-table,thin,sonnet-5.5,,14,ok,serve /pages from startup table (CodeQL #5)
+2026-12-05,F5,F5-check,check,sonnet-5.5,18412,3,ok,"go, no fixes; 4 minor (open() after mid-run delete gives 500, dir named x.js, test filter endswith, restart needed)"
+2026-12-06,z1,Z1,build,opus,180981,90,ok,
+2026-12-06,z1,Z1-check,check,opus,154679,61,ok,"full check, GO; fixed 3 faults in-check"
+2026-12-06,rules,rules-issue-ask,docs,opus,0,0,ok,coordinator inline
+2026-12-07,empty-reask,157-empty-reask,core,opus,144880,42,ok,"PR #159, empty final re-ask for lenient only + greedy retry skip"
+2026-12-07,empty-reask,157-empty-reask-fix,core,opus,57093,10,ok,fix round: greedy honours drop_fields
+2026-12-07,badge-157,157-badge,build,sonnet,63290,15,ok,"PR #158, run badges"
+2026-12-07,badge-157,157-badge-detail,page,sonnet,55685,13,ok,detail-page unit
+2026-12-07,badge-157,157-badge-diffcheck,check,sonnet,26011,3,ok,"diff-check of the fix commits; coordinator fix 9e78325 inline, no agent cost"
+2026-12-07,history-cols,history-lenient-cols,build,opus,,,ok,"PR #161; coordinator inline, no agent cost"
+2026-12-07,history-cols,history-cols-diffcheck,check,sonnet,27546,8,ok,"diff-check, no faults"
+2026-12-07,lenient-156,156-lenient-salvage,core,opus,217779,73,ok,PR #160 builder
+2026-12-07,lenient-156,160-check-1,check,opus,,,ok,first full check; cost not recorded
+2026-12-07,lenient-156,160-fix-1,core,opus,207999,60,ok,fix round 1: faithful-reading rule
+2026-12-07,lenient-156,160-check-2,check,opus,94222,24,ok,"check of fix round 1: no-go, 1 blocker"
+2026-12-07,lenient-156,160-fix-2,core,opus,130476,73,ok,fix round 2: last answer block; over budget (7 items + dry run)
+2026-12-07,lenient-156,160-check-3,check,opus,92826,26,ok,re-check: go
+2026-12-07,release-070,release-070-notes,docs,opus,77047,9,ok,"PR #163, concise 0.7.0 changelog"
+2026-12-07,r2,R2-refused,build,opus,106236,47,ok,"refusals recorded as refused, not retried (#144)"
+2026-12-07,r2,R2-check,check,opus,91423,25,ok,"full check, GO; reverted shared files in-check"
+2026-12-07,r2,R2-rebase,build,opus,77508,22,ok,merged develop: request.py conflict; refusal excluded from _empty_final
+2026-12-07,r2,R2-check2,check,opus,32420,5,ok,"merge-resolution check, GO"
+2026-12-07,lb1,LB1-lenient-backfill,build,sonnet,76974,17,failed,PR #150 closed: superseded by devtools/rescore.py (17a394b)
+2026-12-07,lb1,LB1-check,check,sonnet,37395,10,ok,"diff read, GO with nits; PR then closed as superseded"
+2026-12-07,g1,G1-loop-guard,build,opus,191623,81,ok,"opt-in cut-off guard in the request layer, pack agentic:3.2 (#141)"
+2026-12-07,g1,G1-check,check,opus,103921,35,ok,"full check, GO; added refusal lines to two contract docs"
+2026-12-07,g1,G1-fix-crossdrive,build,sonnet,47725,6,ok,test-only fix: suite test across drives on the CI runner
+2026-12-07,p4,P4-guard-packs,build,sonnet,65215,17,ok,packs agentic:3a and 3.1a replace 3.2; version letter suffix
+2026-12-07,p4,P4-check,check,opus,79768,18,ok,"full check, GO; fixed version_key on malformed input"
+2026-12-08,d1,D1-security-readme,docs,sonnet,85013,16,ok,README as security capability testing harness; diff read by merger
+2026-12-07,g2,G2-loop-level,build,opus,99318,36,ok,guard stop per scanplus level; no false ended-by-user (#141)
+2026-12-07,g2,G2-check,check,opus,94565,22,ok,"full check, GO, no fixes; live.js label -> #170"
+2026-12-08,r3,R3-repo-layout,core,opus,152088,68,ok,modules/ + scripts/ move; fingerprints unchanged (#173)
+2026-12-08,r3,R3-check,check,opus,108249,44,ok,"full check, GO; 2 should-fix documented in the contract, 1 nit fixed by the merger"
+2026-12-08,r3,release-070-changelog-check,check,sonnet,18749,3,ok,"diff read of #174, GO, 2 nits left"
+2026-12-08,p5,P5-scanplus-long-pack,build,sonnet,69920,13,ok,agentic:3b = 3a + scanplus_turns 200 (#176)
+2026-12-08,p5,P5-check,check,sonnet,38845,12,ok,"diff read, GO; scanplus _compact gap at 200 turns noted"
+2026-12-08,p6,P6-hard-long-pack,build,fable,0,0,ok,"agentic:3c = 3b + hard_turns 200 (#177); built in the main session, cost not measured"
+2026-12-08,p6,P6-check,check,sonnet,45945,20,ok,"diff read, GO, no faults; ran 20 calls against a budget of 12"
+2026-12-11,f1,F1-reasoning-context-fill,core,opus,210125,94,ok,"send-reasoning trim + context-full resend (#179, fixes #178); over the 45-call estimate: cause confirmation and a test-state leak in engine_suites"
+2026-12-11,f1,F1-check,check,opus,129668,35,ok,"full check, GO with nits; 2 breaks caught; 0 fixed (request path)"
+2026-12-11,f1,F1b-ctx-full-defaults-test,test,sonnet,86018,26,ok,"default-settings checks and doc sentences for the context-full resend (#179)"
+2026-12-12,t1,T1-results-query,build,sonnet,94332,16,ok,"devtools/results.py and qctl wait (#181, fixes #180)"
+2026-12-12,t1,T1-check,check,sonnet,41897,6,ok,"diff read, GO, 1 should-fix and nits; 0 fixed: briefed read-only, fix mode not turned on"
+2026-12-12,t1,T1b-list-unreadable,fix,sonnet,56538,12,ok,"list skips unreadable runs, turns --last >= 1 (#181); separate unit that a fix-mode check would have absorbed"
+2026-12-12,r1,R1-fix-in-check-default,docs,fable,0,0,ok,"fix in the check is the default (#182); main session, cost not measured"
+2026-12-12,r2,R2-pr-status-bullets,docs,sonnet,51231,9,ok,"rule 8.14 and lean-build step 8: PR status as bullets (#183)"

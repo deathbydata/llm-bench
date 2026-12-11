@@ -1,0 +1,167 @@
+name: PR checks
+
+# Offline checks on GitHub runners for every PR to develop.
+#
+# Left out on purpose:
+#   bench_fit.py --selftest-scan      binds port 18080
+#   bench_fit.py --selftest-scanplus  needs nmap and nuclei (full)
+#   anything that starts llama-server
+#   headless-browser uitests (devtools/uitest; need Edge + never_auto), except uitest_render.py (windows-extras)
+#
+# checkdump runs on both Windows and Ubuntu: the engine self-tests are portable since issue #53.
+#
+# fpdump's config_fp plain/profile use a path token for the stub model (devtools/fpdump.py),
+# so the fingerprint baseline is the same on every runner and local machine.
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+# A newer push to a PR cancels its older run; every develop commit keeps its own result.
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    # Docs-only PRs (every changed file is *.md, *.mdc or the ledger, devtools/ledger.csv) skip windows-baselines, windows-extras and
+    # ubuntu; a skipped job counts as passed for required checks. If this job fails, everything runs. Pushes to develop and manual
+    # runs always run everything. The docsizes job always runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2     # a PR is checked out as its merge commit: HEAD^1 is the base tip
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)     # --no-renames: a code file renamed to .md lists its old name too
+          echo "$files"
+          if [ -z "$files" ] || echo "$files" | grep -qvE '(\.mdc?|^devtools/ledger\.csv)$'; then code=true; else code=false; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  windows-baselines:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      UV_PYTHON: "3.15"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # self-tests compare with old commits (old_tree); a shallow clone fails them
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
+      - name: Check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
+
+  windows-extras:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # Offline suites checkdump does not cover. Parallel to baselines so wall time stays ~checkdump.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      UV_PYTHON: "3.15"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: scores
+        run: uv run --no-project python scores.py
+      - name: recorder
+        run: uv run --no-project python recorder.py
+      - name: tune self-test
+        run: uv run --no-project python tests/engine_tune.py
+      - name: reasonloop self-test
+        run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: prompts_store
+        run: uv run --no-project python prompts_store.py --selftest
+      - name: modules_store
+        run: uv run --no-project python modules_store.py --selftest
+      - name: qctl
+        run: uv run --no-project python devtools/qctl.py --selftest
+      - name: runqueue
+        run: uv run --no-project python runqueue.py
+      - name: JS/CSS/HTML syntax (dashboard tree)
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path dashboard -Recurse -Include *.js,*.css,*.html | ForEach-Object { $_.FullName })
+          if ($files.Count -lt 1) { throw "no dashboard static files found" }
+          uv run --no-project python devtools/select_tests.py --check-syntax @files
+      - name: dashboard pages render (headless Edge)
+        run: uv run --no-project python devtools/uitest/uitest_render.py
+      - name: dashboard self-test (retry once for WinError 10053 flake)
+        shell: pwsh
+        run: |
+          uv run --no-project python dashboard.py --selftest
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          Write-Host "dashboard --selftest exit $LASTEXITCODE; retrying once (known ConnectionAbortedError / WinError 10053 flake)"
+          uv run --no-project python dashboard.py --selftest
+          exit $LASTEXITCODE
+
+  docsizes:
+    # The line-count tables in AGENTS.md section 4 and docs/architecture.md: always runs, docs-only PRs included.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: docsizes self-test
+        run: uv run --no-project python devtools/docsizes.py --selftest
+      - name: README.md and CHANGELOG.md exist and are under 512 KB (the dashboard serves them)
+        run: |
+          for f in README.md CHANGELOG.md; do
+            test -f "$f" || { echo "$f is missing"; exit 1; }
+            test "$(stat -c %s "$f")" -le 524288 || { echo "$f is over 512 KB"; exit 1; }
+          done
+
+  ubuntu:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # Fingerprints, the engine self-tests and cheap portable scripts. No dashboard: its Control self-test is Windows-only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Fingerprints match the baseline
+        run: uv run --no-project python devtools/fpdump.py --check
+      - name: Self-test check counts match the baseline
+        run: uv run --no-project python devtools/checkdump.py --check
+      - name: scores
+        run: uv run --no-project python scores.py
+      - name: recorder
+        run: uv run --no-project python recorder.py
+      - name: reasonloop self-test
+        run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: prompts_store
+        run: uv run --no-project python prompts_store.py --selftest
+      - name: modules_store
+        run: uv run --no-project python modules_store.py --selftest
+      - name: qctl
+        run: uv run --no-project python devtools/qctl.py --selftest
+      - name: JS/CSS/HTML syntax (dashboard tree)
+        run: |
+          mapfile -t files < <(find dashboard -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' \))
+          test "${#files[@]}" -ge 1
+          uv run --no-project python devtools/select_tests.py --check-syntax "${files[@]}"

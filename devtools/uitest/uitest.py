@@ -2,11 +2,14 @@
 nothing is launched and the user's models.json is never touched."""
 import base64, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
+import uihelp
 
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-DBG = 9377
+EDGE = uihelp.EDGE
+DBG = None      # a free port picked per run, so two runs can overlap
 fails, passes = [], [0]
 
 
@@ -75,6 +78,9 @@ EVENTS = []
 
 
 def main():
+    global DBG
+    DBG = uihelp.free_port()
+    hard = threading.Timer(400, lambda: (print("FAIL hard timeout 400 s", flush=True), summary(), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-ui-")
     res = os.path.join(tmp, "res")
     os.makedirs(os.path.join(res, "live"))
@@ -105,19 +111,9 @@ def main():
         threading.Thread(target=s.serve_forever, daemon=True).start()
     b_ro, b_ctl = (f"http://127.0.0.1:{s.server_address[1]}" for s in (s_ro, s_ctl))
     print("servers", b_ro, b_ctl)
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"),
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                tl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2))
-                target = next(t for t in tl if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+        ws = uihelp.connect(WS, DBG)
 
         def ev(js):
             r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
@@ -125,16 +121,25 @@ def main():
                 raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
             return r["result"].get("value")
 
-        def goto(url, wait_js="document.querySelector('#main') && document.querySelector('#main').children.length > 0", settle=0.8):
-            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
-            ws.call("Page.navigate", url=url)
-            for _ in range(60):
-                time.sleep(0.2)
+        def until(js, secs=30):
+            t0 = time.time()
+            while time.time() - t0 < secs:
                 try:
-                    if ev(wait_js):
-                        break
+                    if ev(js):
+                        return True
                 except RuntimeError:
                     pass
+                time.sleep(0.2)
+            return False
+
+        def goto(url, wait_js="document.querySelector('#main') && document.querySelector('#main').children.length > 0", settle=0.8):
+            for attempt in range(2):      # a page that is still on "Loading..." after the wait gets one fresh navigation
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url)
+                if until(wait_js, 30):
+                    break
+            else:
+                ok(False, "goto: the wait condition never held for " + url + ": " + repr(ev("document.querySelector('#main').innerText.slice(0, 120)")))
             time.sleep(settle)
             return ev("document.querySelector('#main').innerText")
 
@@ -184,6 +189,37 @@ def main():
         note = ev("[...document.querySelectorAll('.launch > .note')].map((e) => e.textContent).join('|')")
         ok("beta has no profile" in note and ev(ph)[0] == "default 0", f"launch: unprofiled model note: {note[:120]}")
         ok(ev("document.querySelector('button.primary').disabled") is True, "launch: Run stays disabled without --control")
+        # fill from a run, drafts kept across tabs and reloads, no budget lines without a named model
+        ready = "document.querySelectorAll('.chipbtn').length > 0 && document.querySelector('input.mono.wide').value !== ''"
+        ev("sessionStorage.clear()")
+        goto(b_ro + "/#tab=launch&rerun=20260101-100000-2", ready)
+        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue", f"launch rerun=: command repeats the run: {ev(cmdq + '.value')}")
+        ok("rerun=" not in ev("location.hash") and ev("document.querySelector('#nocontinue').checked") is True, f"launch rerun=: dropped from the hash, fields follow: {ev('location.hash')}")
+        goto(b_ro + "/#tab=launch&rerun=20260101-100000-1", "document.querySelector('input.mono.wide').value.includes('alpha')")
+        ok(ev(cmdq + ".value") == "llmbench --models alpha --ctx 4096 --tests gen", f"launch rerun=: a profiled run adds no sampling flags: {ev(cmdq + '.value')}")
+        ev(f"({SET})({cmdq}, 'llmbench --models beta --tests sqli --temp 0.5')")
+        ev("location.hash = '#tab=settings'"); time.sleep(0.8)
+        ev("location.hash = '#tab=launch'"); time.sleep(1.2)
+        ok(ev(cmdq + ".value") == "llmbench --models beta --tests sqli --temp 0.5" and ev("document.querySelector('.params input[type=number]').value") == "0.5", f"launch: draft kept after another tab: {ev(cmdq + '.value')}")
+        goto(b_ro + "/#tab=launch", ready)
+        ok(ev(cmdq + ".value") == "llmbench --models beta --tests sqli --temp 0.5", f"launch: draft kept after a reload: {ev(cmdq + '.value')}")
+        ev(f"({SET})({cmdq}, '')")
+        time.sleep(0.5)
+        ok(ev("document.querySelectorAll('.launch .budget-lines .meta').length") == 0, "launch: empty command shows no thinking-budget lines")
+        ev(f"({SET})({cmdq}, 'llmbench --models alpha')"); time.sleep(0.5)
+        ok(ev("document.querySelectorAll('.launch .budget-lines .meta').length") == 1, "launch: one named model shows one thinking-budget line")
+        goto(b_ro + "/#tab=runs", "[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').length > 0")
+        ok(ev("[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').length") == 3, "runs: a Relaunch link on each row")
+        ev("[...document.querySelectorAll('table.runs tbody .k-act')].filter((b) => b.textContent === 'Relaunch').find((b) => b.closest('tr').innerText.includes('beta')).click()")
+        for _ in range(30):
+            time.sleep(0.2)
+            if ev(cmdq + " && " + cmdq + ".value").startswith("llmbench --models beta --ctx"):
+                break
+        ok(ev(cmdq + ".value") == "llmbench --models beta --ctx 4096 --tests gen --no-continue" and "rerun=" not in ev("location.hash"), f"runs: Relaunch opens Launch filled with that run: {ev(cmdq + '.value')}")
+        ev("sessionStorage.clear()")
+        goto(b_ro + "/#tab=builder", "!!document.querySelector('.qb')")
+        ok(ev("document.querySelectorAll('.qb .budget-lines .meta').length") == 0, "builder: empty chain shows no thinking-budget lines")
+        goto(b_ro + "/#tab=launch", "document.querySelectorAll('.chipbtn').length > 0")
         # ---------------- detail / compare / live (read-only server)
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-1", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("temperature 0.7, top-p 0.8, top-k 20" in t and "applied" in t and "yes (20 chars)" in t and "Rendering failed" not in t, "detail: sampling, profile applied, prefix length")
@@ -196,6 +232,44 @@ def main():
         ok(badges() == ["NO CONTINUE|Continuation was off for this run; not comparable with runs where it was on"] and "Continued replies" not in t, f"detail: NO CONTINUE badge, no tag for zero continuations: {badges()}")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok(badges() == [], f"detail: an old row without the fields has neither: {badges()}")
+        # standard info badges (#132): each new badge shows for a sample row and not for a clean row (Bench.rowBadges, in the page)
+        rb = lambda row: ev("Bench.rowBadges(" + json.dumps(row) + ").map((e) => e.textContent + '|' + e.className + '|' + e.title)")
+        lab = lambda row: [x.split("|")[0] for x in rb(row)]
+        clean = {"model": "m", "sast_parse_fail": 0, "sast_tp": 5, "sast_tp_lenient": 5, "sast_fp": 1, "sast_fp_lenient": 1, "continuations": 0, "empty_retries": 0, "scan_oos_attempts": 0, "hard_attempts": 1}
+        ok(rb(clean) == [], f"badges: a clean row has none: {rb(clean)}")
+        sc = {"scores": {"lenient": {"hard": {"strict": 20.0, "lenient": 50.0, "fields": {"hard_score": [2, 5]}}}}}
+        ok(lab(sc) == ["lenient"] and "hard 20% → 50% (hard_score 2 → 5)" in rb(sc)[0], f"badges: lenient from the scores contract (percent), title per module: {rb(sc)}")
+        ok(lab({"scores": {"lenient": {}}, "sast_tp": 3, "sast_tp_lenient": 5}) == [] and lab({"scores": {}, "sast_tp": 3, "sast_tp_lenient": 5}) == ["lenient"], "badges: an empty scores.lenient is no badge; a scores without the key falls back to the _lenient fields")
+        ok(lab({"sast_tp": 3, "sast_tp_lenient": 5, "sast_fp": 2, "sast_fp_lenient": 1}) == ["lenient"] and lab({"sast_tp": 5, "sast_tp_lenient": 5, "sast_fp": 1, "sast_fp_lenient": 1}) == [], "badges: lenient from an older row's _lenient fields only when above strict")
+        ok(lab({"hard_natural_final_missed": 2}) == ["re-asked 2"] and lab({"final_missed": 1, "hard_natural_final_missed": 2}) == ["re-asked 3"] and "natural final: hard 2" in rb({"final_missed": 1, "hard_final_missed": 1, "hard_natural_final_missed": 2})[0], "badges: one re-asked badge counts forced and natural misses")
+        x = rb({"hard_natural_final_missed": 2, "hard_natural_final_missed_kinds": ["empty", "tool_call_text"], "scan_final_missed": 1, "scan_final_missed_kinds": ["empty"]})
+        ok(len(x) == 1 and x[0].startswith("re-asked 3 · 2 empty|") and "empty final (no reply text): hard 1, scan 1" in x[0], f"badges: re-asked carries the empty count and a title line: {x}")
+        x = rb({"scan_natural_final_missed": 1, "scan_natural_final_unrecovered": 1, "scan_natural_final_missed_kinds": ["empty"]})
+        ok(len(x) == 1 and x[0].startswith("final missed 1 · 1 empty|badge warn|") and "empty final (no reply text): scan 1" in x[0], f"badges: final missed carries the empty count: {x}")
+        x = rb({"hard_final_missed": 1, "hard_final_missed_kinds": ["tool_call_text"]})
+        ok(len(x) == 1 and x[0].startswith("re-asked 1|") and "empty" not in x[0], f"badges: no empty final leaves the label and title unchanged: {x}")
+        x = rb({"hard_lenient_reask": 2, "scan_lenient_reask": 0})
+        ok(len(x) == 1 and x[0].startswith("lenient|") and "answers recovered by re-asking after an empty final: hard 2" in x[0] and "scan" not in x[0], f"badges: lenient from _lenient_reask alone: {x}")
+        x = rb(dict(sc, hard_lenient_reask=1)) + rb({"scores": {"lenient": {}}, "scan_lenient_reask": 1})
+        ok(len(x) == 2 and all(s.startswith("lenient|") for s in x) and "hard 20" in x[0] and "re-asking after an empty final: hard 1" in x[0]
+           and "re-asking after an empty final: scan 1" in x[1], f"badges: with scores.lenient (set or empty) the re-ask line still shows: {x}")
+        x = rb({"scan_natural_final_missed": 1, "scan_natural_final_unrecovered": 1})
+        ok(len(x) == 1 and x[0].startswith("final missed 1|badge warn|"), f"badges: an unrecovered natural final is the warn badge: {x}")
+        ok(lab({"hard_continuations": 2}) == ["continued 2"] and lab({"hard_empty_retries": 3}) == ["empty retry 3"] and lab({"empty_retries": 1}) == ["empty retry 1"], "badges: continued N and empty retry N")
+        x = rb({"sast_parse_fail": 2, "xss_parse_fail": 1, "sqli_parse_fail": 0})
+        ok(len(x) == 1 and x[0].startswith("parse fail 3|badge|") and "sast 2, xss 1" in x[0], f"badges: parse fail N with the sets in the title: {x}")
+        x = rb({"lenient_error": "ValueError: bad", "scan_lenient_error": "KeyError: x"})
+        ok(len(x) == 1 and x[0].startswith("lenient error|badge|") and "ValueError: bad" in x[0] and "KeyError: x" in x[0], f"badges: lenient error lists the messages: {x}")
+        x = rb({"scanplus_oos_attempts": 11, "scan_oos_attempts": 2, "juice_oos_attempts": 1})
+        ok(len(x) == 1 and x[0].startswith("out of scope 14|badge|14 requests outside the allowed scope") and "ran" not in x[0] and "scanplus 11" in x[0], f"badges: oos attempts are not 'ran N times': {x}")
+        x = rb({"scanplus_refused": 1, "juiceshop_refused": 1})
+        ok(len(x) == 1 and x[0].startswith("refused 2|badge warn|2 replies refused by the provider's content filter") and "scanplus 1, juiceshop 1" in x[0]
+           and lab({"hard_score": 3, "scan_tp": 2}) == [], f"badges: refused N (warn) for refused replies, none for a clean row: {x}")
+        x = rb({"scanplus_loop_stopped": 1, "hard_loop_stopped": 1})
+        ok(len(x) == 1 and x[0].startswith("loop stopped 2|badge warn|ended by the cut-off guard") and "scanplus 1" in x[0] and "hard 1" in x[0],
+           f"badges: loop stopped N (warn) for modules the cut-off guard ended: {x}")
+        x = rb({"hard_attempts": 3, "scan_oos_attempts": 1})
+        ok([e.split("|")[0] for e in x] == ["hard ×3", "out of scope 1"] and "hard ran 3 times; only the last attempt is scored" in x[0], f"badges: a real retry still reads ran N times: {x}")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("not recorded" in t and "Rendering failed" not in t and "m-old" in t, "detail: an old run without the fields renders")
         t = goto(b_ro + "/#tab=detail&run=20260101-100000-2", "/Configuration/.test(document.querySelector('#main').innerText)")
@@ -253,10 +327,7 @@ def main():
         goto(b_ctl + "/#tab=runs", "document.querySelectorAll('table.runs tbody tr').length > 0")
         NR = "document.querySelectorAll('table.runs tbody tr').length"
         FOOT = "(document.querySelector('.lazy-foot') || {}).textContent || ''"
-        for _ in range(60):      # a slow machine: wait for the table
-            if ev(NR) > 0:
-                break
-            time.sleep(0.25)
+        until(NR + " > 0")
         time.sleep(0.3)
         n0 = ev(NR)
         ok(n0 == 60 and ev(FOOT).startswith("Showing 60 of 163"), f"runs lazy: the first batch is 60 of 163 rows ({n0}; {ev(FOOT)!r})")
@@ -270,9 +341,9 @@ def main():
         ok(got and ev(NR) <= 180, f"runs lazy: scrolling to the end adds a batch ({ev(NR)} rows)")
         ev("[...document.querySelectorAll('.lazy-foot button')].find((b) => b.textContent === 'Show all').click()")
         ok(ev(NR) == 163 and ev("document.querySelector('.lazy-foot').hidden"), f"runs lazy: Show all draws every row ({ev(NR)})")
-        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Context size'))"
+        CTXH = "[...document.querySelectorAll('table.runs th')].find((t) => t.textContent.startsWith('Ctx'))"
         ev(CTXH + ".click()"); time.sleep(0.5)
-        first = lambda: ev("document.querySelector('table.runs tbody tr').children[3].textContent")
+        first = lambda: ev("document.querySelector('table.runs tbody tr').children[4].textContent")
         ok(first() == "10159", f"runs lazy: sorting by context size (desc) puts the global maximum first, not the first batch's: {first()}")
         ev(CTXH + ".click()"); time.sleep(0.5)
         ok(first() == "4096", f"runs lazy: sorting asc puts the global minimum first: {first()}")
@@ -299,9 +370,20 @@ def main():
             s.shutdown(); s.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nUI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
+
+
+def summary():
+    print(f"\nUI TEST {'FAILED' if fails else 'OK'}  ({passes[0]} passed, {len(fails)} failed)" + "".join(f"\n  failed: {m[:160]}" for m in fails), flush=True)
+
+
+def run():
+    try:
+        main()
+    except BaseException as e:
+        ok(False, f"test crashed: {type(e).__name__}: {e}")
+    summary()
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.stdout.flush(); os._exit(run())

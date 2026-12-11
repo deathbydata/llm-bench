@@ -1,6 +1,6 @@
 """Command-line client for the dashboard run queue (standard library only).
 
-Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|wait-idle ...
+Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|cancel|wait-idle|wait ...
        qctl.py --selftest
 It talks to the running dashboard over HTTP; it never imports dashboard.py.
 """
@@ -85,13 +85,20 @@ def cmd_list(base, a):
 def cmd_add(base, a):
     if not a.args:
         raise QErr("add needs bench arguments after --")
-    body = {"args": a.args, "note": a.note or "", "front": a.front, "added_by": a.by}
-    if a.limit is not None:
-        body["time_limit_min"] = a.limit
-    if a.ram is not None:
-        body["min_free_ram_gb"] = a.ram
-    r = post(base, "add", body)
-    print(r.get("id") or (r.get("item") or {}).get("id") or json.dumps(r)[:100])
+    specs = [x.strip() for x in a.suite.split(",") if x.strip()] if a.suite is not None else [None]
+    if a.suite is not None and not specs:
+        raise QErr("--suite names no suite: give a,b (e.g. baseline,agentic:1.1)")
+    if a.suite and any(x == "--suite" or x.startswith("--suite=") for x in a.args):
+        raise QErr("--suite given twice: use qctl's --suite or put it in the bench arguments, not both")
+    for sp in (reversed(specs) if a.front else specs):     # --front: reversed, so the entries end up in the given order
+        args = a.args + (["--suite", sp] if sp not in (None, "baseline", "baseline:1") else [])
+        body = {"args": args, "note": a.note or "", "front": a.front, "added_by": a.by}
+        if a.limit is not None:
+            body["time_limit_min"] = a.limit
+        if a.ram is not None:
+            body["min_free_ram_gb"] = a.ram
+        r = post(base, "add", body)
+        print(r.get("id") or (r.get("item") or {}).get("id") or json.dumps(r)[:100])
 
 
 def cmd_edit(base, a):
@@ -130,6 +137,11 @@ def cmd_resume(base, a):
     print("resumed")
 
 
+def cmd_cancel(base, a):
+    post(base, "cancel", {"by": a.by})
+    print("cancelled")
+
+
 def cmd_wait(base, a):
     end = time.time() + a.timeout if a.timeout else None
     while True:
@@ -139,6 +151,22 @@ def cmd_wait(base, a):
             return 0
         if end and time.time() >= end:
             print("timeout: still running")
+            return 2
+        time.sleep(min(30, max(0.05, end - time.time())) if end else 30)
+
+
+def cmd_wait_item(base, a):
+    ident = resolve(base, a.id)
+    end = time.time() + a.timeout if a.timeout else None
+    while True:
+        it = next((i for i in get(base, "/api/queue").get("items", []) if str(i.get("id")) == ident), None)
+        if it is None:
+            raise QErr(f"queue item '{ident}' is gone")
+        if it.get("state") not in ACTIVE:
+            print(line(it))
+            return 0 if it.get("state") == "ok" else 1
+        if end and time.time() >= end:
+            print(f"timeout: still {it.get('state')}")
             return 2
         time.sleep(min(30, max(0.05, end - time.time())) if end else 30)
 
@@ -156,6 +184,7 @@ def parser():
     x.add_argument("--ram", type=float)
     x.add_argument("--note")
     x.add_argument("--by", choices=("agent", "user"), default="agent")
+    x.add_argument("--suite", help="a,b: one entry per suite, in order (e.g. baseline,agentic:1.1)")
     x.add_argument("args", nargs="*")
     x.set_defaults(f=cmd_add)
     x = s.add_parser("move")
@@ -174,9 +203,16 @@ def parser():
     x.set_defaults(f=cmd_edit)
     s.add_parser("pause").set_defaults(f=cmd_pause)
     s.add_parser("resume").set_defaults(f=cmd_resume)
+    x = s.add_parser("cancel")
+    x.add_argument("--by", choices=("agent", "user"), default="agent")
+    x.set_defaults(f=cmd_cancel)
     x = s.add_parser("wait-idle")
     x.add_argument("--timeout", type=float)
     x.set_defaults(f=cmd_wait)
+    x = s.add_parser("wait", help="wait until queue item <id> has finished; exit 0 ok, 1 other end state, 2 timeout")
+    x.add_argument("id")
+    x.add_argument("--timeout", type=float)
+    x.set_defaults(f=cmd_wait_item)
     return p
 
 
@@ -255,6 +291,18 @@ def selftest():
     ok(body["front"] is False and body["added_by"] == "agent" and body["time_limit_min"] == 20 and body["args"] == ["--model", "m"], "add body")
     run("add", "--front", "--by", "user", "--", "--a")
     ok(seen[-1][2]["front"] is True and seen[-1][2]["added_by"] == "user", "add --front")
+    rc, o = run("add", "--suite", "baseline,agentic:1.1", "--", "--models", "m")
+    ok(rc == 0 and [b["args"] for _p, _t, b in seen[-2:]] == [["--models", "m"], ["--models", "m", "--suite", "agentic:1.1"]], "add --suite: one entry per suite, in order; baseline adds nothing")
+    nseen = len(seen)
+    rc, o = run("add", "--suite", "agentic:1.1", "--", "--suite", "x:1")
+    ok(rc == 1 and "--suite" in o and len(seen) == nseen, "add --suite with --suite already in the args is refused")
+    nseen = len(seen)
+    rc, o = run("add", "--front", "--suite", "baseline,agentic:1.1", "--", "--models", "m")
+    ok(rc == 0 and [b["args"] for _p, _t, b in seen[nseen:]] == [["--models", "m", "--suite", "agentic:1.1"], ["--models", "m"]] and all(b["front"] for _p, _t, b in seen[nseen:]),
+       "add --front --suite: posted last suite first, so the entries sit at the front in the given order")
+    nseen = len(seen)
+    rc, o = run("add", "--suite", " , ", "--", "--models", "m")
+    ok(rc == 1 and "--suite" in o and len(seen) == nseen, "add --suite naming no suite is refused")
     rc, o = run("add", "--", "bad")
     ok(rc == 1 and "bad args" in o, "400 error printed, exit 1")
     rc, o = run("remove", "cc33")
@@ -271,9 +319,24 @@ def selftest():
     ok(seen[-1][0].endswith("/pause"), "pause")
     run("resume")
     ok(seen[-1][0].endswith("/resume"), "resume")
+    rc, o = run("cancel")
+    ok(rc == 0 and seen[-1][0].endswith("/queue/cancel") and seen[-1][2] == {"by": "agent"}, "cancel (by agent by default)")
+    run("cancel", "--by", "user")
+    ok(seen[-1][2] == {"by": "user"}, "cancel --by user")
     ok(run("wait-idle", "--timeout", "0.2")[0] == 2, "wait-idle times out while running")
     st["items"][2]["state"] = "ok"
     ok(run("wait-idle", "--timeout", "1")[0] == 0, "wait-idle returns when idle")
+    rc, o = run("wait", "aa11", "--timeout", "1")
+    ok(rc == 0 and "q-aa11" in o and o.startswith("ok"), "wait: ok item exits 0 and prints its line")
+    rc, o = run("wait", "bb22", "--timeout", "1")
+    ok(rc == 1 and "ERROR: boom" in o, "wait: failed item exits 1")
+    rc, o = run("wait", "dd44", "--timeout", "0.2")
+    ok(rc == 2 and o.strip() == "timeout: still waiting", "wait: waiting item times out with exit 2")
+    st["items"][2]["state"] = "running"
+    rc, o = run("wait", "cc33", "--timeout", "0.2")
+    ok(rc == 2 and o.strip() == "timeout: still running", "wait: running item times out with exit 2")
+    rc, o = run("wait", "zzz", "--timeout", "0.2")
+    ok(rc == 1 and "no queue item" in o, "wait: unknown id exits 1")
     srv.shutdown()
     print(f"qctl selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0

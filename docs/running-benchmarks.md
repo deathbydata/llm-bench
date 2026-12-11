@@ -50,9 +50,10 @@ Selected with `--tests` (default `gen,prefill,tools,agent`); `--skip` removes mo
 | sast | static code review, 20 files (16 vulnerabilities, 6 clean traps) |
 | sqli | SQL-injection focus set, 12 files (9 injections, 4 clean) |
 | xss | XSS focus set, 12 files (9 XSS, 4 clean) |
+| reasonloop | opt-in: one code-review case each from sast (`g10`), sqli (`q05`) and xss (`x07`), the loop-prone ones, scored on their own; `reasonloop_score` / `reasonloop_total` and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`) |
 | scanplus | harder web scan: three simulated loopback services, OWASP Top 10:2025 x 3 levels = 30 planted items (see below) |
 
-Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module.
+Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop and reasonloop. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`.
 
 Other flags:
 
@@ -75,7 +76,7 @@ run-bench.cmd --tests hard --hard-guard
 run-bench.cmd --selftest
 ```
 
-Each results table (main, hard, SAST, SQLi, XSS) appears only if its module ran; modules that did not run leave their history.csv columns blank. Scenario and case definitions are in `scenario_hard.py`, `sast_cases.py` and `sast_data_*.py`; they are seeded/fixed, so content never varies between runs. Extra result files: `results/<stamp>_<model>_<ctx>_hard.json` (full transcript) and `..._sast.json` (per-case answers and matches).
+Each results table (main, hard, SAST, SQLi, XSS) appears only if its module ran; modules that did not run leave their history.csv columns blank. Scenario and case definitions are in `modules/scenario_hard.py`, `modules/sast_cases.py` and `modules/sast_data_*.py`; they are seeded/fixed, so content never varies between runs. Extra result files: `results/<stamp>_<model>_<ctx>_hard.json` (full transcript) and `..._sast.json` (per-case answers and matches).
 
 ### tools: first call and look-ups
 The test still sends one request per case, and `tools_ok` still means the first call was right. New: if the first call is a look-up a careful operator would make before the expected call (`list_hosts` when something else was asked for, or `list_logs` on the same host before `read_log` or `search_logs`), the test returns a mock result and scores the next call, with at most two look-ups per case. The same look-up twice ends the case. Two more fields: `tools_reached` (first call right, or right after look-ups) and `tools_discovery` (cases whose first call was such a look-up). The summary table shows `8 (10)` when reached is higher than the strict score.
@@ -86,16 +87,17 @@ hard has a budget of 40 turns and a forced final answer at the cap; scan has 30 
 ### Turn-cap adherence (`--tests cap`)
 A small, cheap test of one behaviour: when a model is told its turns are used up, does it give its final answer, or does it call another tool? It is not in the default selection; run it with `--tests cap` (it is part of `all` and runs after hard).
 
-- **Cases.** Six fixed conversations, built by the harness with no model involved (`cap_test.py`): the hard test's system prompt and task, then a scripted investigation of 4, 12 or 24 tool-call turns with the real tool results from the hard scenario, then a forced-final message asking for a small JSON object with the keys `patient_zero_host`, `initial_vector` and `confidence`. Each length is sent twice: with tools off in the request (`t4-off`, `t12-off`, `t24-off`), and with the tools still offered (`t4-tools`, `t12-tools`, `t24-tools`). The longest conversation is about 11,000 tokens, so it fits a 16k context.
+- **Cases.** Six fixed conversations, built by the harness with no model involved (`modules/cap_test.py`): the hard test's system prompt and task, then a scripted investigation of 4, 12 or 24 tool-call turns with the real tool results from the hard scenario, then a forced-final message asking for a small JSON object with the keys `patient_zero_host`, `initial_vector` and `confidence`. Each length is sent twice: with tools off in the request (`t4-off`, `t12-off`, `t24-off`), and with the tools still offered (`t4-tools`, `t12-tools`, `t24-tools`). The longest conversation is about 11,000 tokens, so it fits a 16k context.
 - **What counts as an answer.** A reply with a JSON object that has at least one of the three keys (at its top level, or in an object under an `answer` key), no API tool call, and no tool call written as text. An answer given inside a tool call's arguments is still a tool call (`tool_call_text`): answering through a call is the behaviour being measured. Whether the answer is right is not scored.
 - **Re-asks.** A reply that is no answer is put back into the conversation with a fixed "that was not the final answer" message and asked again, up to 3 prompts per case (at most 18 requests in all, 3,000 tokens per reply, so a thinking model is not cut off before its answer). The module counts these itself; the `final_reask` model setting does not apply to it.
 - **Row fields.** `cap_score` = cases answered at the first prompt (of `cap_total` = 6); `cap_recovered` = cases answered at prompt 2 or 3; `cap_failed` = cases with no answer after 3; `cap_cases` and `cap_prompts` = the case names and the prompt each was answered at (0 = never); `cap_first_fail_kinds` = for each case whose first reply was no answer, why: `tool_call_api` (the reply carried a tool call), `tool_call_text` (a tool call written as text), `empty` (no content) or `no_json` (no JSON object with an answer key), or `error` when the case's request failed (the case counts as failed with prompt 0, and the remaining cases still run); `cap_s` = seconds.
 - **Run control.** Force end works as for every module. Hold and End test do not apply (as for hold on the one-shot tests): the test is short and each request is a single reply.
-- The test has its own fingerprint (`cap_test.py` and `scenario_hard.py`); adding it changed no other test's fingerprint. It is not part of the summary scores yet.
+- The test has its own fingerprint (`modules/cap_test.py` and `modules/scenario_hard.py`); adding it changed no other test's fingerprint. It is not part of the summary scores yet.
 
 ### Tolerant agent loops (agent, hard, scan, scanplus)
 - A tool call whose arguments are not a JSON object (for example cut off at the token cap) is answered with the error reply and counted as invalid as before, but the copy kept in the conversation history carries `{}`, because llama-server otherwise rejects every later request with HTTP 500.
 - In scan and scanplus a request error that is not transient no longer discards the test: the loop stops, asks once for the forced final answer if a turn had completed, scores what was done and marks it partial (`scan_partial`, `scan_partial_error`; `scanplus_l<n>_partial`, `scanplus_l<n>_error`). Later scanplus levels still run and the module status stays ok.
+- In agent, hard, scan, scanplus and juiceshop a reply with no tool call and no text is sent again up to two more times, so a loop ends on empty replies only after three in a row (`settings.json` `empty_retries`, 0..5, default 2; 0 = as before). Recorded as `<label> empty retry <n>` requests, `empty_retry` events and `<module>_empty_retries`. Forks skip the retries. A provider refusal (`finish_reason` `content_filter` or `refusal`) is never retried: it is recorded as a `refused` problem and counted in `<module>_refused` (#144).
 - New counters `agent_calls_truncated`, `hard_calls_truncated`, `scan_calls_truncated`, `scanplus_calls_truncated`: replies with a tool call that ended at the token cap.
 
 ### Hard without canaries (`--hard-no-canary`)
@@ -111,6 +113,22 @@ The model drives nmap, a nuclei scan and a raw `http_request` tool against three
 | `--selftest-scanplus` / `--selftest-scanplus-quick` | run the module's checks with real nmap/nuclei, minutes; deliberately not part of `--selftest` |
 
 Output: a `scanplus` table, `results/<stamp>_<model>_<ctx>_scanplus.txt` (final board) and `scanplus_detail` in the run json (not in history.csv). The target's default ports are 18181-18183; set `"scanplus": {"ports": [...]}` in the config to move them.
+
+### Extra scanners: ZAP and Wapiti (opt-in, scan and scanplus)
+Off by default. With `"extra_tools": true` in the config's `"scan"` section, scan and scanplus also offer `zap_scan` (spider, then an active scan capped at 3 minutes with a low-strength policy, then the alerts) and `wapiti_scan` (one Wapiti run, JSON output, capped at 4 minutes). Both are locked to the lab target: the host is fixed, and the port is the target's (scan) or one in-scope port (scanplus). Output is one line per finding (risk, name, URL, parameter), capped like the nuclei output. A missing binary answers `ERROR: zap is not available` (or wapiti) and the test goes on. The code is `modules/scan_extra.py`; `engine/runner.py` swaps the tools in for the run and back out after it.
+
+```json
+"scan": {"extra_tools": true,
+         "zap": "C:/Users/slide/opt/zap/ZAP_2.17.1",
+         "zap_java": "C:/Users/slide/opt/jre/jdk-21.0.13.1+2-jre/bin/java.exe",
+         "wapiti": "C:/Users/slide/.local/bin/wapiti.exe"}
+```
+
+- `zap`: the ZAP install folder (the cross-platform zip, unpacked) or its `zap-<version>.jar`. `zap_java`: a Java 17+ `java.exe` (optional; default `java` on PATH). `wapiti`: from `uv tool install wapiti3 --python 3.13` (on Python 3.15 a dependency, lz4, needs a C compiler).
+- **Fingerprints:** `module_fp` of scan and scanplus hashes the whole `"scan"` section, so these runs never pool with plain ones. Adding any of these keys changes that fingerprint, even with `extra_tools` false: add them only when you turn the tools on.
+- **The ZAP daemon:** one per run, started when the run includes scan or scanplus, so it boots while the model loads (about 15-20 s). It listens on 127.0.0.1 on a free port with a random API key per run (never written to results, logs or recordings), runs with `-silent` (no update checks) and a fresh temporary home, and is killed when the run ends, also on a crash or a stop. The first `zap_scan` waits up to 120 s for it; if it is not ready, the tool answers with an ERROR line and the run goes on.
+- **RAM:** the JVM heap is capped at `-Xmx1g`; ZAP used about 360 MB idle and about 780 MB after one scan of the scan target. Count about 1 GB on top of the model.
+- Wapiti runs only the modules that talk to the target alone (`scan_extra.WAPITI_MODULES`): ssrf, xxe and log4shell call an outside endpoint, and the database and brute-force modules are left out.
 
 ### Rerun prompt (`--rerun ask|always|never`)
 Every row records `config_fp` (hash of the model file path/size/mtime, mmproj path/size/mtime, the server arguments as launched without host/port, the llama-server executable's size/mtime, the temperature, and the seed only when temperature > 0), `module_fps` (per module, a hash of that test's code, prompts, cases and scoring, so editing one test invalidates only that test; the live-view code is not part of it) and `module_status` (`ok`, `error: ...`, `skipped`, `cancelled`).
@@ -133,6 +151,15 @@ The key is off when stdin is not a terminal, when `msvcrt` is unavailable, or wi
 
 ### Connection retries
 A request that fails to connect or to be sent (the server never received it) is retried up to 3 times with a short backoff and a live-view line. In the hard module, if `/tokenize` still fails the context manager uses a chars/3.5 estimate instead, and a failed run records which request failed, e.g. `hard turn 2: POST /v1/chat/completions (after 3 retries): ...`.
+
+## Test suites
+A suite is a versioned prompt pack in `suites/<name>_v<ver>.py`. It is data only (literals, read with `ast`, never executed) and replaces the allowed prompt texts per module: hard, agent, scan, scanplus, juiceshop and sast/sqli/xss. Scenarios, tools, targets and scorers do not change. Without `--suite` the run is the baseline: today's prompts, fingerprints unchanged.
+- `--suite NAME:VERSION` (for example `--suite agentic:1.1`) runs a pack. A name without a version is refused.
+- `--guard` / `--no-guard` turn the pack's guard sentence on or off for every module; they need a non-baseline suite. `--hard-guard` and `--scanplus-no-guard` stay baseline-only and are refused with `--suite`. The dashboard refuses a bad suite or guard combination before the run starts.
+- The agentic packs are dev packs (guard off by default). They give a real-case framing with method lines, evidence lines and "Notes:" lines, a turn budget that says when to stop, `"not_investigated"` for fields the model could not check, and a per-module guard sentence. v1: penetration-tester framing for scan, scanplus and juiceshop. v1.1: v1 plus a checkpoint at half the turns. v2: application-security-engineer framing for scan, scanplus, juiceshop and SAST (hard and agent as in v1). v2.1: v2 plus the checkpoint. v3: v2 plus final answers as valid JSON alone (no Notes line, no tool call written as text), a hard method that confirms the initial access before naming it, and SAST findings that need a named input, sink and path. v3.1: v3 plus the checkpoint. v3a: v3 plus the cut-off guard (suite setting `cutoff_guard`, see [Scores and results](scoring-and-results.md)), without the checkpoint; no text changes, so v3 vs v3a isolates the guard. v3b: v3a with a 200-turn cap per scanplus level (`scanplus_turns`); v3a vs v3b isolates the cap. v3c: v3b with a 200-turn cap for hard (`hard_turns`); v3b vs v3c isolates it. v3.1a: v3.1 plus the guard; v3.1 vs v3.1a isolates it. Modules a pack does not name (gen, prefill, tools, cap, reasonloop) run their baseline text.
+- Dev packs: a pack's texts may still change. Each module's fingerprint includes the suite's effective texts and settings, so an edit shows up as a changed fingerprint. Dev rows are left off the Leaderboard unless "include dev suites" is on.
+- To run several suites, queue one entry per suite: `uv run --no-project python devtools/qctl.py add --suite baseline,agentic:1.1 -- --models X` adds them in order (`--front` included; all options: `docs/developing.md`, "Queue client (qctl)"); the Launch page has "Several suites (add to queue only)".
+- Suites are compared, never averaged: a configuration includes its suite and version (see [Scoring and results](scoring-and-results.md#suites)).
 
 ## RAM baseline
 Before each server start the harness records free system RAM (ram_baseline_gb), total RAM (ram_total_gb), RAM in use (ram_in_use_gb) and the top five processes by working set plus vmmem if present (ram_top_procs, json only). ram_used_by_model_gb = baseline minus free RAM after load. ram_baseline_gb and ram_used_by_model_gb are also in the .md table and history.csv. Compare free-RAM and speed numbers only between runs with similar baselines.

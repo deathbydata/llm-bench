@@ -1,0 +1,17 @@
+{
+ "source": "scripts/forkplay.py",
+ "module": "forkplay",
+ "alias": "fp",
+ "prelude": [
+  "import _engine"
+ ],
+ "targets": {
+  "tests/engine_forkplay.py": {
+   "doc": "Engine self-tests: forkplay.py (moved from forkplay.py).",
+   "names": [
+    "selftest"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_forkplay\", [selftest]))"
+  }
+ }
+}

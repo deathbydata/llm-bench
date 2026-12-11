@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build-unit ledger: one CSV row per unit. Stdlib only.
 
-  ledger.py add --build B --unit U --kind K --model M --tokens N --tool-calls N --outcome ok|redo|failed [--note T] [--date D]
+  ledger.py add --build B --unit U --kind K --model M [--tokens N] [--tool-calls N] --outcome ok|redo|failed [--note T] [--date D]
   ledger.py budget KIND MODEL
   ledger.py flag [--build B]
   ledger.py summary [--build B]
   ledger.py --selftest
 """
 import argparse
+import contextlib
 import csv
 import datetime
 import io
@@ -20,6 +21,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = os.path.join(HERE, "ledger.csv")
 COLS = ["date", "build", "unit", "kind", "model", "tokens", "tool_calls", "outcome", "note"]
 FACTOR = 1.5
+KIND_ALIASES = {
+    "build-core": "core", "fix-core": "core", "server": "core", "control": "core",
+    "build-thin": "build", "build-wide": "build", "config": "build",
+    "fix-thin": "fix", "check-diff": "check",
+    "test": "test", "tests": "test",
+    "wrap-up": "docs", "investigate": "research", "check_fix": "fix", "hard_core": "core",
+}
+
+
+def canon(kind):
+    return KIND_ALIASES.get(kind, kind)
 
 
 def read_rows(path):
@@ -28,8 +40,10 @@ def read_rows(path):
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     for r in rows:
-        r["tokens"] = int(r["tokens"])
-        r["tool_calls"] = int(r["tool_calls"])
+        r["tokens"] = int(r["tokens"]) if (r["tokens"] or "").strip() else None
+        r["tool_calls"] = int(r["tool_calls"]) if (r["tool_calls"] or "").strip() else None
+        if r["tokens"] == 0:     # no unit costs 0 tokens: older rows wrote 0 when the cost was not captured
+            r["tokens"] = None
     return rows
 
 
@@ -46,16 +60,20 @@ def append_row(path, row):
         w = csv.writer(f, lineterminator="\n")
         if need_header:
             w.writerow(COLS)
-        w.writerow([row[c] for c in COLS])
+        w.writerow(["" if row[c] is None else row[c] for c in COLS])
 
 
 def group(rows, kind, model):
-    return [r for r in rows if r["kind"] == kind and r["model"] == model]
+    return [r for r in rows if canon(r["kind"]) == canon(kind) and r["model"] == model]
+
+
+def _med(rows, key):
+    v = [r[key] for r in rows if r[key] is not None]
+    return statistics.median(v) if v else None
 
 
 def medians(rows):
-    return (statistics.median(r["tokens"] for r in rows),
-            statistics.median(r["tool_calls"] for r in rows))
+    return _med(rows, "tokens"), _med(rows, "tool_calls")
 
 
 def over(row, ref):
@@ -64,29 +82,34 @@ def over(row, ref):
         return None
     mt, mc = medians(ref)
     why = []
-    if row["tokens"] > FACTOR * mt:
+    if row["tokens"] is not None and mt and row["tokens"] > FACTOR * mt:
         why.append("tokens %d vs median %g" % (row["tokens"], mt))
-    if row["tool_calls"] > FACTOR * mc:
+    if row["tool_calls"] is not None and mc and row["tool_calls"] > FACTOR * mc:
         why.append("tool calls %d vs median %g" % (row["tool_calls"], mc))
     return "; ".join(why) or None
 
 
 def csv_line(row):
     s = io.StringIO()
-    csv.writer(s, lineterminator="").writerow([row[c] for c in COLS])
+    csv.writer(s, lineterminator="").writerow(["" if row[c] is None else row[c] for c in COLS])
     return s.getvalue()
 
 
 def do_add(path, a):
     row = {"date": a.date or datetime.date.today().isoformat(), "build": a.build, "unit": a.unit,
-           "kind": a.kind, "model": a.model, "tokens": a.tokens, "tool_calls": a.tool_calls,
+           "kind": canon(a.kind), "model": a.model, "tokens": a.tokens, "tool_calls": a.tool_calls,
            "outcome": a.outcome, "note": a.note or ""}
-    earlier = group(read_rows(path), a.kind, a.model)
+    earlier = group(read_rows(path), row["kind"], a.model)
     append_row(path, row)
     lines = [csv_line(row)]
+    if row["kind"] != a.kind:
+        lines.append("note: kind %s stored as %s" % (a.kind, row["kind"]))
     why = over(row, earlier)
     if why:
-        lines.append("OVER 1.5x median for %s/%s (%d earlier rows): %s" % (a.kind, a.model, len(earlier), why))
+        lines.append("OVER 1.5x median for %s/%s (%d earlier rows): %s" % (row["kind"], a.model, len(earlier), why))
+    mc = medians(earlier)[1] if earlier else None
+    if mc and row["tool_calls"] is not None and row["tool_calls"] > 2 * mc:     # a 0 or missing median flags nothing
+        lines.append("PAST 2x BUDGET: tool calls %d vs median %g (rule 3.8)" % (row["tool_calls"], mc))
     return lines
 
 
@@ -95,7 +118,8 @@ def do_budget(path, kind, model):
     if not g:
         return ["no rows yet"]
     mt, mc = medians(g)
-    return ["%s/%s: median tokens %g, median tool calls %g, rows %d" % (kind, model, mt, mc, len(g))]
+    f = lambda v: "n/a" if v is None else "%g" % v
+    return ["%s/%s: median tokens %s, median tool calls %s, rows %d" % (canon(kind), model, f(mt), f(mc), len(g))]
 
 
 def do_flag(path, build=None):
@@ -133,14 +157,18 @@ def do_summary(path, build=None):
         if not br:
             out.append("build %s: no rows" % b)
             continue
-        out.append("build %s: units %d, tokens %d, tool calls %d" %
-                   (b, len(br), sum(r["tokens"] for r in br), sum(r["tool_calls"] for r in br)))
+        nt = sum(r["tokens"] is None for r in br)
+        nc = sum(r["tool_calls"] is None for r in br)
+        out.append("build %s: units %d, tokens %d%s, tool calls %d%s" %
+                   (b, len(br), sum(r["tokens"] for r in br if r["tokens"] is not None), " (%d unknown)" % nt if nt else "",
+                    sum(r["tool_calls"] for r in br if r["tool_calls"] is not None), " (%d unknown)" % nc if nc else ""))
         out.append("  %-12s %-10s %3s %14s %17s" % ("kind", "model", "n", "median tokens", "median tool calls"))
-        keys = sorted({(r["kind"], r["model"]) for r in br})
+        keys = sorted({(canon(r["kind"]), r["model"]) for r in br})
         for k, m in keys:
             g = group(br, k, m)
             mt, mc = medians(g)
-            out.append("  %-12s %-10s %3d %14g %17g" % (k, m, len(g), mt, mc))
+            out.append("  %-12s %-10s %3d %14s %17s" % (k, m, len(g), "n/a" if mt is None else "%g" % mt,
+                                                    "n/a" if mc is None else "%g" % mc))
     return out
 
 
@@ -187,6 +215,36 @@ def selftest():
         s1 = do_summary(p, "b1")
         check("summary build totals", s1[0] == "build b1: units 4, tokens 630, tool calls 44"
               or s1[0].startswith("build b1: units 5"))
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "a.csv")
+        l = do_add(p, mk(unit="a1", kind="build-core", tool_calls=10))
+        check("add stores canonical", read_rows(p)[0]["kind"] == "core")
+        check("add prints alias note", any(x.startswith("note:") for x in l))
+        do_add(p, mk(unit="a2", kind="core", tool_calls=12))
+        check("aliases merge in budget", do_budget(p, "core", "m")[0].endswith("rows 2"))
+        check("budget accepts alias arg", do_budget(p, "fix", "m") == ["no rows yet"]
+              and do_budget(p, "server", "m")[0].endswith("rows 2"))
+        l = do_add(p, mk(unit="a3", kind="core", tokens=None, tool_calls=None))
+        check("blank row written empty", open(p, encoding="utf-8").read().splitlines()[-1].endswith(",,,ok,"))
+        r = read_rows(p)[-1]
+        check("blank read as None", r["tokens"] is None and r["tool_calls"] is None)
+        check("blank no flag", len(l) == 1)
+        check("medians skip None", do_budget(p, "core", "m")[0] == "core/m: median tokens 100, median tool calls 11, rows 3")
+        check("all-None no median", medians([r]) == (None, None) and over(r, [r]) is None)
+        l = do_add(p, mk(unit="a4", kind="core", tool_calls=40))
+        check("PAST 2x prints", any(x.startswith("PAST 2x BUDGET: tool calls 40 vs median 11 (rule 3.8)") for x in l))
+        check("no PAST 2x at normal", not any("PAST" in x for x in do_add(p, mk(unit="a5", kind="core", tool_calls=11))))
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("2026-01-01,b1,z,fix,main,0,5,ok,\n2026-01-01,b1,z2,fix,opus,0,5,ok,\n")
+        rr = read_rows(p)
+        check("0-token rows are None", rr[-2]["tokens"] is None and rr[-1]["tokens"] is None)
+        check("summary says unknown", any("(" in x and "unknown)" in x for x in do_summary(p, "b1")))
+        check("old stray labels map", canon("check_fix") == "fix" and canon("hard_core") == "core")
+        q = p + ".cli"
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["--file", q, "add", "--build", "b", "--unit", "u", "--kind", "core", "--model", "opus", "--outcome", "ok"])
+        check("0 median flags nothing", over({"tokens": 5, "tool_calls": 5}, [{"tokens": 0 or None, "tool_calls": 0}]) is None)
+        check("CLI add without cost", read_rows(q)[-1]["tokens"] is None and read_rows(q)[-1]["tool_calls"] is None)
     print("ledger selftest: %s (%d failures)" % ("FAIL" if fails else "PASS", len(fails)))
     for f in fails:
         print("  failed:", f)
@@ -203,8 +261,8 @@ def main(argv=None):
     a.add_argument("--unit", required=True)
     a.add_argument("--kind", required=True)
     a.add_argument("--model", required=True)
-    a.add_argument("--tokens", type=int, required=True)
-    a.add_argument("--tool-calls", type=int, required=True, dest="tool_calls")
+    a.add_argument("--tokens", type=int, default=None, help="leave out when the cost is unknown")
+    a.add_argument("--tool-calls", type=int, default=None, dest="tool_calls", help="leave out when unknown")
     a.add_argument("--outcome", choices=["ok", "redo", "failed"], required=True)
     a.add_argument("--note", default="")
     a.add_argument("--date", default=None)

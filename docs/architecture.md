@@ -1,6 +1,6 @@
 # Architecture
 
-This guide describes how llm-bench is put together today, the structure it is moving to, and the order of the moves. It is for anyone changing the code, human or agent. Status on 2026-12-01: this is an agreed direction, not a description of finished work. Nothing in "Target" is built yet unless a stage in [Migration](#migration) is marked done.
+This guide describes how llm-bench is put together today, the structure it is moving to, and the order of the moves. It is for anyone changing the code, human or agent. Status on 2026-12-04: this is an agreed direction, not a description of finished work. Stages 0 and 4 are done (see the [Migration](#migration) table); the rest of "Target" is not built yet.
 
 Two goals drive the design:
 
@@ -9,21 +9,23 @@ Two goals drive the design:
 
 ## Where we are
 
-About 34,000 lines in 78 tracked files. Python standard library only, plain JavaScript, no build step. That part stays.
+About 57,500 lines in 120 tracked `.py`, `.js`, `.css` and `.html` files, measured on 2026-12-08. Python standard library only, plain JavaScript, no build step. That part stays.
 
 | File | Lines | What is in it |
 |---|---|---|
-| `dashboard.py` | 5,515 | `Results` (850), `Control` (920), login, HTTP handler (52 API routes), and about 2,500 lines of self-tests |
-| `bench_fit.py` | 5,481 | request path, run control, server control, test drivers, fingerprints, reporting, CLI, and about 2,500 lines of self-tests |
-| `runqueue.py` | 1,726 | the run queue, of which about 765 lines are self-tests |
-| Test content (`scenario_hard.py`, `scanplus_*.py`, `sast_data_*.py`, others) | 8,200 | prompts, targets and expected answers |
-| `dashboard/app.js` and 19 pages | 4,700 | 370,000 characters: few lines, long ones |
+| `dashboard.py` | 8,070 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
+| `bench_fit.py` | 120 | entry script only; the code is in `engine/` |
+| `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,370 / 760 / 810 / 680 / 280 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
+| `tests/*.py` | about 12,030 | 24 self-test files, one per engine area |
+| `runqueue.py` | 1,990 | the run queue, self-tests included (`def selftest` at line 1071) |
+| `modules/scenario_hard.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/sast_data_*.py`, `modules/sast_cases.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/juiceshop_test.py`, `modules/reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |
+| `dashboard/app.js` and 22 pages | about 5,850 | about 527,000 characters: few lines, long ones |
 
-Two files hold a third of the code, and nearly half of each is tests. They grew that way because adding to a big file is always the next easiest thing. Nobody is to blame except all of us.
+The engine split moved the code and the self-tests of `bench_fit.py` into `engine/` and `tests/`. `dashboard.py` is still the one big file, and about half of it is self-tests.
 
 ### How the two sides talk today
 
-**Process.** The dashboard starts `bench_fit.py` or `tune.py` as a child process, one at a time, and passes context in `LLMBENCH_*` environment variables. It stops a child with CTRL_BREAK, then a tree kill after 15 seconds.
+**Process.** The dashboard starts `bench_fit.py` or `scripts/tune.py` as a child process, one at a time, and passes context in `LLMBENCH_*` environment variables. It stops a child with CTRL_BREAK, then a tree kill after 15 seconds.
 
 **Files.** Everything else goes through files under `results/`:
 
@@ -31,22 +33,22 @@ Two files hold a third of the code, and nearly half of each is tests. They grew 
 |---|---|---|
 | `<stamp>.json`, `<stamp>.md` (result rows) | engine; **also the dashboard** when a run is deleted or restored | dashboard, engine |
 | `calls.jsonl` (`call_start`, `call_end`) | engine; **also the dashboard** as a fallback `call_end` | dashboard |
-| `live/<id>.jsonl` (recording events) | engine (`recorder.py`) | dashboard, `forkplay.py`, `lenient.py` |
+| `live/<id>.jsonl` (recording events) | engine (`recorder.py`) | dashboard, `scripts/forkplay.py`, `lenient.py` |
 | `live/<id>.hold`, `.endtest`, `.kill` (signals) | dashboard | engine |
 | `forks/<id>.txt` (edited system prompt) | dashboard | engine |
-| `tune/<id>.jsonl` | engine (`tune.py`) | dashboard |
+| `tune/<id>.jsonl` | engine (`scripts/tune.py`) | dashboard |
 | `trash/` | dashboard | dashboard |
 
-Outside `results/`: `models.json` (engine reads; dashboard and `rescan.py` write), `.run-queue.json` (queue only), `scoring.json` (scores only), `.dashboard-auth.json` (dashboard only).
+Outside `results/`: `models.json` (engine reads; dashboard and `scripts/rescan.py` write), `.run-queue.json` (queue only), `scoring.json` (scores only), `.dashboard-auth.json` (dashboard only).
 
 **Imports.** This is where the boundary leaks. `dashboard.py` imports `bench_fit` inside functions for argument parsing, entry validation, the module list and `report_md`. That import pulls the test content, the terminal view and the scan modules into the web process. The dashboard also starts a child Python just to read fresh fingerprints and prompts, and reloads `sast_cases` to rebuild prompts for the Live monitor.
 
 ### What makes it hard to change
 
 - **Duplicated facts.** The allowed flags, the module list and order, the one-shot modules, the run file suffixes, port 8090, the free-RAM probe and the model entry keys each exist in two or three places. A new flag or module is several edits in files owned by different sessions.
-- **Engine state in module globals.** About 25 globals in `bench_fit.py` are set per model or per run. `tune.py` imports `bench_fit` and reassigns them. Code that moves to another file loses sight of them unless the state moves first.
+- **Engine state in module globals.** About 25 globals in `bench_fit.py` are set per model or per run. `scripts/tune.py` imports `bench_fit` and reassigns them. Code that moves to another file loses sight of them unless the state moves first.
 - **Two writers for one file.** The dashboard rewrites result files and appends to `calls.jsonl`, in the engine's format.
-- **A cycle.** `tune.py` imports `bench_fit`, and `bench_fit` imports `tune`. When `bench_fit.py` runs as a script, that loads the module twice.
+- **A cycle.** `scripts/tune.py` imports `bench_fit`, and `bench_fit` imports `tune`. When `bench_fit.py` runs as a script, that loads the module twice.
 - **Tests inside the code.** `dashboard.py --selftest` takes about 150 seconds and runs everything, for any change.
 - **Fingerprints.** See the next section. They are the one constraint that cannot be negotiated.
 
@@ -150,7 +152,7 @@ What the web side asks the engine for at run time comes from a command, not an i
 
 ### Inside the engine
 
-- **State.** The module globals become fields of one `state` object that every engine module imports. `tune.py` sets fields on it and no longer reaches into `bench_fit`. This is the first engine move, because every later one depends on it.
+- **State.** The module globals become fields of one `state` object that every engine module imports. `scripts/tune.py` sets fields on it and no longer reaches into `bench_fit`. This is the first engine move, because every later one depends on it.
 - **The frozen core.** `chat`, the test drivers and their listed helpers stay together in `core.py`. They are moved once, as a block, and afterwards changed only by a deliberate `[scores change]`.
 - **Hooks around the request.** Hold, end test, fork replay and the final re-ask are inline branches in `http()` and the run loop today. They become an ordered chain of hooks around the request (before send, after response, on end of test). A new request-layer feature is then a new file, and by construction it cannot touch a fingerprint.
 - **Test modules as plug-ins.** Each test module is one folder under `engine/modules/` that declares its name, label, driver, content files, row fields and settings. The registry builds the module list, the fingerprint inputs and the contract's module table from those declarations. Adding a test is adding a folder.
@@ -183,13 +185,13 @@ Each stage lands as one merge, leaves every command working, and has its own acc
 
 | Stage | What | Owner | Acceptance |
 |---|---|---|---|
-| 0 | Correct the size table in `CLAUDE.md`. Add `docs/code-map.md` and `devtools/areas.json`. | dashboard session | none needed |
-| 1 | Move the self-tests of `dashboard.py` and `runqueue.py` into `tests/`, one file per area. Selector maps source files to areas. | dashboard session | same number of checks, all passing; `dashboard.py` near 3,000 lines |
-| 2 | Split `dashboard.py` into `control/` and `web/` with the route table. Wrap and split the front-end scripts. | dashboard session | all tests; every browser test; route table gating test |
-| 3 | Create `contract`. The dashboard takes flags, modules, fields and validation from it and stops importing `bench_fit`. Add `--dump-defs`. Remove the duplicated lists. | both sessions | a test that imports `web` and `control` and asserts no engine module was loaded |
-| 4 | Engine split: self-tests out, then `state`, `server`, `results`, run control, `cli`, with `core.py` moved as one block. Break the `tune` cycle. | harness session | fingerprint dump identical; all self-tests; one short real run equal row for row to a run from before |
-| 5 | Request hooks. Test modules as plug-ins with a registry. | harness session | fingerprint dump identical; a new dummy module added by one folder in a test |
-| 6 | Harness adapter interface. | harness session | built-in harness results identical to stage 5 |
+| 0 | Correct the size table in `AGENTS.md` section 4. Add `docs/code-map.md` and `devtools/areas.json`. Done (merge d6466a3). | dashboard session | none needed |
+| 1 | Move the self-tests of `dashboard.py` and `runqueue.py` into `tests/`, one file per area. Selector maps source files to areas. Not started. | dashboard session | same number of checks, all passing; `dashboard.py` near 3,000 lines |
+| 2 | Split `dashboard.py` into `control/` and `web/` with the route table. Wrap and split the front-end scripts. Not started. | dashboard session | all tests; every browser test; route table gating test |
+| 3 | Create `contract`. The dashboard takes flags, modules, fields and validation from it and stops importing `bench_fit`. Add `--dump-defs`. Remove the duplicated lists. Not started. | both sessions | a test that imports `web` and `control` and asserts no engine module was loaded |
+| 4 | Engine split: self-tests out, then `state`, `server`, `results`, run control, `cli`, with `core.py` moved as one block. Break the `tune` cycle. Done (merge 63000f2, `refactor/engine`). | harness session | fingerprint dump identical; all self-tests; one short real run equal row for row to a run from before |
+| 5 | Request hooks. Test modules as plug-ins with a registry. Not started. | harness session | fingerprint dump identical; a new dummy module added by one folder in a test |
+| 6 | Harness adapter interface. Not started. | harness session | built-in harness results identical to stage 5 |
 
 ### Queued before stage 1
 
@@ -200,7 +202,7 @@ Small dashboard items that land before the refactor starts, so the refactor move
 | Speed fix | Stop re-scanning the recordings folder per row; cache derived answers. | merged 2026-12-01 |
 | Speed fix, follow-up | A recording that is still being written counts as a data change, so cached answers are thrown away between events during a run. Key the cache on what the answer actually reads (result files, scoring file, the names of recordings), not on the size of a growing recording. | merged 2026-12-01 |
 | Lazy loading | Long pages draw a first batch and add more on scroll; heavy sections build on first view. | merged 2026-12-01 |
-| Saved system prompts | Named, versioned prompts: save and load in the fork editor, a Prompts page, later launch with one. Plan logged 2026-12-01; not started. | queued |
+| Saved system prompts | Named, versioned prompts: save and load in the fork editor, a Prompts page, later launch with one. Steps 1-2 (`prompts_store.py` and the Prompts page) are merged; step 3, launching a run with a saved prompt, is issue #31. | partly merged |
 
 Not queued, with a trigger: a SQLite index built from the result and recording files (a derived copy that can be rebuilt at any time, never the source of truth). Worth doing when the runs list passes about 1 MB or queries across recordings get slow. At today's size the cost was folder scans, not the absence of a database.
 

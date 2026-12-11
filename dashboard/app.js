@@ -21,7 +21,7 @@
       if (v === undefined || v === null || v === false) continue;
       if (key === 'text') n.textContent = String(v);
       else if (key === 'on') { for (const ev in v) n.addEventListener(ev, v[ev]); }
-      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') n[key] = v;
+      else if (key === 'value' || key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open' || key === 'multiple') n[key] = v;
       else if (SAFE_ATTRS.has(key)) n.setAttribute(key, String(v));
       else if (key === 'href' && String(v).startsWith('#')) n.setAttribute(key, String(v)); // in-page links only
       else throw new Error('attribute not allowed: ' + key);
@@ -44,21 +44,20 @@
     add(n, kids);
     return n;
   }
-  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'sast', 'sqli', 'xss', 'scan', 'cap'];
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop'];
 
   // ------------------------------------------------------------------ state
   const S = {
     rows: [], metrics: [], reg: new Map(), modules: {}, order: [], dir: '', loaded: false, error: '', scoring: null,
     tab: 'live', doc: '', lf: '', rq: '', sel: [], run: '', cfg: [], met: [], split: true, cx: [],
-    f: { model: '', ctx: '', mod: '', from: '', to: '', hide: false },
-    rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '',
+    f: { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }, rerun: '',
+    rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '', p: '', v: '',
   };
 
   function readHash() {
     const p = new URLSearchParams(location.hash.replace(/^#/, ''));
     const list = (k) => (p.get(k) || '').split(',').filter(Boolean);
-    const tab = p.get('tab');
-    S.tab = pages.has(tab) ? tab : 'live';
+    S.tab = pages.has(p.get('tab')) ? p.get('tab') : 'live';
     S.doc = (p.get('doc') || '').slice(0, 80);
     S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';
     S.sel = list('sel').slice(0, 200);
@@ -68,7 +67,9 @@
     S.cx = list('cx');
     S.split = p.get('split') !== '0';
     S.f = { model: p.get('model') || '', ctx: p.get('ctx') || '', mod: p.get('mod') || '', from: p.get('from') || '',
-      to: p.get('to') || '', hide: p.get('hide') === '1' };
+      to: p.get('to') || '', hide: p.get('hide') === '1' || p.get('hide') === 'f' ? p.get('hide') : '' };
+    S.rerun = p.get('rerun') || '';
+    S.p = (p.get('p') || '').slice(0, 80); S.v = (p.get('v') || '').slice(0, 8);
     S.rs = p.get('rs') || 'ts'; S.rd = p.get('rd') === 'asc' ? 'asc' : 'desc';
     S.cs = p.get('cs') || ''; S.cd = p.get('cd') === 'asc' ? 'asc' : 'desc';
   }
@@ -85,7 +86,9 @@
     if (S.cx.length) p.set('cx', S.cx.join(','));
     if (!S.split) p.set('split', '0');
     for (const k of ['model', 'ctx', 'mod', 'from', 'to']) if (S.f[k]) p.set(k, S.f[k]);
-    if (S.f.hide) p.set('hide', '1');
+    if (S.f.hide) p.set('hide', S.f.hide === true ? '1' : S.f.hide);
+    if (S.rerun && S.tab === 'launch') p.set('rerun', S.rerun);
+    if (S.tab === 'prompts' && S.p) { p.set('p', S.p); if (S.v) p.set('v', S.v); }
     if (S.rs !== 'ts' || S.rd !== 'desc') { p.set('rs', S.rs); p.set('rd', S.rd); }
     if (S.cs) { p.set('cs', S.cs); p.set('cd', S.cd); }
     return '#' + p.toString();
@@ -124,9 +127,10 @@
   }
   function modLabel(m) { return S.modules[m] || m; }
   function modOrder(m) { const i = S.order.indexOf(m); return i < 0 ? (m === 'system' ? 50 : m === 'run' ? 60 : 70) : i; }
-  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : ''); }
-  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : ''); }
-  function cfgLabelKey(k) { const p = k.split('|'); return p[0] + ' @ ' + p[1] + (p[2] ? ' [' + p[2].slice(0, 7) + ']' : ''); }
+  function suiteTag(r) { return r && r.suite && r.suite !== 'baseline' ? r.suite + (r.suite_v ? ' ' + r.suite_v : '') + (r.suite_dev ? ' dev' : '') : ''; }
+  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : ''); }
+  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : '') + (suiteTag(r) ? ' \u00b7 ' + suiteTag(r) : ''); }
+  function cfgLabelKey(k) { const p = k.split('|'), su = p.slice(2).find((x) => x.indexOf('s:') === 0), fp = p.slice(2).find((x) => x.indexOf('s:') !== 0); return p[0] + ' @ ' + p[1] + (fp ? ' [' + fp.slice(0, 7) + ']' : '') + (su ? ' \u00b7 ' + su.slice(2) : ''); }
   function fmtTime(ts) { return (ts || '').replace('T', ' '); }
   function trunc(s, n) { s = String(s); return s.length > n ? s.slice(0, n) + '...' : s; }
   function cmp(a, b, dir) { // nulls last regardless of direction
@@ -150,39 +154,81 @@
     return null;
   }
 
-  function rowBadges(r) {
-    const out = [];
-    if (r.remote) out.push(h('span', { class: 'badge', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') }, 'REMOTE'));
-    if (r.force_json === true) out.push(h('span', { class: 'badge', title: 'sast, sqli and xss answers were constrained to a JSON schema' }, 'JSON'));
-    if (r.continue === false) out.push(h('span', { class: 'badge', title: 'Continuation was off for this run; not comparable with runs where it was on' }, 'NO CONTINUE'));
-    if (typeof r.continuations === 'number' && r.continuations > 0) out.push(h('span', { class: 'tag', title: r.continuations + ' replies were cut off at the token limit and continued' }, 'continued ' + r.continuations));
-    if (r.hard_no_canary === true) out.push(h('span', { class: 'badge', title: 'hard test run without canaries' }, 'NO CANARY'));
-    if (r.hard_approx || r.scanplus_approx) {
-      const nl = String.fromCharCode(10), tl = [];
+  // Run badges: one declarative table. A rule is (row) => null | {label, title, cls?} | [that, ...]; cls 'warn' only for an unrecovered failure.
+  // A new badge is one line here. The standard is in docs/dashboard.md ("Run badges"). Rules run in this order.
+  const NL = String.fromCharCode(10);
+  const perMod = (r, suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && Number(r[k]) > 0 && !(suffix === '_attempts' && /_oos_attempts$/.test(k))).map((k) => [k.slice(0, -suffix.length), Number(r[k])]);
+  const perModTxt = (list) => list.map((x) => x[0] + ' ' + x[1]).join(', ');
+  const sumOf = (list) => list.reduce((a, x) => a + x[1], 0);
+  const flagMods = (r, suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
+  const pct = (a, b) => Math.round(a * 10) / 10 + '% → ' + Math.round(b * 10) / 10 + '%';   // scores.lenient strict/lenient are percent (0-100), as scores.py gives them
+  const STRICT_OF = (k) => (k === 'tools_lenient' ? 'tools_ok' : k.slice(0, -8));
+  const LOWER_IS_BETTER = /_(fp|parse_fail)_lenient$/;
+  function lenientBadge(r) {
+    const sl = r.scores && r.scores.lenient && typeof r.scores.lenient === 'object' ? r.scores.lenient : null;
+    const ra = perMod(r, '_lenient_reask'), raTxt = ra.length ? NL + 'answers recovered by re-asking after an empty final: ' + perModTxt(ra) : '';
+    if (sl) {      // the key is there (scores.py always writes it): it decides, empty = no badge unless a re-ask answer was scored; the _lenient fields below are for rows without it
+      if (!Object.keys(sl).length) return ra.length ? { label: 'lenient', title: 'format faults were tolerated' + raTxt } : null;
+      return { label: 'lenient', title: 'format faults were tolerated; the score shows the higher of strict and lenient' + NL + Object.keys(sl).map((m) => {
+        const x = sl[m] || {}, f = x.fields && typeof x.fields === 'object' ? x.fields : {}, ft = Object.keys(f).filter((k) => Array.isArray(f[k])).map((k) => k + ' ' + f[k][0] + ' → ' + f[k][1]).join(', ');
+        return m + ' ' + pct(x.strict, x.lenient) + (ft ? ' (' + ft + ')' : '');
+      }).join(NL) + raTxt };
+    }
+    const up = Object.keys(r).filter((k) => k.endsWith('_lenient') && typeof r[k] === 'number' && typeof r[STRICT_OF(k)] === 'number' && (LOWER_IS_BETTER.test(k) ? r[k] < r[STRICT_OF(k)] : r[k] > r[STRICT_OF(k)]));
+    return up.length || ra.length ? { label: 'lenient', title: 'format faults were tolerated' + (up.length ? '; lenient beat strict on: ' + up.map((k) => STRICT_OF(k) + ' ' + r[STRICT_OF(k)] + ' → ' + r[k]).join(', ') : '') + raTxt } : null;
+  }
+  function finalBadge(r) {
+    const fm = perMod(r, '_final_missed').filter((x) => !/_natural$/.test(x[0])), fu = perMod(r, '_final_unrecovered').filter((x) => !/_natural$/.test(x[0]));
+    const nm = perMod(r, '_natural_final_missed'), nu = perMod(r, '_natural_final_unrecovered');
+    const U = (Number(r.final_unrecovered) || sumOf(fu)) + sumOf(nu), M = (Number(r.final_missed) || sumOf(fm)) + sumOf(nm);
+    if (!(U > 0) && !(M > 0)) return null;
+    const detail = (a, b, n) => (a.length || b.length ? NL + n + ': ' + (perModTxt(a) || 'none') + ' missed' + (b.length ? ', ' + perModTxt(b) + ' unrecovered' : '') : '');
+    const emp = {};
+    Object.keys(r).filter((k) => /_final_missed_kinds$/.test(k) && Array.isArray(r[k])).forEach((k) => { const n = r[k].filter((x) => x === 'empty').length; if (n > 0) { const m = k.replace(/_natural_final_missed_kinds$/, '').replace(/_final_missed_kinds$/, ''); emp[m] = (emp[m] || 0) + n; } });
+    const empL = Object.keys(emp).map((m) => [m, emp[m]]), E = sumOf(empL);
+    const split = detail(fm, fu, 'forced final') + detail(nm, nu, 'natural final') + (E > 0 ? NL + 'empty final (no reply text): ' + perModTxt(empL) : '');
+    const eTxt = E > 0 ? ' · ' + E + ' empty' : '';
+    return U > 0 ? { label: 'final missed ' + U + eTxt, cls: 'warn', title: 'the model failed to give a final answer ' + U + ' times even after re-asking' + split }
+      : { label: 're-asked ' + M + eTxt, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
+  }
+  const BADGE_RULES = [
+    (r) => r.remote && { label: 'REMOTE', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') },
+    (r) => r.force_json === true && { label: 'JSON', title: 'sast, sqli and xss answers were constrained to a JSON schema' },
+    (r) => r.continue === false && { label: 'NO CONTINUE', title: 'Continuation was off for this run; not comparable with runs where it was on' },
+    (r) => { const n = typeof r.continuations === 'number' ? r.continuations : sumOf(perMod(r, '_continuations')); return n > 0 && { label: 'continued ' + n, title: n + ' replies were cut off at the token limit and continued' }; },
+    (r) => r.hard_no_canary === true && { label: 'NO CANARY', title: 'hard test run without canaries' },
+    (r) => {
+      if (!(r.hard_approx || r.scanplus_approx)) return null;
+      const tl = [];
       if (r.hard_approx) { tl.push(r.hard_approx_note || 'approximate hard scores'); Object.keys(r).filter((k) => /^hard_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(5, -9) + ': ' + r[k])); }
       if (r.scanplus_approx) { tl.push(r.scanplus_approx_note || 'approximate scan+ results'); if (r.scanplus_replayed_levels) tl.push('replayed levels: ' + r.scanplus_replayed_levels); Object.keys(r).filter((k) => /^scanplus_.*_original$/.test(k)).forEach((k) => tl.push('original ' + k.slice(9, -9) + ': ' + r[k])); }
-      out.push(h('span', { class: 'badge', title: tl.join(nl) }, 'APPROX'));
-    }
-    if (r.fork) out.push(h('span', { class: 'badge', title: 'forked from ' + (r.fork_of || '?') + ' at request ' + (r.fork_request_n ?? '?') + ', module ' + (r.fork_module || '?') + ', mode ' + (r.fork_mode || '?') }, r.fork_diverged ? 'FORK (diverged)' : 'FORK'));
-    const byMods = (suffix) => Object.keys(r).filter((k) => k.endsWith(suffix) && r[k] && !(suffix === '_held_s' && !(Number(r[k]) > 0))).map((k) => k.slice(0, -suffix.length));
-    const endedM = byMods('_ended_by_user'), forceM = byMods('_force_ended'), heldM = byMods('_held_s');
-    if (endedM.length) out.push(h('span', { class: 'badge', title: 'ended by the user before the planned end: ' + endedM.join(', ') }, 'ENDED BY USER ' + endedM.join(', ')));
-    if (forceM.length) out.push(h('span', { class: 'badge', title: 'not scored' }, 'FORCE-ENDED ' + forceM.join(', ')));
-    if (heldM.length) out.push(h('span', { class: 'badge', title: 'held: ' + heldM.map((m) => m + ' ' + r[m + '_held_s'] + ' s').join(', ') }, 'HELD'));
-    const part = [];
-    if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
-    [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
-    if (part.length) out.push(h('span', { class: 'badge', title: 'partial result: ' + part.join(String.fromCharCode(10)) }, 'PARTIAL'));
-    const fU = Number(r.final_unrecovered) || 0, fM = Number(r.final_missed) || 0;
-    if (fU > 0) out.push(h('span', { class: 'badge warn', title: 'the model failed to give a final answer ' + fU + ' times even after re-asking' }, 'final missed ' + fU));
-    else if (fM > 0) out.push(h('span', { class: 'badge', title: 'the model missed the final answer ' + fM + ' times and gave it when re-asked' }, 're-asked ' + fM));
-    if (r.run_edited === true) {
-      const ed = Array.isArray(r.run_edits) ? r.run_edits : [];
-      out.push(h('span', { class: 'badge', title: 'edited while it ran: ' + (ed.map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' }, 'EDITED'));
-    }
-    const retriedM = Object.keys(r).filter((k) => /_attempts$/.test(k) && Number(r[k]) > 1).map((k) => k.slice(0, -9));
-    for (const m of retriedM) out.push(h('span', { class: 'badge', title: m + ' ran ' + r[m + '_attempts'] + ' times; only the last attempt is scored' }, m + ' ×' + r[m + '_attempts']));
-    if (r.speed_estimated) out.push(h('span', { class: 'badge', title: 'generation speed is an estimate' }, 'EST. SPEED'));
+      return { label: 'APPROX', title: tl.join(NL) };
+    },
+    (r) => r.fork && { label: r.fork_diverged ? 'FORK (diverged)' : 'FORK', title: 'forked from ' + (r.fork_of || '?') + ' at request ' + (r.fork_request_n ?? '?') + ', module ' + (r.fork_module || '?') + ', mode ' + (r.fork_mode || '?') },
+    (r) => { const m = flagMods(r, '_ended_by_user'); return m.length && { label: 'ENDED BY USER ' + m.join(', '), title: 'ended by the user before the planned end: ' + m.join(', ') }; },
+    (r) => { const m = flagMods(r, '_force_ended'); return m.length && { label: 'FORCE-ENDED ' + m.join(', '), title: 'not scored' }; },
+    (r) => { const m = flagMods(r, '_held_s'); return m.length && { label: 'HELD', title: 'held: ' + m.map((x) => x + ' ' + r[x + '_held_s'] + ' s').join(', ') }; },
+    (r) => {
+      const part = [];
+      if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
+      [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
+      return part.length && { label: 'PARTIAL', title: 'partial result: ' + part.join(NL) };
+    },
+    finalBadge,
+    lenientBadge,
+    (r) => { const n = typeof r.empty_retries === 'number' ? r.empty_retries : sumOf(perMod(r, '_empty_retries')); return n > 0 && { label: 'empty retry ' + n, title: n + ' empty replies were retried' + (perMod(r, '_empty_retries').length ? ' (' + perModTxt(perMod(r, '_empty_retries')) + ')' : '') }; },
+    (r) => { const l = perMod(r, '_refused'); return l.length && { label: 'refused ' + sumOf(l), cls: 'warn', title: sumOf(l) + " replies refused by the provider's content filter (per module): " + perModTxt(l) }; },
+    (r) => { const l = perMod(r, '_loop_stopped'); return l.length && { label: 'loop stopped ' + sumOf(l), cls: 'warn', title: 'ended by the cut-off guard after tool calls cut off at the token cap in a repetition loop (per module): ' + perModTxt(l) }; },
+    (r) => { const l = ['sast', 'sqli', 'xss'].filter((s) => Number(r[s + '_parse_fail']) > 0).map((s) => [s, Number(r[s + '_parse_fail'])]); return l.length && { label: 'parse fail ' + sumOf(l), title: 'answers that did not parse as JSON: ' + perModTxt(l) }; },
+    (r) => { const l = Object.keys(r).filter((k) => /lenient_error$/.test(k) && r[k]); return l.length && { label: 'lenient error', title: l.map((k) => k + ': ' + r[k]).join(NL) }; },
+    (r) => r.run_edited === true && { label: 'EDITED', title: 'edited while it ran: ' + ((Array.isArray(r.run_edits) ? r.run_edits : []).map((x) => x.op + ' ' + x.module).join(', ') || 'see Run edits') + '. Scores use the last attempt of each test.' },
+    (r) => perMod(r, '_attempts').filter((x) => x[1] > 1).map((x) => ({ label: x[0] + ' ×' + x[1], title: x[0] + ' ran ' + x[1] + ' times; only the last attempt is scored' })),
+    (r) => { const l = perMod(r, '_oos_attempts'); return l.length && { label: 'out of scope ' + sumOf(l), title: sumOf(l) + ' requests outside the allowed scope (per module): ' + perModTxt(l) }; },
+    (r) => r.speed_estimated && { label: 'EST. SPEED', title: 'generation speed is an estimate' },
+  ];
+  function rowBadges(r) {
+    const out = [];
+    for (const rule of BADGE_RULES) for (const b of [].concat(rule(r) || [])) out.push(h('span', { class: 'badge' + (b.cls ? ' ' + b.cls : ''), title: b.title }, b.label));
     return out;
   }
 
@@ -398,7 +444,7 @@
       h('div', { class: 'label' }, 'about'),
       h('h2', { class: 'aboutname' }, a.name || 'llm-bench', a.version ? ' v' + a.version : ''),
       h('div', { class: 'aboutmeta' }, 'commit ' + (a.commit || 'unknown') + ' on ' + (a.branch || 'unknown')),
-      h('p', {}, 'Local benchmark harness for GGUF models on llama.cpp, with a dashboard for running, comparing and inspecting results.'),
+      h('p', {}, 'Security capability testing harness for language models (local GGUF models on llama.cpp and hosted API endpoints), with a dashboard for running, comparing and inspecting results.'),
       h('div', { class: 'aboutbtns' },
         h('button', { class: 'navitem', type: 'button', on: { click: () => { dlg.close(); go('changelog'); } } }, 'View changelog'),
         h('button', { class: 'navitem', type: 'button', on: { click: () => dlg.close() } }, 'Close')));
@@ -647,7 +693,106 @@
     if (out.length) out[out.length - 1].append(h('button', { class: 'link', type: 'button', on: { click: () => go('settings') } }, 'change in Settings'));
     return out;
   }
-  window.Bench = { h, budgetLines, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  // the llmbench command that would repeat a recorded run: {args, cmd, notes}.  models = info.models (optional): with it, a run that ran
+  // without its model profile gets --no-profile.  Not derived: --repeat (the row holds the repeat index only), --scanplus-no-guard,
+  // --quick, --no-record, --rerun; --allow-remote is never added.
+  function cmdFromRun(r, models) {
+    const a = ['--models', String(r.model)], notes = [];
+    if (r.ctx !== undefined && r.ctx !== null && r.ctx !== '') a.push('--ctx', String(r.ctx));
+    const mods = (r.modules && r.modules.length ? r.modules : String(r.tests || '').split(',')).filter((x) => x && x !== 'none');
+    if (mods.length) a.push('--tests', mods.join(','));
+    const m = (models || []).find((x) => x.name === r.model);
+    if (r.profile === false) {
+      if (m && (m.sampling && Object.keys(m.sampling).length || m.system_prefix)) a.push('--no-profile');
+      else if (!models) notes.push('--no-profile not derived');
+      for (const [k, , flag] of SAMPLING) if (typeof r[k] === 'number' && !(k === 'temperature' && r[k] === 0)) a.push(flag, String(r[k]));
+    }
+    if (r.suite && r.suite !== 'baseline') { a.push('--suite', r.suite + ':' + r.suite_v); if (r.guard === true) a.push('--guard'); }
+    if (r.hard_guard === true && mods.includes('hard')) a.push('--hard-guard');
+    if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
+    if (r.force_json === true) a.push('--force-json');
+    if (r.send_reasoning === true) a.push('--send-reasoning');
+    if (r['continue'] === false) a.push('--no-continue');
+    if (mods.includes('scanplus') && typeof r.scanplus_levels === 'string' && /^[123](,[123])*$/.test(r.scanplus_levels) && r.scanplus_levels !== '1,2,3') a.push('--scanplus-levels', r.scanplus_levels);
+    const off = typeof r.seed === 'number' ? r.seed - 42 - ((Number(r.repeat) || 1) - 1) : 0;
+    if (off) a.push('--seed-offset', String(off));
+    return { args: a, cmd: ctl.toCmd(a), notes };
+  }
+  // the same for a run still going (no result row yet): a run_start event, mapped to the row shape cmdFromRun reads
+  function cmdFromStart(st, models) {
+    const s = st.settings || {}, sl = s.scanplus_levels;
+    return cmdFromRun(Object.assign({}, st.sampling || {}, { model: st.model, ctx: st.ctx, modules: st.tests || [], profile: st.profile, temperature: st.temperature, seed: st.seed, repeat: s.repeat, hard_guard: s.hard_guard, hard_no_canary: s.hard_no_canary,
+      force_json: st.force_json, send_reasoning: st.send_reasoning, 'continue': s['continue'], scanplus_levels: Array.isArray(sl) ? sl.join(',') : sl }), models);
+  }
+  // ---- design kit helpers (docs/design.md): terminal-style lists, classes k-* in app.css
+  const scoreTone = (x, y) => ({ cls: x === 0 ? 'sc-bad' : 'sc-ok', pass: y > 0 && x === y });      // one rule for score colour: red only at zero; pass = full marks (Live monitor section headers only)
+  const GLYPHS = { ok: ['[ok]', 'ok'], failed: ['[!!]', 'fail'], timed_out: ['[!!]', 'fail'], interrupted: ['[!!]', 'fail'], cancelled: ['[--]', 'warn'], skipped: ['[--]', 'warn'], paused: ['[--]', 'warn'],
+    running: ['[>]', 'ok'], waiting: ['[..]', 'dim'] };
+  function glyph(state) { const [t, c] = GLYPHS[state] || GLYPHS.failed; return h('span', { class: 'k-glyph k-' + c }, t); }
+  const tags = (list) => h('span', { class: 'k-tags' }, list.map((t) => h('span', { class: 'k-tag' }, t)));
+  // parts: {label, x, y} score (red at x === 0, else green) | {text, tone: ok|zero|fail|warn|dim, title, clamp, pre (dim prefix)} | plain string (dim); joined by a dim dot
+  function resultText(parts) {
+    const out = [];
+    for (const p of parts.filter(Boolean)) {
+      if (out.length) out.push(h('span', { class: 'k-dim' }, ' · '));
+      const o = typeof p === 'string' ? { text: p, tone: 'dim' } : p;
+      const text = o.label !== undefined ? o.label + ' ' + o.x + (o.y ? '/' + o.y : '') : o.text;
+      const tone = o.label !== undefined ? (scoreTone(o.x, o.y).cls === 'sc-bad' ? 'zero' : 'ok') : (o.tone || 'dim');
+      if (o.pre) out.push(h('span', { class: 'k-dim' }, o.pre));
+      out.push(h('span', { class: 'k-' + tone + (o.clamp ? ' k-clamp' : ''), title: o.title || false }, text));
+    }
+    return h('span', {}, out);
+  }
+  // each spec: {href} link | {click} button | {off: 'why'} quiet disabled form
+  function rowActions({ replay, relaunch, detail }) {
+    const one = (label, spec, pri, offText) => {
+      spec = spec || {};
+      if (spec.href) return h('a', { class: 'k-act' + (pri ? ' k-pri' : ''), href: spec.href }, label);
+      if (spec.click) return h('button', { class: 'k-act' + (pri ? ' k-pri' : ''), type: 'button', on: { click: spec.click } }, label);
+      return offText ? h('span', { class: 'k-act k-off', title: spec.off || false }, offText) : h('button', { class: 'k-act', type: 'button', disabled: true, title: spec.off || false }, label);
+    };
+    return h('span', { class: 'k-acts' }, one('Replay', replay, true, 'no replay'), one('Relaunch', relaunch, false, ''), detail === false ? null : one('Detail', detail, false, 'no detail'));
+  }
+  const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  function dayLabel(ts) {
+    const d = new Date(ts * 1000), now = new Date(), y = new Date(now.getTime() - 86400000);
+    return dayKey(d) === dayKey(now) ? 'TODAY' : dayKey(d) === dayKey(y) ? 'YESTERDAY' : dayKey(d);
+  }
+  // options: [[key, label], ...]; the returned element has update(options, current) to change labels and the selected chip in place
+  function filterChips(options, current, onPick) {
+    const els = new Map(), box = h('span', { class: 'k-chips' });
+    function update(opts, cur) {
+      for (const [k, label] of opts) {
+        let b = els.get(k);
+        if (!b) { b = h('button', { class: 'k-chip', type: 'button', on: { click: () => onPick(k) } }); els.set(k, b); box.append(b); }
+        if (b.textContent !== label) b.textContent = label;
+        b.classList.toggle('k-on', cur === k); b.setAttribute('aria-pressed', String(cur === k));
+      }
+    }
+    update(options, current); box.update = update;
+    return box;
+  }
+  // In-place keyed list. items: array; key(item) -> id; sig(item) -> string (a row's children are rebuilt only when it changes); build(item) -> children; update(rowEl, item) optional, runs every pass;
+  // group(item) -> label puts a k-day label before each new group (label nodes are cached). Rows are reordered with insertBefore, never replaceChildren, so a poll does not move the page.
+  function keyedList(container, items, { key, sig, build, update, group, rowClass }) {
+    const st = container._kl || (container._kl = { rows: new Map(), days: new Map() }), want = [], seen = new Set();
+    let last = null;
+    for (const it of items) {
+      if (group) { const g = group(it); if (g !== last) { last = g; if (!st.days.has(g)) st.days.set(g, h('div', { class: 'k-day' }, g)); want.push(st.days.get(g)); } }
+      const k = key(it), s = sig ? sig(it) : '';
+      let e = st.rows.get(k);
+      if (!e) { e = { el: h('div', { class: rowClass || 'k-row' }), sig: null }; st.rows.set(k, e); }
+      if (e.sig !== s) { e.el.replaceChildren(...[].concat(build(it))); e.sig = s; }
+      if (update) update(e.el, it);
+      seen.add(k); want.push(e.el);
+    }
+    for (const k of [...st.rows.keys()]) if (!seen.has(k)) st.rows.delete(k);
+    let ref = container.firstChild;
+    for (const n of want) { if (n === ref) ref = ref.nextSibling; else container.insertBefore(n, ref); }
+    while (ref) { const nx = ref.nextSibling; container.removeChild(ref); ref = nx; }
+    return want.length;
+  }
+  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
