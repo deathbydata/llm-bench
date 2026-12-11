@@ -45,6 +45,7 @@ The loop below with a feature lead. Skip the lead when the feature is one small 
 5. **Check, sized to risk** (table below). Where the settings allow it, the checker fixes small local faults itself in the same PR (fix in the check, below), and you read those fix commits before merging. Fix anything else with a fresh thin unit, tests first. Faults are fixed inside the build; they do not become backlog.
 6. **Record after every unit:** put the model, tokens and tool calls from the unit's finish notice (not from its report) under "Cost:" in the unit's PR description, with one line on why if it ran over. The unit does not edit the shared files (settings: shared files only the merger edits); the merger adds the ledger row, the changelog line and any regenerated baseline as one follow-up commit on the PR branch, as AGENTS.md says.
 7. **Once per build, at the end:** the once-per-build checks (settings), then the ledger summary against the last build.
+8. **Report a PR's status as bullets,** never as prose: one fact per bullet (the PR and its title, its state, the check's verdict, CI on the latest head, what is left, what needs the owner). This holds for every status report, mid-build or final, by the integrator or by an agent in its report.
 
 Between builds, write a short state file (what is live, what is built and waiting, what is decided, how to work) and start the next build in a fresh session that reads it. A long session carries its whole history on every turn.
 
@@ -146,4 +147,4 @@ Copy this folder (`.claude/skills/lean-build/`) into the project, and optionally
 - optional: the contracts folder and any standing checklist for a risky layer;
 - optional: the fix-in-check limits (how much a checker may fix itself, and the areas it may not touch).
 
-The project's AGENTS.md also needs a merge gate, with the hotfix exception, and a release gate on the post-check label. The settings name which rules they are.
+The project's AGENTS.md also needs a merge gate, with the hotfix exception, and a release gate on the post-check label. The settings name which rules they are. It also needs the rule that PR status is reported as bullets.
