@@ -9,6 +9,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 - New dev pack `agentic:3b`: `agentic:3a` with a 200-turn cap per scanplus level (`--suite agentic:3b`) (#176).
 - New dev pack `agentic:3c`: `agentic:3b` with a 200-turn cap for hard (`--suite agentic:3c`) (#177).
 - `--send-reasoning` no longer fills the context: the oldest sent-back reasoning is left off when the prompt would not leave room for the reply, and a context-full empty reply is sent again once with only the newest reasoning. New row fields `<module>_reasoning_trimmed` and `<module>_ctx_full_retries` (#178, #179).
+- devtools: `results.py` reads results from the command line (`list`, `show`, `turns`, `compare`; a run still being written shows as unreadable) and `qctl.py wait <id>` waits for one queue item (#181).
 
 ## 0.7.0 - 2026-12-08
 
