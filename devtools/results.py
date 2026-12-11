@@ -120,7 +120,12 @@ def cmd_list(d, a):
     for s in reversed(stamps(d)):
         if len(runs) >= a.n:
             break
-        rows = [r for r in load(d, s) if not a.model or a.model.lower() in str(r.get("model", "")).lower()]
+        try:
+            rows = [r for r in load(d, s) if not a.model or a.model.lower() in str(r.get("model", "")).lower()]
+        except RErr:
+            runs.append({"stamp": s, "unreadable": True})
+            text.append(f"{s} unreadable")
+            continue
         if not rows:
             continue
         sm = []
@@ -171,6 +176,8 @@ def detail(d, stamp, r, m):
 
 
 def cmd_turns(d, a):
+    if a.last <= 0:
+        raise RErr("--last must be at least 1")
     s, n = resolve(d, a.stamp)
     docs, text, missing = [], [], []
     for r in sel_rows(d, s, a.repeat if a.repeat is not None else n, a.model):
@@ -346,6 +353,26 @@ def selftest():
         ok(rc == 1 and "ambiguous" in e, "ambiguous prefix")
         ok(run("show", "20260101-00")[0] == 0, "unique prefix accepted")
         ok(snap() == before, "result folder unchanged: same files and sizes")
+        rc, o, e = run("turns", A, "--repeat", "1", "--last", "0")
+        ok(rc == 1 and not o and e.count("\n") == 1 and "--last" in e, "turns --last 0: one stderr line, exit 1")
+    with tempfile.TemporaryDirectory() as td2:
+        Path(td2, f"{A}.json").write_text(json.dumps(files[f"{A}.json"]), encoding="utf-8")
+        Path(td2, f"{B}.json").write_text('{"meta": {}, "rows": [{"model": "m-tw', encoding="utf-8")
+
+        def run2(*args):
+            o, e = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+                rc = main(["--dir", td2, *args])
+            return rc, o.getvalue(), e.getvalue()
+
+        rc, o, _ = run2("list")
+        ls = o.splitlines()
+        ok(rc == 0 and ls[0] == f"{B} unreadable" and len(ls) == 3 and ls[1].startswith(A) and "m-one" in ls[1], "list: truncated file shown as unreadable, others listed")
+        rc, o, _ = run2("--json", "list")
+        j = json.loads(o)
+        ok(rc == 0 and j["runs"][0] == {"stamp": B, "unreadable": True} and j["runs"][1]["stamp"] == A, "list --json: unreadable entry")
+        ok(run2("list", "-n", "1")[1] == f"{B} unreadable\n", "list -n 1: unreadable counts towards -n")
+        ok(run2("show", B)[0] == 1, "show: unreadable file still exit 1")
     print(f"results selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0
 
