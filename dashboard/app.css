@@ -494,7 +494,7 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .card.pb-cur { outline: 1px solid var(--warn); outline-offset: 1px; scroll-margin-top: 150px; }
 
 /* run controls strip on the Live page (beta) */
-.rc-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border: 1px dashed var(--warn, #c90); border-radius: 6px; }
+.rc-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; }
 .rc-strip[hidden] { display: none; }
 .rc-label { font-weight: 600; letter-spacing: .06em; font-size: .8em; }
 .rc-beta { font-size: .7em; }
