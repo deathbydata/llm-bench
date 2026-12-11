@@ -32,7 +32,7 @@ The brief format, tiers and checks are in the lean-build skill.
 5. The full engine self-test, browser checks and README.md run once per build, at the end (rule 10.7).
 6. The integrator writes briefs, not code, and reads only reports.
 7. Measure every unit and compare it with the last one like it. Its cost goes in its PR description; the merger adds the ledger row (rule 8.6).
-8. Tool-call numbers are an expectation (about N). Over is fine for reading the changed code and running named tests; past 2N, stop and report why. Read-only checkers keep a hard budget.
+8. Tool-call numbers are an expectation (about N). Over is fine for reading the changed code and running named tests; past 2N, stop and report why. A checker keeps a hard budget for its check; its fixes (rule 8.5) come on top.
 9. Small mechanical changes need no agent.
 
 ## 4. Large files: never read whole
@@ -111,7 +111,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 5. **Merge gate** (hotfix exception: rule 8.13).
     - Never merge your own PR. Merge only after another agent's check gave a clear go; your own build or tests do not count. CI must be green too (rule 6.2).
     - The check is sized to risk (lean-build skill): full independent check for the hard core, run by a Claude agent; a diff read otherwise; none for docs-only.
-    - **Fix in the check.** The checker fixes the should-fix faults and nits it found, in the PR, when all hold: each fault is local; all fixes together are at most about 60 non-test lines; no redesign; no fingerprint or score change (as rule 5.8); nothing in the request path (section 5 item 2, rule 10.11); nothing in login, sessions, `--lan` or the Host checks. One commit per fix, each with a self-test that fails without it where a test can cover it. The checker then re-runs the selected tests, and its deliberate breaks for a full check. Before merging, the merger reads the fix commits' diff itself; that read is the other agent's check of the fixes, and the original check covers the rest. The cost stays on the check's ledger row, noting how many faults it fixed.
+    - **Fix in the check (the default).** Every check is briefed in fix mode (rule 10.19). The checker fixes the should-fix faults and nits it found, in the PR, when all hold: each fault is local; all fixes together are at most about 60 non-test lines; no redesign; no fingerprint or score change (as rule 5.8); nothing in the request path (section 5 item 2, rule 10.11); nothing in login, sessions, `--lan` or the Host checks. One commit per fix, each with a self-test that fails without it where a test can cover it. The checker then re-runs the selected tests, and its deliberate breaks for a full check. Before merging, the merger reads the fix commits' diff itself; that read is the other agent's check of the fixes, and the original check covers the rest. The cost stays on the check's ledger row, noting how many faults it fixed. A separate fix unit for a fault that was inside these limits is a process fault: the merger says so on that unit's ledger row.
     - Anything else (a blocker, a design fault, over the limit, an excluded area) goes to a fresh builder or thin fix unit with a fresh check sized to risk. "Merge with fixes" never merges on the report alone.
     - After the go, only: updating from `origin/develop` with no conflict outside the shared files, and the follow-up commit. Other conflict resolution voids the check.
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
@@ -149,4 +149,4 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 16. **"Broken now":** the run queue, the dashboard, a live run.
 17. **Gates:** merge 8.5, release 8.7, hotfix 8.13.
 18. **Playbook:** agentic-dev-playbook v1.0.0 (tag `v1.0.0`, 406ed5a); improvements to the skill, role agents or generic rules go back there as a PR.
-19. **Fix in the check:** rule 8.5 (about 60 non-test lines, and its exclusions). Fix mode only when the brief says so: a `diff-checker`, or a full check's general-purpose agent told to follow the "Fix mode" section of `.claude/agents/diff-checker.md`.
+19. **Fix in the check:** rule 8.5 (about 60 non-test lines, and its exclusions). Fix mode is the default for every check: a `diff-checker`, or a full check's general-purpose agent, which is told to follow the "Fix mode" section of `.claude/agents/diff-checker.md`. Every check brief names the worktree, the branch, the trailer and the test command the fixes need. A check is read-only only when its brief says "read-only" and why.
