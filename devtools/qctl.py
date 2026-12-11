@@ -1,6 +1,6 @@
 """Command-line client for the dashboard run queue (standard library only).
 
-Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|cancel|wait-idle ...
+Usage: qctl.py [--base URL] list|add|move|edit|remove|pause|resume|cancel|wait-idle|wait ...
        qctl.py --selftest
 It talks to the running dashboard over HTTP; it never imports dashboard.py.
 """
@@ -155,6 +155,22 @@ def cmd_wait(base, a):
         time.sleep(min(30, max(0.05, end - time.time())) if end else 30)
 
 
+def cmd_wait_item(base, a):
+    ident = resolve(base, a.id)
+    end = time.time() + a.timeout if a.timeout else None
+    while True:
+        it = next((i for i in get(base, "/api/queue").get("items", []) if str(i.get("id")) == ident), None)
+        if it is None:
+            raise QErr(f"queue item '{ident}' is gone")
+        if it.get("state") not in ACTIVE:
+            print(line(it))
+            return 0 if it.get("state") == "ok" else 1
+        if end and time.time() >= end:
+            print(f"timeout: still {it.get('state')}")
+            return 2
+        time.sleep(min(30, max(0.05, end - time.time())) if end else 30)
+
+
 def parser():
     p = argparse.ArgumentParser(prog="qctl", description="Dashboard run-queue client")
     p.add_argument("--base", default=BASE)
@@ -193,6 +209,10 @@ def parser():
     x = s.add_parser("wait-idle")
     x.add_argument("--timeout", type=float)
     x.set_defaults(f=cmd_wait)
+    x = s.add_parser("wait", help="wait until queue item <id> has finished; exit 0 ok, 1 other end state, 2 timeout")
+    x.add_argument("id")
+    x.add_argument("--timeout", type=float)
+    x.set_defaults(f=cmd_wait_item)
     return p
 
 
@@ -306,6 +326,17 @@ def selftest():
     ok(run("wait-idle", "--timeout", "0.2")[0] == 2, "wait-idle times out while running")
     st["items"][2]["state"] = "ok"
     ok(run("wait-idle", "--timeout", "1")[0] == 0, "wait-idle returns when idle")
+    rc, o = run("wait", "aa11", "--timeout", "1")
+    ok(rc == 0 and "q-aa11" in o and o.startswith("ok"), "wait: ok item exits 0 and prints its line")
+    rc, o = run("wait", "bb22", "--timeout", "1")
+    ok(rc == 1 and "ERROR: boom" in o, "wait: failed item exits 1")
+    rc, o = run("wait", "dd44", "--timeout", "0.2")
+    ok(rc == 2 and o.strip() == "timeout: still waiting", "wait: waiting item times out with exit 2")
+    st["items"][2]["state"] = "running"
+    rc, o = run("wait", "cc33", "--timeout", "0.2")
+    ok(rc == 2 and o.strip() == "timeout: still running", "wait: running item times out with exit 2")
+    rc, o = run("wait", "zzz", "--timeout", "0.2")
+    ok(rc == 1 and "no queue item" in o, "wait: unknown id exits 1")
     srv.shutdown()
     print(f"qctl selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0

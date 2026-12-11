@@ -22,9 +22,20 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 | `scores.py` | score formulas, weights, coverage |
 | `recorder.py` | what a recording stores |
 | `devtools/qctl.py --selftest` | the queue command-line client |
+| `devtools/results.py --selftest` | the read-only results viewer |
 | `bench_fit.py --selftest-scanplus` | real nmap and nuclei, several minutes: never in a unit; once per build only if scanplus changed |
 
 `devtools/uitest/uitest_render.py` loads every dashboard page in one headless browser against a temp results folder (no `--control`) and fails on a "Rendering failed" message, a JS exception or a console error. The selector runs it for dashboard changes and CI runs it in `windows-extras`. The deeper per-page UI tests still run once per build, driving each page in one headless Edge instance against a temp results folder. The UI tests find Edge or Chromium themselves; set `UITEST_BROWSER` to override the choice.
+
+## Reading results from the command line
+
+`devtools/results.py` reads result files without opening the dashboard or the harness, and never writes (global options `--dir PATH`, default `<repo>/results`, and `--json` for one JSON document). A stamp may be a unique prefix; a repeat is `stamp:N`.
+
+- `results.py list [-n N] [--model SUBSTR]`: the newest N runs, one line per row with a headline per module (`hard 8/10`, `scan 6/7`, `scanplus 6v/30`).
+- `results.py show <stamp> [--repeat N]`: settings, then per module turns used/max, how it ended, seconds and non-zero counters.
+- `results.py turns <stamp> [--module hard] [--model SUBSTR] [--repeat N] [--last K]`: the last turns of a detail file and an "ended" line (`empty reply at the context limit` when the last reply was empty at the context limit).
+- `results.py compare <stamp>[:N] <stamp>[:N] ...`: one column per row, the shared modules' headline fields, and the settings that differ.
+- `devtools/qctl.py wait <id> [--timeout S]` waits for one queue item to finish (exit 0 ok, 1 any other end state, 2 timeout); `wait-idle` waits for the whole queue.
 
 ## CI on pull requests
 

@@ -91,6 +91,7 @@
     {"match": "dashboard/**/*.html", "tests": ["syntax"]},
     {"match": "*.md", "tests": []},
     {"match": "devtools/qctl.py", "tests": ["qctl"]},
+    {"match": "devtools/results.py", "tests": ["results"]},
     {"match": "devtools/ledger.py", "tests": ["ledger"]},
     {"match": "devtools/new_test_module.py", "tests": ["scaffold"]},
     {"match": "devtools/checkdump.py", "tests": ["testkit", "checkdump"]},
@@ -155,6 +156,7 @@
     "ui-queue": {"cmd": ["devtools/uitest/uitest_queue.py"], "timeout_s": 400},
     "ui-real": {"cmd": ["devtools/uitest/uitest_real.py"], "timeout_s": 400},
     "qctl": {"cmd": ["devtools/qctl.py", "--selftest"], "timeout_s": 60},
+    "results": {"cmd": ["devtools/results.py", "--selftest"], "timeout_s": 60},
     "ledger": {"cmd": ["devtools/ledger.py", "--selftest"], "timeout_s": 60},
     "syntax": {"cmd": ["devtools/select_tests.py", "--check-syntax"], "timeout_s": 60, "builtin": true}
   },
