@@ -113,6 +113,13 @@ def _port(v):
         return str(v).strip()
 
 
+def _too_deep(v, left=30):
+    """True when v nests lists or objects more than `left` deep (copying such a value could raise in every later call)."""
+    if not isinstance(v, (dict, list, tuple)):
+        return False
+    return left <= 0 or any(_too_deep(x, left - 1) for x in (v.values() if isinstance(v, dict) else v))
+
+
 class Store:
     """One knowledge base: entries [{id, fields, withdrawn}] (scan, scanplus) and facts {key: value}.  submits counts the calls
     that changed it, invalid the error replies, loop_calls the calls the module's tool loop handed it (not in <m>_calls)."""
@@ -133,6 +140,8 @@ class Store:
         before = copy.deepcopy((self.entries, self.facts))
         if not isinstance(args, dict):
             ack, ok = "ERROR: arguments must be a JSON object", False
+        elif _too_deep(args):
+            ack, ok = "ERROR: arguments are nested too deeply; nothing changed", False
         elif name == "record_finding" and self.module in FIELDS:
             ack, ok = self._finding(args)
         elif name == "record_facts" and self.module in FACTS:
