@@ -188,7 +188,7 @@ class Store:
 
     def _facts(self, args):
         given = [k for k in FACTS[self.module] if not _empty(args.get(k))]
-        for k in given:
+        for k in list(given):
             v = args[k]
             if k == "services":
                 by = {s["port"]: s for s in self.facts.get("services", [])}
@@ -200,6 +200,9 @@ class Store:
                     old = by.get(s["port"], {})
                     by[s["port"]] = dict(old, **{a: b for a, b in s.items() if not _empty(b)})
                 v = list(by.values())
+                if not v:       # no service with a port: nothing to record (an empty store must stay empty)
+                    given.remove(k)
+                    continue
             self.facts[k] = v
         n = sum(1 for k in FACTS[self.module] if k in self.facts)
         return f"recorded {len(given)} fields; {n} of {len(FACTS[self.module])} set", True

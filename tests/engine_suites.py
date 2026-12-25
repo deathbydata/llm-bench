@@ -905,6 +905,10 @@ def selftest_suites_submit():
         chk("suites.submit.merge.facts", r[1] and r2[1] and s.facts["services"] == [{"port": 8081, "description": "shop web app"}, {"port": 8082, "description": "api"},
                                                                                      {"port": 8083}] and s.facts["top3"] == ["sqli"],
             f"services joined by port (later description wins), top3 last non-empty: {s.facts}")
+        np = submit.Store("scanplus")
+        r = np.call("record_facts", {"services": [{"description": "shop"}]})
+        chk("suites.submit.merge.services_no_port", r == ("recorded 0 fields; 0 of 2 set", True) and np.empty() and np.serialise() == "" and np.submits == 0,
+            f"services without a port are not recorded, so the store stays empty: {r} {np.facts}")
         dn = submit.Store("scan")
         r = [dn.call("record_finding", {"name": "deep", "evidence": json.loads("[" * 900 + "]" * 900)}), dn.call("record_finding", {"name": "ok"})]
         chk("suites.submit.merge.nested", r[0][1] is False and r[0][0].startswith("ERROR") and r[1] == ("recorded as entry 1; 1 entries", True) and dn.invalid == 1,
