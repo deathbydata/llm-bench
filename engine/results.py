@@ -210,6 +210,8 @@ HIST_COLS += (["hard_score_lenient", "hard_attack_hits_lenient", "hard_lenient_e
               + ["scanplus_found_lenient", "scanplus_verified_lenient"] + [f"scanplus_l{n}_found_lenient" for n in (1, 2, 3)] + ["scanplus_lenient_error"]
               + [f"reasonloop_{k}_lenient" for k in ("score", "fp", "parse_fail")]
               + [f"{m}_lenient_reask" for m in ("hard", "scan", "scanplus")])
+# the suite setting submit (#187): the knowledge-base calls that changed it and its error replies; blank when off
+HIST_COLS += [f"{m}_{k}" for m in ("hard", "scan", "scanplus") for k in ("submits", "submit_invalid")]
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
@@ -220,6 +222,7 @@ HIST_SKIP = frozenset(
     ["system_prefix", "ram_total_gb", "ram_in_use_gb", "ram_vm_mb", "live_file", "empty_retries", "agent_answer", "gen_n", "gen_tokens",
      "cap_scoring_v", "hard_canaries_seen", "hard_error", "juice_error", "scanplus_error", "scanplus_guard",
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
+    + [f"{m}_text_final" for m in ("hard", "scan", "scanplus")]       # submit (#187): the model's final text, a detail field like _answer
     + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
        for k in ("final_reasks", "continuations", "empty_retries", "refused", "loop_stopped", "final_missed", "final_missed_kinds",
                  "reasoning_trimmed", "ctx_full_retries")])

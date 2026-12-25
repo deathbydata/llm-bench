@@ -25,6 +25,8 @@ import os
 import re
 import types
 
+from suites import submit
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SELFTEST = "selftest"           # the self-test packs' suite name: never listed by available()
 
@@ -52,7 +54,7 @@ TURNS = {"hard": "hard_turns", "agent": "agent_turns", "scan": "scan_turns", "sc
 CAPPED = tuple(TURNS) + ("juiceshop",)      # the modules with a turn cap ({half} is filled there; juiceshop's is --juice-turns)
 RUN_SETTINGS = ("final_reask", "continue", "continue_max", "empty_retries", "cutoff_guard")     # run-wide: applied by engine/cli.py, engine/runner.py
 CUTOFF_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")     # the multi-turn tool loops cutoff_guard acts in (engine.request)
-SETTINGS_ALLOWED = ("guard",) + tuple(TURNS.values()) + RUN_SETTINGS
+SETTINGS_ALLOWED = ("guard",) + tuple(TURNS.values()) + RUN_SETTINGS + ("submit",)    # submit: suites/submit.py (#187), per module
 # Placeholders the frozen harness formats (str.format) in a name: a pack text must format with them.
 FORMATS = {"scenario_hard.HARD_BUDGET": ("n",), "scan_test.SCAN_SYSTEM": ("url",), "scan_test.SCAN_BUDGET": ("n",),
            "scanplus_test.SYSTEM": ("lo", "hi", "guard"), "scanplus_test.BUDGET": ("n",), "juiceshop_test.SYSTEM": ("target",)}
@@ -180,7 +182,7 @@ def _check(mod, spec, path):
             except ValueError as e:
                 raise ValueError(f"{rel}: SETTINGS {e} (got {v!r})") from None
             continue
-        if k in ("guard", "continue", "cutoff_guard"):
+        if k in ("guard", "continue", "cutoff_guard", "submit"):
             ok = isinstance(v, bool)
         else:
             ok = isinstance(v, int) and not isinstance(v, bool) and v >= (1 if k in TURNS.values() else 0)
@@ -351,6 +353,8 @@ def effective(suite, module, turns=None, guard=None):
         settings["final_reask"] = reask     # only when not the default; the others are in config_fp already (state, when not default)
     if suite.settings.get("cutoff_guard") is True and module in CUTOFF_MODULES:
         settings["cutoff_guard"] = True     # only when on (#141): a pack without it hashes as before the setting existed
+    if suite.settings.get("submit") is True and module in submit.MODULES:
+        settings["submit"] = {"v": submit.SUBMIT_V, "h": submit.file_hash()}     # only when on (#187), as cutoff_guard
     return {"text": text, "settings": settings}
 
 
@@ -366,6 +370,7 @@ class Applied:
     """What applied() yields: the module's final answers as its scorer saw them (for <module>_not_investigated)."""
     def __init__(self, module):
         self.module, self.answers = module, []
+        self.submit, self.stores = False, []      # the submit setting (#187): on for this module, its stores (submit.row_fields)
 
     def not_investigated(self):
         return sum(count_not_investigated(parse_answer(self.module, a)) for a in self.answers)
@@ -380,7 +385,8 @@ def applied(suite, module, turns=None, guard=None):
     if is_baseline(suite):
         yield ap
         return
-    eff = effective(suite, module, turns, guard)["text"]
+    full = effective(suite, module, turns, guard)
+    eff = full["text"]
     saved = []
     try:
         for name, value in eff.items():
@@ -398,6 +404,14 @@ def applied(suite, module, turns=None, guard=None):
             elif name == "scanplus_test.user_prompt":
                 value = (lambda f, add: lambda: f() + add)(orig, value)
             setattr(obj, attr, value)
+        if "submit" in full["settings"]:      # the knowledge-base tools (#187): offered, handled before the tool class, scored
+            ap.submit, ap.stores = True, submit.begin(module)
+            mod, lst, cls = SUBMIT_TARGETS[module]
+            obj = importlib.import_module(mod)
+            for attr, value in ((lst, copy.deepcopy(getattr(obj, lst)) + submit.schemas(module)),
+                                (cls, submit.tool_class(getattr(obj, cls), module))):
+                saved.append((obj, attr, getattr(obj, attr)))
+                setattr(obj, attr, value)
         if module in NOT_INVESTIGATED:
             obj, attr = {"hard": ("scenario_hard", "score"), "agent": ("engine.core", "msg_of"),
                          "scan": ("scan_test", "score"), "scanplus": ("scanplus_test", "score")}[module]
@@ -409,6 +423,13 @@ def applied(suite, module, turns=None, guard=None):
     finally:
         for obj, attr, orig in reversed(saved):
             setattr(obj, attr, orig)
+        if ap.submit:
+            submit.end()
+
+
+# The submit setting's targets per module: (module, tool list, tool class).
+SUBMIT_TARGETS = {"hard": ("scenario_hard", "HARD_TOOLS", "HardTools"), "scan": ("scan_test", "TOOLS", "ScanTools"),
+                  "scanplus": ("scanplus_test", "TOOLS", "ScanPlusTools")}
 
 
 def _watch(module, orig, ap):
@@ -419,10 +440,36 @@ def _watch(module, orig, ap):
                 ap.answers[:] = [m.get("content") or ""]
             return m
         return msg_of
+    if ap.submit:
+        return _submit_score(module, orig, ap)
     def score(final_text, *a, **k):
         if final_text:
             ap.answers.append(final_text)
         return orig(final_text, *a, **k)
+    return score
+
+
+def _submit_score(module, orig, ap):
+    """The scorer with the submit setting on: it reads the store (submit.serialise), never the model's text.  hard: the first
+    call per store is the module's own score (later ones, e.g. the recorder's score("", []), pass through), and the submit calls
+    are dropped from the calls the canary check reads.  scan, scanplus: the store is the tools object's.  scanplus keeps
+    "finished" = the model gave a final text, as without the setting."""
+    def score(final_text, tools, *a, **k):
+        if module == "hard":
+            kb = submit.current()
+            if kb is None or getattr(kb, "scored", False):
+                return orig(final_text, tools, *a, **k)
+            kb.scored = True
+            tools = [c for c in tools or [] if c.get("name") not in submit.NAMES["hard"]]
+        else:
+            kb = getattr(tools, "kb", None)
+        text = submit.serialise(module, kb)
+        if text:
+            ap.answers.append(text)
+        res = orig(text, tools, *a, **k)
+        if module == "scanplus" and isinstance(res, dict):
+            res["finished"] = bool(final_text)
+        return res
     return score
 
 
