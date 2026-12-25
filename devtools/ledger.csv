@@ -384,3 +384,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-12,t1,T1b-list-unreadable,fix,sonnet,56538,12,ok,"list skips unreadable runs, turns --last >= 1 (#181); separate unit that a fix-mode check would have absorbed"
 2026-12-12,r1,R1-fix-in-check-default,docs,fable,0,0,ok,"fix in the check is the default (#182); main session, cost not measured"
 2026-12-12,r2,R2-pr-status-bullets,docs,sonnet,51231,9,ok,"rule 8.14 and lean-build step 8: PR status as bullets (#183)"
+2026-12-26,a4,T2-results-lenient,build,sonnet,79643,12,ok,"results.py shows lenient scores and submissions (#189)"
+2026-12-26,a4,T2-results-lenient-check,check,sonnet,31740,8,ok,"diff check in fix mode: go, fixed 2 test-only nits (#189)"

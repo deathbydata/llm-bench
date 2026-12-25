@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- `devtools/results.py`: `list`, `show` and `compare` show the lenient score next to the strict one as strict|lenient (for example `scanplus 8v|16v/30`) when they differ, and `show` prints submissions and whether a text final existed when a run recorded them (#189).
 - New dev pack `agentic:3b`: `agentic:3a` with a 200-turn cap per scanplus level (`--suite agentic:3b`) (#176).
 - New dev pack `agentic:3c`: `agentic:3b` with a 200-turn cap for hard (`--suite agentic:3c`) (#177).
 - `--send-reasoning` no longer fills the context: the oldest sent-back reasoning is left off when the prompt would not leave room for the reply, and a context-full empty reply is sent again once with only the newest reasoning. New row fields `<module>_reasoning_trimmed` and `<module>_ctx_full_retries` (#178, #179).
