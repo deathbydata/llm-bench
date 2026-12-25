@@ -886,6 +886,9 @@ def selftest_suites_submit():
         chk("suites.submit.merge.withdrawn", r == [("withdrawn entry 2; 1 entries", True), ("restored entry 2; 2 entries", True)]
             and [f["class"] for f in ser["findings"]] == ["sql_injection"] and len(json.loads(s.serialise())["findings"]) == 2,
             f"withdrawn leaves the report and comes back: {r} {ser}")
+        r = [s.call("record_finding", {"entry": 1.0, "evidence": "e1"}), s.call("record_finding", {"entry": " 1 ", "cwe": "CWE-89"})]
+        chk("suites.submit.merge.entry_number", [x[0] for x in r] == ["updated entry 1; 2 entries"] * 2 and s.entries[0]["fields"].get("evidence") == "e1",
+            f"entry given as 1.0 (a JSON number) or a string names entry 1: {r}")
         n0 = copy.deepcopy(s.entries)
         r = s.call("record_finding", {"entry": 9, "class": "x"})
         chk("suites.submit.merge.unknown_entry", r[1] is False and r[0].startswith("ERROR") and s.entries == n0 and s.invalid == 1,

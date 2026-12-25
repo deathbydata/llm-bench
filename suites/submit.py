@@ -153,6 +153,8 @@ class Store:
         target = None
         if not _empty(args.get("entry")):
             eid = args.get("entry")
+            if isinstance(eid, float) and eid.is_integer():
+                eid = int(eid)      # 2.0: a JSON number some models write for an integer
             try:
                 eid = None if isinstance(eid, bool) else int(str(eid).strip())
             except ValueError:
