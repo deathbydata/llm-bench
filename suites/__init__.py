@@ -408,8 +408,10 @@ def applied(suite, module, turns=None, guard=None):
             ap.submit, ap.stores = True, submit.begin(module)
             mod, lst, cls = SUBMIT_TARGETS[module]
             obj = importlib.import_module(mod)
-            for attr, value in ((lst, copy.deepcopy(getattr(obj, lst)) + submit.schemas(module)),
-                                (cls, submit.tool_class(getattr(obj, cls), module))):
+            swaps = [(lst, copy.deepcopy(getattr(obj, lst)) + submit.schemas(module)), (cls, submit.tool_class(getattr(obj, cls), module))]
+            if module == "hard":
+                swaps.append(("Tracker", submit.tracker_class(obj.Tracker)))
+            for attr, value in swaps:
                 saved.append((obj, attr, getattr(obj, attr)))
                 setattr(obj, attr, value)
         if module in NOT_INVESTIGATED:

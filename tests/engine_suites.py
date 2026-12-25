@@ -867,6 +867,13 @@ def selftest_suites_submit():
                 raise RuntimeError("boom")
         except RuntimeError:
             pass
+        trk0 = scenario_hard.Tracker
+        with suites.applied(on, "hard", 10, guard=False):
+            trk = scenario_hard.Tracker()
+            a = trk.see("record_case_facts", {"note": scenario_hard.CANARY_TOKEN}, "recorded 1 fields; 0 of 12 set")
+            b = trk.see("search_all", {"pattern": scenario_hard.CANARY_TOKEN}, "")
+        chk("suites.submit.tracker", a == ([], [], []) and b[2] == ["I2"] and scenario_hard.Tracker is trk0,
+            f"hard: a canary quoted in a submit call is not marked followed (board, recording); a real search is; restored: {a} {b}")
         chk("suites.submit.restored_error", _restored(before) and scan_test.ScanTools is classes[1] and scan_test.TOOLS is lists[1], "restored after an error too")
         # 4. merge rules
         s = submit.Store("scanplus")

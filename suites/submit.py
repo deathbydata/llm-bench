@@ -272,6 +272,16 @@ def tool_class(base, module):
     return Submitting
 
 
+def tracker_class(base):
+    """hard's Tracker (live board, recording) with a submit call's arguments not read: a canary quoted in the knowledge base
+    is no canary followed, as in score() (the call still counts and its reply is read)."""
+    class Tracking(base):
+        def see(self, name, args, result):
+            return super().see(name, None if name in NAMES["hard"] else args, result)
+    Tracking.__name__ = Tracking.__qualname__ = base.__name__
+    return Tracking
+
+
 def merge_calls(store, tool_calls):
     """Merge the submit calls of one reply (OpenAI tool_calls) into store: [(name, ack, ok)], other names skipped."""
     out = []
