@@ -429,14 +429,15 @@ def selftest():
         o = run3("show", C, "--repeat", "3")[1]
         ok("lenient" not in o and "submit" not in o, "show: no lenient fields, no extra text")
         d = json.loads(run3("--json", "show", C, "--repeat", "1")[1])["rows"][0]["modules"]
-        ok(d["hard"]["lenient"] == {"score_lenient": 9} and d["scanplus"]["lenient"] == {"found_lenient": 18, "verified_lenient": 16}
-           and d["hard"]["submits"] == 3 and d["hard"]["submit_invalid"] == 1 and d["hard"]["text_final"] is True and d["scan"]["text_final"] is False, "show --json: lenient and submit fields")
+        ok(d["hard"].get("lenient") == {"score_lenient": 9} and d["scanplus"].get("lenient") == {"found_lenient": 18, "verified_lenient": 16}
+           and d["hard"].get("submits") == 3 and d["hard"].get("submit_invalid") == 1 and d["hard"].get("text_final") is True and d["scan"].get("text_final") is False, "show --json: lenient and submit fields")
         d3 = json.loads(run3("--json", "show", C, "--repeat", "3")[1])["rows"][0]["modules"]
         ok("lenient" not in d3["hard"] and "submits" not in d3["hard"], "show --json: absent fields omitted")
         rc, o, _ = run3("compare", C + ":1", C + ":2")
         ok(rc == 0 and "hard.score_lenient" in o and "scan.found_lenient" in o and "scanplus.found_lenient" in o and "scanplus.verified_lenient" in o, "compare: lenient rows")
         d = json.loads(run3("--json", "compare", C + ":1", C + ":2")[1])["modules"]
-        ok(d["hard"]["score_lenient"] == [9, 7] and d["scanplus"]["verified_lenient"] == [16, 8] and d["scan"]["found_lenient"] == [7, 6], "compare --json: lenient values")
+        ok(d["hard"].get("score_lenient") == [9, 7] and d["scanplus"].get("verified_lenient") == [16, 8] and d["scan"].get("found_lenient") == [7, 6], "compare --json: lenient values")
+        ok(head({"hard_score": 7, "hard_score_lenient": 6}, "hard") == "hard 7|6/10", "head: lenient below strict is still shown")
         ok("lenient" not in run3("compare", C + ":3", C + ":3")[1], "compare: no lenient rows when no row has them")
     print(f"results selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0
