@@ -31,10 +31,10 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 
 `devtools/results.py` reads result files without opening the dashboard or the harness, and never writes (global options `--dir PATH`, default `<repo>/results`, and `--json` for one JSON document). A stamp may be a unique prefix; a repeat is `stamp:N`.
 
-- `results.py list [-n N] [--model SUBSTR]`: the newest N runs, one line per row with a headline per module (`hard 8/10`, `scan 6/7`, `scanplus 6v/30`).
-- `results.py show <stamp> [--repeat N]`: settings, then per module turns used/max, how it ended, seconds and non-zero counters.
+- `results.py list [-n N] [--model SUBSTR]`: the newest N runs, one line per row with a headline per module (`hard 8/10`, `scan 6/7`, `scanplus 6v/30`); when a lenient score exists and differs it shows as strict|lenient (`hard 7|9/10`, `scanplus 8v|16v/30`).
+- `results.py show <stamp> [--repeat N]`: settings, then per module turns used/max, how it ended, seconds, non-zero counters, the lenient values (`score_lenient`, `found_lenient`, `verified_lenient`) and, when recorded, `submits`, `submit_invalid` and whether a text final existed.
 - `results.py turns <stamp> [--module hard] [--model SUBSTR] [--repeat N] [--last K]`: the last turns of a detail file and an "ended" line (`empty reply at the context limit` when the last reply was empty at the context limit).
-- `results.py compare <stamp>[:N] <stamp>[:N] ...`: one column per row, the shared modules' headline fields, and the settings that differ.
+- `results.py compare <stamp>[:N] <stamp>[:N] ...`: one column per row, the shared modules' headline fields (with the `*_lenient` rows when any column has them), and the settings that differ.
 
 ## Queue client (qctl)
 
