@@ -398,3 +398,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a4,S4-agentic4-packs,core,opus,173913,25,ok,"agentic:4 and 4.1 packs, scanplus USER swap, submit guard, still-withdrawn ack, CI step (#193)"
 2026-12-26,a4,S4-agentic4-packs-check,check,opus,142490,17,ok,"full check: go, 2 test gaps fixed, 3 wording/guard points left for the owner (#193)"
 2026-12-26,a4,S4-wording-tidy,build,sonnet,56360,5,ok,"owner's wording tidy (entry parameter, scan example id), re-pin, docs claim corrected (#193); diff read by the integrator"
+2026-12-26,a5,R1-remote-llama,core,opus,184010,25,ok,"remote llama-server mode: sampling fields, real timings, prefill, /props facts, context guard (#196)"
+2026-12-26,a5,R1-remote-llama-check,check,opus,216667,14,ok,"full check in fix mode: go, fixed 4 faults (3 should-fix, 1 nit), 2 left (thinking budget not sent; slow /tokenize retries) (#196); stopped once by a login expiry and resumed, tool calls are the resumed part"

@@ -412,6 +412,11 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_profile.py:selftest_remote_llama": {
+    "checks": 9,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_profile.py:selftest_remote_local": {
     "checks": 1,
     "failed": 0,
@@ -439,6 +444,21 @@
    },
    "engine_profile.py:selftest_remote_run_flow": {
     "checks": 36,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_llama": {
+    "checks": 43,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_llama_entry": {
+    "checks": 11,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_remote_run_llama_fork": {
+    "checks": 2,
     "failed": 0,
     "runs": 1
    },
@@ -684,7 +704,7 @@
    110,
    157
   ],
-  "total_checks": 7296,
+  "total_checks": 7361,
   "total_failed": 0
  },
  "--selftest-hard": {
