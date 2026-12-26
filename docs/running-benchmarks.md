@@ -205,8 +205,8 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - A selected set that is not installed is named and skipped. If none is left to run, the command ends.
 - A question file that no longer matches its meta file is refused and the command ends before anything runs: import the set again. Re-importing a changed source gives a new fingerprint.
 - One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is never continued, with or without `--no-continue`. Its answer counts only when it is complete and a line break or more text follows it; otherwise the question has no readable answer and is also counted in `<set>_cut`.
-- When the prompt leaves less than about 2,560 tokens of the context free, the thinking limit is 1,024 and the reply limit stays 1,024 for both, so a thinking model may give no answer, which counts as wrong. Use a larger context for the report sets.
-- A question too long for the context is not sent and is not in the score.
+- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare) is too long. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
+- A question too long for the context is not sent, is counted in `<set>_too_long` and is not in the score.
 - After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
 - End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 

@@ -761,9 +761,6 @@ def run_qset(name, ctx, store):
     """One question set (modules/qset_test.py): the labels, the score event of each question and the detail file's cases stay
     here, so the fingerprinted module has no recorder calls."""
     total, done = qset_test.planned(name, state.QSET_FULL), [0, 0]
-    def tokens(messages, enough):       # as the thinking budget counts: no request when the text surely fits, else /tokenize or characters / 3.5
-        pre = [{"role": "system", "content": state.SYSTEM_PREFIX}] if state.SYSTEM_PREFIX else []
-        return _request._rbudget_prompt({"messages": pre + messages}, enough, ask=state.REMOTE is None or _request._remote_llama())
     def after(q, it):
         done[0] += 1
         done[1] += bool(it.get("ok"))
@@ -771,7 +768,7 @@ def run_qset(name, ctx, store):
             state.REC.score(name, qset_test.label_of(name, q), checks=[{"id": "answer", "name": "answer", "ok": it["ok"]}],
                             detail={k: it.get(k) for k in ("topic", "answer", "given", "parsed", "jaccard") if k in it})
         state.R.say(f"{name}: {done[0]}/{total} questions, {done[1]} right" + ("" if it["state"] == "asked" else f" ({q['id']}: {it['state'].replace('_', ' ')})"))
-    row, items = qset_test.run(name, ctx, chat, msg_of, tokens, full=state.QSET_FULL,
+    row, items = qset_test.run(name, chat, msg_of, lambda *a: _request._budget_fits(ctx, *a), full=state.QSET_FULL,
                                before=lambda q: state.REC.set_label(qset_test.label_of(name, q)), after=after)
     store[name] = {"metrics": {k: v for k, v in row.items() if k != f"{name}_topics"},
                    "errors": {i["id"]: i["error"] for i in items if i["state"] == "error"},

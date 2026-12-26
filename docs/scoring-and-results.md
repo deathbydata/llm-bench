@@ -46,7 +46,7 @@ Row fields:
 | `<set>_n`, `<set>_correct` | questions asked and answered right |
 | `<set>_unparsed` | asked questions with no readable answer |
 | `<set>_cut` | those of them whose reply was cut at the token limit before a complete answer |
-| `<set>_too_long` | questions not sent because they do not fit the context |
+| `<set>_too_long` | questions not sent because the prompt, the reply limit and the smallest thinking limit do not fit the context |
 | `<set>_errors` | failed requests; they are not in `_n` |
 | `<set>_s` | seconds |
 | `<set>_full` | `true` with `--qset-full` |

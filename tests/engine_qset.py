@@ -216,6 +216,32 @@ def selftest_qset_run():
         b = box["sent"][1]
         chk("qset.run.request_layer", b.get("reasoning_budget_tokens") == 2048 and b["max_tokens"] == 1024 + 2048 and [m["role"] for m in b["messages"]] == ["system", "user"]
             and "Be brief." in b["messages"][0]["content"], b)
+        # the thinking budget near a full context: the stub counts a token per 4 characters.  Room for all of it: sent whole;
+        # less: shrunk as on any other test, never under 1,024; not even that: too long, not sent
+        budget = lambda: [(b["max_tokens"], b.get("reasoning_budget_tokens")) for b in box["sent"]]
+        def sized(*tokens):     # questions whose prompt, as the harness estimates it, has that many tokens (9 = one message)
+            pad = len(Q.build_prompt(_q("x", "mcq_single", "B", prompt="w"))) - 1
+            _install(lab["sets"], "seven", [_q(f"s{i}", "mcq_single", "B", prompt="w" * (4 * (t - 9) - pad)) for i, t in enumerate(tokens)])
+        full = 8192 - 1024 - 512       # the context less the reply limit and the request layer's margin
+        sized(full - 4096, full - 4095, full - 1024, full - 1023)
+        state.RBUDGET_GLOBAL, state.RBUDGET = True, 4096
+        row = go("20260101-000011", ["seven"])
+        chk("qset.budget.shrinks", budget() == [(1024 + 4096, 4096), (1024 + 4095, 4095), (1024 + 1024, 1024)] and (row["seven_n"], row["seven_too_long"]) == (3, 1), (budget(), row.get("seven_too_long")))
+        chk("qset.budget.fits", all(m + t <= 8192 for (m, _b), t in zip(budget(), (full - 4096, full - 4095, full - 1024))), "prompt, reply and thinking fit the context")
+        sized(full - 1023, 8192 - 1024 - 64, 8192 - 1024 - 63)
+        state.RBUDGET = 0
+        row = go("20260101-000012", ["seven"])
+        chk("qset.budget.zero", budget() == [(1024, 0)] * 2 and row["seven_too_long"] == 1, ("a budget of 0 needs no room", budget(), row.get("seven_too_long")))
+        state.RBUDGET_GLOBAL = False
+        row = go("20260101-000013", ["seven"])
+        chk("qset.budget.off", budget() == [(1024, None)] * 2 and row["seven_too_long"] == 1, ("the global budget off: no thinking allowance is granted", budget(), row.get("seven_too_long")))
+        # a local model: the same body function, the same limits (bf.http's _budget_body with REMOTE None)
+        with _engine.patched(state, RBUDGET_ADD=4096, RBUDGET_CTX=8192, REMOTE=None), _engine.patched(bf, _http_once=lambda m, p, b=None, t=0: {"tokens": [0] * (len(b["content"]) // 4)}):
+            bf.KEYS.module = "seven"
+            msg = lambda t: [{"role": "user", "content": "w" * (4 * (t - 9))}]
+            got = [bf._budget_body("POST", "/v1/chat/completions", {"messages": msg(t), "max_tokens": 1024})["max_tokens"] for t in (full - 4096, full - 1024)]
+            chk("qset.budget.local", got == [1024 + 4096, 2048] and bf._budget_fits(8192, msg(full - 1024), 1024, 64) and not bf._budget_fits(8192, msg(full - 1023), 1024, 64), got)
+
         state.FORCE_JSON = True
         go("20260101-000003", ["socmal"])
         state.FORCE_JSON = False

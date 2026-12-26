@@ -36,7 +36,7 @@ SETS = {"socmal": "malware analysis reports, multi-answer choice (CyberSOCEval)"
 QSET_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "qsets")
 SCORING_V = 1
 MAX_TOKENS = 1024
-CTX_MARGIN = 64          # tokens kept free besides the prompt and MAX_TOKENS (the chat template's own)
+CTX_MARGIN = 64          # tokens kept free besides the prompt and MAX_TOKENS (the chat template's own) when no thinking limit is sent
 MAX_ERRORS = 5           # request errors in a row after which the rest of the set is not sent
 SCORERS = ("mcq_single", "mcq_multi", "exact", "bool")
 INSTRUCTION = {
@@ -318,11 +318,10 @@ def _ctx_error(e):
     return "context size" in t or "context length" in t or "exceed_context" in t or "n_ctx" in t
 
 
-def run(name, ctx, chat, msg_of, count_tokens, full=False, before=None, after=None):
-    """Ask the set's questions; (row fields, items).  count_tokens(messages, enough): the prompt's tokens, or any number up to
-    enough when it surely fits.  before(q) is called before a request, after(q, item) for every question."""
+def run(name, chat, msg_of, fits, full=False, before=None, after=None):
+    """Ask the set's questions; (row fields, items).  fits(messages, max_tokens, margin): the prompt, the reply limit and
+    the thinking limit the request layer grants (at least 1,024, or the budget when smaller) fit the context.  before(q) is called before a request, after(q, item) for every question."""
     t0, items, run_errors = time.time(), [], 0
-    limit = ctx - MAX_TOKENS - CTX_MARGIN
     for q in load(name, full):
         it = {"id": q["id"], "topic": q["topic"], "scorer": q["scorer"], "answer": q["answer"], "state": "asked"}
         items.append(it)
@@ -330,7 +329,7 @@ def run(name, ctx, chat, msg_of, count_tokens, full=False, before=None, after=No
             it["state"] = "not_sent"
             continue
         msgs = [{"role": "user", "content": build_prompt(q)}]
-        if count_tokens(msgs, limit) > limit:
+        if not fits(msgs, MAX_TOKENS, CTX_MARGIN):
             it["state"] = "too_long"
         else:
             if before:
