@@ -55,7 +55,7 @@
   const ctxOk = (c) => typeof c === 'number' && Number.isInteger(c) && c >= CTX_MIN && c <= CTX_MAX;
   function toEntry(d) {
     const e = Object.assign({}, d.extra);
-    if (d.kind === 'local') { e.path = d.path.trim(); if (d.mmproj.trim()) e.mmproj = d.mmproj.trim(); }
+    if (d.kind === 'local') { delete e.server; e.path = d.path.trim(); if (d.mmproj.trim()) e.mmproj = d.mmproj.trim(); }
     else {
       e.endpoint = d.endpoint.trim(); e.api_model = d.api_model.trim();
       if (d.api_key_env.trim()) e.api_key_env = d.api_key_env.trim();
