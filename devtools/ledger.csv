@@ -407,3 +407,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a5,R3-builder-baseline,docs,sonnet,55056,7,ok,rule change: the only open unit writes its own changelog line and check baseline (#201)
 2026-12-26,a6,K1-kb-timeline-data,build,opus,235357,24,ok,"Knowledge base page data layer: kbview.py, self-test, contract (#210, refs #208)"
 2026-12-26,a6,K1-kb-timeline-data-check,check,opus,114384,14,ok,"diff check in fix mode: go, fixed 5 faults (3 edge cases, 1 cosmetic, 1 contract), 2 cosmetic left (#210)"
+2026-12-27,a6,Q1-question-set-test,core,opus,329424,46,ok,"question-set test: module, runner, registration, six sets (#209, fixes #205); lead for two thin units"
+2026-12-27,a6,Q1-qset-importer,build,sonnet,99794,14,ok,scripts/qset_import.py and its tests (#209)
+2026-12-27,a6,Q1-qset-docs,docs,sonnet,105983,16,ok,question-set docs (#209)
+2026-12-27,a6,Q1-question-set-check,check,opus,207516,32,ok,"full check in fix mode: no-go on answer reading; fixed 3 local faults, 5 left for a fix unit (#209)"
+2026-12-27,a6,Q1b-qset-answer-fixes,core,opus,179275,29,redo,"five check faults fixed, one commit each (#209); reader still read answers in part, redone in Q1d"
+2026-12-27,a6,Q1c-lone-letter-rule,core,opus,68202,7,redo,"lower-case lone letters (#209); superseded by the strict grammar in Q1d; my tolerant-reader design was the fault, not the builders"
+2026-12-27,a6,Q1b-recheck,check,opus,117136,13,ok,"check of the fix commits: no-go on partial reads, 1 docs fix (#209)"
+2026-12-27,a6,Q1d-strict-answer-grammar,core,opus,116913,14,ok,strict answer grammar replaces the tolerant reader; small-budget fit rule (#209)
