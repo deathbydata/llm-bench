@@ -251,9 +251,9 @@ def effort_refusal(mcfg, effort):
     return ""
 
 def _rbudget_on(method, path, body):
-    """True for a request that gets the per-request thinking limit: a chat body to a local model with RBUDGET_ADD set
+    """True for a request that gets the per-request thinking limit: a chat body to a llama-server (local or "server": "llama") with RBUDGET_ADD set
     (run_one: the global on, or a fork of a parent that had it), not a tune run, not gen or prefill."""
-    return (state.RBUDGET_ADD is not None and not state.TUNE_RUN and state.REMOTE is None and method == "POST" and path == "/v1/chat/completions"
+    return (state.RBUDGET_ADD is not None and not state.TUNE_RUN and (state.REMOTE is None or _remote_llama()) and method == "POST" and path == "/v1/chat/completions"
             and isinstance(body, dict) and KEYS.module not in RBUDGET_SKIP)
 
 def _rbudget_key(messages, tools, max_tokens):

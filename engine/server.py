@@ -138,10 +138,12 @@ def _own_budget(cfg, mcfg):
 def _rbudget_plan(cfg, mcfg):
     """(budget to launch with, None = the entry's own args; effective budget; source).  The global (on, not a tune run, a
     local entry) replaces the entry's own unless the entry is pinned or its own budget is 0 (thinking off stays off); a fork
-    whose parent had the global on uses the parent's recorded budget and source (RBUDGET_FORK) whatever the pin is today."""
-    if mcfg.get("endpoint"):
+    whose parent had the global on uses the parent's recorded budget and source (RBUDGET_FORK) whatever the pin is today.
+    An endpoint entry with "server": "llama" (#199) goes the same way, per request only: nothing is launched and its args are
+    ignored, so its own budget is unknown (None).  No budget for a hosted entry or one that drops the field."""
+    if mcfg.get("endpoint") and (mcfg.get("server") != "llama" or "reasoning_budget_tokens" in (mcfg.get("drop_fields") or [])):
         return None, None, "entry"
-    own = _own_budget(cfg, mcfg)
+    own = None if mcfg.get("endpoint") else _own_budget(cfg, mcfg)
     if not state.RBUDGET_GLOBAL or state.TUNE_RUN:
         return None, own, "entry"
     if state.RBUDGET_FORK is not None:
@@ -162,16 +164,16 @@ def launch_args(cfg, mcfg, ctx):
     return args_with_budget(args[:-2], v) + args[-2:]
 
 def effective_budget(cfg, mcfg):
-    """(the thinking budget launched for this entry, its source "global" or "entry") (_rbudget_plan); None for a remote
-    entry or one launched without a budget."""
+    """(the thinking budget launched for this entry, its source "global" or "entry") (_rbudget_plan); None for a hosted
+    entry or one without a budget."""
     _v, eff, src = _rbudget_plan(cfg, mcfg)
     return eff, src
 
 def budget_add(cfg, mcfg):
     """This entry's budget for the per-request thinking limit (RBUDGET_ADD): the effective budget with -1 counted as
-    RBUDGET_UNLIMITED_ADD; None (no per-request field) with the global off, for a remote entry, in a tune run, and when
+    RBUDGET_UNLIMITED_ADD; None (no per-request field) with the global off, for a hosted entry, in a tune run, and when
     the effective budget is unknown."""
-    if not state.RBUDGET_GLOBAL or state.TUNE_RUN or mcfg.get("endpoint"):
+    if not state.RBUDGET_GLOBAL or state.TUNE_RUN:
         return None
     v, _src = effective_budget(cfg, mcfg)
     if v is None:
