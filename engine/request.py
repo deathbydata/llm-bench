@@ -1734,7 +1734,7 @@ def _endtest_oneshot(m, res, store):
                         "errors": {i["id"]: i["error"] for i in kept if i["state"] == "error"}}
         else:
             store.pop(m, None)
-            res[f"{m}_partial"] = True
+            res.update({f"{m}_partial": True, f"{m}_full": bool(state.QSET_FULL)})      # _full: a relaunch keeps --qset-full
         if secs is not None:
             res[f"{m}_s"] = secs
     else:                   # sast, sqli, xss: score_set again over the finished cases and their answers

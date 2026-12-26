@@ -115,7 +115,7 @@ def selftest_qset_scoring():
 def _lab():
     """Temp set and results folders and a stub llama-server: box["reply"](n, body) gives the text of chat request n."""
     d = tempfile.mkdtemp(prefix="qset-selftest-")
-    box = {"sent": [], "reply": lambda n, body: "ANSWER: B", "tok": 0, "status": {}, "cut": ()}      # cut: the requests whose reply ends at the token cap
+    box = {"sent": [], "reply": lambda n, body: "ANSWER: B", "tok": 0, "status": {}, "cut": (), "on_tok": None}      # cut: the requests whose reply ends at the token cap
 
     class H(http.server.BaseHTTPRequestHandler):
         def _out(self, obj, code=200):
@@ -132,6 +132,8 @@ def _lab():
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             if self.path.endswith("/tokenize"):
                 box["tok"] += 1
+                if box["on_tok"]:
+                    box["on_tok"]()
                 return self._out({"tokens": [0] * (len(body["content"]) // 4)})
             box["sent"].append(body)
             n = len(box["sent"])
@@ -283,6 +285,20 @@ def selftest_qset_run():
         chk("qset.end.row", (g("n"), g("correct"), g("score"), g("partial"), g("ended_by_user"), g("ended_at"), g("too_long")) == (1, 1, 100.0, True, True, 1, 0), row)
         chk("qset.end.next", len(box["sent"]) == 2 and row.get("dfirmcq_score") == 100.0 and row["dfirmcq_partial"] is False, (len(box["sent"]), row.get("dfirmcq_score")))
         chk("qset.end.headline", "(partial)" in bf.headline("socmal", row), bf.headline("socmal", row))
+
+        # ended before any answer (while the first, too-long question was counted): no score, but the row still says sample or
+        # full, so a relaunch keeps --qset-full
+        _install(lab["sets"], "socmal", [qs[2], qs[0]])
+        for full in (True, False):
+            stamp = f"20260101-00002{int(full)}"
+            def end_now(stamp=stamp):
+                with open(os.path.join(lab["results"], "live", f"{stamp}_m_8192.endtest"), "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": 1.0, "by": "dashboard", "module": "socmal"}) + "\n")
+            state.QSET_FULL, box["on_tok"] = full, end_now
+            row = go(stamp, ["socmal"])
+            chk(f"qset.end.none.{full}", not box["sent"] and row.get("socmal_ended_at") == 0 and row.get("socmal_partial") is True and "socmal_score" not in row and row.get("socmal_full") is full, row)
+        state.QSET_FULL, box["on_tok"] = False, None
+        _install(lab["sets"], "socmal", qs)
 
         # --qset-full: every question, recorded for a fork
         box["reply"] = lambda n, body: ans.get(n, "ANSWER: A")
