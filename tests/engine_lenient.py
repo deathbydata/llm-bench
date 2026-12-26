@@ -727,6 +727,15 @@ def selftest():
             mp = ln.rescore(mid("scanplus", "scanplus L1", refused, good[:-1]), {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_submits": 0})
             chk(f"lenient.submit.commentary.{last}", (mh.get("hard_score_lenient"), ms.get("scan_found_lenient"), mp.get("scanplus_found_lenient")) == (10, n_one, n_ok),
                 f"empty store, text beside a refused call in turn 1, final {last}: the final is read: {mh} {ms} {mp}")
+        # a store is scored as strict scores it: entries that share class, port and path are not merged again
+        it = SP.T.planted_with_ports(SP.T.DEFAULT_PORTS, 1)[0]
+        it = next(x for x in it if x["path"] not in ("", "/") and not x["path"].endswith("/"))
+        two = [kc("record_finding", port=it["port"], path=it["path"], owasp=o) for o in ("A99", it["owasp"])]
+        kb2 = submit.Store("scanplus", 1)
+        ln._submit_take(kb2, two)
+        want = len(SP.score(kb2.serialise(), ln._scanplus_tools(os.path.join(d, "kb_sp.jsonl"), {}, 1))["found"])
+        s2 = ln.rescore(raw_rec("kb_two.jsonl", turns("scanplus", two, "", "scanplus L1")), {"scanplus_found": want, "scanplus_verified": 0, "scanplus_submits": 2})
+        chk("lenient.submit.scanplus.nodedup", want == 1 and s2.get("scanplus_found_lenient") == want, f"two entries without a class, same port and path: strict {want}: {s2}")
         # without the setting a call named record_finding is an ordinary tool call, as before
         nr = ln.rescore(raw_rec("kb_no.jsonl", [("scan", "scan turn 1", json.dumps({"vulnerabilities": [x2]}), [kc("record_finding", **x1)]),
                                                 ("scan", "scan turn 2", json.dumps({"vulnerabilities": []}), [])]), {"scan_found": None})

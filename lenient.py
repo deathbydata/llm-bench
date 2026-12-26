@@ -702,7 +702,7 @@ def _scanplus_lenient(path, reqs, resps, row):
             lf = lv = None
 
         def read(text, ra):
-            mode, txt = _sp_read(text)
+            mode, txt = ("strict", text) if level in kept else _sp_read(text)     # a store: as strict scores it, no de-duplication
             if mode == "strict" and not ra and isinstance(lf, int) and isinstance(lv, int):
                 return lf, lv
             s = SP.score(txt, tools)
