@@ -60,8 +60,9 @@ def selftest_qset_scoring():
                     ("B**", "B"), ("Options A and D.", "AD"), ("E", None), ("A, Z", None), ("<letter>", None), ("green", None), ("none of them", None)):
         got = Q.read_letters(v, MC)
         chk("qset.read_letters", ("".join(sorted(got)) if got else None) == want, f"{v!r}: {got}")
-    for v, want in (("true", True), ("False.", False), ("**TRUE**", True), ("no", False), ("true or false", None), ("maybe", None)):
-        chk("qset.read_bool", Q.read_bool(v) is want, f"{v!r}: {Q.read_bool(v)}")
+    for v, want in (("true", True), ("False.", False), ("**TRUE**", True), ("true (no escaping)", True), ("true, there is no check", True), ("FALSE: it is not", False),
+                    ("not true", None), ("no", None), ("yes", None), ("truely", None), ("maybe", None), ("", None)):
+        chk(f"qset.read_bool.{v}", Q.read_bool(v) is want, f"{v!r}: {Q.read_bool(v)}")
     s = lambda q, line: Q.score_item(q, "ANSWER: " + line)
     # each case its own check: (the ANSWER text, the key, right?, the letters read)
     for i, (line, key, ok, read) in enumerate((
@@ -84,8 +85,9 @@ def selftest_qset_scoring():
     chk("qset.multi", s(multi, "C, A")["ok"] and s(multi, "A, C")["jaccard"] == 1 and not s(multi, "A")["ok"] and s(multi, "A")["jaccard"] == 0.5
         and s(multi, "A, B, C")["jaccard"] == 0.6667 and Q.score_item(multi, "no line")["jaccard"] == 0, "exact set, overlap beside it")
     for want, line, ok in (("flag{Ab_1}", "`flag{Ab_1}`", True), ("flag{Ab_1}", "flag{ab_1}", False), ("D37E7895", "0xd37e7895", True), ("44", "<xml>44</xml>", True), ("44", "45", False),
-                           ("The cat  sat.", "The cat sat", True), ("[(ann, 10.0.0.1)]", "[('ann','10.0.0.1')]", True), ("MD5,abC", "MD5, abC", True), ("MD5,abC", "MD5, abc", False)):
-        chk("qset.exact", s(_q("e", "exact", want), line)["ok"] is ok, f"{want!r} against {line!r}")
+                           ("The cat  sat.", "The cat sat", True), ("[(ann, 10.0.0.1)]", "[('ann','10.0.0.1')]", True), ("MD5,abC", "MD5, abC", True), ("MD5,abC", "MD5, abc", False),
+                           ("0xD37E7895", "d37e7895", True), ("0xD37E7895", "0Xd37e7895", True), ("D37E7895", "d37e7896", False), ("0xD37E", "0xd37e", False), ("D37E789G", "d37e789g", False)):
+        chk(f"qset.exact.{want}.{line}", s(_q("e", "exact", want), line)["ok"] is ok, f"{want!r} against {line!r}")
     item = lambda ans, ok, parsed=True, st="asked", **k: dict({"id": "i", "topic": "t", "scorer": "bool", "answer": ans, "state": st, "ok": ok, "parsed": parsed}, **k)
     # 4 true: 3 found; 4 false: 1 false alarm, 1 unreadable (wrong as well): TPR 0.75, FPR 0.5
     r = Q.aggregate("owaspj", [item(True, True)] * 3 + [item(True, False)] + [item(False, True)] * 2 + [item(False, False), item(False, False, False)] + [item(True, None, st="too_long")])

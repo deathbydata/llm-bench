@@ -25,16 +25,16 @@ Parallel tool calls (#93): `tmpl_parallel_tools` (every local row; absent on rem
 ## Question sets
 The sets socmal, soctir, dfirmcq, dfirctf, owaspj and seven (see [Running benchmarks](running-benchmarks.md#question-sets)) feed no total score and have no lenient twin. The `.md` report has a "Question sets" table.
 
-The answer is read from the reply's last `ANSWER:` line (the next non-empty line when nothing follows the colon; a `\boxed{}` wrapper is removed). An answer that is missing or cannot be read counts as wrong and as unparsed.
+The answer is read from the reply's last `ANSWER:` line (the next non-empty line when nothing follows the colon; a `\boxed{}` wrapper is removed); for a choice also from the non-blank lines directly after it. The reading rules per scorer are in [Running benchmarks](running-benchmarks.md#running-them). An answer that is missing or cannot be read counts as wrong and as unparsed.
 
 | scorer | sets | right when |
 |---|---|---|
 | single choice | dfirmcq, seven | the letter is exactly the correct one |
 | multiple choice | socmal, soctir | the set of letters is exactly the correct set |
 | exact | dfirctf | the normalised answer equals the normalised expected value |
-| true or false | owaspj | true/yes or false/no matches; an answer with both or neither is unreadable |
+| true or false | owaspj | the answer's first word, true or false, matches; anything else is unreadable |
 
-Normalisation for `exact`: surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and white space is collapsed. When the expected value is 8 or more hex digits, case and a leading `0x` do not count. When the expected value is a list or pairs (it has a comma or a bracket), quotes and spaces do not count. Everything else, case included, must match.
+Normalisation for `exact`: surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and white space is collapsed. When the expected value is 8 or more hex digits, with or without `0x`, case and a leading `0x` on either side do not count. When the expected value is a list or pairs (it has a comma or a bracket), quotes and spaces do not count. Everything else, case included, must match.
 
 `<set>_score` is the percentage of asked questions that are right. For owaspj it is the true-positive rate minus the false-positive rate, in points, and 0 when that is below 0; an unreadable answer is a miss on a true case and a false alarm on a false case.
 

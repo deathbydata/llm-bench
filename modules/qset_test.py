@@ -11,6 +11,8 @@ exact (a normalised string) and bool.
 Reading a choice: the last ANSWER line and the non-blank lines directly after it, without the options' own texts; the answer is
 every option letter that stands alone in what is left (either case; in brackets or followed by . ) : or -), or the letters of a
 text that is only letters and separators ("ac").  A letter that is no option makes the answer unreadable.
+Reading a bool: the first word of the answer, true or false in any case; anything else ("not true", "yes") is unreadable.
+Comparing an exact value: normal(); an expected value of 8 or more hex digits is compared without case and without 0x.
 
 The headline <set>_score is the percentage of questions right; for a bool set it is the true-positive rate minus the
 false-positive rate, in points, as the OWASP Benchmark scores (0 when that is below 0).
@@ -111,7 +113,7 @@ def label_of(name, q):
 # ----------------------------------------------------------------- reading and scoring one answer
 
 _ANSWER = re.compile(r"(?:^[ \t>*_#`-]*(?i:(?:final[ \t]+)?answer)|\bANSWER)[ \t*_`]*:[ \t]*(?:\*\*|__)?[ \t]*(.*)$", re.M)
-_HEX = re.compile(r"[0-9a-fA-F]{8,}")
+_HEX = re.compile(r"(?:0[xX])?[0-9a-fA-F]{8,}")
 _WRAP = " \t\r\n*_`\"'"
 
 
@@ -189,16 +191,20 @@ def read_letters(v, options):
     return got if got and got <= valid else None
 
 
+_BOOL = re.compile(r"[\W_]*(true|false)(?![^\W_])", re.I)
+
+
 def read_bool(v):
-    words = set(re.findall(r"[a-z]+", v.lower()))
-    yes, no = bool(words & {"true", "yes"}), bool(words & {"false", "no"})
-    return None if yes == no else yes
+    """True or False when the answer's first word is true or false (any case; punctuation or an explanation may follow), else None."""
+    m = _BOOL.match(v)
+    return m.group(1).lower() == "true" if m else None
 
 
 def normal(v, expected):
     """v as the exact scorer compares it; expected decides the rules that depend on the answer's form (docs/scoring-and-results.md):
     surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and
-    white space is collapsed.  An answer of 8 or more hex digits is compared without case and without 0x.  In an answer that is a
+    white space is collapsed.  An expected value of 8 or more hex
+    digits, with or without 0x, is compared without case and without 0x on either side.  In an answer that is a
     list or pairs (a comma or a bracket in it) quotes and spaces do not count.  Everything else, case included, must match."""
     v = re.sub(r"^\s*<(\w+)>(.*)</\1>\s*$", r"\2", v.strip(_WRAP), flags=re.S).strip(_WRAP)
     v = re.sub(r"\s+", " ", v[:-1] if v.endswith(".") else v).strip(_WRAP)

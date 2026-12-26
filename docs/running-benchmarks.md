@@ -210,6 +210,11 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
 - End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 
+How an answer is read:
+- Choice: the last `ANSWER:` line and the non-blank lines directly after it, without the options' own texts. The answer is every option letter that stands alone in what is left (`A. red, C` is A and C), or the letters of a text that is only letters (`ac`). A letter that is no option makes the answer unreadable. Any other lone letter in an explanation on those lines counts too, the word "a" included, so such an answer can be wrong.
+- True or false: the first word after `ANSWER:`, in any case, with any punctuation or explanation after it. Anything else, such as `not true` or `yes`, is unreadable.
+- Exact: the normalised text ([Scoring and results](scoring-and-results.md#question-sets)). An expected value of 8 or more hex digits, with or without `0x`, is compared without case and without `0x` on either side.
+
 Limits:
 - The questions are public, so a model may have seen them.
 - owaspj shows one servlet without the helper classes and property files it uses. A few cases (such as a hash algorithm read from a property) cannot be decided from the source shown.
