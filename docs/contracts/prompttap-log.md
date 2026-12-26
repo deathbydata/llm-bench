@@ -26,7 +26,7 @@ Requests can overlap: match a `response` or an `error` to its `request` by `id`,
 - `error.kind`: `upstream` (it did not answer, or its reply broke off), `client_gone` (the harness hung up), `parse` (something could not be read for the log; the traffic itself was forwarded). A cut-off reply has both a `response` with `partial` and an `error`.
 - `truncated: true` on any event: a string longer than 2 MB was cut and ends in ` [truncated]`.
 
-Never logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key`, `Cookie` and `Set-Cookie` headers, or a query string. A key or cookie value of 8 characters or more is also replaced by `[redacted]` wherever it appears in that request's logged text.
+Never logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key`, `Cookie` and `Set-Cookie` headers, or a query string. A key or cookie value, a query value, or a body field such as `api_key`, of 8 characters or more, is also replaced by `[redacted]` wherever it appears in that request's logged text.
 
 ## Routes
 

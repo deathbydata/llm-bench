@@ -17,6 +17,7 @@ PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "
 LABEL_RE = re.compile(r"[A-Za-z0-9._-]{1,60}")
 HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 SECRET_HEADERS = ("authorization", "proxy-authorization", "api-key", "x-api-key", "cookie")
+SECRET_FIELD_RE = re.compile(rb'"(?:api[_-]?key|access_token|auth_token|password|client_secret)"\s*:\s*"([^"\\]{8,})"', re.I)      # in a JSON body
 FIELDS = ("temperature", "top_p", "top_k", "min_p", "max_tokens", "max_completion_tokens", "stream", "seed", "stop", "tool_choice",
           "presence_penalty", "frequency_penalty", "repeat_penalty", "reasoning", "reasoning_effort", "reasoning_format",
           "reasoning_budget_tokens", "thinking", "thinking_budget_tokens", "chat_template_kwargs")
@@ -278,9 +279,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         bare = re.split(r"[?#]", p)[0]
         return p if not base or bare == base or bare.startswith(base + "/") else base + (p if p.startswith("/") else "/" + p)
 
-    def secrets(self):
-        """Values of the key and cookie headers: removed from every logged string, since an endpoint can repeat a key in an error."""
-        out = set()
+    def secrets(self, raw=b""):
+        """Values of the key and cookie headers, the query and key fields of the body: removed from every logged string, since an endpoint can repeat them in an error."""
+        out = {m.decode("utf-8", "replace") for m in SECRET_FIELD_RE.findall(raw)}
+        query = re.split(r"[?#]", self.path, maxsplit=1)[1:]
+        for q in query:
+            values = [x.partition("=")[2] for x in re.split(r"[&#]", q)]
+            out.update([q, *values, *map(urllib.parse.unquote_plus, values)])
         for h in SECRET_HEADERS:
             for v in self.headers.get_all(h) or []:
                 out.update([v] + ([c.partition("=")[2].strip() for c in v.split(";")] if h == "cookie" else v.split()))
@@ -318,6 +323,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return srv.log.write("error", secrets, id=rid, kind="client_gone", message="the client went away while sending its request")
         try:
+            secrets = self.secrets(raw)
             srv.log.request(rid, self.command, urllib.parse.urlsplit(path).path, raw, secrets)
         except Exception as e:              # the log never decides whether a request is forwarded
             srv.log.write("error", secrets, id=rid, kind="parse", message=f"request not logged: {type(e).__name__}")
