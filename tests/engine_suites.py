@@ -954,6 +954,14 @@ def selftest_suites_submit():
         r = mn.call("record_finding", {"entry": 1})
         chk("suites.submit.merge.entry_bounded", not r[1] and len(r[0]) < 1500 and "finding-number-299-1" in r[0] and "260 earlier" in r[0],
             f"the ids in a refusal are bounded (the latest 40): {len(r[0])} {r[0][-80:]}")
+        mc = submit.Store("scan")
+        bad = ['{"name": ' + "[" * 200000 + "]" * 200000 + "}", '{"name": ', "[1]", None]
+        try:
+            r = submit.merge_calls(mc, [{"function": {"name": "record_finding", "arguments": a}} for a in bad] + ["x", {"function": "x"}, None])
+        except (RecursionError, AttributeError) as e:
+            r = repr(e)[:80]
+        chk("suites.submit.merge.malformed", isinstance(r, list) and len(r) == 4 and not any(ok for _n, _a, ok in r) and mc.invalid == 4 and mc.empty(),
+            f"merge_calls answers malformed and over-nested arguments as not ok and never raises: {r}")
         sc = submit.Store("scan")
         sc.call("record_finding", {"name": "Admin panel", "severity": "high", "evidence": "GET /admin"})
         r = sc.call("record_finding", {"name": "  admin   PANEL ", "evidence": " get  /ADMIN"})

@@ -321,14 +321,16 @@ def merge_calls(store, tool_calls):
     """Merge the submit calls of one reply (OpenAI tool_calls) into store: [(name, ack, ok)], other names skipped."""
     out = []
     for tc in tool_calls or []:
-        fn = (tc or {}).get("function") or {}
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        if not isinstance(fn, dict):
+            continue
         name = fn.get("name", "")
         if name not in NAMES.get(store.module, ()):
             continue
         a = fn.get("arguments")
         try:
             a = json.loads(a) if isinstance(a, str) else a
-        except ValueError:
+        except (ValueError, RecursionError):      # not JSON, or nested past the parser's stack
             a = None
         ack, ok = store.call(name, a)
         out.append((name, ack, ok))
