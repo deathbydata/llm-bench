@@ -333,6 +333,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "continue", "continuations",          # settings.json continuation: the run's setting and its total
               "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
               "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
+              "remote_server", "server_n_ctx", "server_model", "server_build", "server_slots",     # a llama-server on another machine (#195)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
@@ -1811,7 +1812,7 @@ PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POS
 CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields",
+CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields", "server",
                   "final_reask", "reasoning_budget_pin", "parallel_tool_calls")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"

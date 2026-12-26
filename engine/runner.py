@@ -32,7 +32,7 @@ import viz
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT
 from engine.server import (PORT, free_ram_gb, total_ram_gb, top_ram_procs, vm_ram_mb, vram_used_mib, port_in_use, launch_args,
-                           effective_budget, budget_add, start_server, stop_server, wait_ready, template_parallel_tools)
+                           effective_budget, budget_add, start_server, stop_server, wait_ready, template_parallel_tools, props_facts)
 from engine.fingerprints import SkipModule, note, KEYS, _fp, config_fp, module_fp
 from engine.results import fmt
 from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, REFUSED_N, FINAL_REASK_N, SIG, ENDTEST_ONESHOT, _ToolTap,
@@ -119,6 +119,11 @@ def check_entry(mcfg):
             raise ValueError(f"\"endpoint\" must be an http(s) URL: {mcfg['endpoint']!r}")
         if not mcfg.get("api_model"):
             raise ValueError("an \"endpoint\" entry needs \"api_model\"")
+    if "server" in mcfg:
+        if not has_e:
+            raise ValueError("\"server\" is only valid together with \"endpoint\"")
+        if mcfg["server"] != "llama":
+            raise ValueError(f"\"server\" must be \"llama\" (the only accepted value), not {mcfg['server']!r}")
     if "reasoning_budget_pin" in mcfg and not isinstance(mcfg["reasoning_budget_pin"], bool):
         raise ValueError("\"reasoning_budget_pin\" must be true or false")
 
@@ -231,7 +236,7 @@ def announce_cancel():
         state._CANCEL_ANNOUNCED = True
         print(f"[{datetime.now():%H:%M:%S}] cancelled by user - stopping server", flush=True)
 
-def run_settings(guard, rep):
+def run_settings(guard, rep, remote_server=None):
     """run_start's 'settings': the run's flags that change a module's requests or scoring and are recorded nowhere else
     (a fork takes them from its parent: forkplay.prepare).  seed_offset is --seed-offset (the seed is SEED + it + repeat - 1)."""
     st = {"hard_guard": bool(guard), "hard_no_canary": bool(state.HARD_NO_CANARY), "scanplus_levels": list(state.SCANPLUS_LEVELS),
@@ -253,6 +258,8 @@ def run_settings(guard, rep):
         st["cutoff_guard"] = True
     if not suites.is_baseline(state.SUITE) and state.SUITE.settings.get("submit") is True:
         st["submit"] = True                         # the suite's knowledge-base tools (#187), only when on, for the record
+    if remote_server:
+        st["remote_server"] = remote_server         # the entry's "server" (#195), only when set (a fork is refused when it differs)
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     st.update(suite_fields())         # the suite, only when not baseline (a fork runs its parent's suite: forkplay.take_settings)
     return st
@@ -291,6 +298,8 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
+    facts = remote_facts(name, mcfg) if mcfg.get("server") else {}      # a llama-server started elsewhere (#195): what it says about itself
+    row.update(facts)
     if used or state.SAMPLING_EXTRA or prefix:
         note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
              ("" if used else " (flags only, no model profile)"))
@@ -312,7 +321,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         _cmd_drop_stale(os.path.join(RESULTS, rel))     # run edits: a command file left from an earlier run, before run_start
         state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=temp, seed=state.SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
-                      settings=run_settings(guard, rep), pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
+                      settings=run_settings(guard, rep, mcfg.get("server")), **facts, pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
     xtra = scan_extra.begin(cfg, tests)     # opt-in ZAP/Wapiti tools (scan.extra_tools, #140): None when off; ZAP boots while the model loads
@@ -764,7 +773,29 @@ def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
         return run
     return {m: suited(m, f) for m, f in table.items()}
 
-REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint
+REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint (one with "server": "llama" can)
+
+def remote_facts(name, mcfg):
+    """remote_server and the /props facts (props_facts) of an entry with "server": "llama", read with the entry's key, 10 s
+    timeout, one retry.  Unreadable: the facts are None and one warning is printed; the run goes on."""
+    props, err = {}, None
+    set_remote(mcfg)
+    try:
+        for last in (False, True):
+            try:
+                props, err = _request._http_once("GET", "/props", None, 10), None
+                if not isinstance(props, dict):
+                    props, err = {}, "not a JSON object"
+                break
+            except Exception as e:
+                err = str(e)[:200]
+                if not last:
+                    _request.REMOTE_SLEEP(1)
+    finally:
+        set_remote(None)
+    if err:
+        note(f"{name}: warning: could not read the server's /props ({err}); its context size, model and build stay blank")
+    return {"remote_server": mcfg["server"], **props_facts(props)}
 
 def remote_gen():
     """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
@@ -784,24 +815,31 @@ def remote_gen():
         res = test_gen()
     finally:
         g["chat"] = orig
-    if est:
-        res["speed_estimated"] = True
+    if est or state.REMOTE.get("server"):       # "server": "llama": the flag is always on the row, False = real timings
+        res["speed_estimated"] = bool(est)
     return res
 
 def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
     """run_one for an entry with 'endpoint': no llama-server (no start, port check, /health, /props, VRAM/RAM/load
-    measurement); requests go to the endpoint while set_remote(mcfg) is in effect, cleared on every exit."""
+    measurement); requests go to the endpoint while set_remote(mcfg) is in effect, cleared on every exit.  With "server":
+    "llama" prefill runs too (it needs only /tokenize, chat and timings), and a server context below ctx ends the run here."""
+    n_ctx = row.get("server_n_ctx")
+    if n_ctx and n_ctx < ctx:
+        row["error"] = f"the remote llama-server's context is {n_ctx} tokens per slot, smaller than the {ctx} this run asks for"
+        state.R.server_fail(row["error"])
+        return row
     errs, store = [], {}
+    skip = {} if mcfg.get("server") else REMOTE_SKIP
     try:
         set_remote(mcfg)
         table = dict(_module_table(cfg, ctx, guard, stamp, name, rep, store), gen=remote_gen)
         for m in tests:
-            if m in REMOTE_SKIP:
+            if m in skip:
                 status[m] = REMOTE_SKIP[m]
                 note(f"{m}: {REMOTE_SKIP[m]}")
-        steps = [(m, table[m]) for m in tests if m not in REMOTE_SKIP]
+        steps = [(m, table[m]) for m in tests if m not in skip]
         run_modules(steps, row, status, store, errs, plan=lambda n: module_plan(n, cfg),
-                    table={m: f for m, f in table.items() if m not in REMOTE_SKIP}, fp=lambda n: module_fp(n, cfg, guard, suite=state.SUITE))
+                    table={m: f for m, f in table.items() if m not in skip}, fp=lambda n: module_fp(n, cfg, guard, suite=state.SUITE))
         if store:
             with open(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), "w", encoding="utf-8") as f:
                 json.dump({"model": name, "ctx": ctx, "sets": store}, f, indent=1)
