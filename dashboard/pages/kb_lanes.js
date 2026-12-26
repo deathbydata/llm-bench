@@ -157,7 +157,7 @@
     const missed = states.filter((s) => s.st === 'missed').length;
     return h('section', { class: 'panel', 'aria-label': 'Run ' + name },
       h('div', { class: 'kbl-nums' }, h('div', { class: 'kbl-grow' }, h('div', { class: 'kbl-pack' }, name + '  ' + K.packOf(c.run)), h('div', { class: 'kbl-mono' }, stampOf(c.run.stamp))),
-        num(n.seen, 'seen'), num(n.recorded, 'recorded', 'kbl-a'), num(states.filter((s) => s.updates.length).length, 'updated'), num(n.verified, 'verified', 'kbl-a'), num(missed, 'missed', missed ? 'kbl-f' : '')),
+        num(n.seen, 'seen'), num(n.recorded, 'recorded', 'kbl-a'), num(states.filter((s) => s.updates.length).length, 'updated'), num(n.verified, n.provisional ? 'verified, provisional' : 'verified', 'kbl-a'), num(missed, 'missed', missed ? 'kbl-f' : '')),
       t.groups.map((g) => {
         const og = other && other.groups.find((x) => x.id === g.id), N = Math.max(1, g.turns.count, og ? og.turns.count : 0);
         return [t.groups.length > 1 ? h('div', { class: 'label kbl-group' }, g.label || g.id) : null, lane(c, t, g, N, { drop: 70, live })];

@@ -214,6 +214,12 @@ def main():
     ok(got == '[null,{"c2_ip":"192.0.2.1"},{"c2_ip":"192.0.2.2"}]', f"kb: a changed fact shows its old value before the change ({got})")
     got = cur(KB_BACK, "[1, 2, 3, 4, 5].map((p) => { const c = at(p), t = c.tests[0], e = c.feed('scanplus')[0]; return [e ? e.withdrawn : null, e ? e.fields.severity : null, c.state(t, t.items.find((i) => i.id === 'exposed_env')).withdrawn, c.total.recorded]; })")
     ok(got == '[[null,null,false,0],[false,"low",false,1],[true,"low",true,0],[false,"low",false,1],[false,"high",false,1]]', f"kb: withdrawn only from the withdrawal to the restore; two changes in one reply undo to the first value ({got})")
+    got = cur(KB_LIVE, "(() => { d.tests.forEach((t) => t.items.forEach((i) => { i.verdict = null; })); d.extra = [Object.assign({}, d.feed[0], { verdict: 'wrong', reason: 'decoy' })]; return at(null).total.provisional; })()")
+    ok(got == "1", f"kb: a provisional trap alone counts as provisional ({got})")
+    goto(base + f"/#tab=kb&kv=lanes&km=compare&kt=hard&kr={KB_DONE}&kb={KB_LIVE}"); until(drawn)
+    prov = "[...document.querySelectorAll('.kbl-nums')].map((e) => /provisional/i.test(e.textContent)).join()"
+    said = [ev(prov), ev("(() => { const r = document.querySelector('.kb-range'); r.value = 0; r.dispatchEvent(new Event('input')); })()") or ev(prov)]
+    ok(said == ["true,true", "false,false"], f"kb/lanes: compare says provisional while a run shows a provisional verdict ({said})")
     goto(base + "/#tab=kb&kv=lanes"); until(drawn)
     ev("document.querySelector('.kb-view-scope').click()")
     kept = ev("location.hash") or ""

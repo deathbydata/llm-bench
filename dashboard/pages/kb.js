@@ -90,7 +90,7 @@
         if (s.st === 'ok') c.verified++;
         if (s.prov) c.provisional++;
       }
-      for (const e of pick(data.extra, t.id, gid)) if (e.verdict === 'false_positive') { c.false_positive++; if (e.prov) c.provisional++; }
+      for (const e of pick(data.extra, t.id, gid)) { if (e.verdict === 'false_positive') c.false_positive++; if (e.prov && (e.verdict === 'false_positive' || e.verdict === 'wrong')) c.provisional++; }
       return c;
     }
     function avgWait(t, gid) {
