@@ -61,6 +61,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `lenient.py` | 950 |
 | `tests/engine_lenient.py` | 750 |
 | `suites/__init__.py` | 500 |
+| `kbview.py` | 540 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 

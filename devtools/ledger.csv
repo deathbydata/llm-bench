@@ -405,3 +405,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a5,B1-remote-budget,core,opus,139606,19,ok,"remote llama mode gets the global thinking budget and padded max_tokens (#200, fixes #199); lean-build, no plan round"
 2026-12-26,a5,B1-remote-budget-check,check,opus,182542,32,ok,"full check in fix mode: go, fixed 2 dashboard faults (Launch/Query builder and Compare did not show a server llama budget), 1 existing selftest flake and 1 docs nit left (#200)"
 2026-12-26,a5,R3-builder-baseline,docs,sonnet,55056,7,ok,rule change: the only open unit writes its own changelog line and check baseline (#201)
+2026-12-26,a6,K1-kb-timeline-data,build,opus,235357,24,ok,"Knowledge base page data layer: kbview.py, self-test, contract (#210, refs #208)"
+2026-12-26,a6,K1-kb-timeline-data-check,check,opus,114384,14,ok,"diff check in fix mode: go, fixed 5 faults (3 edge cases, 1 cosmetic, 1 contract), 2 cosmetic left (#210)"
