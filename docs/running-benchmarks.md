@@ -204,19 +204,23 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - `--qset-full` asks every question. It has its own fingerprint and takes many hours for the large sets. It needs a question set in `--tests`.
 - A selected set that is not installed is named and skipped. If none is left to run, the command ends.
 - A question file that no longer matches its meta file is refused and the command ends before anything runs: import the set again. Re-importing a changed source gives a new fingerprint.
-- One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is never continued, with or without `--no-continue`. Its answer counts only when it is complete and a line break or more text follows it; otherwise the question has no readable answer and is also counted in `<set>_cut`.
-- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare) is too long. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
+- One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is never continued, with or without `--no-continue`. It is never read: the question has no readable answer and is also counted in `<set>_cut`.
+- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens, or below the budget itself when that is smaller. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare; less with a smaller budget) is too long. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
 - A question too long for the context is not sent, is counted in `<set>_too_long` and is not in the score.
 - After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
 - End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 
 How an answer is read:
-- Choice: the last `ANSWER:` line and the non-blank lines directly after it, without the options' own texts. The answer is every upper-case option letter that stands alone in what is left (`A. red, C` is A and C; `B, because it is a loader` is B). Lower-case letters count only when the whole text is letters and separators (`ac`, `a and c`). An upper-case letter that is no option makes the answer unreadable. A one-letter word in upper case on those lines still counts: `I think B` is I and B when the question has an option I, and unreadable when it has none, so such an answer is wrong; so is `B. A loader` (A and B) unless it is the option's full text.
-- Choice, not noticed: an option named only by its text or by a lower-case letter among words, a range and a negation. `B or c` and `B. green, blue` are B, `A-C` is A and C, `not B` is B. A letter in angle or curly quotes or in angle brackets is not read either: `<B>` is unreadable, and `A, <C>` is A.
-- True or false: the first word after `ANSWER:`, in any case, with any punctuation or explanation after it. Anything else, such as `not true` or `yes`, is unreadable.
-- Exact: the normalised text ([Scoring and results](scoring-and-results.md#question-sets)). An expected value of 8 or more hex digits, with or without `0x`, is compared without case and without `0x` on either side.
+- The answer is everything after the last `ANSWER:`, to the end of the reply. Markdown marks, quotes, one closing tag such as `</answer>` or `<br>` and one final full stop are removed first. Full-width letters count as normal ones.
+- All of the answer must have the form below. Anything left over makes it unreadable: it is wrong and counted in `<set>_unparsed`. A partly read answer never scores.
+- Choice: one or more option letters, upper or lower case, joined by `,` `;` `/` `&` `+`, `and`, a space or a line break. A letter may be in brackets, may have `.` `)` or `:` after it, and may be followed by its own option's full text (`A. red, C. blue`). Letters written together (`AC`) count only when they are the whole answer.
+- Choice, unreadable: a reason (`B, because it is a loader`), `or` (`B or c`), a range (`A-C`), a negation (`not B`), an option's text without its letter (`B. green, blue`), part of an option's text, and a letter that is no option.
+- True or false: `true` or `false` alone, in any case. `true (no escaping)`, `not true` and `yes` are unreadable.
+- Exact: the whole answer is the value, compared as normalised text ([Scoring and results](scoring-and-results.md#question-sets)). An expected value of 8 or more hex digits, with or without `0x`, is compared without case and without `0x` on either side.
 
 Limits:
+- A model that adds a reason or a remark after its answer gets no point for that question, even when the letter is right. Compare `<set>_unparsed` before comparing scores.
+- An option whose text is itself a letter is read as that option when punctuation joins them: `B. C` is B when option B is "C", and `B C` is B and C.
 - The questions are public, so a model may have seen them.
 - owaspj shows one servlet without the helper classes and property files it uses. A few cases (such as a hash algorithm read from a property) cannot be decided from the source shown.
 ## Test suites

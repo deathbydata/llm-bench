@@ -8,15 +8,15 @@ One chat request a question: no tools, no system message, MAX_TOKENS for the rep
 budget).  The reply must end with a line "ANSWER: ...".  Scorers (score_item): mcq_single and mcq_multi (the exact letters),
 exact (a normalised string) and bool.
 
-Reading a choice: the last ANSWER line and the non-blank lines directly after it, without the options' own texts; the answer is
-every upper-case option letter that stands alone in what is left (in brackets or followed by . ) : or - too), or the letters, in
-either case, of a text that is only letters and separators ("ac").  A lower-case letter among words is a word ("a loader").  An
-upper-case letter that is no option makes the answer unreadable.  Limit: a capital word of one letter ("I think B", "A loader")
-is read as an option letter.
-Reading a bool: the first word of the answer, true or false in any case; anything else ("not true", "yes") is unreadable.
-Comparing an exact value: normal(); an expected value of 8 or more hex digits is compared without case and without 0x.
-A reply cut at the token cap is not continued (engine/request.py CONTINUE_SKIP): its answer counts only when a line break or
-more text follows it (complete()); otherwise it is unreadable and counted in <set>_cut.
+Reading an answer: the answer is everything after the reply's last "ANSWER:", to the end of the reply, without markdown marks,
+quotes, one closing tag and one full stop at its end.  All of it must have the form its scorer accepts; one word too many makes it
+unreadable, and an unreadable answer is wrong.  A partly read answer never scores.
+- Choice (read_letters): option letters joined by , ; / & + "and" or white space.  A letter may be in brackets, may have . ) or :
+  after it, and may be followed by its own option's full text.  Letters written together ("AC") count when they are the whole answer.
+- Bool (read_bool): true or false in any case, alone.
+- Exact: the whole text is the value, compared by normal().
+A reply cut at the token cap is not continued (engine/request.py CONTINUE_SKIP) and never read: it is unreadable and counted in
+<set>_cut.
 
 The headline <set>_score is the percentage of questions right; for a bool set it is the true-positive rate minus the
 false-positive rate, in points, as the OWASP Benchmark scores (0 when that is below 0).
@@ -28,6 +28,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 
 SETS = {"socmal": "malware analysis reports, multi-answer choice (CyberSOCEval)",
         "soctir": "threat intelligence reports, multi-answer choice (CyberSOCEval)",
@@ -41,12 +42,13 @@ MAX_TOKENS = 1024
 CTX_MARGIN = 64          # tokens kept free besides the prompt and MAX_TOKENS (the chat template's own) when no thinking limit is sent
 MAX_ERRORS = 5           # request errors in a row after which the rest of the set is not sent
 SCORERS = ("mcq_single", "mcq_multi", "exact", "bool")
+_LAST = "End your reply with a last line that holds ANSWER: followed by only "
 INSTRUCTION = {
-    "mcq_single": "Exactly one option is correct. End your reply with one line in this form, with the letter of the correct option:\nANSWER: <letter>",
-    "mcq_multi": "One or more options are correct. End your reply with one line in this form, with the letters of all correct options "
-                 "separated by commas:\nANSWER: <letters>",
-    "exact": "End your reply with one line in this form, with the answer value alone:\nANSWER: <value>",
-    "bool": "End your reply with one line in this form, with true if it does and false if it does not:\nANSWER: <true or false>"}
+    "mcq_single": "Exactly one option is correct. " + _LAST + "the letter of the correct option, and write nothing after it. For example:\nANSWER: B",
+    "mcq_multi": "One or more options are correct. " + _LAST + "the letter or letters of all correct options, separated by commas, and write "
+                 "nothing after them. For example:\nANSWER: B\nor:\nANSWER: A, C",
+    "exact": _LAST + "the answer value, and write nothing after it:\nANSWER: <value>",
+    "bool": _LAST + "true if it does or false if it does not, and write nothing after it:\nANSWER: true\nor:\nANSWER: false"}
 
 
 class QsetError(Exception):
@@ -116,148 +118,132 @@ def label_of(name, q):
 
 # ----------------------------------------------------------------- reading and scoring one answer
 
-_ANSWER = re.compile(r"(?:^[ \t>*_#`-]*(?i:(?:final[ \t]+)?answer)|\bANSWER)[ \t*_`]*:[ \t]*(?:\*\*|__)?[ \t]*(.*)$", re.M)
+# "ANSWER:" in capitals anywhere, or "Answer:" / "Final answer:" in any case at the start of a line
+_ANSWER = re.compile(r"(?:^[ \t>*_#`-]*(?i:(?:final[ \t]+)?answer)|\bANSWER)[ \t*_`]*:", re.M)
 _HEX = re.compile(r"(?:0[xX])?[0-9a-fA-F]{8,}")
-_WRAP = " \t\r\n*_`\"'"
-
-
-def answer_at(reply):
-    """Where the reply's last answer line is: (its text, start of the value, end of the value's line), None without one or
-    with nothing after it.  When nothing follows the colon the value is the next non-empty line."""
-    text = (reply or "").replace("\r\n", "\n")
-    hits = list(_ANSWER.finditer(text))
-    if not hits:
-        return None
-    a, b = hits[-1].span(1)
-    while not text[a:b].strip(_WRAP):
-        if b >= len(text):
-            return None
-        a = b + 1
-        b = text.find("\n", a) if "\n" in text[a:] else len(text)
-    return text, a, b
+_QUOTES = "\"'\u201c\u201d\u2018\u2019"
+_WRAP = " \t\r\n*_`" + _QUOTES
+_MARKS = re.compile(f"[*_`{_QUOTES}]+")
+_END_TAG = re.compile(r"\s*<(?:/(\w+)|br\s*/?)>\s*\Z", re.I)
+_BRACKETS = {"(": ")", "[": "]", "<": ">"}
+_SEP = re.compile(r"\s*[,;/&+]\s*(?:and\s+)?|\s+and\s+|\s+", re.I)
 
 
 def answer_text(reply):
-    """The value on the reply's last answer line (answer_at; a \\boxed{} wrapper removed), or None."""
-    at = answer_at(reply)
-    if at is None:
-        return None
-    v = at[0][at[1]:at[2]].strip()
-    m = re.fullmatch(r"\$*\\boxed\{(.*)\}\$*\.?", v)
-    return (m.group(1) if m else v).strip() or None
+    """Everything after the reply's last ANSWER:, to its end; None without one or with nothing after it."""
+    hits = list(_ANSWER.finditer(reply or ""))
+    return (reply[hits[-1].end():].strip() or None) if hits else None
 
 
-def answer_block(reply):
-    """The value of the last answer line with the non-blank lines directly after it (a choice may name one option a line), or None."""
-    at = answer_at(reply)
-    return re.split(r"\n[ \t]*(?:\n|\Z)", at[0][at[1]:], maxsplit=1)[0] if at else None
+def plain(v):
+    """v in Unicode NFKC form without markdown marks and quotes (one inside a word stays), white space collapsed."""
+    v = unicodedata.normalize("NFKC", v)
+    inside = lambda m: v[m.start() - 1:m.start()].isalnum() and v[m.end():m.end() + 1].isalnum()
+    return " ".join(_MARKS.sub(lambda m: m.group() if inside(m) else "", v).split())
 
 
-_SEP = r"\s,;/&+|"
-# an option letter standing alone: a whole token, in brackets or not, with . ) : or - after it or not; a capital also with one of
-# these and a word joined to it ("C:blue"), so that an option named that way is not missed
-_LETTER = re.compile(rf"(?:^|(?<=[{_SEP}(\[{{]))(?:([A-Za-z])(?=$|[{_SEP})\]}}(\[{{]|[.:=!?\-\u2013\u2014]+(?:$|[{_SEP})\]}}(\[{{]))|([A-Z])(?=[.:=\-\u2013\u2014][^\W_]{{2}}))")
+def without_end_tag(v):
+    """v without one closing tag (or <br>) at its end; v itself when the tag is also opened in it ("<b> A </b>": <b> is no letter)."""
+    m = _END_TAG.search(v)
+    return v if not m or m.group(1) and f"<{m.group(1)}>".lower() in v.lower() else v[:m.start()]
 
 
-def without_options(v, options):
-    """v without the options' own texts (any case, whole words, white space as it comes), then without markdown and quotes.
-    A text made of option letters only ("C", "A and B") is removed only where its own letter stands before it: alone it is an answer."""
-    valid = {o.strip()[:1].upper() for o in options}
-    texts = [(o.strip()[:1], re.sub(r"^\s*\w\s*[.):]?\s*", "", o).strip()) for o in options]
-    for letter, t in sorted(texts, key=lambda x: -len(x[1])):
-        t = t.rstrip(".").strip()
-        if not t:
+def forms(v):
+    """The texts a choice or bool answer may be read as: plain(v), also without its closing tag, each without one final full
+    stop, and each of these without the brackets around it."""
+    out = []
+    for t in (plain(v), without_end_tag(plain(v))):
+        for u in (t, t[:-1].rstrip() if t.endswith(".") else t):
+            out += [u] + ([u[1:-1].strip()] if len(u) > 2 and _BRACKETS.get(u[0]) == u[-1] else [])
+    return list(dict.fromkeys(out))
+
+
+def _items(v, texts):
+    """The option letters of v when all of v is items joined by separators, else None.  texts: {letter: its option's plain text}.
+    An option's own text is tried before the letter alone; no position is tried twice."""
+    pats = []
+    for letter, text in texts.items():
+        a = f"[{letter}{letter.lower()}]"           # not re.I, which also takes a dotless i for I
+        a = rf"(?:\({a}\)|\[{a}\]|<{a}>|{a})"
+        own = r"\s+".join(map(re.escape, text.rstrip(". ").split()))
+        if own:
+            own = rf"(?i:{own})(?:\s*\.+)?"
+            # "B C" is two letters even when option B's text is "C": such a text counts only after "B." "B)" or "B:"
+            after = r"\s*[.):]\s*" + ("" if _items(text.rstrip(". "), dict.fromkeys(texts, "")) else r"|\s+|(?=\()")
+            full = rf"{a}(?:{after})(?:{own}|\({own}\)|\[{own}\])"
+            pats += [(letter, re.compile(p)) for p in (full, rf"\({full}\)", rf"\[{full}\]")]
+    pats += [(x, re.compile(rf"(?:\([{x}{x.lower()}]\)|\[[{x}{x.lower()}]\]|<[{x}{x.lower()}]>|[{x}{x.lower()}])(?:\s*[.):])?")) for x in texts]
+    todo, seen = [(0, frozenset())], set()
+    while todo:
+        at, got = todo.pop()
+        if at in seen:
             continue
-        pat = r"\s+".join(map(re.escape, t.split()))
-        pat = (r"(?<!\w)" if re.match(r"\w", t) else "") + pat + (r"(?!\w)" if re.search(r"\w\Z", t) else "")
-        if only_letters(t, valid):
-            v = re.sub(rf"(?i)(?<!\w)({letter}[)\]*_]*\s*[.:\-\u2013]?[*_]*\s*[(\"']?){pat}", r"\1", v)
-        else:
-            v = re.sub("(?i)" + pat, " ", v)
-    v = re.sub(r"\\boxed\b|(?<=[A-Za-z]{2})\(\w+\)", " ", v)         # "option(s)" holds no letter of its own
-    return re.sub(r"(?<!\w)[\"'`*_$]+|[\"'`*_$]+(?!\w)", " ", v)
-
-
-def only_letters(v, valid):
-    """The letters of a text that is only option letters and separators ("ac", "A,C", "A and C", "AC, D"), or None."""
-    toks = re.sub(rf"(?i)\band\b|[{_SEP}()\[\]{{}}.:\-\u2013]", " ", v).split()
-    ok = toks and all(set(t.upper()) <= valid and len(set(t.upper())) == len(t) and (len(t) == 1 or t.isupper() or len(toks) == 1) for t in toks)
-    return set("".join(toks).upper()) if ok else None
+        seen.add(at)
+        nexts = []
+        for letter, pat in pats:
+            m = pat.match(v, at)
+            if m and m.end() == len(v):
+                return set(got | {letter})
+            sep = m and _SEP.match(v, m.end())
+            if sep:
+                nexts.append((sep.end(), got | {letter}))
+        todo += reversed(nexts)
+    return None
 
 
 def read_letters(v, options):
-    """The set of option letters an answer (answer_block) names, or None: every upper-case letter standing alone once the
-    options' own texts are taken out; lower-case letters count only when the whole answer is letters and separators
-    (only_letters), since among words they are words ("a loader").  A letter that is no option makes the answer unreadable."""
-    valid = {o.strip()[:1].upper() for o in options}
-    v = without_options(v, options)
-    got = only_letters(v, valid) or {m.group() for m in _LETTER.finditer(v) if m.group().isupper()}
-    return got if got and got <= valid else None
-
-
-_BOOL = re.compile(r"[\W_]*(true|false)(?![^\W_])", re.I)
+    """The set of option letters an answer names, or None when any part of it is something else (the module's docstring)."""
+    texts = {o.strip()[:1].upper(): plain(re.sub(r"^\s*\w\s*[.):]?\s*", "", o)) for o in options}
+    for t in forms(v):
+        if re.fullmatch("[A-Za-z]{2,}", t) and set(t.upper()) <= set(texts):        # "AC"; not when it is an option's text ("DAC")
+            return None if t.lower() in (x.rstrip(". ").lower() for x in texts.values()) else set(t.upper())
+        got = _items(t, texts)
+        if got:
+            return got
+    return None
 
 
 def read_bool(v):
-    """True or False when the answer's first word is true or false (any case; punctuation or an explanation may follow), else None."""
-    m = _BOOL.match(v)
-    return m.group(1).lower() == "true" if m else None
+    """True or False when the answer is true or false alone (any case), else None."""
+    return next((t.lower() == "true" for t in forms(v) if t.lower() in ("true", "false")), None)
 
 
 def normal(v, expected):
     """v as the exact scorer compares it; expected decides the rules that depend on the answer's form (docs/scoring-and-results.md):
-    surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and
-    white space is collapsed.  An expected value of 8 or more hex
+    Unicode NFKC; surrounding quotes, asterisks, underscores and backticks, XML tags around the value, a closing tag after it,
+    brackets around a single word and one final full stop do not count, and white space is collapsed.  A closing tag or brackets
+    that the expected value has itself do count.  An expected value of 8 or more hex
     digits, with or without 0x, is compared without case and without 0x on either side.  In an answer that is a
     list or pairs (a comma or a bracket in it) quotes and spaces do not count.  Everything else, case included, must match."""
-    v = re.sub(r"^\s*<(\w+)>(.*)</\1>\s*$", r"\2", v.strip(_WRAP), flags=re.S).strip(_WRAP)
+    v, want = (unicodedata.normalize("NFKC", x).strip(_WRAP) for x in (v, expected))
+    v = re.sub(r"^\s*<(\w+)>(.*)</\1>\s*$", r"\2", v, flags=re.S).strip(_WRAP)
+    if not want.endswith(">"):
+        v = without_end_tag(v).strip(_WRAP)
     v = re.sub(r"\s+", " ", v[:-1] if v.endswith(".") else v).strip(_WRAP)
-    if _HEX.fullmatch(expected.strip()):
+    if want[:1] not in _BRACKETS and re.fullmatch(r"\([^\s,()]+\)|\[[^\s,\[\]]+\]|<[^\s,<>]+>", v):
+        v = v[1:-1].strip(_WRAP)
+    if _HEX.fullmatch(want):
         v = re.sub(r"^0x", "", v.lower())
-    if re.search(r"[,\[(]", expected):
-        v = re.sub(r"[\s\"'`]", "", v)
+    if re.search(r"[,\[(]", want):
+        v = re.sub(rf"[\s`{_QUOTES}]", "", v)
     return v
-
-
-def complete(q, reply):
-    """For a reply cut at the token cap: True when its answer had ended before the cut, that is, a line break or more text
-    follows it.  A choice that ends in a separator or inside an option's text could have named more options."""
-    at = answer_at(reply)
-    if at is None:
-        return False
-    text, a, b = at
-    if q["scorer"] == "bool":
-        m = _BOOL.match(text[a:b])
-        return bool(m) and a + m.end() < len(text)
-    if q["scorer"] == "exact":
-        return b < len(text)
-    block = answer_block(reply)
-    if text[a + len(block):].strip():        # a blank line and more text
-        return True
-    v = without_options(block, q["options"])
-    ends = [m.end() for m in _LETTER.finditer(v)]
-    tail = v[ends[-1]:] if ends and only_letters(v, {o.strip()[:1].upper() for o in q["options"]}) is None else ""
-    if [w for w in re.findall(r"\w+", tail.lower()) if w not in ("and", "or")]:
-        part = " ".join(tail.split()).strip(" .:)(-").lower()
-        return not any(re.sub(r"^\s*\w\s*[.):]?\s*", "", " ".join(o.split())).lower().startswith(part) for o in q["options"])
-    return a + len(block) < len(text) and not re.search(r"(?i)(?:[,;/&+|]|\band|\bor)\s*\Z", v)
 
 
 def score_item(q, reply, cut=False):
     """{given, parsed, ok, jaccard (mcq_multi only), cut} of one reply.  An answer that cannot be read is wrong.  cut: the reply
-    ended at the token cap (finish_reason "length"); unless its answer is complete() it is unreadable and "cut" is set."""
-    kind, v = q["scorer"], answer_text(reply) if not cut or complete(q, reply) else None
+    ended at the token cap (finish_reason "length"); it is never read, and "cut" is set."""
+    kind, v = q["scorer"], None if cut else answer_text(reply)
     given = None
     if v is not None:
         if kind in ("mcq_single", "mcq_multi"):
-            got = read_letters(answer_block(reply), q["options"])
+            got = read_letters(v, q["options"])
             given = sorted(got) if got else None
         elif kind == "bool":
             given = read_bool(v)
-        else:
-            given = v
+        elif normal(v, q["answer"]):
+            given = " ".join(v.split())
     out = {"given": given, "parsed": given is not None, "ok": False}
-    if cut and given is None:
+    if cut:
         out["cut"] = True
     if kind in ("mcq_single", "mcq_multi"):
         want = set(q["answer"])

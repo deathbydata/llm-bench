@@ -311,12 +311,13 @@ def _budget_req(body):
 
 def _budget_fits(ctx, messages, max_tokens, margin):
     """True when a chat request without tools has room in ctx for its prompt (as sent, system prefix included), max_tokens and
-    the thinking limit it will get: _budget_req's own room, so max_tokens is raised by at least min(budget, RBUDGET_ROOM_MIN).
+    min(budget, RBUDGET_ROOM_MIN) tokens to think, with the margin _budget_req keeps.
     A request that gets no thinking limit (or a budget of 0): the prompt, max_tokens and margin fit.  Used by the question sets,
     which leave a question out instead of sending it with no room to think (engine/runner.py run_qset)."""
     body = {"messages": with_prefix(messages), "max_tokens": max_tokens}
     if _rbudget_on("POST", "/v1/chat/completions", body) and state.RBUDGET_ADD > 0:
-        return _budget_req(body)[1] > max_tokens
+        limit = ctx - max_tokens - RBUDGET_MARGIN - min(state.RBUDGET_ADD, RBUDGET_ROOM_MIN)
+        return _rbudget_prompt(body, limit) <= limit
     limit = ctx - max_tokens - margin
     return _rbudget_prompt(body, limit, ask=state.REMOTE is None or _remote_llama()) <= limit
 

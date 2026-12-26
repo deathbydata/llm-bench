@@ -25,16 +25,16 @@ Parallel tool calls (#93): `tmpl_parallel_tools` (every local row; absent on rem
 ## Question sets
 The sets socmal, soctir, dfirmcq, dfirctf, owaspj and seven (see [Running benchmarks](running-benchmarks.md#question-sets)) feed no total score and have no lenient twin. The `.md` report has a "Question sets" table.
 
-The answer is read from the reply's last `ANSWER:` line (the next non-empty line when nothing follows the colon; a `\boxed{}` wrapper is removed); for a choice also from the non-blank lines directly after it. The reading rules per scorer are in [Running benchmarks](running-benchmarks.md#running-them). An answer that is missing or cannot be read counts as wrong and as unparsed.
+The answer is everything after the reply's last `ANSWER:`, to the end of the reply. All of it must have the accepted form, so a partly read answer never scores. The reading rules per scorer are in [Running benchmarks](running-benchmarks.md#running-them). An answer that is missing or cannot be read counts as wrong and as unparsed.
 
 | scorer | sets | right when |
 |---|---|---|
 | single choice | dfirmcq, seven | the letter is exactly the correct one |
 | multiple choice | socmal, soctir | the set of letters is exactly the correct set |
 | exact | dfirctf | the normalised answer equals the normalised expected value |
-| true or false | owaspj | the answer's first word, true or false, matches; anything else is unreadable |
+| true or false | owaspj | the answer is true or false alone and matches; anything else is unreadable |
 
-Normalisation for `exact`: surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and white space is collapsed. When the expected value is 8 or more hex digits, with or without `0x`, case and a leading `0x` on either side do not count. When the expected value is a list or pairs (it has a comma or a bracket), quotes and spaces do not count. Everything else, case included, must match.
+Normalisation for `exact`: Unicode compatibility forms are folded (NFKC). Surrounding quotes, asterisks, underscores and backticks, XML tags around the value, one closing tag after it, brackets around a single word and one final full stop do not count, and white space is collapsed. A closing tag or brackets that the expected value has itself do count. When the expected value is 8 or more hex digits, with or without `0x`, case and a leading `0x` on either side do not count. When the expected value is a list or pairs (it has a comma or a bracket), quotes and spaces do not count. Everything else, case included, must match.
 
 `<set>_score` is the percentage of asked questions that are right. For owaspj it is the true-positive rate minus the false-positive rate, in points, and 0 when that is below 0; an unreadable answer is a miss on a true case and a false alarm on a false case.
 
@@ -45,7 +45,7 @@ Row fields:
 | `<set>_score` | the headline score; absent when nothing was asked, and for owaspj unless both true and false cases were asked |
 | `<set>_n`, `<set>_correct` | questions asked and answered right |
 | `<set>_unparsed` | asked questions with no readable answer |
-| `<set>_cut` | those of them whose reply was cut at the token limit before a complete answer |
+| `<set>_cut` | those of them whose reply was cut at the token limit; such a reply is never read |
 | `<set>_too_long` | questions not sent because the prompt, the reply limit and the smallest thinking limit do not fit the context |
 | `<set>_errors` | failed requests; they are not in `_n` |
 | `<set>_s` | seconds |

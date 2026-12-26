@@ -53,58 +53,62 @@ def _checker():
 def selftest_qset_scoring():
     """Reading an answer line, each scorer, and a set's row fields."""
     fails, chk = _checker()
-    for text, want in (("think\nANSWER: B", "B"), ("**ANSWER: B**", "B**"), ("**Answer:** B", "B"), ("ANSWER: A\nno wait\nFinal answer: C", "C"),
-                       ("ANSWER:\n\n  D", "D"), ("so the ANSWER: B", "B"), ("the answer is B", None), ("", None), (None, None), ("ANSWER:", None), ("ANSWER: \\boxed{A}", "A")):
-        chk("qset.answer_text", Q.answer_text(text) == want, f"{text!r}: {Q.answer_text(text)!r}")
-    for v, want in (("B", "B"), ("b", "B"), ("A, C", "AC"), ("(A) and (C)", "AC"), ("ACD", "ACD"), ('["A","B"]', "AB"), ("B. green", "B"), ("A. red, C. blue", "AC"),
-                    ("B**", "B"), ("Options A and D.", "AD"), ("E", None), ("A, Z", None), ("<letter>", None), ("green", None), ("none of them", None)):
-        got = Q.read_letters(v, MC)
-        chk("qset.read_letters", ("".join(sorted(got)) if got else None) == want, f"{v!r}: {got}")
-    for v, want in (("true", True), ("False.", False), ("**TRUE**", True), ("true (no escaping)", True), ("true, there is no check", True), ("FALSE: it is not", False),
-                    ("not true", None), ("no", None), ("yes", None), ("truely", None), ("maybe", None), ("", None)):
-        chk(f"qset.read_bool.{v}", Q.read_bool(v) is want, f"{v!r}: {Q.read_bool(v)}")
-    s = lambda q, line: Q.score_item(q, "ANSWER: " + line)
-    # each case its own check: (the ANSWER text, the key, right?, the letters read)
-    for i, (line, key, ok, read) in enumerate((
-            ("A. red, C", "A", False, "AC"), ("A: red, C: blue", "A", False, "AC"), ("A - red, C - blue", "A", False, "AC"), ("A\nC", "A", False, "AC"),
-            ("A, B. green", "B", False, "AB"), ("B (green)", "B", True, "B"), ("B green", "B", True, "B"), ("ac", "AC", True, "AC"),
-            ("A (red), C (blue)", "AC", True, "AC"), ("A, C", "AC", True, "AC"), ("AC", "AC", True, "AC"), ("(A) and (C)", "AC", True, "AC"), ("A", "AC", False, "A"),
-            # beyond the list: names in full over two lines, a letter that is no option, a cluster beside a letter, markdown, a drive or an abbreviation is no letter
-            ("A. red\nC. blue\n\nB is wrong", "AC", True, "AC"), ("B, E", "B", False, None), ("AC, D", "D", False, "ACD"), ("**B. GREEN**", "B", True, "B"),
-            ("B, e.g. C:\\x", "B", True, "B"), ("B, the option(s) that fit", "B", True, "B"), ("green", "B", False, None),
-            ("A. red, C:cerise", "A", False, "AC"), ("A=red, C=blue", "AC", True, "AC")), 1):
-        for kind in ("mcq_multi", "mcq_single"):
-            r = s(_q("r", kind, list(key) if kind == "mcq_multi" else key), line)
-            chk(f"qset.letters.{i}.{kind}", len(key) > 1 and kind == "mcq_single" or r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
-    # a lower-case letter in a sentence is a word; lower-case letters are an answer only when nothing else is there
+    for text, want in (("think\nANSWER: B", "B"), ("**ANSWER: B**", "B**"), ("**Answer:** B", "** B"), ("ANSWER: A\nno wait\nFinal answer: C", "C"), ("ANSWER: A\nANSWER: C\nend", "C\nend"),
+                       ("ANSWER:\n\n  D", "D"), ("so the ANSWER: B", "B"), ("the answer is B", None), ("", None), (None, None), ("ANSWER:", None), ("ANSWER: A\nANSWER:", None)):
+        chk(f"qset.answer_text.{text!r}", Q.answer_text(text) == want, f"{text!r}: {Q.answer_text(text)!r}")
+    s = lambda q, line: Q.score_item(q, "Reasons.\nANSWER: " + line)
+    def letters(name, line, want, options=MC):
+        """line is read as exactly the letters of want ("" = unreadable), and scores right for that key and for no other."""
+        for key in ("A", "B", "C", "AC", "BC", "AB", "ACD", "ABCD"):
+            r = s(_q("r", "mcq_multi", list(key), options=options), line)
+            chk(f"qset.{name}.{line!r}.{key}", "".join(r["given"] or []) == want and r["parsed"] is bool(want) and r["ok"] is (key == want), f"against {key}: {r}")
+            r = s(_q("r", "mcq_single", key[0], options=options), line)
+            chk(f"qset.{name}.{line!r}.single.{key[0]}", r["ok"] is (key[0] == want), f"single, against {key[0]}: {r}")
+    for line, want in (("B", "B"), ("b", "B"), ("B.", "B"), ("(B)", "B"), ("<B>", "B"), ("**B**", "B"), ('"B"', "B"), ("\u201cB\u201d", "B"), ("`B`", "B"), ("B. green", "B"), ("B (green)", "B"), ("B) green.", "B"),
+                       ("A, C", "AC"), ("A,C", "AC"), ("AC", "AC"), ("ac", "AC"), ("A and C", "AC"), ("(A) and (C)", "AC"), ("A. red, C. blue", "AC"), ("A; C", "AC"), ("A / C", "AC"), ("<A, C>", "AC"),
+                       ("A\nC", "AC"), ("B</answer>", "B"), ("B<br>", "B"), ("\uff22", "B"),
+                       # beyond the brief's list
+                       ("B: GREEN", "B"), ("B green", "B"), ("**B. green**", "B"), ("B. **green**", "B"), ("(B. green)", "B"), ("A, B, and C", "ABC"), ("A & C", "AC"), ("A + C", "AC"), ("A C", "AC"), ("A, A, C", "AC"),
+                       ('["A", "C"]', "AC"), ("- A", ""), ("**A**, **C**", "AC"), ("A. red\nC. blue\n", "AC"), ("a and c.", "AC"), ("A. red C. blue", "AC"), ("B.</answer>", "B"), ("\n\nB", "B")):
+        letters("letters.read", line, want)
+    for line in ("B, because it is a loader", "B or c", "A-C", "A through D", "not B", "B is wrong", "B. green, blue", "A. red, grey", "A, \u0421", "B\nI am sure.", "B. A loader", "None of the above", "", "E", "A, Z",
+                 # beyond the brief's list
+                 "A or C", "A \u2013 C", "A..C", "A...", "A,", "A and", "A, C and", "green", "blue, A", "B. gre", "B. blue", "Bgreen", "A, not C", "A (not C)", "AC, D", "AE", "A'C", "A_C", "A = red", "~~A~~ C", "A\u0336 C",
+                 "<b> A </b>", "<b>A</b>", "<letter>", "option B", "A (red", "(A, C", "A: red - C: blue", "\u0131", "A\n\nB is wrong", "A?", "!A"):
+        letters("letters.unreadable", line, "")
+    chk("qset.letters.jaccard", s(_q("r", "mcq_multi", ["A", "C"]), "A")["jaccard"] == 0.5 and not s(_q("r", "mcq_multi", ["A", "C"]), "A")["ok"], "one of two letters")
     ten = [f"{x}. option {x * 3}" for x in "ABCDEFGHIJ"]
-    for line, key, options, ok, read in (("B, because it is a loader", "B", MC, True, "B"), ("A and C, as a loader and a dropper", "AC", MC, True, "AC"),
-                                         ("C and D, as a loader and a dropper", "CD", MC, True, "CD"), ("b, because it is a loader", "B", MC, False, None),
-                                         ("a", "A", MC, True, "A"), ("b, c", "BC", MC, True, "BC"), ("a and c", "AC", MC, True, "AC"), ("(a) and (c)", "AC", MC, True, "AC"),
-                                         ("I think B", "B", ten, False, "BI")):       # the last: a known limit, "I" is an option letter there
-        r = s(_q("r", "mcq_multi", list(key), options=options), line)
-        chk(f"qset.letters.case.{line}", r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
-    chk("qset.letters.jaccard", s(_q("r", "mcq_multi", ["A", "C"]), "A")["jaccard"] == 0.5, "one of two letters")
-    single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
-    # a reply cut at the token cap: read only when something follows the complete answer
+    letters("letters.ten", "I think B", "", ten)
+    letters("letters.ten", "\u0131, B", "", ten)
+    own = ["A. eval", "B. C", "C. both A and B", "D. DAC, or \"A\"."]     # options whose text holds option letters
+    for v, want in (("B. C", "B"), ("B C", "BC"), ("B (C)", "BC"), ("C. both A and B", "C"), ("C both A and B, A", "AC"), ("A and B", "AB"), ("C", "C"), ("B. C. both A and B", "BC"), ("both A and B", ""), ('A. eval, B. "C"', "AB")):
+        letters("letters.own", v, want, own)
+    r = s(_q("r", "mcq_multi", ["D"], options=own), 'D. DAC, or "A".')
+    chk("qset.letters.own.quotes", r["ok"], r)
+    chk("qset.letters.own.cluster", Q.read_letters("DAC", ["A. x", "B. DAC", "C. y", "D. z"]) is None and Q.read_letters("B. DAC", ["A. x", "B. DAC", "C. y", "D. z"]) == {"B"}, "an option's text is no row of letters")
+    chk("qset.letters.own.tag", Q.read_letters("B. a <br>", ["A. x", "B. a <br>"]) == {"B"} and Q.read_letters("B. don't", ["A. x", "B. don't"]) == {"B"}, "a tag or an apostrophe of the option's own text")
+    chk("qset.letters.long", Q.read_letters("B. C " * 3000 + "!", own) is None, "a long unreadable answer ends quickly")
     boolq, exq = _q("b", "bool", True), _q("e", "exact", "44")
-    for q, text, given in ((multi, "ANSWER: A,", None), (multi, "ANSWER: A", None), (multi, "ANSWER: A, C", None), (multi, "ANSWER: A,\n", None), (multi, "ANSWER: A and", None),
-                           (multi, "ANSWER: A. red", None), (multi, "ANSWER: A. re", None), (multi, "ANSWER: A\nC", None), (multi, "ANSWER: A, C\n", ["A", "C"]),
-                           (multi, "ANSWER: A, C\n\nThis is", ["A", "C"]), (multi, "ANSWER: A, C since both", ["A", "C"]), (single, "ANSWER: B. green\n", ["B"]), (multi, "I think that", None), (multi, "", None),
-                           (boolq, "ANSWER: true", None), (boolq, "ANSWER: tru", None), (boolq, "ANSWER: true\n", True), (boolq, "ANSWER: true, there is", True),
-                           (exq, "ANSWER: 44", None), (exq, "ANSWER: 44\n", "44"), (exq, "ANSWER:\n44", None)):
+    for v, want in (("true", True), ("False.", False), ("**TRUE**", True), ("`false`", False), ("(true)", True), ("true</answer>", True), ("true (no escaping)", None), ("true, there is no check", None), ("FALSE: it is not", None),
+                    ("true\nfalse", None), ("true or false", None), ("not true", None), ("no", None), ("yes", None), ("truely", None), ("maybe", None), ("", None)):
+        chk(f"qset.bool.{v!r}", s(boolq, v)["given"] is want and s(boolq, v)["ok"] is (want is True), f"{v!r}: {s(boolq, v)}")
+    single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
+    # a reply cut at the token cap is never read
+    for q, text in ((multi, "ANSWER: A, C"), (multi, "ANSWER: A, C\n"), (multi, "ANSWER: A, C\n\nThis is"), (single, "ANSWER: B\n"), (multi, "I think that"), (multi, ""), (boolq, "ANSWER: true\n"), (exq, "ANSWER: 44\n"), (exq, "ANSWER: 44")):
         r = Q.score_item(q, text, cut=True)
-        chk(f"qset.cut.{q['scorer']}.{text!r}", r["given"] == given and r["parsed"] is (given is not None) and r.get("cut", False) is (given is None), r)
+        chk(f"qset.cut.{q['scorer']}.{text!r}", (r["given"], r["parsed"], r["ok"], r.get("cut")) == (None, False, False, True), r)
     chk("qset.cut.stop", "cut" not in Q.score_item(multi, "ANSWER: A,") and "cut" not in Q.score_item(multi, "none"), "a reply that ended by itself is never counted as cut")
-    own = ["A. eval", "B. C", "C. both A and B", "D. A and B"]     # options whose text holds option letters
-    for v, want in (("B. C", "B"), ("C. both A and B", "C"), ("D. A and B", "D"), ("A and B", "AB"), ("C", "C")):
-        chk(f"qset.letters.own.{v}", Q.read_letters(v, own) == set(want), Q.read_letters(v, own))
+    for kind, ex in (("mcq_single", "B"), ("mcq_multi", "A, C"), ("bool", "true"), ("exact", "<value>")):
+        t = Q.build_prompt(_q("p", kind, None))
+        chk(f"qset.instruction.{kind}", "ANSWER: " + ex in t and "nothing after" in t and "only" in t, t)
     chk("qset.single", s(single, "B")["ok"] and not s(single, "A")["ok"] and not s(single, "A, B")["ok"] and s(single, "A, B")["parsed"] and "jaccard" not in s(single, "B"), "exact letter")
-    chk("qset.multi", s(multi, "C, A")["ok"] and s(multi, "A, C")["jaccard"] == 1 and not s(multi, "A")["ok"] and s(multi, "A")["jaccard"] == 0.5
-        and s(multi, "A, B, C")["jaccard"] == 0.6667 and Q.score_item(multi, "no line")["jaccard"] == 0, "exact set, overlap beside it")
+    chk("qset.multi", s(multi, "C, A")["ok"] and s(multi, "A, C")["jaccard"] == 1 and s(multi, "A, B, C")["jaccard"] == 0.6667 and Q.score_item(multi, "no line")["jaccard"] == 0, "exact set, overlap beside it")
+    chk("qset.exact.empty", not s(exq, "**")["parsed"] and not s(exq, "")["parsed"], "marks alone are no value")
     for want, line, ok in (("flag{Ab_1}", "`flag{Ab_1}`", True), ("flag{Ab_1}", "flag{ab_1}", False), ("D37E7895", "0xd37e7895", True), ("44", "<xml>44</xml>", True), ("44", "45", False),
                            ("The cat  sat.", "The cat sat", True), ("[(ann, 10.0.0.1)]", "[('ann','10.0.0.1')]", True), ("MD5,abC", "MD5, abC", True), ("MD5,abC", "MD5, abc", False),
-                           ("0xD37E7895", "d37e7895", True), ("0xD37E7895", "0Xd37e7895", True), ("D37E7895", "d37e7896", False), ("0xD37E", "0xd37e", False), ("D37E789G", "d37e789g", False)):
+                           ("0xD37E7895", "d37e7895", True), ("0xD37E7895", "0Xd37e7895", True), ("D37E7895", "d37e7896", False), ("0xD37E", "0xd37e", False), ("D37E789G", "d37e789g", False),
+                           ("44", "44</answer>", True), ("44", "<44>", True), ("44", "\u201c44\u201d.", True), ("44", "\uff14\uff14", True), ("44", "44\nI am sure.", False), ("44", "44 or 45", False), ("44", "not 44", False),
+                           ("[x]", "x", False), ("[x]", "[x]", True), ("a</b>", "a", False), ("a</b>", "a</b>", True), ("snake_case_x", "snakecasex", False)):
         chk(f"qset.exact.{want}.{line}", s(_q("e", "exact", want), line)["ok"] is ok, f"{want!r} against {line!r}")
     item = lambda ans, ok, parsed=True, st="asked", **k: dict({"id": "i", "topic": "t", "scorer": "bool", "answer": ans, "state": st, "ok": ok, "parsed": parsed}, **k)
     # 4 true: 3 found; 4 false: 1 false alarm, 1 unreadable (wrong as well): TPR 0.75, FPR 0.5
@@ -199,7 +203,7 @@ def selftest_qset_run():
         chk("qset.run.body", len(box["sent"]) == 3 and "tools" not in b and b["max_tokens"] == 1024 and b["temperature"] == 0.3 and b["top_k"] == 40 and b["seed"] == 42
             and len(b["messages"]) == 1 and "response_format" not in b, b)
         text = b["messages"][0]["content"]
-        chk("qset.run.prompt", text.startswith("Invented question q1?\n\nOptions:\nA. red\nB. green") and text.endswith("ANSWER: <letters>"), text)
+        chk("qset.run.prompt", text.startswith("Invented question q1?\n\nOptions:\nA. red\nB. green") and text.endswith("ANSWER: B\nor:\nANSWER: A, C"), text)
         chk("qset.run.tokenize", box["tok"] == 1, f"only the question that may not fit is counted by the server: {box['tok']}")
         lab_of = [e.get("label") for e in box["ev"] if e["ev"] == "request"]
         sc = [e for e in box["ev"] if e["ev"] == "score" and e["label"] != "socmal"]
@@ -242,6 +246,12 @@ def selftest_qset_run():
         state.RBUDGET = 0
         row = go("20260101-000012", ["seven"])
         chk("qset.budget.zero", budget() == [(1024, 0)] * 2 and row["seven_too_long"] == 1, ("a budget of 0 needs no room", budget(), row.get("seven_too_long")))
+        # a budget under 1,024 needs room for itself only
+        sized(full - 1023, full - 100, full - 99)
+        state.RBUDGET = 100
+        row = go("20260101-000014", ["seven"])
+        chk("qset.budget.small", budget() == [(1024, 100)] * 2 and row["seven_too_long"] == 1, (budget(), row.get("seven_too_long")))
+        sized(full - 1023, 8192 - 1024 - 64, 8192 - 1024 - 63)
         state.RBUDGET_GLOBAL = False
         row = go("20260101-000013", ["seven"])
         chk("qset.budget.off", budget() == [(1024, None)] * 2 and row["seven_too_long"] == 1, ("the global budget off: no thinking allowance is granted", budget(), row.get("seven_too_long")))
@@ -257,7 +267,7 @@ def selftest_qset_run():
         state.FORCE_JSON = False
         chk("qset.run.force_json", all("response_format" not in b for b in box["sent"]), "--force-json does not touch the answer line")
 
-        # a reply cut at the token cap is not continued (continuation is on by default) and counted unless its answer is complete
+        # a reply cut at the token cap is not continued (continuation is on by default) and never read
         with _engine.patched(state, CONTINUE=True, CONTINUE_MAX=6):
             cuts = {1: "Reasons.\nANSWER: A, B\n\nBecause", 2: "ANSWER: B,", 3: "ANSWER: D"}
             box["reply"], box["cut"] = (lambda n, body: cuts.get(n, "more")), (1, 2)
@@ -265,7 +275,7 @@ def selftest_qset_run():
         box["reply"], box["cut"] = (lambda n, body: ans.get(n, "ANSWER: A")), ()
         g = lambda k: row.get("socmal_" + k)
         chk("qset.cut.run", len(box["sent"]) == 3 and not row.get("continuations") and not any(len(b["messages"]) > 1 for b in box["sent"]), (len(box["sent"]), row.get("continuations")))
-        chk("qset.cut.row", (g("n"), g("correct"), g("unparsed"), g("cut"), g("score")) == (3, 2, 1, 1, 66.7) and "socmal_cut" in bf.HIST_COLS, row)
+        chk("qset.cut.row", (g("n"), g("correct"), g("unparsed"), g("cut"), g("score")) == (3, 1, 2, 2, 33.3) and "socmal_cut" in bf.HIST_COLS, row)
 
         # a failed request: left out of the score, partial, the module's status is an error; the server's context error is too long
         box["status"] = {1: (400, "bad request"), 2: (400, "the request exceeds the available context size")}
