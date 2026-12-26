@@ -103,7 +103,7 @@ The merger's follow-up commit runs `devtools/docsizes.py --write`, so the size t
 
 The steps behind `AGENTS.md` rules 8.5 and 8.6.
 
-- Merges happen on GitHub. PRs never edit the three shared files (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. The release PR is the one PR that edits `CHANGELOG.md`.
+- Merges happen on GitHub. With two or more units open, PRs never edit the three shared files (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. The only open unit writes its own changelog line and baseline as its last commit (`AGENTS.md` rule 8.6); the merger then skips those steps below and adds only the ledger row. The release PR also edits `CHANGELOG.md`.
 - A PR's description carries its changelog line under "Changelog:" and its cost under "Cost:" (model, tokens and tool calls, from the finish notice).
 - After the check's clear go, the merger:
   1. brings the PR branch up to date with `origin/develop` (allowed only when it merges with no conflict outside the three shared files; any other conflict resolution voids the check);
