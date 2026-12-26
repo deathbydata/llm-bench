@@ -228,7 +228,7 @@ def selftest_submit():
         chk("submit.cutoff.loop", len(r.sent) == 3 and all("cut off at the token limit" in t for t in tool) and names(r.sent[-1]) == ["record_case_facts"]
             and r.row.get("hard_loop_stopped") == 1 and r.row.get("hard_submits") == 1 and r.row.get("hard_submit_invalid") == 2 and r.row.get("hard_invalid") == 0,
             f"looped cut-off submit calls: explained, then ended with the submit-only forced final: {names(r.sent[-1])} {pick(r.row, 'hard', 'loop_stopped', 'submits', 'submit_invalid')}")
-        r = run(d, "scanplus", [loop, L, calls(tc("record_finding", '{"path": "' + "9" * 300), fin="length"), text("x"), text("done")], settings={"cutoff_guard": True})
+        r = run(d, "scanplus", [L, loop, calls(tc("record_finding", '{"path": "' + "9" * 300), fin="length"), text("x")], settings={"cutoff_guard": True})
         chk("submit.cutoff.forced", not of(r, "end_test") and "scanplus_loop_stopped" not in r.row and len(r.sent) == 4, f"a cut-off forced final is no loop turn for the guard: {labels(r)}")
 
         # ---- End test, Hold, Force end

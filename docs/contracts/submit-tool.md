@@ -43,16 +43,30 @@ One place: `suites/submit.py`.
 
 - Submit calls are handled before the normal tool dispatch: not counted as invalid, not passed to `_oos_check`, not in the calls the hard canary check reads, not in `<m>_calls`.
 - **Natural end** (a reply with no tool calls): the answer is the serialised store. The model's text is kept as `<m>_text_final` and is not read as the answer by the strict score.
-- **Natural end with an empty store:** one re-ask offering only the submit tools, under the existing `final_reask` setting (request layer, later unit).
-- **Turn cap:** the forced final request offers only the submit tools (`tool_choice` auto). Its calls are merged; its text is not an answer (request layer, later unit).
+- **Natural end with an empty store:** one re-ask offering only the submit tools, under the existing `final_reask` setting ("Request layer" below).
+- **Turn cap:** the forced final request offers only the submit tools (`tool_choice` auto). Its calls are merged; its text is not an answer ("Request layer" below).
+
+## Request layer
+
+`engine/request.py`, the `_submit_*` functions. They act only while the run flag `SUBMIT` (set by `suite_run_settings` in `engine/cli.py` from the pack) is on and `suites.submit.active()` names the running module.
+
+- **Forced final** (turn cap, or End test, also a late one after a hold): the request offers only `schemas(module)`, `tool_choice` auto. It is still labelled `<module> final` with its `forced_final` event. The recording holds the raw reply, tool calls included. The frozen loop gets a copy without tool calls whose content is `serialise()`, so `<m>_finished` and `<m>_forced_final` are true when something was recorded.
+- **What counts as answered:** a store that is not empty, never the text. A miss whose text does hold a JSON answer has the kind `no_submit`; the other kinds keep their meaning.
+- **Re-ask** (`final_reask` > 0, empty store, forced or natural final): the same body with only the submit tools and `SUBMIT_REASK_PROMPT`; its calls are merged. Labels and events are those of every re-ask. A recovered natural final hands the loop the store; one not recovered hands it the first reply.
+- **An empty natural final** (#157) is re-asked for the strict score too, so its events carry no `lenient_only`.
+- **Not applied to a forced final although it carries tools:** empty-reply retries, the context-full retry, the cut-off guard. In the tool loop these work as before, for submit calls too.
+- **Continuation:** a text cut at the token cap is not continued (it is no answer, and a piece's submit calls would be dropped). A cut-off submit call is malformed.
+- **Malformed submit calls** (arguments that are not valid JSON) count in `<m>_submit_invalid`, not in `<m>_calls` or `<m>_invalid`: the frozen loop answers and counts them itself, `submit_row()` (called by `engine/runner.py`) moves them.
+- **`<m>_text_final`** is the first non-blank text among the final replies (natural, forced, re-asked).
+- **Forks:** a replayed forced final (its `forced_final` event in the parent, read by `scripts/forkplay.py`) is merged again. A fork after a re-ask is refused, as before.
 
 ## Row fields
 
 | Field | Meaning |
 |---|---|
 | `<m>_submits` | calls that changed the store |
-| `<m>_submit_invalid` | submit calls refused (for example an unknown `entry`) |
-| `<m>_text_final` | the model's text at a natural end |
+| `<m>_submit_invalid` | submit calls refused (for example an unknown `entry`, or arguments that are not valid JSON) |
+| `<m>_text_final` | the model's text at the end (natural or forced) |
 | `<m>_answer` | the serialised store |
 | `<m>_finished`, `<m>_forced_final` | keep their meaning |
 
