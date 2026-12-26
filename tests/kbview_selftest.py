@@ -90,6 +90,8 @@ def t_hard():
     check("hard: the same value again is no update", i["c2_ip"]["updates"] == [], i["c2_ip"])
     check("live: status and running test", d["run"]["status"] == "live" and t["status"] == "running" and t["headline"] is None, t["status"])
     check("hard: average wait over the flags", t["avg_wait"] == 2.5, t["avg_wait"])        # F03 1 to 4, F04 2 to 4
+    x = items(Rec(["hard"]).start("hard").turn("hard", "hard turn 1", [facts(c2_ip="192.0.2.1"), facts(c2_ip="192.0.2.44")]).view(), "hard")[1]["c2_ip"]
+    check("hard: corrected on the turn it was recorded is no later update", (x["recorded_turn"], x["updates"], x["verdict"]) == (1, [], "verified"), x)
     r.turn("hard", "hard turn 6", [facts(c2_ip="192.0.2.44", attack_techniques=["T1566"])])
     t, i = items(r.view(), "hard")
     check("hard: a changed value is an update and scores again", i["c2_ip"]["updates"] == [6] and i["c2_ip"]["verdict"] == "verified", i["c2_ip"])

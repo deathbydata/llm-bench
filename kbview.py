@@ -255,7 +255,7 @@ class _Pass:
             if it["recorded_turn"] is None:
                 it["recorded_turn"], it["entry"] = turn, eid
             elif not h or (i in had and not FLAG_FIELD.get(i, (0, None))[1]):       # back after a withdrawal, or changed
-                if turn not in it["updates"]:
+                if turn != it["recorded_turn"] and turn not in it["updates"]:
                     it["updates"].append(turn)
             it["withdrawn_turn"] = None
             if not h:
