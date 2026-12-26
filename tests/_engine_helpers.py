@@ -52,7 +52,7 @@ def _logfix_strip(old, new):
 
 _PF_KEYS = ("presence_penalty", "frequency_penalty")
 _L2_KEYS = ("hard_score_lenient", "hard_attack_hits_lenient", "lenient_v")     # L2: lenient hard fields, absent in an old tree; lenient_v (L3: 1 -> 2) differs from it
-_P1_KEYS = ("tmpl_parallel_tools",)     # P1 (#93): None with a stubbed server start, absent in an old tree
+_P1_KEYS = ("tmpl_parallel_tools", "server_effort_levels")     # P1 (#93) and E1 (#197): None with a stubbed server start, absent in an old tree
 
 def _pf_strip(o):
     """A whole-run script output ("row", "events", "run_start") without the two sampling keys S1 added (presence_penalty,
