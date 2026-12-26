@@ -388,3 +388,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a4,T2-results-lenient-check,check,sonnet,31740,8,ok,"diff check in fix mode: go, fixed 2 test-only nits (#189)"
 2026-12-26,a4,S1-submit-suite-layer,core,opus,174014,48,ok,"submit setting in the suite layer: knowledge-base tools, store, merge rules (#190); 48 calls vs median 37, new file plus fingerprint pinning"
 2026-12-26,a4,S1-submit-suite-layer-check,check,opus,154428,48,ok,"full check in fix mode: go, fixed 4 faults (2 should-fix, 2 nits), 3 left for S2/S4/owner (#190); interrupted by a machine restart and resumed, tool calls approximate"
+2026-12-26,a4,D2-submit-contract,docs,sonnet,71753,15,ok,"contract docs for the submit setting: submit-tool.md and the suites.md exception (#188)"
