@@ -96,7 +96,7 @@ class Up(http.server.BaseHTTPRequestHandler):
             code, out = 200, {"choices": [{"index": 0, "finish_reason": "stop", "message": {"content": "plain", "tool_calls": [{"id": "x", "function": {"name": "a", "arguments": "{}"}}, {"id": "y", "function": {"name": "b", "arguments": "{}"}}]}}],
                               "usage": {"prompt_tokens": 3}}
             if path.endswith("/repeat"):        # an endpoint that repeats the request in its error
-                code, out = 400, {"error": {"message": f"bad request: {self.path} {body.decode()}"}}
+                code, out = 400, {"error": {"message": f"bad request: {self.path} {body.decode()} {dict(self.headers.items())}"}}
             if path.endswith("/refuse"):
                 code, out = 429, {"error": {"message": f"bad key {KEY}"}}
             out = json.dumps(out).encode()
@@ -259,10 +259,10 @@ def t_secret():
         raw = lab.raw()
         found = [s for s in (KEY, COOKIE, QUERY, "cHJveHktc2VjcmV0", "azure-invented-key", "other-invented-key", "in-body") if s.encode() in raw]
         check("secret: none of them is in the log, also not when prompt or endpoint repeats the key", not found and b"bad key [redacted]" in raw and b"the sessionid" in raw, found)
-        lab.ask(f"/v1/repeat?key={QUERY}%2Fx", {"model": "invented", "api_key": "invented-body-key", "messages": []})
+        lab.ask(f"/v1/repeat?key={QUERY}%2Fx", {"model": "invented", "api_key": "invented-body-key", "messages": []}, headers=h)
         e, raw = lab.events("response", 4)[-1], lab.raw()
-        found = [s for s in (QUERY, "invented-body-key") if s.encode() in raw]
-        check("secret: a query value or an api_key field that the endpoint repeats is not in the log", not found and "bad request: /v1/repeat?[redacted]" in e.get("error", ""), (found, e.get("error")))
+        found = [s for s in (KEY, COOKIE, QUERY, "cHJveHktc2VjcmV0", "azure-invented-key", "other-invented-key", "invented-body-key") if s.encode() in raw]
+        check("secret: no key header, cookie, query value or api_key field that the endpoint repeats is in the log", not found and "bad request: /v1/repeat?[redacted]" in e.get("error", ""), (found, e.get("error")))
 
 
 def t_log():
