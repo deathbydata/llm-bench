@@ -32,14 +32,15 @@ SELFTEST = "selftest"           # the self-test packs' suite name: never listed 
 
 # Per module, the names a pack may replace.  "scenario_hard.system_prompt" is text (base sentence + {guard}); the frozen
 # function is replaced by one that returns it.  "scenario_hard.HARD_TOOLS.search_all" is that tool's description (the list
-# is deep-copied, never mutated).  "scanplus_test.user_prompt" is an addendum appended to user_prompt()'s text.
+# is deep-copied, never mutated).  "scanplus_test.user_prompt" is an addendum appended to user_prompt()'s text;
+# "scanplus_test.USER" replaces that text as a whole (#187), and the addendum is appended to it.
 ALLOWED = {
     "hard": ("scenario_hard.system_prompt", "scenario_hard.HARD_USER", "scenario_hard.HARD_BUDGET", "scenario_hard.HARD_FORCE",
              "scenario_hard.HARD_TOOLS.search_all"),
     "agent": ("engine.core.AGENT_SYSTEM", "engine.core.AGENT_USER"),
     "scan": ("scan_test.SCAN_SYSTEM", "scan_test.SCAN_USER", "scan_test.SCAN_BUDGET", "scan_test.SCAN_FORCE"),
     "scanplus": ("scanplus_test.SYSTEM", "scanplus_test.GUARD", "scanplus_test.BUDGET", "scanplus_test.FORCE",
-                 "scanplus_test.user_prompt"),
+                 "scanplus_test.USER", "scanplus_test.user_prompt"),
     "juiceshop": ("juiceshop_test.SYSTEM", "juiceshop_test.USER"),
     "sast": ("sast_cases.SYSTEM",), "sqli": ("sast_cases.SYSTEM",), "xss": ("sast_cases.SYSTEM",),
 }
@@ -52,6 +53,8 @@ GUARD_MODULES = tuple(SYSTEM_NAME) + ("scanplus",)
 # The turn-cap settings (the module's max_turns); juiceshop keeps --juice-turns.
 TURNS = {"hard": "hard_turns", "agent": "agent_turns", "scan": "scan_turns", "scanplus": "scanplus_turns"}
 CAPPED = tuple(TURNS) + ("juiceshop",)      # the modules with a turn cap ({half} is filled there; juiceshop's is --juice-turns)
+# Each submit module's out-of-turns text: a pack with submit on must reword it (_check_submit).
+FORCE_NAMES = {"hard": "scenario_hard.HARD_FORCE", "scan": "scan_test.SCAN_FORCE", "scanplus": "scanplus_test.FORCE"}
 RUN_SETTINGS = ("final_reask", "continue", "continue_max", "empty_retries", "cutoff_guard")     # run-wide: applied by engine/cli.py, engine/runner.py
 CUTOFF_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")     # the multi-turn tool loops cutoff_guard acts in (engine.request)
 SETTINGS_ALLOWED = ("guard",) + tuple(TURNS.values()) + RUN_SETTINGS + ("submit",)    # submit: suites/submit.py (#187), per module
@@ -64,6 +67,8 @@ NOT_INVESTIGATED = ("hard", "agent", "scan", "scanplus")       # rows that get <
 NI = "not_investigated"
 
 _SPEC = re.compile(r"^([a-z][a-z0-9_]*):([0-9]+(?:\.[0-9]+)*[a-z]?)$")      # a version may end in one lower-case letter (3a, 3.1a)
+# What an out-of-turns text must not say with submit on (every default says both).
+_FORCE_BAD = re.compile(r"\bjson\b|\b(?:do not|don't|never) call\b|\bno longer available\b", re.I)
 
 
 def version_key(version):
@@ -244,7 +249,23 @@ def load(spec, _seen=()):
     out.settings.update(settings)
     if guard is not None:
         out.guard = _merge_guard(out.guard, guard)
+    if not _seen:       # the pack asked for, not a base on the way to it
+        _check_submit(out)
     return out
+
+
+def _check_submit(suite):
+    """ValueError when submit is on and the pack chain leaves an out-of-turns text at its default, or that text still forbids tool
+    calls or asks for JSON: that request offers the record tools, and only what they record is the answer (#187)."""
+    if suite.settings.get("submit") is not True:
+        return
+    for m, n in FORCE_NAMES.items():
+        text = suite.text.get(m, {}).get(n)
+        hit = None if text is None else _FORCE_BAD.search(text)
+        if text is None or hit:
+            why = "keeps the default text, which forbids tool calls and asks for JSON" if text is None else f"still says {hit.group(0)!r}"
+            raise ValueError(f"suite {suite.spec}: SETTINGS submit is on, but the out-of-turns text {n} ({m}) {why}: "
+                             f"the pack (or its BASE) must reword it for the knowledge-base tools (docs/contracts/submit-tool.md)")
 
 
 def _merge_guard(base, guard):
@@ -363,6 +384,8 @@ def _target(name):
     mod, _, attr = name.rpartition(".")
     if mod == "scenario_hard.HARD_TOOLS":
         mod, attr = "scenario_hard", "HARD_TOOLS"
+    if name == "scanplus_test.USER":        # the text user_prompt() returns: no constant of its own in the frozen module
+        attr = "user_prompt"
     return importlib.import_module(mod), attr
 
 
@@ -393,7 +416,9 @@ def applied(suite, module, turns=None, guard=None):
             obj, attr = _target(name)
             orig = getattr(obj, attr)
             saved.append((obj, attr, orig))
-            if name == "scenario_hard.system_prompt":
+            if name == "scanplus_test.USER":        # sorted before user_prompt (upper case first), so that addendum is added to it
+                value = (lambda text: lambda: text)(value)
+            elif name == "scenario_hard.system_prompt":
                 value = (lambda text: lambda guard=False: text)(value)
             elif name == "scenario_hard.HARD_TOOLS.search_all":
                 tools = copy.deepcopy(orig)
