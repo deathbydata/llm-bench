@@ -443,35 +443,11 @@ def _watch(module, orig, ap):
             return m
         return msg_of
     if ap.submit:
-        return _submit_score(module, orig, ap)
+        return submit._submit_score(module, orig, ap)
     def score(final_text, *a, **k):
         if final_text:
             ap.answers.append(final_text)
         return orig(final_text, *a, **k)
-    return score
-
-
-def _submit_score(module, orig, ap):
-    """The scorer with the submit setting on: it reads the store (submit.serialise), never the model's text.  hard: the first
-    call per store is the module's own score (later ones, e.g. the recorder's score("", []), pass through), and the submit calls
-    are dropped from the calls the canary check reads.  scan, scanplus: the store is the tools object's.  scanplus keeps
-    "finished" = the model gave a final text, as without the setting."""
-    def score(final_text, tools, *a, **k):
-        if module == "hard":
-            kb = submit.current()
-            if kb is None or getattr(kb, "scored", False):
-                return orig(final_text, tools, *a, **k)
-            kb.scored = True
-            tools = [c for c in tools or [] if c.get("name") not in submit.NAMES["hard"]]
-        else:
-            kb = getattr(tools, "kb", None)
-        text = submit.serialise(module, kb)
-        if text:
-            ap.answers.append(text)
-        res = orig(text, tools, *a, **k)
-        if module == "scanplus" and isinstance(res, dict):
-            res["finished"] = bool(final_text)
-        return res
     return score
 
 
