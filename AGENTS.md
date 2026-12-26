@@ -56,11 +56,11 @@ Read these by line range only. Find the range with `grep -n`.
 | `scripts/tune.py`, `scripts/forkplay.py` | 460 / 500 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 800 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
-| `tests/engine_suites.py` | 1,020 |
+| `tests/engine_suites.py` | 1,100 |
 | `tests/engine_final_reask.py` | 610 |
 | `lenient.py` | 880 |
 | `tests/engine_lenient.py` | 690 |
-| `suites/__init__.py` | 500 |
+| `suites/__init__.py` | 480 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 

@@ -633,7 +633,7 @@
     "runs": 1
    },
    "engine_suites.py:selftest_suites_submit": {
-    "checks": 31,
+    "checks": 42,
     "failed": 0,
     "runs": 1
    },
@@ -679,7 +679,7 @@
    110,
    157
   ],
-  "total_checks": 7274,
+  "total_checks": 7285,
   "total_failed": 0
  },
  "--selftest-hard": {
