@@ -13,7 +13,7 @@ About 57,500 lines in 120 tracked `.py`, `.js`, `.css` and `.html` files, measur
 
 | File | Lines | What is in it |
 |---|---|---|
-| `dashboard.py` | 8,090 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
+| `dashboard.py` | 8,110 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
 | `bench_fit.py` | 120 | entry script only; the code is in `engine/` |
 | `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,640 / 760 / 890 / 700 / 290 / 270 / 290 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
 | `tests/*.py` | about 12,030 | 24 self-test files, one per engine area |

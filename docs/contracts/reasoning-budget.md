@@ -29,15 +29,15 @@ Two new keys in `settings.json` (written only by the dashboard, read by the harn
   - if room >= 1024: thinking limit = min(effective budget, room), and `max_tokens` sent = the test's value + that limit;
   - if room < 1024 (context nearly full): thinking limit = min(effective budget, 1024) and `max_tokens` is the test's own value, which is what every run did before this contract;
   - the effective budget is the global value, or a pinned entry's own; -1 (no limit) counts as 8192 here; 0 means thinking off: nothing is added and the limit sent is 0.
-  - Not for `gen` and `prefill` (speed tests that generate a fixed number of tokens), remote endpoints, tune runs or the replayed requests of a fork.
+  - Not for `gen` and `prefill` (speed tests that generate a fixed number of tokens), hosted endpoints, tune runs or the replayed requests of a fork.
   - Request layer only: no test fingerprint changes. The request event records `max_tokens_sent` and `reasoning_budget_sent`; `max_tokens` stays the test's own.
 - **An entry whose own budget is 0** (thinking switched off, e.g. `qwen36-nothink`) is treated as pinned: the global never switches its thinking on.
 - **Not a configuration change** (the user's choice: "its a global system parameter - so config matching shouldnt be affected"). `config_fp` is computed from the entry's own args exactly as before and ignores the global budget, so runs at 1024 and at 8192 share a configuration and a column. The row fields below tell them apart. Consequence: `--rerun never` treats a 1024 row as already run.
 - **Global off:** a run is identical to before this contract: launch args, requests, row apart from the two new fields, events, fingerprints.
-- **Remote endpoints:** no effect.
+- **Remote endpoints:** no effect on a hosted one. An entry with `"server": "llama"` (#199) gets the per-request limit and the raised `max_tokens` as a local model; nothing is launched, and its `args` are ignored.
 - **`tune.py`:** its `reasoning` search sets the budget itself; the global never overrides a tune run and nothing is added to its `max_tokens`.
 - **Forks:** a fork runs with its parent's recorded effective budget and source (`run_start.settings`); a parent recorded before this contract runs with its entry's own value and nothing added to `max_tokens`. The parent's recorded values are used whatever the entry's pin is today.
-- **Row and recording:** row fields `reasoning_budget` (the effective int; absent for a remote endpoint) and `reasoning_budget_source` (`"global"` or `"entry"`; a pinned entry is `"entry"`), also in history.csv; `run_start.settings` carries both; `run_start.server_args` is what was launched.
+- **Row and recording:** row fields `reasoning_budget` (the effective int; absent for a hosted endpoint) and `reasoning_budget_source` (`"global"` or `"entry"`; a pinned entry is `"entry"`), also in history.csv; `run_start.settings` carries both; `run_start.server_args` is what was launched.
 - **Per-run flag** `--reasoning-budget-run`: not built in the first version.
 
 ## Dashboard side

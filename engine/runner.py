@@ -299,7 +299,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     state.RBUDGET_ADD = budget_add(cfg, mcfg)       # the per-request thinking limit's budget (_budget_body); None = no per-request field
     state.RBUDGET_CTX = ctx if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 else None
     state.RBUDGET_RUN = {"reasoning_budget_global": bool(state.RBUDGET_GLOBAL) and not state.TUNE_RUN, "reasoning_budget": rb, "reasoning_budget_source": rsrc}
-    if not remote:  # the thinking budget launched and where it came from ("global" or "entry")
+    if not remote or mcfg.get("server"):  # the thinking budget launched ("server": "llama": sent per request) and where it came from ("global" or "entry")
         row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})

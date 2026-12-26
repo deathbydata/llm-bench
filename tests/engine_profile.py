@@ -995,7 +995,7 @@ def selftest_remote_run():
     fails = []
     for fn in (selftest_remote_run_consent, selftest_remote_run_entry, selftest_remote_run_localfp,
                selftest_remote_run_fingerprint, selftest_remote_run_flow, selftest_remote_run_llama_entry, selftest_remote_run_llama,
-               selftest_remote_run_llama_fork):
+               selftest_remote_run_llama_fork, selftest_remote_run_llama_budget, selftest_remote_run_llama_budget_added):
         fails.extend(fn())
     return fails
 
@@ -1269,16 +1269,16 @@ def selftest_remote_run_llama():
             chk("profile.llama.history", code is None and h.get("remote_server") == "llama" and h.get("remote") == "True" and h.get("api_model") == "m-run"
                 and [h.get(k) for k in _LL_FIELDS] == ["8192", "Test-Q4.gguf", "b9999-abc", "4", "True"], f"history.csv: {code!r} {[(k, h.get(k)) for k in _LL_FIELDS]}")
             chk("profile.llama.speed", h.get("gen_tps") == "77.7" and h.get("speed_estimated") == "False", f"real tok/s, not estimated: {h.get('gen_tps')} {h.get('speed_estimated')}")
-            blank = ("load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib", "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb",
-                     "reasoning_budget")
+            blank = ("load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib", "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb")
             chk("profile.llama.hardware", h and not fx["hw"] and not any(h.get(k) for k in blank), f"no server start, hardware fields blank: {fx['hw']}")
             chk("profile.llama.argsnote", text.count("args") == 1 and "ignored" in text, f"one notice that args are ignored: {text[:400]!r}")
             chk("profile.llama.props", seen and seen[0][:2] == ("GET", "/props") and hdrs[0].get("authorization") == "Bearer " + key
                 and [p for _m, p, _b in seen].count("/props") == 1 and all(p == "/v1/chat/completions" for _m, p, _b in seen[1:]),
                 f"/props once, first, with the key: {[(m, p) for m, p, _b in seen]}")
+            chk("profile.llama.budget.history", h.get("reasoning_budget") == "8192" and h.get("reasoning_budget_source") == "global", f"history.csv: the default budget: {h.get('reasoning_budget')!r}")
             b = json.loads(seen[-1][2] or b"{}")
             chk("profile.llama.body", b.get("top_k") == 20 and b.get("min_p") == 0.05 and b.get("repeat_penalty") == 1.1 and "cache_prompt" in b
-                and "reasoning_budget_tokens" not in b, f"the entry's profile is sent, no thinking-budget field: {sorted(b)}")
+                and "reasoning_budget_tokens" not in b, f"the entry's profile is sent, no thinking-budget field (gen): {sorted(b)}")
             # prefill: sized with the server's /tokenize, timed by its timings
             row, ev = one("pre", ["prefill"])
             pf = (row.get("prefill") or [{}])[0]
@@ -1684,6 +1684,105 @@ def selftest_reasoning_forcejson():
 _EF_CAPS = {"supports_parallel_tool_calls": True, "supports_reasoning_effort": True, "reasoning_effort_levels": ["low", "high", "xhigh"],
             "reasoning_effort_rejected": ["medium", "off"]}
 _EF_LOW, _EF_OFF = {"reasoning_effort": "low"}, {"enable_thinking": False}
+
+
+def selftest_remote_run_llama_budget():
+    """The global thinking budget with "server": "llama" (#199): body, row, run_start and events as a local run; off, a pin,
+    drop_fields and a hosted entry send nothing; config_fp ignores it; a fork carries it."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key, two = _RUN_KEY, ("reasoning_budget", "reasoning_budget_source")
+    try:
+        with remote_run_fixture() as fx:
+            d, seen = fx["d"], fx["seen"]
+            _l, lm, rm, cfg, cfgp, common = _remote_world(d, fx["port"], fx["env"])
+            ll = cfg["models"]["ll"] = _ll_entry(rm)
+            with open(cfgp, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+            fx["route"][:] = [_ll_route()]
+            state.RECORD = True
+            os.makedirs(os.path.join(bf.RESULTS, "forks"), exist_ok=True)
+            chats = lambda: [json.loads(b) for _m, p, b in seen if p.endswith("/chat/completions")]
+            def one(tag, ent, on=True, test="tools", name="ll"):
+                del seen[:]
+                state.RBUDGET_GLOBAL, state.RBUDGET, state.RBUDGET_FORK = on, 2048, None
+                with contextlib.redirect_stdout(io.StringIO()):
+                    row = bf.run_one(cfg, name, ent, 8192, tag, [test], 1)
+                with open(os.path.join(bf.RESULTS, "live", f"{tag}_{name}_8192.jsonl"), encoding="utf-8") as f:
+                    evs = [json.loads(l) for l in f]
+                return row, evs, chats()
+            limits = lambda bs, k="max_completion_tokens": [(b.get("reasoning_budget_tokens"), b.get(k)) for b in bs]
+            with _engine.patched(bf, port_in_use=lambda: False, start_server=lambda *a: (types.SimpleNamespace(poll=lambda: None), None),
+                                 wait_ready=lambda *a: (1.0, None), stop_server=lambda *a: None, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0,
+                                 total_ram_gb=lambda: 32.0):
+                lrow, levs, lsent = one("bloc", lm, name="loc")
+            row, evs, sent = one("bon", ll)
+            off_row, off_evs, off = one("boff", ll, on=False)
+            own = [b["max_completion_tokens"] for b in off]
+            chk("profile.llama.budget.sent", sent and limits(sent) == [(2048, n + 2048) for n in own] == limits(lsent, "max_tokens"),
+                f"the limit and the padded max_tokens, as a local run: {limits(sent)[:2]} local {limits(lsent, 'max_tokens')[:2]} own {own[:2]}")
+            start = lambda es: {k: es[0]["settings"].get(k) for k in ("reasoning_budget_global",) + two}
+            reqs = lambda es: [(e["max_tokens"], e.get("max_tokens_sent"), e.get("reasoning_budget_sent")) for e in es if e["ev"] == "request"]
+            chk("profile.llama.budget.record", [row.get(k) for k in two] == [2048, "global"] == [lrow.get(k) for k in two] and start(evs) == start(levs)
+                and reqs(evs) == reqs(levs) == [(n, n + 2048, 2048) for n in own], f"row, run_start and request events as a local run: {[row.get(k) for k in two]} {start(evs)} {reqs(evs)[:2]}")
+            chk("profile.llama.budget.off", off and not any("reasoning_budget_tokens" in b for b in off) and off_row.get("reasoning_budget", 0) is None
+                and off_row.get("reasoning_budget_source") == "entry", f"global off: nothing sent or padded: {limits(off)[:2]} {[off_row.get(k) for k in two]}")
+            chk("profile.llama.budget.fp", row["config_fp"] == off_row["config_fp"] and row["module_fps"] == off_row["module_fps"], "the budget is in no fingerprint, as for a local model")
+            for tag, ent in (("bpin", dict(ll, reasoning_budget_pin=True)), ("bdrop", dict(ll, drop_fields=["seed", "reasoning_budget_tokens"])), ("bhost", {k: v for k, v in ll.items() if k != "server"})):
+                r, es, got = one(tag, ent)
+                chk(f"profile.llama.budget.{tag}", limits(got) == [(None, n) for n in own] and not r.get("reasoning_budget") and not any("reasoning_budget_sent" in e for e in es)
+                    and (tag != "bhost" or not any(k in r for k in two)), f"nothing sent or padded: {limits(got)[:2]} {[r.get(k) for k in two]}")
+            _r, _e, got = one("bgen", ll, test="gen")
+            chk("profile.llama.budget.gen", got and not any("reasoning_budget_tokens" in b for b in got), f"gen is a speed test: no limit: {limits(got)}")
+            # a fork: the parent's budget; a parent recorded before #199 (global on, no budget): nothing
+            rid = [e["id"] for e in evs if e["ev"] == "request"][4]
+            old = os.path.join(bf.RESULTS, "live", "bold_ll_8192.jsonl")
+            with open(old, "w", encoding="utf-8") as f:
+                for e in evs:
+                    e = {k: v for k, v in e.items() if k not in ("max_tokens_sent", "reasoning_budget_sent")}
+                    if e["ev"] == "run_start":
+                        e["settings"] = dict(e["settings"], reasoning_budget=None, reasoning_budget_source="entry")
+                    f.write(json.dumps(e) + "\n")
+            sysf = os.path.join(bf.RESULTS, "forks", "s.txt")
+            with open(sysf, "w", encoding="utf-8") as f:
+                f.write("EDITED")
+            for parent, want in (("bon_ll_8192", (2048, own[4] + 2048)), ("bold_ll_8192", (None, own[4]))):
+                del seen[:]
+                code, text = _run_main(["--config", cfgp, "--models", "ll", "--viz", "off", "--no-keys", "--fork-from", parent, "--fork-rid", str(rid), "--fork-system-file", sysf])
+                chk("profile.llama.budget.fork", code is None and limits(chats()) == [want], f"a fork of {parent}: {code!r} {limits(chats())}, want {want} {text[-200:]!r}")
+    except Exception as e:
+        _caught(fails, key, e, "run flow raised")
+    return _scrubbed(fails, key)
+
+
+def selftest_remote_run_llama_budget_added():
+    """#199: the hard test's requests to a "server": "llama" entry carry the limit, also the ones the harness adds (empty retry,
+    forced final, re-ask, continuation), with the same bodies as a local run; a hosted entry's carry none."""
+    from engine_submit import calls, labels, run, tc, text
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    d = tempfile.mkdtemp(prefix="llbudget-selftest-")
+    try:
+        os.makedirs(os.path.join(d, "live"), exist_ok=True)
+        look = lambda: calls(tc("list_hosts", {}))
+        target = {"endpoint": "http://192.0.2.10:8080/v1", "api_model": "m", "api_key_env": None, "max_tokens_field": "max_tokens", "drop_fields": ()}
+        cases = (("final", [text(""), look(), look(), text("no answer"), text("{}")], dict(EMPTY_RETRIES=1, TEMPERATURE=1.0), ["empty retry 1", "hard final", "hard final re-ask 1"]),
+                 ("continue", [text('{"a": ', fin="length"), text("1}")], {}, ["continu"]))
+        for tag, script, kw, want in cases:
+            go = lambda remote: run(d, "hard", script, on=False, RBUDGET_ADD=8192, RBUDGET_CTX=65536, REMOTE=remote, **kw)
+            loc, llama, hosted = go(None), go(dict(target, server="llama")), go(dict(target, server=None))
+            chk(f"profile.llama.budget.added.{tag}", len(llama.sent) == len(script) and llama.sent == loc.sent and all(any(w in l for l in labels(llama)) for w in want)
+                and all(b.get("reasoning_budget_tokens") == 8192 for b in llama.sent) and llama.sent[0]["max_tokens"] == 3000 + 8192,
+                f"every request, as a local run: {[(b.get('reasoning_budget_tokens'), b['max_tokens']) for b in llama.sent]} {labels(llama)} {llama.errs}")
+            chk(f"profile.llama.budget.added.{tag}.hosted", len(hosted.sent) == len(script) and hosted.sent[0]["max_tokens"] == 3000 and not any("reasoning_budget_tokens" in b for b in hosted.sent),
+                f"hosted: none: {[(b.get('reasoning_budget_tokens'), b['max_tokens']) for b in hosted.sent]}")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
 
 
 def selftest_effort():
