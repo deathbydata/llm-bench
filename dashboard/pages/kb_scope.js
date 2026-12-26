@@ -20,7 +20,7 @@
   function meta(t, it, s) {
     if (s.st === 'off') return '';
     if (s.st === 'missed') return s.seen ? 'never ' + (isOld(t) ? 'answered' : 'recorded') : 'missed';
-    if (s.st === 'withdrawn') return 'withdrawn at ' + it.withdrawn_turn;
+    if (s.st === 'withdrawn') return 'withdrawn' + (it.withdrawn_turn ? ' at ' + it.withdrawn_turn : '');
     if (s.st === 'wrong') return 'not confirmed';
     if (s.rec) return s.seen ? it.seen_turn + ' → ' + it.recorded_turn : 'turn ' + it.recorded_turn;
     if (s.waiting > 0) return 'waiting ' + s.waiting;
@@ -172,7 +172,7 @@
       const it = t.items.find((x) => x.id === id); if (!it) return h('div', { class: 'kbs-cell kbs-mono' }, name + '  not in this run');
       const s = c.state(t, it), word = s.st === 'rec' && isOld(t) ? 'in the final answer' : WORD(s.st);
       return h('div', { class: 'kbs-cell' + (BAD.includes(s.st) ? ' kbs-bad' : '') }, h('span', { class: 'kbs-mono' }, name), B.kb.lamp(s.st, s.prov, title(t, it, s)), h('span', {}, word + (s.prov ? ', provisional' : '')),
-        h('span', { class: 'kbs-mono' }, [s.seen ? 'seen ' + it.seen_turn : '', s.rec ? (isOld(t) ? 'answered ' : 'recorded ') + it.recorded_turn : '', s.withdrawn ? 'withdrawn ' + it.withdrawn_turn : ''].filter(Boolean).join(', ')));
+        h('span', { class: 'kbs-mono' }, [s.seen ? 'seen ' + it.seen_turn : '', s.rec ? (isOld(t) ? 'answered ' : 'recorded ') + it.recorded_turn : '', s.withdrawn ? 'withdrawn' + (it.withdrawn_turn ? ' ' + it.withdrawn_turn : '') : ''].filter(Boolean).join(', ')));
     };
     return h('section', { class: 'panel', 'aria-label': 'Items' }, h('div', { class: 'kbs-head' }, h('span', { class: 'label' }, 'Items, ' + ta.id)),
       ids.map((id) => h('div', { class: 'kbs-row' }, h('div', { class: 'kbs-line' }, h('span', { class: 'kbs-id' }, id), h('span', { class: 'kbs-cname' }, (ta.items.find((x) => x.id === id) || tb.items.find((x) => x.id === id)).label)), cell(a, ta, id, 'A'), cell(b, tb, id, 'B'))));

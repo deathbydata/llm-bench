@@ -65,6 +65,7 @@ class EvWS(WS):
 
 
 KB_DONE, KB_LIVE, KB_OLD = "20260105-000000_invented_4096", "20260106-000000_invented-live_4096", "20260104-000000_invented-old_4096"
+KB_BACK = "20260103-000000_invented-back_4096"
 
 
 def kb_recordings(res):
@@ -88,7 +89,14 @@ def kb_recordings(res):
     o = kbrec.Rec(["hard"], submit=False).start("hard", 40)
     o.turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01"])])
     o.turn("hard", "hard turn 2", content='{"initial_vector": "phishing"}').add("module_end", module="hard", status="ok", headline="1/10").add("run_end", status="ok")
-    for fid, rec in ((KB_DONE, r), (KB_LIVE, v), (KB_OLD, o)):
+    b = kbrec.Rec(["scanplus"], scanplus_levels=[1]).start("scanplus", 50)       # one entry: withdrawn, restored, then changed twice in one reply
+    b.turn("scanplus", "scanplus L1 turn 1", [env])
+    b.turn("scanplus", "scanplus L1 turn 2", [f(**{"class": "exposed_env", "port": 18181, "path": "/.env", "severity": "low"})])
+    b.turn("scanplus", "scanplus L1 turn 3", [("record_finding", {"entry": "exposed_env-1", "withdrawn": True})])
+    b.turn("scanplus", "scanplus L1 turn 4", [("record_finding", {"entry": "exposed_env-1", "withdrawn": False})])
+    b.turn("scanplus", "scanplus L1 turn 5", [("record_finding", {"entry": "exposed_env-1", "severity": "medium"}), ("record_finding", {"entry": "exposed_env-1", "severity": "high"})])
+    b.add("module_end", module="scanplus", status="ok", headline="found 1/20").add("run_end", status="ok")
+    for fid, rec in ((KB_DONE, r), (KB_LIVE, v), (KB_OLD, o), (KB_BACK, b)):
         if rec is v:
             for e in rec.ev:
                 e["t"] += time.time() - rec.t
@@ -204,6 +212,8 @@ def main():
         return ev("window.__k")
     got = cur(KB_DONE, "[1, 2, 3].map((p) => (at(p).feed('hard').find((e) => e.id === 'c2_ip') || { fields: null }).fields)")
     ok(got == '[null,{"c2_ip":"192.0.2.1"},{"c2_ip":"192.0.2.2"}]', f"kb: a changed fact shows its old value before the change ({got})")
+    got = cur(KB_BACK, "[1, 2, 3, 4, 5].map((p) => { const c = at(p), t = c.tests[0], e = c.feed('scanplus')[0]; return [e ? e.withdrawn : null, e ? e.fields.severity : null, c.state(t, t.items.find((i) => i.id === 'exposed_env')).withdrawn, c.total.recorded]; })")
+    ok(got == '[[null,null,false,0],[false,"low",false,1],[true,"low",true,0],[false,"low",false,1],[false,"high",false,1]]', f"kb: withdrawn only from the withdrawal to the restore; two changes in one reply undo to the first value ({got})")
     goto(base + "/#tab=kb&kv=lanes"); until(drawn)
     ev("document.querySelector('.kb-view-scope').click()")
     kept = ev("location.hash") or ""

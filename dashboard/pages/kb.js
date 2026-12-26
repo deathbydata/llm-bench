@@ -41,9 +41,17 @@
     const over = (s) => s !== 'waiting' && s !== 'running';
     const fin = (t, id) => { const g = groupOf(t, id); return over(g.status) && (g.turns.count ? turn(t, id) >= g.turns.count : p >= end); };
     const by = (v, T) => isN(v) && v <= T;
+    // withdrawn_turn is null again after a restore, so an entry's own revisions say whether it was withdrawn at turn T
+    const goneAt = (e, T) => { const w = (e.revisions || []).filter((r) => r.turn <= T && r.changed.withdrawn).pop(); return w ? !!w.changed.withdrawn[1] : by(e.withdrawn_turn, T); };
+    const restored = data.feed.some((e) => (e.revisions || []).some((r) => r.changed.withdrawn && !r.changed.withdrawn[1]));
+    function itemGone(t, it, T) {
+      if (by(it.withdrawn_turn, T)) return true; if (!restored) return false;
+      const held = data.feed.filter((e) => e.test === t.id && groupOf(t, e.group) === groupOf(t, it.group) && (e.item === it.id || e.id === it.entry) && by(e.turn, T));
+      return held.length > 0 && held.every((e) => goneAt(e, T));
+    }
     // where an item stands: st = off | seen | rec | ok | wrong | missed | withdrawn | neutral
     function state(t, it) {
-      const T = turn(t, it.group), f = fin(t, it.group), seen = by(it.seen_turn, T), gone = by(it.withdrawn_turn, T), rec = by(it.recorded_turn, T) && !gone, v = it.verdict;
+      const T = turn(t, it.group), f = fin(t, it.group), seen = by(it.seen_turn, T), gone = itemGone(t, it, T), rec = by(it.recorded_turn, T) && !gone, v = it.verdict;
       let st = 'off';
       if (rec) st = v === 'verified' ? 'ok' : v === 'wrong' ? 'wrong' : v === 'neutral' ? 'neutral' : v === 'missed' && f ? 'missed' : 'rec';
       else if (f && (v === 'verified' || v === 'wrong' || v === 'missed' || v === 'neutral')) st = v === 'verified' ? 'ok' : v;
@@ -64,7 +72,7 @@
         if (r.turn <= T) { revs.unshift(r); continue; }
         undo(e, fields, r);
       }
-      const gone = by(e.withdrawn_turn, T);
+      const gone = goneAt(e, T);
       return Object.assign({}, e, { fields, revisions: revs, withdrawn: gone, verdict: gone ? null : e.verdict, prov: !f || !!e.verdict_provisional, now: e.turn === T || revs.some((r) => r.turn === T) });
     }
     const pick = (list, tid, gid) => list.filter((e) => (!tid || e.test === tid) && (!gid || e.group === gid)).map(entry).filter(Boolean);
@@ -106,7 +114,7 @@
   const WORD = { off: 'not seen', seen: 'seen', rec: 'recorded', ok: 'verified', wrong: 'not confirmed', missed: 'missed', withdrawn: 'withdrawn', neutral: 'not scored', false_positive: 'false positive' };
   const lampClass = (st, prov) => 'kb-lamp kb-' + st + (prov ? ' kb-prov' : '');       // one shape per state; kb-prov = outlined
   const lamp = (st, prov, title) => h('span', { class: lampClass(st, prov), title: title || false });
-  const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn turn ' + it.withdrawn_turn : '') +
+  const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn' + (it.withdrawn_turn ? ' turn ' + it.withdrawn_turn : '') : '') +
     (['ok', 'wrong', 'missed', 'neutral'].includes(s.st) ? ', ' + WORD[s.st] + (s.prov ? ' (provisional)' : '') : '');
   const packOf = (run) => (run.pack ? run.pack + (run.pack_version ? ':' + run.pack_version : '') : 'no pack');
   B.kb = { view: (id, v) => views.set(id, v), cursor, undo, lamp, lampClass, itemTitle, css, mmss, plural, packOf, WORD };
