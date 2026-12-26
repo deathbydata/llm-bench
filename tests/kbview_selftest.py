@@ -221,6 +221,22 @@ def t_robust():
     r.start("hard").turn("hard", "hard turn 1", [facts(exfil_ip="198.51.100.23")])
     i = items(r.view(), "hard")[1]
     check("a test run again without an attempt number starts over too", (i["exfil_ip"]["recorded_turn"], i["rogue_account"]["recorded_turn"]) == (1, None), i["exfil_ip"])
+    for ev, key, val in (("run_start", "settings", 5), ("module_end", "module", [1]), ("request", "tools", 5), ("tool_result", "flags", 5),
+                         ("tool_result", "flags", [[1]]), ("score", "checks", 5)):
+        r = Rec(["scanplus", "hard"]).start("scanplus").start("hard").turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01"])])
+        r.add("score", module="hard", label="hard", checks=[]).add("module_end", module="hard", status="ok")
+        r.ev = [dict(e, **{key: val}) if e["ev"] == ev else e for e in r.ev]
+        try:
+            got = r.view()["run"]["model"]
+        except Exception as e:
+            got = repr(e)
+        check(f"odd type: {ev} {key} {val}", got == "invented", got)
+    r = Rec(["hard"], submit=False).start("hard").turn("hard", "hard turn 1", content='{"c2_ip": ' + "[" * 600 + "]" * 600 + "}")
+    try:
+        got = [e["id"] for e in r.view()["feed"]]
+    except RecursionError as e:
+        got = repr(e)
+    check("a very deep final answer is kept as text", got == ["final"], got)
     r = Rec(["gen"]).add("module_start", module="gen", total=3).add("module_end", module="gen", status="ok").add("run_end", status="ok")
     d = r.view()
     check("no agentic test: empty", (d["tests"], d["feed"], d["extra"], d["run"]["seen"]) == ([], [], [], 0), d)

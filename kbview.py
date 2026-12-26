@@ -125,7 +125,7 @@ def _read(path):
                 continue        # a half-written line
             if not isinstance(e, dict):
                 continue
-            ev, m = e.get("ev"), e.get("module")
+            ev, m = e.get("ev"), e.get("module") if isinstance(e.get("module"), str) else None
             if isinstance(e.get("t"), (int, float)):
                 out["last_t"] = e["t"]
             if ev == "run_start":
@@ -182,8 +182,8 @@ class _Pass:
         res, args = e.get("result"), e.get("arguments")
         res, args = (res if isinstance(res, str) else ""), (args if isinstance(args, dict) else {})
         if self.module == "hard":
-            for f in e.get("flags") or []:
-                self._saw(f, turn)
+            for f in e["flags"] if isinstance(e.get("flags"), list) else []:
+                self._saw(str(f), turn)
         elif self.module == "scan":
             for k, rule in SCAN_SEEN.items():
                 if self.items[k]["seen_turn"] is None and (rule(args, res) if callable(rule) else rule.search(res)):
@@ -299,6 +299,8 @@ class _Pass:
     def answer(self, text, turn, order):
         """An older pack: the final answer's text is everything the model reported, recorded on its turn."""
         obj = self._parse(text)
+        if submit._too_deep(obj):        # copying it could raise; the knowledge base refuses such a value too
+            obj = None
         self.text = text
         self.final = {"turn": turn, "order": (order, 0), "value": obj if isinstance(obj, dict) else {"text": text}}
         if not isinstance(obj, dict):
@@ -391,7 +393,8 @@ def _official(module, detail, scores):
                 c = it["class"]
                 out[int(lv), c] = "verified" if c in (d.get("verified") or []) else "wrong" if c in (d.get("found") or []) else "missed"
     for e in scores:
-        ok = {c.get("id"): c.get("ok") for c in e.get("checks") or [] if isinstance(c, dict)}
+        ok = {c.get("id"): c.get("ok") for c in (e["checks"] if isinstance(e.get("checks"), list) else [])
+              if isinstance(c, dict) and isinstance(c.get("id"), str)}
         label = str(e.get("label") or "")
         if module == "hard" and label == "hard":
             out.update({(None, k): "verified" if ok[k] else "missed" for k in scenario_hard.CORE_KEYS if k in ok})
@@ -419,7 +422,7 @@ def _test(module, rec, replies, results, row):
     if module == "scanplus":
         ports = (detail.get("scanplus_detail") or {}).get("ports") if isinstance(detail.get("scanplus_detail"), dict) else None
         ports = ports if isinstance(ports, (list, tuple)) and len(ports) == 3 else None
-        lv = (st.get("settings") or {}).get("scanplus_levels")
+        lv = st["settings"].get("scanplus_levels") if isinstance(st.get("settings"), dict) else None
         lv = [n for n in (lv if isinstance(lv, list) else ()) if n in (1, 2, 3)] or [1, 2, 3]
         passes = {n: _Pass(module, n, ports) for n in lv}
     else:
@@ -447,7 +450,8 @@ def _test(module, rec, replies, results, row):
             p.times[turn] = round(r["t"] - t0, 1)
         names = submit.NAMES[module]
         calls = [c for c in r.get("tool_calls") or [] if isinstance(c, dict)]
-        if calls and any(c.get("name") in names for c in calls) or any(n in names for n in q.get("tools") or [] if isinstance(n, str)):
+        offered = q["tools"] if isinstance(q.get("tools"), list) else []
+        if calls and any(c.get("name") in names for c in calls) or any(n in names for n in offered):
             stores.setdefault(p, submit.Store(module, p.level))
         if p in stores:
             p.replay(stores[p], [c for c in calls if c.get("name") in names], turn, q["id"])
