@@ -140,6 +140,10 @@ def t_scan():
     r.turn("scan", "scan 7", [finding(entry="directory-listing-1", withdrawn=False)])
     x = items(r.view(), "scan")[1]["directory_listing"]
     check("restored: no longer withdrawn", (x["recorded_turn"], x["updates"], x["withdrawn_turn"], x["verdict"]) == (4, [5, 7], None, "verified"), x)
+    r2 = Rec(["scan"]).start("scan").turn("scan", "scan 1", [finding(name="Directory listing", evidence="a")])
+    r2.turn("scan", "scan 2", [finding(entry="directory-listing-1", withdrawn=True)]).turn("scan", "scan 3", [finding(name="Open directory listing", evidence="b")])
+    x = items(r2.view(), "scan")[1]["directory_listing"]
+    check("withdrawn, then recorded by another entry: the item names that entry", (x["recorded_turn"], x["entry"]) == (1, "open-directory-listing-1"), x)
     for k in kbview.scan_test.MATCH:
         r.add("score", module="scan", label=f"scan {k}", checks=[{"id": k, "ok": k == "directory_listing"}])
     i = items(r.view(), "scan")[1]

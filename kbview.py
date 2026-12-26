@@ -258,6 +258,8 @@ class _Pass:
                 if turn not in it["updates"]:
                     it["updates"].append(turn)
             it["withdrawn_turn"] = None
+            if not h:
+                it["entry"] = eid
             if eid not in h:
                 h.append(eid)
         for i in had - now:
