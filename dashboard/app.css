@@ -672,3 +672,56 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .rt .rt-tog { color: var(--accent); font: 11px var(--mono); margin-left: 4px; }
 .rt .rt-pick { display: inline-flex; align-items: center; gap: 4px; margin: 0 14px 4px 0; cursor: pointer; }
 .rt .k-pop-v { display: flex; flex-wrap: wrap; }
+
+/* kb */
+.kb { display: flex; flex-direction: column; gap: 14px; }
+.kb [hidden] { display: none !important; }
+.kb .panel + .panel { margin-top: 0; }
+.kb-top, .kb-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.kb-pick { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); color: var(--dim); min-width: 0; }
+.kb-pick select { max-width: min(560px, 80vw); }
+.kb-note { color: var(--fail); font: 12px var(--mono); }
+.kb-mono { font: 12px var(--mono); color: var(--muted); white-space: pre-wrap; }
+.kb-body { min-width: 0; }
+.kb-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 32px; padding: 18px 20px; }
+.kb-id { flex: 1 1 260px; min-width: 0; }
+.kb-model { font-size: 22px; line-height: 1.3; font-weight: 600; color: var(--bright); margin-top: 8px; overflow-wrap: anywhere; }
+.kb-badge { font: 11px var(--mono); letter-spacing: .08em; color: var(--muted); border: 1px solid var(--border-2); border-radius: 5px; padding: 1px 7px; }
+.kb-badge.kb-live { color: var(--accent); border-color: var(--accent); }
+.kb-badge.kb-provisional { color: var(--accent); border: 1px dashed var(--accent); }
+.kb-big { font: 500 40px/1 var(--mono); color: var(--soft); white-space: nowrap; }
+.kb-big span { font-size: 15px; color: var(--dim); }
+.kb-big.kb-g { color: var(--accent); } .kb-big.kb-w { color: var(--warn); } .kb-big.kb-z { color: var(--dim); }
+.kb-num .label { margin-top: 8px; }
+.kb-bar { background: var(--bar); padding: 10px 14px 12px; }
+.kb-play { min-width: 64px; }
+.kb-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font: 12px var(--mono); color: var(--muted); }
+.kb-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.kb-scrub { position: relative; height: 34px; margin-top: 12px; border-radius: 4px; background: var(--border); }
+.kb-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--border-2); border-radius: 4px 0 0 4px; }
+.kb-segs { position: absolute; inset: 0; overflow: hidden; }
+.kb-seg { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--dim); padding: 2px 0 0 6px; font: 11px/14px var(--mono); color: var(--soft); white-space: nowrap; }
+.kb-tick { position: absolute; bottom: 0; background: var(--accent); opacity: .6; border-radius: 1px 1px 0 0; }
+.kb-head { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1px; background: var(--accent); }
+.kb-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.kb-scrub:focus-within { outline: 1px solid var(--accent); outline-offset: 5px; }
+/* one shape per state; a provisional verdict is the same shape outlined (a small core instead of the fill) */
+.kb-lamp { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--dim); background: var(--panel); }
+.kb-lamp.kb-off { border: 1.5px dashed var(--dim); }
+.kb-lamp.kb-seen { border-color: var(--accent); }
+.kb-lamp.kb-rec { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 42%, var(--panel)); }
+.kb-lamp.kb-ok { border-color: var(--accent); background: var(--accent); }
+.kb-lamp.kb-wrong { border-color: var(--fail); background: var(--fail); }
+.kb-lamp.kb-missed, .kb-lamp.kb-withdrawn { border-color: var(--fail); }
+.kb-lamp.kb-withdrawn { border-style: dashed; }
+.kb-lamp.kb-neutral { border-color: var(--dim); background: var(--dim); }
+.kb-lamp.kb-false_positive { border-color: var(--warn); background: var(--warn); border-radius: 1px; transform: rotate(45deg) scale(.82); }
+.kb-lamp.kb-prov.kb-ok { background: radial-gradient(circle, var(--accent) 0 32%, var(--panel) 38%); }
+.kb-lamp.kb-prov.kb-wrong { background: radial-gradient(circle, var(--fail) 0 32%, var(--panel) 38%); }
+.kb-lamp.kb-prov.kb-false_positive { background: var(--panel); }
+.kb-empty { display: flex; flex-direction: column; gap: 14px; }
+.kb-recent { --k-cols: 130px minmax(120px, 1fr) 110px minmax(120px, 1fr) auto; }
+/* kb lanes */
+/* kb lanes end */
+/* kb scope */
+/* kb scope end */

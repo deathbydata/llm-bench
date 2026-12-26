@@ -111,6 +111,8 @@ WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re
 FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
 LIVE_WAIT_EVS = frozenset({"request", "forced_final", "problem"})   # a last event of these means the run is waiting on the model
 LIVE_WAIT_S = 1860   # the engine's HTTP_TIMEOUT (1800 s) plus a minute: the longest a run can wait on one call
+KB_LIVE_S = 2.0              # a live run's Knowledge base data is computed at most this often
+KB_KEEP = 8                  # runs whose Knowledge base data is kept
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
@@ -572,6 +574,8 @@ class Results:
         self._stats_cache = {}  # live file path -> (signature, per-module stats, per-request-label stats)
         self._progress = {}     # live file path -> {"off": bytes read, "plan", "edits", "cur"} (see _live_progress)
         self._progress_lock = threading.Lock()
+        self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
+        self._kb_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
@@ -1459,6 +1463,26 @@ class Results:
                 if len(events) >= LIVE_MAX_EVENTS:
                     break
         return {"events": events, "next": start + len(events)}
+
+    def kb(self, fid):
+        """kbview.timeline of a recording (docs/contracts/kb-view.md), or None when there is none.  Kept while the file (size,
+        mtime) and the run's result row are unchanged; a live run is computed again at most once every KB_LIVE_S."""
+        path = self.live_files().get(fid)
+        if path is None:
+            return None
+        import kbview
+        rows, _index = self.snapshot()
+        row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
+        with self._kb_lock:         # one reader computes, the others wait for its answer
+            st = os.stat(path)
+            sig = (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
+            c = self._kb.pop(path, None)
+            if c is None or (c[0] != sig and (c[2]["run"]["status"] != "live" or time.monotonic() - c[1] >= KB_LIVE_S)):
+                c = (sig, time.monotonic(), kbview.timeline(path, row))
+            self._kb[path] = c      # the newest last: the oldest goes first
+            while len(self._kb) > KB_KEEP:
+                del self._kb[next(iter(self._kb))]
+            return c[2]
 
     def held(self, fid):
         return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
@@ -3743,6 +3767,12 @@ def make_handler(results, ctl, lan=False, auth=None):
                         d["held"] = results.held(parts[2])
                         d["ending"] = results.ending(parts[2])
                         d["force_ending"] = results.force_ending(parts[2])
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if len(parts) == 3 and parts[:2] == ["api", "kb"]:      # the Knowledge base page: gated like /api/live (run content)
+                try:
+                    d = results.kb(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
