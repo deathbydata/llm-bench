@@ -285,7 +285,9 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
            "temperature": temp, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
-                "force_json": bool(state.FORCE_JSON), "effort": state.EFFORT})      # effort: "" = nothing sent
+                "force_json": bool(state.FORCE_JSON)})
+    if state.EFFORT:
+        row["effort"] = state.EFFORT        # the thinking effort sent (#197); absent = none (blank in history.csv)
     row["final_reask"] = state.FINAL_REASK      # the effective setting, 0 and the default included
     if _request.PARALLEL_TOOL_CALLS is not None:
         row["parallel_tool_calls"] = _request.PARALLEL_TOOL_CALLS     # sent in every request with tools; absent = not sent

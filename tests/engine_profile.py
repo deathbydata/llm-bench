@@ -1868,8 +1868,8 @@ def selftest_effort_local():
                     f"{tag}: row, run_start, settings: {row.get('effort')!r} {ev.get('effort')!r} {ev['settings'].get('effort')!r} {row.get('server_effort_levels')!r}")
             for tag, flag, entry in (("unset", None, {}), ("default", "", {"effort": "high"})):
                 row, ev, out = go(tag, _EF_CAPS, flag, **entry)
-                chk("effort.local.unset", len(sent) == 1 and "chat_template_kwargs" not in sent[0] and row.get("effort") == "" and "effort" not in ev and "effort" not in ev["settings"]
-                    and row.get("server_effort_levels") == "low,high,xhigh", f"{tag}: nothing sent, blank in the row, no key in run_start: {row.get('effort')!r} {sorted(ev)}")
+                chk("effort.local.unset", len(sent) == 1 and "chat_template_kwargs" not in sent[0] and "effort" not in row and "effort" not in ev and "effort" not in ev["settings"]
+                    and row.get("server_effort_levels") == "low,high,xhigh", f"{tag}: nothing sent, no key in the row or run_start: {row.get('effort')!r} {sorted(ev)}")
             for tag, flag, caps, frag in (("rejected", "medium", _EF_CAPS, "low, high, xhigh"), ("unknown", "max", _EF_CAPS, "low, high, xhigh"),
                                           ("nosupport", "low", {"supports_reasoning_effort": False}, "only off and default")):
                 row, _ev, _out = go(tag, caps, flag)
