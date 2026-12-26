@@ -416,3 +416,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,a6,Q1b-recheck,check,opus,117136,13,ok,"check of the fix commits: no-go on partial reads, 1 docs fix (#209)"
 2026-12-27,a6,Q1d-strict-answer-grammar,core,opus,116913,14,ok,strict answer grammar replaces the tolerant reader; small-budget fit rule (#209)
 2026-12-27,a6,Q1d-strict-reader-check,check,opus,90432,10,ok,"narrow check of the strict reader: go, 1 docs fix, 2 edge cases left (marker mid-line; small budget inside the reply limit) (#209)"
+2026-12-27,a6,K2-kb-page-lead,core,opus,211216,36,ok,"Knowledge base page: route, shell, toggle; led two thin builders (#211)"
+2026-12-27,a6,K2-kb-lanes,lean,sonnet,106007,13,ok,Lanes view (#211)
+2026-12-27,a6,K2-kb-scope,lean,sonnet,120477,13,ok,Scope view (#211)
+2026-12-27,a6,K2-kb-page-check,check,opus,157578,29,ok,"full check with fixes: go, 5 faults fixed in the check, 2 breaks (#211)"
