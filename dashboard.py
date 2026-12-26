@@ -1478,7 +1478,10 @@ class Results:
             sig = (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
             c = self._kb.pop(path, None)
             if c is None or (c[0] != sig and (c[2]["run"]["status"] != "live" or time.monotonic() - c[1] >= KB_LIVE_S)):
-                c = (sig, time.monotonic(), kbview.timeline(path, row))
+                now, d = time.monotonic(), kbview.timeline(path, row)
+                # model output can hold NaN or half a surrogate pair, which the browser or the UTF-8 encoder refuses
+                d = json.loads(json.dumps(d, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+                c = (sig, now, d)
             self._kb[path] = c      # the newest last: the oldest goes first
             while len(self._kb) > KB_KEEP:
                 del self._kb[next(iter(self._kb))]
@@ -6105,6 +6108,14 @@ def selftest_kb(ok):
                 same.append((get(s, "/api/kb/" + fid, host, method)[0], get(s, "/api/live/" + fid, host, method)[0]))
                 s._test_client = None
         ok(all(a == b for a, b in same) and {200, 403, 405} <= {a for a, _b in same}, f"kb: refused exactly where /api/live/<id> is, by address, Host and method ({same})")
+        odd = "20260104-000000_odd_4096"
+        put(odd + ".jsonl", lines(ev[:3] + [{"t": 4, "ev": "response", "id": 1, "content": "", "tool_calls": [{"name": "record_case_facts", "arguments": '{"c2_ip": NaN, "initial_vector": "a\\ud800b"}'}]}]))
+        try:
+            c, b = get(s1, "/api/kb/" + odd)
+        except OSError as e:        # the handler died before it answered
+            c, b = 0, str(e).encode()
+        ok(c == 200 and b'"c2_ip"' in b and b"NaN," not in b and b": NaN" not in b, f"kb: NaN and half a surrogate pair in model output still give valid JSON ({c} {b[:80]})")
+        os.remove(os.path.join(live, odd + ".jsonl"))
         r = Results(res)
         a = r.kb(fid)
         ok(a is r.kb(fid), "kb: an unchanged file gives the same object")
