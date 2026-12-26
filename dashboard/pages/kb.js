@@ -183,7 +183,7 @@
       try {
         const d = await B.getJSON('/api/kb/' + encodeURIComponent(id)); if (g.id !== id) return;
         const sig = JSON.stringify(d); if (sig !== g.sig) { g.sig = sig; g.data = d; }
-        g.err = ''; g.done = !f.active;
+        g.err = ''; g.done = !f.active && d.run.status !== 'live';       // the server may answer up to 2 s old while its data says live
       } catch (e) { if (g.id === id) g.err = String(e && e.message || e); }
     }
     async function tick(list) {

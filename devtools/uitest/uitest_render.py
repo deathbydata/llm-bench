@@ -220,6 +220,16 @@ def main():
     prov = "[...document.querySelectorAll('.kbl-nums')].map((e) => /provisional/i.test(e.textContent)).join()"
     said = [ev(prov), ev("(() => { const r = document.querySelector('.kb-range'); r.value = 0; r.dispatchEvent(new Event('input')); })()") or ev(prov)]
     ok(said == ["true,true", "false,false"], f"kb/lanes: compare says provisional while a run shows a provisional verdict ({said})")
+    # a recording read just before its run_end was written is read again, a finished one is not
+    n = {}
+    for how in ("live", "ok"):
+        goto(base + f"/#tab=kb&kv=lanes&kr={KB_DONE}"); until(drawn)
+        ev(f"""(() => {{ const real = Bench.getJSON; window.__n = 0; window.__real = real;
+            Bench.getJSON = async (p) => {{ const d = await real(p); if (p.endsWith('{KB_OLD}')) {{ window.__n++; d.run.status = '{how}'; }} return d; }};
+            window.__pick = () => {{ const s = document.querySelector('#main select'); s.value = '{KB_OLD}'; s.dispatchEvent(new Event('change')); }}; window.__pick(); }})()""")
+        until("window.__n === 1"); time.sleep(0.3); ev("window.__pick()"); time.sleep(0.6)
+        n[how] = ev("window.__n"); ev("Bench.getJSON = window.__real")
+    ok(n["live"] >= 2 and n["ok"] == 1, f"kb: a run that is over is read until its data says so ({n})")
     goto(base + "/#tab=kb&kv=lanes"); until(drawn)
     ev("document.querySelector('.kb-view-scope').click()")
     kept = ev("location.hash") or ""
