@@ -2751,8 +2751,12 @@ class Control:
                     except ValueError:
                         pass
                     break
-            m["reasoning_entry"], m["reasoning_pin"] = own, (ents.get(m["name"]) or {}).get("reasoning_budget_pin") is True
-            if vals["reasoning_budget_global"] and not m["reasoning_pin"] and own != 0 and not m["remote"]:   # an entry's own 0 (thinking off) counts as pinned
+            ent = ents.get(m["name"]) or {}
+            llama = m["remote"] and m.get("server") == "llama" and "reasoning_budget_tokens" not in (ent.get("drop_fields") or [])     # sent per request (#199)
+            if m["remote"]:
+                own = None          # an endpoint entry's args are ignored
+            m["reasoning_entry"], m["reasoning_pin"] = own, ent.get("reasoning_budget_pin") is True
+            if vals["reasoning_budget_global"] and not m["reasoning_pin"] and own != 0 and (llama or not m["remote"]):   # an entry's own 0 (thinking off) counts as pinned
                 m["reasoning_effective"] = {"value": vals["reasoning_budget"], "source": "global"}
             else:
                 m["reasoning_effective"] = {"value": own, "source": "entry" if own is not None else "none"}
@@ -4249,18 +4253,22 @@ def selftest_control(ok):
         try:
             ctl.settings_path = spt
             json.dump({"models": {"own": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "1024"]}, "pin": {"ctx": [2048], "path": "x", "reasoning_budget_pin": True, "args": ["--reasoning-budget", "2048"]},
-                                  "bare": {"ctx": [2048], "path": "x"}, "zero": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "0"]}, "rem": {"ctx": [2048], "endpoint": "https://a.example/v1", "api_model": "m"}}}, open(cfgp, "w"))
+                                  "bare": {"ctx": [2048], "path": "x"}, "zero": {"ctx": [2048], "path": "x", "args": ["--reasoning-budget", "0"]}, "rem": {"ctx": [2048], "endpoint": "https://a.example/v1", "api_model": "m"},
+                                  **{n: dict({"ctx": [2048], "endpoint": "http://127.0.0.1:9/v1", "api_model": "m", "server": "llama", "args": ["--reasoning-budget", "0"]}, **x)
+                                     for n, x in (("ll", {}), ("llpin", {"reasoning_budget_pin": True}), ("lldrop", {"drop_fields": ["reasoning_budget_tokens"]}))}}}, open(cfgp, "w"))
             rm = {x["name"]: x for x in ctl.info()["models"]}
             ok(rm["own"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["own"]["reasoning_entry"] == 1024 and rm["own"]["reasoning_pin"] is False
                and rm["bare"]["reasoning_effective"] == {"value": 8192, "source": "global"} and rm["bare"]["reasoning_entry"] is None
                and rm["zero"]["reasoning_effective"] == {"value": 0, "source": "entry"},
                f"control info: global on (default) -> the global value, source global ({rm['own']['reasoning_effective']})")
             ok(rm["pin"]["reasoning_effective"] == {"value": 2048, "source": "entry"} and rm["pin"]["reasoning_pin"] is True
-               and rm["rem"]["reasoning_effective"] == {"value": None, "source": "none"}, "control info: a pinned entry keeps its own value (source entry); a remote endpoint has none")
+               and rm["rem"]["reasoning_effective"] == {"value": None, "source": "none"}, "control info: a pinned entry keeps its own value (source entry); a hosted endpoint has none")
+            ok([rm[n]["reasoning_effective"] for n in ("ll", "llpin", "lldrop")] == [{"value": 8192, "source": "global"}] + [{"value": None, "source": "none"}] * 2,
+               f"control info: server llama has the global value, its args ignored; none with a pin or the field dropped (#199) ({[rm[n]['reasoning_effective'] for n in ('ll', 'llpin', 'lldrop')]})")
             with open(spt, "w") as f:
                 json.dump({"reasoning_budget_global": False}, f)
             rm = {x["name"]: x for x in ctl.info()["models"]}
-            ok(rm["own"]["reasoning_effective"] == {"value": 1024, "source": "entry"} and rm["bare"]["reasoning_effective"] == {"value": None, "source": "none"},
+            ok(rm["own"]["reasoning_effective"] == {"value": 1024, "source": "entry"} and rm["bare"]["reasoning_effective"] == rm["ll"]["reasoning_effective"] == {"value": None, "source": "none"},
                "control info: global off (read live from the file) -> the entry's own value, or none")
         finally:
             ctl.settings_path = sp_keep
