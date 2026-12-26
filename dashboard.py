@@ -113,6 +113,11 @@ LIVE_WAIT_EVS = frozenset({"request", "forced_final", "problem"})   # a last eve
 LIVE_WAIT_S = 1860   # the engine's HTTP_TIMEOUT (1800 s) plus a minute: the longest a run can wait on one call
 KB_LIVE_S = 2.0              # a live run's Knowledge base data is computed at most this often
 KB_KEEP = 8                  # runs whose Knowledge base data is kept
+TAPS_DIR = os.path.join(HERE, "taps")       # prompttap.py's logs (docs/contracts/prompttap-log.md); read only here
+TAP_LIVE_S = 10              # a tap log written to within this many seconds is live
+TAP_LIST = 100               # newest tap logs listed
+TAP_MAX_EVENTS = 500         # events returned per poll ...
+TAP_MAX_BYTES = 8_000_000    # ... and about this many bytes of them (always at least one event)
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
@@ -576,6 +581,8 @@ class Results:
         self._progress_lock = threading.Lock()
         self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
         self._kb_lock = threading.Lock()
+        self._taps = {}         # tap log path -> {"at": byte offset of every line start and of the end, "requests", "head"} (see _tap_index)
+        self._taps_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
@@ -1486,6 +1493,56 @@ class Results:
             while len(self._kb) > KB_KEEP:
                 del self._kb[next(iter(self._kb))]
             return c[2]
+
+    # ---- tap logs: taps/<id>.jsonl, written by prompttap.py
+    def _tap_index(self, path):
+        """Where each complete line of a tap log starts, how many requests it has and its first event; reads only what was added."""
+        with self._taps_lock, open(path, "rb") as f:
+            c = self._taps.get(path)
+            if c is None or os.fstat(f.fileno()).st_size < c["at"][-1]:
+                c = self._taps[path] = {"at": [0], "requests": 0, "head": None}
+            f.seek(c["at"][-1])
+            for line in f:
+                if not line.endswith(b"\n"):        # the writer is mid-write
+                    break
+                if len(c["at"]) == 1:
+                    c["head"] = self._tap_event(line)
+                c["at"].append(c["at"][-1] + len(line))
+                c["requests"] += bool(re.match(rb'\{"ev": ?"request"', line))
+            return c
+
+    @staticmethod
+    def _tap_event(line):
+        try:        # as in kb(): NaN and half a surrogate pair would break the reply
+            e = json.loads(json.dumps(json.loads(line), ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+        except (ValueError, RecursionError):
+            e = None
+        return e if isinstance(e, dict) else {"ev": "bad_line", "t": 0}
+
+    def tap_list(self):
+        files, out = self._jsonl_dir(TAPS_DIR), []       # an absolute folder, so not under results/
+        for tid in sorted(files, reverse=True)[:TAP_LIST]:       # ids start with the date and time
+            try:
+                c, mt = self._tap_index(files[tid]), os.stat(files[tid]).st_mtime
+            except OSError:
+                continue
+            head = c["head"] or {}
+            out.append({"id": tid, "name": head["name"] if isinstance(head.get("name"), str) else tid, "start": head.get("t") or mt,
+                        "requests": c["requests"], "live": time.time() - mt < TAP_LIVE_S})
+        return out
+
+    def tap_events(self, tid, after):
+        """The events after line `after` and the line to ask from next, or None when there is no such log."""
+        path = self._jsonl_dir(TAPS_DIR).get(tid)
+        if path is None:
+            return None
+        at = self._tap_index(path)["at"]
+        n = after = min(after, len(at) - 1)
+        while n < len(at) - 1 and n - after < TAP_MAX_EVENTS and (n == after or at[n + 1] - at[after] <= TAP_MAX_BYTES):
+            n += 1
+        with open(path, "rb") as f:
+            f.seek(at[after])
+            return {"events": [self._tap_event(f.readline()) for _ in range(n - after)], "next": n, "more": n < len(at) - 1}
 
     def held(self, fid):
         return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
@@ -3779,6 +3836,15 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if parts == ["api", "tap"]:                             # tap logs: gated like /api/live and /api/kb (prompts and replies)
+                return self._json({"files": results.tap_list(), "now": time.time()}, 200, head)
+            if len(parts) == 3 and parts[:2] == ["api", "tap"]:
+                try:
+                    after = max(0, int(urllib.parse.parse_qs(parsed.query).get("after", ["0"])[0]))
+                    d = results.tap_events(parts[2], after) if LIVE_ID_RE.match(parts[2]) else None
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if parts[:2] == ["api", "prompts"] and len(parts) in (2, 3):     # saved prompts: gated like /api/live (run content)
                 v = urllib.parse.parse_qs(parsed.query).get("version", [""])[0]
                 if len(parts) == 3 and v and not re.fullmatch(r"[1-9][0-9]{0,8}", v):
@@ -6057,6 +6123,97 @@ def selftest_modules(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_tap(ok):
+    """GET /api/tap and /api/tap/<id>: the contract's keys, paging, the id checks, the same gating as /api/kb/<id>; the page is listed and served."""
+    global TAPS_DIR, TAP_MAX_BYTES
+    import shutil, tempfile, urllib.request, urllib.error
+    tmp = tempfile.mkdtemp(prefix="dash-tap-")
+    res, taps, keep = os.path.join(tmp, "res"), os.path.join(tmp, "taps"), (TAPS_DIR, TAP_MAX_BYTES)
+    os.makedirs(os.path.join(res, "live")); os.makedirs(taps)
+    tid, old = "20260102-000000_invented", "20260101-000000_old"
+    ev = [{"ev": "tap_start", "t": 1000.5, "upstream": "127.0.0.1:1/v1", "bind": "127.0.0.1", "port": 18200, "name": "invented", "version": "1"},
+          {"ev": "blob", "t": 1001, "hash": "ab", "kind": "system", "text": "You are invented."}]
+    for i in range(1, 301):
+        ev += [{"ev": "request", "t": 1001 + i, "id": i, "method": "POST", "path": "/v1/chat/completions", "messages": [{"role": "user", "content": f"turn {i}"}]},
+               {"ev": "response", "t": 1001 + i, "id": i, "status": 200, "content": "ok"}]
+    path = os.path.join(taps, tid + ".jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in ev) + '{"ev": "request", "half')
+    with open(os.path.join(taps, old + ".jsonl"), "w", encoding="utf-8") as f:
+        f.write('{"ev": "response", "content": "a\\ud800b", "x": NaN, "y": 1e999}\nnot json\n[1]\n')
+    os.utime(os.path.join(taps, old + ".jsonl"), (1000, 1000))
+    for p in (os.path.join(tmp, "outside.jsonl"), os.path.join(res, "live", tid + ".jsonl")):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("{}\n")
+    apath = os.path.join(tmp, "auth.json")
+    save_auth("tap test password", apath)
+    s1 = make_server(res, 0, ctl=Control(res, False))
+    s2 = make_server(res, 0, ctl=Control(res, True), lan=True, _bind="127.0.0.1", auth=Auth(apath, sleep=lambda s: None, log=lambda s: None))
+    for s in (s1, s2):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    def get(srv, path, host=None, method=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, headers={"Host": host} if host else {}, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        TAPS_DIR = os.path.join(tmp, "none")
+        ok(json.loads(get(s1, "/api/tap")[1])["files"] == [], "tap: no taps folder is an empty list")
+        TAPS_DIR = taps
+        c, b = get(s1, "/api/tap")
+        d = json.loads(b)
+        ok(c == 200 and sorted(d) == ["files", "now"] and d["files"] == [{"id": tid, "name": "invented", "start": 1000.5, "requests": 300, "live": True},
+           {"id": old, "name": old, "start": 1000, "requests": 0, "live": False}], f"tap: the list has the contract's keys, newest first, live by its last write ({c} {b[:300]})")
+        pages, after = [], 0
+        for _ in range(4):
+            c, b = get(s1, f"/api/tap/{tid}?after={after}")
+            d = json.loads(b)
+            pages.append((c, sorted(d), len(d["events"]), d["next"], d["more"]))
+            if after == 0:
+                first = d["events"]
+            elif after == 500:
+                second = d["events"]
+            after = d["next"]
+        k = ["events", "more", "next"]
+        ok(pages == [(200, k, 500, 500, True), (200, k, 102, 602, False)] + [(200, k, 0, 602, False)] * 2 and first + second == ev, f"tap: after pages through every complete line once, 500 at a time ({pages})")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('": 1}\n')
+        d = json.loads(get(s1, f"/api/tap/{tid}?after=602")[1])
+        ok(d["events"] == [{"ev": "request", "half": 1}] and d["next"] == 603 and json.loads(get(s1, "/api/tap")[1])["files"][0]["requests"] == 301, f"tap: a finished line is read and counted ({d})")
+        TAP_MAX_BYTES = 300
+        d = json.loads(get(s1, f"/api/tap/{tid}?after=2")[1])
+        TAP_MAX_BYTES = 1
+        e = json.loads(get(s1, f"/api/tap/{tid}?after=2")[1])
+        TAP_MAX_BYTES = keep[1]
+        ok(1 < d["next"] - 2 < 10 and d["more"] and e["next"] == 3, f"tap: a page is limited in bytes and has at least one event ({d['next']}, {e['next']})")
+        c, b = get(s1, "/api/tap/" + old)
+        ok(c == 200 and b"NaN," not in b and b": Infinity" not in b and [e["ev"] for e in json.loads(b)["events"]] == ["response", "bad_line", "bad_line"], f"tap: strange content still gives valid JSON ({c} {b[:200]})")
+        bad = ["nope", "..%2Foutside", "..%2F..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", tid + ".jsonl", tid + "%00", tid + "%0A", "a" * 300, "", tid + "/x", tid + "?after=x"]
+        got = {p: get(s1, "/api/tap/" + p) for p in bad}
+        ok(all(v[0] == 404 for v in got.values()) and not any(os.path.basename(tmp).encode() in v[1] for v in got.values()), f"tap: an unknown, malformed or path-like id is 404 and shows no path ({ {p: v[0] for p, v in got.items()} })")
+        same = []
+        for client, host, method in ((None, None, None), ("192.168.0.50", None, None), ("8.8.8.8", None, None), (None, "evil.example", None), ("192.168.0.50", "evil.example", None), (None, None, "POST")):
+            for s in (s1, s2):
+                s._test_client = client
+                same.append((get(s, "/api/tap", host, method)[0], get(s, "/api/tap/" + tid, host, method)[0], get(s, "/api/kb/" + tid, host, method)[0]))
+                s._test_client = None
+        ok(all(a == b == c for a, b, c in same) and {200, 403, 405} <= {a for a, _b, _c in same}, f"tap: refused exactly where /api/kb/<id> is, by address, Host and method ({same})")
+        html, (c, js) = get(s1, "/")[1].decode(), get(s1, "/pages/tap.js")
+        js = js.decode()
+        ok(c == 200 and 0 < html.find('src="/pages/kb_scope.js"') < html.find('src="/pages/tap.js"'), "tap: the page script is served and loaded after the Knowledge base")
+        m = re.search(r"B\.register\(\{ id: 'tap', order: ([\d.]+), group: 'OBSERVE'", js)
+        near = {n: float(re.search(r"B\.register\(\{ id: '" + n + r"', order: ([\d.]+)", get(s1, f"/pages/{n}.js")[1].decode()).group(1)) for n in ("kb", "inspect")}
+        ok(m and near["kb"] < float(m.group(1)) < near["inspect"] and "label: 'Prompt stream'" in js, f"tap: the navigation lists the page after the Knowledge base ({near})")
+        ok(c == 200 and not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|/api/control", js), "tap: the page writes no HTML and calls no control route")
+    finally:
+        TAPS_DIR, TAP_MAX_BYTES = keep
+        for s in (s1, s2):
+            s.shutdown(); s.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_kb(ok):
     """GET /api/kb/<id>: the contract's keys, the id checks, the same gating as /api/live/<id>, the cache; the page is listed and served."""
     import shutil, tempfile, urllib.request, urllib.error
@@ -8154,6 +8311,7 @@ def selftest():
     selftest_fork(ok)
     selftest_prompts(ok)
     selftest_kb(ok)
+    selftest_tap(ok)
     selftest_modules(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)
