@@ -312,6 +312,41 @@
     "failed": 0,
     "runs": 1
    },
+   "engine_profile.py:selftest_effort": {
+    "checks": 0,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_added": {
+    "checks": 33,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_fork": {
+    "checks": 12,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_local": {
+    "checks": 24,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_main": {
+    "checks": 32,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_requests": {
+    "checks": 8,
+    "failed": 0,
+    "runs": 1
+   },
+   "engine_profile.py:selftest_effort_rules": {
+    "checks": 42,
+    "failed": 0,
+    "runs": 1
+   },
    "engine_profile.py:selftest_profile": {
     "checks": 0,
     "failed": 0,
@@ -704,7 +739,7 @@
    110,
    157
   ],
-  "total_checks": 7361,
+  "total_checks": 7512,
   "total_failed": 0
  },
  "--selftest-hard": {
