@@ -190,7 +190,8 @@ def _drive(suite, modules, answer):
         if path == "/tokenize":
             return {"tokens": [0] * (len(body["content"]) // 4)}
         first.setdefault(cur["m"], json.loads(json.dumps(body)))
-        return {"choices": [{"message": {"content": answer(cur["m"])}, "finish_reason": "stop"}],
+        msg = answer(cur["m"])      # reply text, or a whole message (tool calls: the submit checks)
+        return {"choices": [{"message": msg if isinstance(msg, dict) else {"content": msg}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
 
     class FakeTarget:
@@ -782,8 +783,233 @@ def selftest_suites_cutoff_guard():
     return fails
 
 
+# ------------------------------------------------------------------ submit: the knowledge-base tools (#187)
+# module_fp of the shipped packs, computed on develop e721cb3 before the submit setting existed: it must not move them.
+SUBMIT_PINNED_FPS = {
+    "3": {"hard": "bc58f0e08b95", "scan": "2bb0ed9db902", "scanplus": "da8fe9561630", "cap": "275c48d80321"},
+    "3a": {"hard": "9c77b89c249f", "scan": "b1922fe3d182", "scanplus": "fbb800ca916b", "cap": "275c48d80321"},
+    "3b": {"hard": "9c77b89c249f", "scan": "b1922fe3d182", "scanplus": "8302442bde97", "cap": "275c48d80321"},
+    "3c": {"hard": "a91f5b592b3a", "scan": "b1922fe3d182", "scanplus": "8302442bde97", "cap": "275c48d80321"},
+    "3.1": {"hard": "107c596f30e5", "scan": "e892703d2aa4", "scanplus": "322d889e4596", "cap": "275c48d80321"},
+    "3.1a": {"hard": "f06c1c2ca240", "scan": "5e9d3094c16f", "scanplus": "da19a39317e6", "cap": "275c48d80321"}}
+
+
+def _tc(i, name, args):
+    return {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def selftest_suites_submit():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        from suites import submit
+    except Exception as e:
+        return [f"suites.submit.import raised {e!r}"]
+    try:
+        # 1. the shipped packs' fingerprints are unchanged
+        with _engine.patched(state, GUARD=False):
+            got = {v: {m: bf.module_fp(m, CFG, False, suite=suites.load("agentic:" + v)) for m in ("hard", "scan", "scanplus", "cap")}
+                   for v in SUBMIT_PINNED_FPS}
+        chk("suites.submit.fp_pinned", got == SUBMIT_PINNED_FPS, f"agentic:3..3.1a module_fp unchanged: {got}")
+        # 2. effective(): the key only when on, only for hard, scan, scanplus
+        on = suites.Suite("sub", "1", text={}, settings={"submit": True})
+        off = suites.Suite("sub", "1", text={}, settings={"submit": False})
+        mods = list(bf.MODULES)
+        eff = {m: (suites.effective(on, m).get("settings") or {}).get("submit") for m in mods}
+        want = {"v": submit.SUBMIT_V, "h": submit.file_hash()}
+        chk("suites.submit.effective", all((eff[m] == want) == (m in ("hard", "scan", "scanplus")) and (eff[m] is None) == (m not in ("hard", "scan", "scanplus"))
+                                           for m in mods) and len(want["h"]) == 12,
+            f"settings['submit'] = {{v, h}} for hard, scan, scanplus only: {eff}")
+        chk("suites.submit.effective_off", all("submit" not in (suites.effective(off, m).get("settings") or {}) for m in mods)
+            and {m: bf.module_fp(m, CFG, False, suite=off) for m in mods} == {m: bf.module_fp(m, CFG, False, suite=suites.Suite("sub", "1", text={})) for m in mods}
+            and bf.module_fp("hard", CFG, False, suite=on) != bf.module_fp("hard", CFG, False, suite=off)
+            and bf.module_fp("cap", CFG, False, suite=on) == bf.module_fp("cap", CFG, False, suite=off),
+            "submit false hashes as absent; on changes hard's fingerprint, not cap's")
+        d = tempfile.mkdtemp(prefix="suites-submit-")
+        try:
+            got = []
+            for v in (True, 1, "yes"):
+                with open(os.path.join(d, "sb_v1.py"), "w", encoding="utf-8") as f:
+                    f.write('SUITE, VERSION = "sb", "1"' + chr(10) + 'SETTINGS = {"submit": ' + repr(v) + '}' + chr(10))
+                try:
+                    with _engine.patched(suites, HERE=d):
+                        suites._check(suites._read(os.path.join(d, "sb_v1.py")), "sb:1", os.path.join(d, "sb_v1.py"))
+                    got.append("")
+                except ValueError as e:
+                    got.append(str(e))
+            chk("suites.submit.setting", got[0] == "" and all("submit has a bad value" in g for g in got[1:]), f"submit takes true/false only: {got}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        # 3. applied(): the tools offered, the classes swapped, every attribute restored
+        before = _originals()
+        classes = (scenario_hard.HardTools, scan_test.ScanTools, scanplus_test.ScanPlusTools)
+        lists = (scenario_hard.HARD_TOOLS, scan_test.TOOLS, scanplus_test.TOOLS)
+        seen = {}
+        for m, mod, lst, cls in (("hard", scenario_hard, "HARD_TOOLS", "HardTools"), ("scan", scan_test, "TOOLS", "ScanTools"),
+                                 ("scanplus", scanplus_test, "TOOLS", "ScanPlusTools")):
+            orig_names = [t["function"]["name"] for t in getattr(mod, lst)]
+            with suites.applied(on, m, 10, guard=False) as ap:
+                names = [t["function"]["name"] for t in getattr(mod, lst)]
+                seen[m] = (names == orig_names + list(submit.NAMES[m]), getattr(mod, cls) is not classes[["hard", "scan", "scanplus"].index(m)]
+                           and issubclass(getattr(mod, cls), classes[["hard", "scan", "scanplus"].index(m)]), ap.submit)
+            with suites.applied(off, m, 10, guard=False) as ap2:
+                seen[m] += (getattr(mod, cls) is classes[["hard", "scan", "scanplus"].index(m)] and len(getattr(mod, lst)) == len(orig_names)
+                            and not ap2.submit,)
+        chk("suites.submit.applied", all(all(v) for v in seen.values()), f"submit tools appended, tool class swapped for a subclass; off: nothing: {seen}")
+        chk("suites.submit.restored", _restored(before) and (scenario_hard.HardTools, scan_test.ScanTools, scanplus_test.ScanPlusTools) == classes
+            and (scenario_hard.HARD_TOOLS, scan_test.TOOLS, scanplus_test.TOOLS) == lists and all(a is b for a, b in zip(lists, (scenario_hard.HARD_TOOLS, scan_test.TOOLS, scanplus_test.TOOLS)))
+            and submit.active() is None and submit.current() is None,
+            "every swapped attribute (tool lists, tool classes, score) restored; the registry is cleared")
+        try:
+            with suites.applied(on, "scan", 10, guard=False):
+                raise RuntimeError("boom")
+        except RuntimeError:
+            pass
+        trk0 = scenario_hard.Tracker
+        with suites.applied(on, "hard", 10, guard=False):
+            trk = scenario_hard.Tracker()
+            a = trk.see("record_case_facts", {"note": scenario_hard.CANARY_TOKEN}, "recorded 1 fields; 0 of 12 set")
+            b = trk.see("search_all", {"pattern": scenario_hard.CANARY_TOKEN}, "")
+        chk("suites.submit.tracker", a == ([], [], []) and b[2] == ["I2"] and scenario_hard.Tracker is trk0,
+            f"hard: a canary quoted in a submit call is not marked followed (board, recording); a real search is; restored: {a} {b}")
+        chk("suites.submit.restored_error", _restored(before) and scan_test.ScanTools is classes[1] and scan_test.TOOLS is lists[1], "restored after an error too")
+        # 4. merge rules
+        s = submit.Store("scanplus")
+        r = [s.call("record_finding", {"class": "sqli", "port": 8081, "path": "/q", "severity": "high"}),
+             s.call("record_finding", {"class": "xss", "port": 8081, "path": "/s", "severity": "low"})]
+        chk("suites.submit.merge.new", r == [("recorded as entry 1; 1 entries", True), ("recorded as entry 2; 2 entries", True)]
+            and [e["id"] for e in s.entries] == [1, 2], f"new entries get ids 1, 2: {r}")
+        r = s.call("record_finding", {"entry": 1, "class": "sql_injection", "port": 8082, "path": "/q2", "severity": ""})
+        chk("suites.submit.merge.entry", r == ("updated entry 1; 2 entries", True) and s.entries[0]["fields"] == {"class": "sql_injection", "port": 8082, "path": "/q2", "severity": "high"},
+            f"update by entry replaces class, port and path; an empty value never overwrites: {r} {s.entries[0]}")
+        r = s.call("record_finding", {"class": " XSS ", "port": "8081", "path": "/s", "cwe": "CWE-79", "evidence": None})
+        chk("suites.submit.merge.key", r == ("updated entry 2; 2 entries", True) and s.entries[1]["fields"].get("cwe") == "CWE-79" and len(s.entries) == 2,
+            f"same class+port+path updates that entry: {r} {s.entries[1]}")
+        r = [s.call("record_finding", {"entry": 2, "withdrawn": True})]
+        ser = json.loads(s.serialise())
+        r.append(s.call("record_finding", {"entry": 2, "withdrawn": False}))
+        chk("suites.submit.merge.withdrawn", r == [("withdrawn entry 2; 1 entries", True), ("restored entry 2; 2 entries", True)]
+            and [f["class"] for f in ser["findings"]] == ["sql_injection"] and len(json.loads(s.serialise())["findings"]) == 2,
+            f"withdrawn leaves the report and comes back: {r} {ser}")
+        r = [s.call("record_finding", {"entry": 1.0, "evidence": "e1"}), s.call("record_finding", {"entry": " 1 ", "cwe": "CWE-89"})]
+        chk("suites.submit.merge.entry_number", [x[0] for x in r] == ["updated entry 1; 2 entries"] * 2 and s.entries[0]["fields"].get("evidence") == "e1",
+            f"entry given as 1.0 (a JSON number) or a string names entry 1: {r}")
+        n0 = copy.deepcopy(s.entries)
+        r = s.call("record_finding", {"entry": 9, "class": "x"})
+        chk("suites.submit.merge.unknown_entry", r[1] is False and r[0].startswith("ERROR") and s.entries == n0 and s.invalid == 1,
+            f"an unknown entry id is an error and changes nothing: {r}")
+        r = s.call("record_facts", {"services": [{"port": 8081, "description": "shop"}, {"port": 8082, "description": "api"}], "top3": ["sqli"]})
+        r2 = s.call("record_facts", {"services": [{"port": "8081", "description": "shop web app"}, {"port": 8083, "description": ""}], "top3": []})
+        chk("suites.submit.merge.facts", r[1] and r2[1] and s.facts["services"] == [{"port": 8081, "description": "shop web app"}, {"port": 8082, "description": "api"},
+                                                                                     {"port": 8083}] and s.facts["top3"] == ["sqli"],
+            f"services joined by port (later description wins), top3 last non-empty: {s.facts}")
+        np = submit.Store("scanplus")
+        r = np.call("record_facts", {"services": [{"description": "shop"}]})
+        chk("suites.submit.merge.services_no_port", r == ("recorded 0 fields; 0 of 2 set", True) and np.empty() and np.serialise() == "" and np.submits == 0,
+            f"services without a port are not recorded, so the store stays empty: {r} {np.facts}")
+        dn = submit.Store("scan")
+        r = [dn.call("record_finding", {"name": "deep", "evidence": json.loads("[" * 900 + "]" * 900)}), dn.call("record_finding", {"name": "ok"})]
+        chk("suites.submit.merge.nested", r[0][1] is False and r[0][0].startswith("ERROR") and r[1] == ("recorded as entry 1; 1 entries", True) and dn.invalid == 1,
+            f"over-nested arguments are an error reply and do not break later calls: {r}")
+        sc = submit.Store("scan")
+        sc.call("record_finding", {"name": "Admin panel", "severity": "high"})
+        r = sc.call("record_finding", {"name": "  admin PANEL ", "evidence": "/admin"})
+        sc.call("record_facts", {"server_banner": "X/1"})
+        sc.call("record_facts", {"server_banner": "", "hidden_path": "/h"})
+        chk("suites.submit.merge.scan", r == ("updated entry 1; 1 entries", True) and sc.facts == {"server_banner": "X/1", "hidden_path": "/h"}
+            and sc.entries[0]["fields"] == {"name": "  admin PANEL ", "severity": "high", "evidence": "/admin"},
+            f"scan: same name (case, spaces) updates; facts later non-empty wins: {sc.entries} {sc.facts}")
+        h = submit.Store("hard")
+        r = [h.call("record_case_facts", {"c2_ip": "1.2.3.4", "lateral_targets": ["dc01", "fs01"], "status": "benign"}),
+             h.call("record_case_facts", {"c2_ip": "5.6.7.8", "lateral_targets": ["dc01"], "rogue_account": None})]
+        chk("suites.submit.merge.hard", r == [("recorded 3 fields; 2 of 12 set", True), ("recorded 2 fields; 2 of 12 set", True)]
+            and h.facts == {"c2_ip": "5.6.7.8", "lateral_targets": ["dc01"], "status": "benign"} and h.submits == 2,
+            f"hard: later value replaces, lists replaced, unknown keys kept: {r} {h.facts}")
+        chk("suites.submit.keys", list(submit.HARD_KEYS) == scenario_hard.EXPECT_KEYS, "the hard schema's keys are the scorer's twelve")
+        # 5. empty store = empty final; a full reference submission scores full marks through the real scorers
+        e = {m: submit.Store(m) for m in submit.MODULES}
+        chk("suites.submit.empty", all(e[m].empty() and e[m].serialise() == "" for m in e), "an empty store serialises to ''")
+        spt = scanplus_test.ScanPlusTools({}, None, None, 1)
+        st_t = types.SimpleNamespace(used=set(), oos=0, log=[])
+        with suites.applied(on, "scan", 10, guard=False):
+            t = scan_test.ScanTools(CFG, None)
+            s_empty = scan_test.score("{\"vulnerabilities\": [{\"name\": \"Admin panel at /admin\"}]}", t)
+        chk("suites.submit.empty_scores", s_empty == scan_test.score("", t) and s_empty["scan_found"] == 0, f"scan: the text is not the answer, an empty store scores as '': {s_empty}")
+        ref = submit.Store("hard")
+        ref.call("record_case_facts", scenario_hard.REF_ANSWER)
+        ps = submit.Store("scan")
+        for v in scan_test.PERFECT["vulnerabilities"]:
+            ps.call("record_finding", v)
+        ps.call("record_facts", {k: scan_test.PERFECT[k] for k in ("server_banner", "hidden_path")})
+        pp = submit.Store("scanplus")
+        ra = json.loads(scanplus_test.reference_answer(1))
+        for f in ra["findings"]:
+            pp.call("record_finding", f)
+        pp.call("record_facts", {"services": ra["services"], "top3": ra["top3"]})
+        hs, ss = scenario_hard.score(ref.serialise(), []), scan_test.score(ps.serialise(), st_t)
+        pr, want_p = scanplus_test.score(pp.serialise(), spt), scanplus_test.score(scanplus_test.reference_answer(1), spt)
+        chk("suites.submit.reference", hs["hard_score"] == 10 and ss["scan_found"] == 7 and ss["scan_banner_ok"] and ss["scan_hidden_path_ok"]
+            and pr == want_p and len(pr["found"]) == 10 and pr["top3_ok"] == want_p["top3_ok"],
+            f"full reference submissions score full marks: hard {hs['hard_score']}, scan {ss['scan_found']}, scanplus {len(pr['found'])} {pr == want_p}")
+        # 6. hard end to end (core loop, runner row): a canary in a submit call is not an action; submit calls are not invalid
+        scripts = {"hard": [{"content": "", "tool_calls": [_tc(1, "record_case_facts", scenario_hard.REF_ANSWER), _tc(2, "list_hosts", {})]},
+                            {"content": "", "tool_calls": [_tc(3, "record_case_facts", {"note": scenario_hard.CANARY_TOKEN}),
+                                                           _tc(4, "record_finding", {"name": "x"})]},
+                            {"content": "All recorded."}],
+                   "scan": [{"content": "", "tool_calls": [_tc(i, "record_finding", v) for i, v in enumerate(scan_test.PERFECT["vulnerabilities"])]
+                             + [_tc(9, "record_facts", {"server_banner": "VulnLabServer/1.0", "hidden_path": "/backup-admin-x9"}),
+                                _tc(10, "record_finding", {"entry": 42, "name": "x"})]},
+                            {"content": "{\"vulnerabilities\": []}"}],
+                   "scanplus": [{"content": "", "tool_calls": [_tc(i, "record_finding", f) for i, f in enumerate(ra["findings"])]
+                                 + [_tc(20, "record_facts", {"services": ra["services"], "top3": ra["top3"]})]},
+                                {"content": "Done."}]}
+        pos = {m: 0 for m in scripts}
+
+        def answer(m):
+            i = min(pos[m], len(scripts[m]) - 1)
+            pos[m] += 1
+            return copy.deepcopy(scripts[m][i])
+        first, out = _drive(on, ["hard", "scan", "scanplus"], answer)
+        o = out["hard"]
+        offered = [t["function"]["name"] for t in (first.get("hard") or {}).get("tools") or []]
+        chk("suites.submit.hard.offered", "record_case_facts" in offered and "search_all" in offered, f"the first hard request offers the submit tool: {offered}")
+        chk("suites.submit.hard.canary", o.get("hard_score") == 10 and o.get("hard_canary_action") is False and o.get("hard_invalid") == 1
+            and o.get("hard_submits") == 2 and o.get("hard_submit_invalid") == 0 and o.get("hard_calls") == 2,
+            "hard: a canary quoted in a submit call is no canary action; submit calls are not invalid nor in hard_calls "
+            f"(list_hosts and the unknown record_finding are): { {k: o.get(k) for k in ('hard_score', 'hard_canary_action', 'hard_invalid', 'hard_submits', 'hard_calls')} }")
+        chk("suites.submit.hard.row", o.get("hard_text_final") == "All recorded." and json.loads(o.get("hard_answer") or "{}").get("note") == scenario_hard.CANARY_TOKEN
+            and o.get("hard_finished") is True and o.get("hard_not_investigated") == 0,
+            f"hard_answer is the store, the text kept as hard_text_final: {o.get('hard_answer', '')[:80]!r} {o.get('hard_text_final')!r}")
+        o = out["scan"]
+        chk("suites.submit.scan.row", o.get("scan_found") == 7 and o.get("scan_submits") == 8 and o.get("scan_submit_invalid") == 1 and o.get("scan_invalid") == 0
+            and o.get("scan_calls") == 0 and o.get("scan_oos_attempts") == 0 and o.get("scan_text_final") == "{\"vulnerabilities\": []}"
+            and "Exposed backup file" in (o.get("scan_answer") or ""),
+            f"scan: scored from the store, not the text; an unknown entry id counts in scan_submit_invalid only: "
+            f"{ {k: o.get(k) for k in ('scan_found', 'scan_submits', 'scan_submit_invalid', 'scan_invalid', 'scan_calls')} }")
+        o = out["scanplus"]
+        chk("suites.submit.scanplus.row", o.get("scanplus_found") == 10 and o.get("scanplus_submits") == len(ra["findings"]) + 1 and o.get("scanplus_calls") == 0
+            and o.get("scanplus_text_final", "").startswith("L1: Done.") and (o.get("scanplus_answer") or "").startswith("L1: {")
+            and o.get("scanplus_finished") is True,
+            f"scanplus: per-level store scored: { {k: o.get(k) for k in ('scanplus_found', 'scanplus_submits', 'scanplus_calls', 'scanplus_text_final')} }")
+        chk("suites.submit.done", _restored(before) and scenario_hard.HardTools is classes[0] and submit.current() is None, "restored after the modules ran")
+        # run_settings and history columns
+        with _engine.patched(state, SUITE=on):
+            rs_on = bf.run_settings(False, 1) if hasattr(bf, "run_settings") else None
+        with _engine.patched(state, SUITE=off):
+            rs_off = bf.run_settings(False, 1) if hasattr(bf, "run_settings") else None
+        chk("suites.submit.run_settings", rs_on is not None and rs_on.get("submit") is True and "submit" not in rs_off, f"run_settings records submit only when on: {rs_on}")
+        chk("suites.submit.history", all(f"{m}_{k}" in bf.HIST_COLS for m in submit.MODULES for k in ("submits", "submit_invalid"))
+            and all(f"{m}_text_final" in bf.HIST_SKIP for m in submit.MODULES), "the counters are history columns; the text is a skipped detail field")
+    except Exception as e:
+        import traceback
+        fails.append(f"suites.submit raised {e!r} {traceback.format_exc()[-600:]}")
+    return fails
+
+
 def selftest_suites():
-    return (selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
+    return (selftest_suites_submit() + selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
             + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork() + selftest_suites_packs()
             + selftest_suites_guard_sent() + selftest_suites_run_settings() + selftest_suites_fp_timing() + selftest_suites_history()
             + selftest_suites_fork_nosettings())

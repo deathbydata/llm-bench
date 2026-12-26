@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Suite setting `submit` (suite layer, #187): with it on, hard, scan and scanplus record their answer through knowledge-base tool calls (`record_finding`, `record_facts`, `record_case_facts`) that are scored as today's JSON answer; entries can be updated and withdrawn; new row fields `<m>_submits`, `<m>_submit_invalid`, `<m>_text_final`. Off by default; no shipped pack sets it yet, and nothing changes without it (#190).
 - `devtools/results.py`: `list`, `show` and `compare` show the lenient score next to the strict one as strict|lenient (for example `scanplus 8v|16v/30`) when they differ, and `show` prints submissions and whether a text final existed when a run recorded them (#189).
 - New dev pack `agentic:3b`: `agentic:3a` with a 200-turn cap per scanplus level (`--suite agentic:3b`) (#176).
 - New dev pack `agentic:3c`: `agentic:3b` with a 200-turn cap for hard (`--suite agentic:3c`) (#177).

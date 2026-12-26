@@ -251,6 +251,8 @@ def run_settings(guard, rep):
         st["empty_retry_reseed"] = True
     if _request.CUTOFF_GUARD:                         # the suite's cut-off guard (#141), only when on, for the record (a fork runs its parent's suite)
         st["cutoff_guard"] = True
+    if not suites.is_baseline(state.SUITE) and state.SUITE.settings.get("submit") is True:
+        st["submit"] = True                         # the suite's knowledge-base tools (#187), only when on, for the record
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
     st.update(suite_fields())         # the suite, only when not baseline (a fork runs its parent's suite: forkplay.take_settings)
     return st
@@ -753,6 +755,8 @@ def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
         def run():
             with suites.applied(s, module, suites.turns_of(s, module)) as ap:
                 res = fn()
+            if ap.submit and isinstance(res, dict):      # #187: the answer is the knowledge base; the model's text kept apart
+                res.update(suites.submit.row_fields(module, ap.stores, res))
             if module in suites.NOT_INVESTIGATED and isinstance(res, dict):
                 res[f"{module}_not_investigated"] = ap.not_investigated()
             return res
