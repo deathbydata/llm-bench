@@ -212,6 +212,7 @@
       const part = [];
       if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
       [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
+      ['socmal', 'soctir', 'dfirmcq', 'dfirctf', 'owaspj', 'seven'].filter((m) => r[m + '_partial'] === true).forEach((m) => part.push(m + (r[m + '_partial_error'] ? ': ' + r[m + '_partial_error'] : '')));
       return part.length && { label: 'PARTIAL', title: 'partial result: ' + part.join(NL) };
     },
     finalBadge,

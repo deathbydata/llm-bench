@@ -155,6 +155,7 @@ def main():
     ok(goto(base + "/#tab=runs", LOADED), "real Runs page loads")
     hr = heads()
     ok("Scan" in hr and "Tools" in hr and "Prefill" not in hr and "Agentic" not in hr, f"real Runs page columns unchanged ({hr})")
+    ok(ev("[...document.querySelectorAll('#main table tbody tr')].filter((r) => r.textContent.includes('PARTIAL')).map((r) => r.textContent.match(/alpha|beta|gamma/)[0]).join()") == "gamma", "a partial question set gets the PARTIAL badge")
     ok(ev(f"localStorage.getItem({json.dumps(SENT)})") == '{"order":null,"widths":{}}', "real Runs page layout key still untouched")
     ok(ev("window.__errs.length") == 0, "no JS exception on the Runs page")
 
