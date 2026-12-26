@@ -528,6 +528,7 @@ def suite_run_settings(a, fork):
     import engine.request as _request
     s = state.SUITE
     _request.CUTOFF_GUARD = bool(s is not None and s.settings.get("cutoff_guard") is True)
+    _request.SUBMIT = bool(s is not None and s.settings.get("submit") is True)     # the knowledge-base answer (#187), as cutoff_guard
     if s is None:
         return
     parent = getattr(a, "fork_continue", None) or {}
