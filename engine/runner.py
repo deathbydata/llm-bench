@@ -32,7 +32,8 @@ import viz
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, FINAL_REASK_DEFAULT
 from engine.server import (PORT, free_ram_gb, total_ram_gb, top_ram_procs, vm_ram_mb, vram_used_mib, port_in_use, launch_args,
-                           effective_budget, budget_add, start_server, stop_server, wait_ready, template_parallel_tools, props_facts)
+                           effective_budget, budget_add, start_server, stop_server, wait_ready, template_caps,
+                           parallel_tools_cap, props_facts, effort_check, effort_levels)
 from engine.fingerprints import SkipModule, note, KEYS, _fp, config_fp, module_fp
 from engine.results import fmt
 from engine.request import (RESULTS, SAMPLING_KEYS, CONTINUE_N, EMPTY_N, REFUSED_N, FINAL_REASK_N, SIG, ENDTEST_ONESHOT, _ToolTap,
@@ -258,6 +259,8 @@ def run_settings(guard, rep, remote_server=None):
         st["cutoff_guard"] = True
     if not suites.is_baseline(state.SUITE) and state.SUITE.settings.get("submit") is True:
         st["submit"] = True                         # the suite's knowledge-base tools (#187), only when on, for the record
+    if state.EFFORT:
+        st["effort"] = state.EFFORT                # the thinking effort sent (--effort or the entry's), only when one is (a fork takes it from here: forkplay.take_effort)
     if remote_server:
         st["remote_server"] = remote_server         # the entry's "server" (#195), only when set (a fork is refused when it differs)
     st.update(state.RBUDGET_RUN)      # the thinking budget (run_one), always: a fork runs with these (forkplay.take_settings)
@@ -282,7 +285,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
            "temperature": temp, "tests": ",".join(tests), "error": ""}
     row.update({k: eff[k] for k in SAMPLING_KEYS[1:]})      # None = not sent
     row.update({"profile": used, "system_prefix": prefix, "system_prefix_fp": _fp(prefix) if prefix else "", "send_reasoning": bool(state.SEND_REASONING),
-                "force_json": bool(state.FORCE_JSON)})
+                "force_json": bool(state.FORCE_JSON), "effort": state.EFFORT})      # effort: "" = nothing sent
     row["final_reask"] = state.FINAL_REASK      # the effective setting, 0 and the default included
     if _request.PARALLEL_TOOL_CALLS is not None:
         row["parallel_tool_calls"] = _request.PARALLEL_TOOL_CALLS     # sent in every request with tools; absent = not sent
@@ -298,7 +301,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
-    facts = remote_facts(name, mcfg) if mcfg.get("server") else {}      # a llama-server started elsewhere (#195): what it says about itself
+    facts, effort_err = remote_facts(name, mcfg) if mcfg.get("server") else ({}, "")      # a llama-server started elsewhere (#195): what it says about itself
     row.update(facts)
     if used or state.SAMPLING_EXTRA or prefix:
         note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
@@ -322,12 +325,13 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         state.REC.run_start(stamp=stamp, model=name, ctx=ctx, repeat=rep, tests=list(tests), temperature=temp, seed=state.SAMPLING_SEED,
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep, mcfg.get("server")), **facts, pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
+                      **({"effort": state.EFFORT} if state.EFFORT else {}),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
     xtra = scan_extra.begin(cfg, tests)     # opt-in ZAP/Wapiti tools (scan.extra_tools, #140): None when off; ZAP boots while the model loads
     try:
         if remote:
-            return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
+            return _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status, effort_err)
         return _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status)
     except KeyboardInterrupt:
         rec_status = "cancelled"
@@ -673,7 +677,16 @@ def _run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
             state.R.server_fail(err)
             return row
         row["load_s"] = round(load_s, 1)
-        row["tmpl_parallel_tools"] = template_parallel_tools(proc)   # the template's parallel tool-call caps (/props); None = not reported
+        caps = template_caps(proc)
+        row["tmpl_parallel_tools"] = parallel_tools_cap({"chat_template_caps": caps})   # the template's parallel tool-call caps (/props); None = not reported
+        row["server_effort_levels"] = effort_levels(caps)
+        effort_err, warn = effort_check(state.EFFORT, caps)
+        if warn:
+            note(f"{name}: warning: {warn}")
+        if effort_err:
+            row["error"] = effort_err
+            state.R.server_fail(effort_err)
+            return row
         v = vram_used_mib()
         row["vram_model_mib"] = (v - base) if (v is not None and base is not None) else None
         sample()
@@ -776,8 +789,9 @@ def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
 REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint (one with "server": "llama" can)
 
 def remote_facts(name, mcfg):
-    """remote_server and the /props facts (props_facts) of an entry with "server": "llama", read with the entry's key, 10 s
-    timeout, one retry.  Unreadable: the facts are None and one warning is printed; the run goes on."""
+    """(facts, effort error): remote_server and the /props facts (props_facts) of an entry with "server": "llama", read with the
+    entry's key, 10 s timeout, one retry, and why the server refuses the run's thinking effort ('' = it does not, effort_check).
+    Unreadable: the facts are None and one warning is printed; the run goes on."""
     props, err = {}, None
     set_remote(mcfg)
     try:
@@ -793,12 +807,15 @@ def remote_facts(name, mcfg):
                     _request.REMOTE_SLEEP(1)
     finally:
         set_remote(None)
+    effort_err, warn = effort_check(state.EFFORT, props.get("chat_template_caps"))
     if err:
-        note(f"{name}: warning: could not read the server's /props ({err}); its context size, model and build stay blank")
+        note(f"{name}: warning: could not read the server's /props ({err}); its context size, model and build stay blank" + (f"; {warn}" if warn else ""))
+    elif warn:
+        note(f"{name}: warning: {warn}")
     facts = props_facts(props)
     if not err and facts["server_n_ctx"] is None:
         note(f"{name}: warning: the server's /props names no context size; it is not checked against the one this run asks for")
-    return {"remote_server": mcfg["server"], **facts}
+    return {"remote_server": mcfg["server"], **facts}, effort_err
 
 def remote_gen():
     """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
@@ -822,14 +839,19 @@ def remote_gen():
         res["speed_estimated"] = bool(est)
     return res
 
-def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status):
+def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status, effort_err=""):
     """run_one for an entry with 'endpoint': no llama-server (no start, port check, /health, /props, VRAM/RAM/load
     measurement); requests go to the endpoint while set_remote(mcfg) is in effect, cleared on every exit.  With "server":
-    "llama" prefill runs too (it needs only /tokenize, chat and timings), and a server context below ctx ends the run here."""
+    "llama" prefill runs too (it needs only /tokenize, chat and timings), and a server context below ctx, or a thinking effort the server does not
+    take (effort_err), ends the run here."""
     n_ctx = row.get("server_n_ctx")
     if n_ctx and n_ctx < ctx:
         row["error"] = f"the remote llama-server's context is {n_ctx} tokens per slot, smaller than the {ctx} this run asks for"
         state.R.server_fail(row["error"])
+        return row
+    if effort_err:
+        row["error"] = effort_err
+        state.R.server_fail(effort_err)
         return row
     errs, store = [], {}
     skip = {} if mcfg.get("server") else REMOTE_SKIP

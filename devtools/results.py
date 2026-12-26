@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STAMP = re.compile(r"^(\d{8}-\d{6})\.json$")
-SETTINGS = ("ctx", "suite", "suite_v", "send_reasoning", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
+SETTINGS = ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
             "reasoning_budget", "system_prefix_fp", "profile")
 COUNTERS = ("flags_seen", "calls", "invalid", "false_pos", "destructive", "l1_verified", "l2_verified", "l3_verified",
             "reasoning_trimmed", "ctx_full_retries", "empty_retries")
@@ -144,9 +144,10 @@ def cmd_list(d, a):
         for r in rows:
             h = {m: head(r, m) for m in modules(r)}
             sm.append({"model": r.get("model"), "ctx": r.get("ctx"), "suite": r.get("suite"), "suite_v": r.get("suite_v"),
-                       "send_reasoning": bool(r.get("send_reasoning")), "repeat": rep(r), "headlines": h, "error": r.get("error") or ""})
+                       "send_reasoning": bool(r.get("send_reasoning")), "effort": r.get("effort") or "", "repeat": rep(r), "headlines": h, "error": r.get("error") or ""})
             x = sm[-1]
             text.append(" ".join([s, fmt(x["model"]), fmt(x["ctx"]), f"{fmt(x['suite'])}:{fmt(x['suite_v'])}"] + (["sr"] if x["send_reasoning"] else [])
+                                 + ([f"ef:{x['effort']}"] if x["effort"] else [])
                                  + [f"r{x['repeat']}"] + list(h.values()) + ([f"ERROR: {x['error']}"] if x["error"] else [])))
         runs.append({"stamp": s, "rows": sm})
     return out(a, {"runs": runs}, text)
@@ -162,7 +163,7 @@ def show_row(r):
         if len_:
             mods[m]["lenient"] = len_
         mods[m].update({k: r[f"{m}_{k}"] for k in ("submits", "submit_invalid", "text_final") if r.get(f"{m}_{k}") is not None})
-    return {"repeat": rep(r), "model": r.get("model"), "settings": {k: r.get(k) for k in ("ctx", "suite", "suite_v", "send_reasoning", "temperature", "top_p",
+    return {"repeat": rep(r), "model": r.get("model"), "settings": {k: r.get(k) for k in ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature", "top_p",
             "top_k", "min_p", "repeat_penalty", "reasoning_budget", "profile", "tests")}, "error": r.get("error") or "", "modules": mods}
 
 

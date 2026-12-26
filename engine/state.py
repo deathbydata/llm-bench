@@ -39,7 +39,7 @@ EMPTY_RETRIES_DEFAULT = 2    # settings.json "empty_retries" (0..EMPTY_RETRIES_L
 EMPTY_RETRY_RESEED_DEFAULT = False   # settings.json "empty_retry_reseed": retry i of an empty reply sends seed + i (a leniency option, off by default)
 RBUDGET_DEFAULT = 8192          # settings.json "reasoning_budget": -1 = no limit, 0 = thinking off, else 1..RBUDGET_LIMIT tokens
 
-HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "FORCE_JSON", "FINAL_REASK",
+HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREFIX", "SEND_REASONING", "CLI_EFFORT", "EFFORT", "FORCE_JSON", "FINAL_REASK",
         "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "EMPTY_RETRY_RESEED", "TUNE_RUN",
         "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN",
         "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED", "END_AFTER",
@@ -85,6 +85,8 @@ class State:
         self.SAMPLING_EXTRA = {}      # the run's effective top_p/top_k/min_p/repeat_penalty/presence_penalty/frequency_penalty; http() adds them to chat requests (empty = unsent)
         self.SYSTEM_PREFIX = ""       # the run's effective system prefix; chat() puts it in front of the system message ("" = none)
         self.SEND_REASONING = False   # --send-reasoning: give each assistant turn's reasoning_content back to the server in later requests
+        self.CLI_EFFORT = None        # --effort as check_effort returns it: None = flag absent, "" = "default" (nothing sent, whatever the entry says)
+        self.EFFORT = ""              # the run's effective thinking effort (activate_profile): a level, "off", or "" = nothing sent; _http_send adds it to chat requests
         self.FORCE_JSON = False       # --force-json: sast/sqli/xss requests carry response_format with the findings schema (server-constrained reply)
         # a model entry's "final_reask" (0..FINAL_REASK_MAX), set per model by run_one(): http() re-asks a forced final (tools
         # off, at a test's turn cap) whose reply holds no answer, up to this many times; 0 = never

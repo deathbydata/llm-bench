@@ -712,6 +712,7 @@
     if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
     if (r.force_json === true) a.push('--force-json');
     if (r.send_reasoning === true) a.push('--send-reasoning');
+    if (typeof r.effort === 'string' && r.effort) a.push('--effort', r.effort);
     if (r['continue'] === false) a.push('--no-continue');
     if (mods.includes('scanplus') && typeof r.scanplus_levels === 'string' && /^[123](,[123])*$/.test(r.scanplus_levels) && r.scanplus_levels !== '1,2,3') a.push('--scanplus-levels', r.scanplus_levels);
     const off = typeof r.seed === 'number' ? r.seed - 42 - ((Number(r.repeat) || 1) - 1) : 0;
@@ -722,7 +723,7 @@
   function cmdFromStart(st, models) {
     const s = st.settings || {}, sl = s.scanplus_levels;
     return cmdFromRun(Object.assign({}, st.sampling || {}, { model: st.model, ctx: st.ctx, modules: st.tests || [], profile: st.profile, temperature: st.temperature, seed: st.seed, repeat: s.repeat, hard_guard: s.hard_guard, hard_no_canary: s.hard_no_canary,
-      force_json: st.force_json, send_reasoning: st.send_reasoning, 'continue': s['continue'], scanplus_levels: Array.isArray(sl) ? sl.join(',') : sl }), models);
+      force_json: st.force_json, send_reasoning: st.send_reasoning, effort: st.effort, 'continue': s['continue'], scanplus_levels: Array.isArray(sl) ? sl.join(',') : sl }), models);
   }
   // ---- design kit helpers (docs/design.md): terminal-style lists, classes k-* in app.css
   const scoreTone = (x, y) => ({ cls: x === 0 ? 'sc-bad' : 'sc-ok', pass: y > 0 && x === y });      // one rule for score colour: red only at zero; pass = full marks (Live monitor section headers only)
