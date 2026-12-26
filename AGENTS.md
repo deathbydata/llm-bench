@@ -117,7 +117,9 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
     - Anything else (a blocker, a design fault, over the limit, an excluded area) goes to a fresh builder or thin fix unit with a fresh check sized to risk. "Merge with fixes" never merges on the report alone.
     - After the go, only: updating from `origin/develop` with no conflict outside the shared files, and the follow-up commit. Other conflict resolution voids the check.
     - An unfinished local merge without a go: `git merge --abort`, in your own worktree.
-6. **PRs never edit the three shared files** (rule 10.8), except the release PR's `CHANGELOG.md` (rule 8.7). The description carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice); the merger adds them in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
+6. **Who edits the three shared files** (rule 10.8) depends on how many units are open; the brief says which case applies. The release PR's `CHANGELOG.md` is apart (rule 8.7). The description always carries "Changelog:" and "Cost:" (model, tokens, tool calls from the finish notice).
+    - **Only open unit** (no other unit branch or PR open against `develop` at the time): the builder, as its last commit, adds the changelog line to `CHANGELOG.md` under "## Unreleased", regenerates the baseline (`uv run --no-project python devtools/checkdump.py > tests/baseline/checks.json`, then `devtools/checkdump.py --check` must exit 0) and runs `devtools/docsizes.py --write`. A checker in fix mode that adds or removes checks regenerates the baseline again in its last commit. The ledger row stays with the merger.
+    - **Two or more open units:** PRs do not edit the shared files. The merger adds everything in one data-only follow-up commit (`docs/developing.md`, "Merging a pull request").
 7. **Releases:** the user runs and pulls the run folder; `main` gets a PR from `develop`, `VERSION` and a tag, never while a PR is labelled `post-check` (`docs/developing.md`, "Releases and run folders").
 8. **Work items are GitHub issues** (public repo), labelled `waiting`, `build` (approved) or `finding`. A fault found checking a PR is fixed in that PR and recorded in its comments; an issue is only for work outside the PR's scope, a fault you defer, or a post-merge finding. **No agent opens an issue without the owner's yes.** Propose the issue (title, label, one line) to the owner, or in your report to whoever started you, and open it only after the owner agrees. This overrides every "opens an issue" elsewhere in this file, `docs/developing.md` and the lean-build skill. A PR says `Fixes #N`. Briefs live in git-ignored `plans/briefs/`.
 9. **First line of every PR:** `Brief: plans/briefs/<id>-<short-name>.md` (repo path, as in `plans/briefs/INDEX.md`; a brief kept elsewhere in the repo gives that path) or `Brief: none` and why. No line, no merge.
@@ -140,7 +142,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 5. **Ledger:** `devtools/ledger.py budget <kind> <model>` (median tool calls), `add`, `summary`; `devtools/ledger.csv`.
 6. **Labels:** issues `waiting`, `build`, `finding` (post-merge faults, repeat CI flakes); PRs `hotfix`, `post-check`.
 7. **Once-per-build checks:** skip CI-covered suites when `develop`'s final CI is green; `docs/developing.md`, "Once-per-build checks", lists what stays local.
-8. **Shared files:** `devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`.
+8. **Shared files:** `devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`. Only the merger edits them, except that the only open unit writes the last two itself (rule 8.6).
 9. **Trailers:** the brief's.
 10. **Contracts:** `docs/contracts/`.
 11. **Request-layer checklist:** `docs/developing.md`, "Request-layer checklist".
