@@ -203,11 +203,12 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - By default a run asks a fixed sample of 50 questions per set, the same questions each time (a set of 50 or fewer is asked whole). The sample is spread over the set's topics; for owaspj it is 25 true and 25 false cases.
 - `--qset-full` asks every question. It has its own fingerprint and takes many hours for the large sets. It needs a question set in `--tests`.
 - A selected set that is not installed is named and skipped. If none is left to run, the command ends.
-- A question file that no longer matches its meta file is refused: import the set again. Re-importing a changed source gives a new fingerprint.
-- One request per question, no tools, 1,024 reply tokens plus the thinking budget.
+- A question file that no longer matches its meta file is refused and the command ends before anything runs: import the set again. Re-importing a changed source gives a new fingerprint.
+- One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is continued like in other tests (`--no-continue` turns it off), also when its answer line is already there.
+- When the prompt leaves less than about 2,560 tokens of the context free, the thinking limit is 1,024 and the reply limit stays 1,024 for both, so a thinking model may give no answer, which counts as wrong. Use a larger context for the report sets.
 - A question too long for the context is not sent and is not in the score.
 - After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
-- End test in the Live monitor scores the questions already answered and marks the set partial.
+- End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 
 Limits:
 - The questions are public, so a model may have seen them.

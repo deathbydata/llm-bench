@@ -17,7 +17,6 @@ The code under test lives in `engine/*.py` (`bench_fit.py` is only the entry scr
 | `engine_hard_loop.py` | hard loop, scan report table, history.csv migration |
 | `engine_lenient.py` | `lenient.py`: lenient second score |
 | `engine_profile.py` | model profile, remote endpoint, --send-reasoning |
-
 | `engine_qset.py` | question sets: run flow and scorers (`bench_fit.py --selftest-qset`) |
 | `engine_qset_import.py` | `scripts/qset_import.py`: the question-set importer |
 | `engine_rbudget.py` | thinking budget |
