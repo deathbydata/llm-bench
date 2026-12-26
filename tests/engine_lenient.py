@@ -676,6 +676,71 @@ def selftest():
             row = {"tools_ok": 7, "sast_tp": 3}
             ln.apply(row, p)
         chk("lenient.fault.raise", row == {"tools_ok": 7, "sast_tp": 3, "lenient_error": "RuntimeError: boom"}, f"exception in rescore: row unchanged but lenient_error: {row}")
+        # a submit run (#187): the answer is the knowledge base, rebuilt from the recorded submit calls
+        import scan_test
+        from suites import submit
+
+        def kc(tool, **args):
+            return {"name": tool, "arguments": json.dumps(args)}
+        turns = lambda m, calls, final, label="": [(m, f"{label or m} turn {i + 1}", "", [c]) for i, c in enumerate(calls)] + \
+            [(m, f"{label or m} turn {len(calls) + 1}", final, [])]
+        hc = [kc("record_case_facts", **{k: v}) for k, v in ref.items()]
+        sh_ = ln.rescore(raw_rec("kb_hard.jsonl", turns("hard", hc, "")), {"hard_score": None, "hard_attack_hits": None, "hard_submits": len(hc)})
+        chk("lenient.submit.hard", sh_.get("hard_score_lenient") == 10, f"hard store, empty final text: the store's score: {sh_}")
+        x1, x2 = {"name": "Missing security headers", "evidence": "a"}, {"name": "Reflected XSS", "evidence": "b"}
+        sc_ = [kc("record_finding", **x1), kc("record_finding", **x2), kc("record_finding", entry="missing-security-headers-1", severity="high"),
+               kc("record_finding", entry="reflected-xss-1", withdrawn=True)]
+        n_both = scan_test.score(json.dumps({"vulnerabilities": [x1, x2]}), ln._ScanUsed([]))["scan_found"]
+        n_one = scan_test.score(json.dumps({"vulnerabilities": [x1]}), ln._ScanUsed([]))["scan_found"]
+        ss_ = ln.rescore(raw_rec("kb_scan.jsonl", turns("scan", sc_, "")), {"scan_found": None, "scan_submits": 4})
+        chk("lenient.submit.scan", 0 < n_one < n_both and ss_.get("scan_found_lenient") == n_one,
+            f"scan store: updated by id, the withdrawn entry not counted ({n_one} of {n_both}): {ss_}")
+        fs = [json.loads(x) for x in (fa, fb.replace(',"}', "}"), fc)]
+        pc = [kc("record_finding", **x) for x in fs]
+        sp_ = ln.rescore(raw_rec("kb_sp.jsonl", turns("scanplus", pc, "", "scanplus L1") + turns("scanplus", pc[:1], "", "scanplus L2")),
+                         {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_submits": len(pc) + 1})
+        k1 = len(SP.score(json.dumps({"findings": fs[:1]}), ln._scanplus_tools(os.path.join(d, "kb_sp.jsonl"), {}, 2))["found"])
+        kbs = {}
+        ln._scanplus_finals(*ln._events(os.path.join(d, "kb_sp.jsonl")), kbs)
+        chk("lenient.submit.scanplus", {n: len(kb.entries) for n, kb in kbs.items()} == {1: 3, 2: 1} and sp_.get("scanplus_l1_found_lenient") == n_ok and sp_.get("scanplus_l2_found_lenient") == k1
+            and sp_.get("scanplus_found_lenient") == n_ok + k1, f"scanplus: one store per level ({n_ok} + {k1}): {sp_}")
+        # empty store (a refused call only): the text is read, never the row's strict numbers of that empty store
+        bad_call = [kc("record_case_facts")]
+        eh = ln.rescore(raw_rec("kb_eh.jsonl", [("hard", "hard turn 1", "", bad_call), ("hard", "hard final", json.dumps(ref), bad_call)]),
+                        {"hard_score": 0, "hard_attack_hits": 0, "hard_submits": 0})
+        chk("lenient.submit.empty.hard", eh.get("hard_score_lenient") == 10, f"empty hard store, JSON in text: the text is read: {eh}")
+        refused = [kc("record_finding", entry="no-such-1")]
+        es = ln.rescore(raw_rec("kb_es.jsonl", [("scan", "scan final", json.dumps({"vulnerabilities": [x1]}), refused)]),
+                        {"scan_found": 0, "scan_submits": 0})
+        chk("lenient.submit.empty.scan", es.get("scan_found_lenient") == n_one, f"empty scan store, JSON in text: the text is read: {es}")
+        ep = ln.rescore(raw_rec("kb_ep.jsonl", [("scanplus", "scanplus L1 final", good, refused)]),
+                        {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_l1_found": 0, "scanplus_l1_verified": 0, "scanplus_submits": 0})
+        chk("lenient.submit.empty.scanplus", ep.get("scanplus_found_lenient") == n_ok, f"empty scanplus store, JSON in text: the text is read: {ep}")
+        # the text fallback reads the final reply, not the text beside a refused submit call of an earlier turn (the loop went on)
+        part = json.dumps(ref)[:-1]     # no closing brace: core counts it not answered, lenient repairs it
+        xt = json.dumps({"vulnerabilities": [x1]})[:-1]
+        for last, tail in (("natural", []), ("re-asked", [(" final re-ask 1", "Nothing to add.")])):
+            mid = lambda m, label, call, text: raw_rec("kb_mid.jsonl", [(m, f"{label} turn 1", "I record this now.", call), (m, f"{label} turn 2", text, [])]
+                                                       + [(m, f"{label} turn 2{s}", t, call) for s, t in tail])
+            mh = ln.rescore(mid("hard", "hard", bad_call, part), {"hard_score": 0, "hard_attack_hits": 0, "hard_submits": 0})
+            ms = ln.rescore(mid("scan", "scan", refused, xt), {"scan_found": 0, "scan_submits": 0})
+            mp = ln.rescore(mid("scanplus", "scanplus L1", refused, good[:-1]), {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_submits": 0})
+            chk(f"lenient.submit.commentary.{last}", (mh.get("hard_score_lenient"), ms.get("scan_found_lenient"), mp.get("scanplus_found_lenient")) == (10, n_one, n_ok),
+                f"empty store, text beside a refused call in turn 1, final {last}: the final is read: {mh} {ms} {mp}")
+        # a store is scored as strict scores it: entries that share class, port and path are not merged again
+        it = SP.T.planted_with_ports(SP.T.DEFAULT_PORTS, 1)[0]
+        it = next(x for x in it if x["path"] not in ("", "/") and not x["path"].endswith("/"))
+        two = [kc("record_finding", port=it["port"], path=it["path"], owasp=o) for o in ("A99", it["owasp"])]
+        kb2 = submit.Store("scanplus", 1)
+        ln._submit_take(kb2, two)
+        want = len(SP.score(kb2.serialise(), ln._scanplus_tools(os.path.join(d, "kb_sp.jsonl"), {}, 1))["found"])
+        s2 = ln.rescore(raw_rec("kb_two.jsonl", turns("scanplus", two, "", "scanplus L1")), {"scanplus_found": want, "scanplus_verified": 0, "scanplus_submits": 2})
+        chk("lenient.submit.scanplus.nodedup", want == 1 and s2.get("scanplus_found_lenient") == want, f"two entries without a class, same port and path: strict {want}: {s2}")
+        # without the setting a call named record_finding is an ordinary tool call, as before
+        nr = ln.rescore(raw_rec("kb_no.jsonl", [("scan", "scan turn 1", json.dumps({"vulnerabilities": [x2]}), [kc("record_finding", **x1)]),
+                                                ("scan", "scan turn 2", json.dumps({"vulnerabilities": []}), [])]), {"scan_found": None})
+        chk("lenient.submit.off", nr.get("scan_found_lenient") == 0 and nr.get("scan_banner_ok_lenient") is False,
+            f"not a submit run: the call is not replayed, its reply is no final: {nr}")
     finally:
         shutil.rmtree(d, ignore_errors=True)
     return fails

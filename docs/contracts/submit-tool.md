@@ -62,6 +62,11 @@ One place: `suites/submit.py`.
 - **`<m>_text_final`** is the first non-blank text among the final replies (natural, forced, re-asked).
 - **Forks:** a replayed forced final (its `forced_final` event in the parent, read by `scripts/forkplay.py`) is merged again. A fork after a re-ask is refused, as before.
 
+## Lenient score
+
+`lenient.py` knows a submit run by the row field `<m>_submits`. It replays the recorded replies' submit calls through `merge_calls` (scanplus: one store per level, by the request label) and scores the serialised store; those calls are not read as tool calls.
+An empty store (per level) falls back to the text reading, without the row's strict numbers: the gap to the strict score is format reliability.
+
 ## Row fields
 
 | Field | Meaning |
