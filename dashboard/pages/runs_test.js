@@ -308,7 +308,7 @@
       ' ', c.label || c.key, tag ? h('span', { class: 'k-dim' }, ' ' + tag) : null);
     const row = (lab, kids) => h('div', { class: 'k-pop-row' }, h('span', { class: 'k-pop-l' }, lab), h('span', { class: 'k-pop-v' }, kids));
     const pop = h('div', { class: 'k-pop', tabindex: '-1' }, h('div', { class: 'k-pop-head' }, h('b', {}, 'Columns'), h('span', { class: 'k-acts' }, h('button', { class: 'k-act', type: 'button', on: { click: close } }, 'Close'))),
-      row('plain', LAYOUT.filter((x) => !x.members && !x.fixed).map((c) => box(c))),
+      row('plain', LAYOUT.filter((x) => !x.members && !x.fixed && !(x.when && !x.when())).map((c) => box(c))),
       GROUPS.map((g) => row(g.name, [box(g.sum, 'summary'), g.members.map((m) => box(m))])),
       h('div', { class: 'k-acts k-pop-acts' },
         h('button', { class: 'k-act', type: 'button', on: { click: () => { const v = loadView(); v.hide = []; saveView(v); update(); } } }, 'Show all'),
