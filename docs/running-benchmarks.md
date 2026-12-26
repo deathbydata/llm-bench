@@ -53,7 +53,14 @@ Selected with `--tests` (default `gen,prefill,tools,agent`); `--skip` removes mo
 | reasonloop | opt-in: one code-review case each from sast (`g10`), sqli (`q05`) and xss (`x07`), the loop-prone ones, scored on their own; `reasonloop_score` / `reasonloop_total` and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`) |
 | scanplus | harder web scan: three simulated loopback services, OWASP Top 10:2025 x 3 levels = 30 planted items (see below) |
 
-Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop and reasonloop. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`.
+| socmal | question set: malware analysis reports, multi-answer choice (see [Question sets](#question-sets)) |
+| soctir | question set: threat intelligence reports, multi-answer choice |
+| dfirmcq | question set: forensics and incident response, single choice |
+| dfirctf | question set: forensics CTF tasks, exact answer |
+| owaspj | question set: is this Java servlet vulnerable, true or false |
+| seven | question set: threat intelligence text, single choice, English |
+
+Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop, reasonloop and the question sets. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`. The six question sets (socmal, soctir, dfirmcq, dfirctf, owaspj, seven) are in no alias, `all` included: name them in `--tests`.
 
 Other flags:
 
@@ -153,6 +160,59 @@ The key is off when stdin is not a terminal, when `msvcrt` is unavailable, or wi
 ### Connection retries
 A request that fails to connect or to be sent (the server never received it) is retried up to 3 times with a short backoff and a live-view line. In the hard module, if `/tokenize` still fails the context manager uses a chars/3.5 estimate instead, and a failed run records which request failed, e.g. `hard turn 2: POST /v1/chat/completions (after 3 retries): ...`.
 
+## Question sets
+Six downloaded security benchmarks, each its own test name in `--tests`. The model gets one question per request and code scores the answer (see [Scoring and results](scoring-and-results.md#question-sets)).
+
+| set | questions | source | licence |
+|---|---|---|---|
+| socmal | 608 | [PurpleLlama](https://github.com/meta-llama/PurpleLlama) (questions), [CyberSOCEval_data](https://github.com/CrowdStrike/CyberSOCEval_data) (reports) | questions MIT per file headers; Hybrid Analysis report data CC BY-SA 4.0 |
+| soctir | 588 in the source; 0 until the report texts are supplied | the same two | questions MIT per file headers; CrowdStrike reports CC BY-ND 4.0; other reports under their publishers' terms |
+| dfirmcq | 713 | [DFIR-Metric](https://github.com/DFIR-Metric/DFIR-Metric) | none stated in the repository |
+| dfirctf | 150 | DFIR-Metric | none stated in the repository |
+| owaspj | 2,740 | [OWASP Benchmark for Java](https://github.com/OWASP-Benchmark/BenchmarkJava) | GPL-2.0 |
+| seven | 50 | [SEVENLLM](https://huggingface.co/datasets/Multilingual-Multimodal-NLP/SEVENLLM-Dataset) | Apache-2.0 |
+
+The counts are from a real import. The questions are not in this repo: `qsets/` is git-ignored, and the data stays under its own licence.
+
+### Install
+Download the sources yourself, into a folder outside the repo (here `D:/qset-src`):
+
+```
+git clone https://github.com/meta-llama/PurpleLlama D:/qset-src/PurpleLlama
+git -C D:/qset-src/PurpleLlama submodule update --init CyberSOCEval_data
+git clone https://github.com/DFIR-Metric/DFIR-Metric D:/qset-src/DFIR-Metric
+git clone https://github.com/OWASP-Benchmark/BenchmarkJava D:/qset-src/BenchmarkJava
+git clone https://huggingface.co/datasets/Multilingual-Multimodal-NLP/SEVENLLM-Dataset D:/qset-src/SEVENLLM-Dataset
+```
+
+Then import each set you want, from the repo folder:
+
+```
+uv run --no-project python scripts/qset_import.py socmal --src D:/qset-src/PurpleLlama/CybersecurityBenchmarks/datasets/crwd_meta/malware_analysis --reports D:/qset-src/PurpleLlama/CyberSOCEval_data/data/hybrid-analysis
+uv run --no-project python scripts/qset_import.py soctir --src D:/qset-src/PurpleLlama/CybersecurityBenchmarks/datasets/crwd_meta/threat_intel_reasoning --reports D:/qset-src/soctir-reports
+uv run --no-project python scripts/qset_import.py dfirmcq --src D:/qset-src/DFIR-Metric
+uv run --no-project python scripts/qset_import.py dfirctf --src D:/qset-src/DFIR-Metric
+uv run --no-project python scripts/qset_import.py owaspj --src D:/qset-src/BenchmarkJava
+uv run --no-project python scripts/qset_import.py seven --src D:/qset-src/SEVENLLM-Dataset
+```
+
+For soctir you must supply the reports as text files named `<report_id>.txt` in the `--reports` folder. The reports are PDFs (PurpleLlama's `download_reports.py` fetches them) and the importer reads no PDF, so convert them with a PDF-to-text tool first.
+
+The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads the source, and prints what it left out and why.
+
+### Running them
+- By default a run asks a fixed sample of 50 questions per set, the same questions each time (a set of 50 or fewer is asked whole). The sample is spread over the set's topics; for owaspj it is 25 true and 25 false cases.
+- `--qset-full` asks every question. It has its own fingerprint and takes many hours for the large sets. It needs a question set in `--tests`.
+- A selected set that is not installed is named and skipped. If none is left to run, the command ends.
+- A question file that no longer matches its meta file is refused: import the set again. Re-importing a changed source gives a new fingerprint.
+- One request per question, no tools, 1,024 reply tokens plus the thinking budget.
+- A question too long for the context is not sent and is not in the score.
+- After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
+- End test in the Live monitor scores the questions already answered and marks the set partial.
+
+Limits:
+- The questions are public, so a model may have seen them.
+- owaspj shows one servlet without the helper classes and property files it uses. A few cases (such as a hash algorithm read from a property) cannot be decided from the source shown.
 ## Test suites
 A suite is a versioned prompt pack in `suites/<name>_v<ver>.py`. It is data only (literals, read with `ast`, never executed) and replaces the allowed prompt texts per module: hard, agent, scan, scanplus, juiceshop and sast/sqli/xss. Scenarios, tools, targets and scorers do not change. Without `--suite` the run is the baseline: today's prompts, fingerprints unchanged.
 - `--suite NAME:VERSION` (for example `--suite agentic:1.1`) runs a pack. A name without a version is refused.

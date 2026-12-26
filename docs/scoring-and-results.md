@@ -22,6 +22,40 @@ Natural finals (#124): in hard, scan and scanplus a reply without tool calls to 
 
 Parallel tool calls (#93): `tmpl_parallel_tools` (every local row; absent on remote entries) is the chat template's parallel tool-call capability, read from llama-server's `/props` (`chat_template_caps.supports_parallel_tool_calls`) after the load: `true`, `false`, or `None` when the server does not report it. It is llama-server's default for a request without `parallel_tool_calls`; `false` means one tool call per reply. `parallel_tool_calls` is the model entry's setting of that name, present only when set (`docs/models-and-profiles.md`). Both are `history.csv` columns, blank when absent.
 
+## Question sets
+The sets socmal, soctir, dfirmcq, dfirctf, owaspj and seven (see [Running benchmarks](running-benchmarks.md#question-sets)) feed no total score and have no lenient twin. The `.md` report has a "Question sets" table.
+
+The answer is read from the reply's last `ANSWER:` line (the next non-empty line when nothing follows the colon; a `\boxed{}` wrapper is removed). An answer that is missing or cannot be read counts as wrong and as unparsed.
+
+| scorer | sets | right when |
+|---|---|---|
+| single choice | dfirmcq, seven | the letter is exactly the correct one |
+| multiple choice | socmal, soctir | the set of letters is exactly the correct set |
+| exact | dfirctf | the normalised answer equals the normalised expected value |
+| true or false | owaspj | true/yes or false/no matches; an answer with both or neither is unreadable |
+
+Normalisation for `exact`: surrounding quotes, asterisks, underscores and backticks, XML tags around the value and one final full stop do not count, and white space is collapsed. When the expected value is 8 or more hex digits, case and a leading `0x` do not count. When the expected value is a list or pairs (it has a comma or a bracket), quotes and spaces do not count. Everything else, case included, must match.
+
+`<set>_score` is the percentage of asked questions that are right. For owaspj it is the true-positive rate minus the false-positive rate, in points, and 0 when that is below 0; an unreadable answer is a miss on a true case and a false alarm on a false case.
+
+Row fields:
+
+| field | meaning |
+|---|---|
+| `<set>_score` | the headline score; absent when nothing was asked, and for owaspj unless both true and false cases were asked |
+| `<set>_n`, `<set>_correct` | questions asked and answered right |
+| `<set>_unparsed` | asked questions with no readable answer |
+| `<set>_too_long` | questions not sent because they do not fit the context |
+| `<set>_errors` | failed requests; they are not in `_n` |
+| `<set>_s` | seconds |
+| `<set>_full` | `true` with `--qset-full` |
+| `<set>_partial`, `<set>_partial_error` | a request failed, questions were not sent after repeated errors, or the test was ended; the error text when requests failed or were not sent |
+| `<set>_topics` | right and asked per topic (results JSON only) |
+| `<set>_scoring_v` | scoring version (not in history.csv) |
+| `socmal_jaccard`, `soctir_jaccard` | mean overlap of the chosen and correct letters |
+| `owaspj_acc`, `owaspj_tpr`, `owaspj_fpr` | accuracy in percent, true-positive rate, false-positive rate |
+
+The replies are in the `results/<stamp>_<model>_<ctx>_sast.json` detail file.
 ## Suites
 Runs made with `--suite` (see [Test suites](running-benchmarks.md#test-suites)) add the fields `suite`, `suite_v`, `suite_dev`, `guard` and `<module>_not_investigated` (hard, agent, scan, scanplus) to the row; history.csv has the same columns at its end, blank for baseline rows. Each module's fingerprint includes the suite's effective texts and settings. `"not_investigated"` is a value a pack lets the model give for a field it could not check; it scores like a wrong or empty answer, and the scorers are unchanged. A configuration is model, context, config fingerprint and the suite with its version, so baseline and agentic runs are never averaged together; dev and frozen rows of one suite version are one configuration.
 

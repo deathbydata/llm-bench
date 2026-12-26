@@ -21,9 +21,11 @@ Never read a file over 800 lines whole. Use its section table.
 | `scripts/tune.py` | 465 | engine | series of short trials to find the best request settings for one model |
 | `scripts/rescan.py` | 184 | engine | find new `.gguf` files and add them to the models config |
 | `scripts/nl2cmd.py` | 328 | control | plain-English request to `bench_fit` arguments |
+| `scripts/qset_import.py` | 478 | engine | import a downloaded question set into `qsets/` |
 | `viz.py` | 801 | engine | console board, grids and reporters; display only; see table |
 | `modules/cap_test.py` | 145 | engine | cap module: turn-cap adherence (fingerprinted) |
 | `modules/juiceshop_test.py` | 648 | engine | juiceshop module: Juice Shop challenges (fingerprinted) |
+| `modules/qset_test.py` | 269 | engine | question sets: prompts, scorers, run loop (fingerprinted) |
 | `modules/scenario_hard.py` | 1,173 | engine | hard module: incident scenario, logs, tools, tracker; see table (fingerprinted) |
 | `modules/sast_cases.py` | 333 | engine | static-code-review sets and their scoring (fingerprinted) |
 | `modules/sast_data_general.py` | 1,568 | engine | sast code cases as data; see table (fingerprinted) |
