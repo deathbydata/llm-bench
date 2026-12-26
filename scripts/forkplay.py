@@ -360,6 +360,15 @@ def take_settings(a, st, module, defaults):
         a.fork_empty = dict(getattr(a, "fork_empty", None) or {}, empty_retry_reseed=EMPTY_RETRY_RESEED_DEFAULT)
 
 
+def take_effort(a, st):
+    """The parent's thinking effort (run_settings records it only when one was sent) onto a.effort; none recorded = "default",
+    so an entry that gained an "effort" since does not change the fork.  ForkError when --effort contradicts it."""
+    want, given = st.get("effort") or "default", getattr(a, "effort", None)
+    if given is not None and given != want:
+        raise ForkError(f"--effort: the parent ran with effort {want!r}; the fork takes it from the parent (drop the flag or match it)")
+    a.effort = want
+
+
 def take_suite(a, st, defaults):
     """The parent's suite and guard (SUITE_KEYS) onto a; ForkError when --suite / --guard / --no-guard contradict them, or when the
     parent's pack file no longer exists."""
@@ -447,7 +456,7 @@ class Fork:
 
 def prepare(a, results, defaults=None):
     """Check the --fork-* flags and the flags they constrain; returns a Fork.  Sets a.tests, a.ctx, a.rerun and the
-    parent's send_reasoning / force_json, and (given the parser's defaults) the parent's run_start settings; --no-profile is
+    parent's send_reasoning / force_json / effort, and (given the parser's defaults) the parent's run_start settings; --no-profile is
     checked by check_profile.  A parent without settings: a warning, and its first system prompt is compared at the first request."""
     if None in (a.fork_from, a.fork_rid, a.fork_system_file):
         raise ForkError("--fork-from, --fork-rid and --fork-system-file are required together")
@@ -470,6 +479,7 @@ def prepare(a, results, defaults=None):
             raise ForkError(f"--{flag.replace('_', '-')}: the parent ran without it")
         if rs.get(key):
             setattr(a, flag, True)
+    take_effort(a, rs["settings"] if isinstance(rs.get("settings"), dict) else {})
     check = False
     if defaults is not None:
         if isinstance(rs.get("settings"), dict):

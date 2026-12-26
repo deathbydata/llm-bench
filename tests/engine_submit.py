@@ -335,7 +335,7 @@ def selftest_submit():
         off, plain = run(d, "hard", script, on=False), None
         with _engine.patched(req, _submit_kb=lambda: None, submit_row=lambda *a: None):
             plain = run(d, "hard", script, on=False)
-        strip = lambda evs: [{k: v for k, v in e.items() if k not in ("t", "ts", "wall_s", "detail")} for e in evs]
+        strip = lambda evs: [{k: v for k, v in e.items() if k not in ("t", "ts", "wall_s", "seconds", "detail")} for e in evs]
         chk("submit.off", off.sent == plain.sent and strip(off.evs) == strip(plain.evs) and "tools" not in off.sent[-1] and off.row.get("hard_score") == 10
             and off.row.get("hard_invalid") == 1 and off.row.get("hard_calls") == 2 and not [k for k in off.row if "submit" in k or "text_final" in k],
             f"off: no tools in the forced final, its text is the answer, no submit field: {pick(off.row, 'hard', 'score', 'invalid', 'calls')}")

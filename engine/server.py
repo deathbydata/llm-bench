@@ -228,9 +228,33 @@ def parallel_tools_cap(props):
     v = (props.get("chat_template_caps") or {}).get("supports_parallel_tool_calls")
     return v if isinstance(v, bool) else None
 
+def _str_list(v):
+    return [x[:40] for x in v if isinstance(x, str) and x][:20] if isinstance(v, list) else None
+
+def effort_levels(caps):
+    """/props "chat_template_caps"."reasoning_effort_levels", comma-joined (row field server_effort_levels); None when absent or empty."""
+    return ",".join(_str_list((caps or {}).get("reasoning_effort_levels")) or []) or None
+
+def effort_check(effort, caps):
+    """(error, warning), both "" when fine, for a thinking effort about to be sent to a server with these chat_template_caps
+    (None = unreadable).  "" (nothing sent) and "off" always pass."""
+    if effort in ("", "off"):
+        return "", ""
+    caps = caps if isinstance(caps, dict) else {}
+    sup = caps.get("supports_reasoning_effort")
+    levels, rejected = _str_list(caps.get("reasoning_effort_levels")), _str_list(caps.get("reasoning_effort_rejected"))
+    if not isinstance(sup, bool) and levels is None and rejected is None:
+        return "", f"the server does not report which thinking effort levels it accepts; \"{effort}\" is sent unchecked"
+    if sup is False:
+        return f"--effort {effort}: the server's chat template takes no thinking effort level (accepted: only off and default)", ""
+    if effort in (rejected or []) or (levels and effort not in levels):
+        good = ", ".join(x for x in levels or [] if x not in (rejected or []))
+        return f"--effort {effort}: the server does not accept this level (accepted: {good or 'levels not reported'}; off and default always work)", ""
+    return "", ""
+
 def props_facts(props):
     """Row fields from the /props answer of a llama-server started elsewhere ("server": "llama", #195), each None when absent
-    or of another type: context per slot, model file name (else the alias), build, slots, the template's parallel-call caps."""
+    or of another type: context per slot, model file name (else the alias), build, slots, the template's parallel-call caps, its thinking effort levels."""
     count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
     text = lambda v: v[:200] if isinstance(v, str) and v else None
     part = lambda k: props.get(k) if isinstance(props.get(k), dict) else {}
@@ -238,18 +262,20 @@ def props_facts(props):
     return {"server_n_ctx": count(part("default_generation_settings").get("n_ctx")),
             "server_model": re.split(r"[\\/]", model)[-1] or None if model else None,
             "server_build": text(props.get("build_info")), "server_slots": count(props.get("total_slots")),
-            "tmpl_parallel_tools": parallel_tools_cap({"chat_template_caps": part("chat_template_caps")})}
+            "tmpl_parallel_tools": parallel_tools_cap({"chat_template_caps": part("chat_template_caps")}),
+            "server_effort_levels": effort_levels(part("chat_template_caps"))}
 
-def template_parallel_tools(proc):
-    """After a load: the chat template's own parallel tool-call capability, which llama-server uses for a request without
-    "parallel_tool_calls" (False: one tool call per reply).  /props "chat_template_caps"."supports_parallel_tool_calls"
-    (llama.cpp tools/server: get_res_props, oaicompat_chat_params_parse); None when absent, not a bool or unreadable.
+def template_caps(proc):
+    """After a load: /props "chat_template_caps", what the chat template can do (llama.cpp tools/server: get_res_props,
+    oaicompat_chat_params_parse): its parallel tool-call capability, which llama-server uses for a request without
+    "parallel_tool_calls" (parallel_tools_cap), and its thinking effort levels (effort_check).  None when absent or unreadable.
     Asked only of a server this harness launched (proc a Popen): a stubbed start (self-tests) gets None and sends nothing."""
     if not (isinstance(_POPEN, type) and isinstance(proc, _POPEN)):
         return None
     try:
         with urllib.request.urlopen(BASE + "/props", timeout=10) as r:
-            return parallel_tools_cap(json.loads(r.read()))
+            caps = json.loads(r.read()).get("chat_template_caps")
+            return caps if isinstance(caps, dict) else None
     except Exception:
         return None
 

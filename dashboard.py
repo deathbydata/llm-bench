@@ -334,6 +334,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
               "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
               "remote_server", "server_n_ctx", "server_model", "server_build", "server_slots",     # a llama-server on another machine (#195)
+              "effort", "server_effort_levels",     # the thinking effort sent and the levels the server names (#197)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
@@ -1793,7 +1794,7 @@ def gpu_sample(ttl=2.0):
 # ---------------------------------------------------------------- control (launch / stop / history)
 ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--allow-remote",
+                 "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--effort", "--allow-remote",
                  "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file",
                  "--target", "--juice-turns", "--suite", "--guard", "--no-guard"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them one --models, one --ctx and,
@@ -1813,7 +1814,7 @@ CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields", "server",
-                  "final_reask", "reasoning_budget_pin", "parallel_tool_calls")
+                  "final_reask", "reasoning_budget_pin", "parallel_tool_calls", "effort")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"
 CFG_USERINFO_RE = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)?[^/?#]*@")   # a user name / password before the host
@@ -2459,6 +2460,13 @@ class Control:
                     bench_fit.check_parallel_tool_calls(v)
                 except ValueError as x:
                     bad = str(x)
+            elif k == "effort":                 # bench_fit's rule (#197); null = absent = not sent, dropped
+                if v is None:
+                    continue
+                try:
+                    bench_fit.check_effort(v)
+                except ValueError as x:
+                    bad = str(x)
             elif k == "reasoning_budget_pin":   # strict bool; null = absent = false, dropped
                 if v is None:
                     continue
@@ -2840,6 +2848,14 @@ class Control:
             raise ValueError("--rerun must be always or never")
         bench_fit.check_sampling({"temperature": ns.temp, "top_p": ns.top_p, "top_k": ns.top_k, "min_p": ns.min_p,
                                   "repeat_penalty": ns.repeat_penalty})     # ValueError names the value and its range
+        flag = bench_fit.check_effort(ns.effort)
+        if remote and not is_fork:      # what engine/cli.py refuses, refused before the run starts (a fork takes its parent's effort)
+            raw = self.entries()
+            for m in remote:
+                e = raw.get(m["name"]) or {}
+                why = bench_fit.effort_refusal(e, flag if ns.effort is not None else "" if ns.no_profile else bench_fit.check_effort(e.get("effort")))
+                if why:
+                    raise ValueError(f"model '{m['name']}': {why}")
         return ns
 
     def _check_fork_args(self, args, ns):
@@ -4284,6 +4300,7 @@ def selftest_control(ok):
                            (["hard"], "unrecognized"), (["--rescan"], "not allowed"), (["--rescan", "--dry-run"], "not allowed"),
                            (["--temp", "2.5"], "temperature"), (["--top-p", "1.5"], "top_p"), (["--top-k", "1001"], "top_k"),
                            (["--top-k", "1.5"], "invalid"), (["--min-p", "2"], "min_p"), (["--repeat-penalty", "3.5"], "repeat_penalty"),
+                           (["--effort", "LOW"], "lower-case"), (["--effort"], "expected one argument"),
                            (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument"),
                            (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"), (["--no-continue=x"], "explicit argument"),
                            (["--no-continue", "x"], "unrecognized"),
@@ -4396,8 +4413,8 @@ def selftest_control(ok):
         os.environ.pop("DUMMY_STUBBORN")
         os.remove(pidfile)
         c, _, r = call(base1, L, {"args": ["--tests", "gen,hard", "--temp", "0.7", "--top-p", "0.9", "--top-k", "40", "--min-p", "0.05",
-                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning", "--force-json", "--hard-no-canary"]})
-        ok(c == 200, f"launch with sampling flags, --no-profile, --send-reasoning, --force-json and --hard-no-canary accepted ({r})")
+                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning", "--effort", "low", "--force-json", "--hard-no-canary"]})
+        ok(c == 200, f"launch with sampling flags, --no-profile, --send-reasoning, --effort, --force-json and --hard-no-canary accepted ({r})")
         ok(wait(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile) > 0), "third child started")
         gpid = int(open(pidfile).read())
         ctl.shutdown()
@@ -4476,6 +4493,10 @@ def selftest_remote_control(ok):
         ok(ms["cred"].get("endpoint_host") == "api.example.com", f"remote info: endpoint_host never carries userinfo ({ms.get('cred')})")
         c, r = launch("--models", "cred", "--tests", "gen")
         ok(c == 400 and not any("s3cret" in b for b in bodies), f"remote: no endpoint userinfo in info or a launch 400 ({c} {r})")
+        c, r = launch("--models", "priv", "--tests", "gen", "--effort", "low")
+        ok(c == 400 and "llama-server" in r["error"] and "'priv'" in r["error"], f"remote: --effort refused for a hosted entry before the start (#197) ({c} {r})")
+        ok(rc.validate(["--models", "priv", "--tests", "gen", "--effort", "default"]).effort == "default" and rc.validate(["--models", "loc", "--tests", "gen", "--effort", "low"]).effort == "low",
+           "remote: --effort default for a hosted entry and a level for a local one are accepted (#197)")
         c, r = launch("--models", "loc", "--tests", "gen", "--allow-remote")
         ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a local model ({c} {r})")
         c, r = launch("--models", "priv", "--tests", "gen", "--allow-remote")
@@ -6337,6 +6358,7 @@ def selftest_config_editor(ok):
                   for pv in (1, 0, "true", 1.5, [True])),
                 *((f"parallel_tool_calls {pv!r}", "save-entry", dict(name="v1", entry={**V, "parallel_tool_calls": pv}), "parallel_tool_calls must be true or false")
                   for pv in (1, 0, "true", [True])),
+                *((f"effort {pv!r}", "save-entry", dict(name="v1", entry={**V, "effort": pv}), "effort must be") for pv in (1, "Low", "")),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
                 ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
@@ -6380,6 +6402,8 @@ def selftest_config_editor(ok):
         ptcs = [post("save-entry", name=f"ptc{pv}", entry={**V, "parallel_tool_calls": pv}) for pv in (True, False)]
         ok([c for c, _ in ptcs] == [200] * 2 and disk()[1]["models"].get("ptcTrue") == {**V, "parallel_tool_calls": True}
            and disk()[1]["models"].get("ptcFalse") == {**V, "parallel_tool_calls": False}, f"config editor: parallel_tool_calls true and false are saved as given (#93) ({[(c, r.get('error')) for c, r in ptcs]})")
+        c, r = post("save-entry", name="eff", entry={**V, "effort": "low"})
+        ok(c == 200 and disk()[1]["models"].get("eff") == {**V, "effort": "low"}, f"config editor: effort is saved as given (#197) ({c} {r.get('error')})")
         frs = [post("save-entry", name=f"fr{fr}", entry={**V, "final_reask": fr}) for fr in (0, 1, 2)]
         mm = {m["name"]: m for m in frs[-1][1].get("models") or []}
         ok([c for c, _ in frs] == [200] * 3 and all(disk()[1]["models"].get(f"fr{fr}") == {**V, "final_reask": fr} and mm.get(f"fr{fr}", {}).get("problems") == []
@@ -6557,6 +6581,7 @@ def selftest_settings(ok):
            "settings: empty_retries and <module>_empty_retries are never score metrics")
         ok(_non_metric("parallel_tool_calls") and _non_metric("tmpl_parallel_tools"),
            "settings: the entry's parallel_tool_calls and the template's tmpl_parallel_tools (#93) are never score metrics")
+        ok(_non_metric("effort") and _non_metric("server_effort_levels"), "settings: effort and server_effort_levels (#197) are never score metrics")
         ok(all(os.path.isfile(os.path.join(HERE, n)) for n in DEFS_FILES) and {"engine/core.py", "engine/fingerprints.py"} <= set(DEFS_FILES),
            f"defs: every DEFS_FILES entry exists on disk, engine/core.py and engine/fingerprints.py among them ({[n for n in DEFS_FILES if not os.path.isfile(os.path.join(HERE, n))]})")
         # ---- no file: defaults

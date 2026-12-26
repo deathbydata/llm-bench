@@ -26,7 +26,8 @@
   // the settings that tell configurations apart (recorded per run; older runs lack some: '' then)
   const SETTINGS = [['ctx', 'ctx', (r) => r.ctx], ['temperature', 'temperature', (r) => r.temperature], ['top_p', 'top-p', (r) => r.top_p], ['top_k', 'top-k', (r) => r.top_k], ['min_p', 'min-p', (r) => r.min_p],
     ['repeat_penalty', 'repeat penalty', (r) => r.repeat_penalty], ['reasoning', 'reasoning budget', (r) => r.reasoning], ['profile', 'model profile', (r) => (r.profile === undefined ? undefined : r.profile ? 'on' : 'off')],
-    ['send_reasoning', 'send reasoning', (r) => (r.send_reasoning === undefined ? undefined : r.send_reasoning ? 'on' : 'off')]];
+    ['send_reasoning', 'send reasoning', (r) => (r.send_reasoning === undefined ? undefined : r.send_reasoning ? 'on' : 'off')],
+    ['effort', 'thinking effort', (r) => r.effort || 'not sent']];
   const SAMP = new Set(['top_p', 'top_k', 'min_p', 'repeat_penalty']);
   function settingVal(r, key) {      // display value: a sampling value that was not sent reads 'not sent', an unrecorded one ''
     const v = SETTINGS.find((s) => s[0] === key)[2](r);
@@ -40,6 +41,7 @@
     if (r.profile !== undefined) parts.push(r.profile ? 'profile on' + (r.system_prefix ? ' + prefix' : '') : 'no profile');
     if (r.reasoning !== null && r.reasoning !== undefined) parts.push('reasoning ' + r.reasoning);
     if (r.send_reasoning) parts.push('reasoning sent back');
+    if (r.effort) parts.push('effort ' + r.effort);
     return parts.join(', ');
   }
   const cfgKey = (r) => r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
@@ -142,7 +144,7 @@
       ['Temperature', (r) => r.temperature], ['Other sampling', (r) => B.samplingText(r, true)],
       ['Model profile', (r) => r.profile === undefined ? '' : r.profile ? 'applied' : 'none'],
       ['System prefix', (r) => B.prefixText(r) + (r.system_prefix_fp ? ' [' + r.system_prefix_fp + ']' : '')],
-      ['Reasoning budget', (r) => r.reasoning ?? ''], ['Earlier reasoning sent back', (r) => (r.send_reasoning === undefined ? '' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no')],
+      ['Reasoning budget', (r) => r.reasoning ?? ''], ['Earlier reasoning sent back', (r) => (r.send_reasoning === undefined ? '' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no')], ['Thinking effort', (r) => r.effort || 'not sent'],
       ['Seed', (r) => r.seed], ['Repeat', (r) => r.repeat],
       ['Config fingerprint', (r) => r.config_fp || ''],
     ];

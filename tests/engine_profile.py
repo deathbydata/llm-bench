@@ -4,6 +4,7 @@ from _engine import bf, state
 import engine.request as req
 import contextlib
 import csv
+from datetime import datetime, timedelta
 import glob
 import http.server
 import inspect
@@ -17,7 +18,9 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import traceback
+import types
 import viz
 from _engine_helpers import _rbudget_restore, _rbudget_save
 
@@ -599,12 +602,12 @@ def selftest_profile_parallel_tools():
                         raise OSError("refused")
                     return _R(json.dumps(_p).encode())
                 with _engine.patched(urllib.request, urlopen=fake):
-                    got = srv.template_parallel_tools(_Pop())
+                    got = srv.parallel_tools_cap({"chat_template_caps": srv.template_caps(_Pop())})
                 chk("profile.ptc.props", got is want, f"/props {props} -> {got!r}, want {want!r}")
             chk("profile.ptc.propsurl", asked and all(u == srv.BASE + "/props" for u in asked), f"GET /props on the harness's server: {asked[:1]}")
             n = len(asked)
             with _engine.patched(urllib.request, urlopen=fake):
-                got = srv.template_parallel_tools(object())
+                got = srv.template_caps(object())
             chk("profile.ptc.stubproc", got is None and len(asked) == n, "a stubbed server start (no Popen): None, no /props request")
             # a local run records it after the load
             mpath = os.path.join(d, "m.gguf")
@@ -617,7 +620,7 @@ def selftest_profile_parallel_tools():
                     with _engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0,
                                          top_ram_procs=lambda n=5: [], vm_ram_mb=lambda: None, start_server=lambda cfg_, mcfg, ctx, logpath: (_P(), None),
                                          wait_ready=lambda proc, timeout_s, logpath: (1.0, None), stop_server=lambda proc, log: None,
-                                         _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, template_parallel_tools=lambda _p, _c=caps: _c):
+                                         _module_table=lambda *a: {m: (lambda: {}) for m in bf.MODULES}, template_caps=lambda _p, _c=caps: _c if _c is None else {"supports_parallel_tool_calls": _c}):
                         with _engine.patched(bf.KEYS, module=bf.KEYS.module):
                             with contextlib.redirect_stdout(io.StringIO()):
                                 row = bf.run_one(cfg, "plain", plain, 4096, f"20260101-00002{int(bool(caps))}", ["gen"], 1)
@@ -1678,5 +1681,307 @@ def selftest_reasoning_forcejson():
     return fails
 
 
+_EF_CAPS = {"supports_parallel_tool_calls": True, "supports_reasoning_effort": True, "reasoning_effort_levels": ["low", "high", "xhigh"],
+            "reasoning_effort_rejected": ["medium", "off"]}
+_EF_LOW, _EF_OFF = {"reasoning_effort": "low"}, {"enable_thinking": False}
+
+
+def selftest_effort():
+    """--effort and the entry key "effort" (#197): what is sent, when it is refused, what is recorded, and nothing at all when unset."""
+    fails = []
+    for fn in (selftest_effort_rules, selftest_effort_requests, selftest_effort_added, selftest_effort_local, selftest_effort_main, selftest_effort_fork):
+        fails.extend(fn())
+    return fails
+
+
+def selftest_effort_rules():
+    """Values, precedence, the caps check, and config_fp (pinned from develop ad4589e)."""
+    from engine import fingerprints, server
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        chk("effort.value", [bf.check_effort(v) for v in (None, "default", "off", "low", "xhigh")] == ["", "", "off", "low", "xhigh"], "check_effort: default and none = nothing")
+        for bad in ("", "Low", "a", "low\n", "low high", "x" * 13, "low1", 1, True, ["low"]):
+            try:
+                bf.check_effort(bad); chk("effort.reject", False, f"check_effort must reject {bad!r}")
+            except ValueError as e:
+                chk("effort.reject", "effort must be" in str(e), f"{bad!r}: {e}")
+        for flag, noprof, entry, want in ((None, False, {}, ""), (None, False, {"effort": "high"}, "high"), (None, True, {"effort": "high"}, ""), ("low", False, {"effort": "high"}, "low"),
+                                          ("low", True, {}, "low"), ("", False, {"effort": "high"}, ""), ("off", False, {"effort": "high"}, "off"), (None, False, {"effort": "default"}, "")):
+            with _engine.patched(state, CLI_EFFORT=flag, NO_PROFILE=noprof):
+                got = bf.effort_of(entry)
+            chk("effort.precedence", got == want, f"flag {flag!r}, no_profile {noprof}, entry {entry}: {got!r}, want {want!r}")
+        for eff, caps, err, warn in (("low", _EF_CAPS, "", ""), ("", {"supports_reasoning_effort": False}, "", ""), ("off", {"supports_reasoning_effort": False}, "", ""), ("off", _EF_CAPS, "", ""),
+                                     ("off", None, "", ""), ("medium", _EF_CAPS, "low, high, xhigh", ""), ("max", _EF_CAPS, "low, high, xhigh", ""),
+                                     ("low", {"supports_reasoning_effort": False}, "only off and default", ""), ("low", None, "", "unchecked"), ("low", {}, "", "unchecked"),
+                                     ("low", {"supports_parallel_tool_calls": True}, "", "unchecked"), ("low", {"supports_reasoning_effort": True}, "", ""),
+                                     ("max", {"supports_reasoning_effort": True, "reasoning_effort_levels": []}, "", ""), ("max", {"reasoning_effort_rejected": ["max"]}, "not reported", "")):
+            e, w = server.effort_check(eff, caps)
+            chk("effort.caps", (err in e and bool(e) == bool(err)) and (warn in w and bool(w) == bool(warn)), f"{eff!r} with {caps}: {e!r} {w!r}")
+        chk("effort.levels", [server.effort_levels(c) for c in (_EF_CAPS, {}, None, {"reasoning_effort_levels": []}, {"reasoning_effort_levels": "low"})] == ["low,high,xhigh", None, None, None, None],
+            "server_effort_levels: comma-joined, None when unknown")
+        cfg, smp = {"llama_server": "srv", "base_args": ["-ngl", "auto"], "models": {}}, {"temperature": 0.6, "top_k": 20}
+        ents = [{"path": "m.gguf", "args": ["--x", "1"], "sampling": smp}, {"endpoint": "https://api.example.com/v1", "api_model": "m", "sampling": smp},
+                {"endpoint": "http://192.0.2.10:8080/v1", "api_model": "m", "server": "llama", "sampling": smp}]
+        pins = ["92357a8f9cd3", "eebc399de372", "8ce7cdcd848d"]
+        with _engine.patched(fingerprints, _file_sig=lambda p: [p, 1, 1] if p else None), \
+                _engine.patched(state, SAMPLING_SEED=42, CLI_SAMPLING={}, NO_PROFILE=False, SEND_REASONING=False, FORCE_JSON=False, CLI_EFFORT=None):
+            fp = lambda **kw: [bf.config_fp(cfg, dict(m, **kw), 4096) for m in ents]
+            chk("effort.fp.pin", fp() == pins, f"no effort: develop's config_fp for a local, a hosted and a server llama entry: {fp()}")
+            state.CLI_EFFORT = ""
+            chk("effort.fp.default", fp() == pins == fp(effort="high"), "--effort default: the same values, also over an entry key")
+            state.CLI_EFFORT = None
+            chk("effort.fp.entrydefault", fp(effort="default") == pins, "entry effort default: the same values")
+            state.NO_PROFILE = True
+            chk("effort.fp.noprofile", fp(effort="low") == fp(), "--no-profile: the entry key is not hashed")
+            state.NO_PROFILE = False
+            by = {v: fp(effort=v) for v in ("low", "high", "off")}
+            chk("effort.fp.levels", all(len({pins[i]} | {b[i] for b in by.values()}) == 4 for i in (0, 2)), f"each level and off has its own: {by}")
+            state.CLI_EFFORT = "low"
+            chk("effort.fp.flag", fp() == by["low"] == fp(effort="high"), "flag and entry key hash alike; the flag wins")
+        h = {"endpoint": "https://api.example.com/v1", "api_model": "m"}
+        chk("effort.refusal", "server" in bf.effort_refusal(h, "low") and bf.effort_refusal(h, "off") and not bf.effort_refusal(h, "") and not bf.effort_refusal({"path": "x"}, "low")
+            and not bf.effort_refusal(dict(h, server="llama"), "low") and "drop_fields" in bf.effort_refusal(dict(h, server="llama", drop_fields=["chat_template_kwargs"]), "low"),
+            "a hosted entry, or one that drops the field, is refused; nothing to send is not")
+        chk("effort.cols", {"effort", "server_effort_levels"} <= set(bf.HIST_COLS), "history.csv has both columns")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    return fails
+
+
+def selftest_effort_requests():
+    """The body field on one chat request: a level, off, absent, merged, next to response_format, reasoning and a prefix."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        with reasoning_fixture() as (_d, sent, replies):
+            tc, rep, _turn, convo, asst = _reason_bits(sent, replies)
+            msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+            def one(eff, extra=None, module="agent", tools=None):
+                del sent[:]
+                replies[:] = [rep("ok")]
+                bf.KEYS.module = module
+                with _engine.patched(state, EFFORT=eff, FORK=None):
+                    if extra is None:
+                        bf.chat(msgs, 50, tools=tools)
+                    else:
+                        bf.http("POST", "/v1/chat/completions", dict({"messages": msgs, "max_tokens": 50}, **extra))
+                return sent[0]
+            base = one("")
+            chk("effort.body.absent", "chat_template_kwargs" not in base, f"nothing sent when unset: {sorted(base)}")
+            for eff, want in (("low", _EF_LOW), ("off", _EF_OFF)):
+                chk("effort.body.level", one(eff) == dict(base, chat_template_kwargs=want), f"{eff}: only the field is added: {sent[0].get('chat_template_kwargs')}")
+            had = {"chat_template_kwargs": {"preserve_thinking": True, "reasoning_effort": "high"}}
+            chk("effort.body.merge", one("low", had)["chat_template_kwargs"] == {"preserve_thinking": True, "reasoning_effort": "low"} and had["chat_template_kwargs"]["reasoning_effort"] == "high",
+                f"merged with the request's own, effort wins, the caller's dict untouched: {sent[0]['chat_template_kwargs']}")
+            with _engine.patched(state, FORCE_JSON=True, SYSTEM_PREFIX="PRE"):
+                b = one("low", module="sqli")
+            chk("effort.body.forcejson", b["chat_template_kwargs"] == _EF_LOW and "response_format" in b and b["messages"][0]["content"].startswith("PRE"), f"with --force-json and a system prefix: {sorted(b)} {b['messages'][0]}")
+            for eff, want in (("low", _EF_LOW), ("off", _EF_OFF)):
+                del sent[:]
+                bf.KEYS.module = "agent"
+                _reset_reasoning()
+                with _engine.patched(state, EFFORT=eff, FORK=None, SEND_REASONING=True):
+                    convo()
+                chk("effort.body.sendreasoning", len(sent) == 5 and all(b.get("chat_template_kwargs") == want for b in sent) and asst(sent[-1])[0][0] == "think-1", f"{eff} with --send-reasoning: on every turn")
+            del sent[:]
+            replies[:] = [{"tokens": [1]}]
+            with _engine.patched(state, EFFORT="low"):
+                bf.http("POST", "/tokenize", {"content": "x"})
+            chk("effort.body.tokenize", sent == [{"content": "x"}], "not on /tokenize")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    return fails
+
+
+def selftest_effort_added():
+    """Every request the harness adds carries it too, and each request event records it: forced final, re-ask, empty retry,
+    continuation, End test, the submit-only final (the frozen loop of hard against scripted replies)."""
+    from engine_submit import calls, labels, names, of, run, tc, text
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    d = tempfile.mkdtemp(prefix="effort-selftest-")
+    try:
+        os.makedirs(os.path.join(d, "live"), exist_ok=True)
+        look = lambda: calls(tc("list_hosts", {}))
+        def end(base):
+            with open(base + ".endtest", "w", encoding="utf-8") as f:
+                f.write(json.dumps({"t": 0, "by": "dashboard", "module": "hard"}) + "\n")
+        cases = (("final", [text(""), look(), look(), text("no answer"), text("{}")], dict(on=False, EMPTY_RETRIES=1, TEMPERATURE=1.0), ["empty retry 1", "hard final", "hard final re-ask 1"]),
+                 ("continue", [text('{"a": ', fin="length"), text("1}")], dict(on=False), ["continu"]),
+                 ("guard", [look(), look(), text("{}")], dict(on=False, settings={"cutoff_guard": True}), ["hard final"]),
+                 ("submit", [look(), look(), text("no"), calls(tc("record_case_facts", {"c2_ip": "192.0.2.44"}))], dict(on=True), ["hard final", "hard final re-ask 1"]),
+                 ("endtest", [look(), text("{}")], dict(on=False, turns=6, at=1, act=end), ["final"]))
+        for tag, script, kw, want in cases:
+            for eff, kwargs in (("low", _EF_LOW), ("off", _EF_OFF), ("", None)):
+                r = run(d, "hard", script, EFFORT=eff, **kw)
+                reqs = of(r, "request")
+                chk(f"effort.added.{tag}", len(r.sent) == len(script) == len(reqs) and all(b.get("chat_template_kwargs") == kwargs for b in r.sent) and all(any(w in l for l in labels(r)) for w in want),
+                    f"{eff!r}: on every request: {[b.get('chat_template_kwargs') for b in r.sent]} {labels(r)} {r.errs}")
+                chk(f"effort.added.{tag}.recorded", all(e.get("chat_template_kwargs") == kwargs for e in reqs) and (eff or not any("chat_template_kwargs" in e for e in reqs)),
+                    f"{eff!r}: each request event says what was sent: {[e.get('chat_template_kwargs') for e in reqs]}")
+                if tag == "submit":
+                    chk("effort.added.submit.only", names(r.sent[2]) == names(r.sent[3]) == ["record_case_facts"], "the final and its re-ask offer the submit tools only")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+def selftest_effort_local():
+    """A local run (stubbed server start): the caps check after the load, row, run_start and settings."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        with reasoning_fixture() as (d, sent, _replies):
+            cfg, mc, _old = _reasoning_cfg(d)
+            open(mc["path"], "w").close()
+            bf.RESULTS, state.RECORD = d, True
+            class _P:
+                def poll(self):
+                    return None
+            def go(tag, caps, flag=None, **entry):
+                del sent[:]
+                out, stopped = io.StringIO(), []
+                def ask():
+                    bf.chat([{"role": "user", "content": "hi"}], 8)
+                    return {}
+                with _engine.patched(state, FORK=None, R=viz.NullReporter(), CLI_EFFORT=flag, EFFORT="", CURRENT_ROW=None), \
+                        _engine.patched(bf, port_in_use=lambda: False, vram_used_mib=lambda: 1000, free_ram_gb=lambda: 10.0, total_ram_gb=lambda: 32.0, top_ram_procs=lambda n=5: [],
+                                        vm_ram_mb=lambda: None, start_server=lambda *a: (_P(), None), wait_ready=lambda *a: (1.0, None), stop_server=lambda *a: stopped.append(1),
+                                        _module_table=lambda *a: {m: ask for m in bf.MODULES}, template_caps=lambda _p: caps,
+                                        _http_once=lambda method, path, body, timeout, box=None: sent.append(json.loads(json.dumps(body))) or {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}), \
+                        contextlib.redirect_stdout(out):
+                    row = bf.run_one(cfg, "m", dict(mc, **entry), 4096, tag, ["gen"], 1)
+                chk("effort.local.stopped", stopped == [1], f"{tag}: the server is stopped once: {stopped}")
+                return row, _run_start_of(os.path.join(d, "live", f"{tag}_m_4096.jsonl")), out.getvalue()
+            for tag, flag, entry, want, kwargs in (("flag", "low", {}, "low", _EF_LOW), ("off", "off", {}, "off", _EF_OFF), ("entry", None, {"effort": "high"}, "high", {"reasoning_effort": "high"}),
+                                                   ("wins", "low", {"effort": "high"}, "low", _EF_LOW)):
+                row, ev, out = go(tag, _EF_CAPS, flag, **entry)
+                chk("effort.local.sent", [b.get("chat_template_kwargs") for b in sent] == [kwargs] and row["module_status"] == {"gen": "ok"}, f"{tag}: {sent} {row.get('error')!r}")
+                chk("effort.local.recorded", row.get("effort") == want == ev.get("effort") == ev["settings"].get("effort") and row.get("server_effort_levels") == "low,high,xhigh" and "warning" not in out,
+                    f"{tag}: row, run_start, settings: {row.get('effort')!r} {ev.get('effort')!r} {ev['settings'].get('effort')!r} {row.get('server_effort_levels')!r}")
+            for tag, flag, entry in (("unset", None, {}), ("default", "", {"effort": "high"})):
+                row, ev, out = go(tag, _EF_CAPS, flag, **entry)
+                chk("effort.local.unset", len(sent) == 1 and "chat_template_kwargs" not in sent[0] and "effort" not in row and "effort" not in ev and "effort" not in ev["settings"]
+                    and row.get("server_effort_levels") == "low,high,xhigh", f"{tag}: nothing sent, no key in the row or run_start: {row.get('effort')!r} {sorted(ev)}")
+            for tag, flag, caps, frag in (("rejected", "medium", _EF_CAPS, "low, high, xhigh"), ("unknown", "max", _EF_CAPS, "low, high, xhigh"),
+                                          ("nosupport", "low", {"supports_reasoning_effort": False}, "only off and default")):
+                row, _ev, _out = go(tag, caps, flag)
+                chk("effort.local.refused", not sent and frag in row["error"] and row["module_status"]["gen"].startswith("error: not run"), f"{tag}: stopped before any test: {row['error']!r} {row['module_status']}")
+            row, _ev, out = go("unread", None, "low")
+            chk("effort.local.unread", len(sent) == 1 and sent[0].get("chat_template_kwargs") == _EF_LOW and out.count("warning") == 1 and not row["error"] and row["server_effort_levels"] is None,
+                f"caps unreadable: one warning, the run goes on: {out!r}")
+    except Exception as e:
+        fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")
+    return fails
+
+
+def _ef_world(fx):
+    """The stub server's config with "ll" (server llama) and "rm" (hosted), a main() runner and the chat bodies it sent."""
+    import engine.cli as cli
+    ticks = [0]
+    _l, _lm, rm, cfg, cfgp, common = _remote_world(fx["d"], fx["port"], fx["env"])
+    def main(args, base=common, caps=_EF_CAPS, props=None, **entries):
+        cfg["models"].update({"ll": _ll_entry(rm)}, **entries)
+        with open(cfgp, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        fx["route"][:] = [_ll_route(props=props or (200, dict(_LL_PROPS, chat_template_caps=caps)))]
+        del fx["seen"][:]
+        ticks[0] += 1       # each run its own second, so its own stamp and recording
+        day = types.SimpleNamespace(now=lambda: datetime(2026, 1, 1) + timedelta(seconds=ticks[0]))
+        clock = types.SimpleNamespace(time=time.time, sleep=lambda s: None)      # no 5 s pause after each run
+        with _engine.patched(cli, time=clock, datetime=day), _engine.patched(bf, REMOTE_SLEEP=lambda s: None), _engine.patched(state, CLI_EFFORT=None, EFFORT="", FORK=None):
+            code, out = _run_main(base + args)
+        return code, out, [json.loads(b) for _m, p, b in fx["seen"] if p.endswith("/chat/completions")]
+    return rm, cfgp, main
+
+
+def selftest_effort_main():
+    """main() against a stub llama-server on another machine and a hosted entry: sent, refused, warned, history.csv."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        with remote_run_fixture() as fx:
+            rm, _cfgp, main = _ef_world(fx)
+            ll = lambda **kw: dict(_ll_entry(rm), **kw)
+            def hist():
+                with open(os.path.join(bf.RESULTS, "history.csv"), newline="", encoding="utf-8") as f:
+                    return list(csv.DictReader(f))[-1]
+            L = ["--models", "ll", "--tests", "gen"]
+            for args, ent, want, kwargs in ((["--effort", "low"], {}, "low", _EF_LOW), (["--effort", "off"], {}, "off", _EF_OFF), ([], {}, "", None), (["--effort", "default"], {}, "", None),
+                                            ([], {"effort": "high"}, "high", {"reasoning_effort": "high"}), (["--effort", "low"], {"effort": "high"}, "low", _EF_LOW),
+                                            (["--effort", "default"], {"effort": "high"}, "", None), (["--no-profile"], {"effort": "NOT VALID"}, "", None), (["--no-profile", "--effort", "low"], {"effort": "high"}, "low", _EF_LOW)):
+                code, out, chats = main(L + args, ll=ll(**ent))
+                h = hist()
+                chk("effort.main.sent", code is None and chats and all(b.get("chat_template_kwargs") == kwargs and (kwargs or "chat_template_kwargs" not in b) for b in chats),
+                    f"{args} {ent}: {code!r} {[b.get('chat_template_kwargs') for b in chats]}")
+                chk("effort.main.history", h["effort"] == want and h["server_effort_levels"] == "low,high,xhigh" and h["error"] == "", f"{args} {ent}: {h['effort']!r} {h['server_effort_levels']!r} {h['error']!r}")
+            for level, caps, frag in (("medium", _EF_CAPS, "low, high, xhigh"), ("max", _EF_CAPS, "low, high, xhigh"), ("low", {"supports_reasoning_effort": False}, "only off and default")):
+                code, out, chats = main(L + ["--effort", level], caps=caps)
+                chk("effort.main.refused", not chats and [p for _m, p, _b in fx["seen"]] == ["/props"] and frag in hist()["error"], f"{level}: stopped after /props: {hist()['error']!r}")
+            for tag, kw in (("404", {"props": (404, {"error": "x"})}), ("old", {"caps": {"supports_parallel_tool_calls": True}})):
+                code, out, chats = main(L + ["--effort", "low"], **kw)
+                chk("effort.main.unread", chats and all(b["chat_template_kwargs"] == _EF_LOW for b in chats) and out.count("warning") == 1 and "unchecked" in out and hist()["error"] == ""
+                    and hist()["server_effort_levels"] == "", f"{tag}: one warning, the run goes on: {out[:300]!r}")
+            for args, ent, frag in ((["--effort", "low"], {}, "llama-server"), (["--effort", "off"], {}, "llama-server"), ([], {"effort": "low"}, "llama-server"), (["--effort", "LOW"], {}, "lower-case"),
+                                    ([], {"effort": 3}, "lower-case")):
+                code, out, chats = main(["--models", "rm", "--tests", "gen"] + args, rm=dict(rm, **ent))
+                chk("effort.main.hosted", isinstance(code, str) and frag in code and not fx["seen"], f"hosted {args} {ent}: refused before any request: {code!r}")
+            for args, ent in ((["--effort", "default"], {"effort": "low"}), (["--no-profile"], {"effort": "low"}), ([], {})):
+                code, out, chats = main(["--models", "rm", "--tests", "gen"] + args, rm=dict(rm, **ent))
+                chk("effort.main.hosteddefault", code is None and chats and not any("chat_template_kwargs" in b for b in chats), f"hosted {args} {ent}: runs, nothing sent: {code!r}")
+            code, _out = _run_main(["--tune", "--model", "ll", "--effort", "low"])
+            chk("effort.main.tune", isinstance(code, str) and "--tune" in code, f"refused with --tune: {code!r}")
+            state.TUNE_RUN = False
+    except Exception as e:
+        _caught(fails, _RUN_KEY, e, "effort run raised")
+    return _scrubbed(fails, _RUN_KEY)
+
+
+def selftest_effort_fork():
+    """A fork sends its parent's effort: whatever the entry says now, and nothing when the parent sent nothing."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        with remote_run_fixture() as fx:
+            rm, cfgp, main = _ef_world(fx)
+            ll = lambda **kw: dict(_ll_entry(rm), **kw)
+            os.makedirs(os.path.join(bf.RESULTS, "forks"), exist_ok=True)
+            sysf = os.path.join(bf.RESULTS, "forks", "s.txt")
+            with open(sysf, "w", encoding="utf-8") as f:
+                f.write("EDITED")
+            live = os.path.join(bf.RESULTS, "live")
+            for eff, kwargs in (("low", _EF_LOW), ("off", _EF_OFF), ("default", None)):
+                recs = lambda: max(glob.glob(os.path.join(live, "*_ll_*.jsonl")))
+                with _engine.patched(state, RECORD=True):
+                    main(["--models", "ll", "--tests", "tools", "--effort", eff])
+                pid = f"par-{eff}"
+                shutil.copyfile(recs(), os.path.join(live, pid + ".jsonl"))
+                with open(os.path.join(live, pid + ".jsonl"), encoding="utf-8") as f:
+                    evs = [json.loads(l) for l in f]
+                rid = [e["id"] for e in evs if e["ev"] == "request"][8]
+                fork = ["--config", cfgp, "--models", "ll", "--viz", "off", "--no-keys", "--fork-from", pid, "--fork-rid", str(rid), "--fork-system-file", sysf]
+                code, out, chats = main([], base=fork, ll=ll(effort="high"))
+                chk("effort.fork.replayed", code is None and len(chats) == 1 and all(b.get("chat_template_kwargs") == kwargs for b in chats) and "EDITED" in json.dumps(chats[0]["messages"]),
+                    f"parent {eff}: the fork's live request: {code!r} {[b.get('chat_template_kwargs') for b in chats]} {out[-200:]!r}")
+                start = _run_start_of(recs())
+                chk("effort.fork.settings", start.get("fork") and start["settings"].get("effort") == (None if eff == "default" else eff), f"the fork's own settings: {start['settings'].get('effort')!r}")
+                code, _out, chats = main(["--effort", "high"], base=fork)
+                chk("effort.fork.contradiction", isinstance(code, str) and "--effort" in code and not fx["seen"], f"parent {eff}, --effort high: refused: {code!r}")
+                code, _out, chats = main(["--effort", eff], base=fork)
+                chk("effort.fork.match", code is None and len(chats) == 1, f"parent {eff}, the same flag: accepted: {code!r}")
+    except Exception as e:
+        _caught(fails, _RUN_KEY, e, "effort fork raised")
+    return _scrubbed(fails, _RUN_KEY)
+
+
 if __name__ == "__main__":
-    sys.exit(_engine.run_tests("engine_profile", [selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run]))
+    sys.exit(_engine.run_tests("engine_profile", [selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run, selftest_effort]))

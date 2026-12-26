@@ -15,6 +15,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import time
 import urllib.parse
 from datetime import datetime
@@ -68,6 +69,23 @@ def temp_set(mcfg):
     if state.CLI_SAMPLING.get("temperature") is not None:
         return True
     return not state.NO_PROFILE and (mcfg.get("sampling") or {}).get("temperature") is not None
+
+
+def check_effort(v):
+    """An --effort value or a model entry's "effort": None and "default" = "" (nothing is sent), else the level as it is ("off"
+    = thinking off); ValueError otherwise."""
+    if v is None:
+        return ""
+    if not isinstance(v, str) or not re.fullmatch(r"[a-z]{2,12}", v):
+        raise ValueError("effort must be a lower-case word of 2 to 12 letters (a level of the model, \"off\" or \"default\")")
+    return "" if v == "default" else v
+
+
+def effort_of(mcfg):
+    """The thinking effort one model entry runs with, "" = nothing is sent: --effort, else the entry's "effort" unless --no-profile."""
+    if state.CLI_EFFORT is not None:
+        return state.CLI_EFFORT
+    return "" if state.NO_PROFILE else check_effort(mcfg.get("effort"))
 
 
 # ----------------------------------------------------------------- skip key
@@ -189,6 +207,12 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
         d["system_prefix"] = prefix
     if state.SEND_REASONING:
         d["send_reasoning"] = True
+    try:
+        effort = effort_of(mcfg)
+    except ValueError:
+        effort = ""         # an invalid value never runs (main() refuses it)
+    if effort:              # only when something is sent: "default" and an entry without the key hash as before the setting existed
+        d["effort"] = effort
     if state.FORCE_JSON:
         d["force_json"] = True
     try:

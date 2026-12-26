@@ -76,7 +76,7 @@
     out.appendChild(h('h3', {}, 'Configuration'));
     out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Sampling', B.samplingText(r) || '(not recorded)'], ['Seed', r.seed ?? ''],
       ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
-      ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
+      ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Thinking effort', r.effort || 'not sent'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
     if (Array.isArray(r.run_edits) && r.run_edits.length) {      // retry, go to and add commands accepted during the run
       out.appendChild(h('h3', {}, 'Run edits'));

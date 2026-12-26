@@ -41,7 +41,7 @@ from suites import submit
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 from engine.server import BASE
-from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop, temp_set
+from engine.fingerprints import HERE, ForceEnd, KEYS, _CmdStop, check_effort, effort_of, temp_set
 
 # The fingerprinted block's names read here; bind_core sets them (the first module that calls it is the one used).
 parse_args = TOOL_CASES = HARD_FORCE_TOKENS = None
@@ -181,6 +181,8 @@ def _http_send(method, path, body, timeout):
     continuation piece or re-ask is built from the test's own body and computed from it, so nothing is added twice."""
     if PARALLEL_TOOL_CALLS is not None and body is not None and path == "/v1/chat/completions" and body.get("tools"):
         body = dict(body, parallel_tool_calls=PARALLEL_TOOL_CALLS)     # a request without tools (re-ask, forced final) never gets it
+    if state.EFFORT and body is not None and path == "/v1/chat/completions":
+        body = dict(body, chat_template_kwargs=dict(body.get("chat_template_kwargs") or {}, **effort_kwargs(state.EFFORT)))
     body = _budget_body(method, path, body)
     attempt = rattempt = resets = 0
     while True:
@@ -231,6 +233,22 @@ def _http_send(method, path, body, timeout):
         except Exception:
             pass
         raise e
+
+def effort_kwargs(effort):
+    """The chat_template_kwargs of a thinking effort.  "off" is enable_thinking false: some llama.cpp builds answer
+    reasoning_effort "off" with HTTP 500."""
+    return {"enable_thinking": False} if effort == "off" else {"reasoning_effort": effort}
+
+def effort_refusal(mcfg, effort):
+    """Why a run of this entry cannot send the thinking effort, '' when it can (or there is none to send)."""
+    if not effort or not mcfg.get("endpoint"):
+        return ""
+    if mcfg.get("server") != "llama":
+        return (f"thinking effort \"{effort}\" works only with a llama-server (a local model, or an endpoint entry with \"server\": \"llama\"): "
+                "each hosted API has its own field for it.  Drop --effort and the entry's \"effort\", or pass --effort default")
+    if "chat_template_kwargs" in (mcfg.get("drop_fields") or []):
+        return f"thinking effort \"{effort}\" is sent in chat_template_kwargs, which this entry's \"drop_fields\" removes"
+    return ""
 
 def _rbudget_on(method, path, body):
     """True for a request that gets the per-request thinking limit: a chat body to a local model with RBUDGET_ADD set
@@ -307,9 +325,10 @@ def _budget_body(method, path, body):
 def _rec_request(inner, messages, tools, max_tokens, sent=True):
     """inner.request(...) (the recorder under _SigRecorder), its request event with reasoning_budget_sent and, when it
     differs from the test's own (recorded as max_tokens, unchanged), max_tokens_sent: what _budget_body will send for this
-    request (computed here once, with a fork's system message as it is sent, and kept for _budget_body).
+    request (computed here once, with a fork's system message as it is sent, and kept for _budget_body); and with
+    chat_template_kwargs when a thinking effort is sent (_http_send).
     sent=False: a request that is not sent."""
-    extra = {}
+    extra = {"chat_template_kwargs": effort_kwargs(state.EFFORT)} if sent and state.EFFORT else {}
     if sent and _rbudget_on("POST", "/v1/chat/completions", {}):
         fp = sys.modules.get("forkplay")
         msgs = (fp.with_system(messages, state.FORK.system) if state.FORK is not None and fp is not None
@@ -2560,6 +2579,7 @@ def activate_profile(mcfg):
     state.TEMP_SET = temp_set(mcfg)     # False: a remote endpoint gets no temperature (_remote_request); local requests unchanged
     state.SAMPLING_EXTRA = {k: eff[k] for k in SAMPLING_KEYS[1:] if eff[k] is not None}
     state.SYSTEM_PREFIX = prefix
+    state.EFFORT = effort_of(mcfg)
     return eff, prefix, used
 
 def sampling_text(eff):

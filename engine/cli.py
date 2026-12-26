@@ -24,10 +24,10 @@ import suites
 import viz
 
 from engine.state import state
-from engine.fingerprints import KEYS, console_key, config_fp, module_fp
+from engine.fingerprints import KEYS, check_effort, console_key, config_fp, effort_of, module_fp
 from engine.results import append_history, report_md, save
 from engine.request import (HERE, RESULTS, SAMPLING_KEYS, check_final_reask, check_parallel_tool_calls, check_prefix, check_sampling, profile_of,
-                            continue_setup, empty_setup, rbudget_setup)
+                            continue_setup, effort_refusal, empty_setup, rbudget_setup)
 from engine.core import SEED
 from engine.runner import (MODULES, MODULE_DESC, ALIASES, DEFAULT_MODULES, select_modules, endpoint_host, remote_needs_consent,
                            check_entry, remote_notice, load_prior, plan_reruns, run_one, announce_cancel)
@@ -113,7 +113,7 @@ def run_selftests(which):
         from engine_recorder import selftest_recorder, selftest_lenient, selftest_calls
         from engine_agent_loops import selftest_tools_discovery, selftest_bad_tool_args
         from engine_chat_faults import selftest_chat_faults
-        from engine_profile import selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run
+        from engine_profile import selftest_effort, selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run
         from engine_runcontrol import selftest_hold, selftest_endtest
         from engine_final_reask import selftest_final_reask
         from engine_continue import selftest_continue
@@ -147,6 +147,9 @@ def run_selftests(which):
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
+        f = selftest_effort()
+        print(f"thinking effort (--effort): {'ok' if not f else 'FAILED'}")
+        bad += [f"effort: {x}" for x in f]
         f = selftest_hold()
         print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
         bad += [f"hold: {x}" for x in f]
@@ -311,6 +314,10 @@ def build_parser():
                     help="multi-turn tests: send each earlier assistant turn's reasoning_content back to the server (default off: "
                          "requests as before). Has an effect only if the model's chat template renders earlier reasoning, e.g. one "
                          "started with --chat-template-kwargs {\"preserve_thinking\":true}; kept reasoning grows the prompt every turn")
+    ap.add_argument("--effort", default=None, metavar="LEVEL",
+                    help="thinking effort sent with every request as chat_template_kwargs (default: the model entry's \"effort\", else not sent). "
+                         "A level the model's chat template knows, e.g. low or high; off = thinking off; default = send nothing. Local models and "
+                         "endpoint entries with \"server\": \"llama\" only; changes config_fp")
     ap.add_argument("--force-json", action="store_true",
                     help="sast/sqli/xss: send response_format with the findings JSON schema so llama-server constrains the reply "
                          "(a separate variant: changes config_fp; default off: requests as before)")
@@ -318,7 +325,7 @@ def build_parser():
                     help="do not continue a chat reply cut off at its token cap (default: on, up to settings.json "
                          "\"continue_max\" times; overrides settings.json \"continue\"; off changes config_fp)")
     ap.add_argument("--no-profile", action="store_true",
-                    help="ignore the models' \"sampling\" and \"system_prefix\" config fields for this run (flags above still apply)")
+                    help="ignore the models' \"sampling\", \"system_prefix\" and \"effort\" config fields for this run (flags above still apply)")
     ap.add_argument("--allow-remote", action="store_true",
                     help="allow model entries with an \"endpoint\" whose host is not localhost, loopback, RFC1918 or link-local: "
                          "the test prompts are sent to that host and may cost money (without it such a run exits before any request)")
@@ -409,6 +416,8 @@ _NONRUN = (
 def main():
     if "--tune" in sys.argv[1:]:        # run-bench.cmd --tune --model NAME --ctx N ...: hand over to tune.py (its own parser)
         state.TUNE_RUN = True           # no continuation; tune uses the engine modules, so this one state
+        if any(x.split("=", 1)[0] == "--effort" for x in sys.argv[1:]):
+            sys.exit("error: --effort does not work with --tune (tune trials send no thinking effort)")
         import tune
         sys.exit(tune.main([x for x in sys.argv[1:] if x != "--tune"]))
     a = build_parser().parse_args()
@@ -487,6 +496,10 @@ def _run_setup(a):
     state.CLI_SAMPLING = {k: v for k, v in zip(SAMPLING_KEYS, (a.temp, a.top_p, a.top_k, a.min_p, a.repeat_penalty, a.presence_penalty, a.frequency_penalty)) if v is not None}
     state.NO_PROFILE = a.no_profile
     state.SEND_REASONING = bool(a.send_reasoning)
+    try:
+        state.CLI_EFFORT = None if a.effort is None else check_effort(a.effort)
+    except ValueError as e:
+        sys.exit(f"error: --effort {a.effort!r}: {e}")
     state.FORCE_JSON = bool(a.force_json)
     continue_setup(a.no_continue, parent=getattr(a, "fork_continue", None))     # settings.json (optional); --no-continue beats it; a fork's parent beats both
     rbudget_setup(parent=(getattr(a, "fork_rbudget", None) or {}) if fork is not None else None)     # the thinking budget: settings.json; a fork: its parent's ({} = none recorded)
@@ -559,6 +572,10 @@ def _load_models(a, fork, tests):
             if not state.NO_PROFILE:
                 check_sampling(cfg["models"][n].get("sampling") or {})
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
+                check_effort(cfg["models"][n].get("effort"))
+            why = effort_refusal(cfg["models"][n], effort_of(cfg["models"][n]))
+            if why:
+                raise ValueError(why)
         except ValueError as e:
             sys.exit(f"error: model '{n}' in {a.config}: {e}")
         if cfg["models"][n].get("server") and cfg["models"][n].get("args"):

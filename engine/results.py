@@ -199,6 +199,7 @@ HIST_COLS += ["continue", "continuations"]
 HIST_COLS += ["parallel_tool_calls", "tmpl_parallel_tools"]
 HIST_COLS += ["reasoning_budget", "reasoning_budget_source"]
 HIST_COLS += ["remote_server", "server_n_ctx", "server_model", "server_build", "server_slots"]     # an endpoint entry with "server": "llama" (#195)
+HIST_COLS += ["effort", "server_effort_levels"]     # the thinking effort sent (blank = none) and the levels the server's /props names (#197)
 HIST_COLS += ["gen_s", "prefill_s", "tools_s"]
 HIST_COLS += ["reasonloop_score", "reasonloop_total", "reasonloop_fp", "reasonloop_parse_fail",
               "reasonloop_source_ok", "reasonloop_type_ok", "reasonloop_s", "reasonloop_partial", "reasonloop_partial_error",

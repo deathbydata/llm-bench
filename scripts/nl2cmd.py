@@ -75,6 +75,10 @@ def translate(text, models, tests, aliases):
         rerun = "always"
     norec = bool(eat(r"\bno[ -]record(?:ing)?\b|\bdon'?t record\b|\bwithout record(?:ing)?\b"))
     quick = bool(eat(r"\bquick(?:ly)?\b"))
+    effort = None
+    for m in eat(r"\b(?:(?:thinking|reasoning)[ -])?effort\s*(?:of|to|=|:)?\s*(off|default|none|minimal|low|medium|high|xhigh|max)\b|"
+                 r"\b(minimal|low|medium|high|xhigh|max)\s+(?:(?:thinking|reasoning)[ -])?effort\b"):
+        effort = m.group(1) or m.group(2)
     sendr = bool(eat(r"\b(?:send(?:ing)?|keep(?:ing)?|preserv(?:e|ing))(?:\s+(?:the|its|earlier|previous|back))*[ -](?:reasoning|thinking)(?:\s+back)?\b"))
     noprof = bool(eat(r"\b(?:no|without|ignore|ignoring)(?:\s+(?:the|a|any|model|model'?s))*[ -]profiles?\b"))
     # ---- sampling (before context and repeat, which would otherwise read "top k 40" or "repeat penalty 1.1")
@@ -185,6 +189,8 @@ def translate(text, models, tests, aliases):
         args.append("--no-profile"); und.append("without the model profile")
     if sendr:
         args.append("--send-reasoning"); und.append("send earlier reasoning back")
+    if effort:
+        args += ["--effort", effort]; und.append("thinking effort " + effort)
     if nocan:
         args.append("--hard-no-canary"); und.append("hard test without canaries")
     if nocont:
@@ -250,6 +256,8 @@ TABLE = [
     ("qwen36 sqli temp 0.7 top-p 0.8 top_k 20", ["--models", "qwen36", "--tests", "sqli", "--temp", "0.7", "--top-p", "0.8", "--top-k", "20"]),
     ("xss without profile", ["--tests", "xss", "--no-profile"]),
     ("hard on qwen36 send reasoning", ["--models", "qwen36", "--tests", "hard", "--send-reasoning"]),
+    ("hard on qwen36 with thinking effort low", ["--models", "qwen36", "--tests", "hard", "--effort", "low"]),
+    ("qwen36 hard high effort", ["--models", "qwen36", "--tests", "hard", "--effort", "high"]),
     ("agent preserve thinking at 32k", ["--ctx", "32768", "--tests", "agent", "--send-reasoning"]),
     ("stagai hard sending the reasoning back twice", ["--models", "stagai", "--tests", "hard", "--repeat", "2", "--send-reasoning"]),
     ("agent with guard", ["--tests", "agent", "--hard-guard"]),
@@ -310,7 +318,7 @@ def selftest():
     # copied from ALLOWED_FLAGS in dashboard.py: a flag the translator emits that the dashboard would refuse is a bug here
     allowed = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat", "--seed-offset", "--temp", "--rerun",
                "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
-               "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning",
+               "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--effort",
                "--force-json", "--hard-no-canary", "--no-continue"}
     emitted = {a for t, _w in TABLE for a in tr(t)["args"] if a.startswith("--")}
     chk(emitted <= allowed, f"every emitted flag is one the dashboard accepts: {sorted(emitted - allowed)}")
