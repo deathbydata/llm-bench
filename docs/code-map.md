@@ -17,6 +17,7 @@ Never read a file over 800 lines whole. Use its section table.
 | `scoring.json` | 33 | scoring | score weights (hard core) |
 | `lenient.py` | 287 | scoring | lenient second score from a recording |
 | `recorder.py` | 488 | engine | live event recorder, JSON Lines in `results/live/` (hard core) |
+| `prompttap.py` | 663 | web | logging proxy between a harness and a model endpoint, and its log renderer ([prompttap.md](prompttap.md)) |
 | `scripts/forkplay.py` | 455 | engine | fork a run from its recording with an edited system prompt |
 | `scripts/tune.py` | 465 | engine | series of short trials to find the best request settings for one model |
 | `scripts/rescan.py` | 184 | engine | find new `.gguf` files and add them to the models config |
@@ -159,6 +160,7 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 | `dashboard/pages/queue.js` | 314 | Queue and Finished panels (mounted by Launch) |
 | `dashboard/pages/runs.js` | 204 | runs list |
 | `dashboard/pages/settings.js` | 156 | Settings page |
+| `dashboard/pages/tap.js` | 225 | Prompt stream page: the prompttap logs as turns |
 | `dashboard/pages/time.js` | 116 | time view |
 | `dashboard/pages/tune.js` | 234 | Tune page |
 
@@ -208,6 +210,7 @@ Run one file: `uv run --no-project python tests/engine_<area>.py`. `tests/README
 | `tests/engine_profile.py` | 682 | model profile, remote endpoint, send-reasoning |
 | `tests/engine_rbudget.py` | 576 | thinking budget |
 | `tests/engine_recorder.py` | 155 | recorder |
+| `tests/prompttap_selftest.py` | 377 | `prompttap.py` |
 | `tests/engine_rescan.py` | 128 | `scripts/rescan.py` |
 | `tests/engine_runcontrol.py` | 508 | hold, end test, force end |
 | `tests/engine_runedit.py` | 508 | run edits |
