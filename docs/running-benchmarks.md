@@ -205,13 +205,13 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - A selected set that is not installed is named and skipped. If none is left to run, the command ends.
 - A question file that no longer matches its meta file is refused and the command ends before anything runs: import the set again. Re-importing a changed source gives a new fingerprint.
 - One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is never continued, with or without `--no-continue`. It is never read: the question has no readable answer and is also counted in `<set>_cut`.
-- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens, or below the budget itself when that is smaller. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare; less with a smaller budget) is too long. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
+- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens, or below the budget itself when that is smaller. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare; less with a smaller budget) is too long. With a budget below 1,024 and less than 1,024 tokens left for it, the thinking comes out of the 1,024 reply tokens. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
 - A question too long for the context is not sent, is counted in `<set>_too_long` and is not in the score.
 - After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
 - End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 
 How an answer is read:
-- The answer is everything after the last `ANSWER:`, to the end of the reply. Markdown marks, quotes, one closing tag such as `</answer>` or `<br>` and one final full stop are removed first. Full-width letters count as normal ones.
+- The answer is everything after the last `ANSWER:` (or `Answer:` / `Final answer:`, in any case, at the start of a line), to the end of the reply. Markdown marks, quotes, one closing tag such as `</answer>` or `<br>` and one final full stop are removed first. Full-width letters count as normal ones.
 - All of the answer must have the form below. Anything left over makes it unreadable: it is wrong and counted in `<set>_unparsed`. A partly read answer never scores.
 - Choice: one or more option letters, upper or lower case, joined by `,` `;` `/` `&` `+`, `and`, a space or a line break. A letter may be in brackets, may have `.` `)` or `:` after it, and may be followed by its own option's full text (`A. red, C. blue`). Letters written together (`AC`) count only when they are the whole answer.
 - Choice, unreadable: a reason (`B, because it is a loader`), `or` (`B or c`), a range (`A-C`), a negation (`not B`), an option's text without its letter (`B. green, blue`), part of an option's text, and a letter that is no option.
@@ -220,7 +220,8 @@ How an answer is read:
 
 Limits:
 - A model that adds a reason or a remark after its answer gets no point for that question, even when the letter is right. Compare `<set>_unparsed` before comparing scores.
-- An option whose text is itself a letter is read as that option when punctuation joins them: `B. C` is B when option B is "C", and `B C` is B and C.
+- An option whose text is itself a letter is read as that option after `.` `)` or `:`: `B. C` is B when option B is "C", but `B, C`, `B (C)` and `B C` are B and C.
+- Only the text after the last marker is read, not the words before it: a reply that ends with `WRONG ANSWER: A`, or with a quoted option or example that holds `ANSWER: A`, is read as A.
 - The questions are public, so a model may have seen them.
 - owaspj shows one servlet without the helper classes and property files it uses. A few cases (such as a hash algorithm read from a property) cannot be decided from the source shown.
 ## Test suites
