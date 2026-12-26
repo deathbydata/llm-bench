@@ -76,6 +76,14 @@ def selftest_qset_scoring():
         for kind in ("mcq_multi", "mcq_single"):
             r = s(_q("r", kind, list(key) if kind == "mcq_multi" else key), line)
             chk(f"qset.letters.{i}.{kind}", len(key) > 1 and kind == "mcq_single" or r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
+    # a lower-case letter in a sentence is a word; lower-case letters are an answer only when nothing else is there
+    ten = [f"{x}. option {x * 3}" for x in "ABCDEFGHIJ"]
+    for line, key, options, ok, read in (("B, because it is a loader", "B", MC, True, "B"), ("A and C, as a loader and a dropper", "AC", MC, True, "AC"),
+                                         ("C and D, as a loader and a dropper", "CD", MC, True, "CD"), ("b, because it is a loader", "B", MC, False, None),
+                                         ("a", "A", MC, True, "A"), ("b, c", "BC", MC, True, "BC"), ("a and c", "AC", MC, True, "AC"), ("(a) and (c)", "AC", MC, True, "AC"),
+                                         ("I think B", "B", ten, False, "BI")):       # the last: a known limit, "I" is an option letter there
+        r = s(_q("r", "mcq_multi", list(key), options=options), line)
+        chk(f"qset.letters.case.{line}", r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
     chk("qset.letters.jaccard", s(_q("r", "mcq_multi", ["A", "C"]), "A")["jaccard"] == 0.5, "one of two letters")
     single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
     # a reply cut at the token cap: read only when something follows the complete answer

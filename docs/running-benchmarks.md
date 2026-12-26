@@ -211,7 +211,7 @@ The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads 
 - End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
 
 How an answer is read:
-- Choice: the last `ANSWER:` line and the non-blank lines directly after it, without the options' own texts. The answer is every option letter that stands alone in what is left (`A. red, C` is A and C), or the letters of a text that is only letters (`ac`). A letter that is no option makes the answer unreadable. Any other lone letter in an explanation on those lines counts too, the word "a" included, so such an answer can be wrong.
+- Choice: the last `ANSWER:` line and the non-blank lines directly after it, without the options' own texts. The answer is every upper-case option letter that stands alone in what is left (`A. red, C` is A and C; `B, because it is a loader` is B). Lower-case letters count only when the whole text is letters and separators (`ac`, `a and c`). An upper-case letter that is no option makes the answer unreadable. A one-letter word in upper case on those lines still counts: `I think B` is I and B when the question has an option I, and unreadable when it has none, so such an answer is wrong.
 - True or false: the first word after `ANSWER:`, in any case, with any punctuation or explanation after it. Anything else, such as `not true` or `yes`, is unreadable.
 - Exact: the normalised text ([Scoring and results](scoring-and-results.md#question-sets)). An expected value of 8 or more hex digits, with or without `0x`, is compared without case and without `0x` on either side.
 

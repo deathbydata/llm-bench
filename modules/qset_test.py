@@ -9,8 +9,10 @@ budget).  The reply must end with a line "ANSWER: ...".  Scorers (score_item): m
 exact (a normalised string) and bool.
 
 Reading a choice: the last ANSWER line and the non-blank lines directly after it, without the options' own texts; the answer is
-every option letter that stands alone in what is left (either case; in brackets or followed by . ) : or -), or the letters of a
-text that is only letters and separators ("ac").  A letter that is no option makes the answer unreadable.
+every upper-case option letter that stands alone in what is left (in brackets or followed by . ) : or - too), or the letters, in
+either case, of a text that is only letters and separators ("ac").  A lower-case letter among words is a word ("a loader").  An
+upper-case letter that is no option makes the answer unreadable.  Limit: a capital word of one letter ("I think B", "A loader")
+is read as an option letter.
 Reading a bool: the first word of the answer, true or false in any case; anything else ("not true", "yes") is unreadable.
 Comparing an exact value: normal(); an expected value of 8 or more hex digits is compared without case and without 0x.
 A reply cut at the token cap is not continued (engine/request.py CONTINUE_SKIP): its answer counts only when a line break or
@@ -184,12 +186,12 @@ def only_letters(v, valid):
 
 
 def read_letters(v, options):
-    """The set of option letters an answer (answer_block) names, or None: every letter standing alone once the options' own
-    texts are taken out, so an answer that names a second option in any form is never read in part.  A letter that is no
-    option makes the answer unreadable."""
+    """The set of option letters an answer (answer_block) names, or None: every upper-case letter standing alone once the
+    options' own texts are taken out; lower-case letters count only when the whole answer is letters and separators
+    (only_letters), since among words they are words ("a loader").  A letter that is no option makes the answer unreadable."""
     valid = {o.strip()[:1].upper() for o in options}
     v = without_options(v, options)
-    got = only_letters(v, valid) or {m.group().upper() for m in _LETTER.finditer(v)}
+    got = only_letters(v, valid) or {m.group() for m in _LETTER.finditer(v) if m.group().isupper()}
     return got if got and got <= valid else None
 
 
