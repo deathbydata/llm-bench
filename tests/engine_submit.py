@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 
 import forkplay
@@ -202,8 +203,10 @@ def selftest_submit():
             and not any(e.get("lenient_only") for e in r.evs) and r.row.get("hard_finished") is True,
             f"an empty reply with an empty store is re-asked for the strict score: {pick(r.row, 'hard', 'submits', 'finished')}")
         r = run(d, "hard", [text("no"), text("again no")])
-        chk("submit.natural.unrecovered", r.row.get("hard_natural_final_unrecovered") == 1 and r.row.get("hard_answer") == "" and r.row.get("hard_text_final") == "no",
-            "not recovered: the loop gets its first reply, the answer stays empty")
+        with open(next(os.path.join(d, f) for f in os.listdir(d) if f.endswith("_hard.json")), encoding="utf-8") as f:     # the module's own file: what its loop took as final
+            final = json.load(f)["final"]
+        chk("submit.natural.unrecovered", r.row.get("hard_natural_final_unrecovered") == 1 and r.row.get("hard_answer") == "" and r.row.get("hard_text_final") == "no"
+            and final == "no" and r.row.get("hard_finished") is True, f"not recovered: the loop gets its first reply, the answer stays empty: {final!r}")
 
         # ---- malformed submit calls
         for mod, sub in (("hard", "record_case_facts"), ("scan", "record_finding"), ("scanplus", "record_finding")):
@@ -258,6 +261,12 @@ def selftest_submit():
         r = run(d, "hard", [L, L, text("no"), SUBM], at=3, act=write(".kill", "hard"))
         chk("submit.forceend", len(r.sent) <= 4 and len(of(r, "force_end")) == 1 and not req.FINAL_REASK_DONE and submit.current() is None and r.status.get("hard") != "ok",
             f"Force end during the forced final ends the module: {r.status}")
+        def kill_slow(base):        # the request is still in flight when http() polls the kill file
+            write(".kill", "hard")(base)
+            time.sleep(0.1)
+        r = run(d, "hard", [L, L, text("no"), SUBM], at=4, act=kill_slow)
+        chk("submit.forceend.reask", len(r.sent) == 4 and len(of(r, "force_end")) == 1 and not req.FINAL_REASK_DONE and submit.current() is None and r.status.get("hard") != "ok",
+            f"Force end during the submit re-ask ends the module too, and leaves no dropped response behind: {r.status} {req.FINAL_REASK_DONE}")
 
         # ---- --send-reasoning, a system prefix, a remote endpoint, parallel_tool_calls, no recording
         rs = [calls(tc("list_hosts", {}), reasoning_content="R1"), calls(tc("list_hosts", {}), reasoning_content="R2"), text("no"), SUBM]
