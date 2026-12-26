@@ -274,7 +274,24 @@ def t_log():
         check("log: messages, the system prompt as a reference", r["messages"] == [{"role": "system", "hash": blobs[0]["hash"], "chars": 13}, {"role": "user", "content": "go"}] and reqs[1]["messages"][3] == {"role": "tool", "content": "r", "tool_call_id": "c1"}, reqs[1]["messages"])
         check("log: a session is one agent's turns", reqs[0]["session"] == reqs[1]["session"] != reqs[2]["session"], [x["session"] for x in reqs])
         check("log: NaN is text and half a surrogate pair is replaced", reqs[2]["params"]["top_p"] == "nan" and reqs[2]["messages"][1]["content"] == "another agent ?", reqs[2])
-        big = lab.tap.log
+        big, order = lab.tap.log, []
+        write, in_blob = big.write, threading.Event()
+
+        def slow(ev, *a, **kw):         # the first request is still writing its blob when the second one names it
+            if ev == "blob":
+                in_blob.set()
+                time.sleep(0.3)
+            write(ev, *a, **kw)
+            order.append(ev)
+        big.write = slow
+        one = threading.Thread(target=big.blob, args=("system", "shared prompt"), daemon=True)
+        one.start()
+        in_blob.wait(10)
+        big.blob("system", "shared prompt")
+        order.append("second")
+        one.join(10)
+        big.write = write
+        check("log: a blob is written before an overlapping request can name it", order == ["blob", "second"], order)
         big.write("request", id=9, messages=[{"content": "\u00e9" * 1_500_000}])
         e = lab.events()[-1]
         check("log: a string is cut at 2 MB with a mark", e.get("truncated") is True and len(e["messages"][0]["content"].encode()) < 2_000_100 and e["messages"][0]["content"].endswith("[truncated]"), len(e["messages"][0]["content"]))

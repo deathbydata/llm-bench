@@ -62,7 +62,7 @@ class Log:
                 break
             except FileExistsError:
                 n += 1
-        self._lock, self._blobs, self._warned = threading.Lock(), set(), False
+        self._lock, self._blobs, self._warned = threading.RLock(), set(), False
 
     def write(self, ev, secrets=(), **fields):
         cut = []
@@ -100,8 +100,8 @@ class Log:
         with self._lock:
             new = (kind, h) not in self._blobs
             self._blobs.add((kind, h))
-        if new:
-            self.write("blob", secrets, hash=h, kind=kind, text=text)
+            if new:             # still under the lock: an overlapping request must not name it before it is written
+                self.write("blob", secrets, hash=h, kind=kind, text=text)
         return h
 
     def request(self, rid, method, path, raw, secrets):
