@@ -35,6 +35,7 @@ def main():
         "okm": {"ctx": [4096], "path": "okm"},
         "slow": {"ctx": [4096], "path": "slow"},
         "pubr": {"ctx": [4096], "endpoint": "https://api.example.com/v1", "api_model": "big-1", "api_key_env": KEYVAR},
+        "rigr": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "x", "server": "llama"},
         "loopr": {"ctx": [4096], "endpoint": "http://127.0.0.1:9/v1", "api_model": "x"}}}, open(cfg_path, "w"))
     ctl = dashboard.Control(res, True, cfg_path, queue_path=os.path.join(tmp, "q.json"))
     ctl.build_cmd = ctl.build_tune_cmd = lambda args: [sys.executable, child, *args]
@@ -155,6 +156,9 @@ def main():
         ok("--allow-remote" not in ev(CMD + ".value") and not vis(), f"launch: changing the model unticks the confirmation: {ev(CMD + '.value')}")
         setv(CMD, "--models loopr --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
         ok(not vis(), "launch: loopback remote model shows no confirmation")
+        ok("repeat penalty are not sent" in text(), "launch: a hosted model's note says which settings are not sent")
+        setv(CMD, "--models rigr --ctx 4096 --tests tools --suite baseline"); time.sleep(0.8)
+        ok("are not sent" not in text() and "Remote llama-server" in text(), "launch: a server: llama model's note does not call them unsent (#195)")
         # Launch history: a hosted run's consent is never re-used: "run again" loads it without --allow-remote, box unticked, nothing starts
         r = post("/api/control/launch", {"args": ["--models", "pubr", "--ctx", "4096", "--tests", "tools", "--allow-remote"]})
         ok(r.get("id") and "--allow-remote" in r.get("argv", []), f"history: a hosted run launched with consent: {r}")

@@ -2246,7 +2246,7 @@ class Control:
         ep = m.get("endpoint")
         ke = m.get("api_key_env") if isinstance(m.get("api_key_env"), str) else ""
         d = {"endpoint_host": "", "needs_consent": True, "api_model": str(m.get("api_model") or ""), "key_env": ke,
-             "key_set": bool(ke and os.environ.get(ke))}
+             "key_set": bool(ke and os.environ.get(ke)), **({"server": "llama"} if m.get("server") == "llama" else {})}
         try:
             d["endpoint_host"], d["needs_consent"] = bench_fit.endpoint_host(ep), bench_fit.remote_needs_consent(ep)
         except ValueError:      # urlsplit's message quotes the netloc, userinfo included: never pass it on
@@ -4466,6 +4466,8 @@ def selftest_remote_control(ok):
         ok({k: ms["priv"].get(k) for k in ("remote", "endpoint_host", "needs_consent", "key_env", "key_set")}
            == {"remote": True, "endpoint_host": "127.0.0.1", "needs_consent": False, "key_env": "", "key_set": False},
            f"remote info: private endpoint needs no consent ({ms.get('priv')})")
+        ok("server" not in ms["priv"] and Control.remote_fields({"endpoint": "http://127.0.0.1:9/v1", "api_model": "m", "server": "llama"}).get("server") == "llama",
+           "remote info: server is given only for an entry that sets it (#195)")
         bad = Control.remote_fields({"endpoint": "ftp://api.example.com/zz-path", "api_model": "m"})
         ok("remote_error" in bad and "zz-path" not in json.dumps(bad), f"remote info: a bad entry carries remote_error without its URL ({bad})")
         leak = Control.remote_fields({"endpoint": "https://user:s3cret@exa℀mple.com/v1", "api_model": "m"})
