@@ -90,6 +90,8 @@ jobs:
         run: uv run --no-project python tests/engine_submit.py
       - name: reasonloop self-test
         run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: question sets self-test
+        run: uv run --no-project python bench_fit.py --selftest-qset
       - name: prompts_store
         run: uv run --no-project python prompts_store.py --selftest
       - name: modules_store
@@ -156,6 +158,8 @@ jobs:
         run: uv run --no-project python recorder.py
       - name: reasonloop self-test
         run: uv run --no-project python bench_fit.py --selftest-reasonloop
+      - name: question sets self-test
+        run: uv run --no-project python bench_fit.py --selftest-qset
       - name: prompts_store
         run: uv run --no-project python prompts_store.py --selftest
       - name: modules_store

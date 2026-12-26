@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 
 import cap_test
+import qset_test
 import recorder
 import sast_cases
 import scan_test
@@ -1379,7 +1380,7 @@ SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n i
 # reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
 # module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
 # run_modules then rewrites the module's result over the finished cases only (_endtest_oneshot).
-ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
+ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop") + tuple(qset_test.SETS)
 
 def _sig_path(ext):
     return state.HOLD_PATH[:-len(".hold")] + ext if state.HOLD_PATH else None
@@ -1708,6 +1709,21 @@ def _endtest_oneshot(m, res, store):
                 res[f"{m}_partial_error"] = "; ".join(f"{k}: {v}" for k, v in errs.items())[:300]
         else:
             store.pop(m, None)
+        if secs is not None:
+            res[f"{m}_s"] = secs
+    elif m in qset_test.SETS:      # a question set: scored over the questions answered before the end, marked partial
+        st, ids = store.get(m) or {}, {lab[len(m) + 1:] for lab in done}
+        secs = res.get(f"{m}_s")
+        for k in [k for k in res if k.startswith(m + "_")]:
+            res.pop(k)
+        if ids:
+            mm, kept = qset_test.finished_only(m, st.get("items") or [], ids, state.QSET_FULL)
+            res.update(mm)
+            store[m] = {"metrics": dict(mm), "items": kept, "cases": {i: c for i, c in (st.get("cases") or {}).items() if i in ids},
+                        "errors": {i["id"]: i["error"] for i in kept if i["state"] == "error"}}
+        else:
+            store.pop(m, None)
+            res[f"{m}_partial"] = True
         if secs is not None:
             res[f"{m}_s"] = secs
     else:                   # sast, sqli, xss: score_set again over the finished cases and their answers

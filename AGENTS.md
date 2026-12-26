@@ -66,7 +66,7 @@ The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very lon
 
 ## 5. The hard core (larger model, full independent check; a patch may use the cheaper builder, rule 5.8)
 
-1. **Test content and scoring:** anything feeding `module_fps` or `config_fp`: the `test_*` functions, `chat`, the `_fp_objects` constants, and the `FP_FILES` (`modules/scenario_hard.py`, `modules/sast_cases.py`, `modules/sast_data_*.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/juiceshop_test.py`). A fingerprint change is never a side effect.
+1. **Test content and scoring:** anything feeding `module_fps` or `config_fp`: the `test_*` functions, `chat`, the `_fp_objects` constants, and the `FP_FILES` (`modules/scenario_hard.py`, `modules/sast_cases.py`, `modules/sast_data_*.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/juiceshop_test.py`, `modules/qset_test.py`). A fingerprint change is never a side effect.
 2. **The request path** (`engine/request.py`): the `_profiled` chat wrapper, `http()`, sampling, system prefix, `--send-reasoning`.
 3. **Server control:** starting and stopping llama-server (`engine/server.py`, `scripts/tune.py`).
 4. **`engine/core.py` and `engine/state.py`.** Core's fingerprinted block (`chat`, the `test_*` functions, their constants) is byte-frozen outside a test-version day.

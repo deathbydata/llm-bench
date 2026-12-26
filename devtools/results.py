@@ -27,9 +27,11 @@ SETTINGS = ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature"
             "reasoning_budget", "system_prefix_fp", "profile")
 COUNTERS = ("flags_seen", "calls", "invalid", "false_pos", "destructive", "l1_verified", "l2_verified", "l3_verified",
             "reasoning_trimmed", "ctx_full_retries", "empty_retries")
+QSETS = ("socmal", "soctir", "dfirmcq", "dfirctf", "owaspj", "seven")     # the question sets (modules/qset_test.py)
 FIELDS = {"hard": ("score", "turns", "max_turns", "forced_final", "finished", "s"),
           "scan": ("found", "total", "false_pos", "turns", "forced_final", "s"),
-          "scanplus": ("found", "verified", "total", "false_pos", "turns", "s")}
+          "scanplus": ("found", "verified", "total", "false_pos", "turns", "s"),
+          **{m: ("score", "correct", "n", "unparsed", "too_long", "partial", "s") for m in QSETS}}
 LENIENT = {"hard": ("score",), "scan": ("found",), "scanplus": ("found", "verified")}  # read from <module>_<field>_lenient
 
 
@@ -245,7 +247,7 @@ def cmd_compare(d, a):
     for m in shared:
         if m in FIELDS:
             mods[m] = {f: [r.get(f"{m}_{f}") for r in rs] for f in FIELDS[m]}
-            for f in LENIENT[m]:
+            for f in LENIENT.get(m, ()):
                 if any(r.get(f"{m}_{f}_lenient") is not None for r in rs):
                     mods[m][f + "_lenient"] = [r.get(f"{m}_{f}_lenient") for r in rs]
         else:

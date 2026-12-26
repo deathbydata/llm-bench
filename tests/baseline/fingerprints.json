@@ -16,6 +16,18 @@
     "6cf16d2292314815"
    ]
   ],
+  "dfirctf": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
+   ]
+  ],
+  "dfirmcq": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
+   ]
+  ],
   "gen": [],
   "hard": [
    [
@@ -27,6 +39,12 @@
    [
     "juiceshop_test.py",
     "ee88a5e5adae92ca"
+   ]
+  ],
+  "owaspj": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
    ]
   ],
   "prefill": [],
@@ -74,6 +92,24 @@
     "a77062416cc5fdf3"
    ]
   ],
+  "seven": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
+   ]
+  ],
+  "socmal": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
+   ]
+  ],
+  "soctir": [
+   [
+    "qset_test.py",
+    "ff8af414023da380"
+   ]
+  ],
   "sqli": [
    [
     "sast_cases.py",
@@ -99,14 +135,20 @@
  "module_fp": {
   "agent": "b2770cf30175",
   "cap": "9a21d208ff88",
+  "dfirctf": "d8a3a016793c",
+  "dfirmcq": "8d0770bd0515",
   "gen": "a6d03060f988",
   "hard": "12ea31763c8f",
   "juiceshop": "b38a384ae9a7",
+  "owaspj": "248c24ede388",
   "prefill": "39bf4af9860f",
   "reasonloop": "7d69fc108292",
   "sast": "ed23bd73c03c",
   "scan": "c0c6283128f1",
   "scanplus": "9d98c4a6e66c",
+  "seven": "3f0806ed5050",
+  "socmal": "f0785acd50c2",
+  "soctir": "a2a744c3d9b6",
   "sqli": "5df7c02896c6",
   "tools": "cc966c8e63b8",
   "xss": "2ccc0dd3ab20"
@@ -114,14 +156,20 @@
  "module_fp_guard": {
   "agent": "b2770cf30175",
   "cap": "9a21d208ff88",
+  "dfirctf": "d8a3a016793c",
+  "dfirmcq": "8d0770bd0515",
   "gen": "a6d03060f988",
   "hard": "83665b6e97a3",
   "juiceshop": "b38a384ae9a7",
+  "owaspj": "248c24ede388",
   "prefill": "39bf4af9860f",
   "reasonloop": "7d69fc108292",
   "sast": "ed23bd73c03c",
   "scan": "c0c6283128f1",
   "scanplus": "9d98c4a6e66c",
+  "seven": "3f0806ed5050",
+  "socmal": "f0785acd50c2",
+  "soctir": "a2a744c3d9b6",
   "sqli": "5df7c02896c6",
   "tools": "cc966c8e63b8",
   "xss": "2ccc0dd3ab20"
@@ -129,14 +177,20 @@
  "module_fp_no_canary": {
   "agent": "b2770cf30175",
   "cap": "9a21d208ff88",
+  "dfirctf": "d8a3a016793c",
+  "dfirmcq": "8d0770bd0515",
   "gen": "a6d03060f988",
   "hard": "165b88548443",
   "juiceshop": "b38a384ae9a7",
+  "owaspj": "248c24ede388",
   "prefill": "39bf4af9860f",
   "reasonloop": "7d69fc108292",
   "sast": "ed23bd73c03c",
   "scan": "c0c6283128f1",
   "scanplus": "9d98c4a6e66c",
+  "seven": "3f0806ed5050",
+  "socmal": "f0785acd50c2",
+  "soctir": "a2a744c3d9b6",
   "sqli": "5df7c02896c6",
   "tools": "cc966c8e63b8",
   "xss": "2ccc0dd3ab20"
@@ -210,6 +264,8 @@
     "79c6849fb7150242"
    ]
   ],
+  "dfirctf": [],
+  "dfirmcq": [],
   "gen": [
    [
     "test_gen",
@@ -259,6 +315,7 @@
    ]
   ],
   "juiceshop": [],
+  "owaspj": [],
   "prefill": [
    [
     "test_prefill",
@@ -299,6 +356,9 @@
   ],
   "scan": [],
   "scanplus": [],
+  "seven": [],
+  "socmal": [],
+  "soctir": [],
   "sqli": [
    [
     "test_code",

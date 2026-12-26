@@ -20,6 +20,7 @@ from datetime import datetime
 
 import cap_test
 import juiceshop_test
+import qset_test
 import recorder
 import reasonloop_test
 import runqueue
@@ -47,7 +48,7 @@ from engine.core import (SEED, GEN_PROMPTS, TOOL_CASES, AGENT_EXPECT, chat, pars
                          test_gen, test_prefill, test_tools, test_agent, test_hard, test_cap, test_code)
 
 
-MODULES = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"]
+MODULES = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"] + list(qset_test.SETS)
 MODULE_DESC = {
     "gen": "generation tokens/s (3 short prompts)",
     "prefill": "prompt-processing speed and needle recall at 25/50/80% of the context",
@@ -61,10 +62,12 @@ MODULE_DESC = {
     "reasonloop": reasonloop_test.DESCRIPTION,
     "scan": "web-app vuln scan: model drives nmap + nuclei vs a fixed local lab target, scored on findings",
     "scanplus": scanplus_test.DESCRIPTION,
-    "juiceshop": juiceshop_test.DESCRIPTION}
+    "juiceshop": juiceshop_test.DESCRIPTION,
+    **{m: f"question set: {d}" for m, d in qset_test.SETS.items()}}
 # 'all' deliberately excludes juiceshop: it needs an external target (--target) and is only run when selected explicitly.
+# The question sets are not in it either: their questions are a separate download.
 ALIASES = {"perf": ["gen", "prefill"], "code": ["sast", "sqli", "xss"], "web": ["scan", "scanplus"],
-           "all": [m for m in MODULES if m not in ("juiceshop", "reasonloop")]}
+           "all": [m for m in MODULES if m not in ("juiceshop", "reasonloop", *qset_test.SETS)]}
 DEFAULT_MODULES = ["gen", "prefill", "tools", "agent"]
 
 def _expand(spec, what):
@@ -183,6 +186,9 @@ def headline(module, r):
         lv = [n for n in (1, 2, 3) if f"scanplus_l{n}_found" in r]
         return (f"found {g('scanplus_found')}/{g('scanplus_total')}, " + " ".join(f"L{n} {g(f'scanplus_l{n}_found')}/10" for n in lv) +
                 f", cats {g('scanplus_owasp_covered')}/10")
+    if module in qset_test.SETS:
+        return (f"score {g(module + '_score')}, right {g(module + '_correct')}/{g(module + '_n')}, unparsed {g(module + '_unparsed')}"
+                + (f", too long {r[module + '_too_long']}" if r.get(module + "_too_long") else "") + (" (partial)" if r.get(module + "_partial") else ""))
     if module == "juiceshop":
         return f"completed {g('juice_solved')}/{g('juice_total')}, pts {g('juice_points')}"
     return ""
@@ -255,6 +261,8 @@ def run_settings(guard, rep, remote_server=None):
         st["empty_retries"] = state.EMPTY_RETRIES
     if state.EMPTY_RETRY_RESEED:                      # a new seed on each empty retry, only when on (a fork takes it from here)
         st["empty_retry_reseed"] = True
+    if state.QSET_FULL:                               # --qset-full, only when on (a fork takes it from here)
+        st["qset_full"] = True
     if _request.CUTOFF_GUARD:                         # the suite's cut-off guard (#141), only when on, for the record (a fork runs its parent's suite)
         st["cutoff_guard"] = True
     if not suites.is_baseline(state.SUITE) and state.SUITE.settings.get("submit") is True:
@@ -375,6 +383,7 @@ def module_plan(name, cfg):
     if name == "scan": return cap(scan_test.run), "turns", False
     if name == "scanplus": return cap(scanplus_test.run) * len(state.SCANPLUS_LEVELS), "passes x turns", False
     if name == "juiceshop": return int(state.JUICE_TURNS), "turns", False
+    if name in qset_test.SETS: return qset_test.planned(name, state.QSET_FULL), "questions", True
     return None
 
 def plans_of(tests, cfg):
@@ -748,6 +757,30 @@ def run_reasonloop(store, chat_fn=None, msg_of_fn=None, rec=None):
                           "loop": d.get("loop")})
     return row
 
+def run_qset(name, ctx, store):
+    """One question set (modules/qset_test.py): the labels, the score event of each question and the detail file's cases stay
+    here, so the fingerprinted module has no recorder calls."""
+    total, done = qset_test.planned(name, state.QSET_FULL), [0, 0]
+    def tokens(messages, enough):       # as the thinking budget counts: no request when the text surely fits, else /tokenize or characters / 3.5
+        pre = [{"role": "system", "content": state.SYSTEM_PREFIX}] if state.SYSTEM_PREFIX else []
+        return _request._rbudget_prompt({"messages": pre + messages}, enough, ask=state.REMOTE is None or _request._remote_llama())
+    def after(q, it):
+        done[0] += 1
+        done[1] += bool(it.get("ok"))
+        if it["state"] == "asked":
+            state.REC.score(name, qset_test.label_of(name, q), checks=[{"id": "answer", "name": "answer", "ok": it["ok"]}],
+                            detail={k: it.get(k) for k in ("topic", "answer", "given", "parsed", "jaccard") if k in it})
+        state.R.say(f"{name}: {done[0]}/{total} questions, {done[1]} right" + ("" if it["state"] == "asked" else f" ({q['id']}: {it['state'].replace('_', ' ')})"))
+    row, items = qset_test.run(name, ctx, chat, msg_of, tokens, full=state.QSET_FULL,
+                               before=lambda q: state.REC.set_label(qset_test.label_of(name, q)), after=after)
+    store[name] = {"metrics": {k: v for k, v in row.items() if k != f"{name}_topics"},
+                   "errors": {i["id"]: i["error"] for i in items if i["state"] == "error"},
+                   "items": [{k: v for k, v in i.items() if k != "reply"} for i in items],
+                   # the run page's case table (dashboard.annotate_cases): right = TP, unreadable = parse-fail
+                   "cases": {i["id"]: {"file": i["topic"], "lang": "", "variant": i["scorer"], "expected": json.dumps(i["answer"], ensure_ascii=False), "parsed": i["parsed"],
+                                       "score": {"tp": int(i["ok"]), "missed": int(not i["ok"])}, "raw_answer": i["reply"]} for i in items if i["state"] == "asked"}}
+    return row
+
 def _module_table(cfg, ctx, guard, stamp, name, rep, store):
     """Module name -> function that runs it and returns its row fields.  A non-baseline suite: each module runs inside
     suites.applied() (its texts replaced, restored after), with the suite's turn caps (_suite_table)."""
@@ -763,7 +796,8 @@ def _module_table(cfg, ctx, guard, stamp, name, rep, store):
             "reasonloop": lambda: run_reasonloop(store),
             "scan": lambda: scan_test.run(cfg, ctx, _tool_tapped(), msg_of, parse_args, reporter=state.R),
             "scanplus": lambda: run_scanplus(cfg, ctx, stamp, name),
-            "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name)}
+            "juiceshop": lambda: run_juiceshop(cfg, ctx, stamp, name),
+            **{m: (lambda m=m: run_qset(m, ctx, store)) for m in qset_test.SETS}}
     return table if suites.is_baseline(state.SUITE) else _suite_table(table, cfg, ctx, guard, stamp, name, rep)
 
 def _suite_table(table, cfg, ctx, guard, stamp, name, rep):

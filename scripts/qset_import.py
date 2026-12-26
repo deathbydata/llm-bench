@@ -259,7 +259,7 @@ def strip_java(code):
     code = _JAVA_TOKEN.sub(lambda m: m.group("lit") if m.group("lit") is not None else
                            ("" if m.group("line") else " "), code)
     code = re.sub(r"(?m)^[ \t]*package\s+[\w.]+\s*;[ \t]*$", "", code)
-    code = re.sub(r"BenchmarkTest\d{5}", "TestServlet", code)
+    code = re.sub(r"BenchmarkTest(?:\d{5})?", "TestServlet", code)
     code = re.sub(r"(?m)[ \t]+$", "", code)
     return re.sub(r"\n{3,}", "\n\n", code).strip("\n")
 

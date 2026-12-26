@@ -52,7 +52,6 @@ Selected with `--tests` (default `gen,prefill,tools,agent`); `--skip` removes mo
 | xss | XSS focus set, 12 files (9 XSS, 4 clean) |
 | reasonloop | opt-in: one code-review case each from sast (`g10`), sqli (`q05`) and xss (`x07`), the loop-prone ones, scored on their own; `reasonloop_score` / `reasonloop_total` and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`) |
 | scanplus | harder web scan: three simulated loopback services, OWASP Top 10:2025 x 3 levels = 30 planted items (see below) |
-
 | socmal | question set: malware analysis reports, multi-answer choice (see [Question sets](#question-sets)) |
 | soctir | question set: threat intelligence reports, multi-answer choice |
 | dfirmcq | question set: forensics and incident response, single choice |

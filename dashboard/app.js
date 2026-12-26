@@ -44,7 +44,7 @@
     add(n, kids);
     return n;
   }
-  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop'];
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop', 'socmal', 'soctir', 'dfirmcq', 'dfirctf', 'owaspj', 'seven'];
 
   // ------------------------------------------------------------------ state
   const S = {
@@ -710,6 +710,7 @@
     if (r.suite && r.suite !== 'baseline') { a.push('--suite', r.suite + ':' + r.suite_v); if (r.guard === true) a.push('--guard'); }
     if (r.hard_guard === true && mods.includes('hard')) a.push('--hard-guard');
     if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
+    if (mods.some((x) => r[x + '_full'] === true)) a.push('--qset-full');
     if (r.force_json === true) a.push('--force-json');
     if (r.send_reasoning === true) a.push('--send-reasoning');
     if (typeof r.effort === 'string' && r.effort) a.push('--effort', r.effort);
