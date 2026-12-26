@@ -295,6 +295,16 @@ def t_refuse():
             return True
         except prompttap.Refused:
             return False
+        except OSError:         # it got as far as binding
+            return True
+    bind, tried = prompttap.Tap.server_bind, []
+
+    def guarded(tap):           # a broken port check must not make this test take a port that is in use on this machine
+        if tap.server_address[1]:
+            tried.append(tap.server_address[1])
+            raise OSError("not bound by the self-test")
+        bind(tap)
+    prompttap.Tap.server_bind = guarded
     try:
         check("refuse: every reserved port", not any(start(port=p) for p in (8080, 8090, 8765, 18080, 18181, 18182, 18183)))
         check("refuse: a public or open address, a name", not any(start(bind=b) for b in ("0.0.0.0", "::", "8.8.8.8", "::ffff:0.0.0.0", "2001:4860::1", "255.255.255.255", "example.com", "")))
@@ -307,8 +317,9 @@ def t_refuse():
         check("start: each tap has its own file, a refused one has none", n == 2, os.listdir(tmp))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             code = prompttap.main(["--upstream", "http://127.0.0.1:1", "--port", "8080", "--dir", tmp])
-        check("start: the command line says why and returns 2", code == 2 and "8080" in err.getvalue() and "Traceback" not in err.getvalue(), (code, err.getvalue()))
+        check("start: the command line says why and returns 2", code == 2 and not tried and "8080" in err.getvalue() and "Traceback" not in err.getvalue(), (code, err.getvalue()))
     finally:
+        prompttap.Tap.server_bind = bind
         shutil.rmtree(tmp, ignore_errors=True)
 
 
