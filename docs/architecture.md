@@ -15,7 +15,7 @@ About 57,500 lines in 120 tracked `.py`, `.js`, `.css` and `.html` files, measur
 |---|---|---|
 | `dashboard.py` | 8,070 | `Results`, `Control`, login, the HTTP handler, and its own self-tests (about 4,070 lines, from the `# ---- self test` line on) |
 | `bench_fit.py` | 120 | entry script only; the code is in `engine/` |
-| `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,370 / 760 / 810 / 680 / 280 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
+| `engine/request.py`, `engine/core.py`, `engine/runner.py`, `engine/cli.py`, `engine/results.py`, `engine/fingerprints.py`, `engine/server.py`, `engine/state.py` | 2,470 / 760 / 820 / 680 / 290 / 250 / 250 / 150 | the engine: request path, fingerprinted tests, run control, CLI, results, fingerprints, server control, state |
 | `tests/*.py` | about 12,030 | 24 self-test files, one per engine area |
 | `runqueue.py` | 1,990 | the run queue, self-tests included (`def selftest` at line 1071) |
 | `modules/scenario_hard.py`, `modules/scanplus_test.py`, `modules/scanplus_target.py`, `modules/sast_data_*.py`, `modules/sast_cases.py`, `modules/scan_test.py`, `modules/scan_target.py`, `modules/juiceshop_test.py`, `modules/reasonloop_test.py` | about 8,400 | prompts, targets and expected answers |
