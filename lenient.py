@@ -577,6 +577,11 @@ def _submit_run(row, module):
     return f"{module}_submits" in row
 
 
+def _submit_goes_on(q):
+    """True when request q is no re-ask: the test went on, so an earlier reply (text beside submit calls) was no final."""
+    return not _REASK.search(q.get("label") or "")
+
+
 def _submit_take(store, tcs):
     """Merge the submit calls among a recorded reply's tool calls ({name, arguments}) into store, one by one; returns the
     other calls."""
@@ -604,6 +609,8 @@ def _scanplus_finals(reqs, resps, stores=None):
         if not m or q.get("module") not in (None, "scanplus"):
             continue
         tcs, content = r.get("tool_calls") or [], r.get("content") or ""
+        if stores is not None and _submit_goes_on(q):
+            out.pop(int(m.group(1)), None)
         if stores is not None and tcs:
             from suites import submit
             level = int(m.group(1))
@@ -730,6 +737,8 @@ def _hard_lenient(reqs, resps, row):
         if q.get("module") != "hard":
             continue
         tcs = r.get("tool_calls") or []
+        if kb is not None and _submit_goes_on(q):
+            finals.clear()
         if kb is not None and tcs:
             tcs = _submit_take(kb, tcs)
             if not tcs and not (r.get("content") or "").strip():
@@ -801,6 +810,8 @@ def _scan_lenient(reqs, resps, row):
         if q.get("module") != "scan":
             continue
         tcs = r.get("tool_calls") or []
+        if kb is not None and _submit_goes_on(q):
+            finals.clear()
         if kb is not None and tcs:
             tcs = _submit_take(kb, tcs)
             if not tcs and not (r.get("content") or "").strip():

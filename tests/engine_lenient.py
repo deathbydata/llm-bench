@@ -716,6 +716,17 @@ def selftest():
         ep = ln.rescore(raw_rec("kb_ep.jsonl", [("scanplus", "scanplus L1 final", good, refused)]),
                         {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_l1_found": 0, "scanplus_l1_verified": 0, "scanplus_submits": 0})
         chk("lenient.submit.empty.scanplus", ep.get("scanplus_found_lenient") == n_ok, f"empty scanplus store, JSON in text: the text is read: {ep}")
+        # the text fallback reads the final reply, not the text beside a refused submit call of an earlier turn (the loop went on)
+        part = json.dumps(ref)[:-1]     # no closing brace: core counts it not answered, lenient repairs it
+        xt = json.dumps({"vulnerabilities": [x1]})[:-1]
+        for last, tail in (("natural", []), ("re-asked", [(" final re-ask 1", "Nothing to add.")])):
+            mid = lambda m, label, call, text: raw_rec("kb_mid.jsonl", [(m, f"{label} turn 1", "I record this now.", call), (m, f"{label} turn 2", text, [])]
+                                                       + [(m, f"{label} turn 2{s}", t, call) for s, t in tail])
+            mh = ln.rescore(mid("hard", "hard", bad_call, part), {"hard_score": 0, "hard_attack_hits": 0, "hard_submits": 0})
+            ms = ln.rescore(mid("scan", "scan", refused, xt), {"scan_found": 0, "scan_submits": 0})
+            mp = ln.rescore(mid("scanplus", "scanplus L1", refused, good[:-1]), {"scanplus_found": 0, "scanplus_verified": 0, "scanplus_submits": 0})
+            chk(f"lenient.submit.commentary.{last}", (mh.get("hard_score_lenient"), ms.get("scan_found_lenient"), mp.get("scanplus_found_lenient")) == (10, n_one, n_ok),
+                f"empty store, text beside a refused call in turn 1, final {last}: the final is read: {mh} {ms} {mp}")
         # without the setting a call named record_finding is an ordinary tool call, as before
         nr = ln.rescore(raw_rec("kb_no.jsonl", [("scan", "scan turn 1", json.dumps({"vulnerabilities": [x2]}), [kc("record_finding", **x1)]),
                                                 ("scan", "scan turn 2", json.dumps({"vulnerabilities": []}), [])]), {"scan_found": None})
