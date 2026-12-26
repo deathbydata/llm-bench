@@ -712,7 +712,7 @@ class Results:
 
     def with_scores(self, rows):
         """Add 'scores' (total, domains, modules, coverage, speed, scanplus breakdown) and 'reasoning' (the
-        --reasoning-budget of the server arguments, from the live recording; None when not recorded) to each row."""
+        --reasoning-budget of the server arguments, from the live recording, or a "server": "llama" row's own; None when not recorded) to each row."""
         import scores
         cfg, _err = self.scoring()
         for r in rows:
@@ -723,6 +723,8 @@ class Results:
             r["scores"] = sc
             args = self.run_start_of(r).get("server_args")
             r["reasoning"] = next((str(args[i + 1]) for i in range(len(args) - 2, -1, -1) if args[i] == "--reasoning-budget"), None) if isinstance(args, list) else None
+            if r["reasoning"] is None and r.get("remote_server") == "llama" and isinstance(r.get("reasoning_budget"), int):
+                r["reasoning"] = str(r["reasoning_budget"])     # nothing launched here: the budget sent per request (#199)
         return rows
 
     def scores_for(self, ids, common):
@@ -7828,6 +7830,8 @@ def selftest():
            and sc["speed"] == {"gen_tps": 33.5, "prefill_tps": 900.0}, f"/api/runs rows carry scores with coverage and speed: {sc}")
         ok(all("scores" in r and "reasoning" in r for r in rows) and oldr["scores"]["modules"] == {"tools": 90.0}
            and next(r for r in rows if r["status"] == "error")["scores"]["total"] is None, "every row has scores; an error row has no total; old rows are scored from inferred modules")
+        ok([x["reasoning"] for x in Results(tmp).with_scores([dict(newr, live_file=None, remote_server=s, reasoning_budget=b) for s, b in (("llama", 8192), ("llama", None), (None, 8192))])] == ["8192", None, None],
+           "a server llama row's budget is the one it sent per request, none for a run from before #199 (#199)")
         ok([d["id"] for d in data["scoring"]["domains"]] == ["tool_use", "code_review", "investigation", "scanning", "injection"] and data["scoring"]["error"] == ""
            and not {"scores", "reasoning"} & set(reg), "/api/runs returns the weights in use; scores are not metrics")
         newf = {"remote": True, "endpoint_host": "h", "api_model": "m", "speed_estimated": True, "hard_approx": True, "hard_approx_note": "n", "hard_score_original": 3,
