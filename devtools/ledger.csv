@@ -391,3 +391,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a4,D2-submit-contract,docs,sonnet,71753,15,ok,"contract docs for the submit setting: submit-tool.md and the suites.md exception (#188)"
 2026-12-26,a4,S1c-submit-entry-ids,core,opus,112777,,ok,"entry ids per category, scan key name+evidence, scoring wrapper in the hash (#191); rebuilt once after a power loss wiped the worktree, tool calls not known"
 2026-12-26,a4,S1c-submit-entry-ids-check,check,opus,89097,16,ok,"full check in fix mode: go, fixed 3 faults (2 should-fix, 1 nit), 1 left for the owner (#191)"
+2026-12-26,a4,S2-submit-request-layer,core,opus,233285,,ok,"submit tool in the request layer: submit-only forced final, empty-store re-ask, End test, malformed calls (#192); restarted from a clean worktree after a power loss, tool calls not known"
+2026-12-26,a4,S2-submit-request-layer-check,check,opus,182481,25,ok,"full check: go; request path left alone per rule 8.5, 2 test gaps fixed, 1 should-fix passed to S4 (out-of-turns prompt), 2 nits left (#192)"
