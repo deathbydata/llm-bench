@@ -223,6 +223,23 @@ def wait_ready(proc, timeout_s, logpath):
         time.sleep(2)
     return None, f"load timeout after {timeout_s}s"
 
+def parallel_tools_cap(props):
+    """/props "chat_template_caps"."supports_parallel_tool_calls"; None when absent or not a bool."""
+    v = (props.get("chat_template_caps") or {}).get("supports_parallel_tool_calls")
+    return v if isinstance(v, bool) else None
+
+def props_facts(props):
+    """Row fields from the /props answer of a llama-server started elsewhere ("server": "llama", #195), each None when absent
+    or of another type: context per slot, model file name (else the alias), build, slots, the template's parallel-call caps."""
+    count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+    text = lambda v: v[:200] if isinstance(v, str) and v else None
+    part = lambda k: props.get(k) if isinstance(props.get(k), dict) else {}
+    model = text(props.get("model_path")) or text(props.get("model_alias"))
+    return {"server_n_ctx": count(part("default_generation_settings").get("n_ctx")),
+            "server_model": re.split(r"[\\/]", model)[-1] or None if model else None,
+            "server_build": text(props.get("build_info")), "server_slots": count(props.get("total_slots")),
+            "tmpl_parallel_tools": parallel_tools_cap({"chat_template_caps": part("chat_template_caps")})}
+
 def template_parallel_tools(proc):
     """After a load: the chat template's own parallel tool-call capability, which llama-server uses for a request without
     "parallel_tool_calls" (False: one tool call per reply).  /props "chat_template_caps"."supports_parallel_tool_calls"
@@ -232,10 +249,9 @@ def template_parallel_tools(proc):
         return None
     try:
         with urllib.request.urlopen(BASE + "/props", timeout=10) as r:
-            v = (json.loads(r.read()).get("chat_template_caps") or {}).get("supports_parallel_tool_calls")
+            return parallel_tools_cap(json.loads(r.read()))
     except Exception:
         return None
-    return v if isinstance(v, bool) else None
 
 def log_tail(path):
     try:

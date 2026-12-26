@@ -176,6 +176,8 @@ def config_fp(cfg, mcfg, ctx, temperature=None, seed=None):
              "temperature": temperature, "seed": seed if temperature > 0 else None}
         if unsent:
             d["temperature"] = None     # no temperature in the request: another configuration than 0 sent
+        if mcfg.get("server"):
+            d["server"] = mcfg["server"]        # "llama" (#195): top_k, min_p, repeat_penalty and cache_prompt are sent; absent adds no key
     else:
         d = {"model": _file_sig(mcfg["path"]), "mmproj": _file_sig(mcfg.get("mmproj")),
              "args": server_args(cfg, mcfg, ctx), "server": (_file_sig(cfg.get("llama_server")) or [None])[1:],

@@ -1,6 +1,7 @@
 """Engine self-tests: model profile, remote endpoint request path and run flow, --send-reasoning (moved from bench_fit.py)."""
 import _engine
 from _engine import bf, state
+import engine.request as req
 import contextlib
 import csv
 import glob
@@ -191,15 +192,17 @@ def _run_start_of(path):
 def remote_run_fixture():
     """Stub server, temp results dir, fake key, and the name set selftest_remote_run saves, restored on the way out."""
     env, key = _REMOTE_ENV, _RUN_KEY
-    seen, hw = [], []
+    seen, hw, hdrs, route = [], [], [], []       # route: [f(method, path) -> (status, object) or None], the stub's reply otherwise
     reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 20}}
 
     class H(http.server.BaseHTTPRequestHandler):
         def _any(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append((self.command, self.path, raw))
-            data = json.dumps(reply).encode()
-            self.send_response(200)
+            hdrs.append({k.lower(): v for k, v in self.headers.items()})
+            status, out = (route[0](self.command, self.path) if route else None) or (200, reply)
+            data = json.dumps(out).encode()
+            self.send_response(status)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -231,7 +234,7 @@ def remote_run_fixture():
                     with _engine.patched(scan_test, POLL=scan_test.POLL):
                         with _engine.patched(sys, argv=list(sys.argv)):
                             with _patched_env(env, key):
-                                yield {"d": d, "port": port, "seen": seen, "hw": hw, "key": key, "env": env}
+                                yield {"d": d, "port": port, "seen": seen, "hw": hw, "key": key, "env": env, "hdrs": hdrs, "route": route}
     finally:
         bf.set_remote(None)
         state.REMOTE = saved_remote
@@ -633,7 +636,8 @@ def selftest_remote():
     request that wrongly goes local is seen instead of reaching a real llama-server.  The key is a fake."""
     fails = []
     for fn in (selftest_remote_local, selftest_remote_target, selftest_remote_429, selftest_remote_5xx, selftest_remote_401,
-               selftest_remote_env, selftest_remote_keychars, selftest_remote_scrub, selftest_remote_tokens, selftest_remote_temperature):
+               selftest_remote_env, selftest_remote_keychars, selftest_remote_scrub, selftest_remote_tokens, selftest_remote_temperature,
+               selftest_remote_llama):
         fails.extend(fn())
     return fails
 
@@ -913,6 +917,73 @@ def selftest_remote_temperature():
     return _scrubbed(fails, key)
 
 
+def selftest_remote_llama():
+    """"server": "llama", request path: the four llama-server fields are sent, everything else as the hosted request;
+    drop_fields still applies; /tokenize goes to the server root with the key; --force-json, a prefix, --send-reasoning."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key = _REMOTE_KEY
+    four = {"cache_prompt": False, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+    try:
+        with remote_fixture() as fx:
+            seen, queue, msgs = fx["seen"], fx["queue"], fx["msgs"]
+            hosted = {"endpoint": f"http://127.0.0.1:{fx['port']}/v1/", "api_model": "m-ll", "api_key_env": fx["env"], "drop_fields": ["seed"]}
+            state.SAMPLING_EXTRA = {"top_p": 0.9, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+            def sent(mc):
+                bf.set_remote(mc)
+                bf.chat(msgs, 50)
+                return seen[-1][0], seen[-1][1].get("authorization"), json.loads(seen[-1][2])
+            _p, _a, hb = sent(hosted)
+            path, auth, lb = sent(dict(hosted, server="llama"))
+            chk("profile.llama.hosted", not set(four) & set(hb), f"no server key: the four fields are dropped: {sorted(hb)}")
+            chk("profile.llama.fields", {k: lb.get(k, "absent") for k in four} == four, f"server llama: the four fields are sent: {lb}")
+            chk("profile.llama.rest", path == "/v1/chat/completions" and auth == "Bearer " + key and {k: v for k, v in lb.items() if k not in four} == hb,
+                f"server llama: URL, key and every other field as the hosted request: {path} {sorted(lb)}")
+            _p, _a, b = sent(dict(hosted, server="llama", drop_fields=["seed", "top_k"], max_tokens_field="n_predict"))
+            chk("profile.llama.drop", "top_k" not in b and "seed" not in b and b.get("min_p") == 0.05 and b.get("n_predict") == 50 and "max_tokens" not in b,
+                f"server llama: drop_fields and max_tokens_field still apply: {sorted(b)}")
+            bf.set_remote(dict(hosted, server="llama"))
+            queue.append((200, {}, {"tokens": [1, 2, 3]}))
+            n0 = len(seen)
+            nt = bf.n_tokens("x" * 41)
+            chk("profile.llama.tokenize", nt == 3 and len(seen) == n0 + 1 and seen[-1][0] == "/tokenize" and seen[-1][1].get("authorization") == "Bearer " + key
+                and json.loads(seen[-1][2]) == {"content": "x" * 41}, f"server llama: /tokenize on the server root, with the key: {nt!r} {seen[-1][0]}")
+            bf.set_remote(dict(hosted, server="llama", endpoint=hosted["endpoint"].replace("/v1/", "/box/v1")))
+            queue.append((200, {}, {"tokens": [1]}))
+            bf.n_tokens("x")
+            chk("profile.llama.root", seen[-1][0] == "/box/tokenize", f"root = the endpoint without its trailing /v1: {seen[-1][0]}")
+            bf.set_remote(dict(hosted, server="llama"))
+            queue.append((401, {}, {"error": "bad key " + key}))
+            try:
+                bf.n_tokens("x"); err = ""
+            except Exception as e:
+                err = str(e)
+            chk("profile.llama.refused", "401" in err and fx["env"] in err and key not in err, "a refused /tokenize names the variable, never the key")
+            # --force-json and a system prefix
+            with _engine.patched(state, FORCE_JSON=True, SYSTEM_PREFIX="PFX"):
+                with _engine.patched(bf.KEYS, module="sast"):
+                    _p, _a, b = sent(dict(hosted, server="llama"))
+            chk("profile.llama.forcejson", b.get("response_format", {}).get("type") == "json_schema" and "PFX" in json.dumps(b["messages"]) and b.get("top_k") == 20,
+                f"server llama: response_format and the prefix are sent: {sorted(b)}")
+            # --send-reasoning: whether earlier reasoning fits is asked of the server's /tokenize, as for a local model
+            plain = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+            withr = [plain[0], dict(plain[1], reasoning_content="r" * 8000), plain[2]]
+            with _engine.patched(state, RBUDGET_CTX=2048):
+                n0 = len(seen)
+                bf.set_remote(hosted)
+                h = req._fit_reasoning(withr, plain, 100, None)
+                nh = len(seen) - n0
+                bf.set_remote(dict(hosted, server="llama"))
+                queue.append((200, {}, {"tokens": [0] * 900}))
+                l = req._fit_reasoning(withr, plain, 100, None)
+            chk("profile.llama.reasoning", nh == 0 and h[1] is plain[1] and l is withr and seen[-1][0] == "/tokenize",
+                "server llama: the reasoning is kept when the server's own count fits; hosted estimates and trims")
+    except Exception as e:
+        _caught(fails, key, e, "raised")
+    return _scrubbed(fails, key)
+
+
 def selftest_remote_run():
     """Remote endpoint, run flow: an endpoint model through main() against a 127.0.0.1 stub (no llama-server, blank
     hardware fields, remote row fields, estimated gen speed, no key in any written file), prefill skipped, the consent
@@ -920,7 +991,8 @@ def selftest_remote_run():
     fingerprints unchanged, and the remote target cleared after an error.  The key is a fake."""
     fails = []
     for fn in (selftest_remote_run_consent, selftest_remote_run_entry, selftest_remote_run_localfp,
-               selftest_remote_run_fingerprint, selftest_remote_run_flow):
+               selftest_remote_run_fingerprint, selftest_remote_run_flow, selftest_remote_run_llama_entry, selftest_remote_run_llama,
+               selftest_remote_run_llama_fork):
         fails.extend(fn())
     return fails
 
@@ -1099,6 +1171,208 @@ def selftest_remote_run_flow():
                     with open(os.path.join(root, fn), "rb") as f:
                         data = f.read()
                     chk("profile.flow.nofile", key.encode() not in data and not any(fr.encode() in data for fr in frags), f"run flow: key found in {fn}")
+    except Exception as e:
+        _caught(fails, key, e, "run flow raised")
+    return _scrubbed(fails, key)
+
+
+_LL_PROPS = {"default_generation_settings": {"n_ctx": 8192}, "total_slots": 4, "model_path": "D:\\models\\Test-Q4.gguf", "model_alias": "alias-x",
+             "build_info": "b9999-abc", "chat_template_caps": {"supports_parallel_tool_calls": True}}
+_LL_REPLY = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 111, "completion_tokens": 22},
+             "timings": {"prompt_n": 111, "prompt_per_second": 900.04, "predicted_n": 22, "predicted_per_second": 77.7}}
+_LL_FIELDS = ("server_n_ctx", "server_model", "server_build", "server_slots", "tmpl_parallel_tools")
+
+
+def _ll_route(props=(200, _LL_PROPS), chat=(200, _LL_REPLY)):
+    return lambda method, path: props if path == "/props" else (200, {"tokens": [0] * 6000}) if path == "/tokenize" else chat
+
+
+def _ll_entry(rm):
+    return dict(rm, endpoint=rm["endpoint"].replace("/v1x", "/v1"), server="llama", args=["--x", "1"],
+                sampling={"temperature": 0.6, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1})
+
+
+def selftest_remote_run_llama_entry():
+    """"server": the accepted value, the fingerprint (pinned from before the key existed), --list-models."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key = _RUN_KEY
+    try:
+        with remote_run_fixture() as fx:
+            ep = {"endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}
+            for mc, want in ((dict(ep, server="llama"), True), (dict(ep, server="vllm"), False), (dict(ep, server=""), False), (dict(ep, server=None), False),
+                             (dict(ep, server=["llama"]), False), ({"path": "x.gguf", "ctx": [1], "server": "llama"}, False)):
+                try:
+                    bf.check_entry(mc); got, why = True, ""
+                except ValueError as e:
+                    got, why = False, str(e)
+                chk("profile.llama.entry", got is want and (want or "server" in why), f"check_entry server={mc['server']!r} path={'path' in mc}: {got} {why!r}")
+            state.SAMPLING_SEED = 42
+            pin = {"endpoint": "https://api.example.com/v1", "api_model": "m-pin", "api_key_env": "X_KEY", "ctx": [4096], "drop_fields": ["seed"],
+                   "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}}
+            bare = {k: v for k, v in pin.items() if k != "sampling"}
+            cfg0 = {"models": {}}
+            got = [bf.config_fp(cfg0, m, 4096) for m in (pin, bare)]
+            chk("profile.llama.fppin", got == ["b67ff8beb9e1", "055ad02684e7"], f"config_fp of an entry without server is the value of develop 75710c6: {got}")
+            f = bf.config_fp(cfg0, dict(pin, server="llama"), 4096)
+            chk("profile.llama.fp", f not in got and f != bf.config_fp(cfg0, dict(pin, server="llama", sampling=dict(pin["sampling"], top_k=40)), 4096),
+                "config_fp with server llama differs, and the sampling values count")
+            _l, _lm, rm, cfg, cfgp, common = _remote_world(fx["d"], fx["port"], fx["env"])
+            cfg["models"]["ll"] = _ll_entry(rm)
+            cfg["models"]["bad"] = dict(rm, server="ollama")
+            with open(cfgp, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+            lines = []
+            bf.list_models(cfgp, out=lines.append)
+            chk("profile.llama.list", any("remote llama-server 127.0.0.1 model m-run" in l for l in lines if l.strip().startswith("ll "))
+                and any("remote 127.0.0.1 model m-run" in l for l in lines if l.strip().startswith("rm ")), f"--list-models: {lines}")
+            code, _out = _run_main(common + ["--models", "bad"])
+            chk("profile.llama.badrun", isinstance(code, str) and "server" in code and not fx["seen"], f"a bad server value exits before any request: {code!r}")
+            chk("profile.llama.cols", {"remote_server"} | set(_LL_FIELDS) <= set(bf.HIST_COLS), "history.csv has the columns")
+    except Exception as e:
+        _caught(fails, key, e, "run flow raised")
+    return _scrubbed(fails, key)
+
+
+def selftest_remote_run_llama():
+    """A run with "server": "llama" against the stub: /props facts, real timings, prefill, a reply without timings, no
+    /props, a server context that is too small, and the key in no file."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key = _RUN_KEY
+    try:
+        with remote_run_fixture() as fx:
+            d, seen, hdrs, route = fx["d"], fx["seen"], fx["hdrs"], fx["route"]
+            _l, _lm, rm, cfg, cfgp, common = _remote_world(d, fx["port"], fx["env"])
+            ll = cfg["models"]["ll"] = _ll_entry(rm)
+            with open(cfgp, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+            out = io.StringIO()
+            def one(tag, tests, ctx=4096, ent=ll):
+                del seen[:], hdrs[:]
+                out.seek(0); out.truncate()
+                with contextlib.redirect_stdout(out):
+                    row = bf.run_one(cfg, "ll", ent, ctx, tag, tests, 1)
+                return row, _run_start_of(os.path.join(bf.RESULTS, "live", f"{tag}_ll_{ctx}.jsonl"))
+            state.RECORD = True
+            os.makedirs(bf.RESULTS, exist_ok=True)
+            # through main(): notice for args, history.csv
+            route[:] = [_ll_route()]
+            code, text = _run_main(common + ["--models", "ll", "--tests", "gen"])
+            hist = os.path.join(bf.RESULTS, "history.csv")
+            h = (list(csv.DictReader(open(hist, newline="", encoding="utf-8"))) or [{}])[-1] if os.path.isfile(hist) else {}
+            chk("profile.llama.history", code is None and h.get("remote_server") == "llama" and h.get("remote") == "True" and h.get("api_model") == "m-run"
+                and [h.get(k) for k in _LL_FIELDS] == ["8192", "Test-Q4.gguf", "b9999-abc", "4", "True"], f"history.csv: {code!r} {[(k, h.get(k)) for k in _LL_FIELDS]}")
+            chk("profile.llama.speed", h.get("gen_tps") == "77.7" and h.get("speed_estimated") == "False", f"real tok/s, not estimated: {h.get('gen_tps')} {h.get('speed_estimated')}")
+            blank = ("load_s", "vram_baseline_mib", "vram_model_mib", "vram_peak_mib", "ram_baseline_gb", "ram_used_by_model_gb", "free_ram_after_load_gb", "free_ram_end_gb",
+                     "reasoning_budget")
+            chk("profile.llama.hardware", h and not fx["hw"] and not any(h.get(k) for k in blank), f"no server start, hardware fields blank: {fx['hw']}")
+            chk("profile.llama.argsnote", text.count("args") == 1 and "ignored" in text, f"one notice that args are ignored: {text[:400]!r}")
+            chk("profile.llama.props", seen and seen[0][:2] == ("GET", "/props") and hdrs[0].get("authorization") == "Bearer " + key
+                and [p for _m, p, _b in seen].count("/props") == 1 and all(p == "/v1/chat/completions" for _m, p, _b in seen[1:]),
+                f"/props once, first, with the key: {[(m, p) for m, p, _b in seen]}")
+            b = json.loads(seen[-1][2] or b"{}")
+            chk("profile.llama.body", b.get("top_k") == 20 and b.get("min_p") == 0.05 and b.get("repeat_penalty") == 1.1 and "cache_prompt" in b
+                and "reasoning_budget_tokens" not in b, f"the entry's profile is sent, no thinking-budget field: {sorted(b)}")
+            # prefill: sized with the server's /tokenize, timed by its timings
+            row, ev = one("pre", ["prefill"])
+            pf = (row.get("prefill") or [{}])[0]
+            chk("profile.llama.prefill", row["module_status"] == {"prefill": "ok"} and pf.get("pp_tps") == 900.0 and pf.get("gen_tps") == 77.7 and pf.get("prompt_n") == 111
+                and any(p == "/tokenize" for _m, p, _b in seen), f"prefill runs with real timings: {row['module_status']} {pf}")
+            want = {"remote_server": "llama", "server_n_ctx": 8192, "server_model": "Test-Q4.gguf", "server_build": "b9999-abc", "server_slots": 4, "tmpl_parallel_tools": True}
+            chk("profile.llama.facts", {k: row.get(k) for k in want} == want == {k: ev.get(k) for k in want}, f"facts on the row and in run_start: {[(k, row.get(k), ev.get(k)) for k in want]}")
+            evs = [json.loads(l) for l in open(os.path.join(bf.RESULTS, "live", "pre_ll_4096.jsonl"), encoding="utf-8")]
+            chk("profile.llama.recorder", sum(e["ev"] == "request" for e in evs) == sum(p.endswith("/chat/completions") for _m, p, _b in seen) == 1 and evs[0]["ev"] == "run_start",
+                "the recording holds the chat requests only: /props and /tokenize are no request events")
+            chk("profile.llama.settings", (ev.get("settings") or {}).get("remote_server") == "llama", "run_start settings name the mode")
+            # a reply without timings: the estimate, flagged
+            route[:] = [_ll_route(chat=(200, {k: v for k, v in _LL_REPLY.items() if k != "timings"}))]
+            row, _ev = one("not", ["gen"])
+            chk("profile.llama.fallback", row.get("speed_estimated") is True and row.get("gen_tps") and row["gen_tps"] != 77.7, f"no timings: estimated and flagged: {row.get('gen_tps')}")
+            route[:] = [_ll_route(chat=(200, {"choices": _LL_REPLY["choices"]}))]
+            row, _ev = one("nospeed", ["gen"])
+            chk("profile.llama.nospeed", row.get("gen_tps") is None and "speed_estimated" not in row, f"no timings and no usage: no speed, so no flag that calls it measured: {row.get('speed_estimated')!r}")
+            # one failed read of /props, then an answer
+            n = []
+            route[:] = [lambda m, p: (n.append(1) or ((503, {"error": "loading"}) if len(n) == 1 else (200, _LL_PROPS))) if p == "/props" else (200, _LL_REPLY)]
+            with _engine.patched(bf, REMOTE_SLEEP=lambda s: None):
+                row, _ev = one("retry", ["gen"])
+                chk("profile.llama.retry", len(n) == 2 and row.get("server_n_ctx") == 8192, f"/props is retried once: {len(n)} {row.get('server_n_ctx')}")
+                # no /props: blanks, one warning, the run goes on
+                for tag, bad in (("np404", (404, {"error": key})), ("nplist", (200, [1])), ("npodd", (200, {"default_generation_settings": 5, "total_slots": True, "model_path": 7}))):
+                    route[:] = [_ll_route(props=bad)]
+                    row, ev = one(tag, ["gen"])
+                    chk("profile.llama.noprops", row["module_status"] == {"gen": "ok"} and not row["error"] and all(k in row and row[k] is None for k in _LL_FIELDS)
+                        and ev.get("remote_server") == "llama" and row.get("gen_tps") == 77.7, f"{tag}: facts blank, run completed: {row['module_status']} {[row.get(k) for k in _LL_FIELDS]}")
+                    chk("profile.llama.warning", out.getvalue().count("/props") == 1 and key not in out.getvalue(), f"{tag}: one warning without the key")
+            # a server context below the one asked for: stopped before any chat request; equal or larger goes on
+            route[:] = [_ll_route()]
+            row, _ev = one("small", ["gen", "tools"], ctx=16384)
+            chk("profile.llama.small", [p for _m, p, _b in seen] == ["/props"] and "8192" in row["error"] and "16384" in row["error"]
+                and all(v.startswith("error: not run") for v in row["module_status"].values()) and row.get("server_n_ctx") == 8192, f"smaller server context: {row['error']!r} {row['module_status']}")
+            chk("profile.llama.cleared", state.REMOTE is None, "remote target cleared")
+            row, _ev = one("equal", ["gen"], ctx=8192)
+            chk("profile.llama.equal", row["module_status"] == {"gen": "ok"}, f"equal context runs: {row['error']!r}")
+            # the hosted mode: no /props, no new field
+            row, ev = one("host", ["gen", "prefill"], ent={k: v for k, v in ll.items() if k != "server"})
+            chk("profile.llama.hostedrow", not any(k in row or k in ev for k in ("remote_server",) + _LL_FIELDS) and not any(p == "/props" for _m, p, _b in seen)
+                and row["module_status"]["prefill"].startswith("skipped") and "speed_estimated" not in row, f"no server key: as before: {row['module_status']}")
+            # a missing key variable: the run ends with its name, nothing is sent
+            os.environ[fx["env"]] = ""
+            with _engine.patched(bf, REMOTE_SLEEP=lambda s: None):
+                row, _ev = one("nokey", ["gen"])
+            os.environ[fx["env"]] = key
+            chk("profile.llama.nokey", not seen and fx["env"] in json.dumps(row), f"no key: nothing sent: {row.get('error')!r}")
+            for root, _ds, fs in os.walk(d):
+                for fn in fs:
+                    with open(os.path.join(root, fn), "rb") as f:
+                        chk("profile.llama.nofile", key.encode() not in f.read(), f"key found in {fn}")
+    except Exception as e:
+        _caught(fails, key, e, "run flow raised")
+    return _scrubbed(fails, key)
+
+
+def selftest_remote_run_llama_fork():
+    """A fork of a run made with "server": "llama" sends the same fields; an entry that gained or lost the key since is refused."""
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key = _RUN_KEY
+    try:
+        with remote_run_fixture() as fx:
+            d, seen = fx["d"], fx["seen"]
+            _l, _lm, rm, cfg, cfgp, common = _remote_world(d, fx["port"], fx["env"])
+            ll = _ll_entry(rm)
+            def write(ent):
+                cfg["models"]["ll"] = ent
+                with open(cfgp, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh)
+            fx["route"][:] = [_ll_route()]
+            state.RECORD = True
+            os.makedirs(os.path.join(bf.RESULTS, "forks"), exist_ok=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                bf.run_one(cfg, "ll", ll, 4096, "par", ["tools"], 1)
+            chats = lambda: [json.loads(b) for _m, p, b in seen if p.endswith("/chat/completions")]
+            parent = chats()
+            evs = [json.loads(l) for l in open(os.path.join(bf.RESULTS, "live", "par_ll_4096.jsonl"), encoding="utf-8")]
+            rid = [e["id"] for e in evs if e["ev"] == "request"][4]
+            sysf = os.path.join(bf.RESULTS, "forks", "s.txt")
+            with open(sysf, "w", encoding="utf-8") as f:
+                f.write("EDITED")
+            argv = ["--config", cfgp, "--models", "ll", "--viz", "off", "--no-keys", "--fork-from", "par_ll_4096", "--fork-rid", str(rid), "--fork-system-file", sysf]
+            write(ll)
+            del seen[:]
+            code, text = _run_main(argv)
+            got = chats()
+            cut = lambda b: {k: v for k, v in b.items() if k != "messages"}
+            chk("profile.llama.fork", code is None and len(got) == 1 and cut(got[0]) == cut(parent[4]) and {"cache_prompt", "top_k", "min_p", "repeat_penalty"} <= set(got[0])
+                and "EDITED" in json.dumps(got[0]["messages"]), f"the fork's live request carries the parent's fields: {code!r} {len(got)} {text[-200:]!r}")
+            write({k: v for k, v in ll.items() if k != "server"})
+            del seen[:]
+            code, _t = _run_main(argv)
+            chk("profile.llama.forklost", isinstance(code, str) and "server" in code and not seen, f"the entry lost its server key: refused before any request: {code!r}")
     except Exception as e:
         _caught(fails, key, e, "run flow raised")
     return _scrubbed(fails, key)

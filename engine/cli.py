@@ -79,7 +79,7 @@ def list_models(config_path, out=print):
         sm, px = mc.get("sampling"), mc.get("system_prefix")
         prof = (f"  sampling: {' '.join(f'{k}={v}' for k, v in sm.items())}" if isinstance(sm, dict) and sm else "") + \
                (f"  system prefix: {len(px)} chars" if isinstance(px, str) and px else "")
-        where = (f"  remote {endpoint_host(mc['endpoint'])} model {mc.get('api_model', '-')}" if mc.get("endpoint") else
+        where = (f"  remote {'llama-server ' if mc.get('server') == 'llama' else ''}{endpoint_host(mc['endpoint'])} model {mc.get('api_model', '-')}" if mc.get("endpoint") else
                  f"  file: {os.path.basename(path) or '-'}")
         out(f"  {n:{w}s}  ctx {','.join(str(c) for c in mc.get('ctx', [])) or '-'}  args: {' '.join(mc.get('args', [])) or '-'}"
             + where + prof + ("" if mc.get("endpoint") or os.path.isfile(path) else "  MISSING"))
@@ -539,6 +539,13 @@ def suite_run_settings(a, fork):
     if "empty_retries" in s.settings and fork is None:     # a fork: the parent's recorded value, or the default it ran with
         state.EMPTY_RETRIES = int(s.settings["empty_retries"])
 
+def fork_server_mismatch(run_start, mcfg):
+    """Error text when the entry's "server" is not what the fork's parent ran with (other body fields would be sent), else ''.
+    A parent that recorded no settings (an old recording) is not compared."""
+    st = run_start.get("settings")
+    was, now = (st or {}).get("remote_server"), mcfg.get("server")
+    return "" if st is None or was == now else f"the model entry's \"server\" is {now!r} but the parent ran with {was!r}: a fork must send the same fields"
+
 def _load_models(a, fork, tests):
     cfg = _load_config(a.config)
     names = a.models.split(",") if a.models else list(cfg["models"])
@@ -554,8 +561,10 @@ def _load_models(a, fork, tests):
                 check_prefix(cfg["models"][n].get("system_prefix") or "")
         except ValueError as e:
             sys.exit(f"error: model '{n}' in {a.config}: {e}")
+        if cfg["models"][n].get("server") and cfg["models"][n].get("args"):
+            print(f"note: {n}: its args are ignored for an endpoint; the remote llama-server has the arguments it was started with", flush=True)
     if fork is not None:
-        bad = fork.check_profile(*profile_of(cfg["models"][names[0]]))
+        bad = fork.check_profile(*profile_of(cfg["models"][names[0]])) or fork_server_mismatch(fork.plan.run_start, cfg["models"][names[0]])
         if bad:
             sys.exit(f"error: {bad}")
         state.FORK = fork

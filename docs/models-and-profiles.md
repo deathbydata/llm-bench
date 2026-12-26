@@ -6,7 +6,7 @@ This guide covers the models config: adding models (local files or hosted APIs),
 Add an entry to the "models" map in models.json: "path", optional "args" (appended to base_args), "ctx" list, optional "mmproj", optional "sampling" and "system_prefix" (see [Model profile](#model-profile-sampling-and-system-prefix)). You can also edit entries in the browser, see [Config editor page](#config-editor-page).
 
 ### Hosted API endpoints as models
-An entry can give `endpoint` and `api_model` instead of `path`; the benchmark then sends its requests to that API instead of starting llama-server. Typical use: hosted APIs, a model on another machine or VM, Ollama, LM Studio, or a llama-server you started yourself.
+An entry can give `endpoint` and `api_model` instead of `path`; the benchmark then sends its requests to that API instead of starting llama-server. Typical use: hosted APIs, a model on another machine or VM, Ollama, LM Studio, or a llama-server you started yourself (for that one, see [`server: llama`](#a-llama-server-on-another-machine-server-llama)).
 
 ```json
 "example-remote": {
@@ -29,6 +29,31 @@ Test prompts are sent to that host and may cost money. Set the key in the enviro
 - Errors: HTTP 429 and 5xx are retried up to 5 times, honouring Retry-After; 401/403 stop the run for that model with a message naming the environment variable.
 - Fingerprint: hashes the endpoint host and path, `api_model`, `max_tokens_field`, `drop_fields` and the sampling settings; never the key.
 - Output: rows and history.csv get `remote`, `endpoint_host`, `api_model` and `speed_estimated`. `--list-models` shows `remote <host> model <api_model>`.
+
+#### A llama-server on another machine (`server: llama`)
+When the endpoint is a llama-server you run elsewhere, add `"server": "llama"` (the only accepted value, valid only together with `endpoint`). The run then measures nearly as much as a local one:
+
+```json
+"rig-example": {
+  "endpoint": "http://192.0.2.10:8080/v1",
+  "api_model": "example-model",
+  "api_key_env": "RIG_API_KEY",
+  "server": "llama",
+  "ctx": [32768],
+  "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.05}
+}
+```
+
+- **Sent:** `cache_prompt`, `top_k`, `min_p` and `repeat_penalty` are no longer dropped (the entry's own `drop_fields` still applies). `top_k`, `min_p` and `repeat_penalty` are sent when set, as for a local model. Everything else is as above: URL, key, `max_tokens_field`, retries, the consent rule, and temperature only when it is set.
+- **Token counts** the tests need for sizing prompts come from the server's `/tokenize`, not from an estimate.
+- **Measured:** `gen` and prompt tok/s and token counts from the server's own `timings`, so network time is not in them; `speed_estimated` is false. The `prefill` test runs. If a `gen` reply has no `timings`, that reply's speed is estimated as for a hosted API and `speed_estimated` is true; a `prefill` reply without them leaves its speeds blank.
+- **Read from the server:** before the first test of each run (each model, context and repeat) one GET of `/props` on the server root (the endpoint without a trailing `/v1`), with the same key, a 10 s timeout and one retry. Row fields, also in `run_start` and `history.csv`: `server_n_ctx` (context per slot), `server_model` (file name, else the alias), `server_build`, `server_slots` and `tmpl_parallel_tools`; `remote_server` is `llama`. If `/props` cannot be read, or names no context size, those fields stay blank, one warning is printed and the run goes on without the context check.
+- **Context check:** if `server_n_ctx` is smaller than the context the run asks for, that model and context stop before any test, with both numbers in the error. A larger one is fine; both are recorded. With several slots, llama-server may divide its `-c` between them.
+- **Left blank:** load time, VRAM and RAM. They belong to the other machine and the API does not report them.
+- **Set on the other machine:** the server's start arguments (context, GPU layers, chat template, thinking budget). An entry's `args` are ignored, with one notice, and the thinking budget settings of this PC do not apply: a local run with a global budget adds it to each request's `max_tokens`, a run here sends the test's own `max_tokens`, so a thinking model has less room than in a local run. Sampling values that the entry and the flags leave unset are that server's own defaults.
+- **Fingerprint:** `server` is hashed only when set, so other entries keep theirs. Adding it to an entry makes a new configuration. A fork is refused when the entry's `server` differs from what its parent ran with.
+- `--list-models` shows `remote llama-server <host> model <api_model>`.
+- On the dashboard, Tune stays disabled for these entries.
 
 #### From the dashboard
 - The Launch page can start runs against hosted-endpoint models. The model list shows the endpoint's host and whether the API key variable is set in the dashboard's environment. The key itself and the full URL are never shown, and a locked remote device sees neither the host nor the variable name.

@@ -283,6 +283,9 @@ def selftest_submit():
             r = run(d, "hard", [L, L, SUBM], record=False, REMOTE={"endpoint": "https://api.example.com/v1", "api_model": "m"})
         chk("submit.remote", r.row.get("hard_submits") == 1 and names(r.sent[-1]) == ["record_case_facts"] and r.sent[-1].get("parallel_tool_calls") is True,
             "a remote endpoint, no recording: the same forced final; parallel_tool_calls goes with its tools")
+        ll = {"endpoint": "http://192.0.2.10:8080/v1", "api_model": "m", "server": "llama"}
+        a, b = (run(d, "hard", rs, SEND_REASONING=True, REMOTE=x) for x in (None, ll))
+        chk("submit.remote_llama", b.row.get("hard_submits") == 1 and a.sent == b.sent, "an endpoint entry with server llama: submit and --send-reasoning as local")
         tight = run(d, "hard", [L, L, SUBM], RBUDGET_ADD=1024, RBUDGET_CTX=16384)
         chk("submit.rbudget", tight.row.get("hard_submits") == 1 and len(tight.sent) == 3, "a thinking budget: the forced final goes out once")
 

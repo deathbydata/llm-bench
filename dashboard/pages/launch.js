@@ -140,7 +140,7 @@
       const args = cmdArgs(cmd.value), names = flagValue(args, '--models').split(',').filter(Boolean), off = args.includes('--no-profile');
       const m = info && names.length === 1 ? info.models.find((x) => x.name === names[0]) : null;
       budgetBox.replaceChildren(...B.budgetLines(info && names.length ? info.models.filter((x) => names.includes(x.name) && !x.remote) : []));
-      remoteNote.textContent = m && m.remote ? 'Hosted endpoint: top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. Context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.' : '';
+      remoteNote.textContent = m && m.server === 'llama' ? 'Remote llama-server: every sampling setting is sent, prefill runs and speed comes from the server. The run stops if the server has a smaller context than the one asked for.' : m && m.remote ? 'Hosted endpoint: top-k, min-p and repeat penalty are not sent; temperature, top-p and seed are. Context size is not sent; it is the context size the tests assume. Prefill is skipped and speed is estimated.' : '';
       const prof = m && !off ? (m.sampling || {}) : {};
       for (const [key, , flag] of B.SAMPLING) {
         const el = pIn.get(flag), v = flagValue(args, flag);

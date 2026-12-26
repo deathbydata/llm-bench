@@ -263,6 +263,16 @@ def main():
         ok("Do not put a user name, password or key in the URL" in main_text() and not save_enabled(), "endpoint: credentials in the URL show the message and disable Save")
         setv(Q("endpoint"), "https://api.example.com/v1")
 
+        # ---------------- "server" (#195) belongs to an endpoint entry: kept there, dropped when the entry becomes a local file
+        post("/api/control/config/save-entry", {"etag": get("/api/config-editor")["etag"], "name": "rig", "entry": {"endpoint": "http://127.0.0.1:9/v1", "api_model": "m", "server": "llama", "ctx": [4096]}})
+        goto(base + "/#tab=configedit", "!!" + item("rig")); pick("rig")
+        setv(Q("top_k"), "20"); click(BTN("Save"))
+        ok(wait_file(lambda m: m["rig"].get("sampling") == {"top_k": 20} and m["rig"].get("server") == "llama"), f"server: kept for an endpoint entry: {read_models().get('rig')}")
+        until("document.querySelector('.ce-chg summary').textContent === '0 changes'")
+        click("document.querySelector('[data-kind=\"local\"]')"); setv(Q("path"), gguf); click(BTN("Save"))
+        ok(wait_file(lambda m: m["rig"].get("path") == gguf and "server" not in m["rig"]), f"server: dropped with the endpoint: {read_models().get('rig')} {msg()!r}")
+        click(BTN("Revert")) if ev("!!" + BTN("Revert")) else None
+
         # ---------------- new entry
         click(BTN("New entry"))
         setv(Q("name"), "fresh"); setv(Q("path"), "fresh.gguf")

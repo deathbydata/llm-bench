@@ -155,7 +155,7 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
             return replay
     if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
         return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
-    if state.REMOTE is not None and path == "/tokenize":
+    if state.REMOTE is not None and path == "/tokenize" and not _remote_llama():
         return {"tokens": [0] * (int(len((body or {}).get("content") or "") / 3.5) + 1)}     # remote: conservative estimate, no request
     forced = False
     if path == "/v1/chat/completions":
@@ -245,7 +245,7 @@ def _rbudget_prompt(body, enough=None, ask=True):
     """Estimated prompt tokens of a chat body: its messages' text, tool calls and reasoning, and the tools schema, + 8 a
     message and + 20 with tools (as test_hard counts) + 1.  When the UTF-8 length (more than the tokens) is at most
     'enough' that is returned without asking the server; else one /tokenize call, straight to _http_once (no recording,
-    no counter, no retry); any failure, or ask False (a remote endpoint: _fit_reasoning), = characters / 3.5."""
+    no counter, no retry); any failure, or ask False (a hosted endpoint: _fit_reasoning), = characters / 3.5."""
     msgs = body.get("messages") or []
     parts = []
     for m in msgs:
@@ -1208,6 +1208,8 @@ HTTP_STATS = {"retries": 0}        # connection retries so far (diagnostic only)
 
 # Remote target: a hosted OpenAI-style endpoint instead of the harness's own llama-server.  None = local (unchanged).
 # While set, http() sends chat requests to <endpoint>/chat/completions (see _remote_request) and answers /tokenize locally.
+# "server": "llama" (#195): the endpoint is a llama-server started elsewhere.  REMOTE_DROP is then sent, and /tokenize and
+# /props go to that server's root (the endpoint without a trailing /v1), with the same key.
 REMOTE_DROP = ("cache_prompt", "top_k", "min_p", "repeat_penalty")     # llama-server-only body fields
 REMOTE_RETRIES = 5                 # retries of HTTP 429 / 5xx from the remote endpoint
 REMOTE_WAIT_CAP = 60.0             # seconds: longest single wait (Retry-After or backoff)
@@ -1215,8 +1217,8 @@ REMOTE_WAIT_CAP = 60.0             # seconds: longest single wait (Retry-After o
 def set_remote(cfg):
     """Set the remote target, or clear it with None.  cfg keys: endpoint ("https://host/v1", required), api_model
     (required), api_key_env (name of the env var holding the key; absent = no Authorization header),
-    max_tokens_field (default "max_tokens"), drop_fields (extra body fields to remove).  Only the env var NAME is
-    stored: the key is read at each request and never kept, logged or put into an error."""
+    max_tokens_field (default "max_tokens"), drop_fields (extra body fields to remove), server ("llama" or absent).
+    Only the env var NAME is stored: the key is read at each request and never kept, logged or put into an error."""
     if cfg is None:
         state.REMOTE = None
         return
@@ -1225,7 +1227,12 @@ def set_remote(cfg):
     if u.scheme not in ("http", "https") or not u.hostname:
         raise ValueError(f"remote endpoint must be an http(s) URL: {ep!r}")
     state.REMOTE = {"endpoint": ep, "api_model": str(cfg["api_model"]), "api_key_env": cfg.get("api_key_env") or None,
-              "max_tokens_field": cfg.get("max_tokens_field") or "max_tokens", "drop_fields": tuple(cfg.get("drop_fields") or ())}
+              "max_tokens_field": cfg.get("max_tokens_field") or "max_tokens", "drop_fields": tuple(cfg.get("drop_fields") or ()),
+              "server": cfg.get("server")}
+
+def _remote_llama():
+    """True while requests go to a llama-server on another machine (an endpoint entry with "server": "llama")."""
+    return state.REMOTE is not None and state.REMOTE.get("server") == "llama"
 
 def _remote_wait(seconds):
     """Sleep between remote retries in short slices so the skip key keeps working.  Replaced in the self-test."""
@@ -2273,10 +2280,10 @@ def _http_once(method, path, body, timeout, box=None):
     """One request over http.client (not urllib), so that the main thread holds the connection object and can
     close it (_abandon).  Errors keep their earlier shape: URLError for connect/send failures, RuntimeError
     "HTTP <code>: <body>" for an error status."""
-    remote = state.REMOTE is not None and path == "/v1/chat/completions"
+    remote = state.REMOTE is not None and (path == "/v1/chat/completions" or path in ("/tokenize", "/props") and _remote_llama())
     headers, key = {"Content-Type": "application/json", "Connection": "close"}, None
     if remote:
-        u, path, headers, body, key = _remote_request(body)     # raises before any request when the key is missing
+        u, path, headers, body, key = _remote_request(body, path)     # raises before any request when the key is missing
     else:
         u = urllib.parse.urlsplit(BASE)
     data = json.dumps(body).encode() if body is not None else None
@@ -2314,8 +2321,9 @@ class RemoteHTTPError(RuntimeError):
         super().__init__(msg)
         self.status, self.retry_after = status, retry_after
 
-def _remote_request(body):
+def _remote_request(body, path="/v1/chat/completions"):
     """(url parts, path, headers, body) of a chat request to REMOTE, plus the key (only for scrubbing error text).
+    Another path (/tokenize, /props: "server": "llama" only) goes to the server root with the body as it is.
     Raises RuntimeError naming the env var when it is missing or empty; the key itself goes into the header only."""
     rc = state.REMOTE
     u = urllib.parse.urlsplit(rc["endpoint"])
@@ -2326,16 +2334,18 @@ def _remote_request(body):
             raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} is missing or empty")
         if key != key.strip() or not key.isascii() or not key.isprintable():    # else http.client puts the key in its ValueError
             raise RuntimeError(f"remote endpoint {u.hostname}: env var {rc['api_key_env']} value has whitespace or control characters")
-    drop = set(REMOTE_DROP) | set(rc["drop_fields"])
+    headers = {"Content-Type": "application/json", "Connection": "close"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    if path != "/v1/chat/completions":
+        return u, u.path.rstrip("/").removesuffix("/v1") + path, headers, body, key
+    drop = set(() if _remote_llama() else REMOTE_DROP) | set(rc["drop_fields"])
     if not state.TEMP_SET:          # temperature not set (--temp, entry profile): sent to a remote endpoint only when it is
         drop.add("temperature")
     b = {"model": rc["api_model"]}
     b.update((k, v) for k, v in (body or {}).items() if k not in drop and k != "model")
     if rc["max_tokens_field"] != "max_tokens" and "max_tokens" in b:
         b[rc["max_tokens_field"]] = b.pop("max_tokens")
-    headers = {"Content-Type": "application/json", "Connection": "close"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
     return u, u.path.rstrip("/") + "/chat/completions", headers, b, key
 
 def _remote_error(r, text, host, key):
@@ -2419,7 +2429,7 @@ def _profiled(inner):
 def _fit_reasoning(withr, plain, max_tokens, tools):
     """#178: the messages with remembered reasoning (withr, from with_reasoning(plain)) as sent: when the prompt they make
     (with the system prefix and the tools; _rbudget_prompt, one /tokenize call only when its byte count does not fit; a
-    remote endpoint: characters / 3.5) leaves less than max_tokens + RBUDGET_MARGIN free in the run's context
+    hosted endpoint: characters / 3.5) leaves less than max_tokens + RBUDGET_MARGIN free in the run's context
     (state.RBUDGET_CTX), the reasoning is left off the oldest assistant turns first until the estimate fits (each turn's
     share estimated from its bytes at the prompt's own tokens-per-byte), the newest kept longest; REASON_TRIM_N counts the
     request.  Fits, nothing remembered, or the context unknown: withr itself (the body as before)."""
@@ -2429,7 +2439,7 @@ def _fit_reasoning(withr, plain, max_tokens, tools):
         return withr
     limit = ctx - max_tokens - RBUDGET_MARGIN
     body = dict({"messages": with_prefix(withr)}, **({"tools": tools} if tools else {}))
-    est = _rbudget_prompt(body, limit, ask=state.REMOTE is None)
+    est = _rbudget_prompt(body, limit, ask=state.REMOTE is None or _remote_llama())
     if est <= limit:
         return withr
     ratio = est / max(1, _rbudget_prompt(body, float("inf")))      # tokens per byte (the upper bound counts bytes)
