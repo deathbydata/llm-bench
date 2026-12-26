@@ -415,3 +415,4 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,a6,Q1c-lone-letter-rule,core,opus,68202,7,redo,"lower-case lone letters (#209); superseded by the strict grammar in Q1d; my tolerant-reader design was the fault, not the builders"
 2026-12-27,a6,Q1b-recheck,check,opus,117136,13,ok,"check of the fix commits: no-go on partial reads, 1 docs fix (#209)"
 2026-12-27,a6,Q1d-strict-answer-grammar,core,opus,116913,14,ok,strict answer grammar replaces the tolerant reader; small-budget fit rule (#209)
+2026-12-27,a6,Q1d-strict-reader-check,check,opus,90432,10,ok,"narrow check of the strict reader: go, 1 docs fix, 2 edge cases left (marker mid-line; small budget inside the reply limit) (#209)"
