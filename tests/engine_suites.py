@@ -1096,8 +1096,8 @@ def selftest_suites_submit():
 
 # module_fp of the submit packs.  settings["submit"] holds the hash of suites/submit.py, so an edit there moves these: pin them again then.
 PACK4_FPS = {
-    "4": {"hard": "df0b64ecba57", "scan": "072a2bcd52b6", "scanplus": "6e67daa9a19e", "cap": "275c48d80321"},
-    "4.1": {"hard": "6fd424a83a7a", "scan": "6a7016fe9ce3", "scanplus": "37f79474088e", "cap": "275c48d80321"}}
+    "4": {"hard": "df0b64ecba57", "scan": "5d1f28e8697c", "scanplus": "07f0d39d613f", "cap": "275c48d80321"},
+    "4.1": {"hard": "6fd424a83a7a", "scan": "d737559e7eaa", "scanplus": "3ed6786541df", "cap": "275c48d80321"}}
 # sha256 (12 digits) of what agentic:3a sends (prompts, turn budget, out-of-turns text), taken on develop 78df640 before agentic:4.
 PACK3A_SENT = {"hard": "ac8e226bdd27", "scan": "3e2bcb61fefe", "scanplus": "c999cb7c7bb9"}
 
