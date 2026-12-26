@@ -294,6 +294,8 @@ def setting_label(row):
         parts.append(f"reasoning {row['reasoning']}")
     if row.get("send_reasoning"):
         parts.append("reasoning sent back")
+    if row.get("effort"):
+        parts.append(f"effort {row['effort']}")
     return ", ".join(parts)
 
 
@@ -832,6 +834,8 @@ def selftest():
         f"aggregate: mean / min / max / n per module, domain and total, with coverage: {A['modules']['tools']}")
     chk(A["modules"]["tools"]["stats"]["seconds"] == {"mean": 40.0, "min": 30.0, "max": 50.0, "n": 2} and A["modules"]["tools"]["stats"]["turns"]["mean"] == 10 and A["modules"]["sqli"]["stats"]["seconds"] is None
         and next(c for c in cs if c["model"] == "B")["modules"]["tools"]["stats"]["seconds"] is None, "aggregate: statistics come from the recordings; a run without one is blank, not zero")
+    chk([setting_label({"temperature": 0, **x}) for x in ({"effort": "low"}, {"effort": "off", "send_reasoning": True}, {"effort": ""}, {})] == ["temp 0, effort low", "temp 0, reasoning sent back, effort off", "temp 0", "temp 0"],
+        "settings label: the thinking effort, only when one was sent (#197)")
     chk(A["settings"] == "temp 0, no profile" and A["key"] == "A|4096|fa" and next(c for c in cs if c["model"] == "D")["key"] == "D|4096|no-fingerprint" and next(c for c in cs if c["model"] == "X")["total"] is None
         and A["speed"]["gen_tps"] == {"mean": 20.0, "min": 20.0, "max": 20.0, "n": 1} and A["run_s"]["mean"] == 150.0, "aggregate: key, settings label, speed and run time")
     mixed = aggregate([mk("m1", "M", "fm", 8), mk("m2", "M", "fm", 9, mfp={"tools": "t2"})], cfg)[0]
