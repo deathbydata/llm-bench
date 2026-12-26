@@ -25,7 +25,7 @@ Never read a file over 800 lines whole. Use its section table.
 | `viz.py` | 801 | engine | console board, grids and reporters; display only; see table |
 | `modules/cap_test.py` | 145 | engine | cap module: turn-cap adherence (fingerprinted) |
 | `modules/juiceshop_test.py` | 648 | engine | juiceshop module: Juice Shop challenges (fingerprinted) |
-| `modules/qset_test.py` | 269 | engine | question sets: prompts, scorers, run loop (fingerprinted) |
+| `modules/qset_test.py` | 357 | engine | question sets: prompts, scorers, run loop (fingerprinted) |
 | `modules/scenario_hard.py` | 1,173 | engine | hard module: incident scenario, logs, tools, tracker; see table (fingerprinted) |
 | `modules/sast_cases.py` | 333 | engine | static-code-review sets and their scoring (fingerprinted) |
 | `modules/sast_data_general.py` | 1,568 | engine | sast code cases as data; see table (fingerprinted) |
