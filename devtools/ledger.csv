@@ -420,3 +420,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,a6,K2-kb-lanes,lean,sonnet,106007,13,ok,Lanes view (#211)
 2026-12-27,a6,K2-kb-scope,lean,sonnet,120477,13,ok,Scope view (#211)
 2026-12-27,a6,K2-kb-page-check,check,opus,157578,29,ok,"full check with fixes: go, 5 faults fixed in the check, 2 breaks (#211)"
+2026-12-27,a6,T1-prompttap-lead,core,opus,165750,28,ok,"prompttap proxy, log, renderer, route; led one thin builder; bound reserved port 8080 for ~70 s in a deliberate break (#213)"
+2026-12-27,a6,T1-prompttap-page,lean,sonnet,119624,17,ok,Prompt stream page and docs (#213)
+2026-12-27,a6,T1-prompttap-check,check,opus,137836,19,ok,"full check with fixes: go, 4 faults fixed in the check, 7 breaks (#213)"
