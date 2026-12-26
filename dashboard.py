@@ -4300,6 +4300,7 @@ def selftest_control(ok):
                            (["hard"], "unrecognized"), (["--rescan"], "not allowed"), (["--rescan", "--dry-run"], "not allowed"),
                            (["--temp", "2.5"], "temperature"), (["--top-p", "1.5"], "top_p"), (["--top-k", "1001"], "top_k"),
                            (["--top-k", "1.5"], "invalid"), (["--min-p", "2"], "min_p"), (["--repeat-penalty", "3.5"], "repeat_penalty"),
+                           (["--effort", "LOW"], "lower-case"), (["--effort"], "expected one argument"),
                            (["--top-p", "abc"], "invalid"), (["--no-profile=1"], "explicit argument"),
                            (["--force-json=1"], "explicit argument"), (["--hard-no-canary=x"], "explicit argument"), (["--no-continue=x"], "explicit argument"),
                            (["--no-continue", "x"], "unrecognized"),
@@ -4412,8 +4413,8 @@ def selftest_control(ok):
         os.environ.pop("DUMMY_STUBBORN")
         os.remove(pidfile)
         c, _, r = call(base1, L, {"args": ["--tests", "gen,hard", "--temp", "0.7", "--top-p", "0.9", "--top-k", "40", "--min-p", "0.05",
-                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning", "--force-json", "--hard-no-canary"]})
-        ok(c == 200, f"launch with sampling flags, --no-profile, --send-reasoning, --force-json and --hard-no-canary accepted ({r})")
+                                           "--repeat-penalty", "1.1", "--no-profile", "--send-reasoning", "--effort", "low", "--force-json", "--hard-no-canary"]})
+        ok(c == 200, f"launch with sampling flags, --no-profile, --send-reasoning, --effort, --force-json and --hard-no-canary accepted ({r})")
         ok(wait(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile) > 0), "third child started")
         gpid = int(open(pidfile).read())
         ctl.shutdown()
@@ -4492,6 +4493,10 @@ def selftest_remote_control(ok):
         ok(ms["cred"].get("endpoint_host") == "api.example.com", f"remote info: endpoint_host never carries userinfo ({ms.get('cred')})")
         c, r = launch("--models", "cred", "--tests", "gen")
         ok(c == 400 and not any("s3cret" in b for b in bodies), f"remote: no endpoint userinfo in info or a launch 400 ({c} {r})")
+        c, r = launch("--models", "priv", "--tests", "gen", "--effort", "low")
+        ok(c == 400 and "llama-server" in r["error"] and "'priv'" in r["error"], f"remote: --effort refused for a hosted entry before the start (#197) ({c} {r})")
+        ok(rc.validate(["--models", "priv", "--tests", "gen", "--effort", "default"]).effort == "default" and rc.validate(["--models", "loc", "--tests", "gen", "--effort", "low"]).effort == "low",
+           "remote: --effort default for a hosted entry and a level for a local one are accepted (#197)")
         c, r = launch("--models", "loc", "--tests", "gen", "--allow-remote")
         ok(c == 400 and "--allow-remote" in r["error"], f"remote: --allow-remote refused for a local model ({c} {r})")
         c, r = launch("--models", "priv", "--tests", "gen", "--allow-remote")
@@ -6353,6 +6358,7 @@ def selftest_config_editor(ok):
                   for pv in (1, 0, "true", 1.5, [True])),
                 *((f"parallel_tool_calls {pv!r}", "save-entry", dict(name="v1", entry={**V, "parallel_tool_calls": pv}), "parallel_tool_calls must be true or false")
                   for pv in (1, 0, "true", [True])),
+                *((f"effort {pv!r}", "save-entry", dict(name="v1", entry={**V, "effort": pv}), "effort must be") for pv in (1, "Low", "")),
                 ("bad api_key_env", "save-entry", dict(name="v1", entry={"ctx": [4096], "endpoint": "https://a.example/v1", "api_model": "m", "api_key_env": "1BAD"}), "api_key_env must be"),
                 ("bad name", "save-entry", dict(name="-bad", entry=V), "a model name is"),
                 ("name with a slash", "save-entry", dict(name="a/b", entry=V), "a model name is"),
@@ -6396,6 +6402,8 @@ def selftest_config_editor(ok):
         ptcs = [post("save-entry", name=f"ptc{pv}", entry={**V, "parallel_tool_calls": pv}) for pv in (True, False)]
         ok([c for c, _ in ptcs] == [200] * 2 and disk()[1]["models"].get("ptcTrue") == {**V, "parallel_tool_calls": True}
            and disk()[1]["models"].get("ptcFalse") == {**V, "parallel_tool_calls": False}, f"config editor: parallel_tool_calls true and false are saved as given (#93) ({[(c, r.get('error')) for c, r in ptcs]})")
+        c, r = post("save-entry", name="eff", entry={**V, "effort": "low"})
+        ok(c == 200 and disk()[1]["models"].get("eff") == {**V, "effort": "low"}, f"config editor: effort is saved as given (#197) ({c} {r.get('error')})")
         frs = [post("save-entry", name=f"fr{fr}", entry={**V, "final_reask": fr}) for fr in (0, 1, 2)]
         mm = {m["name"]: m for m in frs[-1][1].get("models") or []}
         ok([c for c, _ in frs] == [200] * 3 and all(disk()[1]["models"].get(f"fr{fr}") == {**V, "final_reask": fr} and mm.get(f"fr{fr}", {}).get("problems") == []
@@ -6573,6 +6581,7 @@ def selftest_settings(ok):
            "settings: empty_retries and <module>_empty_retries are never score metrics")
         ok(_non_metric("parallel_tool_calls") and _non_metric("tmpl_parallel_tools"),
            "settings: the entry's parallel_tool_calls and the template's tmpl_parallel_tools (#93) are never score metrics")
+        ok(_non_metric("effort") and _non_metric("server_effort_levels"), "settings: effort and server_effort_levels (#197) are never score metrics")
         ok(all(os.path.isfile(os.path.join(HERE, n)) for n in DEFS_FILES) and {"engine/core.py", "engine/fingerprints.py"} <= set(DEFS_FILES),
            f"defs: every DEFS_FILES entry exists on disk, engine/core.py and engine/fingerprints.py among them ({[n for n in DEFS_FILES if not os.path.isfile(os.path.join(HERE, n))]})")
         # ---- no file: defaults

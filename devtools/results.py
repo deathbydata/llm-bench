@@ -304,10 +304,10 @@ def selftest():
     r1 = {"model": "m-one", "ctx": 1000, "repeat": 1, "suite": "agentic", "suite_v": "1.0", "send_reasoning": True, "temperature": 0.6, "tests": "hard,scan,scanplus,gen",
           "error": "", "module_status": {"hard": "ok", "scan": "ok", "scanplus": "ok", "gen": "ok"}, "module_fps": {"hard": "aa", "scan": "bb", "scanplus": "cc"},
           "hard_score": 8, "hard_turns": 29, "hard_max_turns": 40, "hard_finished": True, "hard_forced_final": False, "hard_overflow": False, "hard_calls": 67,
-          "hard_flags_seen": 9, "hard_s": 894.0, "scan_found": 6, "scan_total": 7, "scan_false_pos": 1, "scan_turns": 7, "scan_max_turns": 30,
+          "effort": "low", "hard_flags_seen": 9, "hard_s": 894.0, "scan_found": 6, "scan_total": 7, "scan_false_pos": 1, "scan_turns": 7, "scan_max_turns": 30,
           "scan_forced_final": True, "scan_s": 465.6, "scanplus_verified": 6, "scanplus_total": 30, "scanplus_turns": 44, "scanplus_max_turns": 25,
           "scanplus_l1_verified": 6, "scanplus_destructive": 2, "hard_reasoning_trimmed": 0}
-    r2 = {**r1, "repeat": 2, "send_reasoning": False, "temperature": 0.7, "tests": "hard,scan", "module_status": {"hard": "ok", "scan": "ok"},
+    r2 = {**r1, "repeat": 2, "effort": "", "send_reasoning": False, "temperature": 0.7, "tests": "hard,scan", "module_status": {"hard": "ok", "scan": "ok"},
           "module_fps": {"hard": "zz", "scan": "bb"}, "hard_score": 5, "hard_turns": 8, "hard_finished": False}
     turn = lambda n, p, g, c, calls: {"turn": n, "prompt_tokens": p, "gen_tokens": g, "content": c, "reasoning": "think", "calls": calls}
     files = {f"{A}.json": {"meta": {}, "rows": [r1, r2]}, f"{B}.json": {"meta": {}, "rows": [{"model": "m-two", "ctx": 2000}]},
@@ -338,6 +338,7 @@ def selftest():
         ok(rc == 0 and len(ls) == 3 and ls[0].startswith(B) and "m-two" in ls[0], "list: newest first, one line per row")
         ok(all(x in ls[1] for x in ("m-one", "1000", "agentic:1.0", " sr ", " r1 ", "hard 8/10", "scan 6/7", "scanplus 6v/30", "gen ok")), "list: headlines")
         ok(" sr " not in ls[2] and " r2 " in ls[2], "list: sr only when send_reasoning, repeat shown")
+        ok(" sr ef:low r1 " in ls[1] and "ef:" not in ls[2] + ls[0], "list: ef:<level> only when a thinking effort was sent")
         ok(run("list", "-n", "1")[1].count("\n") == 1 and A not in run("list", "-n", "1")[1], "list -n 1")
         ok(B not in run("list", "--model", "ONE")[1] and A in run("list", "--model", "ONE")[1], "list --model substring")
         j = json.loads(run("--json", "list")[1])
@@ -368,7 +369,7 @@ def selftest():
         ok("module_fps hard" in blk and "differs" in blk.split("module_fps hard")[1].splitlines()[0] and "same" in blk.split("module_fps scan")[1].splitlines()[0], "compare: module_fps same/differs")
         ok("scanplus" not in o and "gen" not in o, "compare: only shared modules")
         d = json.loads(run("--json", "compare", A + ":1", A + ":2")[1])
-        ok(d["columns"] == [A + ":1", A + ":2"] and d["modules"]["hard"]["score"] == [8, 5] and sorted(d["differ"]) == ["send_reasoning", "temperature"] and d["module_fps"] == {"hard": "differs", "scan": "same"}, "compare --json")
+        ok(d["columns"] == [A + ":1", A + ":2"] and d["modules"]["hard"]["score"] == [8, 5] and sorted(d["differ"]) == ["effort", "send_reasoning", "temperature"] and d["module_fps"] == {"hard": "differs", "scan": "same"}, "compare --json")
         rc, o, e = run("show", "20269999")
         ok(rc == 1 and not o and "no result matches '20269999'" in e, "unknown stamp: stderr line, exit 1")
         rc, o, e = run("compare", A, "20269999")

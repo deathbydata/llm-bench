@@ -113,7 +113,7 @@ def run_selftests(which):
         from engine_recorder import selftest_recorder, selftest_lenient, selftest_calls
         from engine_agent_loops import selftest_tools_discovery, selftest_bad_tool_args
         from engine_chat_faults import selftest_chat_faults
-        from engine_profile import selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run
+        from engine_profile import selftest_effort, selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run
         from engine_runcontrol import selftest_hold, selftest_endtest
         from engine_final_reask import selftest_final_reask
         from engine_continue import selftest_continue
@@ -147,6 +147,9 @@ def run_selftests(which):
         f = selftest_reasoning()
         print(f"send reasoning (--send-reasoning): {'ok' if not f else 'FAILED'}")
         bad += [f"reasoning: {x}" for x in f]
+        f = selftest_effort()
+        print(f"thinking effort (--effort): {'ok' if not f else 'FAILED'}")
+        bad += [f"effort: {x}" for x in f]
         f = selftest_hold()
         print(f"hold between requests (live/<id>.hold): {'ok' if not f else 'FAILED'}")
         bad += [f"hold: {x}" for x in f]
