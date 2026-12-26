@@ -757,6 +757,7 @@ def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
                 res = fn()
             if ap.submit and isinstance(res, dict):      # #187: the answer is the knowledge base; the model's text kept apart
                 res.update(suites.submit.row_fields(module, ap.stores, res))
+                _request.submit_row(module, ap.stores, res)     # malformed submit calls, the model's own final text
             if module in suites.NOT_INVESTIGATED and isinstance(res, dict):
                 res[f"{module}_not_investigated"] = ap.not_investigated()
             return res

@@ -200,7 +200,9 @@ def load(path, rid, rec_id=None):
                 p.parent_system = m.get("content") or ""
     replay = range(p.k - 1) if p.mode == "continue" else [i for i in range(len(mod)) if i != p.k - 1]
     skipped = {e.get("rid") for e in evs if e.get("ev") == "skipped"}     # one-shot requests the parent's end test skipped
-    p.reqs = [{"id": e.get("id"), "n_messages": e.get("n_messages"), "resp": None, "skipped": e.get("id") in skipped} for e in mod]
+    forced = {e.get("id") for e in evs if e.get("ev") == "forced_final"}     # a forced final (turn cap, end test): submit merges its reply again (#187)
+    p.reqs = [{"id": e.get("id"), "n_messages": e.get("n_messages"), "resp": None, "skipped": e.get("id") in skipped,
+               "forced": e.get("id") in forced} for e in mod]
     def clipped(ev, i):
         if any(len(ev.get(k) or "") >= recorder.MAX_TEXT for k in ("content", "reasoning")):
             raise ForkError(f"the reply to request {i} was clipped at the recorder's {recorder.MAX_TEXT} characters; the fork cannot be exact")

@@ -37,6 +37,7 @@ import sast_cases
 import scan_test
 import scanplus_test
 import scenario_hard
+from suites import submit
 
 from engine.state import state, CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT, FINAL_REASK_DEFAULT, RBUDGET_DEFAULT
 from engine.server import BASE
@@ -82,6 +83,10 @@ EMPTY_N = {}             # module -> empty-reply retries sent in this run (row f
 REFUSED_N = {}           # module -> chat replies refused by the provider's content filter in this run (row field <module>_refused)
 REFUSAL_REASONS = ("content_filter", "refusal")   # a first choice's finish_reason that marks a provider refusal (#144)
 CUTOFF_GUARD = False     # the suite setting "cutoff_guard" (#141), set at run start (engine/cli.py suite_run_settings); off = nothing changes
+SUBMIT = False           # the suite setting "submit" (#187), set at run start (engine/cli.py suite_run_settings); off = nothing changes
+SUBMIT_REASK_PROMPT = ("Nothing has been recorded in the knowledge base yet, and only what is recorded there counts. The other tools are no "
+                       "longer available. Record your results now by calling {names}, using what you have already found.")
+SUBMIT_OUT = {"r": None}    # the reply the test gets in place of the raw one chat() recorded (_submit_hand, taken by _submit_reply)
 CUTOFF_MODULES = EMPTY_MODULES    # the multi-turn tool loops the cut-off guard watches
 CUTOFF_ERROR = "ERROR: arguments are not valid JSON"     # the tool loops' answer to a call whose arguments do not parse
 CUTOFF_TEXT = ("ERROR: your tool call was cut off at the token limit after {n} characters, so its arguments are incomplete. "
@@ -139,10 +144,14 @@ def http(method, path, body=None, timeout=HTTP_TIMEOUT):
         body = dict(body, response_format={"type": "json_schema",
                                            "json_schema": {"name": "findings", "schema": findings_schema(KEYS.module)}})
     if state.FORK is not None and body is not None and path == "/v1/chat/completions":
+        kb = _submit_kb()       # submit (#187): was the request replayed next a forced final of the parent (its cap's or an end test's)?
+        rp = state.FORK.replays_next(getattr(state.REC, "module", None)) if kb is not None else None
         body, replay = state.FORK.route(body, state.REC)    # a fork: edited system message; a replayed reply skips the server and the hold
         if replay is not None:
             SIG["pending"] = None               # a replayed request is never ended
             _cutoff_seen(replay, body, live=False)      # cutoff_guard: the parent's rewrite again, never a loop stop
+            if kb is not None and (_submit_only(body.get("tools")) or (rp or {}).get("forced")):
+                return _submit_forced(kb, replay)       # its submit calls are merged again, as in the parent
             return replay
     if SIG["skip"] is not None and path == "/v1/chat/completions":     # (after a fork's route, so its player counts it)
         return _skip_reply()                    # a one-shot module's request after an end test: not sent (recording only)
@@ -398,6 +407,99 @@ def check_parallel_tool_calls(v):
         return v
     raise ValueError("parallel_tool_calls must be true or false")
 
+# The suite setting "submit" (#187, docs/contracts/submit-tool.md): the answer of hard, scan and scanplus is what the model
+# recorded through the submit tools (suites/submit.py), not its text.  Active only while _submit_kb() has a store.  A forced
+# final (turn cap, End test) offers only the submit tools; the reply is recorded as it came, its calls are merged into the
+# store, and the frozen loop gets a copy without them whose content is the serialised store (SUBMIT_OUT).
+def _submit_kb():
+    """The running module's knowledge base (suites.submit.current()) when the run and the module have submit on, else None."""
+    return submit.current() if SUBMIT and submit.active() else None
+
+def _submit_only(tools):
+    """True when a request's tools are the submit tools alone: a forced final or a re-ask, no turn of the tool loop."""
+    kb = _submit_kb()
+    return bool(tools) and kb is not None and all((t.get("function") or {}).get("name") in submit.NAMES[kb.module] for t in tools)
+
+def _loop_tools(tools):
+    """True when a request offers the test's own tools (a tool-loop turn); submit off: any tools."""
+    return bool(tools) and not _submit_only(tools)
+
+def _submit_calls(kb, r):
+    """The submit tool calls of chat reply r."""
+    try:
+        return [tc for tc in r["choices"][0]["message"].get("tool_calls") or []
+                if isinstance(tc, dict) and (tc.get("function") or {}).get("name") in submit.NAMES[kb.module]]
+    except Exception:
+        return []
+
+def _submit_merge(kb, r):
+    """Merge reply r's submit calls into kb, one by one; r is not changed.  A call that cannot be read counts as invalid."""
+    for tc in _submit_calls(kb, r):
+        n = kb.invalid
+        try:
+            submit.merge_calls(kb, [tc])
+        except Exception:           # e.g. JSON nested past the parser's limit
+            kb.invalid = n + 1
+
+def _submit_text(kb, r):
+    """Keep reply r's text as the model's final text (<module>_text_final, submit_row): the first one that is not blank."""
+    if not getattr(kb, "text", ""):
+        kb.text = _final_content(r).strip()
+
+def _submit_hand(kb, r):
+    """The test gets a copy of reply r with its tool calls taken out and the serialised store as content; returns r, which
+    chat() records as it came."""
+    try:
+        ch = dict(r["choices"][0])
+        ch["message"] = dict({k: v for k, v in ch["message"].items() if k != "tool_calls"}, content=kb.serialise())
+        if ch.get("finish_reason") == "tool_calls":
+            ch["finish_reason"] = "stop"
+        SUBMIT_OUT["r"] = dict(r, choices=[ch] + list(r["choices"][1:]))
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return r
+
+def _submit_forced(kb, r):
+    """A forced final's reply that is never re-asked (an end test's, a fork's replay): text kept, calls merged, handed over."""
+    _submit_text(kb, r)
+    _submit_merge(kb, r)
+    return _submit_hand(kb, r)
+
+def _submit_reply(kb, r):
+    """The chat wrapper (_profiled), after chat() recorded reply r: what the test gets.  A tool-loop reply goes on as it is,
+    its submit calls whose arguments do not parse counted (kb.malformed): the frozen loop answers those itself and counts
+    them in <module>_calls and <module>_invalid, submit_row moves them to <module>_submit_invalid."""
+    out, SUBMIT_OUT["r"] = SUBMIT_OUT["r"], None
+    if out is not None:
+        return out
+    try:
+        if not r["choices"][0]["message"].get("tool_calls"):
+            _submit_text(kb, r)
+    except Exception:
+        return r
+    for tc in _submit_calls(kb, r):
+        try:
+            parse_args(tc["function"])
+        except Exception:
+            kb.malformed = getattr(kb, "malformed", 0) + 1
+    return r
+
+def submit_row(module, stores, res):
+    """engine/runner.py, after suites.submit.row_fields: the row corrections only the request layer knows.  Malformed submit
+    calls (_submit_reply) leave <module>_calls and <module>_invalid for <module>_submit_invalid; <module>_text_final is the
+    model's own text, not the store a forced final handed the loop (cut as the module cuts its answer)."""
+    if not SUBMIT:
+        return
+    bad = sum(getattr(s, "malformed", 0) for s in stores)
+    for k, d in (("calls", -bad), ("invalid", -bad), ("submit_invalid", bad)):
+        if bad and isinstance(res.get(f"{module}_{k}"), int):
+            res[f"{module}_{k}"] += d
+    texts = [getattr(s, "text", "") for s in stores]
+    if module == "scanplus":
+        res["scanplus_text_final"] = " | ".join(f"L{s.level}: {t[:300]}" for s, t in zip(stores, texts))[:600]
+    elif texts:
+        res[f"{module}_text_final"] = texts[-1][:600 if module == "hard" else 20000]
+
 def _final_prompts():
     """The forced-final user texts of the modules that send one at their turn cap (hard, scan, scanplus)."""
     out = []
@@ -511,7 +613,7 @@ def _empty_final(r, body, m):
     answer: body offered tools, m is hard, scan or scanplus, not ended by the user.  _final_reask re-asks it as a natural
     final of kind "empty" with lenient_only events, and the test keeps r (docs/contracts/empty-final-reask.md).  A provider
     refusal (_refusal, #144) is not: it is never sent again."""
-    return (bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _empty_reply(r)
+    return (_loop_tools(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _empty_reply(r)
             and not _refusal(r))
 
 def _final_reask(r, body, timeout, t0, cont=None):
@@ -533,14 +635,19 @@ def _final_reask(r, body, timeout, t0, cont=None):
     new turn), natural=True on its final_missed and final_reask events and labels '<label> final re-ask <i>'.
     An empty final (_empty_final, #157) is a natural final of kind "empty", re-asked the same way with lenient_only on both
     events, and the test always gets its first (empty) reply: the re-ask's answer is lenient.py's only.
+    With submit on (_submit_kb, #187) the answer is the knowledge base: a final counts as answered when the store is not
+    empty (a forced final's calls merged first), the text never is (kind no_submit when it holds one), and a re-ask, of a
+    natural final too, offers only the submit tools (SUBMIT_REASK_PROMPT) and its calls are merged.  An empty final is then
+    re-asked for the strict score as well (no lenient_only).  A forced final and a recovered natural one hand the test the
+    store (_submit_hand); a natural final not recovered hands it the first reply.
     cont (from _continue): r is a joined reply whose pieces are recorded already: (first request id, last id, label)."""
-    m = KEYS.module
+    m, kb = KEYS.module, _submit_kb()
     try:
         msgs = list(body.get("messages") or [])
         last = msgs[-1] if msgs else None
         empty = _empty_final(r, body, m)    # #157: still empty after _empty_retry: re-asked for lenient scoring only
-        natural = empty or (bool(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _natural_final(r))
-        if not natural and (body.get("tools") or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
+        natural = empty or (_loop_tools(body.get("tools")) and m in NATURAL_FINAL_MODULES and m not in SIG["end"] and _natural_final(r))
+        if not natural and (_loop_tools(body.get("tools")) or m in SIG["end"] or not isinstance(last, dict) or last.get("role") != "user"
                             or not isinstance(last.get("content"), str) or last["content"] not in _final_prompts()):
             return r
     except Exception:
@@ -552,10 +659,16 @@ def _final_reask(r, body, timeout, t0, cont=None):
             st.setdefault(k, 0)
         st.setdefault("natural_kinds", [])
     st["natural" if natural else "forced"] += 1
-    if _final_answered(r):
-        return r
-    kind = "empty" if empty else _final_miss_kind(r)
-    lo = {"lenient_only": True} if empty else {}    # docs/contracts/empty-final-reask.md
+    answered = _final_answered if kb is None else (lambda _r: not kb.empty())
+    give = (lambda x: x) if kb is None or natural else (lambda x: _submit_hand(kb, x))     # submit: a forced final hands over the store
+    if kb is not None:
+        _submit_text(kb, r)
+        if not natural:
+            _submit_merge(kb, r)
+    if answered(r):
+        return give(r)
+    kind = "empty" if empty else "no_submit" if kb is not None and _final_answered(r) else _final_miss_kind(r)
+    lo = {"lenient_only": True} if empty and kb is None else {}    # docs/contracts/empty-final-reask.md
     st[pre + "missed"] += 1
     st[pre + "kinds"].append(kind)
     state.REC.ev("final_missed", module=m, kind=kind, **({"natural": True} if natural else {}), **lo)
@@ -563,6 +676,8 @@ def _final_reask(r, body, timeout, t0, cont=None):
         rs = _RecStage(m, "final_reask", "final re-ask", "natural-final re-ask", "the first reply is kept", "final_reask_error")
         rs.extra = dict({"natural": True}, **lo)
         body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}    # the re-ask offers no tools
+        if kb is not None:
+            body.update(tools=submit.schemas(kb.module), tool_choice="auto")     # submit: only the submit tools
     else:
         rs = _RecStage(m, "final_reask", "re-ask", "forced-final re-ask", "the first reply is kept", "final_reask_error", base=False)
     sig = rs.sig                            # a recording: chat() holds the first request's id (REC.last_id)
@@ -571,12 +686,13 @@ def _final_reask(r, body, timeout, t0, cont=None):
         first, rid, rs.label = cont
     rid0 = rid
     r0 = r                                  # what the test gets unless a re-ask answers (an empty final's: always)
+    prompt = FINAL_REASK_PROMPT if kb is None else SUBMIT_REASK_PROMPT.format(names=" or ".join(submit.NAMES[kb.module]))
     try:
         for i in range(1, state.FINAL_REASK + 1):
-            if _final_answered(r):
+            if answered(r):
                 break
             msgs = msgs + [{"role": "assistant", "content": _final_content(r) if _final_content(r).strip() else FINAL_REASK_EMPTY},
-                           {"role": "user", "content": FINAL_REASK_PROMPT}]
+                           {"role": "user", "content": prompt}]
             body = dict(body, messages=msgs)
             n = FINAL_REASK_N[m] = FINAL_REASK_N.get(m, 0) + 1
             if sig:
@@ -584,22 +700,26 @@ def _final_reask(r, body, timeout, t0, cont=None):
                 if rid != rid0 or not cont:
                     rs.reply(rid, r, t0, state.HOLD.get("req") or 0.0)
                 FINAL_REASK_DONE.add(first)     # from here chat()'s response call for the first request is dropped
-            rid = rs.request(n, i, msgs, None, body.get("max_tokens"))     # no counter restore: a re-ask keeps the bump
+            rid = rs.request(n, i, msgs, None if kb is None else body["tools"], body.get("max_tokens"))     # no counter restore: a re-ask keeps the bump
             t0 = time.time()
             r = _http_send("POST", "/v1/chat/completions", body, timeout)
+            if kb is not None:
+                _submit_merge(kb, r)
         if sig and rid != rid0:
             state.REC.response(rid, r, time.time() - t0)
     except Exception as e:                  # the re-ask failed: the miss stays without an answer, the test gets its first reply
         st[pre + "unrecovered"] += 1
         rs.failed(e)
-        return r0                           # (chat()'s response call for the first request stays dropped when it was recorded here)
+        return give(r0)                     # (chat()'s response call for the first request stays dropped when it was recorded here)
     except BaseException:                   # the user's stop: skip, force end, Ctrl+C
         st[pre + "unrecovered"] += 1
         FINAL_REASK_DONE.discard(first)     # chat() records no response after an error; nothing to drop
         raise
-    if not _final_answered(r):
+    if not answered(r):
         st[pre + "unrecovered"] += 1
-        return r0
+        return give(r0)
+    if kb is not None:
+        return _submit_hand(kb, r)
     return r0 if empty else r             # an empty final's answer is the recording's, for lenient.py: strict scores as before
 
 def load_settings(path=None):
@@ -744,7 +864,7 @@ def _cutoff_seen(r, body, live=True):
     scanplus: only the level ends, and each level (a request of <= 2 messages) starts with the counts and call ids forgotten.
     Never raises."""
     m = KEYS.module
-    if not CUTOFF_GUARD or state.TUNE_RUN or m not in CUTOFF_MODULES or not isinstance(body, dict) or not body.get("tools"):
+    if not CUTOFF_GUARD or state.TUNE_RUN or m not in CUTOFF_MODULES or not isinstance(body, dict) or not _loop_tools(body.get("tools")):
         return
     try:
         if m == "scanplus" and len(body.get("messages") or []) <= 2:     # a new level (run_scanplus): the guard starts afresh
@@ -858,11 +978,12 @@ def _continue(r, body, timeout, t0):
     CONTINUE_MAX times.  Never in gen, prefill or cap, in a module ended by the user, or in a tune trial (a fork's replayed
     reply never gets here).  A piece with tool calls, no content or a repetition loop is dropped and ends it; a failed
     continuation (any Exception) is a continue_error problem and keeps what was joined; a user's stop leaves here.
+    With submit on (_submit_kb) the text is no answer: never continued (a piece's submit calls would be dropped).
     Returns (reply, cont): cont is None, or (first id, last id, label) when a recording holds the pieces as their own
     requests/responses (labels '<label> continue <n>'); chat()'s response call for the first request is then dropped."""
     m = KEYS.module
     if (not state.CONTINUE or state.CONTINUE_MAX < 1 or state.TUNE_RUN or m in CONTINUE_SKIP or m in SIG["end"] or body.get("response_format")
-            or not _cont_wanted(r)):        # response_format (--force-json): a continuation would start a fresh JSON object
+            or _submit_kb() is not None or not _cont_wanted(r)):        # response_format (--force-json): a continuation would start a fresh JSON object
         return r, None
     rs = _RecStage(m, "continue", "continue", "continuation", "the reply so far is kept", "continue_error")
     sig = rs.sig
@@ -954,7 +1075,7 @@ def _empty_retry(r, body, timeout, t0):
     empty_retry_skipped event (#144).  Returns (reply, time its request was sent)."""
     m = KEYS.module
     if (state.EMPTY_RETRIES < 1 or m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict)
-            or not body.get("tools") or body.get("response_format") or not _empty_reply(r) or _refusal(r)):
+            or not _loop_tools(body.get("tools")) or body.get("response_format") or not _empty_reply(r) or _refusal(r)):
         return r, t0
     if _greedy(body):       # #157: a greedy retry of the same body gets the same reply, with or without reseed
         state.REC.ev("empty_retry_skipped", module=m, why="temperature 0")
@@ -1032,7 +1153,7 @@ def _ctx_full_retry(r, body, timeout, t0):
     counters restored, chat()'s response call redirected (EMPTY_REDIRECT); a failure is a ctx_full_retry_error problem
     and the empty reply is kept.  Returns (reply, time its request was sent, the body sent again or None)."""
     m = KEYS.module
-    if (m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict) or not body.get("tools")
+    if (m not in EMPTY_MODULES or state.TUNE_RUN or m in SIG["end"] or not isinstance(body, dict) or not _loop_tools(body.get("tools"))
             or body.get("response_format") or not _empty_reply(r) or _refusal(r) or not _ctx_full(r)):
         return r, t0, None
     msgs = _older_reasoning_off(body.get("messages") or [])
@@ -1387,10 +1508,11 @@ def _endtest_by_user(m):
 # why}: "turn_cap" when the test's own messages end with its forced-final text (_final_prompts: hard, scan, scanplus, at the
 # cap or after a scan/scanplus chat error), "end_test" when End test (or a run edit) made it.  Recording only.
 def _forced_why(messages, tools):
-    """'turn_cap' when a chat request is a module's own forced final (no tools, last message one of _final_prompts()), else None."""
+    """'turn_cap' when a chat request is a module's own forced final (no tools, or the submit tools alone; last message one of
+    _final_prompts()), else None."""
     try:
         last = messages[-1] if messages else None
-        if (not tools and isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str)
+        if (not _loop_tools(tools) and isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str)
                 and last["content"] in _final_prompts()):
             return "turn_cap"
     except Exception:
@@ -1452,7 +1574,8 @@ class _SigRecorder(recorder.Recorder):
         f = SIG["pending"] = _endtest_decide(messages, max_tokens)
         why = _forced_why(messages, tools) or ("end_test" if f is not None else None)     # (after the end_test event's label)
         if f is not None:
-            messages, tools, max_tokens = f["messages"], None, f["max_tokens"]
+            kb = _submit_kb()
+            messages, tools, max_tokens = f["messages"], None if kb is None else submit.schemas(kb.module), f["max_tokens"]
         _forced_label(self, why)
         rid = _rec_request(self._sig_inner, messages, tools, max_tokens)
         _forced_note(self, rid, why)
@@ -1651,10 +1774,17 @@ def _signals(body):
         return body, False
     b = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
     b.update(messages=list(body.get("messages") or []) + [{"role": "user", "content": f["text"]}], max_tokens=f["max_tokens"])
+    kb = _submit_kb()
+    if kb is not None:          # submit (#187): the forced final offers the submit tools alone
+        b.update(tools=submit.schemas(kb.module), tool_choice="auto")
     return b, True
 
 def _endtest_reply(r):
-    """A forced final's reply with any tool calls stripped (content kept), so the loop takes it as its final answer."""
+    """A forced final's reply with any tool calls stripped (content kept), so the loop takes it as its final answer.
+    With submit on its submit calls are merged first, and chat() records the reply as it came (_submit_forced)."""
+    kb = _submit_kb()
+    if kb is not None:
+        return _submit_forced(kb, r)
     try:
         ch = r["choices"][0]
         if ch["message"].get("tool_calls"):
@@ -2265,14 +2395,23 @@ def with_prefix(messages):
 def _profiled(inner):
     """Wrap chat() so that every module (including scan/scanplus/juiceshop, which are handed chat) sends the prefix and
     the recorder logs the messages actually sent.  A wrapper instead of an edit inside chat() on purpose: the module
-    fingerprints hash chat's source (inspect.getsource follows __wrapped__), so earlier results keep matching."""
+    fingerprints hash chat's source (inspect.getsource follows __wrapped__), so earlier results keep matching.
+    With submit on (_submit_kb) a module's forced final offers the submit tools, and the test gets _submit_reply's reply."""
     import functools
     @functools.wraps(inner)
     def chat(messages, max_tokens, tools=None, cache_prompt=False):
         sent = _cutoff_rewrite(messages)    # cutoff_guard (#141): a cut-off call's tool message explained; else messages itself
+        kb = _submit_kb()
+        if kb is not None:
+            SUBMIT_OUT["r"] = None
+            if _forced_why(messages, tools):
+                tools = submit.schemas(kb.module)
         if not state.SEND_REASONING:
-            return inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=cache_prompt)
+            resp = inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=cache_prompt)
+            return resp if kb is None else _submit_reply(kb, resp)
         resp = inner(with_prefix(_fit_reasoning(with_reasoning(sent), sent, max_tokens, tools)), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        if kb is not None:
+            resp = _submit_reply(kb, resp)
         remember_reasoning(messages, resp)
         return resp
     return chat
