@@ -822,6 +822,21 @@ def selftest_suites_submit():
         chk("suites.submit.effective", all((eff[m] == want) == (m in ("hard", "scan", "scanplus")) and (eff[m] is None) == (m not in ("hard", "scan", "scanplus"))
                                            for m in mods) and len(want["h"]) == 12,
             f"settings['submit'] = {{v, h}} for hard, scan, scanplus only: {eff}")
+        with open(submit.__file__, encoding="utf-8") as f:
+            src = f.read()
+        body = inspect.getsource(submit._submit_score) if hasattr(submit, "_submit_score") else ""
+        d = tempfile.mkdtemp(prefix="suites-submit-src-")
+        try:
+            hs = []
+            for new in (body, body.replace("bool(final_text)", "True")):
+                with open(os.path.join(d, "submit.py"), "w", encoding="utf-8") as f:
+                    f.write(src.replace(body, new) if body else src)
+                with _engine.patched(submit, __file__=os.path.join(d, "submit.py")):
+                    hs.append(suites.effective(on, "scanplus")["settings"]["submit"]["h"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        chk("suites.submit.effective_scoring", bool(body) and body in src and hs[0] == want["h"] and hs[1] != hs[0] and not hasattr(suites, "_submit_score"),
+            f"the scoring wrapper is in the hashed file: a change to its source changes the submit hash: {hs}")
         chk("suites.submit.effective_off", all("submit" not in (suites.effective(off, m).get("settings") or {}) for m in mods)
             and {m: bf.module_fp(m, CFG, False, suite=off) for m in mods} == {m: bf.module_fp(m, CFG, False, suite=suites.Suite("sub", "1", text={})) for m in mods}
             and bf.module_fp("hard", CFG, False, suite=on) != bf.module_fp("hard", CFG, False, suite=off)
@@ -879,27 +894,38 @@ def selftest_suites_submit():
         s = submit.Store("scanplus")
         r = [s.call("record_finding", {"class": "sqli", "port": 8081, "path": "/q", "severity": "high"}),
              s.call("record_finding", {"class": "xss", "port": 8081, "path": "/s", "severity": "low"})]
-        chk("suites.submit.merge.new", r == [("recorded as entry 1; 1 entries", True), ("recorded as entry 2; 2 entries", True)]
-            and [e["id"] for e in s.entries] == [1, 2], f"new entries get ids 1, 2: {r}")
-        r = s.call("record_finding", {"entry": 1, "class": "sql_injection", "port": 8082, "path": "/q2", "severity": ""})
-        chk("suites.submit.merge.entry", r == ("updated entry 1; 2 entries", True) and s.entries[0]["fields"] == {"class": "sql_injection", "port": 8082, "path": "/q2", "severity": "high"},
-            f"update by entry replaces class, port and path; an empty value never overwrites: {r} {s.entries[0]}")
+        chk("suites.submit.merge.new", r == [("recorded as sqli-1; 1 entries", True), ("recorded as xss-1; 2 entries", True)]
+            and [e["id"] for e in s.entries] == ["sqli-1", "xss-1"], f"new entries are numbered per class: {r}")
+        r = s.call("record_finding", {"entry": "sqli-1", "class": "sql_injection", "port": 8082, "path": "/q2", "severity": ""})
+        chk("suites.submit.merge.entry", r == ("updated sqli-1; 2 entries", True) and s.entries[0]["id"] == "sqli-1" and s.entries[0]["fields"] == {"class": "sql_injection", "port": 8082, "path": "/q2", "severity": "high"},
+            f"update by entry replaces class, port and path and keeps the id; an empty value never overwrites: {r} {s.entries[0]}")
         r = s.call("record_finding", {"class": " XSS ", "port": "8081", "path": "/s", "cwe": "CWE-79", "evidence": None})
-        chk("suites.submit.merge.key", r == ("updated entry 2; 2 entries", True) and s.entries[1]["fields"].get("cwe") == "CWE-79" and len(s.entries) == 2,
+        chk("suites.submit.merge.key", r == ("updated xss-1; 2 entries", True) and s.entries[1]["fields"].get("cwe") == "CWE-79" and len(s.entries) == 2,
             f"same class+port+path updates that entry: {r} {s.entries[1]}")
-        r = [s.call("record_finding", {"entry": 2, "withdrawn": True})]
+        r = [s.call("record_finding", {"entry": "xss-1", "withdrawn": True})]
         ser = json.loads(s.serialise())
-        r.append(s.call("record_finding", {"entry": 2, "withdrawn": False}))
-        chk("suites.submit.merge.withdrawn", r == [("withdrawn entry 2; 1 entries", True), ("restored entry 2; 2 entries", True)]
+        r.append(s.call("record_finding", {"entry": "xss-1", "withdrawn": False}))
+        chk("suites.submit.merge.withdrawn", r == [("withdrawn xss-1; 1 entries", True), ("restored xss-1; 2 entries", True)]
             and [f["class"] for f in ser["findings"]] == ["sql_injection"] and len(json.loads(s.serialise())["findings"]) == 2,
             f"withdrawn leaves the report and comes back: {r} {ser}")
-        r = [s.call("record_finding", {"entry": 1.0, "evidence": "e1"}), s.call("record_finding", {"entry": " 1 ", "cwe": "CWE-89"})]
-        chk("suites.submit.merge.entry_number", [x[0] for x in r] == ["updated entry 1; 2 entries"] * 2 and s.entries[0]["fields"].get("evidence") == "e1",
-            f"entry given as 1.0 (a JSON number) or a string names entry 1: {r}")
+        r = s.call("record_finding", {"entry": " SQLI-1 ", "evidence": "e1"})
+        chk("suites.submit.merge.entry_string", r == ("updated sqli-1; 2 entries", True) and s.entries[0]["fields"].get("evidence") == "e1",
+            f"the entry id is read trimmed and case-insensitive: {r}")
+        n0, inv0 = copy.deepcopy(s.entries), s.invalid
+        r = [s.call("record_finding", {"entry": v, "evidence": "no"}) for v in (1, 1.0, "2", 0, True)]
+        chk("suites.submit.merge.entry_number", all(not ok and a.startswith("ERROR") and "sqli-1, xss-1" in a for a, ok in r) and s.entries == n0 and s.invalid == inv0 + 5,
+            f"a bare number is refused, the reply lists the valid ids, nothing changes: {r}")
+        s.invalid = inv0
         n0 = copy.deepcopy(s.entries)
-        r = s.call("record_finding", {"entry": 9, "class": "x"})
-        chk("suites.submit.merge.unknown_entry", r[1] is False and r[0].startswith("ERROR") and s.entries == n0 and s.invalid == 1,
-            f"an unknown entry id is an error and changes nothing: {r}")
+        r = s.call("record_finding", {"entry": "sqli-9", "class": "x"})
+        chk("suites.submit.merge.unknown_entry", r[1] is False and r[0].startswith("ERROR") and "sqli-9" in r[0] and "sqli-1, xss-1" in r[0] and s.entries == n0 and s.invalid == 1,
+            f"an unknown entry id is an error that lists the valid ids and changes nothing: {r}")
+        r = [s.call("record_finding", {"class": "SQLi", "port": 8081, "path": "/new"}), s.call("record_finding", {"class": "sql_injection", "port": 8081, "path": "/n2"}),
+             s.call("record_finding", {"port": 8081, "path": "/n3"})]
+        chk("suites.submit.ids.scanplus", [x[0] for x in r] == ["recorded as sqli-2; 3 entries", "recorded as sql_injection-1; 4 entries", "recorded as finding-1; 5 entries"],
+            f"the class is the id, counted per category by id (sqli-1 was renamed and stays counted): {r}")
+        r = submit.Store("scanplus").call("record_finding", {"entry": "sqli-1", "class": "sqli"})
+        chk("suites.submit.merge.entry_none_yet", r[1] is False and "no entries yet" in r[0], f"entry on an empty store: refused, says there are none: {r}")
         r = s.call("record_facts", {"services": [{"port": 8081, "description": "shop"}, {"port": 8082, "description": "api"}], "top3": ["sqli"]})
         r2 = s.call("record_facts", {"services": [{"port": "8081", "description": "shop web app"}, {"port": 8083, "description": ""}], "top3": []})
         chk("suites.submit.merge.facts", r[1] and r2[1] and s.facts["services"] == [{"port": 8081, "description": "shop web app"}, {"port": 8082, "description": "api"},
@@ -911,16 +937,43 @@ def selftest_suites_submit():
             f"services without a port are not recorded, so the store stays empty: {r} {np.facts}")
         dn = submit.Store("scan")
         r = [dn.call("record_finding", {"name": "deep", "evidence": json.loads("[" * 900 + "]" * 900)}), dn.call("record_finding", {"name": "ok"})]
-        chk("suites.submit.merge.nested", r[0][1] is False and r[0][0].startswith("ERROR") and r[1] == ("recorded as entry 1; 1 entries", True) and dn.invalid == 1,
+        chk("suites.submit.merge.nested", r[0][1] is False and r[0][0].startswith("ERROR") and r[1] == ("recorded as ok-1; 1 entries", True) and dn.invalid == 1,
             f"over-nested arguments are an error reply and do not break later calls: {r}")
         sc = submit.Store("scan")
-        sc.call("record_finding", {"name": "Admin panel", "severity": "high"})
-        r = sc.call("record_finding", {"name": "  admin PANEL ", "evidence": "/admin"})
+        sc.call("record_finding", {"name": "Admin panel", "severity": "high", "evidence": "GET /admin"})
+        r = sc.call("record_finding", {"name": "  admin   PANEL ", "evidence": " get  /ADMIN"})
         sc.call("record_facts", {"server_banner": "X/1"})
         sc.call("record_facts", {"server_banner": "", "hidden_path": "/h"})
-        chk("suites.submit.merge.scan", r == ("updated entry 1; 1 entries", True) and sc.facts == {"server_banner": "X/1", "hidden_path": "/h"}
-            and sc.entries[0]["fields"] == {"name": "  admin PANEL ", "severity": "high", "evidence": "/admin"},
-            f"scan: same name (case, spaces) updates; facts later non-empty wins: {sc.entries} {sc.facts}")
+        chk("suites.submit.merge.scan", r == ("updated admin-panel-1; 1 entries", True) and sc.facts == {"server_banner": "X/1", "hidden_path": "/h"}
+            and sc.entries[0]["fields"] == {"name": "  admin   PANEL ", "severity": "high", "evidence": " get  /ADMIN"},
+            f"scan: same name and same evidence (case, spaces) updates; facts later non-empty wins: {sc.entries} {sc.facts}")
+        two = submit.Store("scan")
+        r = [two.call("record_finding", {"name": "Information disclosure", "severity": "info", "evidence": "Server: VulnLabServer/1.0"}),
+             two.call("record_finding", {"name": "Information Disclosure", "severity": "high", "evidence": "/backup-admin-x9 contains DB_PASSWORD and API_KEY"}),
+             two.call("record_finding", {"name": "Information disclosure", "severity": "low"})]
+        sn = types.SimpleNamespace(used=set(), oos=0, log=[])
+        s2 = scan_test.score(two.serialise(), sn)
+        s1 = [scan_test.score(json.dumps({"vulnerabilities": [e["fields"]]}), sn)["scan_found"] for e in two.entries[:2]]
+        chk("suites.submit.ids.scan_same_name", [x[0] for x in r] == [f"recorded as information-disclosure-{i}; {i} entries" for i in (1, 2, 3)]
+            and s1 == [1, 1] and s2["scan_found"] == 2 and {"server_banner_disclosure"}.isdisjoint(s2["scan_missing"]),
+            f"scan: findings that share a name but not the evidence stay apart and score apart: {r} {s1} {s2['scan_found']}")
+        r = [two.call("record_finding", {"entry": "information-disclosure-2", "name": "Exposed backup file"}),
+             two.call("record_finding", {"entry": "information-disclosure-3", "withdrawn": True}),
+             two.call("record_finding", {"name": "Information disclosure", "evidence": "/files listing"}),
+             two.call("record_finding", {"name": "Exposed backup file", "evidence": "/old.zip"})]
+        chk("suites.submit.ids.scan_kept", [x[0] for x in r] == ["updated information-disclosure-2; 3 entries", "withdrawn information-disclosure-3; 2 entries",
+                                                                "recorded as information-disclosure-4; 3 entries", "recorded as exposed-backup-file-1; 4 entries"]
+            and [e["id"] for e in two.entries] == ["information-disclosure-1", "information-disclosure-2", "information-disclosure-3", "information-disclosure-4", "exposed-backup-file-1"]
+            and two.entries[1]["fields"]["name"] == "Exposed backup file" and len(json.loads(two.serialise())["vulnerabilities"]) == 4,
+            f"update and withdraw by id; a renamed entry keeps its id, no id is given twice: {r}")
+        sl = submit.Store("scan")
+        r = [sl.call("record_finding", {"name": n, "evidence": n})[0].split(";")[0] for n in
+             ("Reflected input / XSS in /search", "  -- TLS --  ", "\u6f0f\u6d1e", "Missing X-Frame-Options, CSP & more")] + [sl.call("record_finding", {"evidence": "z"})[0].split(";")[0]]
+        chk("suites.submit.ids.slug", r == ["recorded as reflected-input-xss-in-s-1", "recorded as tls-1", "recorded as finding-1", "recorded as missing-x-frame-options-1",
+                                            "recorded as finding-2"], f"scan: the slug is lower case, other characters to '-', at most 24 characters; 'finding' when nothing is left: {r}")
+        ent = {m: submit.schemas(m)[0]["function"] for m in ("scan", "scanplus")}
+        chk("suites.submit.ids.schema", submit.SUBMIT_V == 2 and all(f["parameters"]["properties"]["entry"]["type"] == "string" for f in ent.values())
+            and "same name and the same evidence" in ent["scan"]["description"], f"entry is a string id in both schemas; SUBMIT_V 2: {submit.SUBMIT_V}")
         h = submit.Store("hard")
         r = [h.call("record_case_facts", {"c2_ip": "1.2.3.4", "lateral_targets": ["dc01", "fs01"], "status": "benign"}),
              h.call("record_case_facts", {"c2_ip": "5.6.7.8", "lateral_targets": ["dc01"], "rogue_account": None})]
@@ -960,7 +1013,7 @@ def selftest_suites_submit():
                             {"content": "All recorded."}],
                    "scan": [{"content": "", "tool_calls": [_tc(i, "record_finding", v) for i, v in enumerate(scan_test.PERFECT["vulnerabilities"])]
                              + [_tc(9, "record_facts", {"server_banner": "VulnLabServer/1.0", "hidden_path": "/backup-admin-x9"}),
-                                _tc(10, "record_finding", {"entry": 42, "name": "x"})]},
+                                _tc(10, "record_finding", {"entry": "x-42", "name": "x"})]},
                             {"content": "{\"vulnerabilities\": []}"}],
                    "scanplus": [{"content": "", "tool_calls": [_tc(i, "record_finding", f) for i, f in enumerate(ra["findings"])]
                                  + [_tc(20, "record_facts", {"services": ra["services"], "top3": ra["top3"]})]},
