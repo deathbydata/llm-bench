@@ -6,8 +6,14 @@ qsets/<set>.jsonl and qsets/<set>.meta.json from a download.  A set without its 
 
 One chat request a question: no tools, no system message, MAX_TOKENS for the reply (the request layer adds the thinking
 budget).  The reply must end with a line "ANSWER: ...".  Scorers (score_item): mcq_single and mcq_multi (the exact letters),
-exact (a normalised string) and bool.  The headline <set>_score is the percentage of questions right; for a bool set it is the
-true-positive rate minus the false-positive rate, in points, as the OWASP Benchmark scores (0 when that is below 0).
+exact (a normalised string) and bool.
+
+Reading a choice: the last ANSWER line and the non-blank lines directly after it, without the options' own texts; the answer is
+every option letter that stands alone in what is left (either case; in brackets or followed by . ) : or -), or the letters of a
+text that is only letters and separators ("ac").  A letter that is no option makes the answer unreadable.
+
+The headline <set>_score is the percentage of questions right; for a bool set it is the true-positive rate minus the
+false-positive rate, in points, as the OWASP Benchmark scores (0 when that is below 0).
 
 This whole file is hashed into the fingerprint of all six tests.  It imports nothing of the engine and records nothing:
 engine/runner.py run_qset hands it the chat function and writes the labels and score events."""
@@ -109,30 +115,77 @@ _HEX = re.compile(r"[0-9a-fA-F]{8,}")
 _WRAP = " \t\r\n*_`\"'"
 
 
-def answer_text(reply):
-    """The value of the reply's last answer line (the next non-empty line when nothing follows the colon), or None."""
+def answer_at(reply):
+    """Where the reply's last answer line is: (its text, start of the value, end of the value's line), None without one or
+    with nothing after it.  When nothing follows the colon the value is the next non-empty line."""
     text = (reply or "").replace("\r\n", "\n")
     hits = list(_ANSWER.finditer(text))
     if not hits:
         return None
-    v = hits[-1].group(1).strip()
-    if not v.strip(_WRAP):
-        v = next((x.strip() for x in text[hits[-1].end():].split("\n") if x.strip(_WRAP)), "")
+    a, b = hits[-1].span(1)
+    while not text[a:b].strip(_WRAP):
+        if b >= len(text):
+            return None
+        a = b + 1
+        b = text.find("\n", a) if "\n" in text[a:] else len(text)
+    return text, a, b
+
+
+def answer_text(reply):
+    """The value on the reply's last answer line (answer_at; a \\boxed{} wrapper removed), or None."""
+    at = answer_at(reply)
+    if at is None:
+        return None
+    v = at[0][at[1]:at[2]].strip()
     m = re.fullmatch(r"\$*\\boxed\{(.*)\}\$*\.?", v)
     return (m.group(1) if m else v).strip() or None
 
 
-def read_letters(v, options):
-    """The set of option letters an answer names ("B", "A, C", "(A) and (C)", "ACD", "B. its text"), or None."""
+def answer_block(reply):
+    """The value of the last answer line with the non-blank lines directly after it (a choice may name one option a line), or None."""
+    at = answer_at(reply)
+    return re.split(r"\n[ \t]*(?:\n|\Z)", at[0][at[1]:], maxsplit=1)[0] if at else None
+
+
+_SEP = r"\s,;/&+|"
+# an option letter standing alone: a whole token, in brackets or not, with . ) : or - after it or not; a capital also with one of
+# these and a word joined to it ("C:blue"), so that an option named that way is not missed
+_LETTER = re.compile(rf"(?:^|(?<=[{_SEP}(\[{{]))(?:([A-Za-z])(?=$|[{_SEP})\]}}(\[{{]|[.:=!?\-\u2013\u2014]+(?:$|[{_SEP})\]}}(\[{{]))|([A-Z])(?=[.:=\-\u2013\u2014][^\W_]{{2}}))")
+
+
+def without_options(v, options):
+    """v without the options' own texts (any case, whole words, white space as it comes), then without markdown and quotes.
+    A text made of option letters only ("C", "A and B") is removed only where its own letter stands before it: alone it is an answer."""
     valid = {o.strip()[:1].upper() for o in options}
-    toks = re.sub(r"(?i)\band\b|\boptions?\b|[,;/&+]", " ", re.sub(r"[\[\](){}\"'`*_]", " ", v)).split()
-    toks = [t.rstrip(".:") for t in toks if t.rstrip(".:")]
-    if toks and all(len(t) == 1 for t in toks):
-        got = {t.upper() for t in toks}
-    elif len(toks) == 1 and toks[0].isupper() and len(set(toks[0])) == len(toks[0]) and set(toks[0]) <= valid:
-        got = set(toks[0])
-    else:       # letters followed by their option's text
-        got = set(re.findall(r"(?:^|[,;]\s*|\band\s+)\(?([A-Z])[.)](?=\s)", v.strip(_WRAP))) or set(re.findall(r"^([A-Z])\s*[:\-\u2013]\s", v.strip(_WRAP)))
+    texts = [(o.strip()[:1], re.sub(r"^\s*\w\s*[.):]?\s*", "", o).strip()) for o in options]
+    for letter, t in sorted(texts, key=lambda x: -len(x[1])):
+        t = t.rstrip(".").strip()
+        if not t:
+            continue
+        pat = r"\s+".join(map(re.escape, t.split()))
+        pat = (r"(?<!\w)" if re.match(r"\w", t) else "") + pat + (r"(?!\w)" if re.search(r"\w\Z", t) else "")
+        if only_letters(t, valid):
+            v = re.sub(rf"(?i)(?<!\w)({letter}[)\]*_]*\s*[.:\-\u2013]?[*_]*\s*[(\"']?){pat}", r"\1", v)
+        else:
+            v = re.sub("(?i)" + pat, " ", v)
+    v = re.sub(r"\\boxed\b|(?<=[A-Za-z]{2})\(\w+\)", " ", v)         # "option(s)" holds no letter of its own
+    return re.sub(r"(?<!\w)[\"'`*_$]+|[\"'`*_$]+(?!\w)", " ", v)
+
+
+def only_letters(v, valid):
+    """The letters of a text that is only option letters and separators ("ac", "A,C", "A and C", "AC, D"), or None."""
+    toks = re.sub(rf"(?i)\band\b|[{_SEP}()\[\]{{}}.:\-\u2013]", " ", v).split()
+    ok = toks and all(set(t.upper()) <= valid and len(set(t.upper())) == len(t) and (len(t) == 1 or t.isupper() or len(toks) == 1) for t in toks)
+    return set("".join(toks).upper()) if ok else None
+
+
+def read_letters(v, options):
+    """The set of option letters an answer (answer_block) names, or None: every letter standing alone once the options' own
+    texts are taken out, so an answer that names a second option in any form is never read in part.  A letter that is no
+    option makes the answer unreadable."""
+    valid = {o.strip()[:1].upper() for o in options}
+    v = without_options(v, options)
+    got = only_letters(v, valid) or {m.group().upper() for m in _LETTER.finditer(v)}
     return got if got and got <= valid else None
 
 
@@ -162,7 +215,7 @@ def score_item(q, reply):
     given = None
     if v is not None:
         if kind in ("mcq_single", "mcq_multi"):
-            got = read_letters(v, q["options"])
+            got = read_letters(answer_block(reply), q["options"])
             given = sorted(got) if got else None
         elif kind == "bool":
             given = read_bool(v)

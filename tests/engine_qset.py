@@ -63,6 +63,22 @@ def selftest_qset_scoring():
     for v, want in (("true", True), ("False.", False), ("**TRUE**", True), ("no", False), ("true or false", None), ("maybe", None)):
         chk("qset.read_bool", Q.read_bool(v) is want, f"{v!r}: {Q.read_bool(v)}")
     s = lambda q, line: Q.score_item(q, "ANSWER: " + line)
+    # each case its own check: (the ANSWER text, the key, right?, the letters read)
+    for i, (line, key, ok, read) in enumerate((
+            ("A. red, C", "A", False, "AC"), ("A: red, C: blue", "A", False, "AC"), ("A - red, C - blue", "A", False, "AC"), ("A\nC", "A", False, "AC"),
+            ("A, B. green", "B", False, "AB"), ("B (green)", "B", True, "B"), ("B green", "B", True, "B"), ("ac", "AC", True, "AC"),
+            ("A (red), C (blue)", "AC", True, "AC"), ("A, C", "AC", True, "AC"), ("AC", "AC", True, "AC"), ("(A) and (C)", "AC", True, "AC"), ("A", "AC", False, "A"),
+            # beyond the list: names in full over two lines, a letter that is no option, a cluster beside a letter, markdown, a drive or an abbreviation is no letter
+            ("A. red\nC. blue\n\nB is wrong", "AC", True, "AC"), ("B, E", "B", False, None), ("AC, D", "D", False, "ACD"), ("**B. GREEN**", "B", True, "B"),
+            ("B, e.g. C:\\x", "B", True, "B"), ("B, the option(s) that fit", "B", True, "B"), ("green", "B", False, None),
+            ("A. red, C:cerise", "A", False, "AC"), ("A=red, C=blue", "AC", True, "AC")), 1):
+        for kind in ("mcq_multi", "mcq_single"):
+            r = s(_q("r", kind, list(key) if kind == "mcq_multi" else key), line)
+            chk(f"qset.letters.{i}.{kind}", len(key) > 1 and kind == "mcq_single" or r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
+    chk("qset.letters.jaccard", s(_q("r", "mcq_multi", ["A", "C"]), "A")["jaccard"] == 0.5, "one of two letters")
+    own = ["A. eval", "B. C", "C. both A and B", "D. A and B"]     # options whose text holds option letters
+    for v, want in (("B. C", "B"), ("C. both A and B", "C"), ("D. A and B", "D"), ("A and B", "AB"), ("C", "C")):
+        chk(f"qset.letters.own.{v}", Q.read_letters(v, own) == set(want), Q.read_letters(v, own))
     single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
     chk("qset.single", s(single, "B")["ok"] and not s(single, "A")["ok"] and not s(single, "A, B")["ok"] and s(single, "A, B")["parsed"] and "jaccard" not in s(single, "B"), "exact letter")
     chk("qset.multi", s(multi, "C, A")["ok"] and s(multi, "A, C")["jaccard"] == 1 and not s(multi, "A")["ok"] and s(multi, "A")["jaccard"] == 0.5
