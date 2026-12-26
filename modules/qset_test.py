@@ -13,6 +13,8 @@ every option letter that stands alone in what is left (either case; in brackets 
 text that is only letters and separators ("ac").  A letter that is no option makes the answer unreadable.
 Reading a bool: the first word of the answer, true or false in any case; anything else ("not true", "yes") is unreadable.
 Comparing an exact value: normal(); an expected value of 8 or more hex digits is compared without case and without 0x.
+A reply cut at the token cap is not continued (engine/request.py CONTINUE_SKIP): its answer counts only when a line break or
+more text follows it (complete()); otherwise it is unreadable and counted in <set>_cut.
 
 The headline <set>_score is the percentage of questions right; for a bool set it is the true-positive rate minus the
 false-positive rate, in points, as the OWASP Benchmark scores (0 when that is below 0).
@@ -215,9 +217,34 @@ def normal(v, expected):
     return v
 
 
-def score_item(q, reply):
-    """{given, parsed, ok, jaccard (mcq_multi only)} of one reply.  An answer that cannot be read is wrong."""
-    kind, v = q["scorer"], answer_text(reply)
+def complete(q, reply):
+    """For a reply cut at the token cap: True when its answer had ended before the cut, that is, a line break or more text
+    follows it.  A choice that ends in a separator or inside an option's text could have named more options."""
+    at = answer_at(reply)
+    if at is None:
+        return False
+    text, a, b = at
+    if q["scorer"] == "bool":
+        m = _BOOL.match(text[a:b])
+        return bool(m) and a + m.end() < len(text)
+    if q["scorer"] == "exact":
+        return b < len(text)
+    block = answer_block(reply)
+    if text[a + len(block):].strip():        # a blank line and more text
+        return True
+    v = without_options(block, q["options"])
+    ends = [m.end() for m in _LETTER.finditer(v)]
+    tail = v[ends[-1]:] if ends and only_letters(v, {o.strip()[:1].upper() for o in q["options"]}) is None else ""
+    if [w for w in re.findall(r"\w+", tail.lower()) if w not in ("and", "or")]:
+        part = " ".join(tail.split()).strip(" .:)(-").lower()
+        return not any(re.sub(r"^\s*\w\s*[.):]?\s*", "", " ".join(o.split())).lower().startswith(part) for o in q["options"])
+    return a + len(block) < len(text) and not re.search(r"(?i)(?:[,;/&+|]|\band|\bor)\s*\Z", v)
+
+
+def score_item(q, reply, cut=False):
+    """{given, parsed, ok, jaccard (mcq_multi only), cut} of one reply.  An answer that cannot be read is wrong.  cut: the reply
+    ended at the token cap (finish_reason "length"); unless its answer is complete() it is unreadable and "cut" is set."""
+    kind, v = q["scorer"], answer_text(reply) if not cut or complete(q, reply) else None
     given = None
     if v is not None:
         if kind in ("mcq_single", "mcq_multi"):
@@ -228,6 +255,8 @@ def score_item(q, reply):
         else:
             given = v
     out = {"given": given, "parsed": given is not None, "ok": False}
+    if cut and given is None:
+        out["cut"] = True
     if kind in ("mcq_single", "mcq_multi"):
         want = set(q["answer"])
         out["ok"] = given is not None and set(given) == want
@@ -249,7 +278,7 @@ def aggregate(name, items, full=False):
     asked = [i for i in items if i["state"] == "asked"]
     count = lambda st: sum(i["state"] == st for i in items)
     n, right = len(asked), sum(i["ok"] for i in asked)
-    r = {"n": n, "correct": right, "unparsed": sum(not i["parsed"] for i in asked), "too_long": count("too_long"),
+    r = {"n": n, "correct": right, "unparsed": sum(not i["parsed"] for i in asked), "cut": sum(bool(i.get("cut")) for i in asked), "too_long": count("too_long"),
          "errors": count("error"), "full": bool(full), "scoring_v": SCORING_V}
     topics = {}
     for i in asked:
@@ -307,9 +336,10 @@ def run(name, ctx, chat, msg_of, count_tokens, full=False, before=None, after=No
             if before:
                 before(q)
             try:
-                reply = msg_of(chat(msgs, MAX_TOKENS)).get("content") or ""
+                r = chat(msgs, MAX_TOKENS)
+                reply = msg_of(r).get("content") or ""
                 run_errors = 0
-                it.update(score_item(q, reply), reply=reply)
+                it.update(score_item(q, reply, cut=r["choices"][0].get("finish_reason") == "length"), reply=reply)
             except Exception as e:
                 if _ctx_error(e):       # the estimate said it fits, the server did not
                     it["state"] = "too_long"
@@ -323,6 +353,6 @@ def run(name, ctx, chat, msg_of, count_tokens, full=False, before=None, after=No
     return row, items
 
 
-HIST_KEYS = ("score", "n", "correct", "unparsed", "too_long", "errors", "s", "full", "partial", "partial_error")
+HIST_KEYS = ("score", "n", "correct", "unparsed", "cut", "too_long", "errors", "s", "full", "partial", "partial_error")
 HIST_FIELDS = ([f"{m}_{k}" for m in SETS for k in HIST_KEYS] + ["socmal_jaccard", "soctir_jaccard"]
                + [f"owaspj_{k}" for k in ("acc", "tpr", "fpr")])

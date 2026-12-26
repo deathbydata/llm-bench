@@ -45,6 +45,7 @@ Row fields:
 | `<set>_score` | the headline score; absent when nothing was asked, and for owaspj unless both true and false cases were asked |
 | `<set>_n`, `<set>_correct` | questions asked and answered right |
 | `<set>_unparsed` | asked questions with no readable answer |
+| `<set>_cut` | those of them whose reply was cut at the token limit before a complete answer |
 | `<set>_too_long` | questions not sent because they do not fit the context |
 | `<set>_errors` | failed requests; they are not in `_n` |
 | `<set>_s` | seconds |

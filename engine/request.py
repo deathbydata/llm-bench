@@ -76,7 +76,7 @@ FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; ch
 CONTINUE_MAX_LIMIT = 12
 CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
-CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
+CONTINUE_SKIP = ("gen", "prefill", "cap") + tuple(qset_test.SETS)    # modules whose replies are never continued (speed tests; cap counts its own prompts; a question set scores a cut reply itself)
 EMPTY_RETRIES_LIMIT = 5
 SEED_WRAP = 2 ** 32 - 1     # empty_retry_reseed: seed + i stays in 0..2^32-2 (llama.cpp's seeds; 2^32-1 and -1 mean random)
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
@@ -995,7 +995,7 @@ def _continue(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _final_reask: with CONTINUE on, a reply cut at
     max_tokens (_cont_wanted) is continued: the same body is sent with r's content as an assistant message plus
     CONTINUE_PROMPT, and the new piece's content is appended; repeated while a piece ends at max_tokens again, up to
-    CONTINUE_MAX times.  Never in gen, prefill or cap, in a module ended by the user, or in a tune trial (a fork's replayed
+    CONTINUE_MAX times.  Never in gen, prefill, cap or a question set (CONTINUE_SKIP), in a module ended by the user, or in a tune trial (a fork's replayed
     reply never gets here).  A piece with tool calls, no content or a repetition loop is dropped and ends it; a failed
     continuation (any Exception) is a continue_error problem and keeps what was joined; a user's stop leaves here.
     With submit on (_submit_kb) the text is no answer: never continued (a piece's submit calls would be dropped).

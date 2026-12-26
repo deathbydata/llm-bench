@@ -31,7 +31,7 @@ QSETS = ("socmal", "soctir", "dfirmcq", "dfirctf", "owaspj", "seven")     # the 
 FIELDS = {"hard": ("score", "turns", "max_turns", "forced_final", "finished", "s"),
           "scan": ("found", "total", "false_pos", "turns", "forced_final", "s"),
           "scanplus": ("found", "verified", "total", "false_pos", "turns", "s"),
-          **{m: ("score", "correct", "n", "unparsed", "too_long", "partial", "s") for m in QSETS}}
+          **{m: ("score", "correct", "n", "unparsed", "cut", "too_long", "partial", "s") for m in QSETS}}
 LENIENT = {"hard": ("score",), "scan": ("found",), "scanplus": ("found", "verified")}  # read from <module>_<field>_lenient
 
 

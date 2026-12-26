@@ -77,10 +77,20 @@ def selftest_qset_scoring():
             r = s(_q("r", kind, list(key) if kind == "mcq_multi" else key), line)
             chk(f"qset.letters.{i}.{kind}", len(key) > 1 and kind == "mcq_single" or r["ok"] is ok and (r["given"] and "".join(r["given"])) == read, f"{line!r} against {key}: {r}")
     chk("qset.letters.jaccard", s(_q("r", "mcq_multi", ["A", "C"]), "A")["jaccard"] == 0.5, "one of two letters")
+    single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
+    # a reply cut at the token cap: read only when something follows the complete answer
+    boolq, exq = _q("b", "bool", True), _q("e", "exact", "44")
+    for q, text, given in ((multi, "ANSWER: A,", None), (multi, "ANSWER: A", None), (multi, "ANSWER: A, C", None), (multi, "ANSWER: A,\n", None), (multi, "ANSWER: A and", None),
+                           (multi, "ANSWER: A. red", None), (multi, "ANSWER: A. re", None), (multi, "ANSWER: A\nC", None), (multi, "ANSWER: A, C\n", ["A", "C"]),
+                           (multi, "ANSWER: A, C\n\nThis is", ["A", "C"]), (multi, "ANSWER: A, C since both", ["A", "C"]), (single, "ANSWER: B. green\n", ["B"]), (multi, "I think that", None), (multi, "", None),
+                           (boolq, "ANSWER: true", None), (boolq, "ANSWER: tru", None), (boolq, "ANSWER: true\n", True), (boolq, "ANSWER: true, there is", True),
+                           (exq, "ANSWER: 44", None), (exq, "ANSWER: 44\n", "44"), (exq, "ANSWER:\n44", None)):
+        r = Q.score_item(q, text, cut=True)
+        chk(f"qset.cut.{q['scorer']}.{text!r}", r["given"] == given and r["parsed"] is (given is not None) and r.get("cut", False) is (given is None), r)
+    chk("qset.cut.stop", "cut" not in Q.score_item(multi, "ANSWER: A,") and "cut" not in Q.score_item(multi, "none"), "a reply that ended by itself is never counted as cut")
     own = ["A. eval", "B. C", "C. both A and B", "D. A and B"]     # options whose text holds option letters
     for v, want in (("B. C", "B"), ("C. both A and B", "C"), ("D. A and B", "D"), ("A and B", "AB"), ("C", "C")):
         chk(f"qset.letters.own.{v}", Q.read_letters(v, own) == set(want), Q.read_letters(v, own))
-    single, multi = _q("s", "mcq_single", "B"), _q("m", "mcq_multi", ["A", "C"])
     chk("qset.single", s(single, "B")["ok"] and not s(single, "A")["ok"] and not s(single, "A, B")["ok"] and s(single, "A, B")["parsed"] and "jaccard" not in s(single, "B"), "exact letter")
     chk("qset.multi", s(multi, "C, A")["ok"] and s(multi, "A, C")["jaccard"] == 1 and not s(multi, "A")["ok"] and s(multi, "A")["jaccard"] == 0.5
         and s(multi, "A, B, C")["jaccard"] == 0.6667 and Q.score_item(multi, "no line")["jaccard"] == 0, "exact set, overlap beside it")
@@ -105,7 +115,7 @@ def selftest_qset_scoring():
 def _lab():
     """Temp set and results folders and a stub llama-server: box["reply"](n, body) gives the text of chat request n."""
     d = tempfile.mkdtemp(prefix="qset-selftest-")
-    box = {"sent": [], "reply": lambda n, body: "ANSWER: B", "tok": 0, "status": {}}
+    box = {"sent": [], "reply": lambda n, body: "ANSWER: B", "tok": 0, "status": {}, "cut": ()}      # cut: the requests whose reply ends at the token cap
 
     class H(http.server.BaseHTTPRequestHandler):
         def _out(self, obj, code=200):
@@ -127,7 +137,7 @@ def _lab():
             n = len(box["sent"])
             if n in box["status"]:
                 return self._out({"error": {"message": box["status"][n][1]}}, box["status"][n][0])
-            self._out({"choices": [{"message": {"role": "assistant", "content": box["reply"](n, body)}, "finish_reason": "stop"}],
+            self._out({"choices": [{"message": {"role": "assistant", "content": box["reply"](n, body)}, "finish_reason": "length" if n in box["cut"] else "stop"}],
                        "usage": {"prompt_tokens": 9, "completion_tokens": 5}, "timings": {"prompt_n": 9, "predicted_n": 5, "predicted_per_second": 10.0, "prompt_per_second": 10.0}})
 
         def log_message(self, *a):
@@ -210,6 +220,16 @@ def selftest_qset_run():
         go("20260101-000003", ["socmal"])
         state.FORCE_JSON = False
         chk("qset.run.force_json", all("response_format" not in b for b in box["sent"]), "--force-json does not touch the answer line")
+
+        # a reply cut at the token cap is not continued (continuation is on by default) and counted unless its answer is complete
+        with _engine.patched(state, CONTINUE=True, CONTINUE_MAX=6):
+            cuts = {1: "Reasons.\nANSWER: A, B\n\nBecause", 2: "ANSWER: B,", 3: "ANSWER: D"}
+            box["reply"], box["cut"] = (lambda n, body: cuts.get(n, "more")), (1, 2)
+            row = go("20260101-000010", ["socmal"])
+        box["reply"], box["cut"] = (lambda n, body: ans.get(n, "ANSWER: A")), ()
+        g = lambda k: row.get("socmal_" + k)
+        chk("qset.cut.run", len(box["sent"]) == 3 and not row.get("continuations") and not any(len(b["messages"]) > 1 for b in box["sent"]), (len(box["sent"]), row.get("continuations")))
+        chk("qset.cut.row", (g("n"), g("correct"), g("unparsed"), g("cut"), g("score")) == (3, 2, 1, 1, 66.7) and "socmal_cut" in bf.HIST_COLS, row)
 
         # a failed request: left out of the score, partial, the module's status is an error; the server's context error is too long
         box["status"] = {1: (400, "bad request"), 2: (400, "the request exceeds the available context size")}

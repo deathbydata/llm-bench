@@ -318,6 +318,7 @@ _K = [
 for _m, _l in QSET_LABELS.items():
     _K += [(f"{_m}_score", f"{_l}: score", _m, "%", "higher", 100, "quality"), (f"{_m}_n", f"{_l}: questions scored", _m, "", "neutral", None, None),
            (f"{_m}_correct", f"{_l}: right", _m, "", "higher", None, None), (f"{_m}_unparsed", f"{_l}: no readable answer", _m, "", "lower", None, None),
+           (f"{_m}_cut", f"{_l}: cut before a complete answer", _m, "", "lower", None, None),
            (f"{_m}_too_long", f"{_l}: too long for the context", _m, "", "lower", None, None), (f"{_m}_errors", f"{_l}: failed requests", _m, "", "lower", None, None),
            (f"{_m}_s", f"{_l}: time", _m, "s", "lower", None, None)]
     if _m in ("socmal", "soctir"):

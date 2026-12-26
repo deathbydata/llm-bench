@@ -157,7 +157,16 @@ def selftest_continue():
         for m in bf.CONTINUE_SKIP:
             r, got = ask([("half", "length"), "never"], module=m)
             chk(len(sent) == 1 and got == "half" and not bf.CONTINUE_N, f"module {m}: not continued")
-        chk(set(bf.CONTINUE_SKIP) == {"gen", "prefill", "cap"}, "the modules never continued: gen, prefill, cap")
+        chk(set(bf.CONTINUE_SKIP) == {"gen", "prefill", "cap", *bf.qset_test.SETS}, "the modules never continued: gen, prefill, cap and the question sets")
+        # every other module: the same requests, byte for byte, as with the list from before the question sets
+        def bodies(m, skip):
+            with _engine.patched(bf, CONTINUE_SKIP=skip):
+                r, got = ask([("half", "length"), (" done", "stop"), "never"], module=m)
+            return json.dumps(sent), got
+        others = [m for m in bf.MODULES if m not in bf.qset_test.SETS]
+        old = {m: bodies(m, ("gen", "prefill", "cap")) for m in others}
+        chk(len(others) == 13 and all(bodies(m, bf.CONTINUE_SKIP) == old[m] for m in others) and old["sast"][1] == "half done",
+            "the question sets in the list: every other module sends the same bytes")
         r, got = ask([("half", "length"), (" done", "stop")], module="sast")
         chk(len(sent) == 2 and got == "half done" and bf.CONTINUE_N == {"sast": 1}, "another module (sast) is continued")
         class _Fork:
