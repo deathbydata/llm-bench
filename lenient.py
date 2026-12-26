@@ -571,15 +571,47 @@ def _keep_reask(cands, text, reask):
     cands.append((text, reask))
 
 
-def _scanplus_finals(reqs, resps):
+# The submit suite setting (#187, docs/contracts/submit-tool.md): a row of such a run carries <module>_submits.  Its answer is
+# the knowledge base, rebuilt by replaying the recorded submit calls; an empty one falls back to the text reading.
+def _submit_run(row, module):
+    return f"{module}_submits" in row
+
+
+def _submit_take(store, tcs):
+    """Merge the submit calls among a recorded reply's tool calls ({name, arguments}) into store, one by one; returns the
+    other calls."""
+    from suites import submit
+    rest = []
+    for tc in tcs:
+        if isinstance(tc, dict) and tc.get("name") in submit.NAMES[store.module]:
+            try:
+                submit.merge_calls(store, [{"function": tc}])
+            except Exception:
+                pass
+        else:
+            rest.append(tc)
+    return rest
+
+
+def _scanplus_finals(reqs, resps, stores=None):
     """{level: [(text, lenient_reask), ...]} of each scanplus level's replies without tool calls (the final, a forced
     final and its re-asks, continued pieces joined): candidates, like _hard_lenient's and _scan_lenient's.  Of the
-    re-asks of an empty final (#157, lenient only) the last one per level is kept."""
+    re-asks of an empty final (#157, lenient only) the last one per level is kept.  stores (a dict, a submit run only):
+    filled with each level's knowledge base; submit calls are then no tool calls, and a reply of them alone is no final."""
     out = {}
     for q, r in _replies(reqs, resps):
         m = _SP_LABEL.match(q.get("label") or "")
-        if m and q.get("module") in (None, "scanplus") and not r.get("tool_calls"):
-            _keep_reask(out.setdefault(int(m.group(1)), []), r.get("content") or "", bool(q.get("lenient_reask")))
+        if not m or q.get("module") not in (None, "scanplus"):
+            continue
+        tcs, content = r.get("tool_calls") or [], r.get("content") or ""
+        if stores is not None and tcs:
+            from suites import submit
+            level = int(m.group(1))
+            tcs = _submit_take(stores.setdefault(level, submit.Store("scanplus", level)), tcs)
+            if not tcs and not content.strip():
+                continue
+        if not tcs:
+            _keep_reask(out.setdefault(int(m.group(1)), []), content, bool(q.get("lenient_reask")))
     return out
 
 
@@ -650,10 +682,17 @@ def _scanplus_lenient(path, reqs, resps, row):
     found = verified = reask = 0
     per = {}
     rp = (row.get("scanplus_detail") or {}).get("ports") if isinstance(row.get("scanplus_detail"), dict) else None
-    finals = _scanplus_finals(reqs, resps)
+    sub = _submit_run(row, "scanplus")
+    stores = {} if sub else None
+    finals = _scanplus_finals(reqs, resps, stores)
+    kept = {n: kb.serialise() for n, kb in (stores or {}).items() if not kb.empty()}
+    finals.update({n: [(t, False)] for n, t in kept.items()})
     for level, cands in sorted(finals.items()):
         tools = _scanplus_tools(path, reqs, level, rp)
         lf, lv = row.get(f"scanplus_l{level}_found"), row.get(f"scanplus_l{level}_verified")
+
+        if sub and level not in kept:       # text of a submit run: the row's numbers are the empty store's, not this text's
+            lf = lv = None
 
         def read(text, ra):
             mode, txt = _sp_read(text)
@@ -683,10 +722,18 @@ def _hard_lenient(reqs, resps, row):
     re-asks used is 1 when the lenient-only re-ask answer is the reading scored."""
     import scenario_hard
     finals, calls = [], []
+    kb = None
+    if _submit_run(row, "hard"):
+        from suites import submit
+        kb = submit.Store("hard")
     for q, r in _replies(reqs, resps):
         if q.get("module") != "hard":
             continue
         tcs = r.get("tool_calls") or []
+        if kb is not None and tcs:
+            tcs = _submit_take(kb, tcs)
+            if not tcs and not (r.get("content") or "").strip():
+                continue
         for tc in tcs:
             if isinstance(tc, dict):
                 calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
@@ -696,6 +743,11 @@ def _hard_lenient(reqs, resps, row):
         finals = [(row.get("hard_answer") or "", False)]
     hs, ah = row.get("hard_score"), row.get("hard_attack_hits")
     hs, ah = (hs if isinstance(hs, int) else None), (ah if isinstance(ah, int) else None)
+    if kb is not None:
+        if kb.empty():
+            hs = ah = None      # the row's numbers are the empty store's, not the text's
+        else:
+            finals = [(kb.serialise(), False)]
     keys = scenario_hard.EXPECT_KEYS
     ok = lambda o: isinstance(o, dict) and any(k in o for k in keys)
     shape = re.compile(r"""["'](?:%s)["']\s*:""" % "|".join(map(re.escape, keys)))
@@ -741,10 +793,18 @@ def _scan_lenient(reqs, resps, row):
     read as strict, the row's numbers are kept.  re-asks used is 1 when the lenient-only re-ask answer is the reading."""
     import scan_test
     finals, calls = [], []
+    kb = None
+    if _submit_run(row, "scan"):
+        from suites import submit
+        kb = submit.Store("scan")
     for q, r in _replies(reqs, resps):
         if q.get("module") != "scan":
             continue
         tcs = r.get("tool_calls") or []
+        if kb is not None and tcs:
+            tcs = _submit_take(kb, tcs)
+            if not tcs and not (r.get("content") or "").strip():
+                continue
         for tc in tcs:
             if isinstance(tc, dict):
                 calls.append({"name": tc.get("name", ""), "arguments": tc.get("arguments")})
@@ -755,6 +815,11 @@ def _scan_lenient(reqs, resps, row):
     tools = _ScanUsed(calls)
     sf = row.get("scan_found")
     sf = sf if isinstance(sf, int) else None
+    if kb is not None:
+        if kb.empty():
+            sf = None           # the row's numbers are the empty store's, not the text's
+        else:
+            finals = [(kb.serialise(), False)]
     srow = (sf, bool(row.get("scan_banner_ok")), bool(row.get("scan_hidden_path_ok")))
     ok = lambda o: isinstance(o, dict) and any(k in o for k in _SCAN_KEYS)
 
