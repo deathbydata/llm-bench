@@ -6,19 +6,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))     # the worktree root: dashboard.py and friends
 import dashboard
+import uihelp
 from uitest import WS, EDGE, ok, fails, passes, EVENTS
 from uitest_compare import synthetic
 
-def free_port():
-    import socket
-    while True:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        if port not in (8080, 8090, 8765, 18080):
-            return port
-
-
-DBG = free_port()
+DBG = None      # a free port per run, picked in main()
 SHOTS = ""
 
 
@@ -96,8 +88,9 @@ def edited_fixture(res):
 
 
 def main():
-    global SHOTS
-    hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), os._exit(2))); hard.daemon = True; hard.start()
+    global SHOTS, DBG
+    DBG = uihelp.free_port()
+    hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), fails.append("hard timeout 240 s"), summary(), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-perf-ui-")
     SHOTS = os.path.join(tmp, "shots")
     res = os.path.join(tmp, "res"); os.makedirs(res)
@@ -116,18 +109,10 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable"); ws.call("Page.bringToFront")      # a page in the background gets no frames: screenshots and IntersectionObserver stall
+        ws = uihelp.connect(WS, DBG)
+        ws.call("Page.bringToFront")      # a page in the background gets no frames: screenshots and IntersectionObserver stall
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
         def ev(js):
@@ -150,7 +135,11 @@ def main():
         def goto(url, wait):
             ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
             ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(0.5)
+            r = until(wait, 30)
+            if not r:      # a page that has not painted after the full wait gets one fresh navigation
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url); r = until(wait, 30)
+            time.sleep(0.5)
             return r
 
         def shot(name, selector=None):
@@ -171,8 +160,9 @@ def main():
         # ---------------- Model performance
         ok(goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length >= 5"), "perf: scorecards load")
         ok(ev("[...document.querySelectorAll('.navitem')].map((b) => b.title)").count("Model performance") == 1 and ev("document.querySelectorAll('.scard').length") == 5, "perf: one scorecard per configuration (5)")
+        until("/finished run/.test(document.querySelector('#main').innerText)", 30)      # the note under the heading is drawn after the cards
         t = text()
-        ok("7 finished runs in 5 configurations" in t and "1 failed or cancelled run is excluded" in t and "2 of the 7 finished runs have a live recording" in t, f"perf: note counts runs, excluded failures and recordings: {t.splitlines()[[i for i, l in enumerate(t.splitlines()) if 'finished run' in l][0]][:200]}")
+        ok("7 finished runs in 5 configurations" in t and "1 failed or cancelled run is excluded" in t and "2 of the 7 finished runs have a live recording" in t, f"perf: note counts runs, excluded failures and recordings: {[l for l in t.splitlines() if 'finished run' in l][:1]}")
         print("totals of the three runs:", [r["scores"]["total"] for r in json.load(urllib.request.urlopen(base + "/api/runs"))["rows"] if r.get("config_fp") == "aaaa1111aaaa"])
         want = round(sum([(80 + 100 * 2 + 100 * 3 + 100 * 2) / 8, (100 + 100 * 11 / 13 * 2 + 300 + 200) / 8, (90 + 100 * 12 / 13 * 2 + 150 + 0) / 8]) / 3, 1)
         ok(ev(f"{A}.querySelector('.pc-big').textContent") == f"{want:.1f}" and ev(f"{A}.querySelector('.pc-cov').textContent") == "4 of 5 domains" and "3 runs" in ev(f"{A}.querySelector('.pc-quiet').textContent"),
@@ -445,9 +435,21 @@ def main():
         srv.shutdown(); srv.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nPERF UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
+
+
+def summary():
+    print("\nPERF UI TEST %s  (%d passed, %d failed)" % ("FAILED" if fails else "OK", passes[0], len(fails)) + "".join("\n  failed: " + m[:160] for m in fails), flush=True)
+
+
+def run():
+    try:
+        main()
+    except BaseException as e:
+        import traceback; traceback.print_exc()
+        ok(False, "test crashed: %s: %s" % (type(e).__name__, e))
+    summary()
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.stdout.flush(); os._exit(run())

@@ -19,9 +19,29 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 MAP_PATH = os.path.join(HERE, "test_map.json")
-LOCK_PATH = os.path.join(HERE, ".test.lock")
 WIN = os.name == "nt"
 PREFIX = "uv run --no-project python"
+
+def _main_root():
+    """The main checkout's folder, also when this file runs from a git worktree, so every worktree takes the SAME lock."""
+    dotgit = os.path.join(ROOT, ".git")
+    try:
+        if os.path.isfile(dotgit):                                  # a worktree: ".git" is a file "gitdir: <main>/.git/worktrees/<name>"
+            with open(dotgit, encoding="utf-8") as f:
+                gitdir = f.read().strip().split(":", 1)[1].strip()
+            if not os.path.isabs(gitdir):
+                gitdir = os.path.join(ROOT, gitdir)
+            with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as f:
+                common = os.path.normpath(os.path.join(gitdir, f.read().strip()))
+            main = os.path.dirname(common)
+            if os.path.isdir(os.path.join(main, "devtools")):
+                return main
+    except (OSError, IndexError):
+        pass
+    return ROOT
+
+
+LOCK_PATH = os.path.join(_main_root(), "devtools", ".test.lock")      # one lock for the main checkout and all its worktrees
 
 
 # ---------------------------------------------------------------- paths and rules
@@ -284,9 +304,33 @@ def kill_tree(p):
         pass
 
 
+def _stack_dump_argv(argv, timeout_s):
+    """Wrap a script so the child dumps every thread's stack shortly before the kill.
+
+    A command that is not a script path (a -c snippet, the builtin syntax test) is left unchanged.
+    Timeouts under 20s arm at half the timeout; longer ones arm 10s before the kill.
+    """
+    if (not argv or str(argv[0]).startswith("-") or not str(argv[0]).endswith(".py")
+            or "--check-syntax" in argv):
+        return argv
+    delay = (float(timeout_s) / 2.0) if timeout_s < 20 else (float(timeout_s) - 10)
+    if delay <= 0:
+        return argv
+    code = (
+        "import faulthandler, os, runpy, sys\n"
+        "script = sys.argv[1]\n"
+        "sys.argv = sys.argv[1:]\n"
+        "sys.path[0] = os.path.dirname(os.path.abspath(script)) or '.'\n"
+        "faulthandler.dump_traceback_later(%s, exit=False, file=sys.stderr)\n"
+        "runpy.run_path(script, run_name='__main__')\n"
+    ) % repr(delay)
+    return ["-c", code] + list(argv)
+
+
 def run_one(argv, timeout_s, cwd=ROOT):
     """Run [python-args]; return (status, seconds, output)."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    argv = _stack_dump_argv(argv, timeout_s)
     t0 = time.time()
     p = subprocess.Popen([sys.executable] + argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, start_new_session=not WIN)
@@ -303,7 +347,37 @@ def run_one(argv, timeout_s, cwd=ROOT):
     return status, time.time() - t0, out.decode("utf-8", "replace")
 
 
+KNOWN_PATH = os.path.join(ROOT, "devtools", "known_failures.json")
+
+
+def load_known(path=None):
+    """{platform: {test: [prefix, ...]}}; a missing or unreadable file gives {}."""
+    try:
+        with open(path or KNOWN_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def split_known(out, prefixes):
+    """Return (n_known, unknown_lines) over the output's `FAIL ` lines."""
+    n, unknown = 0, []
+    for l in out.splitlines():
+        if l.startswith("Traceback "):
+            unknown.append(l)  # a crash: later checks never ran
+            continue
+        if not l.startswith("FAIL "):
+            continue
+        if any(l[5:].startswith(p) for p in prefixes):
+            n += 1
+        else:
+            unknown.append(l)
+    return n, unknown
+
+
 def run_selected(names, cmap, paths, args):
+    known = {} if getattr(args, "no_known", False) else load_known().get(sys.platform, {})
     os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
     if not acquire_lock(LOCK_PATH, args.lock_wait, break_stale=args.break_stale_lock):
         print("could not get the test lock within %ds; nothing was run" % args.lock_wait)
@@ -314,10 +388,17 @@ def run_selected(names, cmap, paths, args):
             if n in cmap.get("never_auto", []) and not args.include_never_auto:
                 continue
             st, secs, out = run_one(test_argv(n, cmap, paths), cmap["tests"][n]["timeout_s"])
+            nk, unk = split_known(out, known.get(n, [])) if st == "FAIL" else (0, [])
+            if st == "FAIL" and nk and not unk:
+                print("PASS %s %.1f (%d known %s failures)" % (n, secs, nk, sys.platform), flush=True)
+                continue
             print("%s %s %.1f" % (st, n, secs), flush=True)
             if st != "PASS":
                 worst = 1
-                print("\n".join("    " + l for l in out.splitlines()[-5:]))
+                tail = 80 if st == "TIMEOUT" else 5
+                if unk and nk:
+                    print("\n".join("    " + l for l in unk))
+                print("\n".join("    " + l for l in out.splitlines()[-tail:]))
     finally:
         release_lock(LOCK_PATH)
     return worst
@@ -338,12 +419,12 @@ def selftest():
     check("norm dot-slash", normalise("./a/b.py") == "a/b.py")
     # rules
     names, notes = select(["dashboard/pages/runs.js"], cmap)
-    check("** nested", names == ["syntax"] and not notes)
-    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-columns", "syntax"])
-    check("sast_data glob", select(["sast_data_xss.py"], cmap)[0] == ["bench-sast"])
+    check("** nested", names == ["ui-render", "syntax"] and not notes)
+    check("** zero dirs", select(["dashboard/app.js"], cmap)[0] == ["ui-render", "ui-columns", "syntax"])
+    check("sast_data glob", select(["modules/sast_data_xss.py"], cmap)[0] == ["bench-sast"])
     names, _ = select(["recorder.py", "bench_fit.py", "scores.py"], cmap)
-    check("dedupe + map order", names == ["bench", "dashboard", "scores", "recorder"] or
-          names == [n for n in cmap["tests"] if n in {"bench", "dashboard", "scores", "recorder"}])
+    check("dedupe + map order", names == ["bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"] or
+          names == [n for n in cmap["tests"] if n in {"bench", "fpdump", "checkdump", "dashboard", "scores", "recorder"}])
     check("dedupe count", len(names) == len(set(names)))
     names, notes = select(["README.md", "devtools/x.py"], cmap)
     check("matched no tests", names == [] and notes == [])
@@ -351,9 +432,20 @@ def selftest():
     check("no mapped msg", notes == ["no mapped tests: unknown.xyz"] and names == [])
     names, notes = select(["models.example.json", "run-all.cmd"], cmap)
     check("wide msg", names == [] and notes[0].startswith("wide change: models.example.json (run the full set"))
-    names, _ = select(["scanplus_test.py"], cmap)
+    names, _ = select(["modules/scanplus_test.py"], cmap)
     check("never_auto listed", names == ["scanplus"] and "scanplus" in cmap["never_auto"])
+    names, _ = select(["modules/scan_test.py"], cmap)       # its scoring self-test runs in bench; it is fingerprinted
+    check("scan_test auto tests", {"bench", "fpdump", "checkdump"} <= set(names))
     check("syntax argv", test_argv("syntax", cmap, ["a.js", "b.py"])[-1] == "a.js")
+    tdir = os.path.join(ROOT, "tests")
+    for f in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
+        if f.startswith("engine_") and f.endswith(".py"):     # each test file runs itself when it changes
+            check("tests/%s mapped" % f, any(cmap["tests"][n]["cmd"] == ["tests/" + f] for n in select(["tests/" + f], cmap)[0]))
+    check("tests shared helper runs checkdump", select(["tests/_engine.py"], cmap)[0] == ["checkdump"])
+    names, _ = select(["engine/runner.py"], cmap)
+    check("engine module baselines and area",
+          "fpdump" in names and "checkdump" in names and any(n.startswith("engine-") for n in names))
+    check("baseline checks.json runs checkdump", select(["tests/baseline/checks.json"], cmap)[0] == ["checkdump"])
     # bracket checker
     good = "function f(a){ var s = '(' + \"]\" + `{${x}`; // )))\n /* } */ return [a]; }\n"
     check("brackets good", check_brackets(good, ".js") is None)
@@ -410,6 +502,21 @@ def selftest():
         check("pass status", st == "PASS")
         st, _, out = run_one(["-c", "import sys;print('boom');sys.exit(2)"], 20, cwd=d)
         check("fail status", st == "FAIL" and "boom" in out)
+        # script hang: sibling import, then a stack dump at half of a 6s timeout (3s)
+        open(os.path.join(d, "sibmod.py"), "w", encoding="utf-8").write("MARKER = 'imported-ok'\n")
+        open(os.path.join(d, "hang.py"), "w", encoding="utf-8").write(
+            "import sibmod\n"
+            "def sleep_here():\n"
+            "    import time\n"
+            "    time.sleep(60)\n"
+            "print(sibmod.MARKER, flush=True)\n"
+            "sleep_here()\n")
+        st, secs, out = run_one(["hang.py"], 6, cwd=d)
+        check("hang dump timeout", st == "TIMEOUT" and secs < 25)
+        check("hang dump stack", "imported-ok" in out and "in sleep_here" in out)
+        open(os.path.join(d, "quick.py"), "w", encoding="utf-8").write("print('quick-ok')\n")
+        st, _, out = run_one(["quick.py"], 20, cwd=d)
+        check("script pass unchanged", st == "PASS" and out.replace("\r\n", "\n") == "quick-ok\n")
         # syntax over files
         gf, bf = os.path.join(d, "g.js"), os.path.join(d, "b.js")
         open(gf, "w", encoding="utf-8").write(good)
@@ -422,6 +529,48 @@ def selftest():
         o = buf.getvalue()
         check("syntax files", rc == 1 and "not a parser" in o and "UTF-8" in o and "does not exist" in o
               and "b.js:" in o)
+    # known failures (fake output, no real runs)
+    kp = ["alpha ", "beta"]
+    n, u = split_known("FAIL alpha 1\nFAIL beta (0)\nok\n", kp)
+    check("known all", n == 2 and not u)
+    n, u = split_known("FAIL alpha 1\nFAIL gamma 2\n", kp)
+    check("known one unknown", n == 1 and u == ["FAIL gamma 2"])
+    check("known none", split_known("boom\n", kp) == (0, []))
+    n, u = split_known("FAIL alpha 1\nTraceback (most recent call last):\n", kp)
+    check("known then crash is unknown", n == 1 and len(u) == 1)
+    with tempfile.TemporaryDirectory() as kd:
+        kf = os.path.join(kd, "k.json")
+        open(kf, "w", encoding="utf-8").write(json.dumps({"linux": {"t": ["a"]}, "win32": {"t": ["z"]}}))
+        check("other platform not used", load_known(kf).get("win32", {}).get("t") == ["z"]
+              and load_known(kf).get("darwin", {}) == {})
+        check("missing file ignored", load_known(os.path.join(kd, "none.json")) == {})
+        cm = {"tests": {"t": {"timeout_s": 20}}}
+        fake = ["-c", "print('FAIL a1');import sys;sys.exit(1)"]
+        old = (globals()["KNOWN_PATH"], globals()["test_argv"], globals()["acquire_lock"], globals()["release_lock"])
+        globals().update(KNOWN_PATH=kf, test_argv=lambda *a: fake, acquire_lock=lambda *a, **k: True,
+                         release_lock=lambda *a: None)
+        try:
+            for nk, want in ((False, 0), (True, 1)):
+                a = argparse.Namespace(lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=nk)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = run_selected(["t"], cm, [], a)
+                check("run_selected no_known=%s" % nk, rc == want)
+            sys_plat = sys.platform
+            open(kf, "w", encoding="utf-8").write(json.dumps({sys_plat: {"t": ["a"]}}))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_selected(["t"], cm, [], argparse.Namespace(
+                    lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=False))
+            check("run known platform passes", rc == 0 and "1 known" in buf.getvalue())
+            open(kf, "w", encoding="utf-8").write(json.dumps({sys_plat: {"t": ["q"]}}))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_selected(["t"], cm, [], argparse.Namespace(
+                    lock_wait=1, break_stale_lock=False, include_never_auto=False, no_known=False))
+            check("run unknown fails", rc == 1)
+        finally:
+            globals().update(KNOWN_PATH=old[0], test_argv=old[1], acquire_lock=old[2], release_lock=old[3])
     print("select_tests selftest: %s (%d failures)" % ("FAIL" if fails else "PASS", len(fails)))
     for f in fails:
         print("  failed:", f)
@@ -436,6 +585,7 @@ def main(argv=None):
     ap.add_argument("--break-stale-lock", action="store_true")
     ap.add_argument("--include-never-auto", action="store_true")
     ap.add_argument("--check-syntax", action="store_true")
+    ap.add_argument("--no-known", action="store_true", help="do not forgive known platform failures")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:

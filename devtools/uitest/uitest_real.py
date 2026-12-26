@@ -10,7 +10,8 @@ One Edge instance, hard 300 s limit; Edge and the dashboard child are always kil
 import argparse, base64, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+import uihelp
+EDGE = uihelp.EDGE
 DEFAULT_RESULTS = r"c:\Users\slide\dev\llm-bench\results"
 TAKEN = {8080, 8090, 8765, 18080}
 BAD_TEXT = re.compile(r"undefined|NaN|\[object Object\]")
@@ -120,7 +121,7 @@ def main(results):
     else:
         result(False, "dashboard did not start")
         return
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={dbg}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1000",
+    edge = subprocess.Popen([EDGE, *uihelp.browser_args(), "--headless=new", f"--remote-debugging-port={dbg}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1000",
                              "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     target = None
     for _ in range(100):

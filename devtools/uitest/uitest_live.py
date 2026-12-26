@@ -6,22 +6,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))     # the worktree root: dashboard.py and friends
 import dashboard
-from uitest import WS, EDGE, ok, fails, passes, EVENTS
+import uihelp
+from uitest import WS, ok, fails, passes, EVENTS
 
-
-def free_port():
-    import socket
-    while True:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        if port not in (8080, 8090, 8765, 18080):
-            return port
-
-
-DBG = free_port()
+DBG = uihelp.free_port()      # a free debug port per run
 FIN, ACT = "20260101-100000_alpha_4096", "20260102-100000_beta_4096"
 FEED = "20260103-100000_gamma_4096"
+SCR = "20251231-100000_kappa_4096"
 CONT = "20260107-100000_eta_4096"
+EMP = "20260110-100000_kappa2_4096"
+EVN = "20260109-100000_iota_4096"
 RSN = "20260108-100000_theta_4096"
 R6 = ("six thousand chars of thinking " * 300)[:5960] + "END-SIX-THOUSAND-MARK-ZZZ-0123456789ab"[:40].ljust(40, "x")
 R20 = ("w" * 19960) + "END-TWENTY-THOUSAND-MARK-ZZZ-01234567"[:40].ljust(40, "x")
@@ -78,6 +72,24 @@ def retry_rec(res):
                        "fork": {"of": FIN, "request_n": 2, "mode": "replay"}}, {"t": now - 9, "ev": "module_start", "module": "alpha", "total": 5, "unit": "turns", "bounded": False}] + turn(1, "alpha", "alpha q01", now - 8, dt=0.2, system="You are the alpha agent."))
 
 
+PLN = "20260111-100000_lambda_4096"
+
+
+def plan_rec(res):
+    """gen done, tools running, sast / cap / hard pending, scan dropped before it ran.  Plan: gen, tools, sast, cap, hard (1 done)."""
+    b = time.time() - 30
+    ev = [{"t": b, "ev": "run_start", "v": 1, "model": "lambda", "ctx": 4096, "stamp": "s7", "tests": ["gen", "tools", "sast", "cap", "hard", "scan"],
+           "plans": {k: [2, "cases", True] for k in ("gen", "tools", "sast", "cap", "hard", "scan")}},
+          {"t": b + 1, "ev": "module_start", "module": "gen", "total": 2, "unit": "cases", "bounded": True}]
+    ev += turn(1, "gen", "gen c1", b + 2, dt=0.2)
+    ev.append({"t": b + 5, "ev": "module_end", "module": "gen", "status": "ok", "headline": "gen ok", "seconds": 4.0})
+    ev.append({"t": b + 6, "ev": "module_start", "module": "tools", "total": 2, "unit": "cases", "bounded": True})
+    ev += turn(2, "tools", "tools t1", b + 7, dt=0.2)
+    ev.append({"t": b + 8, "ev": "test_dropped", "id": "d0", "module": "scan"})
+    ev.append({"t": b + 8.1, "ev": "plan", "modules": ["gen", "tools", "sast", "cap", "hard"], "done": 1, "reason": "drop", "id": "d0"})
+    write(res, PLN, ev)
+
+
 def write(res, name, evs, mode="w"):
     with open(os.path.join(res, "live", name + ".jsonl"), mode) as f:
         f.write("".join(json.dumps(e) + "\n" for e in evs))
@@ -126,6 +138,28 @@ def feed_rec(res):
     return len(ev), mid
 
 
+def scr_rec(res):
+    """hard (10 checks, all failed), agent (finished, 4/4 from the whole-row event), sast (running, 5 files, 3 requests, two scored: one pass, one 1/2)"""
+    t0 = time.time() - 6000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "kappa", "ctx": 4096, "stamp": "s7", "tests": ["hard", "agent", "sast"], "plans": {"hard": [1, "turns", False], "agent": [1, "turns", False], "sast": [5, "files", True]}}]
+    t = t0 + 1
+    ev.append({"t": t, "ev": "module_start", "module": "hard", "total": 1, "unit": "turns", "bounded": False}); t += 0.5
+    ev += turn(1, "hard", "hard turn 1", t); t += 1.6
+    ev.append({"t": t, "ev": "score", "module": "hard", "label": "hard", "checks": [{"id": f"f{i}", "name": f"f{i}", "ok": False} for i in range(10)], "detail": None}); t += 0.2
+    ev.append({"t": t, "ev": "module_end", "module": "hard", "status": "ok", "headline": "hard done", "seconds": 3.0}); t += 0.5
+    ev.append({"t": t, "ev": "module_start", "module": "agent", "total": 1, "unit": "turns", "bounded": False}); t += 0.5
+    ev += turn(2, "agent", "agent turn 1", t); t += 1.6
+    ev.append({"t": t, "ev": "module_end", "module": "agent", "status": "ok", "headline": "agent done", "seconds": 3.0}); t += 0.3
+    ev.append({"t": t, "ev": "score", "module": "agent", "label": "agent", "checks": None, "detail": {"agent_score": 4}}); t += 0.5
+    ev.append({"t": t, "ev": "module_start", "module": "sast", "total": 5, "unit": "files", "bounded": True}); t += 0.5
+    for i in (1, 2, 3):
+        ev += turn(2 + i, "sast", f"sast g{i}", t); t += 1.0
+        if i < 3:
+            ev.append({"t": t, "ev": "score", "module": "sast", "label": f"sast g{i}", "checks": [{"id": "a", "name": "a", "ok": True}] + ([{"id": "b", "name": "b", "ok": False}] if i == 2 else []), "detail": None}); t += 0.3
+    write(res, SCR, ev)
+    os.utime(os.path.join(res, "live", SCR + ".jsonl"), (t0, t0))
+
+
 def cont_rec(res):
     """alpha: turn 1 cut off and continued (a 'continue 1' request), a dropped continuation, turn 2 after the continuation, one problem"""
     t0 = time.time() - 3000
@@ -142,6 +176,38 @@ def cont_rec(res):
     write(res, CONT, ev)
 
 
+def events_rec(res):
+    """scanplus (unit 'passes x turns', 6): turn 1, a compaction then turn 2, a forced final (turn cap) with a re-ask piece, module end, then 5 per-finding score
+    events after it.  agent: a request turned into the forced final by End test.  tools (unit cases, 3): two case scores and one error-case score after the end."""
+    t0 = time.time() - 2000
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "iota", "ctx": 4096, "stamp": "s9", "tests": ["scanplus", "agent", "tools"],
+           "plans": {"scanplus": [6, "passes x turns", False], "agent": [16, "turns", False], "tools": [3, "cases", True]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "scanplus", "total": 6, "unit": "passes x turns", "bounded": False}]
+    ev += turn(1, "scanplus", "scanplus L1 turn 1", t0 + 2, tool=True, dt=0.2)
+    ev.append({"t": t0 + 4.9, "ev": "compact", "id": 2, "module": "scanplus", "changed": [{"index": 3, "role": "tool", "before_len": 900, "after_len": 40, "content": "x"}], "n_changed": 2, "chars_before": 12000, "chars_after": 3400})
+    ev += turn(2, "scanplus", "scanplus L1 turn 2", t0 + 5, dt=0.2)
+    ev += turn(3, "scanplus", "scanplus L1 final", t0 + 6, dt=0.2)
+    ev.append({"t": t0 + 6.5, "ev": "forced_final", "id": 3, "module": "scanplus", "why": "turn_cap"})
+    ev += turn(4, "scanplus", "scanplus L1 final re-ask 1", t0 + 7, dt=0.2)
+    ev.append({"t": t0 + 8, "ev": "problem", "kind": "no_answer", "module": "scanplus", "text": "no final answer"})
+    ev.append({"t": t0 + 9, "ev": "module_end", "module": "scanplus", "status": "ok", "headline": "scanplus done", "seconds": 8.0})
+    for i in range(5):
+        ev.append({"t": t0 + 10 + i * 0.1, "ev": "score", "module": "scanplus", "label": f"scanplus L1 item{i}", "checks": CHK(True), "detail": None})
+    ev.append({"t": t0 + 11, "ev": "module_start", "module": "agent", "total": 16, "unit": "turns", "bounded": False})
+    ev += turn(5, "agent", "agent final", t0 + 12, dt=0.2)
+    ev.append({"t": t0 + 12.1, "ev": "end_test", "mode": "end_test", "module": "agent"})
+    ev.append({"t": t0 + 12.3, "ev": "forced_final", "id": 5, "module": "agent", "why": "end_test"})
+    ev.append({"t": t0 + 13, "ev": "module_end", "module": "agent", "status": "ok", "headline": "agent done", "seconds": 2.0})
+    ev.append({"t": t0 + 14, "ev": "module_start", "module": "tools", "total": 3, "unit": "cases", "bounded": True})
+    for i in (1, 2):
+        ev += turn(5 + i, "tools", f"tools t{i}", t0 + 15 + i, dt=0.2)
+        ev.append({"t": t0 + 15.5 + i, "ev": "score", "module": "tools", "label": f"tools t{i}", "checks": CHK(True), "detail": None})
+    ev.append({"t": t0 + 20, "ev": "module_end", "module": "tools", "status": "ok", "headline": "tools done", "seconds": 5.0})
+    ev.append({"t": t0 + 20.1, "ev": "score", "module": "tools", "label": "tools 3", "checks": [{"id": "called", "name": "error: boom", "ok": False}], "detail": None})
+    ev.append({"t": t0 + 21, "ev": "run_end", "status": "ok"})
+    write(res, EVN, ev)
+
+
 def reason_rec(res):
     """three requests: reasoning of 6,000 chars, exactly 20,000 chars (the recorder cap), and a short one"""
     t0 = time.time() - 30
@@ -154,14 +220,35 @@ def reason_rec(res):
     write(res, RSN, ev)
 
 
+def empty_rec(res):
+    """alpha: turn 1 gets an empty reply, sent again once ('empty retry 1'), then turn 2; the run started three days ago and has ended"""
+    t0 = time.time() - 3 * 86400
+    ev = [{"t": t0, "ev": "run_start", "v": 1, "model": "kappa2", "ctx": 4096, "stamp": "s9", "tests": ["alpha"], "plans": {"alpha": [2, "turns", False]}},
+          {"t": t0 + 1, "ev": "module_start", "module": "alpha", "total": 2, "unit": "turns", "bounded": False}]
+    ev += turn(1, "alpha", "alpha q01", t0 + 2, system="You are the alpha agent.")
+    ev.append({"t": t0 + 3, "ev": "empty_retry", "module": "alpha", "n": 1})
+    ev += turn(2, "alpha", "alpha q01 empty retry 1", t0 + 3.2)
+    ev += turn(3, "alpha", "alpha q02", t0 + 5)
+    ev.append({"t": t0 + 7, "ev": "module_end", "module": "alpha", "status": "ok", "headline": "alpha fine", "seconds": 6.0})
+    ev.append({"t": t0 + 8, "ev": "run_end", "status": "ok"})
+    write(res, EMP, ev)
+
+
 def main():
-    hard = threading.Timer(300, lambda: (print("HARD TIMEOUT 300 s"), os._exit(2))); hard.daemon = True; hard.start()
+    hard = threading.Timer(600, lambda: (print("HARD TIMEOUT 600 s"), summary(), os._exit(2))); hard.daemon = True; hard.start()
+    # The fixtures that must count as running (ACT, OLD, FORK, RET, RSN) have no run_end, and the server calls a file active only while its last event is younger than
+    # LIVE_ACTIVE_S (120 s).  On a busy machine the test reaches them later than that, so they went inactive and their pages looked different.  One hour keeps them
+    # active for the whole run and still leaves SCR (last event 6000 s old, deliberately not active) inactive.
+    dashboard.LIVE_ACTIVE_S = 3600
     tmp = tempfile.mkdtemp(prefix="dash-live-ui-")
     res = os.path.join(tmp, "res"); os.makedirs(os.path.join(res, "live"))
     nfin = finished(res)
     nfeed, midfeed = feed_rec(res)
     cont_rec(res)
+    empty_rec(res)
+    scr_rec(res)
     reason_rec(res)
+    events_rec(res)
     now = time.time()
     act_ev = [{"t": now - 20, "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s2", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}},
               {"t": now - 19, "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}]
@@ -172,42 +259,52 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable")
+        ws = uihelp.connect(WS, DBG)
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
-        def ev(js):
-            r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
-            if "exceptionDetails" in r:
-                raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
-            return r["result"].get("value")
+        def ev(js, secs=20):
+            """Evaluate; a read of an element that is not there yet (the page is still loading or re-rendering) is retried for up to `secs` s before it counts as an error."""
+            t0 = time.time()
+            while True:
+                r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
+                if "exceptionDetails" not in r:
+                    return r["result"].get("value")
+                if time.time() - t0 > secs:
+                    raise RuntimeError(json.dumps(r["exceptionDetails"])[:600])
+                time.sleep(0.25)
 
-        def until(js, secs=15):
+        def until(js, secs=30):
             t0 = time.time()
             while time.time() - t0 < secs:
-                try:
-                    if ev(js):
-                        return True
-                except RuntimeError:
-                    pass
-                time.sleep(0.2)
+                r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
+                if "exceptionDetails" not in r and r["result"].get("value"):
+                    return True
+                time.sleep(0.25)
             return False
 
         def goto(url, wait):
-            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
-            ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(1.5); r = until(wait)       # the app may re-render once after its data loads
-            return r
+            """Navigate and wait until the page is loaded (Bench defined) and `wait` holds on two polls 0.5 s apart; one fresh navigation if it never does."""
+            ready = "!!window.Bench && !!document.querySelector('#main') && (" + wait + ")"
+            for attempt in range(2):
+                n0 = len(EVENTS)
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url); ws.call("Page.bringToFront")
+                good = until(ready) and (time.sleep(0.5) or until(ready, 10))
+                threw = [i for i in range(n0, len(EVENTS)) if EVENTS[i].get("method") == "Runtime.exceptionThrown"]
+                if threw and attempt == 0:      # a script of this load threw (a page script that depends on an earlier one that did not load): load once more; the dropped load is named
+                    print("  page load threw, loading it again:", url, [(EVENTS[i]["params"]["exceptionDetails"].get("url") or "")[-40:] for i in threw][:5], flush=True)
+                    for i in reversed(threw):
+                        del EVENTS[i]
+                    continue
+                if good:
+                    return True
+            try:      # name what the page looked like, so a failure shows its cause
+                print("  goto failed:", url, ws.call("Runtime.evaluate", expression="JSON.stringify([document.readyState, !!window.Bench, location.hash, (document.querySelector('#main') || {}).innerText.slice(0, 200), window.__errs])", returnByValue=True)["result"].get("value"), flush=True)
+            except Exception as e:
+                print("  goto failed:", url, repr(e)[:200], flush=True)
+            return False
 
         Q = lambda sel: f"document.querySelector('{sel}')"
         pos = lambda: ev(Q(".pb-pos") + ".textContent")
@@ -216,6 +313,7 @@ def main():
         max_i = lambda: int(ev(Q(".pb-track") + ".getAttribute('aria-valuemax')"))
         cards = lambda: ev("document.querySelectorAll('.col-main .card').length")
         reqs = lambda: ev("[...document.querySelectorAll('.stat')].find((e) => e.querySelector('.label').textContent === 'requests').querySelector('.v').textContent.trim()")
+        hnum = lambda lab: ev("(() => { const e = [...document.querySelectorAll('.nums > div')].find((x) => x.querySelector('.label').textContent === " + json.dumps(lab) + "); return e ? e.querySelector('b').textContent : null; })()")
         elapsed = lambda: ev("[...document.querySelectorAll('.nums > div')].find((e) => e.querySelector('.label').textContent === 'elapsed').querySelector('b').textContent")
         act = lambda a: (ev(Q(f"[data-act={a}]") + ".click()"), time.sleep(0.25))
         key = lambda k, shift=False, target="document.body": (ev(f"{target}.dispatchEvent(new KeyboardEvent('keydown', {{ key: {json.dumps(k)}, shiftKey: {str(shift).lower()}, bubbles: true, cancelable: true }}))"), time.sleep(0.25))
@@ -304,9 +402,9 @@ def main():
         ok(fl == ["No final answer: no_json", "Re-asking for the final answer (2)"], f"feed: final_reask and final_missed events render as feed lines: {fl}")
         ok(ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == 3, f"feed: finished one-shot test is collapsed, turn cards stay: {cards()}")
         ev("document.querySelector('.feed-sec[data-test=gen] button').click()"); time.sleep(0.4)
-        rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent, e.className])")
-        ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "fail 1/2" for r in rows)
-           and any(r[0] == "gen c1" and r[1] == "pass 2/2" for r in rows), f"feed: six case rows with pass / fail marks: {rows}")
+        rows = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent, e.querySelector('.fr-res').className, e.className])")
+        ok(len(rows) == 6 and sum(1 for r in rows if "bad" in r[2]) == 1 and sum(1 for r in rows if "good" in r[2]) == 5 and any(r[0] == "gen c4" and r[1] == "1/2" for r in rows)
+           and any(r[0] == "gen c1" and r[1] == "2/2" for r in rows) and all(r[3] == "feed-row" for r in rows), f"feed: six case rows with the result text coloured, not the row: {rows}")
         ok(ev("document.querySelectorAll('.col-main .feed-row.prob:not([data-final])').length") == 1 and "show" not in sec("gen")[0] and "hide 6" in sec("gen")[0] or "hide cases" in sec("gen")[0], "feed: toggle shows the rows and the problem row")
         ev("document.querySelector('.feed-row button').click()"); time.sleep(0.4)
         ok(cards() == 4, f"feed: a row expands into its card: {cards()}")
@@ -317,6 +415,33 @@ def main():
         g_ = sec("gen")
         nrows = ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length")
         ok(bool(re.search(r"[1-5] / 6 cases", g_[0])) and "5 of 6 pass" not in g_[0] and "fs-running" in g_[1] and 1 <= nrows <= 5 and "0 / 4 turns" in sec("beta")[0], f"feed: scrubbing to the middle shows the earlier progress, running test expanded: {g_} rows={nrows}")
+
+
+        # ---------------- result text, header scores, folding and the feed toggle
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3"), "score feed: page loads with three headers")
+        hdr = lambda n: ev(f"(() => {{ const e = document.querySelector('.feed-sec[data-test={n}]'); const s = e.querySelector('.fs-sc'), b = e.querySelector('.fs-pass'); return [s.hidden ? '' : s.textContent, s.className, !b.hidden]; }})()")
+        ok(hdr("hard") == ["0/10", "fs-sc sc-bad", False], f"score feed: zero is red, no badge when not full marks: {hdr('hard')}")
+        ok(hdr("agent") == ["4/4", "fs-sc sc-ok", True], f"score feed: finished at full marks is green with the PASS badge: {hdr('agent')}")
+        ok(hdr("sast") == ["1/5", "fs-sc sc-ok", False], f"score feed: a running section shows its running total, green above zero, no badge: {hdr('sast')}")
+        until("document.querySelectorAll('.col-main .feed-row:not(.prob)').length === 3 && [...document.querySelectorAll('.col-main .feed-row:not(.prob) .fr-res')].map((e) => e.textContent).join() === ',1/2,pass'", 10)      # rows and their result text drawn (the goto only waits for the headers)
+        sr = ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent, e.querySelector('.fr-res').className, getComputedStyle(e.querySelector('.fr-res')).color !== getComputedStyle(e.querySelector('.fr-lbl')).color])")
+        ok([r[:3] for r in sr] == [["sast g3", "", "fr-res good"], ["sast g2", "1/2", "fr-res bad"], ["sast g1", "pass", "fr-res good"]] and sr[1][3] and sr[2][3], f"score feed: result text per row, unscored row shows none: {sr}")
+        ok(ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').getAttribute('aria-expanded')") == "true", "score feed: fold button reports expanded")
+        ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').click()"); time.sleep(0.4)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 0 and ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').getAttribute('aria-expanded')") == "false", "score feed: folding hides the rows, header stays")
+        time.sleep(2.6)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 0, "score feed: the fold survives a poll")
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3") and ev("document.querySelectorAll('.col-main .feed-row').length") == 0, "score feed: the fold is remembered after a reload")
+        ev("document.querySelector('.feed-sec[data-test=sast] .fs-fold').click()"); time.sleep(0.4)
+        ok(ev("document.querySelectorAll('.col-main .feed-row').length") == 3, "score feed: unfolding shows the rows again")
+        tg_ = "document.querySelector('.feed-sec[data-test=sast] .fs-feed')"
+        ok(ev(tg_ + ".textContent") == "full feed" and ev("document.querySelectorAll('.feed-sec .fs-feed').length") == 1 and ev("document.querySelector('.col-main .feed-sec').dataset.test") == "sast", "score feed: one feed button in the newest header, default minimal")
+        c0 = cards()
+        ev(tg_ + ".click()"); time.sleep(0.4)
+        ok(ev(tg_ + ".textContent") == "minimal" and ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 0 and cards() == c0 + 3, f"score feed: full feed shows every request as a card, no rows: {cards()} vs {c0}")
+        ok(goto(base + f"/#tab=live&lf={SCR}", "document.querySelectorAll('.col-main .feed-sec').length === 3") and ev(tg_ + ".textContent") == "minimal" and cards() == c0 + 3, "score feed: the choice is remembered after a reload")
+        ev(tg_ + ".click()"); time.sleep(0.4)
+        ok(ev(tg_ + ".textContent") == "full feed" and ev("document.querySelectorAll('.col-main .feed-row:not(.prob)').length") == 3 and cards() == c0, "score feed: toggled back to minimal")
 
         # ---------------- an active recording that grows while the page is open
         ok(goto(base + f"/#tab=live&lf={ACT}", "/turn/.test((document.querySelector('.pb-pos') || {}).textContent || '')"), "active: page loads")
@@ -358,10 +483,10 @@ def main():
         secs = ev("[...document.querySelectorAll('.col-main .feed-sec')].map((e) => [e.dataset.test, e.dataset.attempt, e.textContent])")
         ok([x[:2] for x in secs] == [["tools", "2"], ["tools", "1"], ["gen", "1"], ["sast", "1"]] and "attempt 1 (retried, not scored)" in secs[1][2] and "show 2 cases" in secs[1][2] and "retried" not in secs[0][2],
            f"retried: latest attempt first, earlier attempt collapsed and labelled: {[(x[0], x[1], x[2][:90]) for x in secs]}")
-        rows = lambda: ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-mark').textContent])")
-        ok(rows() == [["tools t1", "fail 1/2"]], f"retried: the current attempt's row uses its own score: {rows()}")
+        rows = lambda: ev("[...document.querySelectorAll('.col-main .feed-row:not(.prob)')].map((e) => [e.dataset.case, e.querySelector('.fr-res').textContent])")
+        ok(rows() == [["tools t1", "1/2"]], f"retried: the current attempt's row uses its own score: {rows()}")
         ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()"); time.sleep(0.4)
-        ok(rows() == [["tools t1", "fail 1/2"], ["tools t2", "-"], ["tools t1", "pass 2/2"]], f"retried: the earlier attempt keeps its own score: {rows()}")
+        ok(rows() == [["tools t1", "1/2"], ["tools t2", ""], ["tools t1", "2/2"]], f"retried: the earlier attempt keeps its own score: {rows()}")
         ev("document.querySelector('.feed-sec[data-attempt=\"1\"][data-test=tools] button').click()")
         ok(ev(tests_num) == "2 of 4", f"retried: progress follows the plan: {ev(tests_num)}")
         marks = ev("[...document.querySelectorAll('.pb-mark.mod')].map((e) => e.textContent)")
@@ -409,7 +534,96 @@ def main():
            and ev(Q("[data-cmd=retry-current]") + ".disabled") is True and ev(Q("[data-cmd=add]") + ".disabled") is True and "fork" in ev(Q("[data-cmd=add]") + ".title"), "fork replay: retry and add are disabled with the reason")
         ok(until("document.querySelector('.col-main .sys-editor .fork-why') && /itself a fork replay/.test(document.querySelector('.col-main .sys-editor .fork-why').textContent)", 10), "fork replay: the editor says it is a fork replay")
 
+        # ---------------- drop, reorder and end after this test
+        plan_rec(res)
+        ok(goto(base2 + f"/#tab=live&lf={PLN}", "document.querySelectorAll('.pipeline .chip').length === 6") and until("!document.querySelector('[data-cmd=retry-current]').disabled", 10), "plan edits: page loads with control")
+        names = lambda sel: ev(f"[...document.querySelectorAll('{sel}')].map((e) => e.closest('.chip').querySelector('.nm b').textContent)")
+        vis = lambda cmd: names(f".tile-pact:not([hidden]) [data-cmd={cmd}]")
+        tile_el = lambda n: f"[...document.querySelectorAll('.pipeline .chip')].find((c) => c.querySelector('.nm b').textContent === '{n}')"
+        tbtn = lambda n, cmd: tile_el(n) + f".querySelector('[data-cmd={cmd}]')"
+        order = lambda: ev("[...document.querySelectorAll('.pipeline .chip')].map((c) => c.querySelector('.nm b').textContent).join()")
+        ok(vis("drop") == ["sast", "cap", "hard"] and vis("earlier") == ["sast", "cap", "hard"], f"drop: Drop and the move buttons show only on pending tiles: {vis('drop')}")
+        ok("dropped" in ev(tile_el("scan") + ".textContent") and "dropped" in ev(tile_el("scan") + ".className"), "drop: a test dropped before it ran shows dropped")
+        ev("window.__posts = []; window.__of = window.fetch; window.fetch = (u, o) => { if (String(u).includes('test-cmd')) window.__posts.push(o.body); return window.__of(u, o); }")
+        posts = lambda: [json.loads(x) for x in ev("window.__posts")]
+        ok(until(tbtn("cap", "drop") + ".disabled === false", 15), "drop: the button is enabled once control is known")
+        ev(tbtn("cap", "drop") + ".click()")
+        ok(until("window.__posts.length === 1", 10) and posts() == [{"recording": PLN, "op": "drop", "module": "cap"}], f"drop: posts the drop of that test: {posts()}")
+        settle = lambda n: until(f"document.querySelectorAll('.rc-cmds li').length === {n}", 12)      # the post is over and the list shows it, so the next command is not ignored as busy
+        ok(settle(1), "drop: the command list shows it")
+        cl = lambda: [json.loads(x) for x in open(os.path.join(res, "live", PLN + ".cmd.jsonl")).read().splitlines()]
+        write(res, PLN, [{"t": time.time(), "ev": "test_dropped", "id": cl()[0]["id"], "module": "cap"},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "sast", "hard"], "done": 1, "reason": "drop", "id": cl()[0]["id"]}], "a")
+        ok(until("document.querySelector('.rc-cmds li').dataset.state === 'accepted'", 12) and vis("drop") == ["sast", "hard"] and "dropped" in ev(tile_el("cap") + ".textContent"), f"drop: acknowledged, the tile reads dropped and loses its buttons: {vis('drop')}")
+        # reorder by the buttons and keys
+        ok(ev(tbtn("sast", "earlier") + ".disabled") is True and ev(tbtn("hard", "later") + ".disabled") is True and ev(tbtn("sast", "later") + ".disabled") is False, "reorder: no move past the ends")
+        ev(tbtn("sast", "later") + ".click()")
+        ok(until("window.__posts.length === 2", 10) and posts()[1] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"reorder: Later on the first of two moves it to the end: {posts()[1:]}")
+        settle(2)
+        ev(tbtn("hard", "earlier") + ".click()")
+        ok(until("window.__posts.length === 3", 10) and posts()[2] == {"recording": PLN, "op": "reorder", "module": "hard", "before": "sast"}, f"reorder: Earlier puts it before the previous pending test: {posts()[2:]}")
+        settle(3)
+        ev(tile_el("sast") + ".dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }))")
+        ok(until("window.__posts.length === 4", 10) and posts()[3] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"reorder: Alt+Right on a focused tile moves it later: {posts()[3:]}")
+        settle(4)
+        ok(order() == "gen,tools,sast,cap,hard,scan", f"reorder: the tiles do not move before a plan event: {order()}")
+        # reorder by drag: nothing is sent while moving, one command when the drag ends
+        drag = lambda src, dst, frac: ev(f"""(() => {{ const s = {tile_el(src)}, d = {tile_el(dst)}, r = d.getBoundingClientRect(); const f = (t, el, x) => el.dispatchEvent(new DragEvent(t, {{ bubbles: true, cancelable: true, clientX: x, clientY: r.top + 2 }}));
+          f('dragstart', s, 0); f('dragover', d, r.left + r.width * {frac}); f('dragover', d, r.left + r.width * {frac}); const n = window.__posts.length; f('drop', d, r.left + 1); f('dragend', s, 0); return [n, window.__posts.length, s.draggable]; }})()""")
+        n0 = ev("window.__posts.length")
+        r_ = drag("hard", "sast", 0.2)
+        ok(until(f"window.__posts.length === {n0 + 1}", 10) and r_[0] == n0 and posts()[-1] == {"recording": PLN, "op": "reorder", "module": "hard", "before": "sast"}, f"drag: nothing while moving, one reorder at the end of the drag, to the module dropped in front of: {r_} {posts()[-1]}")
+        settle(5)
+        r_ = drag("sast", "hard", 0.8)
+        ok(until(f"window.__posts.length === {n0 + 2}", 10) and posts()[-1] == {"recording": PLN, "op": "reorder", "module": "sast", "before": None}, f"drag: dropped on the right half of the last pending tile moves it to the end: {r_} {posts()[-1]}")
+        settle(6)
+        n1 = ev("window.__posts.length")
+        r_ = drag("sast", "hard", 0.2)
+        time.sleep(0.4)
+        ok(ev("window.__posts.length") == n1, f"drag: a drop that changes nothing sends nothing: {r_}")
+        r_ = drag("hard", "gen", 0.2)
+        time.sleep(0.4)
+        ok(ev("window.__posts.length") == n1, f"drag: a drop on a tile that is not pending sends nothing: {r_}")
+        ok(ev(tile_el("gen") + ".draggable") is False and ev(tile_el("tools") + ".draggable") is False and ev(tile_el("hard") + ".draggable") is True, "drag: only pending tiles can be dragged")
+        ids = [c["id"] for c in cl()]
+        write(res, PLN, [{"t": time.time(), "ev": "test_moved", "id": ids[1], "module": "sast", "before": None},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast"], "done": 1, "reason": "reorder", "id": ids[1]}], "a")
+        ok(until("[...document.querySelectorAll('.pipeline .chip')].map((c) => c.querySelector('.nm b').textContent).join() === 'gen,tools,hard,cap,sast,scan'", 12), f"reorder: the tiles follow the plan event (a dropped tile keeps its place): {order()}")
+        # a refusal shows with its reason; a later event with the same id does not turn it into an accept
+        write(res, PLN, [{"t": time.time(), "ev": "problem", "kind": "cmd_refused", "id": ids[2], "op": "reorder", "module": "hard", "reason": "before is not pending"}], "a")
+        rowt = lambda i: ev(f"(() => {{ const e = document.querySelectorAll('.rc-cmds li')[{i}]; return e ? [e.dataset.state, e.textContent] : null; }})()")
+        ok(until("(document.querySelectorAll('.rc-cmds li')[2] || {dataset: {}}).dataset.state === 'refused'", 12) and "not waiting to run" in rowt(2)[1] and "reorder hard" in rowt(2)[1], f"refusal: shown with its reason: {rowt(2)}")
+        # end after this test
+        eb = "document.querySelector('[data-cmd=end-after]')"
+        ok(ev(eb + ".textContent") == "End after this test" and ev(eb + ".disabled") is False, "end after: enabled while a test runs")
+        n2 = ev("window.__posts.length")
+        ev(eb + ".click()")
+        ok(until(f"window.__posts.length === {n2 + 1}", 10) and posts()[-1] == {"recording": PLN, "op": "end_after", "module": "tools"}, f"end after: posts the test in progress: {posts()[-1]}")
+        settle(7)
+        eid = cl()[-1]["id"]
+        write(res, PLN, [{"t": time.time(), "ev": "end_after", "id": eid, "module": "tools", "on": True},
+                         {"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast"], "done": 1, "reason": "end_after", "id": eid}], "a")
+        ok(until(eb + ".textContent === 'Ending after this test - cancel'", 12) and ev(eb + ".getAttribute('aria-pressed')") == "true", "end after: the mark reads Ending after this test - cancel")
+        offs = ev("[...document.querySelectorAll('.pipeline .tile-act:not([hidden]) button, .pipeline .tile-pact:not([hidden]) button')].map((b) => [b.disabled, b.title])")
+        ok(offs and all(d and "ends after the current test" in t for d, t in offs) and ev(tile_el("hard") + ".draggable") is False, f"end after: Drop, moves, Go to and Run again are disabled with the reason: {offs}")
+        ev(tbtn("hard", "drop") + ".click()")
+        time.sleep(0.3)
+        ok(ev("window.__posts.length") == n2 + 1, "end after: a disabled Drop sends nothing")
+        ev(eb + ".click()")
+        ok(until(f"window.__posts.length === {n2 + 2}", 10) and posts()[-1] == {"recording": PLN, "op": "end_after", "module": "tools", "cancel": True}, f"end after: cancel posts cancel true: {posts()[-1]}")
+        settle(8)
+        eid2 = cl()[-1]["id"]
+        write(res, PLN, [{"t": time.time(), "ev": "end_after", "id": eid2, "module": "tools", "on": False}], "a")
+        ok(until(eb + ".textContent === 'End after this test'", 12) and until(tbtn("hard", "drop") + ".disabled === false", 5), "end after: cancelled, the controls are back")
+        # a queued restart of the test in progress: the name means the running test, so its tile has no Drop / move and is not draggable
+        write(res, PLN, [{"t": time.time(), "ev": "plan", "modules": ["gen", "tools", "hard", "sast", "tools"], "done": 1, "reason": "retry"}], "a")
+        ok(until(tbtn("sast", "later") + ".disabled === true", 12), "running restart: the plan with a queued restart is applied (sast is now the last pending tile)")
+        ok(ev(tile_el("tools") + ".querySelector('.tile-pact').hidden") is True and ev(tile_el("tools") + ".draggable") is False and ev(tbtn("hard", "earlier") + ".disabled") is True and ev(tbtn("hard", "later") + ".disabled") is False, "running restart: the running test's tile has no Drop / Earlier / Later and is not draggable; the others still do")
+        write(res, PLN, [{"t": time.time(), "ev": "module_end", "module": "tools", "status": "ok", "headline": "tools ok", "seconds": 3.0}], "a")
+        ok(until(eb + ".disabled === true", 12) and "no test is running" in ev(eb + ".title") and ev(eb + ".textContent") == "End after this test", f"end after: after the test in progress ends the button is disabled with 'no test is running' in its title: {ev(eb + '.title')!r}")
+
         # ---------------- continued replies
+        cctl.fork_caps = lambda: []        # a server without the capability: the old rule (no fork after a continued reply)
         ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue: page loads with three request cards")
         fl = ev("[...document.querySelectorAll('.col-main .feed-row[data-final]')].map((e) => e.textContent)")
         ok(sorted(fl) == ["Continuation dropped: no overlap", "Reply cut off: continuing (2)"], f"continue: both events render as feed lines: {fl}")
@@ -432,7 +646,75 @@ def main():
         ev(f"(() => {{ const t = ({TA})(2); t.value += ' more'; t.dispatchEvent(new Event('input')); }})()")
         ok(ev(f"(({TA})(2)).readOnly") is False and ev(f"(({TA})(2)).disabled") is False and ev("[...document.querySelectorAll('.col-main .sys-editor')].filter((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Copy')).length") == 2 and "a fork cannot replay" in wt(2), "continue: disabled Fork keeps an editable textarea and a Copy button")
 
-        srv2.shutdown(); srv2.server_close()
+        # fork_after_continue present: a fork after a continued reply is allowed, a continuation piece is still not a fork point
+        cctl.fork_caps = lambda: ["fork_after_continue"]
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "continue+cap: page loads")
+        ok(until("window.Bench && [...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2' && b.title === 'Change the prompt text first.')", 10), "continue+cap: turn 2 (after the continued reply) is no longer refused for that reason")
+        forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => b.textContent)")
+        ok(forks == ["Fork from turn 2", "Fork from turn 1"], f"continue+cap: the continuation piece has no fork point: {forks}")
+        ev(f"(() => {{ const t = ({TA})(2); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"(({WHY})(2)).hidden") is True and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 2').disabled") is False, "continue+cap: Fork from turn 2 enables after an edit")
+
+        # ---------------- hard stop and Duplicate on a live run (the control calls are stubbed in the page)
+        write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
+        STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };
+          window.__queue = { items: [{ id: 'q1', args: ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha,beta'] }] }; window.__calls = { calls: [{ id: 'c1', start: { argv: ['--models', 'beta', '--ctx=4096', '--tests', 'alpha'] } }] };
+          window.__info = { control: true, token: 't', models: [], tests: ['alpha'], active: null, queue: { running: null }, fork_caps: [] };
+          window.__stored = []; const si = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { window.__stored.push([k, v]); return si.call(this, k, v); };
+          const of = window.fetch; window.fetch = (u, o) => { u = String(u);
+            if (/\/api\/queue$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__queue), { status: 200 }));
+            if (/\/api\/calls$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__calls), { status: 200 }));
+            if (u.includes('/api/control/info')) return Promise.resolve(new Response(JSON.stringify(window.__info), { status: 200 }));
+            if (o && o.method === 'POST' && /\/api\/control\/(queue\/(pause|cancel)|stop)$/.test(u)) { window.__posts.push(u.replace(/^.*\/api\/control\//, ''));
+              const bad = window.__fail && u.endsWith(window.__fail); return Promise.resolve(new Response(JSON.stringify(bad ? { error: 'boom' } : { message: 'stopped it' }), { status: bad ? 500 : 200 })); }
+            return of(u, o); }; })()"""
+        ok(goto(base2 + f"/#tab=live&lf={ACT}", "!!document.querySelector('[data-cmd=hard-stop]')"), "hard stop: page loads")
+        ev(STUB)
+        HS = Q("[data-cmd=hard-stop]"); MSG = "document.querySelector('.rc-msg').textContent"
+        ok(until(f"!{HS}.hidden && {HS}.disabled && /started outside the dashboard; it can only be ended test by test/.test(document.querySelector('.hs-why').textContent) && !document.querySelector('.hs-why').hidden", 12), "hard stop: a terminal-started run shows the button disabled with the reason")
+        ev("window.__info.active = 'c1'; window.__info.queue.running = 'q1'; window.__info.t = 0")
+        ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: a queue item enables the button, the reason is hidden")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 2 && /paused; the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause", "queue/cancel"] and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha, beta). The queue will be paused."],
+           f"hard stop: queue item is paused, then cancelled, after the confirm: {ev('window.__posts')} {ev('window.__ask')} {ev(MSG)!r}")
+        ev("window.__posts = []; window.__fail = 'queue/cancel'")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 2 && /cancel failed.*stays paused/.test(document.querySelector('.rc-msg').textContent)", 10), f"hard stop: a failed cancel after the pause is reported: {ev(MSG)!r}")
+        ev("window.__posts = []; window.__fail = 'queue/pause'")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1 && /could not pause/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause"], f"hard stop: a failed pause stops there: {ev('window.__posts')}")
+        ev("window.__posts = []; window.__fail = ''; window.__info.queue.running = null")
+        ok(until(f"!{HS}.disabled && {HS}.title === 'End the whole run now'", 14), "hard stop: a dashboard launch keeps the button enabled")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1 && /stopped it/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["stop"], f"hard stop: a dashboard launch is ended with stop: {ev('window.__posts')}")
+        ev("window.__ask = []; window.__info.active = 'c1'; window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
+        ev("window.__posts = []; window.__calls.calls[0].start.argv = ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha']")
+        ok(until(f"!{HS}.disabled", 14), "hard stop: a dashboard launch on the same model and ctx stays enabled")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha)."], f"hard stop: the launch confirm names model, ctx and tests: {ev('window.__ask')}")
+        # the queue runs another model: the button is disabled with the reason, nothing is posted
+        ev("window.__posts = []; window.__ask = []; window.__info.queue.running = 'q1'; window.__queue.items[0].args = ['--models', 'other', '--ctx', '4096', '--tests', 'alpha']")
+        ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"{HS}.disabled && !document.querySelector('.hs-why').hidden && document.querySelector('.hs-why').textContent === 'the run on screen is not the one the queue is running'", 14), "hard stop: a different model disables the button with the reason")
+        ev(HS + ".click()"); time.sleep(0.5)
+        ok(ev("window.__posts") == [] and ev("window.__ask") == [], "hard stop: a disabled button posts nothing and asks nothing")
+        ev("window.__queue.items[0].args = ['--models', 'beta', '--ctx', '8192', '--tests', 'alpha']"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"{HS}.disabled && /not the one the queue is running/.test(document.querySelector('.hs-why').textContent)", 14), "hard stop: a different ctx disables the button with the reason")
+        # data missing: the queue item cannot be found, so today's behaviour holds and the confirm names only what is known
+        ev("window.__queue.items = []"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: no queue item data falls back to an enabled button")
+        ev(HS + ".click()")
+        ok(until("window.__ask.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."], f"hard stop: fallback confirm: {ev('window.__ask')}")
+        ev("window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(ev("[...document.querySelectorAll('.rc-strip .btn')].map((b) => b.textContent).filter((t) => /^(End test|Force end)/.test(t)).length") == 2, "hard stop: End test and Force end are still there")
+        ev("[...document.querySelectorAll('.hero button.link')].find((b) => b.textContent === 'Duplicate').click()")
+        ok(until("location.hash.includes('tab=launch')", 8), f"duplicate: opens the Launch page: {ev('location.hash')}")
+        ok(["launchCmd", "llmbench --models beta --ctx 4096 --tests alpha"] in ev("window.__stored"), f"duplicate: a run without a result row hands over its command: {ev('window.__stored')}")
+        ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.link')].some((b) => b.textContent === 'Duplicate')") is True,
+           "hard stop: a finished recording has no button; Duplicate is still offered")
+
+        # srv2 stays up: the sections below navigate to base2, and a closed server refuses every new connection (only Edge's kept-alive ones still worked)
 
         # ---------------- reasoning blocks expand in full
         ok(goto(base + f"/#tab=live&lf={RSN}", "document.querySelectorAll('.col-main .card').length === 2"), "reasoning: page loads with two request cards")
@@ -455,16 +737,284 @@ def main():
         full3 = ev(f"(() => {{ const t = ({RB})('alpha q01').querySelector('pre').textContent; return t.length; }})()")
         ok(full3 == 6000 and ev(f"({RB})('alpha q01').querySelector('button').textContent") == "Show less", f"reasoning: stays expanded after the feed grew: {full3}")
 
+        # ---------------- empty-reply retries
+        cctl.fork_caps = lambda: []
+        EMPTY_PAGE = "document.querySelectorAll('.col-main .card').length === 3"
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE), "empty retry: page loads with three request cards")
+        tags = ev("[...document.querySelectorAll('.col-main .card')].map((c) => [c.querySelector('b').textContent, !!c.querySelector('.cont-tag')])")
+        ok(tags == [["alpha q02", False], ["alpha q01 empty retry 1", True], ["alpha q01", False]], f"empty retry: the retry request is a continued piece: {tags}")
+        ok("2 / 2 turns" in ev("document.querySelector('.feed-sec[data-test=alpha]').textContent"), "empty retry: the section counts turns, not retry requests")
+        ok(ev("[...document.querySelectorAll('.col-main .turn-note')].map((e) => e.textContent)") == ["empty reply sent again (retry 1): alpha"], "empty retry: the event shows as a quiet note")
+        ok(ev("[...document.querySelectorAll('.pb-mark.ctl')].map((e) => e.title)") == ["empty reply sent again (retry 1): alpha"], "empty retry: the scrubber marks it")
+        forks = ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].filter((b) => /^Fork from/.test(b.textContent)).map((b) => [b.textContent, b.disabled, b.title])")
+        ok(len(forks) == 2 and forks[0][:2] == ["Fork from turn 2", True] and forks[0][2].startswith("Forking is not available from this turn") and "empty" in forks[0][2] and forks[1] == ["Fork from turn 1", True, "Change the prompt text first."], f"empty retry: no fork after an empty retry without the capability, retry piece not a fork point: {forks}")
+        cctl.fork_caps = lambda: ["fork_after_empty_retry"]
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and until("[...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2' && b.title === 'Change the prompt text first.')", 10), "empty retry: with the capability turn 2 is not refused for that reason")
+
+        # ---------------- run start and end times
+        TIME = r"^\d\d:\d\d:\d\d$"
+        DATED = r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$"
+        ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and re.match(DATED, hnum("started") or "") and re.match(DATED, hnum("ended") or ""), f"times: a run from another day shows the date: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(TIME, hnum("started") or "") and re.match(TIME, hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.col-main .card').length >= 3") and re.match(TIME, hnum("started") or "") and hnum("ended") is None, f"times: a running run shows start only: {hnum('started')!r} {hnum('ended')!r}")
+
+        # ---------------- run file picker: previous and next
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "picker: page loads")
+        SEL = "document.querySelector('select[aria-label=\"run file\"]')"
+        PV, NX = "document.querySelector('.run-pick button[aria-label=\"previous run file\"]')", "document.querySelector('.run-pick button[aria-label=\"next run file\"]')"
+        ok(not ev("/polls every 2 s/.test(document.querySelector('.toolbar').textContent)") and ev(f"!!{PV}.title && !!{NX}.title"), "picker: the polling text is gone, the step buttons have titles")
+        n_opt = ev(f"{SEL}.options.length"); i0 = ev(f"{SEL}.selectedIndex")
+        ok(n_opt >= 3 and ev(f"{PV}.disabled") == (i0 == 0) and ev(f"{NX}.disabled") == (i0 == n_opt - 1), f"picker: buttons are enabled by position: {i0} of {n_opt}")
+        want = ev(f"{SEL}.options[{i0 - 1}].value") if i0 > 0 else None
+        ev(f"{PV}.click()"); time.sleep(0.5)
+        ok(want and ev(f"{SEL}.value") == want and f"lf={want}" in ev("location.hash") and ev(f"{SEL}.selectedIndex") == i0 - 1, f"picker: previous picks the entry above like the select does: {ev(f'{SEL}.value')} / {want}")
+        ev(f"{NX}.click()"); time.sleep(0.5)
+        ok(ev(f"{SEL}.selectedIndex") == i0 and f"lf={CONT}" in ev("location.hash"), "picker: next steps back down")
+        ev(f"(() => {{ const s = {SEL}; s.selectedIndex = 0; s.dispatchEvent(new Event('change')); }})()"); time.sleep(0.5)
+        ok(ev(f"{PV}.disabled") is True and ev(f"{NX}.disabled") is False, "picker: previous is disabled at the first entry")
+        ev(f"(() => {{ const s = {SEL}; s.selectedIndex = s.options.length - 1; s.dispatchEvent(new Event('change')); }})()"); time.sleep(0.5)
+        ok(ev(f"{NX}.disabled") is True and ev(f"{PV}.disabled") is False, "picker: next is disabled at the last entry")
+
+        # ---------------- fork consent tick box (the fork route is stubbed in the page)
+        cctl.fork_caps = lambda: ["fork_after_continue"]
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until("window.Bench && [...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 1')", 10), "consent: page loads")
+        ev("""(() => { window.__fb = []; window.__fresp = []; window.__nohost = false; window.__fmode = 'consent'; window.confirm = () => true; const of = window.fetch;
+          window.fetch = (u, o) => { if (String(u).includes('/api/control/fork')) { window.__fb.push(JSON.parse(o.body));
+            const body = window.__fmode === 'consent' ? Object.assign({ error: 'The endpoint is remote. Tick the confirmation to send this fork.' }, window.__nohost ? {} : { remote_host: 'api.example.com' }) : { id: 'f1' };
+            window.__fresp.push(body); return Promise.resolve(new Response(JSON.stringify(body), { status: window.__fmode === 'consent' ? 400 : 200 })); }
+            return of(u, o); }; })()""")
+        ED = "[...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn 1'))"
+        ev(f"(() => {{ const e = {ED}, t = e.querySelector('textarea'); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
+        REM = f"({ED}).querySelector('label.fork-remote')"
+        SEND = f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Fork from turn 1')"
+        ok(ev(f"{REM}.hidden") is True, "consent: the tick box is hidden before any error")
+        ev(f"{SEND}.click()")
+        ok(until(f"{REM}.hidden === false", 10) and ev("window.__fb.length") == 1 and ev("'allow_remote' in window.__fb[0] || 'remote_host' in window.__fb[0]") is False, f"consent: shown after the consent error, first send had no allow_remote: {ev('JSON.stringify(window.__fb)')}")
+        ok(ev("window.__fresp[0].remote_host") == "api.example.com" and "Tick the confirmation" in ev("window.__fresp[0].error"), f"consent: the stubbed consent error carries remote_host: {ev('JSON.stringify(window.__fresp[0])')}")
+        ev(f"{REM}.querySelector('input').click()")
+        ev(f"{SEND}.click()")
+        ok(until("window.__fb.length === 2", 10) and ev("window.__fb[1].allow_remote") is True, f"consent: a ticked box adds allow_remote: true: {ev('JSON.stringify(window.__fb[1])')}")
+        ok(ev("window.__fb[1].remote_host") == "api.example.com", f"consent: the ticked send carries both allow_remote and the remote_host from the error: {ev('JSON.stringify(window.__fb[1])')}")
+        ok(until(f"{REM}.querySelector('input').checked === false", 10), "consent: the box is cleared after the send")
+        ev("window.__fmode = 'ok'")
+        ev(f"{SEND}.click()")
+        ok(until("window.__fb.length === 3", 10) and ev("'allow_remote' in window.__fb[2] || 'remote_host' in window.__fb[2]") is False, f"consent: the next unticked send has neither allow_remote nor remote_host: {ev('JSON.stringify(window.__fb[2])')}")
+
+        # consent box fixes: a request that throws, Cancel, [edit] and Copy
+        ev("""(() => { window.__tb = []; const f2 = window.fetch;
+          window.fetch = (u, o) => { if (String(u).includes('/api/control/fork') && window.__fmode === 'throw') { window.__tb.push(JSON.parse(o.body)); return Promise.reject(new Error('boom')); } return f2(u, o); }; })()""")
+        BOXIN = f"{REM}.querySelector('input')"
+        IDLE = f"!/sending[.][.][.]/.test(({ED}).textContent)"
+        show_box = lambda: (until(IDLE, 10), ev("window.__fmode = 'consent'"), ev(f"{SEND}.click()"), until(f"{REM}.hidden === false && {IDLE}", 10))
+        ev("window.__fmode = 'consent'"); n0 = ev("window.__fb.length")
+        ev(f"{SEND}.click()")
+        ok(until(f"{REM}.hidden === false && window.__fb.length === {n0 + 1}", 10), "consent throw: the box is visible again after a consent error")
+        ev(f"{BOXIN}.click()"); ev("window.__fmode = 'throw'")
+        ev(f"{SEND}.click()")
+        ok(until("window.__tb.length === 1", 10) and ev("window.__tb[0].allow_remote") is True, f"consent throw: the tick was sent once: {ev('JSON.stringify(window.__tb)')}")
+        ok(until(f"{BOXIN}.checked === false && {REM}.hidden === true", 10) and "request failed" in ev(f"({ED}).textContent"), "consent throw: a request that throws leaves the box unticked and hidden")
+        ev("window.__fmode = 'consent'"); show_box(); ev(f"{BOXIN}.click()")
+        ok(ev(f"{BOXIN}.checked") is True, "consent cancel: the box is ticked before Cancel")
+        ev(f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Cancel').click()")
+        ok(ev(f"{BOXIN}.checked") is False and ev(f"{REM}.hidden") is True, "consent cancel: Cancel clears and hides the box")
+        ev("window.__nohost = true"); show_box(); ev(f"{BOXIN}.click()"); nb = ev("window.__fb.length")
+        ev(f"{SEND}.click()")
+        ok(until(f"window.__fb.length === {nb + 1}", 10) and ev(f"window.__fb[{nb}].allow_remote") is True and ev(f"'remote_host' in window.__fb[{nb}]") is False,
+           f"consent cancel: after Cancel and a fresh error without remote_host, no stale host is sent: {ev('JSON.stringify(window.__fb[window.__fb.length - 1])')}")
+        ev("window.__nohost = false"); until(IDLE, 10); show_box(); ev(f"{BOXIN}.click()")
+        EDIT = f"({ED}).closest('.sys-wrap').querySelector('.sys-strip .link:last-child')"
+        ev(f"{EDIT}.click()")
+        ok(ev(f"{BOXIN}.checked") is False and ev(f"{REM}.hidden") is True and ev(f"({ED}).hidden") is False, "consent edit: opening the editor with [edit] clears and hides the box")
+        show_box()
+        ev(f"[...({ED}).querySelectorAll('.btn')].find((b) => b.textContent === 'Copy').click()")
+        ok(until(f"[...({ED}).querySelectorAll('.rc-msg')].some((e) => /^(copied|copy failed)/.test(e.textContent))", 10) and "Tick the confirmation" in ev(f"({ED}).textContent") and ev(f"{REM}.hidden") is False, "consent copy: Copy shows its result and keeps the hosted-endpoint notice and the box")
+
+        # ---------------- saved prompts in the fork editor: Save as... and Load saved (the prompts routes are stubbed in the page)
+        cctl.fork_caps = lambda: []        # turn 2 of CONT cannot be forked here; its editor must still save and load
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until("[...document.querySelectorAll('.col-main .sys-editor .btn')].some((b) => b.textContent === 'Fork from turn 2')", 10), "saved prompts: page loads")
+        ev("""(() => { window.__sv = []; window.__sget = []; window.__smode = 'ok'; window.__inj = 0; const of = window.fetch;
+          const LIST = { prompts: [{ name: 'Alpha', versions: 2, latest: 3, latest_t: 't', latest_note: 'tighter', latest_chars: 5, first_t: 't', bytes: 1 },
+                                   { name: 'Beta <img src=x onerror="window.__inj++">', versions: 1, latest: 1, latest_t: 't', latest_note: '<img src=x onerror="window.__inj++">', latest_chars: 5, first_t: 't', bytes: 1 }],
+                 count: 2, total_bytes: 1, trash_bytes: 0, skipped: [], limits: { name_max: 60, text_max: 20000, note_max: 200 } };
+          const VERS = (n) => ({ name: n, next_version: 4, bytes: 1, versions: n === 'Alpha' ? [{ n: 1, text: 'alpha one', note: 'first', t: '2026-12-01T10:00:00Z', saved_by: 'user' }, { n: 3, text: 'alpha three', note: '<img src=x onerror="window.__inj++">', t: '2026-12-02T10:00:00Z', saved_by: 'user' }]
+                                                                  : [{ n: 1, text: 'beta text', note: '', t: '2026-12-01T10:00:00Z', saved_by: 'user' }] });
+          window.fetch = (u, o) => { u = String(u); const R = (b, s) => Promise.resolve(new Response(JSON.stringify(b), { status: s || 200 }));
+            if (u.includes('/api/control/prompts/save')) { window.__sv.push(JSON.parse(o.body)); return window.__smode === 'ok' ? R({ name: JSON.parse(o.body).name, version: 4, created: false, versions: 3 }) : R({ error: 'name taken as Alpha <b>x</b>' }, 400); }
+            if (/\\/api\\/prompts(\\?|$)/.test(u)) return R(LIST);
+            if (u.includes('/api/prompts/')) { window.__sget.push(u); return R(VERS(decodeURIComponent(u.split('/api/prompts/')[1].split('?')[0]))); }
+            return of(u, o); }; })()""")
+        ED2 = "[...document.querySelectorAll('.col-main .sys-editor')].find((e) => [...e.querySelectorAll('.btn')].some((b) => b.textContent === 'Fork from turn 2'))"
+        LNK = lambda t: f"[...({ED2}).querySelectorAll('.link')].find((b) => b.textContent === '{t}')"
+        TA2 = f"({ED2}).querySelector('textarea')"
+        REM2 = f"({ED2}).querySelector('label.fork-remote')"
+        FORK2 = f"[...({ED2}).querySelectorAll('.btn')].find((b) => b.textContent === 'Fork from turn 2')"
+        SB = f"({ED2}).querySelector('.sys-save')"
+        LB = f"({ED2}).querySelector('.sys-load')"
+        SMSG = f"{SB}.querySelector('.sys-smsg')"
+        SHINT = f"{SB}.querySelector('.sys-shint')"
+        ORIG = ev(f"{TA2}.value")
+        setv = lambda v: ev(f"(() => {{ const t = {TA2}; t.value = {json.dumps(v)}; t.dispatchEvent(new Event('input')); }})()")
+        setname = lambda v: ev(f"(() => {{ const i = {SB}.querySelector('.sys-sname'); i.value = {json.dumps(v)}; i.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"{LNK('Save as...')}.disabled") is False and ev(f"{FORK2}.disabled") is True and "Forking is not available" in ev(f"{FORK2}.title"), "saved prompts: on an unforkable turn Fork stays disabled with its reason and Save as is enabled")
+        setv("my edited prompt \U0001F600")
+        ok("18 / 20000" in ev(f"({ED2}).textContent"), f"saved prompts: the counter counts code points: {ev(f'({ED2}).textContent')[:200]}")
+        ev(f"{LNK('Save as...')}.click()")
+        ok(until(f"!{SB}.hidden", 5), "saved prompts: Save as opens the inline form")
+        setname("Alpha")
+        ok(until(f"/adds version 4/.test({SHINT}.textContent)", 5), f"saved prompts: an existing name says it adds a version: {ev(SHINT + '.textContent')}")
+        setname("alpha")
+        ok("taken as" in ev(f"{SHINT}.textContent"), "saved prompts: a different-case name is called out")
+        setname("Fresh one")
+        ok(ev(f"{SHINT}.textContent") == "new prompt", "saved prompts: a new name says new prompt")
+        setname("Alpha")
+        ev(f"(() => {{ {SB}.querySelector('.sys-snote').value = '<img src=x onerror=\"window.__inj++\"> n'; }})()")
+        rem0 = ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]")
+        ev(f"{SB}.querySelector('.link').click()")
+        ok(until("window.__sv.length === 1", 10), "saved prompts: Save posts")
+        b = ev("window.__sv[0]")
+        ok(b["name"] == "Alpha" and b["text"] == "my edited prompt \U0001F600" and b["note"].endswith(" n") and "saved_by" not in b, f"saved prompts: name, text and note posted: {b}")
+        src = b.get("source", {})
+        ok(src.get("recording") == CONT and src.get("rid") == 3 and src.get("module") == "alpha" and src.get("attempt") == 1 and src.get("model") == "eta"
+           and type(src["rid"]) is int and type(src["attempt"]) is int and set(src) == {"recording", "rid", "module", "attempt", "model"}, f"saved prompts: source fields and types: {src}")
+        ok(until(f"/saved Alpha v4/.test({SMSG}.textContent)", 10) and ev(f"{SMSG}.querySelector('a').getAttribute('href')") == "#tab=prompts&p=Alpha&v=4", f"saved prompts: success text and link: {ev(SMSG + '.textContent')}")
+        ev("window.__smode = 'err'")
+        ev(f"{SB}.querySelector('.link').click()")
+        ok(until(f"{SMSG}.textContent === 'name taken as Alpha <b>x</b>' && !{SMSG}.querySelector('b')", 10), "saved prompts: a 400 shows the server's text inline, as text")
+        setv(ORIG); ev(f"{SB}.querySelector('.link').click()")
+        ok(until("window.__sv.length === 3", 10) and ev("window.__sv[2].text") == ORIG, "saved prompts: the unchanged text can be saved too, while Fork stays disabled")
+        ok(ev(f"{FORK2}.disabled") is True and ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]") == rem0, "saved prompts: saving did not touch the consent box or enable Fork")
+        # Load saved
+        setv(ORIG)
+        ev(f"{LNK('Load saved')}.click()")
+        ok(until(f"!{LB}.hidden && {LB}.querySelectorAll('.sys-prow').length === 2", 10), "saved prompts: Load saved lists the saved prompts")
+        ev(f"(() => {{ const f = {LB}.querySelector('.sys-lfilter'); f.value = 'alp'; f.dispatchEvent(new Event('input')); }})()")
+        ok(ev(f"[...{LB}.querySelectorAll('.sys-prow')].map((r) => r.querySelector('.link').textContent)") == ["Alpha"], "saved prompts: the filter narrows the list")
+        ev(f"{LB}.querySelector('.sys-prow .link').click()")
+        ok(until(f"{LB}.querySelectorAll('.sys-pver').length === 2", 10) and ev(f"[...{LB}.querySelectorAll('.sys-pver .link')].map((b) => b.textContent)") == ["v3", "v1"], "saved prompts: versions show newest first")
+        ok("first" in ev(f"{LB}.textContent") and "2026-12-01 10:00:00Z" in ev(f"{LB}.textContent") and ev("window.__inj") == 0 and ev(f"{LB}.querySelector('img')") is None, "saved prompts: note and time shown, a note with markup is text")
+        ev(f"{LB}.querySelectorAll('.sys-pver .link')[1].click()")
+        ok(until(f"{TA2}.value === 'alpha one'", 10) and ev(f"{LB}.hidden") is True and ev(f"{FORK2}.disabled") is True, "saved prompts: with no edits a version loads at once (Fork stays disabled on this turn)")
+        # unsaved edits: confirm first
+        setv("my unsaved edit")
+        ev(f"{LNK('Load saved')}.click()")
+        ok(until(f"!{LB}.hidden && {LB}.querySelectorAll('.sys-prow').length >= 1", 10), "saved prompts: picker reopens (the filter text is kept)")
+        ev(f"{LB}.querySelector('.sys-prow .link').click()")
+        ok(until(f"{LB}.querySelectorAll('.sys-pver').length === 2", 10), "saved prompts: versions listed again")
+        ev(f"{LB}.querySelector('.sys-pver .link').click()")
+        ok(until(f"/Replace the edits/.test({LB}.textContent)", 5) and ev(f"{TA2}.value") == "my unsaved edit", "saved prompts: unsaved edits are kept until the inline confirm")
+        ev(f"[...{LB}.querySelectorAll('.link')].find((b) => b.textContent === 'Keep my edits').click()")
+        ok(ev(f"{TA2}.value") == "my unsaved edit" and "Replace the edits" not in ev(f"{LB}.textContent"), "saved prompts: Keep my edits keeps them")
+        ev(f"{LB}.querySelector('.sys-pver .link').click()")
+        ev(f"[...{LB}.querySelectorAll('.link')].find((b) => b.textContent === 'Replace').click()")
+        ok(until(f"{TA2}.value === 'alpha three'", 5) and len(ev("window.__sget")) == 2 and len(ev("window.__sv")) == 3, "saved prompts: Replace puts the text in the editor; loading sent nothing")
+        # hostile names render as text
+        ev(f"{LNK('Load saved')}.click()")
+        ev(f"(() => {{ const f = {LB}.querySelector('.sys-lfilter'); f.value = ''; f.dispatchEvent(new Event('input')); }})()")
+        ok(until(f"{LB}.querySelectorAll('.sys-prow').length === 2", 10) and "onerror" in ev(f"{LB}.textContent") and ev(f"{LB}.querySelector('img')") is None and ev("window.__inj") == 0, "saved prompts: a name and note with <img onerror> render as text and nothing runs")
+        ok(ev(f"[{REM2}.hidden, {REM2}.querySelector('input').checked]") == rem0, "saved prompts: loading did not change the consent box")
+        # a server without control: Save as is disabled with its reason, Load saved stays enabled
+        ok(goto(base + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and until(f"!!{LNK('Save as...')}", 10), "saved prompts: read-only server page loads")
+        ok(until(f"{LNK('Save as...')}.disabled === true", 10) and "--control" in ev(f"{LNK('Save as...')}.title") and ev(f"{LNK('Load saved')}.disabled") is False, "saved prompts: without control Save as is disabled with the reason; Load saved stays enabled")
+
+        # ---------------- test card popover (tiles of the pipeline strip)
+        TILE = lambda n: f"[...document.querySelectorAll('.pipeline .chip')].find((e) => e.querySelector('.nm b').textContent === '{n}')"
+        POPQ = "document.querySelector('.k-pop-back:not([hidden]) .k-pop')"
+        ROW = lambda lab: f"[...document.querySelectorAll('.k-pop .k-pop-row')].find((r) => r.querySelector('.k-pop-l').textContent === '{lab}').querySelector('.k-pop-v')"
+        PBTN = lambda txt: f"[...document.querySelectorAll('.k-pop .k-act')].find((b) => b.textContent === '{txt}')"
+        ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.pipeline .chip').length === 3 && document.querySelectorAll('.col-main .card').length === 5"), "popover: page loads with three tiles")
+        ok(ev(f"{POPQ}") is None and ev(f"{TILE('tools')}.getAttribute('tabindex')") == "0", "popover: closed at start; tiles are focusable")
+        ev(f"{TILE('tools')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{POPQ}.getAttribute('role')") == "dialog" and ev(f"{POPQ}.getAttribute('aria-label')") == "test card", "popover: a click on a tile opens the dialog")
+        ok(ev(f"{POPQ}.contains(document.activeElement)"), "popover: focus moves into it on open")
+        hd = ev(f"{POPQ}.querySelector('.k-pop-head').textContent")
+        ok("[ok]" in hd and "tools" in hd and "ok" in hd and "2/3 cases" in hd, f"popover: header has glyph, name, state word and plan line: {hd}")
+        sc = ev(f"[...{ROW('score')}.querySelectorAll('span')].filter((s) => s.className.startsWith('k-') && s.className !== 'k-dim').map((s) => [s.className, s.textContent])")
+        ok(["k-ok", "score 2/3"] in sc and ["k-ok", "tools t1 2/2"] in sc and ["k-zero", "tools 3 0/1"] in sc, f"popover: score parts as result text, red only at zero: {sc}")
+        ok(ev(f"{ROW('started')}.textContent") != "-" and ev(f"{ROW('ended')}.textContent") != "-" and ev(f"{ROW('took')}.textContent") == "0:05", f"popover: times: {ev(ROW('started') + '.textContent')} / {ev(ROW('ended') + '.textContent')} / {ev(ROW('took') + '.textContent')}")
+        ok(ev(f"{ROW('requests')}.textContent") == "2" and ev(f"{ROW('tool calls')}.textContent") == "0" and "in " in ev(f"{ROW('tokens')}.textContent") and ev(f"{ROW('problems')}.textContent") == "none", "popover: counts")
+        ev(f"{PBTN('close')}.click()")
+        ok(ev(f"{POPQ}") is None and ev(f"document.activeElement === {TILE('tools')}"), "popover: the close link closes it and focus returns to the card")
+        ev(f"{TILE('tools')}.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true, cancelable: true }}))")
+        ok(until(f"!!{POPQ}", 5), "popover: Enter on a focused card opens it")
+        key("Escape", target="document.activeElement")
+        ok(ev(f"{POPQ}") is None and ev(f"document.activeElement === {TILE('tools')}"), "popover: Escape closes it and focus returns to the card")
+        ev(f"{TILE('tools')}.dispatchEvent(new KeyboardEvent('keydown', {{ key: ' ', bubbles: true, cancelable: true }}))")
+        ok(until(f"!!{POPQ}", 5) and "playing" not in state().lower(), "popover: Space opens it without starting playback")
+        mouse("mousePressed", 5, 5); mouse("mouseReleased", 5, 5)
+        ok(until(f"!{POPQ}", 5), "popover: a click outside closes it")
+        ev(f"(() => {{ const t = {TILE('tools')}, b = document.createElement('button'); t.appendChild(b); b.click(); b.remove(); }})()"); time.sleep(0.3)
+        ok(ev(f"{POPQ}") is None, "popover: a click on a link or button inside the card does not open it")
+        ev(f"{TILE('tools')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{PBTN('Open in inspector')}.disabled") is False, "popover: Open in inspector is enabled with turns")
+        ev(f"{PBTN('Open in inspector')}.click()")
+        ok(until("/tab=inspect/.test(location.hash)", 5) and f"lf={EVN}" in ev("location.hash") and "rq=6" in ev("location.hash") and ev(f"{POPQ}") is None, f"popover: Open in inspector goes to the first request of the test: {ev('location.hash')}")
+        # speed-only test, a test that has not started, and the 0-turn inspector link (the retry recording has gen done and sast queued)
+        ok(goto(base + f"/#tab=live&lf={RET}", "document.querySelectorAll('.pipeline .chip').length === 3"), "popover: retry recording loads")
+        ev(f"{TILE('gen')}.click()")
+        ok(until(f"!!{POPQ}", 5) and "tok/s" in ev(f"{ROW('score')}.textContent") and ev(f"{ROW('score')}.querySelectorAll('.k-ok, .k-zero, .k-fail').length") == 0, f"popover: speed-only test shows figures with no colour: {ev(ROW('score') + '.textContent')}")
+        ev(f"{PBTN('close')}.click()")
+        ev(f"{TILE('sast')}.click()")
+        ok(until(f"!!{POPQ}", 5) and ev(f"{ROW('score')}.textContent") == "not started", "popover: a test with nothing yet says not started")
+        ok(ev(f"{PBTN('Open in inspector')}.disabled") is True and "0 turns" in ev(f"{PBTN('Open in inspector')}.title") and ev(f"{PBTN('Run again')}.disabled") is True and ev(f"{PBTN('Go to')}.disabled") is True, "popover: at 0 turns Open in inspector is disabled with a reason; Run again and Go to follow the card")
+        ev(f"{PBTN('close')}.click()")
+        # open while the run goes on: it stays open and updates in place across a poll
+        ok(goto(base + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.pipeline .chip').length === 1 && document.querySelectorAll('.col-main .card').length >= 3"), "popover: active run loads")
+        ev(f"{TILE('alpha')}.click()")
+        ok(until(f"!!{POPQ}", 5), "popover: opens on a running test")
+        ev(f"(() => {{ window.__popKeep = {POPQ}; {POPQ}.setAttribute('data-keep', '1'); }})()")
+        r0 = int(ev(f"{ROW('requests')}.textContent"))
+        hd = ev(f"{POPQ}.querySelector('.k-pop-head').textContent")
+        ok("[>]" in hd and "running" in hd and "turn" in hd, f"popover: running header: {hd}")
+        write(res, ACT, turn(60, "alpha", "alpha q60", time.time(), dt=0.2), "a")
+        ok(until(f"parseInt({ROW('requests')}.textContent) > {r0}", 15), "popover: the request count updates across a poll")
+        ok(ev(f"{POPQ} === window.__popKeep && {POPQ}.contains(document.activeElement)"), "popover: stays open, same node, focus kept, while the run goes on")
+        ev("window.__t1 = " + ROW('took') + ".textContent")
+        ok(until(f"{ROW('took')}.textContent !== window.__t1", 15), "popover: the time so far updates in place")
+        ws.call("Emulation.setDeviceMetricsOverride", width=1280, height=720, deviceScaleFactor=1, mobile=False); time.sleep(0.4)
+        ok(ev(f"(() => {{ const r = {POPQ}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= 720 && r.left >= 0 && r.right <= 1280; }})()"), "popover: fits a 1280x720 window")
+        ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
+        key("Escape", target="document.activeElement")
+
+        # ---------------- compaction, forced-final and verdict events
+        ok(goto(base + f"/#tab=live&lf={EVN}", "document.querySelectorAll('.col-main .card').length === 5"), "events: page loads with five cards for scanplus, agent")
+        sec = lambda n: ev(f"document.querySelector('.feed-sec[data-test={n}]').textContent")
+        ok("3 / 6" in sec("scanplus"), f"events: scanplus counts its 3 turns (not the 5 per-finding scores after the module): {sec('scanplus')[:80]}")
+        ok("1 / 16" in sec("agent") and "3 / 3" in sec("tools"), f"events: agent counts turns; tools (cases) counts its 3 scored cases: {sec('agent')[:60]} {sec('tools')[:60]}")
+        notes = ev("[...document.querySelectorAll('.col-main .turn-note')].map((e) => e.textContent)")
+        ok(sorted(notes) == ["context compacted: 2 tool results, 12,000 -> 3,400 chars", "forced final (End test)", "forced final (turn cap)", "test ended by user (end test): agent"], f"events: compact and forced-final note lines: {notes}")
+        order = ev("[...document.querySelectorAll('.col-main .card, .col-main .turn-note')].map((e) => e.classList.contains('card') ? e.querySelector('b').textContent : e.textContent)")
+        i_c, i_2 = order.index("context compacted: 2 tool results, 12,000 -> 3,400 chars"), order.index("scanplus L1 turn 2")
+        ok(i_c == i_2 + 1, f"events: the compaction note sits with the request it precedes (older side of its card): {order}")
+        ok("scanplus L1 final re-ask 1" in order and len([o for o in order if o.startswith("scanplus L1")]) == 4, f"events: the re-ask piece is its own card: {order}")
+        ok(ev("[...document.querySelectorAll('.col-main .card')].filter((c) => /re-ask/.test(c.querySelector('b').textContent)).length") == 1 and "3 / 6" in sec("scanplus"), "events: a re-ask piece is not counted as a turn")
+        mkt = ev("[...document.querySelectorAll('.pb-mark.ctl')].map((e) => e.title)")
+        ok(sorted(mkt) == ["context compacted: 2 tool results, 12,000 -> 3,400 chars", "forced final (End test)", "forced final (turn cap)", "test ended by user (end test): agent"], f"events: scrub strip marks compact and forced_final: {mkt}")
+        ok(ev("document.querySelectorAll('.col-main .feed-row.prob').length") >= 1 and "no_answer" in ev("document.querySelector('.col-main').textContent"), "events: the no_answer problem shows in the feed")
+
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
+    except OSError as e:      # the debug socket dropped: say whether the browser process itself had gone
+        print(f"  browser connection lost ({e!r:.80}); Edge process exit code: {edge.poll()}", flush=True)
+        raise
     finally:
-        edge.terminate()
-        srv.shutdown(); srv.server_close()
+        edge.kill()
+        for sv in (srv, locals().get('srv2')):
+            if sv:
+                sv.shutdown(); sv.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nLIVE UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
     return 1 if fails else 0
 
 
+def summary():
+    print(f"\nLIVE UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)" + "".join(f"\n  failed: {m[:160]}" for m in fails), flush=True)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except BaseException as e:
+        import traceback; traceback.print_exc(); ok(False, f"test crashed: {type(e).__name__}: {e}"); code = 1
+    summary()
+    sys.stdout.flush()
+    os._exit(code)

@@ -26,6 +26,12 @@ Save edited system prompts under a name with numbered versions; load them in the
 
 Plan: [`plans/saved-prompts.md`](plans/saved-prompts.md) (the `plans/` folder is on this PC only; it is not tracked by git). Owner: the dashboard session.
 
+## Insights page under EVALUATE (noted 2026-12-02, not started)
+
+A dashboard page that surfaces recording diagnostics — multi-tool rate, reasoning waste, loops, forced finals, empty retries — so configs can be compared on behaviour, not only on score. Not a leaderboard or Live monitor replacement. Design kit only; a canvas mock-up was rejected in favour of a written brief.
+
+Plan: [`plans/insights-page.md`](plans/insights-page.md) (local `plans/` folder). Tracked as issue [#30](https://github.com/deathbydata/llm-bench/issues/30). Owner: the dashboard session. Do not build until the user says build.
+
 ## Evaluate other agent harnesses (noted 2026-11-30, not started)
 
 **Goal.** Run a third-party agent harness (a coding or security agent set up in a sandbox) against our inference endpoint and see how it performs, with the same visibility we have for our own test loops.

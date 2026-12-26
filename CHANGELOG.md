@@ -6,6 +6,68 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Knowledge base page (#208): OBSERVE > Knowledge base shows, for a live or a recorded run, each target item of hard, scan and scanplus with the turn it was seen, the turn it was recorded and its verdict. Two views, Lanes and Scope, with a toggle that is remembered; a turn-by-turn replay; a comparison of two runs; provisional verdicts are outlined until the official score exists. New read-only route `GET /api/kb/<run id>`.
+- Question-set tests (#205): six downloaded security benchmarks as scored tests, `socmal` and `soctir` (CyberSOCEval), `dfirmcq` and `dfirctf` (DFIR-Metric), `owaspj` (OWASP Benchmark for Java) and `seven` (SEVENLLM). `scripts/qset_import.py` turns a download into `qsets/<set>.jsonl` (git-ignored, no benchmark data in the repo); a run asks a fixed sample of 50 questions, or all with `--qset-full`. One request a question, scored by code, 0 to 100 per set; they are in no alias and feed no total. No existing fingerprint changes.
+- Knowledge base page, data layer (#208): new `kbview.py` turns a run's recording into the timeline the page will draw: per test, each target item with the turn it was first seen and the turn it was recorded, updates, withdrawals and a verdict (provisional until the official score), plus the knowledge-base feed. Read-only; works on existing recordings. Contract: `docs/contracts/kb-view.md`.
+- Build rules: the only open unit now writes its own changelog line and check baseline as its last commit; with two or more units open, the merger still does it in one follow-up commit.
+- Thinking budget in the remote llama-server mode (#199): a `"server": "llama"` entry now gets the global thinking budget like a local model: `reasoning_budget_tokens` on each chat request and a `max_tokens` raised by it, so thinking no longer uses up a test's reply limit (hard: 3000 becomes 11192). Rows record `reasoning_budget` and `reasoning_budget_source`; Launch, Query builder, Compare, Trends and Details show the value. Off switches: the global setting, `reasoning_budget_pin`, or `drop_fields`. Not part of the fingerprint, so re-run earlier `server: llama` configurations with `--rerun always`.
+- Thinking effort as a run setting (#197): `--effort LEVEL` (or `"effort"` in a model entry; the flag wins) sends `chat_template_kwargs` with `reasoning_effort` on every chat request to a local model or a `server: llama` endpoint; `off` sends `enable_thinking: false`. The level is checked against the server's template (`/props`) before the first test, and a level it does not take stops that model with the accepted ones named. Hosted API entries and Tune refuse it. Recorded as `effort` and `server_effort_levels`, shown as `ef:<level>` in result lists and in Compare's configuration label, replayed by forks, and in the fingerprint only when set (#198).
+- Remote llama-server mode (#195): an endpoint model entry with `"server": "llama"` is treated as a llama-server on another machine. `cache_prompt`, `top_k`, `min_p` and `repeat_penalty` are sent; speed and token counts come from the reply's `timings` (`speed_estimated` is false); the prefill test runs; the server's context size, model, build and slot count are read from `/props` into `server_n_ctx`, `server_model`, `server_build`, `server_slots` (plus `remote_server`), and a server context smaller than the tested one stops the run before any test. VRAM, RAM and load time stay blank, and the global thinking budget is not sent in this mode. An entry without the key behaves and fingerprints as before (#196).
+- New suite packs `agentic:4` and `agentic:4.1` (#187): `agentic:4` is `agentic:3a` with the answers of hard, scan and scanplus recorded in a shared knowledge base through tool calls (`record_finding`, `record_facts`, `record_case_facts`) instead of a final JSON reply, and with the rule to record only what tool output confirmed; `agentic:4.1` adds the advice to record each finding as soon as it is confirmed. New allowed text name `scanplus_test.USER`; a submit pack whose out-of-turns text still asks for JSON is refused at load; updating a withdrawn entry leaves it withdrawn and the reply says so; CI runs `tests/engine_submit.py`. Existing packs are unchanged (#193).
+- Lenient score, runs with the suite setting `submit` (#187): the re-score rebuilds the knowledge base from the recording (scanplus: per level) and scores it as the strict score does; when nothing was recorded it reads the text answer, so a model that answered in text still gets a lenient score. Record calls are not counted as ordinary tool calls. Runs without the setting re-score exactly as before; `LENIENT_V` stays 3 (#194).
+- Suite setting `submit` (#187, request layer): with it on, the out-of-turns turn and End test offer only the knowledge-base tools; a text final with nothing recorded gets one re-ask that offers only those tools; the scorer reads the knowledge base's report in place of the reply text; a call to any other tool on those turns is recorded and not run; malformed or refused record calls count in `<m>_submit_invalid`, and a record call cut off at the token limit counts as invalid. New self-test `tests/engine_submit.py`. With the setting off, requests and rows are unchanged (#192).
+- Suite setting `submit` (#187, entry ids): knowledge-base entries get an id made of a category and a number (`sqli-1`, `information-disclosure-2`) that an update or a withdrawal names; scan findings are matched on name plus evidence, so two findings that share a name stay two entries; a wrong id, or a withdrawal that matches nothing, is refused with the valid ids (the latest 40); over-nested or malformed calls are answered instead of raising. The scoring wrapper is inside the submit hash; `SUBMIT_V` is 2. Still off by default and set by no shipped pack (#191).
+- Suite setting `submit` (suite layer, #187): with it on, hard, scan and scanplus record their answer through knowledge-base tool calls (`record_finding`, `record_facts`, `record_case_facts`) that are scored as today's JSON answer; entries can be updated and withdrawn; new row fields `<m>_submits`, `<m>_submit_invalid`, `<m>_text_final`. Off by default; no shipped pack sets it yet, and nothing changes without it (#190).
+- `devtools/results.py`: `list`, `show` and `compare` show the lenient score next to the strict one as strict|lenient (for example `scanplus 8v|16v/30`) when they differ, and `show` prints submissions and whether a text final existed when a run recorded them (#189).
+- New dev pack `agentic:3b`: `agentic:3a` with a 200-turn cap per scanplus level (`--suite agentic:3b`) (#176).
+- New dev pack `agentic:3c`: `agentic:3b` with a 200-turn cap for hard (`--suite agentic:3c`) (#177).
+- `--send-reasoning` no longer fills the context: the oldest sent-back reasoning is left off when the prompt would not leave room for the reply, and a context-full empty reply is sent again once with only the newest reasoning. New row fields `<module>_reasoning_trimmed` and `<module>_ctx_full_retries` (#178, #179).
+- devtools: `results.py` reads results from the command line (`list`, `show`, `turns`, `compare`; a run still being written shows as unreadable) and `qctl.py wait <id>` waits for one queue item (#181).
+
+## 0.7.0 - 2026-12-08
+
+### Added
+
+- **[scores change]** Each module scores the higher of strict and lenient; lenient salvages malformed answers in hard, scan, scanplus, sast, sqli, xss and reasonloop (#57, #117, #122, #132).
+- **[scores change]** Lenient reads only the final answer block, joining continued finals and re-asks, with no floor at strict; `devtools/rescore.py` recomputes stored rows (#120, #129, #156, #160).
+- **[scores change]** Empty replies are retried up to twice (`empty_retries`; not at temperature 0), then re-asked without tools; answerless natural finals are re-asked too (#58, #124, #157).
+- Suites: `--suite NAME:VERSION` runs a versioned prompt pack (agentic 1 to 3.1) on the same scenarios and scorers; baseline is unchanged (#88, #92, #101, #116).
+- Dashboard suites: Launch requires a suite; Runs, Leaderboard and Compare keep suites apart, show deltas against baseline and can include dev suites (#89-#91, #98, #99).
+- Live monitor: drop, reorder or end after the current test; Hard stop; test cards; pass/fail text; foldable sections with scores; a minimal feed toggle.
+- New opt-in tests: `--tests reasonloop` (three loop-prone code-review cases) and ZAP and Wapiti tools for scan and scanplus, which get their own fingerprint (#140).
+- Sampling: `presence_penalty` and `frequency_penalty`; a model entry's `parallel_tool_calls`, with each row recording the template's parallel tool-call support (#93).
+- Saved system prompts: a Prompts page keeps named, versioned prompts; the fork editor can save and load them.
+- Queue page: running item, waiting list and a Finished list by day; Relaunch and Duplicate fill Launch from any run; cancels say who cancelled.
+- Run badges: one set of grey info badges (lenient, re-asked, final missed, empty retry, parse fail and more); `history.csv` gains suite, lenient and timing columns (#132, #161).
+- Launch takes `--target` and `--juice-turns` for juiceshop; forks can start after a continued reply, and hosted-endpoint forks need a confirmation each time.
+- New dev packs `agentic:3a` (= 3 plus the suite setting `cutoff_guard`) and `agentic:3.1a` (= 3.1 plus it); suite versions may end in one lower-case letter, sorted 3 < 3a < 3.1 < 3.1a (#167). With the guard: a tool call cut off at the token cap is answered with what happened (its length, and the repeated unit when the arguments loop) instead of a bare JSON error, and two looped cut-off replies in a row end the test as End test does (row `<module>_loop_stopped`, warn badge `loop stopped N`). Baseline and every other pack unchanged (#141).
+- Provider refusals: a reply with `finish_reason` `content_filter` or `refusal` is recorded as a `refused` problem (not `empty`), is never sent again as an empty retry or empty-final re-ask, and counts in the row field `<module>_refused`, shown as the warn run badge `refused N`; scores do not change (#144).
+
+### Changed
+
+- **[scores change]** Scan (scoring v3): `http_get` keeps the query string, so query-borne findings such as reflected XSS can be found (#121).
+- **[scores change]** SAST, SQLi and XSS: a clean file whose answer does not parse counts only as a parse failure, no longer also as clean (#123).
+- Live monitor stays LIVE while a run waits on a long model call, and notices a dead benchmark process within minutes (#64, #79).
+- Hosted endpoints: `temperature` is sent only when set (changing such entries' `config_fp`); the `--allow-remote` confirmation is never re-used.
+- Sturdier runs: result files are written atomically, a reset llama-server connection is retried once, and bad `--ctx` or config JSON gives a one-line error.
+- Runs table in the new look (merged cells, in-line Replay and Relaunch; saved column layouts reset once); the queue is back on its own page.
+- README, About dialog and dashboard guide now describe llm-bench as a security capability testing harness; the architecture size table is refreshed (#169).
+
+### Fixed
+
+- Launch renders again, Relaunch keeps a suite, no bogus "suite" module appears, and `--help` lists the `--tests` aliases correctly (#50, #111).
+- `juiceshop` reads the whole scoreboard, so Juice Shop 20.5 is no longer reported unreachable (juiceshop fingerprint changes).
+- Forks of runs with the default `empty_retries` use the default; Live monitor done counts and re-asked finals are counted correctly (#61, #62).
+- Dashboard: page scripts come from a fixed table (CodeQL #5), module uploads refuse symlinks, and a double module delete keeps separate trash folders (#51).
+- Cut-off guard: a loop stop is no longer shown as ended by the user, and in scanplus it ends only the stuck level (the next levels run as usual; `scanplus_loop_stopped` counts stopped levels) (#168).
+
+### Development
+
+- `bench_fit.py` split into `engine/` and `tests/engine_*.py`; structure only, so results and fingerprints are unchanged.
+- CI on every PR and develop push, Windows and Ubuntu, with a page-render test; checkers fix small faults in that PR (#53, #67, #69, #102, #105).
+- AGENTS.md cut to about 2,100 words; build ledger, shared test lock and docs size tables tidied (#33, #76, #83).
+- Repo layout: the test-content files now live in `modules/` and the hand-run scripts (`forkplay`, `rescan`, `nl2cmd`, `tune`) in `scripts/`; a new root `repo_paths.py` keeps the flat imports working. Every fingerprint is unchanged, so past results still match. Run the scripts as `python scripts/<name>.py` (#173).
+
 ## 0.6.0 - 2026-12-01
 
 ### Added

@@ -1,0 +1,140 @@
+{
+ "source": "bench_fit.py",
+ "module": "bench_fit",
+ "alias": "bf",
+ "prelude": [
+  "import _engine",
+  "from _engine import bf"
+ ],
+ "targets": {
+  "tests/_engine_helpers.py": {
+   "doc": "Helpers shared by several engine self-test files (moved from bench_fit.py).",
+   "names": [
+    "_RBUDGET_STATE",
+    "_rbudget_save",
+    "_rbudget_restore",
+    "_logfix_strip"
+   ]
+  },
+  "tests/engine_selection.py": {
+   "doc": "Engine self-tests: module selection, fingerprints, rerun prompt, --list-models (moved from bench_fit.py).",
+   "names": [
+    "selftest_selection",
+    "selftest_rerun"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_selection\", [selftest_selection, selftest_rerun]))"
+  },
+  "tests/engine_recorder.py": {
+   "doc": "Engine self-tests: live recorder, lenient second score, call log (moved from bench_fit.py).",
+   "names": [
+    "selftest_recorder",
+    "selftest_lenient",
+    "selftest_calls"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_recorder\", [selftest_recorder, selftest_lenient, selftest_calls]))"
+  },
+  "tests/engine_agent_loops.py": {
+   "doc": "Engine self-tests: tools follow-up after a look-up call, unparseable tool-call arguments (moved from bench_fit.py).",
+   "names": [
+    "selftest_tools_discovery",
+    "_drive_bad_args",
+    "selftest_bad_tool_args"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_agent_loops\", [selftest_tools_discovery, selftest_bad_tool_args]))"
+  },
+  "tests/engine_chat_faults.py": {
+   "doc": "Engine self-tests: server errors and cut-off calls in the agent loops, verdict events (moved from bench_fit.py).",
+   "names": [
+    "_drive_faults",
+    "selftest_chat_faults"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_chat_faults\", [selftest_chat_faults]))"
+  },
+  "tests/engine_profile.py": {
+   "doc": "Engine self-tests: model profile, remote endpoint request path and run flow, --send-reasoning (moved from bench_fit.py).",
+   "names": [
+    "selftest_profile",
+    "selftest_remote",
+    "selftest_remote_run",
+    "selftest_reasoning"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_profile\", [selftest_reasoning, selftest_profile, selftest_remote, selftest_remote_run]))"
+  },
+  "tests/engine_runcontrol.py": {
+   "doc": "Engine self-tests: hold between requests, end test and force end (moved from bench_fit.py).",
+   "names": [
+    "selftest_endtest",
+    "selftest_hold"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_runcontrol\", [selftest_hold, selftest_endtest]))"
+  },
+  "tests/engine_runedit.py": {
+   "doc": "Engine self-tests: run edits (retry, goto, add) (moved from bench_fit.py).",
+   "names": [
+    "_RUNEDIT_BASE",
+    "_RUNEDIT_DEV_SCRIPT",
+    "selftest_runedit"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_runedit\", [selftest_runedit]))"
+  },
+  "tests/engine_fork.py": {
+   "doc": "Engine self-tests: fork a run from its recording (moved from bench_fit.py).",
+   "names": [
+    "_FORK_NORMAL_SCRIPT",
+    "_FORK_SETTINGS_SCRIPT",
+    "selftest_fork"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_fork\", [selftest_fork]))"
+  },
+  "tests/engine_final_reask.py": {
+   "doc": "Engine self-tests: final re-ask of a forced final without an answer (moved from bench_fit.py).",
+   "names": [
+    "selftest_final_reask"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_final_reask\", [selftest_final_reask]))"
+  },
+  "tests/engine_continue.py": {
+   "doc": "Engine self-tests: continuation of a reply cut at max_tokens (moved from bench_fit.py).",
+   "names": [
+    "_CONT_FP_BASE",
+    "_CONT_FP_SCRIPT",
+    "selftest_continue"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_continue\", [selftest_continue]))"
+  },
+  "tests/engine_empty_retry.py": {
+   "doc": "Engine self-tests: empty-reply retries (moved from bench_fit.py).",
+   "names": [
+    "_EMPTY_BASE",
+    "selftest_empty_retry"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_empty_retry\", [selftest_empty_retry]))"
+  },
+  "tests/engine_rbudget.py": {
+   "doc": "Engine self-tests: thinking budget (moved from bench_fit.py).",
+   "names": [
+    "_RBUDGET_BASE",
+    "_RBUDGET_FP_SCRIPT",
+    "_RBUDGET_DEV_SCRIPT",
+    "selftest_rbudget"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_rbudget\", [selftest_rbudget]))"
+  },
+  "tests/engine_cap.py": {
+   "doc": "Engine self-tests: cap module (turn-cap adherence) (moved from bench_fit.py).",
+   "names": [
+    "_CAP_FP_BASE",
+    "_CAP_FP_SCRIPT",
+    "selftest_cap"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_cap\", [selftest_cap]))"
+  },
+  "tests/engine_hard_loop.py": {
+   "doc": "Engine self-tests: hard loop (budget, digest compaction, forced final), scan report table, history.csv migration (moved from bench_fit.py).",
+   "names": [
+    "selftest_hard_loop"
+   ],
+   "main": "sys.exit(_engine.run_tests(\"engine_hard_loop\", [selftest_hard_loop]))"
+  }
+ }
+}

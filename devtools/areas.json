@@ -1,0 +1,65 @@
+{
+  "measured_at": "075045b",
+  "glob_rule": "A path matches a glob when fnmatch matches it (a * also matches /). A glob ending in /** matches everything under that folder. Each tracked file must match exactly one area or one unassigned group.",
+  "areas": {
+    "engine": {
+      "paths": [
+        "bench_fit.py", "repo_paths.py", "engine/**", "scripts/tune.py", "scripts/forkplay.py", "scripts/rescan.py", "viz.py", "recorder.py",
+        "modules/cap_test.py", "modules/juiceshop_test.py", "modules/sast_cases.py", "modules/sast_data_*.py", "modules/scan_target.py", "modules/scan_test.py",
+        "modules/scanplus_target.py", "modules/scanplus_test.py", "modules/scenario_hard.py",
+        "tests/_engine*.py", "tests/engine_*.py", "tests/baseline/**"
+      ],
+      "owner": "harness session",
+      "owner_overrides": {"recorder.py": "dashboard session"},
+      "notes": "Runs models and tests, writes results and recordings. Test content files live in modules/, hand-run scripts in scripts/ (docs/contracts/repo-layout.md). recorder.py is engine code today but owned by the dashboard session; it moves to engine/recorder.py in stage 4. tune.py, forkplay.py and rescan.py are command scripts that the target layout also puts in engine/."
+    },
+    "contract": {
+      "paths": [],
+      "owner": "harness session",
+      "notes": "Does not exist yet (stage 3). Today the facts it will hold (flags, module list, row fields, file names, ports, entry checks) are duplicated in bench_fit.py, engine/*, dashboard.py and runqueue.py."
+    },
+    "control": {
+      "paths": ["runqueue.py", "scripts/nl2cmd.py", "prompts_store.py"],
+      "owner": "dashboard session",
+      "notes": "Queue and text-to-command translation. Most of the target control/ code is still inside dashboard.py (the Control class, lines 1754-3144, and QueueHandle); that file is assigned to web as a whole."
+    },
+    "scoring": {
+      "paths": ["scores.py", "scoring.json", "lenient.py"],
+      "owner": "dashboard session",
+      "owner_overrides": {"lenient.py": "harness session"},
+      "notes": "Formulas, weights, ranks and the lenient second score. scores.py formulas and scoring.json weights are hard core."
+    },
+    "web": {
+      "paths": ["dashboard.py", "dashboard/**"],
+      "owner": "dashboard session",
+      "notes": "HTTP server, login, routes, results and live views, trash, and the front-end pages. dashboard.py also holds the Control class (target: control/) and about 3,350 lines of self-tests (target: tests/)."
+    }
+  },
+  "unassigned": {
+    "docs": {
+      "paths": ["docs/**", "README.md", "CHANGELOG.md", "tests/README.md"],
+      "owner": "dashboard session",
+      "reason": "documentation, not runtime code"
+    },
+    "write-ups": {
+      "paths": ["ROADMAP.md"],
+      "owner": "harness session",
+      "reason": "planning write-up, not runtime code"
+    },
+    "tooling": {
+      "paths": ["devtools/**"],
+      "owner": "dashboard session",
+      "reason": "build and test tooling; no runtime area"
+    },
+    "process": {
+      "paths": ["CLAUDE.md", "AGENTS.md", ".claude/**", ".cursor/**", ".gitignore", ".gitattributes", "VERSION", "run-bench.cmd", "run-dashboard.cmd"],
+      "owner": "dashboard session",
+      "reason": "agent instructions, git settings, release marker and launchers"
+    },
+    "templates-and-data": {
+      "paths": ["templates/**", "models.example.json"],
+      "owner": "harness session",
+      "reason": "chat templates and an example config; data files, not code"
+    }
+  }
+}

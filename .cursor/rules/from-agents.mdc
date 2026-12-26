@@ -1,0 +1,13 @@
+---
+description: Follow AGENTS.md; Cursor-only rules are in its Cursor agents section
+alwaysApply: true
+---
+
+# Follow AGENTS.md
+
+Read and follow `AGENTS.md` (`CLAUDE.md` imports it for Claude).
+
+- Repo-general rules are sections 1 to 8 of `AGENTS.md`; settings for the lean-build skill are section 10.
+- Cursor-only rules are under **`AGENTS.md` section 9, Cursor agents**.
+
+Do not invent a parallel rulebase in `.cursor/rules/`. Those files are pointers only.
