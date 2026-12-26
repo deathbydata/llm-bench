@@ -402,3 +402,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a5,R1-remote-llama-check,check,opus,216667,14,ok,"full check in fix mode: go, fixed 4 faults (3 should-fix, 1 nit), 2 left (thinking budget not sent; slow /tokenize retries) (#196); stopped once by a login expiry and resumed, tool calls are the resumed part"
 2026-12-26,a5,E1-effort,core,opus,285530,49,ok,"thinking effort run setting: flag, entry key, caps check, recording, forks, dashboard pass-through (#198); 49 calls vs median 37, 151 checks and dashboard extras beyond the brief"
 2026-12-26,a5,E1-effort-check,check,opus,207579,43,ok,"full check in fix mode: go, fixed 2 faults (Compare label ignored effort; timing-dependent submit.off), 3 low left (#198)"
+2026-12-26,a5,B1-remote-budget,core,opus,139606,19,ok,"remote llama mode gets the global thinking budget and padded max_tokens (#200, fixes #199); lean-build, no plan round"
+2026-12-26,a5,B1-remote-budget-check,check,opus,182542,32,ok,"full check in fix mode: go, fixed 2 dashboard faults (Launch/Query builder and Compare did not show a server llama budget), 1 existing selftest flake and 1 docs nit left (#200)"

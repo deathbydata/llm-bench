@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 8,090 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 8,110 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,640 |
 | `runqueue.py` | 1,990 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 890 / 700 |
@@ -51,7 +51,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `modules/scenario_hard.py` | 1,170 |
 | `scores.py`, `viz.py` | 1,000 / 800 |
 | `prompts_store.py`, `modules/juiceshop_test.py`, `modules/scan_test.py` | 970 / 650 / 610 |
-| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 1,990 / 840 / 770 / 710 / 840 / 540 / 520 |
+| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,090 / 840 / 770 / 710 / 840 / 540 / 520 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
 | `scripts/tune.py`, `scripts/forkplay.py` | 460 / 510 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 800 (very long lines) |
