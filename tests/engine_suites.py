@@ -182,7 +182,11 @@ def selftest_suites_applied():
     chk("suites.applied.normal", _restored(before), "every attribute restored after a normal exit")
     with suites.applied(None, "hard") as ap:
         same = scenario_hard.HARD_USER is before["scenario_hard.HARD_USER"][0] and scenario_hard.score is before["scenario_hard.score"][0]
-    chk("suites.applied.baseline", same and ap.answers == [], "baseline changes nothing")
+    moved = []
+    for m in suites.ALLOWED:
+        with suites.applied(None, m):
+            moved += [] if _restored(before) else [m]
+    chk("suites.applied.baseline", same and ap.answers == [] and not moved, f"baseline changes nothing, in any module: {moved}")
     return fails
 
 
