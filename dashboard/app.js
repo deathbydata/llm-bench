@@ -53,6 +53,7 @@
     f: { model: '', ctx: '', mod: '', from: '', to: '', hide: '' }, rerun: '',
     rs: 'ts', rd: 'desc', cs: '', cd: 'desc', note: '', p: '', v: '',
     kb: { v: '', run: '', b: '', mode: 'one', test: '' },      // Knowledge base page: view, run, compare run, mode, test
+    tap: '',      // Prompt stream page: the picked tap
   };
 
   function readHash() {
@@ -72,6 +73,7 @@
     S.rerun = p.get('rerun') || '';
     S.p = (p.get('p') || '').slice(0, 80); S.v = (p.get('v') || '').slice(0, 8);
     S.kb = { v: (p.get('kv') || '').slice(0, 20), run: (p.get('kr') || '').slice(0, 201), b: (p.get('kb') || '').slice(0, 201), mode: p.get('km') === 'compare' ? 'compare' : 'one', test: (p.get('kt') || '').slice(0, 20) };
+    S.tap = (p.get('tp') || '').slice(0, 201);
     S.rs = p.get('rs') || 'ts'; S.rd = p.get('rd') === 'asc' ? 'asc' : 'desc';
     S.cs = p.get('cs') || ''; S.cd = p.get('cd') === 'asc' ? 'asc' : 'desc';
   }
@@ -92,6 +94,7 @@
     if (S.rerun && S.tab === 'launch') p.set('rerun', S.rerun);
     if (S.tab === 'prompts' && S.p) { p.set('p', S.p); if (S.v) p.set('v', S.v); }
     if (S.tab === 'kb') { for (const [k, v] of [['kv', S.kb.v], ['kr', S.kb.run], ['kb', S.kb.b], ['kt', S.kb.test]]) if (v) p.set(k, v); if (S.kb.mode === 'compare') p.set('km', 'compare'); }
+    if (S.tab === 'tap' && S.tap) p.set('tp', S.tap);
     if (S.rs !== 'ts' || S.rd !== 'desc') { p.set('rs', S.rs); p.set('rd', S.rd); }
     if (S.cs) { p.set('cs', S.cs); p.set('cd', S.cd); }
     return '#' + p.toString();

@@ -104,6 +104,38 @@ def kb_recordings(res):
             fh.write(rec.text())
 
 
+XSS = "<img src=x onerror=window.__pwn=1>"
+
+
+def tap_log(folder):
+    """An invented prompttap log: two sessions whose requests overlap, one still waiting.  Returns (path, the answer to add later)."""
+    os.makedirs(folder)
+    system = {"role": "system", "hash": "aaaa1111", "chars": 40}
+    ask = {"role": "user", "content": "first question " + XSS}
+    call = {"id": "c1", "name": "shell", "arguments": json.dumps({"cmd": XSS})}
+
+    def req(i, session, model, messages, **more):
+        return dict(ev="request", t=1000 + i, id=i, method="POST", path="/v1/chat/completions", model=model, session=session, messages=messages, **more)
+
+    def res(i, content, made=(), **more):
+        return dict(ev="response", t=1100 + i, id=i, status=200, content=content, reasoning="", tool_calls=list(made), finish_reason="stop",
+                    usage={"prompt_tokens": 11, "completion_tokens": 7}, ttfb_ms=40, ms=900, **more)
+    events = [{"ev": "tap_start", "t": 1000, "name": "invented", "version": "1"},
+              {"ev": "blob", "t": 1000, "hash": "aaaa1111", "kind": "system", "text": "system prompt " + XSS},
+              req(1, "s1", "model-a", [system, ask], system={"hash": "aaaa1111", "chars": 40}),
+              req(2, "s2", "model-b", [{"role": "user", "content": "other agent"}]),
+              res(2, "answer for two"),
+              res(1, "answer for one " + XSS, [call]),
+              req(3, "s1", "model-a", [system, ask, {"role": "assistant", "content": "answer for one " + XSS, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": call["arguments"]}}]},
+                                       {"role": "tool", "tool_call_id": "c1", "content": "tool output"}], system={"hash": "aaaa1111", "chars": 40}),
+              res(3, "answer for three"),
+              req(4, "s2", "model-b", [{"role": "user", "content": "other agent"}, {"role": "assistant", "content": "answer for two"}, {"role": "user", "content": "go on"}])]
+    path = os.path.join(folder, "20260106-000000_invented.jsonl")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(e) + "\n" for e in events))
+    return path, res(4, "late answer for four")
+
+
 def main():
     global edge
     dbg = uihelp.free_port()
@@ -112,6 +144,8 @@ def main():
     os.makedirs(res)
     synthetic(res)
     kb_recordings(res)
+    dashboard.TAPS_DIR = os.path.join(tmp, "taps")
+    tap_path, tap_late = tap_log(dashboard.TAPS_DIR)
     ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False   # no --control: read-only state
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -235,6 +269,33 @@ def main():
     kept = ev("location.hash") or ""
     goto(base + "/#tab=kb")
     ok("kv=scope" in kept and until(drawn + " && document.querySelector('.kb-view-scope').getAttribute('aria-pressed') === 'true'"), f"kb: the toggle is in the URL and is remembered ({kept})")
+
+    # the Prompt stream page: turns matched by id, only new messages, log text stays text, appends leave open expanders alone
+    ws.events.clear()
+    goto(base + "/#tab=tap")
+    turns = "[...document.querySelectorAll('.tp-turn')]"
+    ok(until(turns + ".length === 4"), f"tap: the page mounts with four turns ({ev(turns + '.length')})")
+    texts = ev(turns + ".map((e) => e.textContent)") or [""] * 4
+    texts += [""] * (4 - len(texts))
+    ok("answer for one" in texts[0] and "answer for two" in texts[1] and "answer for two" not in texts[0] and "waiting" in texts[3], "tap: overlapping responses land on their own turn, the open request waits")
+    ok("tool output" in texts[2] and "first question" not in texts[2] and "answer for one" not in texts[2] and "history changed" not in texts[2], f"tap: the second turn of a session shows only its new messages ({texts[2][:200]})")
+    ev("document.querySelector('.tp-turn details').open = true")
+    ok(until("!!document.querySelector('.tp-blob')"), "tap: the system prompt opens")
+    ok(XSS in (ev("document.querySelector('.tp-blob').textContent") or "") and texts[0].count(XSS) == 3, "tap: markup in the system prompt, a message, a reply and a tool argument is shown as text")
+    ok(ev("document.querySelectorAll('#main img').length === 0 && window.__pwn === undefined"), "tap: no element or script came out of the log")
+    shown = turns + ".map((e) => e.hidden ? 0 : 1).join('')"
+    pick = "(() => {{ const s = document.querySelector('[aria-label=Session]'); s.value = '{}'; s.dispatchEvent(new Event('change')); }})()"
+    ev(pick.format("s2"))
+    only = ev(shown)
+    ev(pick.format(""))
+    ok(only == "0101" and ev(shown) == "1111", f"tap: the session filter ({only})")
+    with open(tap_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(tap_late) + "\n")
+    ok(until("/late answer for four/.test(document.querySelector('#main').textContent)", 8), "tap: a line added to the log appears")
+    ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 4"), "tap: the opened expander stays open")
+    ws.drain()
+    probs = ws.problems()
+    ok(not probs, f"tap: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
 
 
 def summary():
