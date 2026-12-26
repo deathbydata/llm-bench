@@ -27,6 +27,8 @@
     {"match": "engine/runner.py", "tests": ["engine-submit"]},
     {"match": "engine/cli.py", "tests": ["engine-submit"]},
     {"match": "suites/submit.py", "tests": ["engine-submit"]},
+    {"match": "suites/__init__.py", "tests": ["engine-submit"]},
+    {"match": "suites/agentic_v4*.py", "tests": ["engine-submit"]},
     {"match": "scripts/forkplay.py", "tests": ["engine-submit"]},
     {"match": "tests/engine_reasoning_fill.py", "tests": ["engine-reasoning-fill"]},
     {"match": "tests/engine_final_reask.py", "tests": ["engine-final-reask"]},

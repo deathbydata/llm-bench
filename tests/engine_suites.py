@@ -5,10 +5,12 @@ from _engine import bf, state
 import contextlib
 import copy
 import csv
+import hashlib
 import inspect
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -162,7 +164,11 @@ def selftest_suites_applied():
     chk("suites.applied.copy", scenario_hard.HARD_TOOLS is tools0 and _restored(before), "HARD_TOOLS deep-copied, never mutated; all restored")
     with suites.applied(full, "scanplus", 25, guard=False):
         up = scanplus_test.user_prompt()
-    chk("suites.applied.addendum", up.endswith("FULL scanplus scanplus_test.user_prompt") and len(up) > 100, "scanplus: the addendum follows user_prompt()")
+    own, add = scanplus_test.user_prompt(), suites.Suite("add", "1", text={"scanplus": {"scanplus_test.user_prompt": " ADD"}})
+    with suites.applied(add, "scanplus", 25, guard=False):
+        up2 = scanplus_test.user_prompt()
+    chk("suites.applied.addendum", up == "FULL scanplus scanplus_test.USERFULL scanplus scanplus_test.user_prompt" and up2 == own + " ADD" and len(own) > 100,
+        f"scanplus: the addendum follows user_prompt()'s text, or the scanplus_test.USER text that replaces it: {up!r}")
     for m in suites.ALLOWED:
         try:
             with suites.applied(full, m, 10, guard=True):
@@ -176,7 +182,11 @@ def selftest_suites_applied():
     chk("suites.applied.normal", _restored(before), "every attribute restored after a normal exit")
     with suites.applied(None, "hard") as ap:
         same = scenario_hard.HARD_USER is before["scenario_hard.HARD_USER"][0] and scenario_hard.score is before["scenario_hard.score"][0]
-    chk("suites.applied.baseline", same and ap.answers == [], "baseline changes nothing")
+    moved = []
+    for m in suites.ALLOWED:
+        with suites.applied(None, m):
+            moved += [] if _restored(before) else [m]
+    chk("suites.applied.baseline", same and ap.answers == [] and not moved, f"baseline changes nothing, in any module: {moved}")
     return fails
 
 
@@ -1084,8 +1094,114 @@ def selftest_suites_submit():
     return fails
 
 
+# module_fp of the submit packs.  settings["submit"] holds the hash of suites/submit.py, so an edit there moves these: pin them again then.
+PACK4_FPS = {
+    "4": {"hard": "df0b64ecba57", "scan": "5d1f28e8697c", "scanplus": "07f0d39d613f", "cap": "275c48d80321"},
+    "4.1": {"hard": "6fd424a83a7a", "scan": "d737559e7eaa", "scanplus": "3ed6786541df", "cap": "275c48d80321"}}
+# sha256 (12 digits) of what agentic:3a sends (prompts, turn budget, out-of-turns text), taken on develop 78df640 before agentic:4.
+PACK3A_SENT = {"hard": "ac8e226bdd27", "scan": "3e2bcb61fefe", "scanplus": "c999cb7c7bb9"}
+
+
+def _sent(suite, m):
+    """(system text, task text with the turn budget, out-of-turns text) as the frozen harness builds them under applied()."""
+    with suites.applied(suite, m, 10, guard=False):
+        if m == "hard":
+            h = scenario_hard
+            return h.system_prompt(False), h.HARD_USER + h.HARD_BUDGET.format(n=10), h.HARD_FORCE
+        if m == "scan":
+            t = scan_test
+            return t.SCAN_SYSTEM.format(url="http://x"), t.SCAN_USER + t.SCAN_BUDGET.format(n=10), t.SCAN_FORCE
+        p = scanplus_test
+        return p.SYSTEM.format(lo=1, hi=2, guard=""), p.user_prompt() + p.BUDGET.format(n=10), p.FORCE
+
+
+def selftest_suites_pack4():
+    """#187: agentic:4 (answers recorded with the knowledge-base tools) and agentic:4.1 (plus "record as you go")."""
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    mods = ("hard", "scan", "scanplus")
+    try:
+        from suites import submit
+        before = _originals()
+        s3a = suites.load("agentic:3a")
+        h = {m: hashlib.sha256(chr(0).join(_sent(s3a, m)).encode()).hexdigest()[:12] for m in mods}
+        chk("suites.pack4.3a_same", h == PACK3A_SENT and "submit" not in s3a.settings
+            and all("submit" not in suites.effective(s3a, m)["settings"] for m in mods), f"what agentic:3a sends is byte-identical to before: {h}")
+        # the ack of an update to a withdrawn entry
+        st = submit.Store("scan")
+        F = {"name": "SQLi", "evidence": "/a"}
+        st.call("record_finding", F)
+        st.call("record_finding", {"name": "XSS", "evidence": "/b"})
+        st.call("record_finding", {"entry": "sqli-1", "withdrawn": True})
+        r = [st.call("record_finding", a) for a in (F, {"entry": "sqli-1", "severity": "high"}, {"entry": "sqli-1", "withdrawn": True})]
+        kept = st.entries[0]["withdrawn"] and len(json.loads(st.serialise())["vulnerabilities"]) == 1
+        r += [st.call("record_finding", {"entry": "sqli-1", "withdrawn": False}), st.call("record_finding", F)]
+        still = ("updated sqli-1, still withdrawn (send withdrawn: false to restore); 1 entries", True)
+        chk("suites.submit.ack.still_withdrawn", kept and r == [still] * 3 + [("restored sqli-1; 2 entries", True), ("updated sqli-1; 2 entries", True)],
+            f"an update that leaves the entry withdrawn says so and how to restore it: {r}")
+        # the guard: a pack with submit on whose out-of-turns text is the default, or forbids the tools, or asks for JSON
+        d = tempfile.mkdtemp(prefix="suites-force-")
+        try:
+            names = {m: suites.FORCE_NAMES[m] for m in mods}
+            ok = {m: {n: "Out of turns. Record the rest."} for m, n in names.items()}
+            packs = {"okf": ok, "tj": dict(ok, scan={names["scan"]: "Out of turns. Reply with the JSON object."}),
+                     "tc": dict(ok, hard={names["hard"]: "Out of turns. Do not call any more tools."}),
+                     "td": dict(ok, scan={names["scan"]: scan_test.SCAN_FORCE + " "})}
+            packs.update({f"no{m}": {k: v for k, v in ok.items() if k != m} for m in mods})
+            got = {}
+            with _engine.patched(suites, HERE=d):
+                for k, t in packs.items():
+                    _pack(d, f"{k}_v1.py", f'SUITE, VERSION, DEV = "{k}", "1", True\nSETTINGS = {{"submit": True}}\nTEXT = {t!r}\n')
+                _pack(d, "okf_v2.py", 'SUITE, VERSION, DEV = "okf", "2", True\nBASE = "okf:1"\nTEXT = {}\n')
+                _pack(d, "off_v1.py", 'SUITE, VERSION, DEV = "off", "1", True\nSETTINGS = {"submit": False}\nTEXT = {}\n')
+                for k in [f"{k}:1" for k in packs] + ["okf:2", "off:1"]:
+                    try:
+                        suites.load(k)
+                        got[k] = ""
+                    except ValueError as e:
+                        got[k] = str(e)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        chk("suites.pack4.guard", got["okf:1"] == got["okf:2"] == got["off:1"] == "" and all(names[m] in got[f"no{m}:1"] for m in mods)
+            and names["scan"] in got["tj:1"] and names["hard"] in got["tc:1"] and names["scan"] in got["td:1"],
+            f"a submit pack that keeps a default out-of-turns text, or one that forbids tools or asks for JSON, is refused by name: {got}")
+        # the packs
+        s4, s41 = suites.load("agentic:4"), suites.load("agentic:4.1")
+        listed = [p["version"] for p in suites.available() if p["suite"] == "agentic"]
+        chk("suites.pack4.load", s4.base == "agentic:3a" and s41.base == "agentic:4" and s4.dev and s41.dev and listed[-2:] == ["4", "4.1"]
+            and s4.settings == dict(s3a.settings, submit=True) and s41.settings == s4.settings
+            and all("submit" in suites.effective(s, m)["settings"] for s in (s4, s41) for m in mods), f"both load, are listed last, submit on: {listed} {s4.settings}")
+        with _engine.patched(state, GUARD=False):
+            fps = {s.version: {m: bf.module_fp(m, CFG, False, suite=s) for m in mods + ("cap",)} for s in (s4, s41)}
+            other = [m for m in bf.MODULES if m not in mods and len({bf.module_fp(m, CFG, False, suite=s) for s in (s3a, s4, s41)}) != 1]
+        chk("suites.pack4.fp", fps == PACK4_FPS and not other, f"pinned fingerprints; the other modules keep agentic:3a's: {fps} {other}")
+        sent = {s.version: {m: _sent(s, m) for m in mods} for s in (s3a, s4, s41)}
+        bad = {f"{v}/{m}": w for v in ("4", "4.1") for m in mods for w in ("json", "final answer", "final reply", "reply with", "do not call", "{n}", "{half}")
+               if w in " ".join(sent[v][m]).lower()}
+        chk("suites.pack4.no_json", not bad and all("json" in " ".join(sent["3a"][m]).lower() for m in mods), f"no text asks for a JSON or final reply (3a's do): {bad}")
+        chk("suites.pack4.tools", all(n in sent[v][m][1] for v in ("4", "4.1") for m in mods for n in submit.NAMES[m])
+            and all("knowledge-base tools" in sent[v][m][2] and NI in sent[v][m][2] for v in ("4", "4.1") for m in mods), "the task names every record tool; the out-of-turns text the tools")
+        fields = {"hard": submit.HARD_KEYS, "scan": submit.FIELDS["scan"] + submit.FACTS["scan"], "scanplus": submit.FIELDS["scanplus"] + submit.FACTS["scanplus"]}
+        lost = {m: [k for k in fields[m] if k not in sent["4"][m][1]] for m in mods}
+        chk("suites.pack4.fields", not any(lost.values()), f"every field the JSON answer had is named: {lost}")
+        own = scanplus_test.user_prompt()
+        a, b = own.index("When finished, reply"), own.index("must be one of: ")
+        chk("suites.pack4.scanplus_whole", sent["4"]["scanplus"][1].startswith(own[:a]) and own[b:] in sent["4"]["scanplus"][1]
+            and sent["3a"]["scanplus"][1].startswith(own), "scanplus_test.USER replaces the prompt; its categories and class list are the harness's own")
+        cut = {m: re.sub(r" Record each (finding|fact) as soon as you confirm it, then continue\. .*?(update the entry|record that field again)\.", "", sent["4.1"][m][1], count=1) for m in mods}
+        chk("suites.pack4.41_diff", all(cut[m] == sent["4"][m][1] != sent["4.1"][m][1] and sent["4.1"][m][::2] == sent["4"][m][::2] for m in mods)
+            and all(set(s41.text[m]) == set(s4.text[m]) for m in s4.text), "4.1 is 4 plus the advice sentences")
+        chk("suites.pack4.restored", _restored(before), "every attribute restored")
+    except Exception as e:
+        import traceback
+        fails.append(f"suites.pack4 raised {e!r} {traceback.format_exc()[-600:]}")
+    return fails
+
+
 def selftest_suites():
-    return (selftest_suites_submit() + selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
+    return (selftest_suites_pack4() + selftest_suites_submit() + selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
             + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork() + selftest_suites_packs()
             + selftest_suites_guard_sent() + selftest_suites_run_settings() + selftest_suites_fp_timing() + selftest_suites_history()
             + selftest_suites_fork_nosettings())

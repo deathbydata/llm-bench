@@ -66,7 +66,7 @@ class FakeTarget:
         return False
 
 
-def run(d, mod, script, on=True, turns=2, levels=(1,), record=True, at=None, act=None, fork=None, settings=None, **patch):
+def run(d, mod, script, on=True, turns=2, levels=(1,), record=True, at=None, act=None, fork=None, settings=None, suite=None, **patch):
     """One module through run_modules and the suite's module table: row, events, bodies sent, the recording's path.  script:
     the server's replies in order (an exception is raised).  at / act: act(path without .jsonl) as request `at` is sent."""
     _runs[0] += 1
@@ -84,7 +84,11 @@ def run(d, mod, script, on=True, turns=2, levels=(1,), record=True, at=None, act
             raise x
         return x
     st = dict({f"{m}_turns": turns for m in FORCE}, submit=on, **(settings or {}))
-    suite = suites.Suite("subm", "1", text={}, settings=st)
+    if suite is None:
+        suite = suites.Suite("subm", "1", text={}, settings=st)
+    else:       # a shipped pack, with the short turn cap
+        st = dict(suite.settings, **{f"{m}_turns": turns for m in FORCE})
+        suite = suites.Suite(suite.name, suite.version, suite.dev, suite.base, suite.text, st, suite.guard, suite.file)
     base_patch = dict(SUITE=suite, GUARD=False, TEMPERATURE=0.0, SAMPLING_EXTRA={}, SYSTEM_PREFIX="", SAMPLING_SEED=42, SEND_REASONING=False,
                       SCANPLUS_LEVELS=levels, SCANPLUS_GUARD=False, FINAL_REASK=1, EMPTY_RETRIES=0, CONTINUE=True, CONTINUE_MAX=2, TUNE_RUN=False,
                       REMOTE=None, FORCE_JSON=False, FORK=fork, RBUDGET_ADD=None, RBUDGET_CTX=None, REC=recorder.NullRecorder())
@@ -140,6 +144,7 @@ def selftest_submit():
     d = tempfile.mkdtemp(prefix="submit-selftest-")
     os.makedirs(os.path.join(d, "live"), exist_ok=True)
     F1, F2 = {"name": "SQL injection", "severity": "high", "evidence": "/item?id=1"}, {"name": "XSS", "severity": "medium", "evidence": "/search"}
+    P4 = json.loads(scanplus_test.reference_answer(1))
     P1 = {"class": "sql_injection", "port": 8081, "path": "/item", "severity": "high"}
     try:
         # ---- the forced final at the turn cap: submit tools only, raw reply recorded, the loop gets the store
@@ -304,6 +309,23 @@ def selftest_submit():
         except forkplay.ForkError as e:
             refused = str(e)
         chk("submit.fork.reask", "final re-ask" in refused, f"a fork after a re-ask is refused, as before: {refused!r}")
+
+        # ---- the shipped pack agentic:4 whole: recorded, scored from the store, the out-of-turns request in its own words
+        s4 = suites.load("agentic:4")
+        for mod, recs, score in (("hard", [("record_case_facts", REF)], ("hard_score", 10)),
+                                 ("scan", [("record_finding", v) for v in scan_test.PERFECT["vulnerabilities"]]
+                                  + [("record_facts", {k: scan_test.PERFECT[k] for k in ("server_banner", "hidden_path")})], ("scan_found", 7)),
+                                 ("scanplus", [("record_finding", v) for v in P4["findings"]]
+                                  + [("record_facts", {k: P4[k] for k in ("services", "top3")})], ("scanplus_found", 10))):
+            cs = [tc(*c) for c in recs]
+            r = run(d, mod, [calls(tc(LOOKUP[mod], {}), *cs[:-1]), calls(tc(LOOKUP[mod], {})), calls(cs[-1], text="Done.")], suite=s4)
+            first, last = r.sent[0], r.sent[-1]
+            chk(f"submit.pack4.{mod}.score", len(r.sent) == 3 and r.row.get(score[0]) == score[1] and r.row.get(f"{mod}_submits") == len(cs)
+                and r.row.get(f"{mod}_finished") is True and r.row.get(f"{mod}_text_final", "").endswith("Done."),
+                f"scored from the store: {pick(r.row, mod, 'score', 'found', 'submits', 'finished', 'text_final')} {r.errs}")
+            chk(f"submit.pack4.{mod}.texts", names(last) == list(submit.NAMES[mod]) and last["messages"][-1] == {"role": "user", "content": s4.text[mod][suites.FORCE_NAMES[mod]]}
+                and submit.NAMES[mod][0] in first["messages"][1]["content"] and not any("json" in (x.get("content") or "").lower() for x in last["messages"] if x["role"] in ("system", "user")),
+                f"the out-of-turns request carries the pack's text and only the record tools: {names(last)} {last['messages'][-1]}")
 
         # ---- submit off: nothing changes
         script = [calls(tc("record_case_facts", CUT)), L, text(json.dumps(REF))]

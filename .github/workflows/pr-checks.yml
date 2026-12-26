@@ -86,6 +86,8 @@ jobs:
         run: uv run --no-project python recorder.py
       - name: tune self-test
         run: uv run --no-project python tests/engine_tune.py
+      - name: submit request-layer self-test
+        run: uv run --no-project python tests/engine_submit.py
       - name: reasonloop self-test
         run: uv run --no-project python bench_fit.py --selftest-reasonloop
       - name: prompts_store

@@ -207,7 +207,8 @@ class Store:
         if wd is not None and wd != target["withdrawn"]:
             target["withdrawn"] = wd
             return f"{'withdrawn' if wd else 'restored'} {target['id']}; {self.active()} entries", True
-        return f"updated {target['id']}; {self.active()} entries", True
+        still = ", still withdrawn (send withdrawn: false to restore)" if target["withdrawn"] else ""
+        return f"updated {target['id']}{still}; {self.active()} entries", True
 
     def _facts(self, args):
         given = [k for k in FACTS[self.module] if not _empty(args.get(k))]

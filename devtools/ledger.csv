@@ -395,3 +395,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-26,a4,S2-submit-request-layer-check,check,opus,182481,25,ok,"full check: go; request path left alone per rule 8.5, 2 test gaps fixed, 1 should-fix passed to S4 (out-of-turns prompt), 2 nits left (#192)"
 2026-12-26,a4,S3-lenient-submit,build,sonnet,101112,19,ok,lenient score reads the knowledge-base submissions (#194)
 2026-12-26,a4,S3-lenient-submit-check,check,opus,110839,20,ok,"check in fix mode: go, fixed 2 edge-case faults (commentary read as a final; scanplus store de-duplicated), 1 nit left (#194)"
+2026-12-26,a4,S4-agentic4-packs,core,opus,173913,25,ok,"agentic:4 and 4.1 packs, scanplus USER swap, submit guard, still-withdrawn ack, CI step (#193)"
+2026-12-26,a4,S4-agentic4-packs-check,check,opus,142490,17,ok,"full check: go, 2 test gaps fixed, 3 wording/guard points left for the owner (#193)"
+2026-12-26,a4,S4-wording-tidy,build,sonnet,56360,5,ok,"owner's wording tidy (entry parameter, scan example id), re-pin, docs claim corrected (#193); diff read by the integrator"
