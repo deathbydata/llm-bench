@@ -1527,7 +1527,7 @@ class Results:
             except OSError:
                 continue
             head = c["head"] or {}
-            out.append({"id": tid, "name": head["name"] if isinstance(head.get("name"), str) else tid, "start": head.get("t") or mt,
+            out.append({"id": tid, "name": head["name"] if isinstance(head.get("name"), str) else tid, "start": head["t"] if isinstance(head.get("t"), (int, float)) and head["t"] else mt,
                         "requests": c["requests"], "live": time.time() - mt < TAP_LIVE_S})
         return out
 
@@ -6190,6 +6190,19 @@ def selftest_tap(ok):
         ok(1 < d["next"] - 2 < 10 and d["more"] and e["next"] == 3, f"tap: a page is limited in bytes and has at least one event ({d['next']}, {e['next']})")
         c, b = get(s1, "/api/tap/" + old)
         ok(c == 200 and b"NaN," not in b and b": Infinity" not in b and [e["ev"] for e in json.loads(b)["events"]] == ["response", "bad_line", "bad_line"], f"tap: strange content still gives valid JSON ({c} {b[:200]})")
+        odd = os.path.join(taps, "20260103-000000_odd.jsonl")
+        with open(odd, "w", encoding="utf-8") as f:
+            f.write('{"ev": "tap_start", "t": NaN, "name": "a\\ud800b"}\n')
+        os.utime(odd, (2000, 2000))
+        try:
+            c, b = get(s1, "/api/tap")
+        except OSError as e:        # the handler died instead of answering
+            c, b = 0, repr(e).encode()
+        d = json.loads(b) if c == 200 else {"files": [{}]}
+        os.remove(odd)
+        ok(c == 200 and d["files"][0] == {"id": "20260103-000000_odd", "name": "a?b", "start": 2000, "requests": 0, "live": False}, f"tap: a strange first line gives a valid list with a number as its start ({c} {b[:200]})")
+        direct = Results(res)
+        ok(direct.tap_events(tid, 0) and not any(direct.tap_events(p, 0) for p in ("../outside", "..\\outside", os.path.join(tmp, "outside"), "../res/live/" + tid)), "tap: an id is looked up in the folder's listing, never joined into a path")
         bad = ["nope", "..%2Foutside", "..%2F..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", tid + ".jsonl", tid + "%00", tid + "%0A", "a" * 300, "", tid + "/x", tid + "?after=x"]
         got = {p: get(s1, "/api/tap/" + p) for p in bad}
         ok(all(v[0] == 404 for v in got.values()) and not any(os.path.basename(tmp).encode() in v[1] for v in got.values()), f"tap: an unknown, malformed or path-like id is 404 and shows no path ({ {p: v[0] for p, v in got.items()} })")
