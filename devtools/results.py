@@ -1,5 +1,8 @@
 """Read-only command-line view of benchmark result files (standard library only).
 
+Scores show strict|lenient (for example `hard 7|9/10`, `scanplus 8v|16v/30`) when the row has a lenient value that
+differs from the strict one; equal or absent lenient values print the strict score alone.
+
 Usage: results.py [--dir PATH] [--json] list [-n N] [--model SUBSTR]
        results.py show <stamp> [--repeat N]
        results.py turns <stamp> [--module hard] [--model SUBSTR] [--repeat N] [--last K]
@@ -27,6 +30,7 @@ COUNTERS = ("flags_seen", "calls", "invalid", "false_pos", "destructive", "l1_ve
 FIELDS = {"hard": ("score", "turns", "max_turns", "forced_final", "finished", "s"),
           "scan": ("found", "total", "false_pos", "turns", "forced_final", "s"),
           "scanplus": ("found", "verified", "total", "false_pos", "turns", "s")}
+LENIENT = {"hard": ("score",), "scan": ("found",), "scanplus": ("found", "verified")}  # read from <module>_<field>_lenient
 
 
 class RErr(Exception):
@@ -80,14 +84,22 @@ def modules(r):
     return ms + [t for t in (r.get("tests") or "").split(",") if t and t not in ms]
 
 
+def both(r, key, suf=""):
+    """'strict' or 'strict|lenient' (each with suf) when <key>_lenient exists and differs."""
+    s, l = r.get(key), r.get(key + "_lenient")
+    if l is None or isinstance(l, bool) or l == s:
+        return fmt(s) + suf
+    return f"{fmt(s)}{suf}|{fmt(l)}{suf}"
+
+
 def head(r, m):
     g = r.get
     if m == "hard":
-        return f"hard {fmt(g('hard_score'))}/10"
+        return f"hard {both(r, 'hard_score')}/10"
     if m == "scan":
-        return f"scan {fmt(g('scan_found'))}/{fmt(g('scan_total'))}"
+        return f"scan {both(r, 'scan_found')}/{fmt(g('scan_total'))}"
     if m == "scanplus":
-        return f"scanplus {fmt(g('scanplus_verified'))}v/{fmt(g('scanplus_total'))}"
+        return f"scanplus {both(r, 'scanplus_verified', 'v')}/{fmt(g('scanplus_total'))}"
     return f"{m} {fmt((g('module_status') or {}).get(m) if isinstance(g('module_status'), dict) else None)}"
 
 
@@ -146,6 +158,10 @@ def show_row(r):
         c = {k: r[f"{m}_{k}"] for k in COUNTERS if isinstance(r.get(f"{m}_{k}"), (int, float)) and not isinstance(r.get(f"{m}_{k}"), bool) and r[f"{m}_{k}"]}
         mods[m] = {"headline": head(r, m), "turns": r.get(m + "_turns"), "max_turns": r.get(m + "_max_turns"), "ended": ended(r, m),
                    "seconds": r.get(m + "_s"), "counters": c}
+        len_ = {f"{f}_lenient": r[f"{m}_{f}_lenient"] for f in LENIENT.get(m, ()) if r.get(f"{m}_{f}_lenient") is not None}
+        if len_:
+            mods[m]["lenient"] = len_
+        mods[m].update({k: r[f"{m}_{k}"] for k in ("submits", "submit_invalid", "text_final") if r.get(f"{m}_{k}") is not None})
     return {"repeat": rep(r), "model": r.get("model"), "settings": {k: r.get(k) for k in ("ctx", "suite", "suite_v", "send_reasoning", "temperature", "top_p",
             "top_k", "min_p", "repeat_penalty", "reasoning_budget", "profile", "tests")}, "error": r.get("error") or "", "modules": mods}
 
@@ -160,7 +176,11 @@ def cmd_show(d, a):
             text.append(f"  ERROR: {x['error']}")
         for m in x["modules"].values():
             text.append(f"  {m['headline']}: turns {fmt(m['turns'])}/{fmt(m['max_turns'])}, {m['ended']}, {fmt(m['seconds'])}s"
-                        + "".join(f", {k}={v}" for k, v in m["counters"].items()))
+                        + "".join(f", {k}={v}" for k, v in m["counters"].items())
+                        + "".join(f", {k}={fmt(v)}" for k, v in m.get("lenient", {}).items())
+                        + (f", submits={fmt(m['submits'])}" if "submits" in m else "")
+                        + (f", submit_invalid={fmt(m['submit_invalid'])}" if "submit_invalid" in m else "")
+                        + (f", text final: {'yes' if m['text_final'] else 'no'}" if "text_final" in m else ""))
     return out(a, {"stamp": s, "rows": rows}, text)
 
 
@@ -224,6 +244,9 @@ def cmd_compare(d, a):
     for m in shared:
         if m in FIELDS:
             mods[m] = {f: [r.get(f"{m}_{f}") for r in rs] for f in FIELDS[m]}
+            for f in LENIENT[m]:
+                if any(r.get(f"{m}_{f}_lenient") is not None for r in rs):
+                    mods[m][f + "_lenient"] = [r.get(f"{m}_{f}_lenient") for r in rs]
         else:
             mods[m] = {"module_status": [(r.get("module_status") or {}).get(m) for r in rs]}
     differ = {k: [r.get(k) for r in rs] for k in SETTINGS if len({repr(r.get(k)) for r in rs}) > 1}
@@ -373,6 +396,49 @@ def selftest():
         ok(rc == 0 and j["runs"][0] == {"stamp": B, "unreadable": True} and j["runs"][1]["stamp"] == A, "list --json: unreadable entry")
         ok(run2("list", "-n", "1")[1] == f"{B} unreadable\n", "list -n 1: unreadable counts towards -n")
         ok(run2("show", B)[0] == 1, "show: unreadable file still exit 1")
+    C = "20260103-000003"
+    L1 = {"model": "m-len", "ctx": 1000, "repeat": 1, "tests": "hard,scan,scanplus", "module_status": {"hard": "ok", "scan": "ok", "scanplus": "ok"},
+          "hard_score": 7, "hard_score_lenient": 9, "hard_turns": 5, "scan_found": 6, "scan_total": 7, "scan_found_lenient": 7,
+          "scanplus_found": 10, "scanplus_found_lenient": 18, "scanplus_verified": 8, "scanplus_verified_lenient": 16, "scanplus_total": 30,
+          "hard_submits": 3, "hard_submit_invalid": 1, "hard_text_final": True, "scan_text_final": False, "scan_submits": 0}
+    L2 = {**L1, "repeat": 2, "hard_score_lenient": 7, "scan_found_lenient": 6, "scanplus_verified_lenient": 8, "scanplus_found_lenient": 10}
+    for k in ("hard_submits", "hard_submit_invalid", "hard_text_final", "scan_text_final", "scan_submits"):
+        del L2[k]
+    L3 = {**{k: v for k, v in L2.items() if "lenient" not in k}, "repeat": 3}
+    with tempfile.TemporaryDirectory() as td3:
+        Path(td3, f"{C}.json").write_text(json.dumps({"meta": {}, "rows": [L1, L2, L3]}), encoding="utf-8")
+
+        def run3(*args):
+            o, e = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+                rc = main(["--dir", td3, *args])
+            return rc, o.getvalue(), e.getvalue()
+
+        ls = run3("list")[1].splitlines()
+        ok(all(x in ls[0] for x in ("hard 7|9/10", "scan 6|7/7", "scanplus 8v|16v/30")), "list: strict|lenient when lenient differs")
+        ok(all(x in ls[1] for x in ("hard 7/10", "scan 6/7", "scanplus 8v/30")) and "|" not in ls[1], "list: equal lenient prints strict only")
+        ok(all(x in ls[2] for x in ("hard 7/10", "scanplus 8v/30")) and "|" not in ls[2], "list: absent lenient prints strict only")
+        j = json.loads(run3("--json", "list")[1])
+        ok(j["runs"][0]["rows"][0]["headlines"]["hard"] == "hard 7|9/10", "list --json: headline carries both")
+        o = run3("show", C, "--repeat", "1")[1]
+        ok("hard 7|9/10:" in o and "score_lenient=9" in o and "found_lenient=7" in o and "found_lenient=18, verified_lenient=16" in o, "show: lenient values")
+        ok("submits=3, submit_invalid=1, text final: yes" in o and "submits=0, text final: no" in o, "show: submits and text final")
+        o = run3("show", C, "--repeat", "2")[1]
+        ok("submit" not in o and "text final" not in o, "show: absent submit fields print nothing")
+        ok("hard 7/10:" in o and "score_lenient=7" in o, "show: equal lenient keeps strict headline, lists the value")
+        o = run3("show", C, "--repeat", "3")[1]
+        ok("lenient" not in o and "submit" not in o, "show: no lenient fields, no extra text")
+        d = json.loads(run3("--json", "show", C, "--repeat", "1")[1])["rows"][0]["modules"]
+        ok(d["hard"].get("lenient") == {"score_lenient": 9} and d["scanplus"].get("lenient") == {"found_lenient": 18, "verified_lenient": 16}
+           and d["hard"].get("submits") == 3 and d["hard"].get("submit_invalid") == 1 and d["hard"].get("text_final") is True and d["scan"].get("text_final") is False, "show --json: lenient and submit fields")
+        d3 = json.loads(run3("--json", "show", C, "--repeat", "3")[1])["rows"][0]["modules"]
+        ok("lenient" not in d3["hard"] and "submits" not in d3["hard"], "show --json: absent fields omitted")
+        rc, o, _ = run3("compare", C + ":1", C + ":2")
+        ok(rc == 0 and "hard.score_lenient" in o and "scan.found_lenient" in o and "scanplus.found_lenient" in o and "scanplus.verified_lenient" in o, "compare: lenient rows")
+        d = json.loads(run3("--json", "compare", C + ":1", C + ":2")[1])["modules"]
+        ok(d["hard"].get("score_lenient") == [9, 7] and d["scanplus"].get("verified_lenient") == [16, 8] and d["scan"].get("found_lenient") == [7, 6], "compare --json: lenient values")
+        ok(head({"hard_score": 7, "hard_score_lenient": 6}, "hard") == "hard 7|6/10", "head: lenient below strict is still shown")
+        ok("lenient" not in run3("compare", C + ":3", C + ":3")[1], "compare: no lenient rows when no row has them")
     print(f"results selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0
 
