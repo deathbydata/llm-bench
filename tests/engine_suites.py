@@ -939,6 +939,15 @@ def selftest_suites_submit():
         r = [dn.call("record_finding", {"name": "deep", "evidence": json.loads("[" * 900 + "]" * 900)}), dn.call("record_finding", {"name": "ok"})]
         chk("suites.submit.merge.nested", r[0][1] is False and r[0][0].startswith("ERROR") and r[1] == ("recorded as ok-1; 1 entries", True) and dn.invalid == 1,
             f"over-nested arguments are an error reply and do not break later calls: {r}")
+        wn = submit.Store("scan")
+        r = [wn.call("record_finding", {"name": "Open redirect", "withdrawn": True})[0], wn.call("record_finding", {"name": "Open redirect", "evidence": "/go"})[0]]
+        n0 = copy.deepcopy(wn.entries)
+        x = wn.call("record_finding", {"name": "Open redirect", "withdrawn": True})
+        same = wn.entries == n0
+        r += [wn.call("record_finding", {"name": "Open redirect", "evidence": "/go", "withdrawn": True})[0]]
+        chk("suites.submit.merge.withdrawn_unmatched", "no entries yet" in r[0] and r[1:] == ["recorded as open-redirect-1; 1 entries", "withdrawn open-redirect-1; 0 entries"]
+            and not x[1] and x[0].startswith("ERROR") and "valid ids: open-redirect-1" in x[0] and same and wn.invalid == 2,
+            f"withdrawn that matches no entry is refused with the valid ids, never a new withdrawn entry: {r} {x}")
         sc = submit.Store("scan")
         sc.call("record_finding", {"name": "Admin panel", "severity": "high", "evidence": "GET /admin"})
         r = sc.call("record_finding", {"name": "  admin   PANEL ", "evidence": " get  /ADMIN"})

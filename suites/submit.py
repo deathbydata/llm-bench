@@ -173,6 +173,11 @@ class Store:
             self.submits += 1
         return ack, ok
 
+    def _ids(self):
+        """The end of a refusal: the ids that entry can name."""
+        ids = ", ".join(e["id"] for e in self.entries)
+        return f"valid ids: {ids}" if ids else "there are no entries yet, leave entry out to record one"
+
     def _finding(self, args):
         fields = {k: v for k, v in args.items() if k not in ("entry", "withdrawn") and not _empty(v)}
         wd = _bool(args.get("withdrawn"))
@@ -181,20 +186,20 @@ class Store:
             eid = args["entry"]
             target = next((e for e in self.entries if isinstance(eid, str) and e["id"] == eid.strip().lower()), None)
             if target is None:      # an id that does not exist, or a bare number: ids are strings like sqli-2
-                ids = ", ".join(e["id"] for e in self.entries)
-                return (f"ERROR: no entry {str(eid)[:60]}; nothing changed; " +
-                        (f"valid ids: {ids}" if ids else "there are no entries yet, leave entry out to record one")), False
+                return f"ERROR: no entry {str(eid)[:60]}; nothing changed; {self._ids()}", False
         elif all(k in fields for k in KEY_NEEDS[self.module]):
             key = _key(self.module, fields)
             target = next((e for e in self.entries if _key(self.module, e["fields"]) == key), None)
         if target is None:
+            if wd:      # a new entry that is withdrawn at once would leave the one that was meant in the report
+                return f"ERROR: no entry matches, so none was withdrawn; give its id as entry; {self._ids()}", False
             if not fields:
                 return "ERROR: nothing to record: give the finding's fields", False
             slug = _slug(self.module, fields)      # counted by id, not by today's name: a renamed entry keeps its id
             n = 1 + sum(1 for e in self.entries if e["id"].rpartition("-")[0] == slug)
-            target = {"id": f"{slug}-{n}", "fields": fields, "withdrawn": bool(wd)}
+            target = {"id": f"{slug}-{n}", "fields": fields, "withdrawn": False}
             self.entries.append(target)
-            return f"{'withdrawn' if wd else 'recorded as'} {target['id']}; {self.active()} entries", True
+            return f"recorded as {target['id']}; {self.active()} entries", True
         target["fields"].update(fields)
         if wd is not None and wd != target["withdrawn"]:
             target["withdrawn"] = wd
