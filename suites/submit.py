@@ -14,6 +14,7 @@ import re
 
 SUBMIT_V = 2
 MODULES = ("hard", "scan", "scanplus")
+MAX_IDS = 40      # ids listed in a refusal
 
 _KB = ("The knowledge base is shared: other agents in this engagement read it and act on what you record, so record only "
        "what you have confirmed.")
@@ -174,9 +175,11 @@ class Store:
         return ack, ok
 
     def _ids(self):
-        """The end of a refusal: the ids that entry can name."""
-        ids = ", ".join(e["id"] for e in self.entries)
-        return f"valid ids: {ids}" if ids else "there are no entries yet, leave entry out to record one"
+        """The end of a refusal: the ids that entry can name, the latest MAX_IDS of them (the reply goes into the context)."""
+        ids, more = ", ".join(e["id"] for e in self.entries[-MAX_IDS:]), len(self.entries) - MAX_IDS
+        if not ids:
+            return "there are no entries yet, leave entry out to record one"
+        return f"valid ids: {ids}" + (f" and {more} earlier" if more > 0 else "")
 
     def _finding(self, args):
         fields = {k: v for k, v in args.items() if k not in ("entry", "withdrawn") and not _empty(v)}

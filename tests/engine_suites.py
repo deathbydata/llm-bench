@@ -948,6 +948,12 @@ def selftest_suites_submit():
         chk("suites.submit.merge.withdrawn_unmatched", "no entries yet" in r[0] and r[1:] == ["recorded as open-redirect-1; 1 entries", "withdrawn open-redirect-1; 0 entries"]
             and not x[1] and x[0].startswith("ERROR") and "valid ids: open-redirect-1" in x[0] and same and wn.invalid == 2,
             f"withdrawn that matches no entry is refused with the valid ids, never a new withdrawn entry: {r} {x}")
+        mn = submit.Store("scan")
+        for i in range(300):
+            mn.call("record_finding", {"name": f"Finding number {i}", "evidence": "e"})
+        r = mn.call("record_finding", {"entry": 1})
+        chk("suites.submit.merge.entry_bounded", not r[1] and len(r[0]) < 1500 and "finding-number-299-1" in r[0] and "260 earlier" in r[0],
+            f"the ids in a refusal are bounded (the latest 40): {len(r[0])} {r[0][-80:]}")
         sc = submit.Store("scan")
         sc.call("record_finding", {"name": "Admin panel", "severity": "high", "evidence": "GET /admin"})
         r = sc.call("record_finding", {"name": "  admin   PANEL ", "evidence": " get  /ADMIN"})
