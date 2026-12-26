@@ -1291,6 +1291,9 @@ def selftest_remote_run_llama():
             route[:] = [_ll_route(chat=(200, {k: v for k, v in _LL_REPLY.items() if k != "timings"}))]
             row, _ev = one("not", ["gen"])
             chk("profile.llama.fallback", row.get("speed_estimated") is True and row.get("gen_tps") and row["gen_tps"] != 77.7, f"no timings: estimated and flagged: {row.get('gen_tps')}")
+            route[:] = [_ll_route(chat=(200, {"choices": _LL_REPLY["choices"]}))]
+            row, _ev = one("nospeed", ["gen"])
+            chk("profile.llama.nospeed", row.get("gen_tps") is None and "speed_estimated" not in row, f"no timings and no usage: no speed, so no flag that calls it measured: {row.get('speed_estimated')!r}")
             # one failed read of /props, then an answer
             n = []
             route[:] = [lambda m, p: (n.append(1) or ((503, {"error": "loading"}) if len(n) == 1 else (200, _LL_PROPS))) if p == "/props" else (200, _LL_REPLY)]
@@ -1303,8 +1306,7 @@ def selftest_remote_run_llama():
                     row, ev = one(tag, ["gen"])
                     chk("profile.llama.noprops", row["module_status"] == {"gen": "ok"} and not row["error"] and all(k in row and row[k] is None for k in _LL_FIELDS)
                         and ev.get("remote_server") == "llama" and row.get("gen_tps") == 77.7, f"{tag}: facts blank, run completed: {row['module_status']} {[row.get(k) for k in _LL_FIELDS]}")
-                    if tag != "npodd":
-                        chk("profile.llama.warning", out.getvalue().count("/props") == 1 and key not in out.getvalue(), f"{tag}: one warning without the key")
+                    chk("profile.llama.warning", out.getvalue().count("/props") == 1 and key not in out.getvalue(), f"{tag}: one warning without the key")
             # a server context below the one asked for: stopped before any chat request; equal or larger goes on
             route[:] = [_ll_route()]
             row, _ev = one("small", ["gen", "tools"], ctx=16384)

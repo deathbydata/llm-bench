@@ -795,7 +795,10 @@ def remote_facts(name, mcfg):
         set_remote(None)
     if err:
         note(f"{name}: warning: could not read the server's /props ({err}); its context size, model and build stay blank")
-    return {"remote_server": mcfg["server"], **props_facts(props)}
+    facts = props_facts(props)
+    if not err and facts["server_n_ctx"] is None:
+        note(f"{name}: warning: the server's /props names no context size; it is not checked against the one this run asks for")
+    return {"remote_server": mcfg["server"], **facts}
 
 def remote_gen():
     """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
@@ -815,7 +818,7 @@ def remote_gen():
         res = test_gen()
     finally:
         g["chat"] = orig
-    if est or state.REMOTE.get("server"):       # "server": "llama": the flag is always on the row, False = real timings
+    if est or state.REMOTE.get("server") and res["gen_tps"] is not None:       # "server": "llama": also when False = real timings
         res["speed_estimated"] = bool(est)
     return res
 
