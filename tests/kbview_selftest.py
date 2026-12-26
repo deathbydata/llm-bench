@@ -176,6 +176,10 @@ def t_scanplus():
           == [("L1", "done", 4, 25), ("L3", "running", 2, 25)] and len(i) == 20, t["groups"])
     r.turn("scanplus", "scanplus L3 turn 3", [("record_facts", {"top3": 7})])
     check("a value the scorer cannot read does not raise", items(r.view(), "scanplus")[1]["exposed_env"]["verdict"] == "verified")
+    r2 = Rec(["scanplus"]).start("scanplus").turn("scanplus", "scanplus L1 turn 1", [
+        http("/.env", "DB_PASSWORD=labonly-not-a-real-password"), finding(**{"class": "exposed_env", "port": 18181, "path": "/.env"}), ("record_facts", {"top3": 7})])
+    x = items(r2.view(), "scanplus")[1]["exposed_env"]
+    check("a value the scorer cannot read: recorded, no verdict", (x["recorded_turn"], x["verdict"], x["verdict_provisional"]) == (1, None, True), x)
     r.add("score", module="scanplus", label="scanplus L1 exposed_env", checks=[{"id": "found", "ok": True}, {"id": "verified", "ok": False}])
     i = items(r.view(), "scanplus")[1]
     check("scanplus: official found but not verified", (i["exposed_env"]["verdict"], i["exposed_env"]["verdict_provisional"]) == ("wrong", False), i["exposed_env"])

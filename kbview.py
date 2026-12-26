@@ -318,7 +318,7 @@ class _Pass:
     # -- verdicts
     def judge(self, official):
         """official: {item id: verdict} once the test is scored, else None: then the test's scorer runs on what is recorded."""
-        good = set()
+        good, s = set(), {}      # s stays {} when the scorer cannot read the record: then no provisional verdict
         if official is None and self.text:
             if self.module == "hard":
                 s = _score(scenario_hard.score, self.text, [])
@@ -327,7 +327,8 @@ class _Pass:
                 s = _score(scan_test.score, self.text, lenient._ScanUsed([]))
                 good = set(self.items) - set(s["scan_missing"]) if s else set()
             else:
-                good = set(_score(scanplus_test.score, self.text, self.tools).get("verified") or [])
+                s = _score(scanplus_test.score, self.text, self.tools)
+                good = set(s.get("verified") or [])
         for i, it in self.items.items():
             held = bool(self.holders.get(i))
             key = it.get("field") or i
@@ -338,7 +339,7 @@ class _Pass:
                 v = official.get(key)
                 it["verdict"] = "wrong" if v == "missed" and held and self.module == "hard" else v
             else:
-                it["verdict"] = ("verified" if key in good else "wrong") if held else None
+                it["verdict"] = ("verified" if key in good else "wrong") if held and s else None
         for e in self.entries.values():
             ids = sorted(e["items"], key=list(self.items).index)
             e["item"] = next((i for i in ids if i not in FLAG_FIELD), ids[0] if ids else None)
