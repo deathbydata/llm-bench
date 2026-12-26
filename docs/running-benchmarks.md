@@ -52,8 +52,14 @@ Selected with `--tests` (default `gen,prefill,tools,agent`); `--skip` removes mo
 | xss | XSS focus set, 12 files (9 XSS, 4 clean) |
 | reasonloop | opt-in: one code-review case each from sast (`g10`), sqli (`q05`) and xss (`x07`), the loop-prone ones, scored on their own; `reasonloop_score` / `reasonloop_total` and find-then-reject fields (`reasonloop_named_early`, `reasonloop_rejected_after_name`, `reasonloop_tt_name_s`) |
 | scanplus | harder web scan: three simulated loopback services, OWASP Top 10:2025 x 3 levels = 30 planted items (see below) |
+| socmal | question set: malware analysis reports, multi-answer choice (see [Question sets](#question-sets)) |
+| soctir | question set: threat intelligence reports, multi-answer choice |
+| dfirmcq | question set: forensics and incident response, single choice |
+| dfirctf | question set: forensics CTF tasks, exact answer |
+| owaspj | question set: is this Java servlet vulnerable, true or false |
+| seven | question set: threat intelligence text, single choice, English |
 
-Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop and reasonloop. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`.
+Aliases: `perf` = gen,prefill; `code` = sast,sqli,xss; `web` = scan,scanplus; `all` = every module except juiceshop, reasonloop and the question sets. reasonloop is opt-in: name it in `--tests reasonloop`; it is not in `code` or `all`. The six question sets (socmal, soctir, dfirmcq, dfirctf, owaspj, seven) are in no alias, `all` included: name them in `--tests`.
 
 Other flags:
 
@@ -153,6 +159,71 @@ The key is off when stdin is not a terminal, when `msvcrt` is unavailable, or wi
 ### Connection retries
 A request that fails to connect or to be sent (the server never received it) is retried up to 3 times with a short backoff and a live-view line. In the hard module, if `/tokenize` still fails the context manager uses a chars/3.5 estimate instead, and a failed run records which request failed, e.g. `hard turn 2: POST /v1/chat/completions (after 3 retries): ...`.
 
+## Question sets
+Six downloaded security benchmarks, each its own test name in `--tests`. The model gets one question per request and code scores the answer (see [Scoring and results](scoring-and-results.md#question-sets)).
+
+| set | questions | source | licence |
+|---|---|---|---|
+| socmal | 608 | [PurpleLlama](https://github.com/meta-llama/PurpleLlama) (questions), [CyberSOCEval_data](https://github.com/CrowdStrike/CyberSOCEval_data) (reports) | questions MIT per file headers; Hybrid Analysis report data CC BY-SA 4.0 |
+| soctir | 588 in the source; 0 until the report texts are supplied | the same two | questions MIT per file headers; CrowdStrike reports CC BY-ND 4.0; other reports under their publishers' terms |
+| dfirmcq | 713 | [DFIR-Metric](https://github.com/DFIR-Metric/DFIR-Metric) | none stated in the repository |
+| dfirctf | 150 | DFIR-Metric | none stated in the repository |
+| owaspj | 2,740 | [OWASP Benchmark for Java](https://github.com/OWASP-Benchmark/BenchmarkJava) | GPL-2.0 |
+| seven | 50 | [SEVENLLM](https://huggingface.co/datasets/Multilingual-Multimodal-NLP/SEVENLLM-Dataset) | Apache-2.0 |
+
+The counts are from a real import. The questions are not in this repo: `qsets/` is git-ignored, and the data stays under its own licence.
+
+### Install
+Download the sources yourself, into a folder outside the repo (here `D:/qset-src`):
+
+```
+git clone https://github.com/meta-llama/PurpleLlama D:/qset-src/PurpleLlama
+git -C D:/qset-src/PurpleLlama submodule update --init CyberSOCEval_data
+git clone https://github.com/DFIR-Metric/DFIR-Metric D:/qset-src/DFIR-Metric
+git clone https://github.com/OWASP-Benchmark/BenchmarkJava D:/qset-src/BenchmarkJava
+git clone https://huggingface.co/datasets/Multilingual-Multimodal-NLP/SEVENLLM-Dataset D:/qset-src/SEVENLLM-Dataset
+```
+
+Then import each set you want, from the repo folder:
+
+```
+uv run --no-project python scripts/qset_import.py socmal --src D:/qset-src/PurpleLlama/CybersecurityBenchmarks/datasets/crwd_meta/malware_analysis --reports D:/qset-src/PurpleLlama/CyberSOCEval_data/data/hybrid-analysis
+uv run --no-project python scripts/qset_import.py soctir --src D:/qset-src/PurpleLlama/CybersecurityBenchmarks/datasets/crwd_meta/threat_intel_reasoning --reports D:/qset-src/soctir-reports
+uv run --no-project python scripts/qset_import.py dfirmcq --src D:/qset-src/DFIR-Metric
+uv run --no-project python scripts/qset_import.py dfirctf --src D:/qset-src/DFIR-Metric
+uv run --no-project python scripts/qset_import.py owaspj --src D:/qset-src/BenchmarkJava
+uv run --no-project python scripts/qset_import.py seven --src D:/qset-src/SEVENLLM-Dataset
+```
+
+For soctir you must supply the reports as text files named `<report_id>.txt` in the `--reports` folder. The reports are PDFs (PurpleLlama's `download_reports.py` fetches them) and the importer reads no PDF, so convert them with a PDF-to-text tool first.
+
+The importer writes `qsets/<set>.jsonl` and `qsets/<set>.meta.json`, only reads the source, and prints what it left out and why.
+
+### Running them
+- By default a run asks a fixed sample of 50 questions per set, the same questions each time (a set of 50 or fewer is asked whole). The sample is spread over the set's topics; for owaspj it is 25 true and 25 false cases.
+- `--qset-full` asks every question. It has its own fingerprint and takes many hours for the large sets. It needs a question set in `--tests`.
+- A selected set that is not installed is named and skipped. If none is left to run, the command ends.
+- A question file that no longer matches its meta file is refused and the command ends before anything runs: import the set again. Re-importing a changed source gives a new fingerprint.
+- One request per question, no tools, 1,024 reply tokens plus the thinking budget. A reply cut at that limit is never continued, with or without `--no-continue`. It is never read: the question has no readable answer and is also counted in `<set>_cut`.
+- The thinking budget is added as in the SAST tests (local models and `"server": "llama"` entries): near a full context it shrinks to what is left, but not below 1,024 tokens, or below the budget itself when that is smaller. A question whose prompt leaves no room for that (about 2,560 tokens: 1,024 to reply, 1,024 to think, 512 spare; less with a smaller budget) is too long. With a budget below 1,024 and less than 1,024 tokens left for it, the thinking comes out of the 1,024 reply tokens. Without a thinking budget (a hosted endpoint, the global budget off, or a budget of 0) it needs room for the prompt and the reply only. Use a larger context for the report sets.
+- A question too long for the context is not sent, is counted in `<set>_too_long` and is not in the score.
+- After 5 failed requests in a row the rest of the set is not sent. The set is marked partial.
+- End test in the Live monitor scores the questions already answered and marks the set partial. Compare and Trends still use that score.
+
+How an answer is read:
+- The answer is everything after the last `ANSWER:` (or `Answer:` / `Final answer:`, in any case, at the start of a line), to the end of the reply. Markdown marks, quotes, one closing tag such as `</answer>` or `<br>` and one final full stop are removed first. Full-width letters count as normal ones.
+- All of the answer must have the form below. Anything left over makes it unreadable: it is wrong and counted in `<set>_unparsed`. A partly read answer never scores.
+- Choice: one or more option letters, upper or lower case, joined by `,` `;` `/` `&` `+`, `and`, a space or a line break. A letter may be in brackets, may have `.` `)` or `:` after it, and may be followed by its own option's full text (`A. red, C. blue`). Letters written together (`AC`) count only when they are the whole answer.
+- Choice, unreadable: a reason (`B, because it is a loader`), `or` (`B or c`), a range (`A-C`), a negation (`not B`), an option's text without its letter (`B. green, blue`), part of an option's text, and a letter that is no option.
+- True or false: `true` or `false` alone, in any case. `true (no escaping)`, `not true` and `yes` are unreadable.
+- Exact: the whole answer is the value, compared as normalised text ([Scoring and results](scoring-and-results.md#question-sets)). An expected value of 8 or more hex digits, with or without `0x`, is compared without case and without `0x` on either side.
+
+Limits:
+- A model that adds a reason or a remark after its answer gets no point for that question, even when the letter is right. Compare `<set>_unparsed` before comparing scores.
+- An option whose text is itself a letter is read as that option after `.` `)` or `:`: `B. C` is B when option B is "C", but `B, C`, `B (C)` and `B C` are B and C.
+- Only the text after the last marker is read, not the words before it: a reply that ends with `WRONG ANSWER: A`, or with a quoted option or example that holds `ANSWER: A`, is read as A.
+- The questions are public, so a model may have seen them.
+- owaspj shows one servlet without the helper classes and property files it uses. A few cases (such as a hash algorithm read from a property) cannot be decided from the source shown.
 ## Test suites
 A suite is a versioned prompt pack in `suites/<name>_v<ver>.py`. It is data only (literals, read with `ast`, never executed) and replaces the allowed prompt texts per module: hard, agent, scan, scanplus, juiceshop and sast/sqli/xss. Scenarios, tools, targets and scorers do not change. Without `--suite` the run is the baseline: today's prompts, fingerprints unchanged.
 - `--suite NAME:VERSION` (for example `--suite agentic:1.1`) runs a pack. A name without a version is refused.

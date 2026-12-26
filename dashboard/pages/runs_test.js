@@ -95,6 +95,11 @@
   const C_PREFILL = { id: 'prefill', key: 'prefill', label: 'Prefill', tip: 'Prompt-reading speed: mean tokens per second over the prefill depths the run measured.', num: 1, sort: (r) => { const p = prefillOf(r); return p ? p.mean : undefined; },
     cell: (r) => { const p = prefillOf(r); return p ? h('span', { class: 'k-bright', title: p.ps.map((e, i) => (typeof e.frac === 'number' ? Math.round(e.frac * 100) + '% depth' : 'depth ' + (i + 1)) + ': ' + e.pp_tps.toFixed(1) + ' tok/s').join('\n') }, p.mean.toFixed(1)) : dash(); } };
   const C_RLOOP = mk('reasonloop', 'reason loop', 'Reason loop', 'Reason loop test: cases right out of total.', (r) => outOf(r, 'reasonloop_score', 'reasonloop_total', 0));
+  // the question sets, each shown once a run has a score for it: a percentage, with the counts in the tip of the cell
+  const C_QSETS = [['socmal', 'SOC malware', 'Malware report questions'], ['soctir', 'SOC intel', 'Threat report questions'], ['dfirmcq', 'DFIR quiz', 'Forensics questions'],
+    ['dfirctf', 'DFIR CTF', 'Forensics tasks'], ['owaspj', 'OWASP Java', 'Vulnerable or not: true-positive rate minus false-positive rate'], ['seven', 'Threat text', 'Threat text questions']].map(([m, label, tip]) => (
+    { id: m, key: m, label, tip: tip + ', score out of 100.', num: 1, when: () => S.rows.some((r) => num(r, m + '_score') !== undefined), sort: (r) => num(r, m + '_score'), cell: (r) => { const v = num(r, m + '_score'); return v === undefined ? dash()
+      : h('span', { class: v === 0 ? 'k-zero' : 'k-bright', title: r[m + '_correct'] + ' right of ' + r[m + '_n'] + (r[m + '_full'] === true ? ' (all questions)' : ' (sample)') + ', ' + (r[m + '_unparsed'] || 0) + ' without a readable answer, ' + (r[m + '_too_long'] || 0) + ' too long for the context' }, v.toFixed(1) + (r[m + '_partial'] === true ? ' part' : '')); } }));
   const C_TIME = { id: 'time', key: 'took', label: 'Took', tip: 'How long the whole run took, including loading the model.', num: 1, sort: (r) => num(r, 'run_s'),
     cell: (r) => (num(r, 'run_s') === undefined ? dash() : h('span', { class: 'k-muted', title: num(r, 'run_s') + ' s for the whole run (load and every module)' }, B.fmtDur(num(r, 'run_s')))) };
   const C_ACTS = { id: 'acts', key: 'actions', label: 'Actions', tip: '', cls: 'acts',
@@ -130,7 +135,7 @@
     if (!tags.length) return null;
     return filterChips([['', 'all suites'], ['-', 'baseline']].concat(tags.map((t) => [t, t])), suiteEff(), (k) => { suiteF = k; update(); });
   }
-  const LAYOUT = [C_SEL, C_STATUS, C_TS, C_MODEL, SUITE_COL, C_CTX, C_TOTAL, C_GEN, GROUPS[0], GROUPS[1], GROUPS[2], C_PREFILL, C_RLOOP, C_TIME, C_ACTS];
+  const LAYOUT = [C_SEL, C_STATUS, C_TS, C_MODEL, SUITE_COL, C_CTX, C_TOTAL, C_GEN, GROUPS[0], GROUPS[1], GROUPS[2], C_PREFILL, C_RLOOP, ...C_QSETS, C_TIME, C_ACTS];
   const COLS = LAYOUT.flatMap((x) => (x.members ? [x.sum].concat(x.members) : [x]));
   addDeltas(COLS);
   // saved view state of this page only (not in the URL hash): grouping on/off, expanded groups, hidden columns
@@ -145,7 +150,7 @@
   function visibleCols(v) {
     const hid = (c) => !c.fixed && v.hide.includes(c.id), out = [];
     for (const x of LAYOUT) {
-      if (!x.members) { if (!hid(x)) out.push(x); continue; }
+      if (!x.members) { if (!hid(x) && !(x.when && !x.when())) out.push(x); continue; }
       if (v.group) { if (hid(x.sum)) continue; out.push(x.sum); if (v.open.includes(x.id)) for (const m of x.members) if (!hid(m)) out.push(m); }
       else for (const m of x.members) if (!hid(m)) out.push(m);
     }
@@ -303,7 +308,7 @@
       ' ', c.label || c.key, tag ? h('span', { class: 'k-dim' }, ' ' + tag) : null);
     const row = (lab, kids) => h('div', { class: 'k-pop-row' }, h('span', { class: 'k-pop-l' }, lab), h('span', { class: 'k-pop-v' }, kids));
     const pop = h('div', { class: 'k-pop', tabindex: '-1' }, h('div', { class: 'k-pop-head' }, h('b', {}, 'Columns'), h('span', { class: 'k-acts' }, h('button', { class: 'k-act', type: 'button', on: { click: close } }, 'Close'))),
-      row('plain', LAYOUT.filter((x) => !x.members && !x.fixed).map((c) => box(c))),
+      row('plain', LAYOUT.filter((x) => !x.members && !x.fixed && !(x.when && !x.when())).map((c) => box(c))),
       GROUPS.map((g) => row(g.name, [box(g.sum, 'summary'), g.members.map((m) => box(m))])),
       h('div', { class: 'k-acts k-pop-acts' },
         h('button', { class: 'k-act', type: 'button', on: { click: () => { const v = loadView(); v.hide = []; saveView(v); update(); } } }, 'Show all'),

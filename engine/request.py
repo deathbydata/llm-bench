@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 
 import cap_test
+import qset_test
 import recorder
 import sast_cases
 import scan_test
@@ -75,7 +76,7 @@ FINAL_REASK_DONE = set() # request ids whose response http() recorded itself; ch
 CONTINUE_MAX_LIMIT = 12
 CONTINUE_PROMPT = "Continue exactly where you stopped. Do not repeat anything."
 CONTINUE_N = {}          # module -> continuation requests sent in this run (row field <module>_continuations)
-CONTINUE_SKIP = ("gen", "prefill", "cap")    # modules whose replies are never continued (speed tests; cap counts its own prompts)
+CONTINUE_SKIP = ("gen", "prefill", "cap") + tuple(qset_test.SETS)    # modules whose replies are never continued (speed tests; cap counts its own prompts; a question set scores a cut reply itself)
 EMPTY_RETRIES_LIMIT = 5
 SEED_WRAP = 2 ** 32 - 1     # empty_retry_reseed: seed + i stays in 0..2^32-2 (llama.cpp's seeds; 2^32-1 and -1 mean random)
 EMPTY_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")    # the multi-turn tool loops an empty reply ends
@@ -307,6 +308,18 @@ def _budget_req(body):
         if room >= RBUDGET_ROOM_MIN:
             return min(b, room), mt + min(b, room)
     return min(b, RBUDGET_ROOM_MIN), mt
+
+def _budget_fits(ctx, messages, max_tokens, margin):
+    """True when a chat request without tools has room in ctx for its prompt (as sent, system prefix included), max_tokens and
+    min(budget, RBUDGET_ROOM_MIN) tokens to think, with the margin _budget_req keeps.
+    A request that gets no thinking limit (or a budget of 0): the prompt, max_tokens and margin fit.  Used by the question sets,
+    which leave a question out instead of sending it with no room to think (engine/runner.py run_qset)."""
+    body = {"messages": with_prefix(messages), "max_tokens": max_tokens}
+    if _rbudget_on("POST", "/v1/chat/completions", body) and state.RBUDGET_ADD > 0:
+        limit = ctx - max_tokens - RBUDGET_MARGIN - min(state.RBUDGET_ADD, RBUDGET_ROOM_MIN)
+        return _rbudget_prompt(body, limit) <= limit
+    limit = ctx - max_tokens - margin
+    return _rbudget_prompt(body, limit, ask=state.REMOTE is None or _remote_llama()) <= limit
 
 def _budget_body(method, path, body):
     """A chat request's body as sent: for a request _rbudget_on passes, reasoning_budget_tokens = the per-request thinking
@@ -994,7 +1007,7 @@ def _continue(r, body, timeout, t0):
     """http(), after a live chat reply r to body (sent at t0) and before _final_reask: with CONTINUE on, a reply cut at
     max_tokens (_cont_wanted) is continued: the same body is sent with r's content as an assistant message plus
     CONTINUE_PROMPT, and the new piece's content is appended; repeated while a piece ends at max_tokens again, up to
-    CONTINUE_MAX times.  Never in gen, prefill or cap, in a module ended by the user, or in a tune trial (a fork's replayed
+    CONTINUE_MAX times.  Never in gen, prefill, cap or a question set (CONTINUE_SKIP), in a module ended by the user, or in a tune trial (a fork's replayed
     reply never gets here).  A piece with tool calls, no content or a repetition loop is dropped and ends it; a failed
     continuation (any Exception) is a continue_error problem and keeps what was joined; a user's stop leaves here.
     With submit on (_submit_kb) the text is no answer: never continued (a piece's submit calls would be dropped).
@@ -1379,7 +1392,7 @@ SIG = {"end": {}, "pending": None, "killed": None,  # end: module -> request_n i
 # reply (no model; skip: its request id, pending for http(); skipped: ids so answered, for the 'skipped' event); cases:
 # module -> {label: every request of that case answered by the model}; checks: label -> the case's recorded score checks.
 # run_modules then rewrites the module's result over the finished cases only (_endtest_oneshot).
-ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
+ENDTEST_ONESHOT = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop") + tuple(qset_test.SETS)
 
 def _sig_path(ext):
     return state.HOLD_PATH[:-len(".hold")] + ext if state.HOLD_PATH else None
@@ -1708,6 +1721,21 @@ def _endtest_oneshot(m, res, store):
                 res[f"{m}_partial_error"] = "; ".join(f"{k}: {v}" for k, v in errs.items())[:300]
         else:
             store.pop(m, None)
+        if secs is not None:
+            res[f"{m}_s"] = secs
+    elif m in qset_test.SETS:      # a question set: scored over the questions answered before the end, marked partial
+        st, ids = store.get(m) or {}, {lab[len(m) + 1:] for lab in done}
+        secs = res.get(f"{m}_s")
+        for k in [k for k in res if k.startswith(m + "_")]:
+            res.pop(k)
+        if ids:
+            mm, kept = qset_test.finished_only(m, st.get("items") or [], ids, state.QSET_FULL)
+            res.update(mm)
+            store[m] = {"metrics": dict(mm), "items": kept, "cases": {i: c for i, c in (st.get("cases") or {}).items() if i in ids},
+                        "errors": {i["id"]: i["error"] for i in kept if i["state"] == "error"}}
+        else:
+            store.pop(m, None)
+            res.update({f"{m}_partial": True, f"{m}_full": bool(state.QSET_FULL)})      # _full: a relaunch keeps --qset-full
         if secs is not None:
             res[f"{m}_s"] = secs
     else:                   # sast, sqli, xss: score_set again over the finished cases and their answers

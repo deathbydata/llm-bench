@@ -20,6 +20,8 @@ import time
 import urllib.parse
 from datetime import datetime
 
+import qset_test
+
 from engine.server import server_args
 from engine.state import state, FINAL_REASK_DEFAULT
 
@@ -237,7 +239,8 @@ FP_FILES = {"hard": ["scenario_hard.py"], "sast": ["sast_cases.py", "sast_data_g
             "sqli": ["sast_cases.py", "sast_data_sqli.py"], "xss": ["sast_cases.py", "sast_data_xss.py"],
             "scan": ["scan_test.py", "scan_target.py"], "scanplus": ["scanplus_test.py", "scanplus_target.py"],
             "juiceshop": ["juiceshop_test.py"], "cap": ["cap_test.py", "scenario_hard.py"],
-            "reasonloop": ["reasonloop_test.py", "reasonloop_data.py", "sast_cases.py"]}
+            "reasonloop": ["reasonloop_test.py", "reasonloop_data.py", "sast_cases.py"],
+            **{m: ["qset_test.py"] for m in qset_test.SETS}}
 
 def _fp_objects(module):
     """Functions (hashed by source) and constants (hashed by value) that define a module's requests and scoring.  They live
@@ -251,7 +254,8 @@ def _fp_objects(module):
             "hard": [h.test_hard, h.parse_args, h.history_tool_calls, h.chat, h.ELIDED, h.hard_digest, h.HARD_DIGEST_CHARS,
                      h.HARD_FORCE_TOKENS],
             "sast": [h.test_code, h.chat], "sqli": [h.test_code, h.chat], "xss": [h.test_code, h.chat], "scan": [], "scanplus": [],
-            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": [h.chat]}[module]
+            "juiceshop": [], "cap": [h.test_cap, h.history_tool_calls, h.chat], "reasonloop": [h.chat],
+            **{m: [] for m in qset_test.SETS}}[module]
 
 def module_fp(module, cfg, guard=False, no_canary=None, suite=None):
     """Fingerprint of one test module's content and scoring; editing a test changes only that module's value.  suite: the run's
@@ -266,6 +270,8 @@ def module_fp(module, cfg, guard=False, no_canary=None, suite=None):
     extra = {"prefill": cfg.get("prefill_fractions"), "hard": [bool(guard), "no_canary"] if nc else bool(guard), "scan": cfg.get("scan"),
              "scanplus": [cfg.get("scan"), cfg.get("scanplus"), list(state.SCANPLUS_LEVELS), bool(state.SCANPLUS_GUARD)],
              "juiceshop": [cfg.get("juiceshop"), state.JUICE_TARGET, int(state.JUICE_TURNS)]}.get(module)
+    if module in qset_test.SETS:
+        extra = qset_test.fp_extra(module, state.QSET_FULL)     # the installed set file's SHA-256, sample or full
     if suite is not None and suite.name != "baseline":
         import suites
         extra = [extra, suite.name, suites.effective(suite, module)]

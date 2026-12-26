@@ -157,7 +157,16 @@ def selftest_continue():
         for m in bf.CONTINUE_SKIP:
             r, got = ask([("half", "length"), "never"], module=m)
             chk(len(sent) == 1 and got == "half" and not bf.CONTINUE_N, f"module {m}: not continued")
-        chk(set(bf.CONTINUE_SKIP) == {"gen", "prefill", "cap"}, "the modules never continued: gen, prefill, cap")
+        chk(set(bf.CONTINUE_SKIP) == {"gen", "prefill", "cap", *bf.qset_test.SETS}, "the modules never continued: gen, prefill, cap and the question sets")
+        # every other module: the same requests, byte for byte, as with the list from before the question sets
+        def bodies(m, skip):
+            with _engine.patched(bf, CONTINUE_SKIP=skip):
+                r, got = ask([("half", "length"), (" done", "stop"), "never"], module=m)
+            return json.dumps(sent), got
+        others = [m for m in bf.MODULES if m not in bf.qset_test.SETS]
+        old = {m: bodies(m, ("gen", "prefill", "cap")) for m in others}
+        chk(len(others) == 13 and all(bodies(m, bf.CONTINUE_SKIP) == old[m] for m in others) and old["sast"][1] == "half done",
+            "the question sets in the list: every other module sends the same bytes")
         r, got = ask([("half", "length"), (" done", "stop")], module="sast")
         chk(len(sent) == 2 and got == "half done" and bf.CONTINUE_N == {"sast": 1}, "another module (sast) is continued")
         class _Fork:
@@ -493,7 +502,7 @@ def selftest_continue():
                 outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
             f0, f1 = outs
             chk("error" not in f0 and "error" not in f1, f"fingerprint script: {f0.get('error')} {f1.get('error')}")
-            chk(len(f0.get("modules") or {}) == len(bf.MODULES) - 1 and set(f1.get("modules") or {}) == set(f0.get("modules") or {}) | {"reasonloop"}
+            chk(len(f0.get("modules") or {}) == len(bf.MODULES) - 1 - len(bf.qset_test.SETS) and set(f1.get("modules") or {}) == set(f0.get("modules") or {}) | {"reasonloop", *bf.qset_test.SETS}
                 and all(f1["modules"][m] == f0["modules"][m] for m in f0.get("modules") or {}) and len(f1.get("modules") or {}) == len(bf.MODULES),
                 f"every module fingerprint as at {_CONT_FP_BASE}: {sorted(m for m in (f0.get('modules') or {}) if (f1.get('modules') or {}).get(m) != f0['modules'][m])}")
             chk(f0.get("config") and f0.get("config") == f1.get("config"), f"the example entries' config_fp as at {_CONT_FP_BASE}")

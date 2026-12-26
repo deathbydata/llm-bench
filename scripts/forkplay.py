@@ -16,11 +16,13 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # script
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 import repo_paths     # modules/ and scripts/ on sys.path (docs/contracts/repo-layout.md)
+import qset_test
 import recorder
 from engine.state import CONTINUE_DEFAULT, CONTINUE_MAX_DEFAULT, EMPTY_RETRIES_DEFAULT, EMPTY_RETRY_RESEED_DEFAULT
 
 CONTINUE_MODULES = ("agent", "hard", "scan", "scanplus", "juiceshop")
-SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")
+QSETS = tuple(qset_test.SETS)      # the question sets
+SINGLE = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop") + QSETS
 SYSTEM_MAX = 20000
 _ID = re.compile(r"[A-Za-z0-9._-]+")
 # What this replayer can fork exactly (docs/contracts/fork.md); the dashboard reads it.  "fork_after_reask" is not built.
@@ -280,7 +282,7 @@ class ForkRecorder(recorder.Recorder):
 # The parent's run_start "settings" (bench_fit.run_settings): key -> (the module it acts on, None = every module; its flag).
 SETTINGS = {"hard_guard": ("hard", "--hard-guard"), "hard_no_canary": ("hard", "--hard-no-canary"),
             "scanplus_levels": ("scanplus", "--scanplus-levels"), "scanplus_guard": ("scanplus", "--scanplus-no-guard"),
-            "juice_target": ("juiceshop", "--target"), "juice_turns": ("juiceshop", "--juice-turns"),
+            "juice_target": ("juiceshop", "--target"), "juice_turns": ("juiceshop", "--juice-turns"), "qset_full": (QSETS, "--qset-full"),
             "seed_offset": (None, "--seed-offset"), "repeat": (None, "--repeat"),
             "continue": (None, "--no-continue"), "continue_max": (None, "settings.json continue_max"),
             "reasoning_budget_global": (None, "settings.json reasoning_budget_global"),
@@ -332,7 +334,7 @@ def take_settings(a, st, module, defaults):
     st = dict(st)       # continue / continue_max absent (a default run, or one from before continuation): --no-continue and settings.json decide
     take_suite(a, st, defaults)
     for key, (mod, flag) in SETTINGS.items():
-        if key == "repeat" or key not in st or st[key] is None or mod not in (None, module) or key in SUITE_KEYS:
+        if key == "repeat" or key not in st or st[key] is None or not (mod is None or mod == module or isinstance(mod, tuple) and module in mod) or key in SUITE_KEYS:
             continue
         if key in ("hard_guard", "scanplus_guard") and st.get("suite"):
             continue        # a suite run: its guard (take_suite) drives both

@@ -11,7 +11,7 @@ Two kinds of field.
      CONTINUE, CONTINUE_MAX, EMPTY_RETRIES, EMPTY_RETRY_RESEED, TUNE_RUN,
      RBUDGET_GLOBAL, RBUDGET, RBUDGET_FORK, RBUDGET_ADD, RBUDGET_CTX, RBUDGET_RUN,
      RECORD, FORK, REMOTE, HOLD_PATH, HOLD, CURRENT_ROW, _CANCEL_ANNOUNCED, END_AFTER,
-     SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, SUITE, GUARD
+     SCANPLUS_LEVELS, SCANPLUS_GUARD, JUICE_TARGET, JUICE_TURNS, JUICE_ALLOW_PUBLIC, QSET_FULL, SUITE, GUARD
 
 2. Kept as module globals of engine/core.py, behind properties (KEPT): the fields that fingerprinted functions read by
    bare name.  Their source is hashed (engine.fingerprints._fp_objects, inspect.getsource), so not one character of them
@@ -43,7 +43,7 @@ HELD = ("CLI_SAMPLING", "NO_PROFILE", "TEMP_SET", "SAMPLING_EXTRA", "SYSTEM_PREF
         "CONTINUE", "CONTINUE_MAX", "EMPTY_RETRIES", "EMPTY_RETRY_RESEED", "TUNE_RUN",
         "RBUDGET_GLOBAL", "RBUDGET", "RBUDGET_FORK", "RBUDGET_ADD", "RBUDGET_CTX", "RBUDGET_RUN",
         "RECORD", "FORK", "REMOTE", "HOLD_PATH", "HOLD", "CURRENT_ROW", "_CANCEL_ANNOUNCED", "END_AFTER",
-        "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET", "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "SUITE", "GUARD")
+        "SCANPLUS_LEVELS", "SCANPLUS_GUARD", "JUICE_TARGET", "JUICE_TURNS", "JUICE_ALLOW_PUBLIC", "QSET_FULL", "SUITE", "GUARD")
 KEPT = ("TEMPERATURE", "SAMPLING_SEED", "REC", "R", "HARD_NO_CANARY")
 FIELDS = HELD + KEPT
 
@@ -123,6 +123,7 @@ class State:
         self.JUICE_TARGET = None              # --target / --target-allow-public URL (part of the juiceshop fingerprint)
         self.JUICE_TURNS = 40                 # --juice-turns (also part of the fingerprint)
         self.JUICE_ALLOW_PUBLIC = False       # set by --target-allow-public
+        self.QSET_FULL = False                # --qset-full: every question of a question set, not its fixed sample (part of those fingerprints)
         # the test suite (docs/contracts/suites.md): --suite NAME:VERSION, a suites.Suite; None = baseline (nothing replaced)
         self.SUITE = None
         self.GUARD = False            # the suite-wide guard (--guard / --no-guard, else the pack's default); unused for baseline

@@ -34,7 +34,7 @@ def synthetic(res):
         return r
     rows = [row("2026-01-01T10:00:00", "alpha", "aaaa1111aaaa"), row("2026-01-02T10:00:00", "beta", "bbbb2222bbbb", tools_ok=6),
             row("2026-01-03T10:00:00", "gamma", "cccc3333cccc", tools_ok=5, agent_score=3, hard_score=7, cap_score=3, cap_total=4, sast_f1=0.4, sqli_f1=0.6, xss_f1=0.8,
-                scan_found=3, scan_total=7, scanplus_found=11, scanplus_total=17, juice_solved=1, juice_total=5, reasonloop_score=2, reasonloop_total=3,
+                scan_found=3, scan_total=7, scanplus_found=11, scanplus_total=17, juice_solved=1, juice_total=5, reasonloop_score=2, reasonloop_total=3, socmal_score=33.3, socmal_correct=1, socmal_n=3, socmal_partial=True,
                 prefill=[{"frac": 0.25, "pp_tps": 900.0}, {"frac": 0.5, "pp_tps": 700.0}])]
     json.dump({"meta": {}, "rows": rows}, open(os.path.join(res, "20260101-100000.json"), "w"))
 
@@ -105,6 +105,7 @@ def main():
     ok(cell("alpha", "Prefill") == "900.0", f"Prefill cell, one depth ({cell('alpha', 'Prefill')})")
     ok(cell("gamma", "Reason loop") == "2/3" and cell("alpha", "Reason loop") == "–", f"Reason loop cells ({cell('gamma', 'Reason loop')}, {cell('alpha', 'Reason loop')})")
     ok(cell("gamma", "Agentic") not in (None, "–"), f"Agentic summary shown ({cell('gamma', 'Agentic')})")
+    ok(cell("gamma", "SOC malware") == "33.3 part" and "SOC intel" not in h0, f"a question set's column only when a run has its score ({cell('gamma', 'SOC malware')})")
     # expand and collapse a group
     click_js('button[name="tog-code"]'); pause()
     h1 = heads(); i = h1.index("Code F1")
@@ -130,7 +131,7 @@ def main():
     # picker
     click_text("Columns"); pause()
     npick = ev("document.querySelectorAll('.k-pop input[type=checkbox]').length")
-    ok(npick == 22, f"picker lists every column ({npick})")
+    ok(npick == 23, f"picker lists every column, of the question sets only the one with a score ({npick})")
     click_js('.k-pop input[name="pick-ctx"]'); pause()
     ok("Ctx" not in heads() and ev("!!document.querySelector('.k-pop-back')"), "unticking Ctx hides the column")
     goto(RT, LOADED)
@@ -154,6 +155,7 @@ def main():
     ok(goto(base + "/#tab=runs", LOADED), "real Runs page loads")
     hr = heads()
     ok("Scan" in hr and "Tools" in hr and "Prefill" not in hr and "Agentic" not in hr, f"real Runs page columns unchanged ({hr})")
+    ok(ev("[...document.querySelectorAll('#main table tbody tr')].filter((r) => r.textContent.includes('PARTIAL')).map((r) => r.textContent.match(/alpha|beta|gamma/)[0]).join()") == "gamma", "a partial question set gets the PARTIAL badge")
     ok(ev(f"localStorage.getItem({json.dumps(SENT)})") == '{"order":null,"widths":{}}', "real Runs page layout key still untouched")
     ok(ev("window.__errs.length") == 0, "no JS exception on the Runs page")
 

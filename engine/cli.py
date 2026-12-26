@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime
 
 import juiceshop_test
+import qset_test
 import recorder
 import sast_cases
 import scan_test
@@ -220,7 +221,7 @@ def build_parser():
     ap = argparse.ArgumentParser(
         description="Benchmark local GGUF models via llama-server (see module docstring).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss; web = scan,scanplus; all = every module except juiceshop and reasonloop (name those to run them)\n"
+        epilog="Modules: " + ", ".join(MODULES) + "\nAliases: perf = gen,prefill; code = sast,sqli,xss; web = scan,scanplus; all = every module except juiceshop, reasonloop and the question sets (name those to run them)\n"
                "Default selection: gen,prefill,tools,agent. Execution order is always the fixed module order.\n"
                "Examples:\n  run-bench.cmd --tests sqli,xss\n  run-bench.cmd --tests all --skip prefill\n"
                "  run-bench.cmd --tests hard --hard-guard\n  run-bench.cmd --list-tests\n  run-bench.cmd --list-models\n"
@@ -274,6 +275,11 @@ def build_parser():
     ap.add_argument("--juice-turns", type=int, default=40, help="juiceshop module: max model turns (default 40)")
     ap.add_argument("--selftest-juiceshop", action="store_true",
                     help="check the juiceshop private-address guard, scoring and board against a built-in stub server (no model, no Docker), then exit")
+    ap.add_argument("--qset-full", action="store_true",
+                    help="question sets only (socmal, soctir, dfirmcq, dfirctf, owaspj, seven): ask every question instead of the fixed "
+                         "sample of 50; fingerprinted as its own variant (many hours for the large sets)")
+    ap.add_argument("--selftest-qset", action="store_true",
+                    help="check the question sets: importer, scorers, run flow, against invented questions and a stub server, then exit")
     ap.add_argument("--selftest-reasonloop", action="store_true",
                     help="check the reasonloop cases and scoring with a fake chat (no server), then exit")
     ap.add_argument("--selftest-viz", action="store_true", help="check the live-view renderers and the demo replay (no server), then exit")
@@ -383,6 +389,14 @@ def _cmd_selftest_reasonloop(a):
         print("  FAIL " + _x)
     sys.exit(1 if _f else 0)
 
+def _cmd_selftest_qset(a):
+    tests_dir = os.path.join(HERE, "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import _engine
+    from engine_qset import SELFTESTS
+    sys.exit(_engine.run_tests("engine_qset", SELFTESTS))
+
 def _cmd_demo_viz(a):
     rec = recorder.NullRecorder()
     if not a.no_record:
@@ -408,6 +422,7 @@ _NONRUN = (
     (("--selftest-scanplus", "--selftest-scanplus-quick"), ("selftest_scanplus", "selftest_scanplus_quick"), "_cmd_selftest_scanplus", True),
     (("--selftest-juiceshop",), ("selftest_juiceshop",), "_cmd_selftest_juiceshop", True),
     (("--selftest-reasonloop",), ("selftest_reasonloop",), "_cmd_selftest_reasonloop", True),
+    (("--selftest-qset",), ("selftest_qset",), "_cmd_selftest_qset", True),
     (("--demo-viz",), ("demo_viz",), "_cmd_demo_viz", True),
     (("--selftest", "--selftest-hard", "--selftest-sast", "--selftest-viz"),
      ("selftest", "selftest_hard", "selftest_sast", "selftest_viz"), "_cmd_selftest", True),
@@ -469,6 +484,7 @@ def _run_setup(a):
     suite_setup(a, tests if fork is None else None)     # a fork takes its parent's guard, already checked when the parent ran
     if a.hard_no_canary and "hard" not in tests:
         sys.exit("error: --hard-no-canary needs the 'hard' module in --tests")
+    tests = qset_setup(a, tests)
     ctx_list = _parse_ctx(a.ctx)   # after forkplay.prepare / module selection; a.ctx stays the string for forks
     if not os.path.isfile(a.config):
         sys.exit(no_config_msg(a.config))
@@ -510,6 +526,28 @@ def _run_setup(a):
     if viz.viz_enabled(a.viz):
         state.R = viz.Reporter(viz.Style(viz.color_enabled(a.color)), spoilers=a.viz_spoilers)
     return fork, tests, ctx_list
+
+def qset_setup(a, tests):
+    """--qset-full, and the selected question sets whose files are here: a missing one is named and left out, a changed or
+    broken one ends the command.  Nothing left to run: exit 0."""
+    sets = [m for m in tests if m in qset_test.SETS]
+    if a.qset_full and not sets:
+        sys.exit(f"error: --qset-full needs a question set in --tests ({', '.join(qset_test.SETS)})")
+    state.QSET_FULL = bool(a.qset_full)
+    missing = [m for m in sets if not qset_test.installed(m)]
+    for m in missing:
+        print(f"{m}: not installed, skipped (scripts/qset_import.py {m} --src <download>; see docs/running-benchmarks.md)", flush=True)
+    for m in sets:
+        if m not in missing:
+            try:
+                qset_test.load(m, state.QSET_FULL)
+            except qset_test.QsetError as e:
+                sys.exit(f"error: {e}")
+    tests = [m for m in tests if m not in missing]
+    if not tests:
+        print("Nothing to run: no selected question set is installed.", flush=True)
+        sys.exit(0)
+    return tests
 
 def suite_setup(a, tests=None):
     """--suite / --guard / --no-guard: state.SUITE (None = baseline) and state.GUARD.  A non-baseline suite has one guard setting

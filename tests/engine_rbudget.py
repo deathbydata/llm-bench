@@ -768,8 +768,8 @@ def selftest_rbudget_fp():
                     outs.append(json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {"error": p.stderr[-800:]})
                 chk("rbudget.fp.script", not any("error" in o for o in outs), f"fingerprint script: {[o.get('error') for o in outs]}")
                 base, cur = outs[0].get("modules") or {}, [o.get("modules") or {} for o in outs[1:]]
-                chk("rbudget.fp.modules", len(base) == len(bf.MODULES) - 1 and all(m == cur[0] for m in cur)
-                    and set(cur[0]) == set(base) | {"reasonloop"} and all(cur[0][m] == base[m] for m in base)
+                chk("rbudget.fp.modules", len(base) == len(bf.MODULES) - 1 - len(bf.qset_test.SETS) and all(m == cur[0] for m in cur)
+                    and set(cur[0]) == set(base) | {"reasonloop", *bf.qset_test.SETS} and all(cur[0][m] == base[m] for m in base)
                     and len(cur[0]) == len(bf.MODULES),
                     f"every module fingerprint as at {_RBUDGET_BASE} with the global on, off and at 2048")
                 chk("rbudget.fp.config", outs[0].get("config") and all(o.get("config") == outs[0]["config"] for o in outs[1:]),

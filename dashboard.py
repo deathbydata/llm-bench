@@ -124,7 +124,7 @@ CMD_MIN_EXT = 15             # minutes: the least a queue item's time limit grow
 TRASH_ID_RE = re.compile(r"^\d{8}-\d{6}-\d{8}-\d{6}-\d{1,4}$")      # <deleted at>-<run id>
 RUN_FILE_SUFFIXES = (".log", "_hard.json", "_hard.txt", "_sast.json", "_scanplus.txt", "_juiceshop.txt")    # files of one (stamp, model, ctx)
 RECORDER_FIX = "2026-11-30"     # recordings made before this lack the prompts of every one-shot case after the first
-ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop")      # each case is a fresh conversation
+ONESHOT_MODULES = ("gen", "prefill", "tools", "sast", "sqli", "xss", "reasonloop", "socmal", "soctir", "dfirmcq", "dfirctf", "owaspj", "seven")      # each case is a fresh conversation
 # what DEFS_SCRIPT reads: bench_fit only re-exports; the prompts, tool cases and test code are in engine/core.py, module_fp in
 # engine/fingerprints.py (chat's _profiled wrapper in engine/request.py is not hashed: getsource follows __wrapped__)
 DEFS_FILES = ("bench_fit.py", "engine/core.py", "engine/fingerprints.py", "modules/sast_cases.py", "modules/sast_data_general.py", "modules/sast_data_sqli.py", "modules/sast_data_xss.py")
@@ -198,10 +198,12 @@ TUNE_STALE_S = 3600          # a tune file without tune_end and without a new ev
 KINDS = ("hard-transcript", "hard-board", "code-cases", "log-tail", "md-table")
 
 # ---------------------------------------------------------------- metric registry
+QSET_LABELS = {"socmal": "SOC malware reports", "soctir": "SOC threat reports", "dfirmcq": "DFIR questions", "dfirctf": "DFIR CTF tasks",
+               "owaspj": "OWASP Java", "seven": "Threat text (SEVENLLM)"}      # the question sets (modules/qset_test.py)
 MODULE_LABELS = {"gen": "Generation", "prefill": "Prefill", "tools": "Tool calling", "agent": "Agent",
                  "hard": "Hard investigation", "cap": "Turn-cap adherence", "sast": "SAST code review", "sqli": "SQL injection set",
-                 "xss": "XSS set", "reasonloop": "Reasoning-loop code review", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", "system": "System / resources", "run": "Run"}
-MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop"]
+                 "xss": "XSS set", "reasonloop": "Reasoning-loop code review", "scan": "Scan", "scanplus": "Scanplus (OWASP)", "juiceshop": "Juice Shop", **QSET_LABELS, "system": "System / resources", "run": "Run"}
+MODULE_ORDER = ["gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop", "scan", "scanplus", "juiceshop", *QSET_LABELS]
 # (key, label, module, unit, direction, max, headline group)
 _K = [
     ("gen_tps", "Generation tok/s", "gen", "tok/s", "higher", None, "speed"),
@@ -313,6 +315,16 @@ _K = [
     ("free_ram_end_gb", "Free RAM at end", "system", "GB", "higher", None, None),
     ("run_s", "Run time", "run", "s", "lower", None, None),
 ]
+for _m, _l in QSET_LABELS.items():
+    _K += [(f"{_m}_score", f"{_l}: score", _m, "%", "higher", 100, "quality"), (f"{_m}_n", f"{_l}: questions scored", _m, "", "neutral", None, None),
+           (f"{_m}_correct", f"{_l}: right", _m, "", "higher", None, None), (f"{_m}_unparsed", f"{_l}: no readable answer", _m, "", "lower", None, None),
+           (f"{_m}_cut", f"{_l}: cut before a complete answer", _m, "", "lower", None, None),
+           (f"{_m}_too_long", f"{_l}: too long for the context", _m, "", "lower", None, None), (f"{_m}_errors", f"{_l}: failed requests", _m, "", "lower", None, None),
+           (f"{_m}_s", f"{_l}: time", _m, "s", "lower", None, None)]
+    if _m in ("socmal", "soctir"):
+        _K.append((f"{_m}_jaccard", f"{_l}: mean answer overlap", _m, "", "higher", 1, None))
+_K += [("owaspj_acc", "OWASP Java: accuracy", "owaspj", "%", "higher", 100, None), ("owaspj_tpr", "OWASP Java: true-positive rate", "owaspj", "", "higher", 1, None),
+       ("owaspj_fpr", "OWASP Java: false-positive rate", "owaspj", "", "lower", 1, None)]
 KNOWN = {k[0]: k for k in _K}
 # fields that describe the configuration or are handled specially, never metrics
 NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
@@ -335,6 +347,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
               "remote_server", "server_n_ctx", "server_model", "server_build", "server_slots",     # a llama-server on another machine (#195)
               "effort", "server_effort_levels",     # the thinking effort sent and the levels the server names (#197)
+              *(f"{m}_{k}" for m in QSET_LABELS for k in ("full", "partial", "partial_error", "scoring_v", "topics")),     # question sets (#205)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
 # per-module run-control fields: <module>_ended_by_user, <module>_ended_at, ... and the forced-final counts <module>_final_*;
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
@@ -1043,7 +1056,7 @@ class Results:
         for m, sec, turns, ptok in (("gen", "gen_s", None, None), ("prefill", "prefill_s", None, None), ("tools", "tools_s", None, None),
                                     ("agent", "agent_s", "agent_turns", None), ("hard", "hard_s", "hard_turns", "hard_prompt_tokens_total"), ("cap", "cap_s", None, None), ("sast", "sast_s", None, None),
                                     ("sqli", "sqli_s", None, None), ("xss", "xss_s", None, None), ("reasonloop", "reasonloop_s", None, None), ("scan", "scan_s", "scan_turns", None), ("scanplus", "scanplus_s", "scanplus_turns", None),
-                                    ("juiceshop", "juice_s", None, None)):
+                                    ("juiceshop", "juice_s", None, None), *((q, f"{q}_s", None, None) for q in QSET_LABELS)):
             d = out["modules"].setdefault(m, {}) if any(_num(row.get(k)) is not None for k in (sec, turns, ptok) if k) else out["modules"].get(m)
             if d is None:
                 continue
@@ -1798,7 +1811,7 @@ ALLOWED_FLAGS = {"--models", "--ctx", "--tests", "--skip", "--quick", "--repeat"
                  "--hard-guard", "--scanplus-levels", "--scanplus-no-guard", "--no-record",
                  "--top-p", "--top-k", "--min-p", "--repeat-penalty", "--no-profile", "--send-reasoning", "--effort", "--allow-remote",
                  "--force-json", "--hard-no-canary", "--no-continue", "--fork-from", "--fork-rid", "--fork-system-file",
-                 "--target", "--juice-turns", "--suite", "--guard", "--no-guard"}     # never --target-allow-public: public targets stay CLI-only
+                 "--target", "--juice-turns", "--suite", "--guard", "--no-guard", "--qset-full"}     # never --target-allow-public: public targets stay CLI-only
 FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or not at all; with them one --models, one --ctx and,
 #   for a hosted endpoint that needs consent, one --allow-remote given for that fork (validate refuses it otherwise)
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
@@ -2820,6 +2833,8 @@ class Control:
         mods = [fork_mod] if is_fork else bench_fit.select_modules(ns.tests, ns.skip, ns.quick)    # ValueError names the valid modules
         if ns.hard_no_canary and "hard" not in mods:
             raise ValueError("--hard-no-canary needs the hard test in --tests")
+        if ns.qset_full and not any(m in QSET_LABELS for m in mods):
+            raise ValueError(f"--qset-full needs a question set in --tests ({', '.join(QSET_LABELS)})")
         if "juiceshop" in mods and not ns.target and not is_fork:
             raise ValueError("the juiceshop test needs --target <url> (your own local or private Juice Shop, e.g. http://10.10.10.10:3000)")
         if ns.target:

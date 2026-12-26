@@ -15,6 +15,7 @@ settings.json.tmp*
 plans/
 /prompts/
 /uploaded_modules/
+qsets/
 
 # Agent / Cursor scratch left in the working tree (rules under .cursor/rules/ stay tracked)
 selftest-out.txt

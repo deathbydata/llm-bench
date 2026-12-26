@@ -12,6 +12,7 @@ import tempfile
 
 import cap_test
 import juiceshop_test
+import qset_test
 import scanplus_test
 
 MAIN_MODULES = ("gen", "prefill", "tools", "agent")
@@ -91,6 +92,20 @@ def xss_table(rows):
              r.get("xss_f1", "-"), r.get("xss_s", "-")] for r in rows if "xss_tp" in r]
     return _simple_table(head, body)
 
+def qset_table(rows):
+    head = ["model", "ctx", "set", "score", "right", "unparsed", "too long", "questions", "detail", "seconds"]
+    body = []
+    for r in rows:
+        for m in qset_test.SETS:
+            if f"{m}_n" not in r:
+                continue
+            g = lambda k: r.get(f"{m}_{k}")
+            det = (f"TPR {g('tpr')}, FPR {g('fpr')}, accuracy {fmt(g('acc'), '-')} %" if g("tpr") is not None
+                   else f"overlap {g('jaccard')}" if g("jaccard") is not None else "")
+            body.append([r["model"], r["ctx"], m, fmt(g("score"), "-") + (" (partial)" if g("partial") else ""), f"{g('correct')}/{g('n')}",
+                         g("unparsed"), f"{g('too_long')} not sent" if g("too_long") else 0, "all" if g("full") else "sample", det or "-", fmt(g("s"), "-")])
+    return _simple_table(head, body)
+
 def final_missed_line(r):
     """One report line for a row with final_missed > 0: the forced finals whose first reply held no answer, per module
     with their kinds, the re-asks sent and the misses still without an answer."""
@@ -120,6 +135,8 @@ def report_md(rows, fractions):
                            ("juice_solved", "Juice Shop (challenge completions)", juiceshop_table)):
         if any(key in r for r in rows):
             parts.append(f"### {title}\n\n" + fn(rows))
+    if any(f"{m}_n" in r for r in rows for m in qset_test.SETS):
+        parts.append("### Question sets\n\n" + qset_table(rows))
     missed = [final_missed_line(r) for r in rows if (r.get("final_missed") or 0) > 0]
     if missed:
         parts.append("\n".join(missed))
@@ -214,6 +231,8 @@ HIST_COLS += (["hard_score_lenient", "hard_attack_hits_lenient", "hard_lenient_e
               + [f"{m}_lenient_reask" for m in ("hard", "scan", "scanplus")])
 # the suite setting submit (#187): the knowledge-base calls that changed it and its error replies; blank when off
 HIST_COLS += [f"{m}_{k}" for m in ("hard", "scan", "scanplus") for k in ("submits", "submit_invalid")]
+# the question sets (#205), with their run-control fields
+HIST_COLS += qset_test.HIST_FIELDS + [f"{m}_{k}" for m in qset_test.SETS for k in ("force_ended", "ended_by_user", "ended_at", "cases_planned")]
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
@@ -224,8 +243,9 @@ HIST_SKIP = frozenset(
     ["system_prefix", "ram_total_gb", "ram_in_use_gb", "ram_vm_mb", "live_file", "empty_retries", "agent_answer", "gen_n", "gen_tokens",
      "cap_scoring_v", "hard_canaries_seen", "hard_error", "juice_error", "scanplus_error", "scanplus_guard",
      "tools_total", "agent_finished", "hard_reprompts", "run_edited", "scanplus_replayed_levels"]
+    + [f"{m}_scoring_v" for m in qset_test.SETS]
     + [f"{m}_text_final" for m in ("hard", "scan", "scanplus")]       # submit (#187): the model's final text, a detail field like _answer
-    + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop")
+    + [f"{m}_{k}" for m in ("gen", "prefill", "tools", "agent", "hard", "sast", "sqli", "xss", "scan", "scanplus", "juiceshop", "cap", "reasonloop", *qset_test.SETS)
        for k in ("final_reasks", "continuations", "empty_retries", "refused", "loop_stopped", "final_missed", "final_missed_kinds",
                  "reasoning_trimmed", "ctx_full_retries")])
 HIST_SKIP_SUFFIX = ("_original", "_approx", "_approx_note", "_status_note", "_answer", "_final_forced", "_final_unrecovered",

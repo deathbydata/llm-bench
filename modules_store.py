@@ -22,7 +22,7 @@ SOURCE_MAX = 256 * 1024
 OPS = ("save", "delete")
 # names the harness already runs; an upload cannot replace one of these
 BUILTINS = frozenset({"gen", "prefill", "tools", "agent", "hard", "cap", "sast", "sqli", "xss", "reasonloop",
-                      "scan", "scanplus", "juiceshop"})
+                      "scan", "scanplus", "juiceshop", "socmal", "soctir", "dfirmcq", "dfirctf", "owaspj", "seven"})
 FORMAT = "llm-bench-module"
 
 

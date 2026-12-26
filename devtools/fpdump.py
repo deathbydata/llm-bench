@@ -27,6 +27,8 @@ def dump():
     sys.path.insert(0, ROOT)
     import bench_fit as b
     import engine.fingerprints as fingerprints
+    import qset_test
+    qset_test.QSET_DIR = os.path.join(ROOT, "tests", "baseline", "no-qsets")     # hashed as not installed, whatever this machine has
     cfg = json.load(open(os.path.join(ROOT, "models.example.json"), encoding="utf-8"))
     out = {"module_fp": {}, "module_fp_guard": {}, "module_fp_no_canary": {}, "objects": {}, "fp_files": {}, "config_fp": {}}
     for m in b.MODULES:

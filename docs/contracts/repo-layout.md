@@ -4,6 +4,7 @@ Between everything that imports a test module or launches a hand-run script: the
 
 ## The two folders
 
+- **Question sets:** `modules/qset_test.py` (fingerprinted, all six sets) and `scripts/qset_import.py` (writes `qsets/`, git-ignored).
 - **`modules/`: test content.** The fingerprinted files (`FP_FILES` in `engine/fingerprints.py`): `scenario_hard.py`, `sast_cases.py`, `sast_data_general.py`, `sast_data_sqli.py`, `sast_data_xss.py`, `scan_test.py`, `scan_target.py`, `scanplus_test.py`, `scanplus_target.py`, `juiceshop_test.py`, `reasonloop_test.py`, `reasonloop_data.py`, `cap_test.py`; and `scan_extra.py` (the opt-in ZAP and Wapiti tools, not fingerprinted).
 - **`scripts/`: hand-run scripts.** `forkplay.py`, `rescan.py`, `nl2cmd.py`, `tune.py`. Run them as `uv run --no-project python scripts/<name>.py`; the dashboard launches `scripts/tune.py`.
 - Everything else stays at the root: the entry points, `recorder.py`, `scores.py`, `lenient.py`, `viz.py`, `runqueue.py`, the stores, and `repo_paths.py`.

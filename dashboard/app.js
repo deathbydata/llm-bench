@@ -44,7 +44,7 @@
     add(n, kids);
     return n;
   }
-  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop'];
+  const MODULE_ORDER_FALLBACK = ['gen', 'prefill', 'tools', 'agent', 'hard', 'cap', 'sast', 'sqli', 'xss', 'reasonloop', 'scan', 'scanplus', 'juiceshop', 'socmal', 'soctir', 'dfirmcq', 'dfirctf', 'owaspj', 'seven'];
 
   // ------------------------------------------------------------------ state
   const S = {
@@ -212,6 +212,7 @@
       const part = [];
       if (r.scan_partial) part.push('scan' + (r.scan_error ? ': ' + r.scan_error : ''));
       [1, 2, 3].forEach((n) => { if (r['scanplus_l' + n + '_partial']) part.push('scan+ level ' + n + (r['scanplus_l' + n + '_error'] ? ': ' + r['scanplus_l' + n + '_error'] : '')); });
+      ['socmal', 'soctir', 'dfirmcq', 'dfirctf', 'owaspj', 'seven'].filter((m) => r[m + '_partial'] === true).forEach((m) => part.push(m + (r[m + '_partial_error'] ? ': ' + r[m + '_partial_error'] : '')));
       return part.length && { label: 'PARTIAL', title: 'partial result: ' + part.join(NL) };
     },
     finalBadge,
@@ -710,6 +711,7 @@
     if (r.suite && r.suite !== 'baseline') { a.push('--suite', r.suite + ':' + r.suite_v); if (r.guard === true) a.push('--guard'); }
     if (r.hard_guard === true && mods.includes('hard')) a.push('--hard-guard');
     if (r.hard_no_canary === true && mods.includes('hard')) a.push('--hard-no-canary');
+    if (mods.some((x) => r[x + '_full'] === true)) a.push('--qset-full');
     if (r.force_json === true) a.push('--force-json');
     if (r.send_reasoning === true) a.push('--send-reasoning');
     if (typeof r.effort === 'string' && r.effort) a.push('--effort', r.effort);
