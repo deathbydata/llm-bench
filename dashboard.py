@@ -6054,6 +6054,90 @@ def selftest_modules(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_kb(ok):
+    """GET /api/kb/<id>: the contract's keys, the id checks, the same gating as /api/live/<id>, the cache; the page is listed and served."""
+    import shutil, tempfile, urllib.request, urllib.error
+    tmp = tempfile.mkdtemp(prefix="dash-kb-")
+    res = os.path.join(tmp, "res")
+    live = os.path.join(res, "live")
+    os.makedirs(live)
+    fid, lid = "20260101-000000_invented_4096", "20260102-000000_running_4096"
+    ev = [{"t": 1, "ev": "run_start", "stamp": "20260101-000000", "model": "invented", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "submit": True}},
+          {"t": 2, "ev": "module_start", "module": "hard", "total": 40},
+          {"t": 3, "ev": "request", "id": 1, "module": "hard", "label": "hard turn 1", "tools": ["read_log", "record_case_facts"]},
+          {"t": 4, "ev": "response", "id": 1, "content": "", "tool_calls": [{"name": "read_log", "arguments": "{}"}]},
+          {"t": 5, "ev": "tool_result", "id": 1, "name": "read_log", "arguments": {}, "result": "x", "flags": ["F01"]}]
+    lines = lambda evs: "".join(json.dumps(e) + "\n" for e in evs)
+    def put(name, text, mode="w"):
+        with open(os.path.join(live, name), mode, encoding="utf-8") as f:
+            f.write(text)
+    put(fid + ".jsonl", lines(ev + [{"t": 6, "ev": "run_end", "status": "ok"}]))
+    put(lid + ".jsonl", lines(ev))
+    put(fid + ".cmd.jsonl", lines([{"cmd": "x"}]))
+    with open(os.path.join(res, "outside.jsonl"), "w", encoding="utf-8") as f:
+        f.write(lines(ev))
+    apath = os.path.join(tmp, "auth.json")
+    save_auth("kb test password", apath)
+    s1 = make_server(res, 0, ctl=Control(res, False))
+    s2 = make_server(res, 0, ctl=Control(res, True), lan=True, _bind="127.0.0.1", auth=Auth(apath, sleep=lambda s: None, log=lambda s: None))
+    for s in (s1, s2):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    def get(srv, path, host=None, method=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, headers={"Host": host} if host else {}, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        c, b = get(s1, "/api/kb/" + fid)
+        d = json.loads(b)
+        ok(c == 200 and sorted(d) == ["extra", "feed", "run", "tests", "v"] and d["run"]["model"] == "invented" and d["run"]["status"] == "ok"
+           and [t["id"] for t in d["tests"]] == ["hard"] and d["tests"][0]["counts"]["seen"] == 1, f"kb: the route returns the contract's data ({c} {str(d)[:160]})")
+        bad = ["nope", "..%2F..%2Foutside", "..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", fid + ".jsonl", fid + ".cmd", fid + "%00", "a" * 300, "", fid + "/x"]
+        got = {p: get(s1, "/api/kb/" + p) for p in bad}
+        ok(all(v[0] == 404 for v in got.values()) and not any(tmp.encode() in v[1] or os.path.basename(tmp).encode() in v[1] for v in got.values()),
+           f"kb: an unknown, malformed or path-like id is 404 and shows no path ({ {p: v[0] for p, v in got.items()} })")
+        same = []
+        for client, host, method in ((None, None, None), ("192.168.0.50", None, None), ("8.8.8.8", None, None), (None, "evil.example", None), ("192.168.0.50", "evil.example", None), (None, None, "POST")):
+            for s in (s1, s2):
+                s._test_client = client
+                same.append((get(s, "/api/kb/" + fid, host, method)[0], get(s, "/api/live/" + fid, host, method)[0]))
+                s._test_client = None
+        ok(all(a == b for a, b in same) and {200, 403, 405} <= {a for a, _b in same}, f"kb: refused exactly where /api/live/<id> is, by address, Host and method ({same})")
+        r = Results(res)
+        a = r.kb(fid)
+        ok(a is r.kb(fid), "kb: an unchanged file gives the same object")
+        put(fid + ".jsonl", lines([{"t": 9, "ev": "note"}]), "a")
+        b = r.kb(fid)
+        ok(b is not a and b is r.kb(fid), "kb: a file that grew is read again")
+        with open(os.path.join(res, "20260101-000000.json"), "w", encoding="utf-8") as f:
+            json.dump({"meta": {}, "rows": [{"time": "2026-01-01T00:00:00", "model": "invented", "ctx": 4096, "error": "", "live_file": f"live/{fid}.jsonl"}]}, f)
+        ok(r.kb(fid) is not b, "kb: the run's result row arriving is a change")
+        a = r.kb(lid)
+        put(lid + ".jsonl", lines([{"t": 7, "ev": "note"}]), "a")
+        b = r.kb(lid)
+        path = r.live_files()[lid]
+        r._kb[path] = (r._kb[path][0], r._kb[path][1] - KB_LIVE_S, r._kb[path][2])       # as if the last computation were KB_LIVE_S older
+        ok(a is b and r.kb(lid) is not a, "kb: a live run that grew is computed again only after KB_LIVE_S")
+        for k in range(KB_KEEP + 3):
+            put(f"20260103-00000{k % 10}_m{k}_1.jsonl", lines(ev))
+        for k in r.live_files():
+            r.kb(k)
+        ok(len(r._kb) == KB_KEEP, f"kb: at most KB_KEEP runs are kept ({len(r._kb)})")
+        html = get(s1, "/")[1].decode()
+        at = [html.find(f'src="/pages/{n}.js"') for n in ("kb", "kb_lanes", "kb_scope")]
+        ok(0 < at[0] < at[1] < at[2] and all(get(s1, f"/pages/{n}.js")[0] == 200 for n in ("kb", "kb_lanes", "kb_scope")), f"kb: the shell and both views are served, the shell first ({at})")
+        src = {n: get(s1, f"/pages/{n}.js")[1].decode() for n in ("kb", "kb_lanes", "kb_scope", "live", "inspect")}
+        order = {n: float(re.search(r"B\.register\(\{ id: '" + n + r"', order: ([\d.]+), group: 'OBSERVE'", src[n]).group(1)) for n in ("live", "kb", "inspect")}
+        ok(order["live"] < order["kb"] < order["inspect"] and "label: 'Knowledge base'" in src["kb"], f"kb: the navigation lists the page second in OBSERVE ({order})")
+        ok(all(f"view('{n[3:]}'" in src[n] and not re.search(r"fetch\(|getJSON|localStorage|innerHTML", src[n]) for n in ("kb_lanes", "kb_scope")), "kb: both views register and neither fetches nor stores")
+    finally:
+        for s in (s1, s2):
+            s.shutdown(); s.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_prompts(ok):
     """GET /api/prompts[/<name>] and POST /api/control/prompts/<op>: gating (as /api/live and /api/control/fork), bodies, refusals,
     and that a read never leaves the store.  The store's own checks are in prompts_store.py --selftest."""
@@ -8058,6 +8142,7 @@ def selftest():
     selftest_testcmd(ok)
     selftest_fork(ok)
     selftest_prompts(ok)
+    selftest_kb(ok)
     selftest_modules(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)

@@ -150,6 +150,9 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 | `dashboard/pages/detail.js` | 205 | run detail |
 | `dashboard/pages/docs.js` | 255 | Docs page, markdown renderer |
 | `dashboard/pages/inspect.js` | 182 | request inspector |
+| `dashboard/pages/kb.js` | 260 | Knowledge base page: shell, run picker, scrubber, the cursor both views read |
+| `dashboard/pages/kb_lanes.js` | 215 | Knowledge base page: Lanes view |
+| `dashboard/pages/kb_scope.js` | 213 | Knowledge base page: Scope view |
 | `dashboard/pages/launch.js` | 303 | Launch page |
 | `dashboard/pages/live.js` | 720 | Live monitor (feed, playback, run controls, fork editor) |
 | `dashboard/pages/perf.js` | 176 | model performance scorecards |
