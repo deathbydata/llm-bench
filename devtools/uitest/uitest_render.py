@@ -79,7 +79,7 @@ def kb_recordings(res):
     env = ("http_request", {"port": 18181, "path": "/.env"}, "HTTP 200\n\nDB_PASSWORD=labonly-not-a-real-password")
     r.turn("scanplus", "scanplus L1 turn 1", [env])
     r.turn("scanplus", "scanplus L1 turn 2", [f(**{"class": "exposed_env", "port": 18181, "path": "/.env"}), f(**{"class": "sqli", "port": 18181, "path": "/item"})])
-    r.turn("scanplus", "scanplus L1 turn 3", [("record_finding", {"id": "exposed_env-1", "withdrawn": True})])
+    r.turn("scanplus", "scanplus L1 turn 3", [("record_finding", {"entry": "exposed_env-1", "withdrawn": True})])
     r.turn("scanplus", "scanplus L2 turn 1", [env])
     r.add("module_end", module="scanplus", status="ok", headline="found 0/20").add("run_end", status="ok")
     v = kbrec.Rec(["hard", "scan"]).start("hard", 40)
@@ -197,6 +197,13 @@ def main():
         bad = ev("/Rendering failed/.test(document.querySelector('#main').textContent)")
         probs = ws.problems()
         ok(not bad and not probs, f"kb/{v}: no render error, JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+    # the cursor before, at and after a revision or a withdrawal
+    def cur(fid, js):
+        ev(f"window.__k = null; Bench.getJSON('/api/kb/{fid}').then((d) => {{ const at = (p) => Bench.kb.cursor(d, p, ''); window.__k = JSON.stringify({js}); }}).catch((e) => {{ window.__k = 'error ' + e; }})")
+        until("window.__k !== null")
+        return ev("window.__k")
+    got = cur(KB_DONE, "[1, 2, 3].map((p) => (at(p).feed('hard').find((e) => e.id === 'c2_ip') || { fields: null }).fields)")
+    ok(got == '[null,{"c2_ip":"192.0.2.1"},{"c2_ip":"192.0.2.2"}]', f"kb: a changed fact shows its old value before the change ({got})")
     goto(base + "/#tab=kb&kv=lanes"); until(drawn)
     ev("document.querySelector('.kb-view-scope').click()")
     kept = ev("location.hash") or ""

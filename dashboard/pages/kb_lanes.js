@@ -187,7 +187,7 @@
     const { c, side, e } = best;
     const chips = (v) => h('div', { class: 'kbl-chips' }, (Array.isArray(v) ? v : [v]).map((x) => h('span', { class: 'kbl-chip' }, text(x))));
     const first = Object.assign({}, e.fields);
-    for (const r of [...e.revisions].reverse()) for (const k in r.changed) if (k !== 'withdrawn') { if (r.changed[k][0] === null) delete first[k]; else first[k] = r.changed[k][0]; }
+    for (const r of [...e.revisions].reverse()) K.undo(e, first, r);
     const version = (turn, what, body) => h('div', { class: 'kbl-version' }, h('div', { class: 'kbl-mono' }, 'turn ' + turn + '  ' + what), body);
     return h('section', { class: 'panel kbl-history' }, h('div', { class: 'kbl-title' }, h('b', { class: 'kbl-eid' }, e.id), h('span', { class: 'kbl-headline' }, side + ' ' + K.packOf(c.run))),
       version(e.turn, 'recorded', h('div', {}, Object.keys(first).map((k) => h('div', { class: 'kbl-clamp' }, h('span', { class: 'kbl-key' }, k + ' '), text(first[k]))))),

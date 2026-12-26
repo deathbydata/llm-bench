@@ -11,6 +11,17 @@
   const views = new Map();
   const isN = (v) => typeof v === 'number' && isFinite(v);
 
+  // an entry's fields before revision r (newest undone first); a fact's plain value is under "value" in a revision, under its name in fields
+  function undo(e, fields, r) {
+    for (const k in r.changed) {
+      if (k === 'withdrawn') continue;
+      const old = r.changed[k][0], none = old === null || old === undefined;
+      if (e.kind === 'fact' && k === 'value' && !(k in fields)) { for (const x in fields) delete fields[x]; if (!none) fields[e.id] = old; }
+      else if (none) delete fields[k];
+      else fields[k] = old;
+    }
+  }
+
   // ------------------------------------------------------------------ the cursor: one run's data at one position
   // Positions count turns in the order the run made them (0 = before the first turn). only = a test id: that test's turns alone.
   // A verdict is provisional until the group's last turn is reached with the official score in.
@@ -49,9 +60,9 @@
       const t = tests.find((x) => x.id === e.test); if (!t) return null;
       const T = turn(t, e.group), f = fin(t, e.group); if (!by(e.turn, T)) return null;
       const fields = Object.assign({}, e.fields), revs = [];
-      for (const r of [...(e.revisions || [])].sort((x, y) => y.turn - x.turn)) {
+      for (const r of [...(e.revisions || [])].reverse()) {
         if (r.turn <= T) { revs.unshift(r); continue; }
-        for (const k in r.changed) if (k !== 'withdrawn') { if (r.changed[k][0] === null || r.changed[k][0] === undefined) delete fields[k]; else fields[k] = r.changed[k][0]; }
+        undo(e, fields, r);
       }
       const gone = by(e.withdrawn_turn, T);
       return Object.assign({}, e, { fields, revisions: revs, withdrawn: gone, verdict: gone ? null : e.verdict, prov: !f || !!e.verdict_provisional, now: e.turn === T || revs.some((r) => r.turn === T) });
@@ -98,7 +109,7 @@
   const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn turn ' + it.withdrawn_turn : '') +
     (['ok', 'wrong', 'missed', 'neutral'].includes(s.st) ? ', ' + WORD[s.st] + (s.prov ? ' (provisional)' : '') : '');
   const packOf = (run) => (run.pack ? run.pack + (run.pack_version ? ':' + run.pack_version : '') : 'no pack');
-  B.kb = { view: (id, v) => views.set(id, v), cursor, lamp, lampClass, itemTitle, css, mmss, plural, packOf, WORD };
+  B.kb = { view: (id, v) => views.set(id, v), cursor, undo, lamp, lampClass, itemTitle, css, mmss, plural, packOf, WORD };
 
   // ------------------------------------------------------------------ the page
   const startOf = (f) => (f && f.run_start) || {};
