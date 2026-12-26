@@ -111,6 +111,8 @@ WIN_RESERVED_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re
 FORK_FILE_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}\.txt")                     # the names Control.fork gives its prompt files
 LIVE_WAIT_EVS = frozenset({"request", "forced_final", "problem"})   # a last event of these means the run is waiting on the model
 LIVE_WAIT_S = 1860   # the engine's HTTP_TIMEOUT (1800 s) plus a minute: the longest a run can wait on one call
+KB_LIVE_S = 2.0              # a live run's Knowledge base data is computed at most this often
+KB_KEEP = 8                  # runs whose Knowledge base data is kept
 LIVE_ACTIVE_S = 120          # a live file is "active" when its last event is younger than this and it has no run_end
 LIVE_MAX_EVENTS = 2000       # events returned per poll
 CMD_SUFFIX = ".cmd.jsonl"    # results/live/<recording id>.cmd.jsonl: retry / goto / add commands for a running benchmark
@@ -572,6 +574,8 @@ class Results:
         self._stats_cache = {}  # live file path -> (signature, per-module stats, per-request-label stats)
         self._progress = {}     # live file path -> {"off": bytes read, "plan", "edits", "cur"} (see _live_progress)
         self._progress_lock = threading.Lock()
+        self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
+        self._kb_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
@@ -1459,6 +1463,29 @@ class Results:
                 if len(events) >= LIVE_MAX_EVENTS:
                     break
         return {"events": events, "next": start + len(events)}
+
+    def kb(self, fid):
+        """kbview.timeline of a recording (docs/contracts/kb-view.md), or None when there is none.  Kept while the file (size,
+        mtime) and the run's result row are unchanged; a live run is computed again at most once every KB_LIVE_S."""
+        path = self.live_files().get(fid)
+        if path is None:
+            return None
+        import kbview
+        rows, _index = self.snapshot()
+        row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
+        with self._kb_lock:         # one reader computes, the others wait for its answer
+            st = os.stat(path)
+            sig = (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
+            c = self._kb.pop(path, None)
+            if c is None or (c[0] != sig and (c[2]["run"]["status"] != "live" or time.monotonic() - c[1] >= KB_LIVE_S)):
+                now, d = time.monotonic(), kbview.timeline(path, row)
+                # model output can hold NaN or half a surrogate pair, which the browser or the UTF-8 encoder refuses
+                d = json.loads(json.dumps(d, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+                c = (sig, now, d)
+            self._kb[path] = c      # the newest last: the oldest goes first
+            while len(self._kb) > KB_KEEP:
+                del self._kb[next(iter(self._kb))]
+            return c[2]
 
     def held(self, fid):
         return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
@@ -3746,6 +3773,12 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if len(parts) == 3 and parts[:2] == ["api", "kb"]:      # the Knowledge base page: gated like /api/live (run content)
+                try:
+                    d = results.kb(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if parts[:2] == ["api", "prompts"] and len(parts) in (2, 3):     # saved prompts: gated like /api/live (run content)
                 v = urllib.parse.parse_qs(parsed.query).get("version", [""])[0]
                 if len(parts) == 3 and v and not re.fullmatch(r"[1-9][0-9]{0,8}", v):
@@ -6024,6 +6057,98 @@ def selftest_modules(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_kb(ok):
+    """GET /api/kb/<id>: the contract's keys, the id checks, the same gating as /api/live/<id>, the cache; the page is listed and served."""
+    import shutil, tempfile, urllib.request, urllib.error
+    tmp = tempfile.mkdtemp(prefix="dash-kb-")
+    res = os.path.join(tmp, "res")
+    live = os.path.join(res, "live")
+    os.makedirs(live)
+    fid, lid = "20260101-000000_invented_4096", "20260102-000000_running_4096"
+    ev = [{"t": 1, "ev": "run_start", "stamp": "20260101-000000", "model": "invented", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "submit": True}},
+          {"t": 2, "ev": "module_start", "module": "hard", "total": 40},
+          {"t": 3, "ev": "request", "id": 1, "module": "hard", "label": "hard turn 1", "tools": ["read_log", "record_case_facts"]},
+          {"t": 4, "ev": "response", "id": 1, "content": "", "tool_calls": [{"name": "read_log", "arguments": "{}"}]},
+          {"t": 5, "ev": "tool_result", "id": 1, "name": "read_log", "arguments": {}, "result": "x", "flags": ["F01"]}]
+    lines = lambda evs: "".join(json.dumps(e) + "\n" for e in evs)
+    def put(name, text, mode="w"):
+        with open(os.path.join(live, name), mode, encoding="utf-8") as f:
+            f.write(text)
+    put(fid + ".jsonl", lines(ev + [{"t": 6, "ev": "run_end", "status": "ok"}]))
+    put(lid + ".jsonl", lines(ev))
+    put(fid + ".cmd.jsonl", lines([{"cmd": "x"}]))
+    with open(os.path.join(res, "outside.jsonl"), "w", encoding="utf-8") as f:
+        f.write(lines(ev))
+    apath = os.path.join(tmp, "auth.json")
+    save_auth("kb test password", apath)
+    s1 = make_server(res, 0, ctl=Control(res, False))
+    s2 = make_server(res, 0, ctl=Control(res, True), lan=True, _bind="127.0.0.1", auth=Auth(apath, sleep=lambda s: None, log=lambda s: None))
+    for s in (s1, s2):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    def get(srv, path, host=None, method=None):
+        r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}" + path, headers={"Host": host} if host else {}, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        c, b = get(s1, "/api/kb/" + fid)
+        d = json.loads(b)
+        ok(c == 200 and sorted(d) == ["extra", "feed", "run", "tests", "v"] and d["run"]["model"] == "invented" and d["run"]["status"] == "ok"
+           and [t["id"] for t in d["tests"]] == ["hard"] and d["tests"][0]["counts"]["seen"] == 1, f"kb: the route returns the contract's data ({c} {str(d)[:160]})")
+        bad = ["nope", "..%2F..%2Foutside", "..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", fid + ".jsonl", fid + ".cmd", fid + "%00", "a" * 300, "", fid + "/x"]
+        got = {p: get(s1, "/api/kb/" + p) for p in bad}
+        ok(all(v[0] == 404 for v in got.values()) and not any(tmp.encode() in v[1] or os.path.basename(tmp).encode() in v[1] for v in got.values()),
+           f"kb: an unknown, malformed or path-like id is 404 and shows no path ({ {p: v[0] for p, v in got.items()} })")
+        same = []
+        for client, host, method in ((None, None, None), ("192.168.0.50", None, None), ("8.8.8.8", None, None), (None, "evil.example", None), ("192.168.0.50", "evil.example", None), (None, None, "POST")):
+            for s in (s1, s2):
+                s._test_client = client
+                same.append((get(s, "/api/kb/" + fid, host, method)[0], get(s, "/api/live/" + fid, host, method)[0]))
+                s._test_client = None
+        ok(all(a == b for a, b in same) and {200, 403, 405} <= {a for a, _b in same}, f"kb: refused exactly where /api/live/<id> is, by address, Host and method ({same})")
+        odd = "20260104-000000_odd_4096"
+        put(odd + ".jsonl", lines(ev[:3] + [{"t": 4, "ev": "response", "id": 1, "content": "", "tool_calls": [{"name": "record_case_facts", "arguments": '{"c2_ip": NaN, "initial_vector": "a\\ud800b"}'}]}]))
+        try:
+            c, b = get(s1, "/api/kb/" + odd)
+        except OSError as e:        # the handler died before it answered
+            c, b = 0, str(e).encode()
+        ok(c == 200 and b'"c2_ip"' in b and b"NaN," not in b and b": NaN" not in b, f"kb: NaN and half a surrogate pair in model output still give valid JSON ({c} {b[:80]})")
+        os.remove(os.path.join(live, odd + ".jsonl"))
+        r = Results(res)
+        a = r.kb(fid)
+        ok(a is r.kb(fid), "kb: an unchanged file gives the same object")
+        put(fid + ".jsonl", lines([{"t": 9, "ev": "note"}]), "a")
+        b = r.kb(fid)
+        ok(b is not a and b is r.kb(fid), "kb: a file that grew is read again")
+        with open(os.path.join(res, "20260101-000000.json"), "w", encoding="utf-8") as f:
+            json.dump({"meta": {}, "rows": [{"time": "2026-01-01T00:00:00", "model": "invented", "ctx": 4096, "error": "", "live_file": f"live/{fid}.jsonl"}]}, f)
+        ok(r.kb(fid) is not b, "kb: the run's result row arriving is a change")
+        a = r.kb(lid)
+        put(lid + ".jsonl", lines([{"t": 7, "ev": "note"}]), "a")
+        b = r.kb(lid)
+        path = r.live_files()[lid]
+        r._kb[path] = (r._kb[path][0], r._kb[path][1] - KB_LIVE_S, r._kb[path][2])       # as if the last computation were KB_LIVE_S older
+        ok(a is b and r.kb(lid) is not a, "kb: a live run that grew is computed again only after KB_LIVE_S")
+        for k in range(KB_KEEP + 3):
+            put(f"20260103-00000{k % 10}_m{k}_1.jsonl", lines(ev))
+        for k in r.live_files():
+            r.kb(k)
+        ok(len(r._kb) == KB_KEEP, f"kb: at most KB_KEEP runs are kept ({len(r._kb)})")
+        html = get(s1, "/")[1].decode()
+        at = [html.find(f'src="/pages/{n}.js"') for n in ("kb", "kb_lanes", "kb_scope")]
+        ok(0 < at[0] < at[1] < at[2] and all(get(s1, f"/pages/{n}.js")[0] == 200 for n in ("kb", "kb_lanes", "kb_scope")), f"kb: the shell and both views are served, the shell first ({at})")
+        src = {n: get(s1, f"/pages/{n}.js")[1].decode() for n in ("kb", "kb_lanes", "kb_scope", "live", "inspect")}
+        order = {n: float(re.search(r"B\.register\(\{ id: '" + n + r"', order: ([\d.]+), group: 'OBSERVE'", src[n]).group(1)) for n in ("live", "kb", "inspect")}
+        ok(order["live"] < order["kb"] < order["inspect"] and "label: 'Knowledge base'" in src["kb"], f"kb: the navigation lists the page second in OBSERVE ({order})")
+        ok(all(f"view('{n[3:]}'" in src[n] and not re.search(r"fetch\(|getJSON|localStorage|innerHTML", src[n]) for n in ("kb_lanes", "kb_scope")), "kb: both views register and neither fetches nor stores")
+    finally:
+        for s in (s1, s2):
+            s.shutdown(); s.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_prompts(ok):
     """GET /api/prompts[/<name>] and POST /api/control/prompts/<op>: gating (as /api/live and /api/control/fork), bodies, refusals,
     and that a read never leaves the store.  The store's own checks are in prompts_store.py --selftest."""
@@ -8028,6 +8153,7 @@ def selftest():
     selftest_testcmd(ok)
     selftest_fork(ok)
     selftest_prompts(ok)
+    selftest_kb(ok)
     selftest_modules(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)

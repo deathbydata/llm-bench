@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 8,120 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 8,240 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
 | `runqueue.py` | 1,990 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 920 / 740 |

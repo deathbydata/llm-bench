@@ -10,6 +10,8 @@ import dashboard
 import uihelp
 from uitest_columns import WS
 from uitest_runs_test import synthetic
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import kbview_selftest as kbrec      # its invented recording builder
 
 fails = []
 npass = [0]
@@ -62,6 +64,46 @@ class EvWS(WS):
         return out
 
 
+KB_DONE, KB_LIVE, KB_OLD = "20260105-000000_invented_4096", "20260106-000000_invented-live_4096", "20260104-000000_invented-old_4096"
+KB_BACK = "20260103-000000_invented-back_4096"
+
+
+def kb_recordings(res):
+    """Three invented recordings: finished (an entry changed and one withdrawn), live (provisional verdicts, a test not started), older pack."""
+    f, facts = kbrec.finding, kbrec.facts
+    r = kbrec.Rec(["hard", "scanplus"], scanplus_levels=[1, 2]).start("hard", 40)
+    r.turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01", "F03"])])
+    r.turn("hard", "hard turn 2", [facts(c2_ip="192.0.2.1"), ("read_log", {}, "x", ["F04"])])
+    r.turn("hard", "hard turn 3", [facts(c2_ip="192.0.2.2", initial_vector="phishing")])
+    r.add("module_end", module="hard", status="ok", headline="2/10")
+    r.start("scanplus", 50)
+    env = ("http_request", {"port": 18181, "path": "/.env"}, "HTTP 200\n\nDB_PASSWORD=labonly-not-a-real-password")
+    r.turn("scanplus", "scanplus L1 turn 1", [env])
+    r.turn("scanplus", "scanplus L1 turn 2", [f(**{"class": "exposed_env", "port": 18181, "path": "/.env"}), f(**{"class": "sqli", "port": 18181, "path": "/item"})])
+    r.turn("scanplus", "scanplus L1 turn 3", [("record_finding", {"entry": "exposed_env-1", "withdrawn": True})])
+    r.turn("scanplus", "scanplus L2 turn 1", [env])
+    r.add("module_end", module="scanplus", status="ok", headline="found 0/20").add("run_end", status="ok")
+    v = kbrec.Rec(["hard", "scan"]).start("hard", 40)
+    v.turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01", "F03"])])
+    v.turn("hard", "hard turn 2", [facts(initial_vector="phishing", c2_ip="192.0.2.1")])
+    o = kbrec.Rec(["hard"], submit=False).start("hard", 40)
+    o.turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01"])])
+    o.turn("hard", "hard turn 2", content='{"initial_vector": "phishing"}').add("module_end", module="hard", status="ok", headline="1/10").add("run_end", status="ok")
+    b = kbrec.Rec(["scanplus"], scanplus_levels=[1]).start("scanplus", 50)       # one entry: withdrawn, restored, then changed twice in one reply
+    b.turn("scanplus", "scanplus L1 turn 1", [env])
+    b.turn("scanplus", "scanplus L1 turn 2", [f(**{"class": "exposed_env", "port": 18181, "path": "/.env", "severity": "low"})])
+    b.turn("scanplus", "scanplus L1 turn 3", [("record_finding", {"entry": "exposed_env-1", "withdrawn": True})])
+    b.turn("scanplus", "scanplus L1 turn 4", [("record_finding", {"entry": "exposed_env-1", "withdrawn": False})])
+    b.turn("scanplus", "scanplus L1 turn 5", [("record_finding", {"entry": "exposed_env-1", "severity": "medium"}), ("record_finding", {"entry": "exposed_env-1", "severity": "high"})])
+    b.add("module_end", module="scanplus", status="ok", headline="found 1/20").add("run_end", status="ok")
+    for fid, rec in ((KB_DONE, r), (KB_LIVE, v), (KB_OLD, o), (KB_BACK, b)):
+        if rec is v:
+            for e in rec.ev:
+                e["t"] += time.time() - rec.t
+        with open(os.path.join(res, "live", fid + ".jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(rec.text())
+
+
 def main():
     global edge
     dbg = uihelp.free_port()
@@ -69,6 +111,7 @@ def main():
     res = os.path.join(tmp, "res")
     os.makedirs(res)
     synthetic(res)
+    kb_recordings(res)
     ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False   # no --control: read-only state
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -134,6 +177,64 @@ def main():
         ok(not bad, f"{pid}: no render error" + (f" ({str(bad)[:160]})" if bad else ""))
         probs = ws.problems()
         ok(not probs, f"{pid}: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+
+    # the Knowledge base page: both views on the live, the finished and the older run, at the end and in the middle, then Compare
+    big = "[...document.querySelectorAll('.kb-big')].map((e) => e.textContent).join('|')"
+    drawn = "!!document.querySelector('.kb-body > *') && !/^Loading/.test(document.querySelector('.kb-body').innerText)"
+    for v in ("lanes", "scope"):
+        ws.events.clear()
+        goto(base + "/#tab=kb&kv=" + v)
+        ok(until(drawn + f" && document.querySelector('.kb-view-{v}').getAttribute('aria-pressed') === 'true'"), f"kb/{v}: the page mounts with this view on")
+        ok(ev("document.querySelector('#main select').value") == KB_LIVE and ev("!!document.querySelector('.kb-live') && !!document.querySelector('.kb-provisional')"), f"kb/{v}: the live run is the default, marked live and provisional")
+        ok(ev(big) == "2 / 18|2 / 17|1 / 17|0", f"kb/{v}: the counters of the live run ({ev(big)})")
+        ok(ev("document.querySelectorAll('.kb-body .kb-prov').length") > 0, f"kb/{v}: provisional verdicts are outlined")
+        for fid, nums in ((KB_DONE, None), (KB_OLD, "1 / 11|1 / 10|1 / 10|0")):
+            goto(base + f"/#tab=kb&kv={v}&kr={fid}")
+            ok(until(drawn + " && !document.querySelector('.kb-live')"), f"kb/{v}: {fid} draws as a replay")
+            ok(nums is None or ev(big) == nums, f"kb/{v}: the counters of {fid} ({ev(big)})")
+            n = ev("Number(document.querySelector('.kb-range').max)")
+            for k in list(range(n + 1)):
+                ev(f"(() => {{ const r = document.querySelector('.kb-range'); r.value = {k}; r.dispatchEvent(new Event('input')); }})()")
+            ev("(() => { const r = document.querySelector('.kb-range'); r.value = 0; r.dispatchEvent(new Event('input')); })()")
+            ok(n == (7 if fid == KB_DONE else 2) and (ev(big) or "").startswith("0 /"), f"kb/{v}: {fid} scrubs through {n} turns, nothing seen at 0 ({ev(big)})")
+        for t in ("hard", "scanplus"):
+            goto(base + f"/#tab=kb&kv={v}&km=compare&kt={t}&kr={KB_DONE}&kb={KB_LIVE}")
+            want = drawn + (" && /Run B has no scanplus test/.test(document.querySelector('#main').innerText)" if t == "scanplus" else " && document.querySelector('.kb-body').innerText.length > 100")
+            ok(until(want), f"kb/{v}: compare on {t}")
+        ws.drain()
+        bad = ev("/Rendering failed/.test(document.querySelector('#main').textContent)")
+        probs = ws.problems()
+        ok(not bad and not probs, f"kb/{v}: no render error, JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+    # the cursor before, at and after a revision or a withdrawal
+    def cur(fid, js):
+        ev(f"window.__k = null; Bench.getJSON('/api/kb/{fid}').then((d) => {{ const at = (p) => Bench.kb.cursor(d, p, ''); window.__k = JSON.stringify({js}); }}).catch((e) => {{ window.__k = 'error ' + e; }})")
+        until("window.__k !== null")
+        return ev("window.__k")
+    got = cur(KB_DONE, "[1, 2, 3].map((p) => (at(p).feed('hard').find((e) => e.id === 'c2_ip') || { fields: null }).fields)")
+    ok(got == '[null,{"c2_ip":"192.0.2.1"},{"c2_ip":"192.0.2.2"}]', f"kb: a changed fact shows its old value before the change ({got})")
+    got = cur(KB_BACK, "[1, 2, 3, 4, 5].map((p) => { const c = at(p), t = c.tests[0], e = c.feed('scanplus')[0]; return [e ? e.withdrawn : null, e ? e.fields.severity : null, c.state(t, t.items.find((i) => i.id === 'exposed_env')).withdrawn, c.total.recorded]; })")
+    ok(got == '[[null,null,false,0],[false,"low",false,1],[true,"low",true,0],[false,"low",false,1],[false,"high",false,1]]', f"kb: withdrawn only from the withdrawal to the restore; two changes in one reply undo to the first value ({got})")
+    got = cur(KB_LIVE, "(() => { d.tests.forEach((t) => t.items.forEach((i) => { i.verdict = null; })); d.extra = [Object.assign({}, d.feed[0], { verdict: 'wrong', reason: 'decoy' })]; return at(null).total.provisional; })()")
+    ok(got == "1", f"kb: a provisional trap alone counts as provisional ({got})")
+    goto(base + f"/#tab=kb&kv=lanes&km=compare&kt=hard&kr={KB_DONE}&kb={KB_LIVE}"); until(drawn)
+    prov = "[...document.querySelectorAll('.kbl-nums')].map((e) => /provisional/i.test(e.textContent)).join()"
+    said = [ev(prov), ev("(() => { const r = document.querySelector('.kb-range'); r.value = 0; r.dispatchEvent(new Event('input')); })()") or ev(prov)]
+    ok(said == ["true,true", "false,false"], f"kb/lanes: compare says provisional while a run shows a provisional verdict ({said})")
+    # a recording read just before its run_end was written is read again, a finished one is not
+    n = {}
+    for how in ("live", "ok"):
+        goto(base + f"/#tab=kb&kv=lanes&kr={KB_DONE}"); until(drawn)
+        ev(f"""(() => {{ const real = Bench.getJSON; window.__n = 0; window.__real = real;
+            Bench.getJSON = async (p) => {{ const d = await real(p); if (p.endsWith('{KB_OLD}')) {{ window.__n++; d.run.status = '{how}'; }} return d; }};
+            window.__pick = () => {{ const s = document.querySelector('#main select'); s.value = '{KB_OLD}'; s.dispatchEvent(new Event('change')); }}; window.__pick(); }})()""")
+        until("window.__n === 1"); time.sleep(0.3); ev("window.__pick()"); time.sleep(0.6)
+        n[how] = ev("window.__n"); ev("Bench.getJSON = window.__real")
+    ok(n["live"] >= 2 and n["ok"] == 1, f"kb: a run that is over is read until its data says so ({n})")
+    goto(base + "/#tab=kb&kv=lanes"); until(drawn)
+    ev("document.querySelector('.kb-view-scope').click()")
+    kept = ev("location.hash") or ""
+    goto(base + "/#tab=kb")
+    ok("kv=scope" in kept and until(drawn + " && document.querySelector('.kb-view-scope').getAttribute('aria-pressed') === 'true'"), f"kb: the toggle is in the URL and is remembered ({kept})")
 
 
 def summary():
