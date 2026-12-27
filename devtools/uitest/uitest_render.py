@@ -346,7 +346,8 @@ def main():
     ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 4"), "tap: the opened expander stays open")
     long_path = os.path.join(os.path.dirname(tap_path), "20260105-000000_long.jsonl")
     with open(long_path, "w", encoding="utf-8") as fh:
-        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x"}) + "\n" for i in range(503)))
+        fh.write(json.dumps({"ev": "blob", "t": 1000, "hash": "bbbb2222" * 2, "kind": "system", "text": "fetched system prompt"}) + "\n")     # before the tail
+        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x", "system": {"hash": "bbbb2222" * 2, "chars": 21}}) + "\n" for i in range(503)))
     os.utime(long_path, (1000, 1000))
     opt = "document.querySelector('option[value=\"20260105-000000_long\"]')"
     until("!!" + opt, 8)
@@ -357,6 +358,10 @@ def main():
     until("/older turns not shown/.test(document.querySelector('#main').textContent)", 10)
     asked = ev("window.__tapq.filter((u) => u.includes('_long'))") or [""]
     ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older turns not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500"), f"tap: a long log is asked for by its tail and the skipped turns are counted ({asked[:2]})")
+    ev("document.querySelector('.tp-turn details').open = true")
+    until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10)
+    fetched = ev("window.__tapq.filter((u) => u.includes('_long/blob/'))") or []
+    ok(len(fetched) == 1 and fetched[0].endswith("/blob/" + "bbbb2222" * 2) and "fetched system prompt" in (ev("document.querySelector('.tp-turn').textContent") or ""), f"tap: a system prompt the tail reply did not carry is fetched once and shown ({fetched})")
     ev("window.Bench.getJSON = window.__tapg")
     ws.drain()
     probs = ws.problems()

@@ -80,7 +80,7 @@
     function addOption(select, seen, value) { if (value && !seen.has(value)) { seen.add(value); select.append(h('option', { value }, value)); } }
     function open(id) {
       cur = id; gen++; follow = true; drawFollow();
-      log = { next: 0, turns: new Map(), shown: [], sessions: new Map(), blobs: new Map(), seenS: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false };
+      log = { next: 0, turns: new Map(), shown: [], sessions: new Map(), blobs: new Map(), wanted: new Map(), seenS: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false };
       stream.replaceChildren(); older.hidden = true; say('');
       resetOptions(selS, 'all sessions'); resetOptions(selM, 'all models');
       poll();
@@ -91,8 +91,25 @@
     // a system prompt or the tool definitions: one line, the text filled in when it is opened
     function blobFold(title, hash) {
       const body = h('div', {}), d = fold(title, body), blobs = log.blobs;
+      want(hash, () => { if (body.firstChild) body.firstChild.textContent = blobs.get(hash); });
       d.addEventListener('toggle', () => { if (d.open && !body.firstChild) body.append(h('div', { class: 'tp-text tp-blob', text: blobs.has(hash) ? blobs.get(hash) : 'text not in the log' })); });
       return d;
+    }
+
+    // a blob the reply did not carry (before the tail) is asked for once; null in `wanted` is a 404, not asked again
+    function want(hash, fill) {
+      const L = log;
+      if (L.blobs.has(hash) || !/^[0-9a-f]{16}$/.test(hash)) return;
+      let waiting = L.wanted.get(hash);
+      if (waiting === null) return;
+      if (waiting) { waiting.push(fill); return; }
+      L.wanted.set(hash, waiting = [fill]);
+      B.getJSON('/api/tap/' + encodeURIComponent(cur) + '/blob/' + hash).then((d) => {
+        L.blobs.set(hash, str(d.text)); L.wanted.delete(hash);
+        for (const f of waiting) f();
+      }, (x) => {
+        if (String(x && x.message).startsWith('HTTP 404 ')) L.wanted.set(hash, null); else L.wanted.delete(hash);
+      });
     }
 
     function request(e) {
