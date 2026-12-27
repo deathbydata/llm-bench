@@ -2457,6 +2457,7 @@ def _profiled(inner):
     import functools
     @functools.wraps(inner)
     def chat(messages, max_tokens, tools=None, cache_prompt=False):
+        # cache_prompt is always True: the fingerprinted callers cannot be changed, and reuse does not change the messages sent.
         sent = _cutoff_rewrite(messages)    # cutoff_guard (#141): a cut-off call's tool message explained; else messages itself
         kb = _submit_kb()
         if kb is not None:
@@ -2464,9 +2465,9 @@ def _profiled(inner):
             if _forced_why(messages, tools):
                 tools = submit.schemas(kb.module)
         if not state.SEND_REASONING:
-            resp = inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=cache_prompt)
+            resp = inner(with_prefix(sent), max_tokens, tools=tools, cache_prompt=True)
             return resp if kb is None else _submit_reply(kb, resp)
-        resp = inner(with_prefix(_fit_reasoning(with_reasoning(sent), sent, max_tokens, tools)), max_tokens, tools=tools, cache_prompt=cache_prompt)
+        resp = inner(with_prefix(_fit_reasoning(with_reasoning(sent), sent, max_tokens, tools)), max_tokens, tools=tools, cache_prompt=True)
         if kb is not None:
             resp = _submit_reply(kb, resp)
         remember_reasoning(messages, resp)

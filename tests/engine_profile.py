@@ -82,7 +82,7 @@ def profile_fixture():
 
 
 def _local_want(msgs):
-    return {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+    return {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": True}
 
 
 def _arm_remote(port, env):
@@ -428,7 +428,7 @@ def selftest_profile_request():
             msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"}]
             bf.activate_profile(plain)
             bf.chat(msgs, 50)
-            want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False}
+            want = {"messages": msgs, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": True}
             chk("profile.request.body", json.dumps(sent[-1][1]) == json.dumps(want) and sent[-1][1]["messages"] is msgs, f"no profile: request body unchanged, byte for byte: {sent[-1][1]}")
             bf.activate_profile(prof)
             bf.chat(msgs, 50, tools=[{"type": "function", "function": {"name": "t"}}])
@@ -660,6 +660,18 @@ def selftest_remote_local():
             want = _local_want(msgs)
             chk("profile.local.body", seen and seen[-1][0] == "/v1/chat/completions" and seen[-1][2] == json.dumps(want).encode()
                 and "authorization" not in seen[-1][1], f"no remote target: local request body unchanged: {seen[-1:]}")
+            got = []      # (send_reasoning, local body cache_prompt, hosted body has the field)
+            for flag in (False, True):
+                state.SEND_REASONING = flag
+                bf.set_remote(None)
+                bf.chat(msgs, 50)
+                local = json.loads(seen[-1][2]).get("cache_prompt")
+                _arm_remote(fx["port"], fx["env"])
+                bf.chat(msgs, 50)
+                got.append((flag, local, "cache_prompt" in json.loads(seen[-1][2])))
+                state.SAMPLING_EXTRA = {}
+            chk("profile.local.cacheprompt", got == [(False, True, False), (True, True, False)],
+                f"every chat asks to reuse the prompt cache (caller left the default); hosted drops the field: {got}")
     except Exception as e:
         _caught(fails, key, e, "raised")
     return _scrubbed(fails, key)
@@ -927,7 +939,7 @@ def selftest_remote_llama():
     def chk(a, b, c=None):
         _engine.record(fails, a, b, c)
     key = _REMOTE_KEY
-    four = {"cache_prompt": False, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
+    four = {"cache_prompt": True, "top_k": 20, "min_p": 0.05, "repeat_penalty": 1.1}
     try:
         with remote_fixture() as fx:
             seen, queue, msgs = fx["seen"], fx["queue"], fx["msgs"]
@@ -1409,7 +1421,7 @@ def selftest_reasoning_off():
             real_once, bf._http_once = bf._http_once, (lambda method, path, body, timeout, box=None: seen.append(body) or rep("x"))
             bf.chat(probe, 50, tools=bf.TOOLS)
             bf._http_once = real_once
-            want = {"messages": probe, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": False, "tools": bf.TOOLS, "tool_choice": "auto"}
+            want = {"messages": probe, "temperature": 0.0, "seed": 42, "stream": False, "max_tokens": 50, "cache_prompt": True, "tools": bf.TOOLS, "tool_choice": "auto"}
             chk("profile.off.body", json.dumps(seen[0]) == json.dumps(want) and seen[0]["messages"] is probe, "off: the request body is byte-identical and the caller's list is passed through untouched")
     except Exception as e:
         fails.append(f"raised: {e!r} {traceback.format_exc()[-500:]}")

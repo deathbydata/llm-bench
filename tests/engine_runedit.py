@@ -22,7 +22,7 @@ sent = []
 def stub(method, path, body, timeout, box=None):
     if path == "/tokenize":
         return {"tokens": [0] * (len(body["content"]) // 4)}
-    sent.append(json.loads(json.dumps(body)))
+    sent.append({k: v for k, v in json.loads(json.dumps(body)).items() if k != "cache_prompt"})    # old trees sent False
     t = 1 + sum(1 for m in body["messages"] if m.get("role") == "assistant")
     if not body.get("tools"):
         msg = {"content": json.dumps(b.scenario_hard.REF_ANSWER)}

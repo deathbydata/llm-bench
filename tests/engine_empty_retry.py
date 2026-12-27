@@ -55,7 +55,7 @@ def fixture():
     def stub(method, path, body, timeout, box=None):
         if path == "/tokenize":
             return {"tokens": [0] * (len(body["content"]) // 4)}
-        sent.append(json.loads(json.dumps(body)))
+        sent.append({k: v for k, v in json.loads(json.dumps(body)).items() if k != "cache_prompt"})    # old trees sent False
         if hook.get("at") == len(sent):
             hook.pop("fn")()
         x = replies.pop(0)

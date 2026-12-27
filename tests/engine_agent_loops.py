@@ -35,7 +35,7 @@ def selftest_tools_discovery():
     def first_ok(sent):     # (f): the first request of each case, byte for byte as sent before the follow-up change
         want = [json.dumps({"messages": [{"role": "system", "content": "You are a log analysis assistant. Use the provided tools."},
                 {"role": "user", "content": c[0]}], "temperature": state.TEMPERATURE, "seed": state.SAMPLING_SEED, "stream": False,
-                "max_tokens": 2048, "cache_prompt": False, "tools": bf.TOOLS, "tool_choice": "auto"}) for c in bf.TOOL_CASES]
+                "max_tokens": 2048, "cache_prompt": True, "tools": bf.TOOLS, "tool_choice": "auto"}) for c in bf.TOOL_CASES]
         return [json.dumps(b) for b in sent if len(b["messages"]) == 2] == want
     d = tempfile.mkdtemp(prefix="tools-disc-selftest-")
     try:
