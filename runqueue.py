@@ -20,7 +20,8 @@ RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions
   busy()             -> bool: another call (a manual launch) holds the process slot.  Re-checked inside slot_lock.
   slot_lock          the lock manual launches also take; a manual launch must refuse while `holds_slot()` is true.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
-                     `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM;
+                     `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM
+                     - only 2 GB by default when every --models is a remote endpoint;
                      it raises when the process query fails or times out).  A precondition function that raises is a
                      check error, not an unmet condition: the queue pauses itself, puts the reason in
                      state()["paused_reason"] (cleared by resume()), and the item stays waiting.
@@ -101,6 +102,29 @@ def _models_of(args):
         elif isinstance(a, str) and a.startswith("--models="):
             out.append(a.split("=", 1)[1])
     return out
+
+
+def _load_models():
+    """models.json["models"] beside this file, or None on any error."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.json"), encoding="utf-8-sig") as f:
+            return json.load(f)["models"]
+    except Exception:
+        return None
+
+
+def _ram_need(item, settings_default, models):
+    """The free RAM in GB an item needs: its own value; else the endpoint floor when every --models name is a remote
+    endpoint in `models`; else the settings default."""
+    if item.get("min_free_ram_gb") is not None:
+        return item["min_free_ram_gb"]
+    values = _models_of(item["args"])
+    if values and isinstance(models, dict) and all(
+            isinstance(v, str) and all(isinstance(models.get(n), dict) and models[n].get("endpoint") for n in v.split(","))
+            for v in values):
+        return ENDPOINT_MIN_FREE_RAM_GB
+    return settings_default
+ENDPOINT_MIN_FREE_RAM_GB = 2  # free-RAM floor when every model is a remote endpoint
 EXT_MAX = 200                # limit_extensions entries kept on one item
 PRECHECK_RETRY_S = 15
 BENCH_PORT = 8090
@@ -919,7 +943,7 @@ class RunQueue:
         except Exception as e:
             self._finish_skip(it["id"], f"arguments no longer valid: {e}")
             return
-        probe = dict(it, min_free_ram_gb=s["min_free_ram_gb"] if it.get("min_free_ram_gb") is None else it["min_free_ram_gb"])
+        probe = dict(it, min_free_ram_gb=_ram_need(it, s["min_free_ram_gb"], _load_models()))
         try:
             reasons = [str(r) for r in (self._pre(probe) or [])]
         except Exception as e:                    # a check error, not an unmet condition: pause, skip nothing
@@ -1884,6 +1908,33 @@ def selftest():
                 g.update(orig)
             chk(rp, "check_error: real_preconditions raises when the process query fails")
 
+        def t_ram_floor():
+            g = globals()
+            eps = {"ep": {"endpoint": "http://x"}, "ep2": {"endpoint": "http://y"}, "loc": {"path": "m.gguf"},
+                   "blank": {"endpoint": ""}}
+            orig = g.get("_load_models")
+            g["_load_models"] = lambda: eps
+            try:
+                rf = Env("ramfloor")
+                rf.q.add({"args": ["--models", "ep,ep2"]})
+                rf.q.resume()
+                rf.adv(0)
+                chk(rf.seen_ram == [2], f"ram_floor: an all-endpoint item with no own value needs 2 GB: {rf.seen_ram}")
+            finally:
+                g["_load_models"] = orig
+
+            def need(args, own=None, models=eps):
+                return _ram_need({"args": args, "min_free_ram_gb": own}, 13, models)
+            chk(need(["--models", "ep"]) == 2 and need(["--models=ep"]) == 2 and need(["--models", "ep,ep2"]) == 2,
+                "ram_floor: endpoint models, both forms and comma lists, need 2 GB")
+            chk(need(["--models", "ep"], own=13) == 13 and need(["--models", "ep"], own=0) == 0,
+                "ram_floor: the item's own value wins")
+            chk(all(need(a) == 13 for a in (["--models", "ep,loc"], ["--models=loc"], ["--models", "nope"],
+                    ["--models", "blank"], ["--models", "ep,"], ["--models", "ep", "--models", "loc"], ["--models"], [])),
+                "ram_floor: local, unknown, empty or no --models keeps the default")
+            chk(all(need(["--models", "ep"], models=m) == 13 for m in (None, {}, [], {"ep": None})),
+                "ram_floor: no usable models.json keeps the default")
+
         def t_reset_dir():
             os.makedirs(os.path.join(root, "dirpath", "q.json"))
             dq = Env("dirpath")
@@ -1958,7 +2009,7 @@ def selftest():
                 "cancel_by: an old queue item without cancelled_by loads")
 
         for fn in (t_lock, t_spawn_fail, t_kill_retry, t_poll_raises, t_validate_raises, t_oversize, t_restart_runner,
-                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_cancel_by, t_check_error, t_reset_dir, t_extend):
+                   t_mono, t_adopted_limit, t_start_at_spawn, t_cancel_retry, t_cancel_by, t_check_error, t_ram_floor, t_reset_dir, t_extend):
             try:
                 fn()
             except Exception as ex2:
