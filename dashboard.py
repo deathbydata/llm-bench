@@ -3621,7 +3621,7 @@ def make_handler(results, ctl, lan=False, auth=None):
         def _send(self, code, body, ctype, head=False, extra=None):
             zipped = {}
             if len(body) >= 16384 and ctype.startswith("application/json") and any(
-                    e.split(";")[0].strip().lower() == "gzip" and not re.search(r";\s*q=0(\.0*)?\s*$", e)
+                    e.split(";")[0].strip().lower() == "gzip" and not re.search(r";\s*q=0(\.0*)?\s*$", e, re.I)
                     for e in (self.headers.get("Accept-Encoding") or "").split(",")):
                 body = gzip.compress(body, 6, mtime=0)
                 zipped = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
@@ -8327,7 +8327,8 @@ def selftest():
         hh, hb = raw(big, "HEAD", "gzip")
         ok(hb == b"" and hh.get("content-encoding") == "gzip" and hh.get("vary") == "Accept-Encoding" and int(hh["content-length"]) == len(zb), "gzip: HEAD has the headers and no body")
         sh, sb = raw("/api/live/ended", enc="gzip")
-        ok(len(sb) < 16384 and "content-encoding" not in sh and "content-encoding" not in raw(big, enc="identity")[0], "gzip: a small reply, or a client that does not ask, gets plain JSON")
+        ok(len(sb) < 16384 and "content-encoding" not in sh and not any("content-encoding" in raw(big, enc=e)[0] for e in ("identity", "gzip;q=0", "GZIP; Q=0.0, identity")),
+           "gzip: a small reply, or a client that does not ask, gets plain JSON")
         os.remove(os.path.join(tmp, "live", heavy + ".jsonl"))
         ok(set(lj2["activity"]) == set(ACT_KEYS) and "gpu" in lj2 and "activity" not in json.loads(get("/api/live/ended")[2]), "live: activity+gpu only for the active file")
         for p in ("/api/live/nope", "/api/live/..%2fsecret", "/api/live/%2e%2e", "/api/live/secret.txt", f"/api/live/{lid}.jsonl", "/api/live/20260102-100000.json"):
