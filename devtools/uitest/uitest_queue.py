@@ -367,9 +367,10 @@ def main():
         post("/api/control/queue/resume", {})
         ok(until("/\\[waiting\\]/.test(document.querySelector('#main').innerText)", 40), "queue: held item shows [waiting]")
         t = text()
-        ok("is held: held by uitest" in t and "Retrying every 15 s; skipped after 600 s" in t and "Next item (okm at 4096)" in t,
+        ok("is held: held by uitest" in t and "Retrying every 15 s; skipped after 600 s" in t and "Next item (okm at 4096, baseline) is held" in t,
            f"queue: held item shows the WAITING sentence: {[l for l in t.splitlines() if 'held' in l][:2]} | {get('/api/queue').get('waiting_on')}")
-        ok(ev("!!document.querySelector('#queue-panel .qrow .k-tag') && document.querySelector('#queue-panel .qrow .k-tag').textContent === 'next'"), "queue: first waiting row is marked next")
+        tags = ev("[...(document.querySelector('#queue-panel .qrow')?.querySelectorAll('.k-tag') || [])].map((e) => e.textContent)")
+        ok(tags[:2] == ["baseline", "next"], f"queue: first waiting row is marked next: {tags}")
         ok(ev("![...document.querySelectorAll('button')].some((b) => b.textContent === 'Cancel running item')"), "queue: no Cancel button when nothing is running and no load retry waits")
         post("/api/control/queue/settings", {"precheck_wait_s": 1})
         ok(until(f"{FR}.some((r) => r.children[0].innerText === '[--]')", 75), f"queue: a held item that times out gets a [--] row: {[i['state'] for i in items()]}")
