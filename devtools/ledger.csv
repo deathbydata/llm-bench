@@ -428,3 +428,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,a6,C1-cache-fix,core,sonnet,52532,6,ok,gen and prefill keep the caller's cache flag; fix was outside fix-mode limits (request path) (#214)
 2026-12-27,d1,K3-kb-restore-build,lean,sonnet,82670,17,ok,kbview gone spells read by kb.js; contract edit (#221)
 2026-12-27,d1,K3-kb-restore-check,check,sonnet,46527,15,ok,"diff check with fixes: go, 2 faults fixed in the check, 2 breaks (#221)"
+2026-12-27,d1,J1-safe-json-build,lean,sonnet,76748,19,ok,"_json_bytes: strict JSON with the kb() fallback, /api/live NaN checks (#220)"
+2026-12-27,d1,J1-safe-json-check,check,opus,57686,21,ok,"diff check with the full dashboard self-test: go, 1 test gap fixed in the check, 1 break (#220)"

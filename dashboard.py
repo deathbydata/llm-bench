@@ -3352,6 +3352,15 @@ class Control:
 
 
 # ---------------------------------------------------------------- HTTP
+def _json_bytes(obj):
+    """obj as UTF-8 strict JSON.  A recording can hold NaN, Infinity or half a surrogate pair: then they are replaced (as in kb())."""
+    try:
+        return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, UnicodeEncodeError):
+        obj = json.loads(json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+        return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
 SEC_HEADERS = {
     "Content-Security-Policy": "default-src 'self'",
     "X-Content-Type-Options": "nosniff",
@@ -3612,7 +3621,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                 self.wfile.write(body)
 
         def _json(self, obj, code=200, head=False, extra=None):
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            body = _json_bytes(obj)
             memo = self.__dict__.pop("_memo", None)
             if memo:
                 try:
@@ -8275,6 +8284,36 @@ def selftest():
         ok(set(lj2["activity"]) == set(ACT_KEYS) and "gpu" in lj2 and "activity" not in json.loads(get("/api/live/ended")[2]), "live: activity+gpu only for the active file")
         for p in ("/api/live/nope", "/api/live/..%2fsecret", "/api/live/%2e%2e", "/api/live/secret.txt", f"/api/live/{lid}.jsonl", "/api/live/20260102-100000.json"):
             ok(get(p)[0] == 404, f"live 404 for {p}")
+        # NaN, Infinity and half a surrogate pair in a recording: the replies stay strict JSON
+        import http.client
+        odd = "20260103-100000_odd_4096"
+        bad = {"x": float("nan"), "y": float("inf"), "z": "a\ud800b"}
+        put(f"live/{odd}.jsonl", "".join(json.dumps(e) + "\n" for e in ({"t": 1, "ev": "run_start", "model": "odd", **bad}, {"t": 2, "ev": "response", "id": 1, **bad})))
+        def no_const(c):
+            raise ValueError(c)
+        for p in ("/api/live", f"/api/live/{odd}"):
+            try:
+                code, _, body = get(p)
+                json.loads(body, parse_constant=no_const)
+            except (OSError, ValueError, http.client.HTTPException) as e:        # the handler died, or the body is not strict JSON
+                code = repr(e)[:80]
+            ok(code == 200 and odd.encode() in body if p == "/api/live" else code == 200, f"{p}: NaN, Infinity and a lone surrogate still give strict JSON ({code})")
+        os.remove(os.path.join(tmp, "live", odd + ".jsonl"))
+        # _json_bytes alone: normal data as before, NaN without a surrogate, -Infinity and a bad key replaced, TypeError still raised
+        norm = {"a": [1, 2.5, None, True], "é": "x"}
+        ok(_json_bytes(norm) == json.dumps(norm, ensure_ascii=False).encode("utf-8"), "_json_bytes: normal data byte-identical to json.dumps")
+        try:
+            jb = json.loads(_json_bytes({"n": float("nan"), "m": float("-inf")}), parse_constant=no_const)
+        except ValueError as e:
+            jb = repr(e)
+        ok(jb == {"n": "NaN", "m": "-Infinity"}, f"_json_bytes: NaN and -Infinity alone give strict JSON ({jb})")
+        ok(json.loads(_json_bytes({"k\udc80": "v\ud800"})) == {"k?": "v?"}, "_json_bytes: a lone surrogate in a key or value is replaced")
+        try:
+            _json_bytes({"o": object()})
+            te = "no error"
+        except TypeError:
+            te = "TypeError"
+        ok(te == "TypeError", f"_json_bytes: an unserialisable object still raises TypeError ({te})")
         # 404s
         for p in ("/api/detail/%s/secret.txt" % nid, "/api/detail/%s/../../x" % nid, "/api/detail/nope/log-tail",
                   f"/api/detail/{nid}/bogus", "/api/run/nope", "/secret.txt", "/results/secret.txt",
