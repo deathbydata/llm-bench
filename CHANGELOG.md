@@ -6,6 +6,10 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- CI (#230): every code PR now runs the dashboard's browser tests (Live, Queue, Columns, Config, Settings, Prompts, Docs, Perf, Runs) in a `windows-ui` job, one runner per test with one retry; `uitest_live` follows the Live page's RELAUNCH button.
+- Build rules: units run locally only what CI cannot, small units are checked by the integrator's diff read, and changelog lines, ledger rows and doc sizes go into one wrap-up PR per build.
+- Prompt stream: the first load stays small when the system prompt changes every turn; the page fetches each system prompt or tool list it needs (`/api/tap/<id>/blob/<hash>`).
+
 - Queue page (#223): a running queue item finds its live recording (matched by process id and start time) and keeps looking until the recording appears, so "now:" and the Open in Live monitor link work again; a finished item links the recording of its result row.
 - Prompt stream (#218): a big tap log opens at its newest 500 turns (`/api/tap/<id>?tail=`, with a count of older turns not shown), and the log list reads only each log's first line, so logs are no longer read whole; an index whose log was deleted or replaced is dropped or rebuilt.
 - Knowledge base links (#217): the Live page and a run's Detail page have a Knowledge base button for runs with hard, scan or scanplus; one run's Knowledge base data being computed no longer holds up other runs.
