@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Run queue (#236): a queued run whose models are all remote endpoints, and which sets no free-RAM floor of its own, now needs 2 GB of free RAM on this PC, not the 13 GB default (which exists so a local llama-server has room to load). An item's own value, local or unknown models, and an unreadable `models.json` behave as before.
 - CI (#230): every code PR now runs the dashboard's browser tests (Live, Queue, Columns, Config, Settings, Prompts, Docs, Perf, Runs) in a `windows-ui` job, one runner per test with one retry; `uitest_live` follows the Live page's RELAUNCH button.
 - Build rules: units run locally only what CI cannot, small units are checked by the integrator's diff read, and changelog lines, ledger rows and doc sizes go into one wrap-up PR per build.
 - Prompt stream: the first load stays small when the system prompt changes every turn; the page fetches each system prompt or tool list it needs (`/api/tap/<id>/blob/<hash>`).

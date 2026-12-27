@@ -444,3 +444,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d1,V6-queue-uitest-build,lean,sonnet,59968,8,ok,uitest_queue: 2 stale checks updated (stale since 2026-12-04); check: integrator diff read (#229)
 2026-12-27,d1,V7-ci-uitests-build,lean,sonnet,68163,15,ok,"windows-ui CI matrix job, 9 uitests; check: integrator diff read (#231, Fixes #230)"
 2026-12-27,d1,V7b-uitest-live-stale-build,lean,sonnet,55272,4,ok,"uitest_live: Duplicate -> RELAUNCH, stale since 2026-12-04; 273/0 locally; check: integrator diff read (#231)"
+2026-12-27,q2,Q2-endpoint-ram-floor-build,lean,sonnet,65437,12,ok,"queue free-RAM floor for endpoint-only runs (#237, Fixes #236)"
+2026-12-27,q2,Q2-endpoint-ram-floor-check,check,sonnet,42286,10,ok,diff-checker GO; 2 nits fixed in the check (#237)
