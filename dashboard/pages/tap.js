@@ -94,7 +94,12 @@
       const text = () => (L.blobs.has(hash) ? L.blobs.get(hash) : L.wanted.get(hash) ? 'loading...' : 'text not in the log');
       const fill = () => { if (body.firstChild) body.firstChild.textContent = text(); };
       want(hash, fill);
-      d.addEventListener('toggle', () => { if (d.open && !body.firstChild) body.append(h('div', { class: 'tp-text tp-blob', text: text() })); });
+      d.addEventListener('toggle', () => {
+        if (!d.open) return;
+        want(hash, fill);       // again after a fetch that failed for another reason than 404
+        if (!body.firstChild) body.append(h('div', { class: 'tp-text tp-blob' }));
+        fill();
+      });
       return d;
     }
 
