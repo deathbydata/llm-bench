@@ -454,3 +454,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d2,CI-assessment,research,opus,112158,34,ok,"CI history and value review: verdict per job, top 5 improvements (led to #233, #234, #235)"
 2026-12-27,d2,KB-deep-dive-data,research,sonnet,129882,20,ok,real sample items for the #240 mock-up
 2026-12-27,d2,KB-deep-dive-mockup,page,sonnet,151535,24,ok,"Design canvas mock-up, 5 artboards; 4 dives approved, page redesign not (#240)"
+2026-12-27,m1,M1-scout,research,opus,198502,41,ok,map of single-run assumptions for the parallel queue (#241)
+2026-12-27,m1,M1-lead,core,opus,257365,43,ok,"queue engine and run control for parallel runs (#244, #249); briefed three thin units"
+2026-12-27,m1,M1-stamp,core,sonnet,111616,15,ok,atomic result stamps and a lock on shared history files (#243)
+2026-12-27,m1,M1-pages,page,sonnet,144314,36,ok,"Queue, Live, Launch, Settings pages and qctl for several running items (#247)"
+2026-12-27,m1,M1-docs,docs,sonnet,74888,8,ok,run-control.md and contracts/parallel-queue.md (#245)
+2026-12-27,m1,M1-check-queue,check,opus,132188,18,ok,"full check of #244: GO, 4 faults fixed in the check"
+2026-12-27,m1,M1-check-control,check,opus,164750,29,ok,"full check of #249 and #243: GO, 2 faults fixed in the check"
+2026-12-27,m1,M1-check-pages,check,sonnet,77887,16,ok,"diff check of #247: GO, 4 faults fixed in the check"
