@@ -78,7 +78,7 @@ def cmd_list(base, a):
     items = q.get("items", [])
     waiting = sum(1 for i in items if i.get("state") == "waiting")
     running = sum(1 for i in items if i.get("state") in ("running", "starting"))
-    print(("paused" if q.get("paused") else "running") + f", {running} running, {waiting} waiting")
+    print(("paused" if q.get("paused") else "running") + f", {waiting} waiting" + (f", {running} running" if running > 1 else ""))
     for it in (items[-30:] if a.all else [i for i in items if i.get("state") in ACTIVE]):
         print(line(it))
 
@@ -288,7 +288,7 @@ def selftest():
         return rc, buf.getvalue()
 
     rc, o = run("list")
-    ok(rc == 0 and o.splitlines()[0] == "running, 1 running, 2 waiting", "list header")
+    ok(rc == 0 and o.splitlines()[0] == "running, 2 waiting", "list header")
     ok("cc33" in o and "dd44" in o and "aa11" not in o and "bb22" not in o, "list hides finished")
     rc, o2 = run("list", "--all")
     ok("aa11" in o2 and "ERROR: boom" in o2, "list --all shows finished and error")
