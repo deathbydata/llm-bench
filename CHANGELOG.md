@@ -6,6 +6,9 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Knowledge base deep dive (#240): click any item (Lanes, Scope or the feed) for a pop-up with the vulnerability's description, the vulnerable code (scan, scanplus) or planted log lines (hard), the tool output where the model first had the evidence, what it recorded against what the scorer expects, why a missed item was missed, and a turn timeline that opens the Live replay at that turn (`lt=`). Data: `GET /api/kb/<id>/item/<test>/<item>` (new `kbdetail.py`).
+- Page render test (#233): fails when a dashboard page reads a field its API reply does not send (`devtools/uitest/optional_fields.json` lists the optional ones, each with a reason). Fixes it found: Leaderboard module leaders show their suite; Juice Shop metrics are labelled Juice Shop (Time, Configs); the run Detail page shows only real modules (no "live" or catch-all section for non-module row fields).
+
 - Run queue (#236): a queued run whose models are all remote endpoints, and which sets no free-RAM floor of its own, now needs 2 GB of free RAM on this PC, not the 13 GB default (which exists so a local llama-server has room to load). An item's own value, local or unknown models, and an unreadable `models.json` behave as before.
 - CI (#230): every code PR now runs the dashboard's browser tests (Live, Queue, Columns, Config, Settings, Prompts, Docs, Perf, Runs) in a `windows-ui` job, one runner per test with one retry; `uitest_live` follows the Live page's RELAUNCH button.
 - Build rules: units run locally only what CI cannot, small units are checked by the integrator's diff read, and changelog lines, ledger rows and doc sizes go into one wrap-up PR per build.
