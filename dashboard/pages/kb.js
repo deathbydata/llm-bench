@@ -43,22 +43,18 @@
     const by = (v, T) => isN(v) && v <= T;
     // withdrawn_turn is null again after a restore, so an entry's own revisions say whether it was withdrawn at turn T
     const goneAt = (e, T) => { const w = (e.revisions || []).filter((r) => r.turn <= T && r.changed.withdrawn).pop(); return w ? !!w.changed.withdrawn[1] : by(e.withdrawn_turn, T); };
-    const restored = data.feed.some((e) => (e.revisions || []).some((r) => r.changed.withdrawn && !r.changed.withdrawn[1]));
-    function itemGone(t, it, T) {
-      if (by(it.withdrawn_turn, T)) return true; if (!restored) return false;
-      const held = data.feed.filter((e) => e.test === t.id && groupOf(t, e.group) === groupOf(t, it.group) && (e.item === it.id || e.id === it.entry) && by(e.turn, T));
-      return held.length > 0 && held.every((e) => goneAt(e, T));
-    }
+    // an item's gone spells [from, to] (to null: still out): every way out of the knowledge base, also a value change
+    const itemGone = (t, it, T) => (it.gone || []).find(([from, to]) => from <= T && (to === null || T < to));
     // where an item stands: st = off | seen | rec | ok | wrong | missed | withdrawn | neutral
     function state(t, it) {
-      const T = turn(t, it.group), f = fin(t, it.group), seen = by(it.seen_turn, T), gone = itemGone(t, it, T), rec = by(it.recorded_turn, T) && !gone, v = it.verdict;
+      const T = turn(t, it.group), f = fin(t, it.group), seen = by(it.seen_turn, T), spell = itemGone(t, it, T), gone = !!spell, rec = by(it.recorded_turn, T) && !gone, v = it.verdict;
       let st = 'off';
       if (rec) st = v === 'verified' ? 'ok' : v === 'wrong' ? 'wrong' : v === 'neutral' ? 'neutral' : v === 'missed' && f ? 'missed' : 'rec';
       else if (f && (v === 'verified' || v === 'wrong' || v === 'missed' || v === 'neutral')) st = v === 'verified' ? 'ok' : v;
       else if (gone) st = 'withdrawn';
       else if (seen) st = 'seen';
       const verdict = st === 'ok' || st === 'wrong' || st === 'missed';
-      return { st, seen, rec, withdrawn: gone, prov: verdict && (!f || !!it.verdict_provisional), fin: f, turn: T,
+      return { st, seen, rec, withdrawn: gone, since: gone ? spell[0] : null, prov: verdict && (!f || !!it.verdict_provisional), fin: f, turn: T,
         waiting: seen && !rec && !gone && !f && it.scored !== false ? T - it.seen_turn : null,
         lag: seen && rec ? it.recorded_turn - it.seen_turn : null, updates: (it.updates || []).filter((u) => u <= T),
         now: T > 0 && (it.recorded_turn === T || it.seen_turn === T || (it.updates || []).includes(T)) };
@@ -114,7 +110,7 @@
   const WORD = { off: 'not seen', seen: 'seen', rec: 'recorded', ok: 'verified', wrong: 'not confirmed', missed: 'missed', withdrawn: 'withdrawn', neutral: 'not scored', false_positive: 'false positive' };
   const lampClass = (st, prov) => 'kb-lamp kb-' + st + (prov ? ' kb-prov' : '');       // one shape per state; kb-prov = outlined
   const lamp = (st, prov, title) => h('span', { class: lampClass(st, prov), title: title || false });
-  const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn' + (it.withdrawn_turn ? ' turn ' + it.withdrawn_turn : '') : '') +
+  const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn turn ' + s.since : '') +
     (['ok', 'wrong', 'missed', 'neutral'].includes(s.st) ? ', ' + WORD[s.st] + (s.prov ? ' (provisional)' : '') : '');
   const packOf = (run) => (run.pack ? run.pack + (run.pack_version ? ':' + run.pack_version : '') : 'no pack');
   B.kb = { view: (id, v) => views.set(id, v), cursor, undo, lamp, lampClass, itemTitle, css, mmss, plural, packOf, WORD };
