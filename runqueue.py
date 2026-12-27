@@ -1,4 +1,4 @@
-"""runqueue.py - a persistent queue of benchmark runs and the runner that starts them one at a time.
+"""runqueue.py - a persistent queue of benchmark runs and the runner that starts them: one per free remote lane, or alone.
 
 Standalone: every outside effect is injected, so the dashboard (a later unit) wires it to its own process slot.
 
@@ -6,7 +6,18 @@ Public interface
 ----------------
 RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None, poll=None,
          outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None, kill_pid=None, tick_s=1.0,
-         mono=time.monotonic)
+         mono=time.monotonic, models=None, scan=None, lane_busy=None, threads=True)
+
+Which items run together
+------------------------
+  A lane is the host:port of a models.json entry's `endpoint`.  An item whose --models are all remote endpoints holds the
+  lanes of its models; items that share no lane run at the same time, up to the setting max_parallel (1 = one at a time, in
+  queue order).  The setting is always
+  saved, and a version from before it refuses a queue file that has it ("unknown setting": the queue is broken there until
+  the key is taken out of the file or the queue is reset).  Two rules keep the rest exclusive: (a) an item naming a local or unknown model, or no --models, runs alone;
+  (b) at most one running item has a scan-type module (its ports are fixed; a per-run port block would replace the
+  SCAN_PORTS resource).  A waiting item that cannot start is passed over for a later one that can.  The settle gap and the
+  load-retry wait belong to what the ended item used: its lanes, or everything when it ran alone.
 
   path               the JSON store (the dashboard uses a git-ignored `.run-queue.json` at the repo root).  A file
                      over 5 MB, or one that does not parse (deep nesting included), loads as broken.
@@ -19,6 +30,12 @@ RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions
   validate(args)     raises ValueError for bad bench_fit arguments; called on add, edit, duplicate and right before start.
   busy()             -> bool: another call (a manual launch) holds the process slot.  Re-checked inside slot_lock.
   slot_lock          the lock manual launches also take; a manual launch must refuse while `holds_slot()` is true.
+  models()           -> the {name: entry} of models.json (default: the file beside this one); read on every start decision.
+  scan(args)         -> bool: the arguments include a scan-type module (default: every item counts as having one).
+  lane_busy(entry)   -> True while the entry's llama-server serves somebody else, False idle, None cannot tell (does not
+                     block).  Asked twice, 10 s apart, before a remote item starts, for entries with "server": "llama".
+                     A busy lane is waited for as long as it takes: it never counts toward precheck_wait_s.
+  threads            the checks before a start run on their own thread, so a slow one never delays watching other runs.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
                      `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM
                      - only 2 GB by default when every --models is a remote endpoint;
@@ -40,17 +57,21 @@ RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions
 
 Operations (thread-safe; each returns the queue state dict or raises ValueError; add/duplicate also set state["added"]):
   state() / list(), add(req, front=False), edit(id, req), remove(id), move(id, to), duplicate(id, front=False,
-  added_by="user"), clear_finished(), pause(), resume(), cancel_running(by=None), set_settings(req), reset().
+  added_by="user"), clear_finished(), pause(), resume(), cancel_running(by=None, item_id=None), set_settings(req), reset().
   req fields for add: args (required), note, time_limit_min, min_free_ram_gb, added_by; edit: the same without added_by.
   move `to`: "top", "bottom", "up", "down" or an index among the waiting items.  edit/remove/move: waiting items only.
   duplicate copies args without --allow-remote (a hosted endpoint's consent is for one launch), so validate refuses a copy
   of a hosted run (validate raises ConsentRequired for it; only then does duplicate add its relaunch hint).  edit refuses
   new args that keep --allow-remote with a --models value other than the item's own (the consent was for those models).
   cancel_running() during the wait before a load-failure retry records that item cancelled.  cancel_running(by) also
+  (no item_id: the only running item; refused when several run)
   stores by (cut to 200 chars) as the item's cancelled_by and ends its text with ": <by>"; by=None leaves both as before.
-  extend_running(id, add_min, reason, ext_id) adds minutes to the running item's time limit (capped at 1440) and records
-  {id: ext_id, min, reason, t} in its limit_extensions; the same ext_id twice extends once.  running_item() -> a copy
-  of the item the runner holds now (adopted included), or None.
+  extend_running(id, add_min, reason, ext_id) adds minutes to a running item's time limit (capped at 1440) and records
+  {id: ext_id, min, reason, t} in its limit_extensions; the same ext_id twice extends once.  running_items() ->
+  copies of the items the runner holds now (adopted included); running_item() -> the first, or None.
+  state()["running"] lists them: {id, pid, proc_created, call_id, lanes (null = runs alone), scan, adopted, stopping,
+  started_t, time_limit_min}; state()["current"] and ["adopted"] are those of the first.  ["waits"] lists the items held by
+  a precondition, ["waiting_on"] is the first of them.
 Runner: start() / stop() run tick() on a background thread every tick_s; tick() does one non-blocking step.
   close() stops the runner and releases the lock file; the object is then broken and writes nothing more.
   holds_slot() is true while an item of the queue is starting or running (adopted ones included).
@@ -65,15 +86,18 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 
 STATES = ("waiting", "starting", "running", "ok", "failed", "timed_out", "cancelled", "skipped", "interrupted")
 FINISHED = frozenset(STATES[3:])
 ACTIVE = frozenset(("starting", "running"))
 SETTINGS_DEFAULT = {"paused": True, "min_free_ram_gb": 13, "settle_s": 45, "precheck_wait_s": 300,
-                    "load_retry_wait_s": 90, "default_time_limit_min": 90, "keep_finished": 200}
+                    "load_retry_wait_s": 90, "default_time_limit_min": 90, "keep_finished": 200, "max_parallel": 4}
 SETTINGS_RANGE = {"min_free_ram_gb": (0, 1024), "settle_s": (0, 3600), "precheck_wait_s": (0, 86400),
-                  "load_retry_wait_s": (0, 3600), "default_time_limit_min": (1, 1440), "keep_finished": (0, 100000)}
+                  "load_retry_wait_s": (0, 3600), "default_time_limit_min": (1, 1440), "keep_finished": (0, 100000),
+                  "max_parallel": (1, 16)}
 ADD_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb", "added_by"))
 EDIT_FIELDS = frozenset(("args", "note", "time_limit_min", "min_free_ram_gb"))
 ITEM_KEYS = ("id", "added_by", "added_t", "args", "note", "time_limit_min", "min_free_ram_gb", "state", "reason", "error",
@@ -376,13 +400,114 @@ def real_preconditions(item):
     return reasons
 
 
+# ---------------------------------------------------------------- lanes
+EXCLUSIVE = "*"              # the resource of an item that runs alone
+SCAN_PORTS = "scan ports"    # the resource of an item with a scan-type module: one at a time (its ports are fixed)
+LANE_GAP_S = 10              # seconds between the two reads that must both find a lane idle
+LANE_READ_S = 2              # time box of one read
+
+
+def lane_of(endpoint):
+    """The host:port of an endpoint URL (localhost is 127.0.0.1); ValueError when it has no host."""
+    u = urllib.parse.urlsplit(endpoint)
+    host = (u.hostname or "").rstrip(".")
+    if not host:
+        raise ValueError("the endpoint has no host")
+    return f"{'127.0.0.1' if host == 'localhost' else host}:{u.port or (443 if u.scheme == 'https' else 80)}"
+
+
+def _named_entries(args, models):
+    """The models.json entries of every --models name, or None when a name is missing, unknown or there is none."""
+    names = [n for v in _models_of(args) for n in (v.split(",") if isinstance(v, str) else [None])]
+    ents = [models.get(n) if isinstance(models, dict) else None for n in names]
+    return ents if ents and all(isinstance(e, dict) for e in ents) else None
+
+
+def lanes_of(args, models):
+    """The lanes an item uses, or None = it runs alone: a local or unknown model, no --models, or an unusable endpoint."""
+    try:
+        ents = _named_entries(args, models)
+        return frozenset(lane_of(e["endpoint"]) for e in ents) if ents and all(e.get("endpoint") for e in ents) else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _llama_lanes(args, models):
+    """{lane: [entries]} of the item's llama-server endpoints: the lanes whose load can be read."""
+    out = {}
+    for e in _named_entries(args, models) or []:
+        if e.get("server") == "llama" and e not in out.setdefault(lane_of(e["endpoint"]), []):
+            out[lane_of(e["endpoint"])].append(e)
+    return {k: v for k, v in out.items() if v}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                           # the key goes to the entry's own endpoint only (nor to a proxy, see lane_busy)
+
+
+def lane_busy(entry):
+    """True when the entry's llama-server has a request running or waiting, False when it has none, None = cannot tell
+    (which blocks nothing).  One GET <endpoint without /v1>/metrics with the entry's key, which is read here and kept nowhere."""
+    try:
+        base = entry["endpoint"].rstrip("/")
+        req = urllib.request.Request((base[:-3] if base.endswith("/v1") else base).rstrip("/") + "/metrics")
+        key = os.environ.get(entry.get("api_key_env") or "") or ""
+        if key:
+            req.add_unredirected_header("Authorization", "Bearer " + key)
+        end, text = time.monotonic() + LANE_READ_S, b""
+        with urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=LANE_READ_S) as r:
+            while time.monotonic() < end and len(text) < 2 ** 20:
+                part = r.read1(65536)
+                if not part:
+                    break
+                text += part
+            else:
+                return None
+        n = [re.findall(rb"^llamacpp:" + k + rb"(?:\{[^}\n]*\})?[ \t]+([0-9.eE+-]+)", text, re.M)
+             for k in (b"requests_processing", b"requests_deferred")]
+        return any(float(v) > 0 for vs in n for v in vs) if all(n) else None
+    except Exception:
+        return None
+
+
+class _Job:
+    """One check, on its own thread (threads=False: at once, on the caller's)."""
+    def __init__(self, fn, threads):
+        self.done, self.value, self.error = threading.Event(), None, None
+        if threads:
+            threading.Thread(target=self._go, args=(fn,), name="runqueue-check", daemon=True).start()
+        else:
+            self._go(fn)
+
+    def _go(self, fn):
+        try:
+            self.value = fn()
+        except Exception as e:
+            self.error = str(e) or type(e).__name__
+        finally:
+            self.done.set()
+
+
+class _Run:
+    """What the runner keeps of one running item."""
+    def __init__(self, iid, res, adopted=False):
+        self.id, self.res, self.adopted = iid, res, adopted        # res: the resources it holds; None = it runs alone
+        self.handle, self.deadline = None, None
+        self.cancel = self.timed_out = self.killed = False
+
+
 # ---------------------------------------------------------------- the queue
 class RunQueue:
     def __init__(self, path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None,
                  poll=None, outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None,
-                 kill_pid=None, tick_s=1.0, mono=time.monotonic):
+                 kill_pid=None, tick_s=1.0, mono=time.monotonic, models=None, scan=None, lane_busy=None, threads=True):
         self.path = os.path.abspath(path)
         self._mono = mono
+        self._models = models or (lambda: _load_models())
+        self._scan = scan or (lambda args: True)
+        self._lane_busy = lane_busy or globals()["lane_busy"]
+        self._threads = threads
         self._spawn = spawn
         self._validate = validate or (lambda args: None)
         self._busy = busy or (lambda: False)
@@ -405,10 +530,11 @@ class RunQueue:
         self.paused_reason = None
         self._dirty = False
         self._lockf = None
-        self._clear_run()
-        self._not_before = 0.0
-        self._retry_id = None
-        self._wait = None
+        self._runs = {}              # item id -> _Run, in start order
+        self._nb = {}                # resource -> mono time before which nothing that needs it starts
+        self._retry = set()          # ids waiting for their one retry after a load failure
+        self._waits = {}             # item id -> {id, since, reasons, next}: held by an unmet precondition
+        self._checks = {}            # item id -> the precondition check in progress (see _try)
         why = self._take_lock()
         if why:
             self.broken = why
@@ -454,10 +580,6 @@ class RunQueue:
             pass
         f.close()
 
-    def _clear_run(self):
-        self._cur, self._handle, self._adopted, self._deadline = None, None, False, None
-        self._cancel = self._timed_out = self._killed = False
-
     # -------------------------------------------------- store
     def _fresh(self):
         return {"version": VERSION, "settings": dict(SETTINGS_DEFAULT), "items": []}
@@ -480,19 +602,21 @@ class RunQueue:
             self.broken = f"the queue file is corrupt or of the wrong shape: {e}"
             self._keep_aside(raw)
             return self._fresh()
-        changed, now = False, self._clock()
+        changed, now, models = False, self._clock(), None
         for it in data["items"]:
             if it["state"] not in ACTIVE:
                 continue
             changed = True
             data["settings"]["paused"] = True
-            if self._cur is None and it["state"] == "running" and self._alive(it.get("pid"), it.get("proc_created")):
-                self._cur, self._adopted = it["id"], True
+            if it["state"] == "running" and self._alive(it.get("pid"), it.get("proc_created")):
+                models = self._models() if models is None else models
+                res = lanes_of(it["args"], models)
+                run = self._runs[it["id"]] = _Run(it["id"], res if res is None else res | self._scan_res(it["args"]), adopted=True)
                 it["reason"] = "adopted after a restart: waiting for its process to end"
                 left = it["time_limit_min"] * 60          # no monotonic history: take the limit from started_t once
                 if it.get("started_t") is not None:
                     left = it["started_t"] + left - now
-                self._deadline = self._mono() + left
+                run.deadline = self._mono() + left
             else:
                 it.update(state="interrupted", ended_t=now, reason=f"the queue restarted while this item was {it['state']}")
         if changed:
@@ -560,17 +684,25 @@ class RunQueue:
     # -------------------------------------------------- operations
     def state(self):
         with self._lock:
-            d = self._data
+            d, runs = self._data, []
+            for r in self._runs.values():
+                it = _find(d, r.id) or {}
+                runs.append(dict({k: it.get(k) for k in ("pid", "proc_created", "call_id", "started_t", "time_limit_min")}, id=r.id,
+                                 adopted=r.adopted, lanes=None if r.res is None else sorted(r.res - {SCAN_PORTS}),
+                                 scan=r.res is None or SCAN_PORTS in r.res, stopping=bool(r.cancel or r.timed_out or r.killed)))
+            waits = [{k: copy.deepcopy(v) for k, v in self._waits[it["id"]].items() if k != "busy"}
+                     for it in d["items"] if it["id"] in self._waits]
             return {"path": self.path, "broken": self.broken, "paused": bool(d["settings"]["paused"] or self.broken),
-                    "settings": dict(d["settings"]), "items": copy.deepcopy(d["items"]), "current": self._cur,
-                    "adopted": self._adopted, "holds_slot": self._cur is not None, "waiting_on": copy.deepcopy(self._wait),
-                    "not_before": self._not_before, "last_error": self.last_error, "paused_reason": self.paused_reason,
-                    "runner_alive": bool(self._thread and self._thread.is_alive())}
+                    "settings": dict(d["settings"]), "items": copy.deepcopy(d["items"]), "running": runs,
+                    "current": runs[0]["id"] if runs else None, "adopted": bool(runs and runs[0]["adopted"]),
+                    "holds_slot": bool(runs), "waits": waits, "waiting_on": waits[0] if waits else None,
+                    "not_before": max(self._nb.values(), default=0.0), "last_error": self.last_error,
+                    "paused_reason": self.paused_reason, "runner_alive": bool(self._thread and self._thread.is_alive())}
 
     list = state
 
     def holds_slot(self):
-        return self._cur is not None
+        return bool(self._runs)
 
     def _edit(self, fn):
         with self._lock:
@@ -701,7 +833,7 @@ class RunQueue:
         with self._lock:
             if self.broken:
                 return self.state()
-            self._wait = None
+            self._waits, self._checks = {}, {}
             st = self._edit(lambda d: d["settings"].update(paused=True))
             self.paused_reason = st["paused_reason"] = None
             return st
@@ -727,41 +859,51 @@ class RunQueue:
                 raise ValueError(f"{self.broken or 'the queue lock file is not held'}; the queue file is left alone")
             if os.path.isdir(self.path):
                 raise ValueError(f"the queue path {self.path} is a folder, not a file; move it away first")
-            if self._cur is not None:
+            if self._runs:
                 raise ValueError("an item of the queue is running; cancel it first")
             d = self._fresh()
             self._save(d)
-            self._data, self.broken, self._wait, self._retry_id, self._not_before = d, None, None, None, 0.0
+            self._data, self.broken, self._waits, self._checks, self._retry, self._nb = d, None, {}, {}, set(), {}
             self.paused_reason, self._dirty = None, False
             return self.state()
 
-    def cancel_running(self, by=None):
+    def cancel_running(self, by=None, item_id=None):
+        """Cancel the running item `item_id` (or one waiting for its load-failure retry).  Without an id: the only running
+        item; refused when several run."""
         by = None if by is None else str(by)[:BY_MAX]
         with self._lock:
-            if self._cur is None:
-                rid = self._retry_id
-                w = _find(self._data, rid) if rid is not None else None
-                if w is None or w["state"] != "waiting":
+            if item_id is None:
+                ids = list(self._runs) or [i for i in self._retry if (_find(self._data, i) or {}).get("state") == "waiting"]
+                if not ids:
                     raise ValueError("no queue item is running")
+                if len(ids) > 1:
+                    raise ValueError(f"{len(ids)} queue items are {'running' if self._runs else 'waiting to retry'} ({', '.join(ids)}); "
+                                     "give the id of the one to cancel")
+                item_id = ids[0]
+            run = self._runs.get(item_id)
+            if run is None:
+                w = _find(self._data, item_id) if item_id in self._retry else None
+                if w is None or w["state"] != "waiting":
+                    raise ValueError(f"item {item_id} is not running")
                 d = copy.deepcopy(self._data)        # waiting to retry after a load failure: cancel it there
-                _find(d, rid).update(state="cancelled", reason="cancelled by request while waiting to retry"
-                                     + (f": {by}" if by is not None else ""), ended_t=self._clock())
+                _find(d, item_id).update(state="cancelled", reason="cancelled by request while waiting to retry"
+                                         + (f": {by}" if by is not None else ""), ended_t=self._clock())
                 if by is not None:
-                    _find(d, rid)["cancelled_by"] = by
+                    _find(d, item_id)["cancelled_by"] = by
                 self._commit(d)
-                self._retry_id = None
+                self._retry.discard(item_id)
                 return self.state()
-            self._cancel = True
+            run.cancel = True
             if by is not None:
                 d = copy.deepcopy(self._data)
-                _find(d, self._cur)["cancelled_by"] = by
+                _find(d, item_id)["cancelled_by"] = by
                 try:
                     self._commit(d)
                 except OSError as e:                  # keep it in memory; tick() retries the save
                     self._data, self._dirty = d, True
                     self.last_error = f"could not save the cancel request (will retry): {e}"
-            h, adopted = self._handle, self._adopted
-            it = copy.deepcopy(_find(self._data, self._cur)) or {}
+            h, adopted = run.handle, run.adopted
+            it = copy.deepcopy(_find(self._data, item_id)) or {}
         if adopted:
             if self._alive(it.get("pid"), it.get("proc_created")):     # re-verify pid + creation time right before
                 self._kill_pid(it["pid"])
@@ -770,14 +912,17 @@ class RunQueue:
         # still starting (no handle yet): the runner kills it as soon as spawn returns
         return self.state()
 
-    def running_item(self):
-        """A copy of the item the runner holds now (adopted included), or None."""
+    def running_items(self):
+        """Copies of the items the runner holds now (adopted ones included), the longest running first."""
         with self._lock:
-            it = _find(self._data, self._cur) if self._cur is not None else None
-            return copy.deepcopy(it) if it is not None else None
+            return [copy.deepcopy(it) for it in (_find(self._data, i) for i in self._runs) if it is not None]
+
+    def running_item(self):
+        """The first of running_items(), or None."""
+        return next(iter(self.running_items()), None)
 
     def extend_running(self, item_id, add_min, reason, ext_id):
-        """Add add_min minutes to the time limit of the item running now: the in-memory deadline moves by the minutes
+        """Add add_min minutes to the time limit of a running item: the in-memory deadline moves by the minutes
         actually added and the new time_limit_min is saved, so adoption after a restart agrees.  The total is capped at
         1440 (then fewer minutes are added and the result says capped).  {id: ext_id, min, reason, t} goes into the
         item's limit_extensions; a second call with the same ext_id changes nothing (result "already": true).
@@ -791,9 +936,10 @@ class RunQueue:
         with self._lock:
             if self.broken:
                 raise ValueError(f"{self.broken}; reset the queue to start fresh")
-            if self._cur is None or item_id != self._cur:
-                raise ValueError(f"item {item_id} is not the item running now")
-            if self._killed or self._cancel or self._timed_out:
+            run = self._runs.get(item_id)
+            if run is None:
+                raise ValueError(f"item {item_id} is not running now")
+            if run.killed or run.cancel or run.timed_out:
                 raise ValueError(f"item {item_id} is being stopped; its time limit is not extended")
             cur = _find(self._data, item_id)
             if cur is None or cur["state"] != "running":
@@ -812,8 +958,8 @@ class RunQueue:
             x["limit_extensions"] = exts + [{"id": ext_id, "min": new - old, "t": self._clock(),
                                              "reason": reason + (f" (capped at 1440 min; {new - old} of {add_min} min added)" if capped else "")}]
             self._commit(d)
-            if self._deadline is not None:
-                self._deadline += (new - old) * 60
+            if run.deadline is not None:
+                run.deadline += (new - old) * 60
             return {"id": item_id, "added_min": new - old, "time_limit_min": new, "capped": capped, "already": False}
 
     # -------------------------------------------------- runner
@@ -853,9 +999,13 @@ class RunQueue:
                         self._commit(self._data)
                     except OSError as e:
                         self.last_error = f"could not save the queue (will retry): {e}"
-            if self._cur is not None:
-                self._watch()
-            else:
+            n = len(self._runs)
+            for run in list(self._runs.values()):
+                try:
+                    self._watch(run)
+                except Exception as e:                    # one run's fault never stops the watching of the others
+                    self.last_error = f"{type(e).__name__}: {e}"
+            if len(self._runs) == n:                      # an item that just ended: starts wait for the next tick
                 self._maybe_start()
         except Exception as e:
             self.last_error = f"{type(e).__name__}: {e}"
@@ -885,16 +1035,14 @@ class RunQueue:
         except Exception as e:
             return "failed", f"outcome check raised: {e}", False
 
-    def _gate(self, now):
-        if self.broken:
-            return "broken"
-        if self._data["settings"]["paused"]:
-            return "paused"
-        if self._cur is not None:
-            return "running"
-        if now < self._not_before:
-            return "settle"
-        return None
+    def _gate(self, res, now, one):
+        """Why an item needing the resources `res` (None = exclusive) cannot start now: "running", "settle" or None."""
+        if self._runs:
+            if one or res is None or any(r.res is None or r.res & res for r in self._runs.values()):
+                return "running"
+        nb = self._nb
+        keys = list(nb) if one or res is None else [k for k in nb if k in res or k == EXCLUSIVE]
+        return "settle" if any(now < nb[k] for k in keys) else None
 
     def _finish_skip(self, iid, msg):
         with self._lock:
@@ -903,12 +1051,11 @@ class RunQueue:
             if it is not None and it["state"] == "waiting":
                 it.update(state="skipped", reason=msg, ended_t=self._clock())
                 self._commit(d)
-            if self._retry_id == iid:
-                self._retry_id = None
+            self._retry.discard(iid)
 
     def _self_pause(self, msg):
         with self._lock:
-            self._wait, self.paused_reason = None, msg
+            self._waits, self._checks, self.paused_reason = {}, {}, msg
             d = copy.deepcopy(self._data)
             d["settings"]["paused"] = True
             try:
@@ -916,77 +1063,154 @@ class RunQueue:
             except OSError as e:
                 self._data, self._dirty, self.last_error = d, True, f"could not save the pause: {e}"
 
+    def _hold(self):
+        """Forget every precondition wait and check: nothing may start now."""
+        with self._lock:
+            self._waits, self._checks = {}, {}
+
     def _maybe_start(self):
+        """Start every waiting item that can start now, in queue order (a load-failure retry first).  An item whose lane is
+        busy is passed over.  An item held by an unmet precondition keeps its place before later items of its own lane (of
+        the busy lane, when one is), not before the others; a local item waits for an earlier one whose first check is
+        still going on.  With max_parallel 1 only the head of the queue is looked at."""
         now = self._mono()
         with self._lock:
-            why = self._gate(now)
+            s = dict(self._data["settings"])
+            if self.broken or s["paused"]:
+                self._waits, self._checks = {}, {}
+                return
+            items = [copy.deepcopy(x) for x in self._data["items"] if x["state"] == "waiting"]
+            self._retry &= {x["id"] for x in items}
+            items.sort(key=lambda x: x["id"] not in self._retry)       # stable
+        one = s["max_parallel"] == 1
+        if not items or len(self._runs) >= s["max_parallel"] or self._busy():
+            return self._hold()
+        models, keep, held, checking = self._models(), set(), set(), False
+        for it in items[:1] if one else items:
+            if len(self._runs) >= s["max_parallel"]:
+                break
+            lanes = lanes_of(it["args"], models)
+            why = self._gate(lanes, now, one)       # the lanes first: cheap, and enough for most items
+            res = lanes
+            if why is None and lanes is not None:
+                res = lanes | self._scan_res(it["args"])
+                why = self._gate(res, now, one)
+            if why == "settle":
+                keep.add(it["id"])
             if why:
-                if why != "settle":
-                    self._wait = None
+                continue
+            key = frozenset((EXCLUSIVE,)) if res is None else res
+            if key & held or res is None and checking:
+                continue
+            keep.add(it["id"])
+            r = self._try(it, res, s, now, models)
+            if r == "stop":
                 return
-            it = None
-            if self._retry_id is not None:
-                it = _find(self._data, self._retry_id)
-                if it is None or it["state"] != "waiting":
-                    it, self._retry_id = None, None
-            if it is None:
-                it = next((x for x in self._data["items"] if x["state"] == "waiting"), None)
-            if it is None:
-                self._wait = None
-                return
-            it, s = copy.deepcopy(it), dict(self._data["settings"])
-        if self._busy():
-            with self._lock:
-                self._wait = None
-            return
+            if r == "checking" and res is None:     # an exclusive item's turn: nothing may overtake it while it is being checked
+                keep.update(x["id"] for x in items)
+                break
+            w = self._waits.get(it["id"])
+            if r != "gone":                         # the scan turn is held only by an item about to start
+                held |= key if w is None else set(w["busy"]) or key - {SCAN_PORTS}
+            checking |= r == "checking" and w is None
+        with self._lock:
+            for t in (self._waits, self._checks):
+                for k in [k for k in t if k not in keep]:
+                    del t[k]
+
+    def _scan_res(self, args):
+        """The extra resource of an item with a scan-type module; one that cannot be told counts as having one."""
         try:
-            _check_args_shape(it["args"])
-            self._validate(list(it["args"]))
-        except Exception as e:
-            self._finish_skip(it["id"], f"arguments no longer valid: {e}")
-            return
-        probe = dict(it, min_free_ram_gb=_ram_need(it, s["min_free_ram_gb"], _load_models()))
-        try:
-            reasons = [str(r) for r in (self._pre(probe) or [])]
-        except Exception as e:                    # a check error, not an unmet condition: pause, skip nothing
-            self._self_pause(f"paused: the precondition check failed: {e}")
-            return
+            scan = self._scan(list(args))
+        except Exception:
+            scan = True
+        return frozenset((SCAN_PORTS,)) if scan else frozenset()
+
+    def _try(self, it, res, s, now, models):
+        """One step of a startable item's checks; starts it when all passed.  Returns "stop" (start nothing more on this
+        tick), "gone" (started or skipped), "checking" or "unmet"."""
+        iid = it["id"]
+        w = self._waits.get(iid)
+        if w is not None and now < w["next"]:
+            return "unmet"
+        c = self._checks.get(iid)
+        if c is None or c["args"] != it["args"] or c["res"] != res:
+            try:
+                _check_args_shape(it["args"])
+                self._validate(list(it["args"]))
+            except Exception as e:
+                self._finish_skip(iid, f"arguments no longer valid: {e}")
+                return "gone"
+            c = {"args": it["args"], "res": res, "job": None, "due": now,
+                 "lanes": _llama_lanes(it["args"], models) if res is not None else {}}
+            c["phase"] = 1 if c["lanes"] else 2
+            self._checks[iid] = c
+        if c["job"] is None:
+            if now < c["due"]:
+                return "checking"
+            probe = dict(it, min_free_ram_gb=_ram_need(it, s["min_free_ram_gb"], models))
+            c["job"] = _Job(lambda: self._check(c["lanes"], probe if c["phase"] == 2 else None), self._threads)
+        if not c["job"].done.is_set():
+            return "checking"
+        job, c["job"] = c["job"], None
+        if job.error is not None:                 # a check error, not an unmet condition: pause, skip nothing
+            self._self_pause(f"paused: the precondition check failed: {job.error}")
+            return "stop"
+        busy, reasons = job.value
         if reasons:
+            self._checks.pop(iid, None)
             with self._lock:
-                w = self._wait if self._wait and self._wait["id"] == it["id"] else {"id": it["id"], "since": now}
-                w["reasons"] = reasons
-                self._wait = w
-                if now - w["since"] >= s["precheck_wait_s"]:
-                    self._wait = None
-                    self._finish_skip(it["id"], f"not started: preconditions still unmet after {s['precheck_wait_s']} s: "
-                                      + "; ".join(reasons))
-                else:
-                    self._not_before = now + PRECHECK_RETRY_S
-            return
+                w = self._waits.setdefault(iid, {"id": iid, "since": now})
+                if busy or w.get("busy"):         # time spent waiting for a busy lane never counts toward the skip
+                    w["since"] = now
+                w.update(reasons=reasons, next=now + PRECHECK_RETRY_S, busy=busy)
+            if not busy and now - w["since"] >= s["precheck_wait_s"]:
+                with self._lock:
+                    self._waits.pop(iid, None)
+                self._finish_skip(iid, f"not started: preconditions still unmet after {s['precheck_wait_s']} s: "
+                                  + "; ".join(reasons))
+                return "gone"
+            return "unmet"
+        if c["phase"] == 1:
+            c.update(phase=2, due=now + LANE_GAP_S)
+            return "checking"
+        self._checks.pop(iid, None)
+        return self._start_item(it, res)
+
+    def _check(self, lanes, probe):
+        """(lanes in use by somebody else, the reasons not to start), run on a check thread.  The injected preconditions are
+        asked only when no lane is in use and probe is not None."""
+        busy = [k for k, ents in lanes.items() if any(self._lane_busy(e) for e in ents)]
+        if busy:
+            return busy, [f"lane {k} is busy with another client" for k in busy]
+        return busy, [str(r) for r in (self._pre(probe) or [])] if probe is not None else []
+
+    def _start_item(self, it, res):
         with self.slot_lock:
             if self._busy():
-                return
+                return "stop"
             with self._lock:
-                self._wait = None
-                cur = _find(self._data, it["id"])
-                if self._gate(self._mono()) or cur is None or cur["state"] != "waiting" or cur["args"] != it["args"]:
-                    return
+                s, cur = self._data["settings"], _find(self._data, it["id"])
+                if self.broken or s["paused"]:
+                    return "stop"
+                if (cur is None or cur["state"] != "waiting" or cur["args"] != it["args"] or len(self._runs) >= s["max_parallel"]
+                        or self._gate(res, self._mono(), s["max_parallel"] == 1)):
+                    return "checking"
+                self._waits.pop(it["id"], None)
                 d = copy.deepcopy(self._data)
                 x = _find(d, it["id"])
                 x.update(state="starting", attempts=(x.get("attempts") or 0) + 1, started_t=self._clock(), ended_t=None, pid=None,
                          proc_created=None, argv=None, call_id=None, reason=None)
                 self._commit(d)                       # saved as starting before spawn: a crash cannot start it twice
-                self._clear_run()
-                self._cur = x["id"]
-                if self._retry_id == x["id"]:
-                    self._retry_id = None
+                run = self._runs[x["id"]] = _Run(x["id"], res)
+                self._retry.discard(x["id"])
                 item = copy.deepcopy(x)
             m0 = self._mono()                         # the time limit counts from the spawn
             try:
                 h = self._spawn(item)
             except Exception as e:
-                self._end(("failed", f"could not start: {e}", False), retry=False)
-                return
+                self._end(run, ("failed", f"could not start: {e}", False), retry=False)
+                return "gone"
         pid = getattr(h, "pid", None)
         created = getattr(h, "proc_created", None)
         if created is None and isinstance(pid, int):
@@ -1001,72 +1225,73 @@ class RunQueue:
             if x is not None:
                 x.update(state="running", pid=pid, proc_created=created, call_id=getattr(h, "call_id", None),
                          argv=[str(a) for a in argv] if isinstance(argv, (list, tuple)) else argv)
-            self._handle, self._deadline = h, m0 + item["time_limit_min"] * 60
-            cancel = self._cancel
+            run.handle, run.deadline = h, m0 + item["time_limit_min"] * 60
+            cancel = run.cancel
             try:
                 self._commit(d)
             except OSError as e:
                 self._data, self.last_error = d, f"could not save the running item: {e}"
         if cancel:
             self._kill(h)
+        return "gone"
 
-    def _watch(self):
+    def _watch(self, run):
+        """One look at one running item: its time limit, then whether it ended."""
         now = self._mono()
         with self._lock:
-            it = copy.deepcopy(_find(self._data, self._cur))
-        if it is None:
-            with self._lock:
-                self._clear_run()
-            return
-        if self._adopted:
+            it = copy.deepcopy(_find(self._data, run.id))
+            if it is None:
+                self._runs.pop(run.id, None)
+                return
+        if run.adopted:
             alive = self._alive(it.get("pid"), it.get("proc_created"))
-            if alive and not self._killed and self._deadline is not None and now >= self._deadline:
-                self._timed_out = True
+            if alive and not run.killed and run.deadline is not None and now >= run.deadline:
+                run.timed_out = True
                 self._kill_pid(it["pid"])             # verified alive just above; a raise is retried next tick
-                self._killed = True
+                run.killed = True
                 alive = self._alive(it.get("pid"), it.get("proc_created"))
             if alive:
                 return
-            if self._cancel:
-                return self._end(("cancelled", "cancelled by request (adopted process)", False))
-            if self._timed_out:
-                return self._end(("timed_out", f"time limit of {it['time_limit_min']} min reached; killed (adopted process)",
-                                  False))
+            if run.cancel:
+                return self._end(run, ("cancelled", "cancelled by request (adopted process)", False))
+            if run.timed_out:
+                return self._end(run, ("timed_out", f"time limit of {it['time_limit_min']} min reached; killed (adopted process)",
+                                       False))
             r = self._safe_outcome(it, None)
             if r is None or r[2] or r[0] == "failed" and r[1] and r[1].startswith("outcome check raised"):
                 r = ("interrupted", "its process ended while the queue was restarting; outcome unknown", False)
-            return self._end(r)
-        h = self._handle
+            return self._end(run, r)
+        h = run.handle
         if h is None:
             return
-        if not self._killed and self._deadline is not None and now >= self._deadline:   # before polling
-            self._timed_out = True
-            self._kill(h)                             # a raise leaves _killed False: retried next tick
-            self._killed = True
+        if not run.killed and run.deadline is not None and now >= run.deadline:   # before polling
+            run.timed_out = True
+            self._kill(h)                             # a raise leaves killed False: retried next tick
+            run.killed = True
         try:
             rc = self._poll(h)
         except Exception as e:                        # cannot tell: treat it as still running
             self.last_error, rc = f"poll raised: {e}", None
         if rc is None:
             return
-        if self._cancel:
-            return self._end(("cancelled", "cancelled by request", False))
-        if self._timed_out:
-            return self._end(("timed_out", f"time limit of {it['time_limit_min']} min reached; killed", False))
+        if run.cancel:
+            return self._end(run, ("cancelled", "cancelled by request", False))
+        if run.timed_out:
+            return self._end(run, ("timed_out", f"time limit of {it['time_limit_min']} min reached; killed", False))
         r = self._safe_outcome(it, h) or ("failed", f"exit code {rc}", False)
         if r[2] and it.get("attempts") == 1:
-            return self._end(r, retry=True)
+            return self._end(run, r, retry=True)
         if r[2]:
             r = ("failed", r[1], False)
-        self._end(r)
+        self._end(run, r)
 
-    def _end(self, r, retry=False):
+    def _end(self, run, r, retry=False):
         state, err, _ = r
         now, mnow = self._clock(), self._mono()
         with self._lock:
             s = self._data["settings"]
             d = copy.deepcopy(self._data)
-            it = _find(d, self._cur)
+            it = _find(d, run.id)
             if it is not None:
                 if retry:
                     d["items"].remove(it)
@@ -1079,15 +1304,15 @@ class RunQueue:
                     it.update(state=state, error=err, ended_t=now)
             try:
                 self._commit(d)
-            except OSError as e:                      # free the slot in memory anyway; tick() retries the save
+            except OSError as e:                      # free the lane in memory anyway; tick() retries the save
                 self._data, self._dirty = d, True
                 self.last_error = f"could not save the ended item (will retry): {e}"
-            iid = self._cur
-            self._clear_run()
+            self._runs.pop(run.id, None)
             if retry:
-                self._retry_id, self._not_before = iid, mnow + s["load_retry_wait_s"]
-            else:
-                self._not_before = mnow + s["settle_s"]
+                self._retry.add(run.id)
+            until = mnow + (s["load_retry_wait_s"] if retry else s["settle_s"])
+            for k in (EXCLUSIVE,) if run.res is None else run.res:      # the settle gap (or the retry wait) of what it used
+                self._nb[k] = until
 
 
 # ---------------------------------------------------------------- self-test
@@ -1128,6 +1353,7 @@ def selftest():
             s.spawned, s.kills, s.pid_kills, s.bad, s.seen_ram, s.reasons = [], [], [], [], [], []
             s.busy_v = s.reject = False
             s.result = lambda item, h: ("ok", None, False)
+            s.mp = kw.pop("max_parallel", 1)          # the older checks are about one item at a time
             s.kw = kw
             envs.append(s)
             s.open()
@@ -1135,8 +1361,9 @@ def selftest():
         def open(s):
             s.q = RunQueue(s.path, s.spawn, **dict(dict(
                 busy=lambda: s.busy_v, preconditions=s.pre, kill=s.kill, outcome=lambda i, h: s.result(i, h),
-                validate=s.val, clock=lambda: s.t[0], mono=lambda: s.t[0], sleep=lambda x: None, kill_pid=s.kpid),
+                validate=s.val, clock=lambda: s.t[0], mono=lambda: s.t[0], sleep=lambda x: None, kill_pid=s.kpid, threads=False),
                 **s.kw))
+            s.q._data["settings"]["max_parallel"] = s.mp
 
         def val(s, args):
             if s.reject or "--bad" in args:
@@ -1152,7 +1379,7 @@ def selftest():
             st = s.q.state()
             if st["paused"] or st["broken"] or s.busy_v:
                 s.bad.append("spawn while paused, broken or busy")
-            if any(h.rc is None for h in s.spawned):
+            if s.mp == 1 and any(h.rc is None for h in s.spawned):
                 s.bad.append("two items at once")
             with open(s.path, encoding="utf-8") as f:
                 if {i["id"]: i["state"] for i in json.load(f)["items"]}.get(item["id"]) != "starting":
@@ -1162,7 +1389,7 @@ def selftest():
             return h
 
         def kill(s, h):
-            if h is not s.q._handle or h not in s.spawned:
+            if not any(h is r.handle for r in s.q._runs.values()) or h not in s.spawned:
                 s.bad.append("kill called with a handle that is not the runner's own running child")
             s.kills.append(h)
             if h.rc is None:
@@ -1199,7 +1426,7 @@ def selftest():
         # 1. missing file, request checks, reload
         e = Env("basic")
         st = e.q.state()
-        chk(st["paused"] and not st["broken"] and st["items"] == [] and st["settings"] == SETTINGS_DEFAULT,
+        chk(st["paused"] and not st["broken"] and st["items"] == [] and st["settings"] == dict(SETTINGS_DEFAULT, max_parallel=1),
             "a missing file is an empty, paused queue with the default settings")
         a = e.add("m1", note="first")
         b = e.add("m2", added_by="agent", time_limit_min=5, min_free_ram_gb=20)
@@ -1956,16 +2183,16 @@ def selftest():
             k = ex.add("m2", time_limit_min=10)
             ex.adv(0)
             chk(ex.q.running_item()["id"] == j and ex.st(j)["limit_extensions"] == [], "extend: a new item has no extensions")
-            dl = ex.q._deadline
+            dl = ex.q._runs[j].deadline
             r = ex.q.extend_running(j, 30, "retry hard", "c1")
             chk(r == {"id": j, "added_min": 30, "time_limit_min": 40, "capped": False, "already": False}
-                and ex.q._deadline == dl + 30 * 60, f"extend: the deadline moves by exactly the minutes {r}")
+                and ex.q._runs[j].deadline == dl + 30 * 60, f"extend: the deadline moves by exactly the minutes {r}")
             with open(ex.path, encoding="utf-8") as f:
                 stored = _find(json.load(f), j)
             chk(stored["time_limit_min"] == 40 and [(x["id"], x["min"], x["reason"]) for x in stored["limit_extensions"]] == [("c1", 30, "retry hard")],
                 f"extend: the stored limit and limit_extensions are saved {stored.get('limit_extensions')}")
             r = ex.q.extend_running(j, 30, "retry hard", "c1")
-            chk(r["already"] and r["added_min"] == 0 and ex.q._deadline == dl + 30 * 60 and ex.st(j)["time_limit_min"] == 40
+            chk(r["already"] and r["added_min"] == 0 and ex.q._runs[j].deadline == dl + 30 * 60 and ex.st(j)["time_limit_min"] == 40
                 and len(ex.st(j)["limit_extensions"]) == 1, "extend: the same id twice extends once")
             for name, fn in (("a waiting item", lambda: ex.q.extend_running(k, 5, "x", "c2")),
                              ("another item's id", lambda: ex.q.extend_running("nope", 5, "x", "c2")),
@@ -1973,17 +2200,17 @@ def selftest():
                              ("1.5 minutes", lambda: ex.q.extend_running(j, 1.5, "x", "c2")),
                              ("no ext id", lambda: ex.q.extend_running(j, 5, "x", ""))):
                 chk(raises(fn), f"extend: refused for {name}")
-            chk(ex.st(j)["time_limit_min"] == 40 and ex.st(k)["time_limit_min"] == 10 and ex.q._deadline == dl + 30 * 60,
+            chk(ex.st(j)["time_limit_min"] == 40 and ex.st(k)["time_limit_min"] == 10 and ex.q._runs[j].deadline == dl + 30 * 60,
                 "extend: the refusals changed nothing")
             r = ex.q.extend_running(j, 1440, "add sast", "c3")
-            chk(r["capped"] and r["time_limit_min"] == 1440 and r["added_min"] == 1400 and ex.q._deadline == dl + 1430 * 60
+            chk(r["capped"] and r["time_limit_min"] == 1440 and r["added_min"] == 1400 and ex.q._runs[j].deadline == dl + 1430 * 60
                 and "capped at 1440" in ex.st(j)["limit_extensions"][-1]["reason"] and ex.st(j)["limit_extensions"][-1]["min"] == 1400,
                 f"extend: a sum over 1440 extends to 1440 and says so {r}")
             r = ex.q.extend_running(j, 5, "goto", "c4")
             chk(r["added_min"] == 0 and r["capped"] and ex.st(j)["time_limit_min"] == 1440, "extend: at 1440 already adds nothing, still recorded")
-            ex.q._killed = True
+            ex.q._runs[j].killed = True
             chk(raises(lambda: ex.q.extend_running(j, 5, "x", "c5")), "extend: refused for a killed item")
-            ex.q._killed = False
+            ex.q._runs[j].killed = False
             # adoption after a restart uses the extended limit
             p6 = child()
             iid = saved("rs-ext", "running", p6.pid, process_created(p6.pid), started=1000.0 - 90 * 60 + 10)
@@ -2017,6 +2244,343 @@ def selftest():
             except Exception as ex2:
                 os.fsync = real_fsync
                 chk(False, f"{fn.__name__} raised {ex2!r:.150}")
+
+        # 17. several items at once (max_parallel > 1): one per lane, rules (a) and (b)
+        eps = {"c1": {"endpoint": "http://rig:8080/v1", "server": "llama"}, "c2": {"endpoint": "http://RIG:8080", "server": "llama"},
+               "d1": {"endpoint": "http://rig:8081/v1"}, "e1": {"endpoint": "https://api.example/v1"}, "loc": {"path": "m.gguf"}}
+
+        def par(sub, n=4, **kw):
+            busy = {}
+            e = Env(sub, max_parallel=n, models=lambda: eps, scan=lambda args: "scan" in args,
+                    lane_busy=kw.pop("lane_busy", lambda ent: busy.get(lane_of(ent["endpoint"]), False)), **kw)
+            e.lane = busy
+            e.q.set_settings({"paused": False, "settle_s": 0})
+            return e
+
+        def rem(e, models, *more, **kw):
+            return e.q.add(dict({"args": ["--models", models, *more]}, **kw))["added"]
+
+        def going(e):
+            return [r["id"] for r in e.q.state()["running"]]
+
+        def t_lanes_of():
+            chk(lanes_of(["--models", "c1,d1"], eps) == {"rig:8080", "rig:8081"} and lanes_of(["--models=c2"], eps) == {"rig:8080"}
+                and lanes_of(["--models", "e1"], eps) == {"api.example:443"}, "lanes: host:port of the endpoints, case and /v1 aside")
+            chk(all(lanes_of(a, m) is None for a, m in ((["--models", "loc"], eps), (["--models", "c1,loc"], eps), (["--models", "nope"], eps),
+                    ([], eps), (["--models"], eps), (["--models", "c1"], None), (["--models", "x"], {"x": {"endpoint": "http://h:bad"}}))),
+                "lanes: a local, unknown or missing model, or a bad endpoint, runs alone")
+            chk(lane_of("http://localhost:9/v1") == lane_of("http://127.0.0.1:9"), "lanes: localhost is 127.0.0.1")
+
+        def t_parallel():
+            e = par("par")
+            a, b, c = rem(e, "c1"), rem(e, "c2"), rem(e, "d1")
+            e.adv(0)
+            chk(going(e) == [c], "parallel: the d lane starts at once; the llama lane is still being read")
+            e.adv(9)
+            chk(going(e) == [c], "parallel: the second lane read waits 10 s")
+            e.adv(1)
+            st = e.q.state()
+            chk(going(e) == [c, a] and st["current"] == c and [r["lanes"] for r in st["running"]] == [["rig:8081"], ["rig:8080"]]
+                and [i["id"] for i in e.q.running_items()] == [c, a] and e.q.running_item()["id"] == c,
+                f"parallel: two lanes run at once and state() lists both {st['running']}")
+            e.adv(500)
+            chk(e.st(b)["state"] == "waiting", "parallel: a second item for the same lane waits")
+            e.spawned[1].rc = 0
+            e.adv(1)
+            chk(e.st(a)["state"] == "ok" and going(e) == [c], "parallel: one ends, the other runs on")
+            e.adv(1)
+            e.adv(10)
+            chk(going(e) == [c, b], "parallel: the lane's next item starts after it")
+            # the settle gap belongs to the lane
+            e.q.set_settings({"settle_s": 45})
+            c2, x = rem(e, "d1"), rem(e, "e1")
+            e.spawned[0].rc = 0
+            e.adv(1)
+            e.adv(1)
+            chk(set(going(e)) == {b, x}, "parallel: the settle gap of one lane does not hold another")
+            e.adv(44)
+            chk(set(going(e)) == {b, x, c2}, "parallel: the ended lane starts again after its settle gap")
+
+        def t_rule_a():
+            e = par("rule-a")
+            a, b, c = rem(e, "d1"), rem(e, "loc"), rem(e, "e1")
+            e.adv(0)
+            chk(going(e) == [a, c], "rule a: a local item waits while others run, and a later remote one passes it")
+            e.spawned[0].rc = e.spawned[1].rc = 0
+            e.adv(1)
+            d = rem(e, "d1")
+            e.adv(1)
+            chk(going(e) == [b] and e.q.state()["running"][0]["lanes"] is None, "rule a: it starts when nothing runs")
+            e.adv(100)
+            chk(going(e) == [b] and e.st(d)["state"] == "waiting", "rule a: nothing starts beside a local item")
+            e.spawned[2].rc = 0
+            e.adv(1)
+            e.adv(1)
+            chk(going(e) == [d], "rule a: the next one starts after it")
+            u = par("rule-a2")
+            u.add("m1")
+            rem(u, "d1")
+            u.adv(0)
+            u.adv(1)
+            chk(len(going(u)) == 1, "rule a: an item without --models runs alone")
+
+        def t_rule_b():
+            e = par("rule-b")
+            a, b, c = rem(e, "d1", "scan"), rem(e, "e1", "scan"), rem(e, "e1")
+            e.adv(0)
+            chk(going(e) == [a, c], "rule b: a second scan item waits; a later item without scan passes it")
+            e.spawned[0].rc = e.spawned[1].rc = 0
+            e.adv(1)
+            e.adv(1)
+            chk(going(e) == [b] and e.q.state()["running"][0]["scan"], "rule b: it starts when the first scan item ended")
+
+            def no(args):
+                raise ValueError("cannot tell")
+            e.q._scan = no
+            chk(e.q._scan_res([]) == {SCAN_PORTS}, "rule b: an item whose modules cannot be told counts as a scan item")
+
+        def t_blocked_head():
+            e = par("head")
+            a, a2, b = rem(e, "c1"), rem(e, "c2"), rem(e, "d1")
+            e.lane["rig:8080"] = True
+            e.adv(0)
+            st = e.q.state()
+            chk(going(e) == [b] and st["waiting_on"]["id"] == a and st["waiting_on"]["reasons"] == ["lane rig:8080 is busy with another client"]
+                and [w["id"] for w in st["waits"]] == [a], f"head: a busy lane holds its own items in order, not another lane's {st['waits']}")
+            for _ in range(20):
+                e.adv(15)
+            chk(e.st(a)["state"] == e.st(a2)["state"] == "waiting" and e.q.state()["waiting_on"]["id"] == a,
+                f"head: a lane busy for longer than precheck_wait_s keeps its item waiting, never skipped ({e.st(a)['reason']})")
+            e.reasons = ["low RAM"]                      # another unmet precondition counts from when the lane was idle
+            e.lane.clear()
+            e.adv(15)
+            e.adv(10)
+            chk(e.st(a)["state"] == "waiting" and e.q.state()["waiting_on"]["reasons"] == ["low RAM"], "head: the busy time does not count for another precondition")
+            for _ in range(13):
+                e.adv(15)
+                e.adv(10)
+            chk(e.st(a)["state"] == "skipped" and "low RAM" in e.st(a)["reason"], "head: another unmet precondition still skips after precheck_wait_s")
+            e.reasons = []
+            for _ in range(3):
+                e.adv(15)
+            chk(going(e) == [b, a2], "head: the lane's next item starts once it is idle")
+            one = par("head-one", 1)
+            a, b = rem(one, "c1"), rem(one, "d1")
+            one.lane["rig:8080"] = True
+            one.adv(0)
+            one.adv(20)
+            chk(going(one) == [], "max_parallel 1: the head of the queue blocks the rest, as before")
+            one.lane.clear()
+            one.adv(15)
+            one.adv(10)
+            one.adv(10)
+            chk(going(one) == [a] and one.st(b)["state"] == "waiting", "max_parallel 1: one at a time also across lanes")
+            two = par("max-two", 2)
+            for m in ("d1", "e1", "c1"):
+                rem(two, m)
+            for _ in range(3):
+                two.adv(10)
+            chk(len(going(two)) == 2, "max_parallel 2: no third item")
+            chk(all(raises(lambda v=v: two.q.set_settings({"max_parallel": v})) for v in (0, 17, 1.5)), "max_parallel: 1 to 16")
+
+        def t_held_only_its_lane():
+            e = par("held")
+            a, b, c = rem(e, "c1,d1", "scan"), rem(e, "e1", "scan"), rem(e, "d1")
+            e.lane["rig:8080"] = True
+            e.adv(0)
+            e.adv(1)
+            chk(e.st(a)["state"] == "waiting" and going(e) == [b, c], "held: a busy lane holds neither the scan turn nor the item's other lanes")
+            chk(all(set(w) == {"id", "since", "reasons", "next"} for w in e.q.state()["waits"]), "held: state() lists a wait without its lanes")
+            f = par("turn")
+            a, b = rem(f, "c1"), rem(f, "loc")
+            f.adv(0)
+            f.adv(10)
+            chk(going(f) == [a] and f.st(b)["state"] == "waiting", "turn: a local item does not overtake a remote one whose lane is being read")
+            g = par("turn-busy")
+            a, b = rem(g, "c1"), rem(g, "loc")
+            g.lane["rig:8080"] = True
+            g.adv(0)
+            g.adv(1)
+            chk(going(g) == [b], "turn: it does pass one held by a busy lane")
+
+        def t_lane_idle():
+            seen, ans = [], [False, True, None, False]
+
+            def reader(ent):
+                seen.append(ent["endpoint"])
+                return ans.pop(0)
+            e = par("idle", lane_busy=reader)
+            a = rem(e, "c1")
+            e.adv(0)
+            e.adv(10)
+            chk(len(seen) == 2 and not going(e) and e.q.state()["waiting_on"]["id"] == a, "idle: a request seen on the second read holds the item")
+            e.adv(15)
+            e.adv(10)
+            chk(len(seen) == 4 and going(e) == [a], "idle: a read that cannot tell does not block")
+            rem(e, "d1")
+            e.adv(1)
+            chk(len(seen) == 4 and len(going(e)) == 2, "idle: an entry that is not a llama-server is not read")
+            # the real reader against a small local server
+            import http.server
+            box, got = {"code": 200, "body": b""}, []
+
+            class H(http.server.BaseHTTPRequestHandler):
+                def do_GET(s):
+                    got.append((s.path, s.headers.get("Authorization")))
+                    s.send_response(box["code"])
+                    if box["code"] == 302:
+                        s.send_header("Location", "/elsewhere")
+                    s.send_header("Content-Length", str(len(box["body"])))
+                    s.end_headers()
+                    s.wfile.write(box["body"])
+
+                def log_message(s, *a):
+                    pass
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            os.environ["RUNQUEUE_SELFTEST_KEY"] = "k-123"
+            try:
+                ent = {"endpoint": f"http://127.0.0.1:{srv.server_address[1]}/v1", "api_key_env": "RUNQUEUE_SELFTEST_KEY"}
+                res = []
+                for code, p, d in ((200, b"0", b"0"), (200, b"1", b"0"), (200, b"0", b"2"), (200, b"x", b"0"), (500, b"1", b"1"), (302, b"1", b"1")):
+                    box.update(code=code, body=b"# HELP llamacpp:requests_processing n\nllamacpp:requests_processing " + p + b"\nllamacpp:requests_deferred " + d + b"\n")
+                    res.append(lane_busy(ent))
+                chk(res == [False, True, True, None, None, None], f"idle: the metrics answer is read {res}")
+                chk(set(got) == {("/metrics", "Bearer k-123")}, f"idle: GET /metrics beside /v1, with the entry's key, no redirect followed {got}")
+                got.clear()
+                box.update(code=200)
+                old = {k: os.environ.pop(k, None) for k in ("http_proxy", "no_proxy")}
+                os.environ["http_proxy"] = f"http://127.0.0.1:{srv.server_address[1]}"
+                try:
+                    v = lane_busy(dict(ent, endpoint="http://127.0.0.1:1/v1"))
+                finally:
+                    del os.environ["http_proxy"]
+                    os.environ.update({k: x for k, x in old.items() if x is not None})
+                chk(v is None and not got, f"idle: the key is not sent to a configured proxy {got}")
+            finally:
+                del os.environ["RUNQUEUE_SELFTEST_KEY"]
+                srv.shutdown()
+                srv.server_close()
+            chk(lane_busy(ent) is None and lane_busy({}) is None, "idle: no server, or a broken entry: cannot tell")
+
+        def t_two_runs():
+            e = par("two")
+            a, b = rem(e, "d1", time_limit_min=1), rem(e, "e1", time_limit_min=1)
+            e.adv(0)
+            chk(raises(e.q.cancel_running) and not e.kills, "two: cancel without an id is refused while two run")
+            chk(raises(lambda: e.q.cancel_running(item_id="nope")), "two: cancel of an unknown id is refused")
+            chk(e.q.extend_running(b, 5, "retry", "x1")["time_limit_min"] == 6, "two: extend by id")
+            e.adv(61)
+            chk(e.st(a)["state"] == "timed_out" and e.kills == [e.spawned[0]] and going(e) == [b], "two: the time limit ends only its own item")
+            c = rem(e, "d1")
+            e.adv(1)
+            e.q.cancel_running(by="user", item_id=b)
+            chk([(r["id"], r["stopping"]) for r in e.q.state()["running"]] == [(b, True), (c, False)], "two: state() says which is being stopped")
+            e.adv(1)
+            chk(e.st(b)["state"] == "cancelled" and e.st(b)["cancelled_by"] == "user" and e.st(c)["cancelled_by"] is None and going(e) == [c]
+                and e.kills == e.spawned[:2], "two: cancel by id ends only that item")
+            e.q.cancel_running()
+            e.adv(1)
+            chk(e.st(c)["state"] == "cancelled", "two: without an id the only running item is cancelled")
+            # a raising kill of one run does not stop the watching of the other
+            f = par("two-kill")
+            a, b = rem(f, "d1", time_limit_min=1), rem(f, "e1")
+            f.adv(0)
+
+            def bad(h):
+                raise OSError("taskkill failed")
+            f.q._kill = bad
+            f.spawned[1].rc = 0
+            f.adv(61)
+            chk(f.st(b)["state"] == "ok" and going(f) == [a], "two: a kill that raises leaves the other run watched")
+            f.q._kill = f.kill
+            f.adv(1)
+            # a load failure keeps its lane for the retry; the other lanes go on
+            g = par("two-retry")
+            a, a2, b = rem(g, "d1"), rem(g, "d1"), rem(g, "e1")
+            g.adv(0)
+            g.result = lambda item, h: ("failed", "load", True) if item["id"] == a and item["attempts"] == 1 else ("ok", None, False)
+            g.spawned[0].rc = g.spawned[1].rc = 0
+            g.adv(1)
+            c = rem(g, "e1")
+            g.adv(1)
+            chk(going(g) == [c] and g.st(a)["state"] == "waiting", "two: the retry wait holds only its lane")
+            g.q.move(a2, "top")
+            g.adv(90)
+            chk(going(g) == [c, a] and g.st(a)["attempts"] == 2, "two: the retry is the lane's next item")
+
+        def t_adopt_two():
+            e = par("adopt")
+            a, b, c = rem(e, "d1"), rem(e, "e1"), rem(e, "d1")
+            e.q.close()
+            p7, p8 = child(), child()
+            with open(e.path, encoding="utf-8") as f:
+                dd = json.load(f)
+            for it, p in zip(dd["items"], (p7, p8)):
+                it.update(state="running", pid=p.pid, proc_created=process_created(p.pid), attempts=1, started_t=999.0)
+            with open(e.path, "w", encoding="utf-8") as f:
+                json.dump(dd, f)
+            r = par("adopt")
+            r.result = lambda i, h: None if h is None else ("ok", None, False)
+            st = r.q.state()
+            chk(going(r) == [a, b] and st["adopted"] and all(x["adopted"] for x in st["running"]) and st["running"][0]["lanes"] == ["rig:8081"],
+                f"adopt: every live running item is adopted with its lane {st['running']}")
+            r.adv(1)
+            chk(going(r) == [a, b], "adopt: a lane of an adopted item is taken")
+            r.q.cancel_running(item_id=a)
+            r.adv(1)
+            chk(r.st(a)["state"] == "cancelled" and r.pid_kills == [p7.pid] and p8.poll() is None and going(r) == [b], "adopt: cancel by id kills only that pid")
+            r.adv(1)
+            chk(going(r) == [b, c], "adopt: the freed lane takes the next item")
+
+        def t_slow_check():
+            gate, tid = threading.Event(), []
+
+            def slow(item):
+                tid.append(threading.current_thread())
+                gate.wait(20)
+                return []
+            e = par("slow", threads=True)
+            a = rem(e, "d1")
+            end = time.time() + 10
+            while not going(e) and time.time() < end:
+                e.adv(0)
+                time.sleep(0.005)
+            e.q._pre = slow
+            b = rem(e, "e1")
+            t0 = time.time()
+            e.adv(0)
+            e.spawned[0].rc = 0
+            e.adv(0)
+            chk(e.st(a)["state"] == "ok" and time.time() - t0 < 5 and e.st(b)["state"] == "waiting",
+                "slow: a precondition check that hangs does not hold up watching the other run")
+            gate.set()
+            while not going(e) and time.time() < end:
+                e.adv(0)
+                time.sleep(0.005)
+            chk(going(e) == [b] and tid and tid[0] is not threading.current_thread() and len(tid) == 1, "slow: the item starts when its check is done")
+            # an exclusive item being checked is not overtaken
+            gate.clear()
+            f = par("slow-local", threads=True)
+            f.q._pre = lambda item: slow(item) if "loc" in item["args"] else []
+            a, b = rem(f, "loc"), rem(f, "e1")
+            for _ in range(5):
+                f.adv(0)
+                time.sleep(0.01)
+            held = not going(f)
+            gate.set()
+            end = time.time() + 10
+            while not going(f) and time.time() < end:
+                f.adv(0)
+                time.sleep(0.005)
+            chk(held and going(f) == [a], "slow: a local item at the head is not overtaken while it is being checked")
+
+        for fn in (t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_held_only_its_lane, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
+            try:
+                fn()
+            except Exception as ex2:
+                import traceback
+                chk(False, f"{fn.__name__} raised {ex2!r:.150} {traceback.format_exc()[-300:]}")
 
         for x in envs:
             chk(not x.bad, f"invariants held: {x.bad[:3]}")
