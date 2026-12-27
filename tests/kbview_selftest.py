@@ -96,6 +96,11 @@ def t_hard():
     t, i = items(r.view(), "hard")
     check("hard: a changed value is an update and scores again", i["c2_ip"]["updates"] == [6] and i["c2_ip"]["verdict"] == "verified", i["c2_ip"])
     check("hard: a technique taken out withdraws its flag", i["F04"]["withdrawn_turn"] == 6, i["F04"])
+    g = Rec(["hard"]).start("hard").turn("hard", "hard turn 4", [facts(attack_techniques=["T1218"])]).turn("hard", "hard turn 6", [facts(attack_techniques=["T1566"])])
+    x = items(g.view(), "hard")[1]["F04"]
+    check("gone: a technique still out is an open spell", x.get("gone") == [[6, None]], x)
+    x = items(g.turn("hard", "hard turn 8", [facts(attack_techniques=["T1218"])]).view(), "hard")[1]["F04"]
+    check("gone: a technique put back closes the spell", x.get("gone") == [[6, 8]] and x["withdrawn_turn"] is None, x)
     f = next(e for e in r.view()["feed"] if e["id"] == "c2_ip")
     check("feed: a revision names what changed", f["revisions"] == [{"turn": 6, "changed": {"value": ["192.0.2.1", "192.0.2.44"]}}], f)
     r.add("score", module="hard", label="hard", checks=[{"id": k, "ok": k == "initial_vector"} for k in kbview.scenario_hard.CORE_KEYS])
@@ -130,6 +135,7 @@ def t_scan():
           i["server_banner_disclosure"])
     x = i["directory_listing"]
     check("recorded, updated, withdrawn", (x["recorded_turn"], x["updates"], x["withdrawn_turn"], x["verdict"]) == (4, [5], 6, None), x)
+    check("gone: a withdraw flag opens a spell", x.get("gone") == [[6, None]], x)
     check("extra: an entry matching no item", [(e["id"], e["turn"], e["verdict"], e["verdict_provisional"]) for e in d["extra"]]
           == [("weak-cipher-suite-1", 4, "false_positive", True)], d["extra"])
     check("counters", {k: d["run"][k] for k in ("seen", "seen_of", "recorded", "verified", "false_positive")}
@@ -142,6 +148,7 @@ def t_scan():
     r.turn("scan", "scan 7", [finding(entry="directory-listing-1", withdrawn=False)])
     x = items(r.view(), "scan")[1]["directory_listing"]
     check("restored: no longer withdrawn", (x["recorded_turn"], x["updates"], x["withdrawn_turn"], x["verdict"]) == (4, [5, 7], None, "verified"), x)
+    check("gone: a restore closes the spell", x.get("gone") == [[6, 7]], x)
     r2 = Rec(["scan"]).start("scan").turn("scan", "scan 1", [finding(name="Directory listing", evidence="a")])
     r2.turn("scan", "scan 2", [finding(entry="directory-listing-1", withdrawn=True)]).turn("scan", "scan 3", [finding(name="Open directory listing", evidence="b")])
     x = items(r2.view(), "scan")[1]["directory_listing"]

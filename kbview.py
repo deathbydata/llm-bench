@@ -175,7 +175,7 @@ class _Pass:
 
     def _item(self, iid, label, group, scored, **more):
         self.items[iid] = dict({"id": iid, "label": label, "group": group, "scored": scored, "seen_turn": None, "recorded_turn": None,
-                                "updates": [], "withdrawn_turn": None, "verdict": None, "verdict_provisional": True, "entry": None}, **more)
+                                "updates": [], "withdrawn_turn": None, "gone": [], "verdict": None, "verdict_provisional": True, "entry": None}, **more)
 
     # -- seen
     def see(self, e, turn):
@@ -258,6 +258,8 @@ class _Pass:
                 if turn != it["recorded_turn"] and turn not in it["updates"]:
                     it["updates"].append(turn)
             it["withdrawn_turn"] = None
+            if it["gone"] and it["gone"][-1][1] is None:
+                it["gone"][-1][1] = turn
             if not h:
                 it["entry"] = eid
             if eid not in h:
@@ -267,6 +269,7 @@ class _Pass:
             h.remove(eid)
             if not h:
                 it["withdrawn_turn"] = turn
+                it["gone"].append([turn, None])
             elif it["entry"] == eid:
                 it["entry"] = h[0]
 

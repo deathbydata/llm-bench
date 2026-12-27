@@ -43,12 +43,8 @@
     const by = (v, T) => isN(v) && v <= T;
     // withdrawn_turn is null again after a restore, so an entry's own revisions say whether it was withdrawn at turn T
     const goneAt = (e, T) => { const w = (e.revisions || []).filter((r) => r.turn <= T && r.changed.withdrawn).pop(); return w ? !!w.changed.withdrawn[1] : by(e.withdrawn_turn, T); };
-    const restored = data.feed.some((e) => (e.revisions || []).some((r) => r.changed.withdrawn && !r.changed.withdrawn[1]));
-    function itemGone(t, it, T) {
-      if (by(it.withdrawn_turn, T)) return true; if (!restored) return false;
-      const held = data.feed.filter((e) => e.test === t.id && groupOf(t, e.group) === groupOf(t, it.group) && (e.item === it.id || e.id === it.entry) && by(e.turn, T));
-      return held.length > 0 && held.every((e) => goneAt(e, T));
-    }
+    // an item's gone spells [from, to] (to null: still out): every way out of the knowledge base, also a value change
+    const itemGone = (t, it, T) => (it.gone || []).some(([from, to]) => from <= T && (to === null || T < to));
     // where an item stands: st = off | seen | rec | ok | wrong | missed | withdrawn | neutral
     function state(t, it) {
       const T = turn(t, it.group), f = fin(t, it.group), seen = by(it.seen_turn, T), gone = itemGone(t, it, T), rec = by(it.recorded_turn, T) && !gone, v = it.verdict;

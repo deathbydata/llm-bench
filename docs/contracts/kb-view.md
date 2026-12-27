@@ -59,6 +59,7 @@ A group has `id`, `label`, `status` (as above, and `done` for a level that is ov
 | `recorded_turn` | the first turn it was recorded |
 | `updates` | later turns at which the entry that holds it was changed or restored |
 | `withdrawn_turn` | the turn it left the knowledge base; null again when it comes back |
+| `gone` | `[[from_turn, to_turn], ...]`: each spell outside the knowledge base after it was first recorded (withdrawn, value changed, finding edited); `to_turn` is null while it is still out. The item is gone at turn T when `from_turn <= T < to_turn` |
 | `verdict` | `verified`, `wrong`, `false_positive` (feed and extra only), `missed`, `neutral` or null |
 | `verdict_provisional` | true until the official score of that test (scanplus: of that level) exists |
 | `entry` | the id of the feed entry that holds it (within the same test and group), or null |
@@ -93,5 +94,5 @@ A scan or scanplus fact that matches no item (`services`, `top3`, a wrong `serve
 5. **Flags and answers.** `FLAG_FIELD` maps each hard flag to one answer field. F04, F06 and F10 have no field of their own: they count as recorded while `attack_techniques` names T1218, T1003 or T1560. An item with `scored: false` is `neutral` once it is seen or recorded, never `missed`.
 6. **Older packs** (no `record_*` tools). Everything in the final answer is recorded on the final answer's turn. `feed` holds one `final` entry per test (scanplus: per level). Findings in it that match no item are in `extra`.
 7. **Forced finals and re-asks** have no turn number of their own and count on the last turn.
-8. **Several entries for one item.** The item keeps the first; it is withdrawn only when none is left.
+8. **Several entries for one item.** The item keeps the first; it is withdrawn only when none is left, and a `gone` spell opens only then.
 9. **Recordings from before 2026-12-01** hold no scan or scanplus tool results, so `seen_turn` is null there.
