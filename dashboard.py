@@ -383,6 +383,7 @@ def metric_entry(key):
         return {"key": key, "label": k[1], "module": k[2], "unit": k[3], "direction": k[4],
                 "max": k[5], "headline": k[6], "known": True}
     mod = key.split("_", 1)[0] if "_" in key else "other"
+    mod = "juiceshop" if mod == "juice" else mod     # the juiceshop module's row keys are juice_*
     rest = key.split("_", 1)[1] if "_" in key else key
     # guess a direction from conventional suffixes; otherwise neutral
     direction = "neutral"
