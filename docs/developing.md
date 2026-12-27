@@ -86,7 +86,7 @@ Every PR into `develop`, and every push to `develop`, runs `.github/workflows/pr
 | `docsizes` | Ubuntu | `devtools/docsizes.py --selftest`; runs on every PR, docs-only included |
 | `ubuntu` | Ubuntu | `fpdump --check`, `checkdump --check`, plus the portable extras (scores, recorder, reasonloop, prompts/modules stores, qctl, dashboard syntax). No dashboard self-test (its Control checks are Windows-only), engine_tune, or runqueue |
 
-Left out on purpose (still local): `--selftest-scan` (binds port 18080), `--selftest-scanplus` (needs nmap/nuclei), anything that starts llama-server, and headless Edge uitests.
+Left out on purpose (still local): `--selftest-scan` (binds port 18080), `--selftest-scanplus` (needs nmap/nuclei), anything that starts llama-server, and the headless Edge uitests other than `uitest_render.py` (which `windows-extras` runs).
 
 The build's wrap-up PR (or the only open unit) runs `devtools/docsizes.py --write`, so the size tables update once per build; nothing fails CI for drift.
 
@@ -94,7 +94,7 @@ The build's wrap-up PR (or the only open unit) runs `devtools/docsizes.py --writ
 
 `AGENTS.md` rules 6.1 to 6.4 in full. The selector is the local inner loop, so a builder can self-fix in context; CI is the gate for the extras the unit did not touch.
 
-1. **Per unit (rule 6.1):** run only what `select_tests.py --run` names for the files this unit changed, and anything the brief names. Do not pile on CI-covered suites (scores, recorder, tune, reasonloop, stores, qctl, runqueue, dashboard syntax, `dashboard.py --selftest`) unless the selector or the brief selected them.
+1. **Per unit (rule 6.1):** one local run, after the change, of the suite that holds the unit's new or changed checks, plus `--check-syntax` for changed pages. The selector names the tests that cover a file; the CI-covered ones among them are not run locally.
 2. **Before merge (rule 6.2):** the PR's latest head commit has green CI, run on top of the current `develop`. If `develop` moved since, bring the branch up to date (rule 8.5) and let CI run again. Do not re-run CI-covered suites locally to "confirm" CI. Green CI is not the check sized to risk: the merge gate still applies. Until branch protection is on, the merger checks this by hand.
 3. **CI red (rule 6.3):** first re-run the failed jobs once (`gh api -X POST repos/deathbydata/llm-bench/actions/runs/<run_id>/rerun-failed-jobs`). Green on the re-run is a flake: note it in the ledger row, and propose a `finding` issue (rule 8.8) if the same check flakes twice. Still red: open a thin fix unit (a new ask, not an addition to a finished builder, rule 3.4) with the failing job name and the failing step's last ~60 log lines pasted into the brief, not the whole log. Prefer that over resuming the original builder. If CI caught a suite the selector should have run for the changed files, add a `devtools/test_map.json` rule in that fix unit.
 4. **Once per build (rule 6.4):** skip the CI-covered suites when the CI run on `develop`'s final build commit (the push run) is green; still run locally what CI does not cover (see "Once-per-build checks"). A failure only CI shows (it passes locally on the same commit) is still red: no merge, thin fix unit.
@@ -103,13 +103,14 @@ The build's wrap-up PR (or the only open unit) runs `devtools/docsizes.py --writ
 
 The steps behind `AGENTS.md` rules 8.5 and 8.6.
 
-- Merges happen on GitHub. With two or more units open, PRs never edit the three shared files (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. The only open unit writes its own changelog line (and the baseline, if it changed an engine suite) as its last commit (`AGENTS.md` rule 8.6); the merger then adds only the ledger row. The release PR also edits `CHANGELOG.md`.
+- Merges happen on GitHub. With two or more units open, PRs never edit the three shared files (`devtools/ledger.csv`, `CHANGELOG.md`, `tests/baseline/checks.json`), so they never conflict. The only open unit writes its own changelog line (and the baseline, if it changed an engine suite) as its last commit (`AGENTS.md` rule 8.6); the merger commits and pushes the ledger row to the PR branch before merging, and there is no wrap-up PR. The release PR also edits `CHANGELOG.md`.
 - A PR's description carries its changelog line under "Changelog:" and its cost under "Cost:" (model, tokens and tool calls, from the finish notice).
 - After the check's clear go (for a page or other small unit, the integrator's own diff read, rule 8.5), the merger:
   1. brings the PR branch up to date with `origin/develop` (allowed only when it merges with no conflict outside the three shared files; any other conflict resolution voids the check);
   2. merges the PR on GitHub once CI on that head is green (rule 6.2);
   3. notes the unit's changelog line and cost for the build's wrap-up PR.
-- **Wrap-up PR, once per build** (two or more units, rule 8.6): one unit branch from `origin/develop` with every merged unit's changelog line under "Unreleased", its ledger rows (`devtools/ledger.py add`, builder and check, from the finish notices), `devtools/docsizes.py --write`, and `tests/baseline/checks.json` regenerated on that tree only when a unit changed `bench_fit.py`, `engine/` or a module self-test (`checkdump` runs every engine suite and takes minutes; a dashboard-only build skips it, and CI's `windows-baselines` still checks the baseline). Data only: green CI is its check, and the integrator merges it.
+- **Baseline with two or more units:** a unit that changes engine check counts (`bench_fit.py`, `engine/`, `tests/`, `scripts/` or a module self-test) carries the regenerated `tests/baseline/checks.json` in its own PR (`checkdump.py > tests/baseline/checks.json`, then `--check`), one such unit at a time, because CI's `checkdump --check` needs exact counts. `checkdump` runs every engine suite and takes minutes: a dashboard-only unit never runs it.
+- **Wrap-up PR, once per build** (two or more units, rule 8.6): one unit branch from `origin/develop` with every merged unit's changelog line under "Unreleased" and ledger row (`devtools/ledger.py add`, builder and check, from the finish notices) not already on `develop`, and `devtools/docsizes.py --write`. Data only: green CI is its check, and the integrator merges it.
 - After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match: trust the two-dot diff (rule 8.3).
 
 ## Releases and run folders
