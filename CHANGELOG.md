@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Knowledge base replay (#217): an item that left the knowledge base, through a withdrawal, a value change or an edited finding, is shown as gone between leaving and coming back, and names the turn it left; items now carry `gone` spells (`docs/contracts/kb-view.md`).
 - Prompt cache: scan, scanplus, Juice Shop and question-set chats now reuse the server's prompt cache, like the hard test already did; scores and fingerprints are unchanged and per-turn prompt time drops.
 - Prompt stream (#212): new `prompttap.py`, a logging proxy between any harness and a model endpoint. It passes every request and reply through unchanged, streams included, and writes prompts, replies, tool calls, tokens and times to `taps/` (keys, cookies and query strings are never logged); `--render` prints a log as text. The new page OBSERVE > Prompt stream shows a log live, turn by turn, with session and model filters.
 - Knowledge base page (#208): OBSERVE > Knowledge base shows, for a live or a recorded run, each target item of hard, scan and scanplus with the turn it was seen, the turn it was recorded and its verdict. Two views, Lanes and Scope, with a toggle that is remembered; a turn-by-turn replay; a comparison of two runs; provisional verdicts are outlined until the official score exists. New read-only route `GET /api/kb/<run id>`.
