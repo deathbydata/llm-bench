@@ -1,6 +1,6 @@
 'use strict';
 /* Prompt stream page (docs/contracts/prompttap-log.md): the prompttap logs as a stream of turns, one per request.
-   It reads GET /api/tap and GET /api/tap/<id>?after=<n> and only ever appends. Everything in a log is untrusted:
+   It reads GET /api/tap and GET /api/tap/<id>?tail=<k> then ?after=<n>, and only ever appends. Everything in a log is untrusted:
    text goes in through h() as text nodes, and no class name or link is made from it. */
 (function () {
   const B = window.Bench, { h, S } = B;
@@ -80,7 +80,7 @@
     function addOption(select, seen, value) { if (value && !seen.has(value)) { seen.add(value); select.append(h('option', { value }, value)); } }
     function open(id) {
       cur = id; gen++; follow = true; drawFollow();
-      log = { next: 0, turns: new Map(), shown: [], sessions: new Map(), blobs: new Map(), seenS: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false };
+      log = { next: 0, turns: new Map(), shown: [], sessions: new Map(), blobs: new Map(), seenS: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false };
       stream.replaceChildren(); older.hidden = true; say('');
       resetOptions(selS, 'all sessions'); resetOptions(selM, 'all models');
       poll();
@@ -173,8 +173,9 @@
       try {
         let more = true, got = 0;
         while (more) {
-          const d = await B.getJSON('/api/tap/' + encodeURIComponent(cur) + '?after=' + L.next);
+          const d = await B.getJSON('/api/tap/' + encodeURIComponent(cur) + (L.asked ? '?after=' + L.next : '?tail=' + MAX_TURNS));
           if (dead || g !== gen) return;
+          L.asked = true; if (isN(d.skipped)) L.dropped += d.skipped;
           for (const e of list(d.events)) { try { apply(e); } catch (x) { L.bad++; } got++; }
           more = !!d.more && isN(d.next) && d.next > L.next;
           if (isN(d.next)) L.next = d.next;
@@ -202,7 +203,7 @@
         const sig = JSON.stringify(files.map((f) => [f.id, f.live, f.requests]));
         if (sig !== filesSig && document.activeElement !== sel) {      // an open list is not rebuilt under the pointer
           filesSig = sig;
-          sel.replaceChildren(...files.map((f) => h('option', { value: str(f.id) }, [isN(f.start) ? new Date(f.start * 1000).toLocaleString() : '', str(f.name), str(f.requests) + ' requests', f.live ? 'live' : ''].filter(Boolean).join('  '))));
+          sel.replaceChildren(...files.map((f) => h('option', { value: str(f.id) }, [isN(f.start) ? new Date(f.start * 1000).toLocaleString() : '', str(f.name), f.requests === null ? '' : str(f.requests) + ' requests', f.live ? 'live' : ''].filter(Boolean).join('  '))));
         }
         if (!cur && files.length) open(fileOf(S.tap) ? S.tap : files[0].id);
         if (cur) sel.value = cur;

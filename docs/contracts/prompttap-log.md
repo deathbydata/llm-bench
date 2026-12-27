@@ -32,7 +32,8 @@ Never logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key`
 
 Read-only, refused exactly where `/api/kb/<id>` is.
 
-- `GET /api/tap` -> `{files: [{id, name, start, requests, live}], now}`, newest first, at most 100. `start` is epoch seconds. `live`: written to in the last 10 seconds, so it is false while a long request is the only one running.
+- `GET /api/tap` -> `{files: [{id, name, start, requests, live}], now}`, newest first, at most 100. `start` is epoch seconds. `requests` is null until the log has been opened. `live`: written to in the last 10 seconds, so it is false while a long request is the only one running.
 - `GET /api/tap/<id>?after=<n>` -> `{events, next, more}`: the events after line `n` (0 for the start), at most 500 and about 8 MB; ask again with `after=next`, at once when `more` is true. A line that is not a JSON object comes as `{"ev": "bad_line", "t": 0}`. Unknown ids are 404.
+- `GET /api/tap/<id>?tail=<k>` (k at most 500) -> `{events, next, more, skipped}`: like `after=`, but starting at the k-th last `request` line, with the `tap_start` line and every `blob` line before that start put first. `skipped` is the number of requests before the start. Go on with `after=next`.
 
 Everything in a log is written by a model or a harness: show it as text, never as HTML.
