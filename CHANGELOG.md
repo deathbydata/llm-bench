@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Lighter Live list (#216): `/api/live` sends only the run fields the pages read (model, context, tests, suite) instead of each run's whole settings, and large JSON replies are gzip-compressed for browsers that ask; the Knowledge base run picker lists only runs with hard, scan or scanplus.
+- Diagnostic counters (#186): `<module>_reasoning_trimmed` and `<module>_ctx_full_retries` are no longer treated as score metrics; Detail shows them with the other run-control fields.
 - Safe JSON (#215): every dashboard reply is strict JSON and always encodes; a NaN, Infinity or broken character in a recording no longer makes the Live page show "could not load" or drop the reply (such values arrive as text).
 - Knowledge base replay (#217): an item that left the knowledge base, through a withdrawal, a value change or an edited finding, is shown as gone between leaving and coming back, and names the turn it left; items now carry `gone` spells (`docs/contracts/kb-view.md`).
 - Prompt cache: scan, scanplus, Juice Shop and question-set chats now reuse the server's prompt cache, like the hard test already did; scores and fingerprints are unchanged and per-turn prompt time drops.
