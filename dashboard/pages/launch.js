@@ -200,7 +200,9 @@
       const qNeed = suiteSel || multiPicked().length ? '' : suiteNeed;
       queueBtn.disabled = !!(!info || !info.control || !cmdArgs(cmd.value).length || remoteBlock || qNeed); if (queueBtn.disabled) queueBtn.title = (qNeed && info && info.control ? qNeed : why()) || remoteBlock;
       frontBtn.disabled = queueBtn.disabled; frontBtn.title = queueBtn.title;
-      stop.disabled = !(info && info.control && info.active);
+      const several = !!(info && info.active_calls && info.active_calls.length > 1);
+      stop.disabled = !(info && info.control && info.active) || several;
+      stop.title = several ? 'several queue items are running; cancel one on the Queue page' : '';
       stop.style.display = info && info.active ? '' : 'none';
     }
     async function launch(args, text) {

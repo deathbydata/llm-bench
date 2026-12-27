@@ -42,13 +42,13 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 
 | Command | Options and arguments | What it does |
 |---|---|---|
-| `list` | `--all` | First line `paused` or `running` (the queue's state) and the number of waiting items; then the items that are waiting, starting or running. `--all` instead shows the last 30 items of any state. A line is `state id limit-in-minutes args`, plus `ERROR: ...` when the item has one. |
+| `list` | `--all` | First line `paused` or `running` (the queue's state), then the number of running and of waiting items; then the items that are waiting, starting or running. `--all` instead shows the last 30 items of any state. A line is `state id limit-in-minutes args`, plus `ERROR: ...` when the item has one. |
 | `add` | `[--front] [--limit MIN] [--ram GB] [--note TEXT] [--by agent\|user] [--suite a,b] -- <benchmark arguments>` | Adds one queue item and prints its id. The benchmark arguments go after `--` and are required. `--front` puts it at the front of the queue. `--limit` is the item's time limit (whole minutes). `--ram` sets the item's minimum free RAM in GB. `--by` records who added it (default `agent`). `--suite a,b` adds one item per suite, in the order given (with `--front` they still end up in the given order), by appending `--suite X` to the arguments; `baseline` and `baseline:1` add nothing. Do not give `--suite` both to `qctl` and after the `--`. |
 | `move` | `<id> top\|front\|bottom\|back\|up\|down` | Moves an item in the queue. |
 | `remove` | `<id>` | Removes an item. |
 | `edit` | `<id> [--limit MIN] [--note TEXT] [--ram GB] [-- <benchmark arguments>]` | Changes only the fields given. Benchmark arguments, when given, replace the item's arguments. |
 | `pause` / `resume` | none | Pauses or resumes the whole queue (a running item is not stopped by `pause`). |
-| `cancel` | `[--by agent\|user]` | Cancels the item that is running now (no id; with none running it is an error), recording who asked (default `agent`). |
+| `cancel` | `[<id>] [--by agent\|user]` | Cancels the item `<id>`, or without an id the one that is running now (with none running, or several, it is an error and the server's message is shown), recording who asked (default `agent`). |
 | `wait-idle` | `[--timeout S]` | Polls every 30 s (or until the timeout) until no item is starting or running; waiting items do not count. Prints `idle` and exits 0, or `timeout: still running` and exits 2. |
 | `wait` | `<id> [--timeout S]` | Polls every 30 s (or until the timeout) until the item is no longer waiting, starting or running. Prints its line and exits 0 if it ended `ok`, 1 for any other end state (or if the item is gone), 2 on timeout (`timeout: still <state>`). |
 

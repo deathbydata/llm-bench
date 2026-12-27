@@ -77,7 +77,8 @@ def cmd_list(base, a):
     q = get(base, "/api/queue")
     items = q.get("items", [])
     waiting = sum(1 for i in items if i.get("state") == "waiting")
-    print(("paused" if q.get("paused") else "running") + f", {waiting} waiting")
+    running = sum(1 for i in items if i.get("state") in ("running", "starting"))
+    print(("paused" if q.get("paused") else "running") + f", {running} running, {waiting} waiting")
     for it in (items[-30:] if a.all else [i for i in items if i.get("state") in ACTIVE]):
         print(line(it))
 
@@ -138,8 +139,11 @@ def cmd_resume(base, a):
 
 
 def cmd_cancel(base, a):
-    post(base, "cancel", {"by": a.by})
-    print("cancelled")
+    body = {"by": a.by}
+    if a.id:
+        body["id"] = resolve(base, a.id)
+    post(base, "cancel", body)
+    print("cancelled", body["id"]) if a.id else print("cancelled")
 
 
 def cmd_wait(base, a):
@@ -204,6 +208,7 @@ def parser():
     s.add_parser("pause").set_defaults(f=cmd_pause)
     s.add_parser("resume").set_defaults(f=cmd_resume)
     x = s.add_parser("cancel")
+    x.add_argument("id", nargs="?")
     x.add_argument("--by", choices=("agent", "user"), default="agent")
     x.set_defaults(f=cmd_cancel)
     x = s.add_parser("wait-idle")
@@ -259,6 +264,8 @@ def selftest():
                 return self.send(403, {"error": "bad token"})
             if body.get("args") == ["bad"]:
                 return self.send(400, {"error": "bad args"})
+            if self.path.endswith("/cancel") and "id" not in body and st.get("several"):
+                return self.send(400, {"error": "several items are running: give an id"})
             self.send(200, {"id": "q-new1", "ok": True})
 
     srv = HTTPServer(("127.0.0.1", 0), H)
@@ -279,7 +286,7 @@ def selftest():
         return rc, buf.getvalue()
 
     rc, o = run("list")
-    ok(rc == 0 and o.splitlines()[0] == "running, 2 waiting", "list header")
+    ok(rc == 0 and o.splitlines()[0] == "running, 1 running, 2 waiting", "list header")
     ok("cc33" in o and "dd44" in o and "aa11" not in o and "bb22" not in o, "list hides finished")
     rc, o2 = run("list", "--all")
     ok("aa11" in o2 and "ERROR: boom" in o2, "list --all shows finished and error")
@@ -323,6 +330,12 @@ def selftest():
     ok(rc == 0 and seen[-1][0].endswith("/queue/cancel") and seen[-1][2] == {"by": "agent"}, "cancel (by agent by default)")
     run("cancel", "--by", "user")
     ok(seen[-1][2] == {"by": "user"}, "cancel --by user")
+    rc, o = run("cancel", "cc33")
+    ok(rc == 0 and seen[-1][2] == {"by": "agent", "id": "q-cc33"} and o.strip() == "cancelled q-cc33", "cancel <id>: resolved and sent")
+    st["several"] = True
+    rc, o = run("cancel")
+    ok(rc == 1 and o.strip() == "error: several items are running: give an id" and "id" not in seen[-1][2], "cancel without id: the server's error is shown")
+    st["several"] = False
     ok(run("wait-idle", "--timeout", "0.2")[0] == 2, "wait-idle times out while running")
     st["items"][2]["state"] = "ok"
     ok(run("wait-idle", "--timeout", "1")[0] == 0, "wait-idle returns when idle")

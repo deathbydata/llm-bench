@@ -659,42 +659,39 @@ def main():
         write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
         STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };
           window.__queue = { items: [{ id: 'q1', args: ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha,beta'] }] }; window.__calls = { calls: [{ id: 'c1', start: { argv: ['--models', 'beta', '--ctx=4096', '--tests', 'alpha'] } }] };
-          window.__info = { control: true, token: 't', models: [], tests: ['alpha'], active: null, queue: { running: null }, fork_caps: [] };
+          window.__info = { control: true, token: 't', models: [], tests: ['alpha'], active: null, queue: { running: null, running_items: [] }, fork_caps: [] };
           window.__stored = []; const si = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { window.__stored.push([k, v]); return si.call(this, k, v); };
           const of = window.fetch; window.fetch = (u, o) => { u = String(u);
             if (/\/api\/queue$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__queue), { status: 200 }));
             if (/\/api\/calls$/.test(u)) return Promise.resolve(new Response(JSON.stringify(window.__calls), { status: 200 }));
             if (u.includes('/api/control/info')) return Promise.resolve(new Response(JSON.stringify(window.__info), { status: 200 }));
-            if (o && o.method === 'POST' && /\/api\/control\/(queue\/(pause|cancel)|stop)$/.test(u)) { window.__posts.push(u.replace(/^.*\/api\/control\//, ''));
+            if (o && o.method === 'POST' && /\/api\/control\/(queue\/(pause|cancel)|stop)$/.test(u)) { window.__posts.push(u.replace(/^.*\/api\/control\//, '')); window.__body = JSON.parse(o.body || '{}');
               const bad = window.__fail && u.endsWith(window.__fail); return Promise.resolve(new Response(JSON.stringify(bad ? { error: 'boom' } : { message: 'stopped it' }), { status: bad ? 500 : 200 })); }
             return of(u, o); }; })()"""
         ok(goto(base2 + f"/#tab=live&lf={ACT}", "!!document.querySelector('[data-cmd=hard-stop]')"), "hard stop: page loads")
         ev(STUB)
         HS = Q("[data-cmd=hard-stop]"); MSG = "document.querySelector('.rc-msg').textContent"
         ok(until(f"!{HS}.hidden && {HS}.disabled && /started outside the dashboard; it can only be ended test by test/.test(document.querySelector('.hs-why').textContent) && !document.querySelector('.hs-why').hidden", 12), "hard stop: a terminal-started run shows the button disabled with the reason")
-        ev("window.__info.active = 'c1'; window.__info.queue.running = 'q1'; window.__info.t = 0")
+        ev("window.__info.active = 'c1'; window.__info.queue.running = 'q1'; window.__info.queue.running_items = [{ id: 'q1' }]; window.__info.t = 0")
         ev("window.__info = Object.assign({}, window.__info)")
         ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: a queue item enables the button, the reason is hidden")
         ev(HS + ".click()")
-        ok(until("window.__posts.length === 2 && /paused; the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause", "queue/cancel"] and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha, beta). The queue will be paused."],
-           f"hard stop: queue item is paused, then cancelled, after the confirm: {ev('window.__posts')} {ev('window.__ask')} {ev(MSG)!r}")
+        ok(until("window.__posts.length === 1 && /the running item was cancelled/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/cancel"] and ev("window.__body.id") == "q1" and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha, beta)."],
+           f"hard stop: the queue item is cancelled by id, no pause, after the confirm: {ev('window.__posts')} {ev('window.__ask')} {ev(MSG)!r}")
         ev("window.__posts = []; window.__fail = 'queue/cancel'")
         ev(HS + ".click()")
-        ok(until("window.__posts.length === 2 && /cancel failed.*stays paused/.test(document.querySelector('.rc-msg').textContent)", 10), f"hard stop: a failed cancel after the pause is reported: {ev(MSG)!r}")
-        ev("window.__posts = []; window.__fail = 'queue/pause'")
-        ev(HS + ".click()")
-        ok(until("window.__posts.length === 1 && /could not pause/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["queue/pause"], f"hard stop: a failed pause stops there: {ev('window.__posts')}")
-        ev("window.__posts = []; window.__fail = ''; window.__info.queue.running = null")
+        ok(until("window.__posts.length === 1 && /the cancel failed \\(boom\\)/.test(document.querySelector('.rc-msg').textContent)", 10), f"hard stop: a failed cancel is reported: {ev(MSG)!r}")
+        ev("window.__posts = []; window.__fail = ''; window.__info.queue.running = null; window.__info.queue.running_items = []")
         ok(until(f"!{HS}.disabled && {HS}.title === 'End the whole run now'", 14), "hard stop: a dashboard launch keeps the button enabled")
         ev(HS + ".click()")
         ok(until("window.__posts.length === 1 && /stopped it/.test(document.querySelector('.rc-msg').textContent)", 10) and ev("window.__posts") == ["stop"], f"hard stop: a dashboard launch is ended with stop: {ev('window.__posts')}")
-        ev("window.__ask = []; window.__info.active = 'c1'; window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
+        ev("window.__ask = []; window.__info.active = 'c1'; window.__info.queue.running = null; window.__info.queue.running_items = []"); ev("window.__info = Object.assign({}, window.__info)")
         ev("window.__posts = []; window.__calls.calls[0].start.argv = ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha']")
         ok(until(f"!{HS}.disabled", 14), "hard stop: a dashboard launch on the same model and ctx stays enabled")
         ev(HS + ".click()")
         ok(until("window.__posts.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? beta at 4096 (alpha)."], f"hard stop: the launch confirm names model, ctx and tests: {ev('window.__ask')}")
         # the queue runs another model: the button is disabled with the reason, nothing is posted
-        ev("window.__posts = []; window.__ask = []; window.__info.queue.running = 'q1'; window.__queue.items[0].args = ['--models', 'other', '--ctx', '4096', '--tests', 'alpha']")
+        ev("window.__posts = []; window.__ask = []; window.__info.queue.running = 'q1'; window.__info.queue.running_items = [{ id: 'q1' }]; window.__queue.items[0].args = ['--models', 'other', '--ctx', '4096', '--tests', 'alpha']")
         ev("window.__info = Object.assign({}, window.__info)")
         ok(until(f"{HS}.disabled && !document.querySelector('.hs-why').hidden && document.querySelector('.hs-why').textContent === 'the run on screen is not the one the queue is running'", 14), "hard stop: a different model disables the button with the reason")
         ev(HS + ".click()"); time.sleep(0.5)
@@ -705,12 +702,24 @@ def main():
         ev("window.__queue.items = []"); ev("window.__info = Object.assign({}, window.__info)")
         ok(until(f"!{HS}.disabled && document.querySelector('.hs-why').hidden", 14), "hard stop: no queue item data falls back to an enabled button")
         ev(HS + ".click()")
-        ok(until("window.__ask.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."], f"hard stop: fallback confirm: {ev('window.__ask')}")
-        ev("window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
+        ok(until("window.__ask.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now?"], f"hard stop: fallback confirm: {ev('window.__ask')}")
+        ev("window.__info.queue.running = null; window.__info.queue.running_items = []"); ev("window.__info = Object.assign({}, window.__info)")
         ok(ev("[...document.querySelectorAll('.rc-strip .btn')].map((b) => b.textContent).filter((t) => /^(End test|Force end)/.test(t)).length") == 2, "hard stop: End test and Force end are still there")
         ev("[...document.querySelectorAll('.hero button.badge.ok')].find((b) => b.textContent === 'RELAUNCH').click()")
         ok(until("location.hash.includes('tab=launch')", 8), f"relaunch: opens the Launch page: {ev('location.hash')}")
         ok(["launchCmd", "llmbench --models beta --ctx 4096 --tests alpha"] in ev("window.__stored"), f"relaunch: a run without a result row hands over its command: {ev('window.__stored')}")
+        # several queue items: the target is the one whose process wrote the recording on screen
+        PIDR = "20260103-100000_beta_4096"
+        write(res, PIDR, [{"t": time.time(), "ev": "run_start", "v": 1, "model": "beta", "ctx": 4096, "stamp": "s8", "tests": ["alpha"], "plans": {"alpha": [20, "turns", False]}, "pid": 4242, "pid_created": 77},
+                          {"t": time.time(), "ev": "module_start", "module": "alpha", "total": 20, "unit": "turns", "bounded": False}] + turn(1, "alpha", "alpha q01", time.time(), dt=0.2))
+        ok(goto(base2 + f"/#tab=live&lf={PIDR}", "!!document.querySelector('[data-cmd=hard-stop]')"), "hard stop owner: page loads")
+        ev(STUB)
+        ev("window.__info.queue.running = 'q0'; window.__info.queue.running_items = [{ id: 'q0', pid: 1, proc_created: 1 }, { id: 'q1', pid: 4242, proc_created: 77 }]")
+        ok(until(f"!{HS}.hidden && !{HS}.disabled", 14), "hard stop owner: enabled when a running item owns the recording")
+        ev(HS + ".click()")
+        ok(until("window.__posts.length === 1", 10) and ev("window.__posts") == ["queue/cancel"] and ev("window.__body.id") == "q1", f"hard stop owner: the owner's id is cancelled, no pause: {ev('window.__posts')} {ev('window.__body')}")
+        ev("window.__info.queue.running_items = [{ id: 'q0', pid: 1, proc_created: 1 }]; window.__info = Object.assign({}, window.__info)")
+        ok(until(f"{HS}.disabled && /not the one the queue is running/.test(document.querySelector('.hs-why').textContent)", 14), "hard stop owner: no running item owns the recording: disabled with the reason")
         ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.badge.ok')].some((b) => b.textContent === 'RELAUNCH')") is True,
            "hard stop: a finished recording has no button; RELAUNCH is still offered")
 

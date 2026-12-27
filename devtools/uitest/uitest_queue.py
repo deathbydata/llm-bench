@@ -378,6 +378,24 @@ def main():
         post("/api/control/queue/pause", {})
         click(BTN("Clear finished")); until("document.querySelector('#main').innerText.includes('nothing finished yet')")
         ok(not ev("document.querySelector('#main').innerText.includes('stopped by you')"), "queue: cleared")
+        # ---------------- two running items at once (#241): the queue answer and the cancel are stubbed in the page
+        ok(goto(base + "/#tab=queue", "!!document.getElementById('queue-panel')"), "two running: Queue page")
+        ev("""(() => { const t = Date.now() / 1000 - 60, run = (id, m) => ({ id, state: 'running', args: ['--models', m, '--ctx', '4096', '--tests', 'tools'], started_t: t, time_limit_min: 30, attempts: 1, call_id: 'c' + id, pid: null });
+          const Q = { paused: false, current: 'a1', settings: {}, items: [run('a1', 'okm'), run('b2', 'slow'), { id: 'w3', state: 'waiting', args: ['--models', 'okm', '--ctx', '4096', '--tests', 'tools'], time_limit_min: 30, attempts: 0 }],
+            running: [{ id: 'a1', adopted: false }, { id: 'b2', adopted: true }], waits: [{ id: 'w3', reasons: ['lane x is busy'] }], waiting_on: null };
+          window.__cancel = []; const of = window.fetch; window.fetch = (u, o) => { u = String(u); const j = () => Promise.resolve(new Response(JSON.stringify(Q), { status: 200 }));
+            if (/\/api\/queue$/.test(u)) return j(); if (u.endsWith('/api/control/queue/cancel')) { window.__cancel.push(JSON.parse(o.body)); return j(); } return of(u, o); }; })()""")
+        ok(until("document.querySelectorAll('.qrun').length === 2"), "two running: two running blocks")
+        t = text()
+        ok("2 running" in t and "about 1 h 30 m of limits" in t and "Next item (okm at 4096, baseline) is held: lane x is busy" in t, f"two running: header counts both and the held item is shown: {t[:300]!r}")
+        ok(ev("[...document.querySelectorAll('.qrun')].map((e) => /adopted after restart/.test(e.innerText)).join()") == "false,true" and ev("document.querySelectorAll('#qmod').length === 1 && document.querySelectorAll('#qlive').length === 1"), "two running: adopted per item, ids on the first only")
+        click(BTN("Cancel running item", "document.querySelectorAll('.qrun')[1]"))
+        ok(until("window.__cancel.length === 1") and ev("window.__cancel[0].id") == "b2", f"two running: Cancel on the second posts its id: {ev('window.__cancel')}")
+        ok(goto(base + "/#tab=queue&x=1", "!!document.querySelector('details.qset')"), "max_parallel: Queue page again")
+        ev("document.querySelector('details.qset').open = true")
+        MPI = "document.querySelector('input[aria-label=\"runs at once (one per lane)\"]')"
+        setv(MPI, "2"); click(BTN("Save", "document.querySelector('details.qset')")); time.sleep(0.8)
+        ok(get("/api/queue")["settings"]["max_parallel"] == 2, f"queue: Settings save changes max_parallel: {get('/api/queue')['settings']}")
         goto(base + "/#tab=launch&rerun=nope-1", launch_ready)
         ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: rerun= with an unknown run says so")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
