@@ -672,6 +672,20 @@ def selftest_remote_local():
                 state.SAMPLING_EXTRA = {}
             chk("profile.local.cacheprompt", got == [(False, True, False), (True, True, False)],
                 f"every chat asks to reuse the prompt cache (caller left the default); hosted drops the field: {got}")
+            flags = []    # (send_reasoning, module, caller's flag, what the inner chat got)
+            def inner(messages, max_tokens, tools=None, cache_prompt=False):
+                flags.append((state.SEND_REASONING, req.KEYS.module, asked, cache_prompt))
+                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+            saved_module = req.KEYS.module
+            try:
+                for state.SEND_REASONING in (False, True):
+                    for req.KEYS.module in ("gen", "prefill", "scan"):
+                        for asked in (False, True):
+                            req._profiled(inner)(msgs, 50, **({"cache_prompt": True} if asked else {}))
+            finally:
+                req.KEYS.module = saved_module
+            chk("profile.local.cacheprompt.speed", len(flags) == 12 and all(f[3] is (f[2] or f[1] == "scan") for f in flags),
+                f"speed tests keep the caller's cache flag, other modules always reuse: {flags}")
     except Exception as e:
         _caught(fails, key, e, "raised")
     return _scrubbed(fails, key)
