@@ -17,7 +17,7 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 
 - Applies before a remote item starts, for entries with `"server": "llama"`, also with `max_parallel` 1.
 - `GET <endpoint without /v1>/metrics` with the entry's key. `llamacpp:requests_processing` and `llamacpp:requests_deferred` must be 0 on two reads 10 s apart.
-- In use: held with "lane <host:port> is busy with another client", rechecked every 15 s, skipped after the precheck wait (300 s).
+- In use: held with "lane <host:port> is busy with another client", rechecked every 15 s for as long as the lane stays busy. The item is never skipped for a busy lane, and it holds back only items for the same lane.
 - A read that fails (for instance a server started without `--metrics`) does not block.
 
 ## State and info shapes
