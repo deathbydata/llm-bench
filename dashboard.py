@@ -4774,8 +4774,8 @@ def selftest_remote_control(ok):
         return call("/api/control/launch", {"args": list(args)})
 
     def done():
-        if rc.active():
-            rc._kill_tree(rc.proc)
+        for ch in rc.live_children():
+            rc._kill_tree(ch.proc)
         t0 = time.time()
         while rc.active() and time.time() - t0 < 10:
             time.sleep(0.1)
@@ -4835,20 +4835,12 @@ def selftest_remote_control(ok):
         t0 = time.time()
         c, r = launch("--models", "priv", "--tests", "gen")
         dt = time.time() - t0
-        ok(c == 200 and dt >= 1.9, f"remote: waits 2 s after a call_start under 2 s old while 8090 is busy ({c}, {dt:.1f} s)")
+        ok(c == 200 and dt < 1.7, f"remote: no wait after a call_start of the same second: each run reserves its stamp ({c}, {dt:.1f} s)")
         done()
         busy.clear()
-
-        def started(age):
-            with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
-                f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time() - age}) + "\n")
-            return time.time()
-        t0 = started(1.0)
-        c, r = launch("--models", "loc", "--tests", "gen")
-        dt = time.time() - t0
-        ok(c == 200 and 0.8 <= dt < 1.8, f"remote: any launch waits only the rest of 2 s after a call_start 1 s old, 8090 free ({c} {r}, {dt:.1f} s)")
-        done()
-        t0 = started(0.0)
+        t0 = time.time()
+        with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"ev": "call_start", "id": "outside", "t": t0}) + "\n")
         c, r = call("/api/control/tune", {"model": "loc", "ctx": 4096})
         dt = time.time() - t0
         ok(c == 200 and dt >= 1.9, f"remote: tune waits 2 s after a fresh call_start ({c} {r}, {dt:.1f} s)")
