@@ -101,6 +101,12 @@ def t_hard():
     check("gone: a technique still out is an open spell", x.get("gone") == [[6, None]], x)
     x = items(g.turn("hard", "hard turn 8", [facts(attack_techniques=["T1218"])]).view(), "hard")[1]["F04"]
     check("gone: a technique put back closes the spell", x.get("gone") == [[6, 8]] and x["withdrawn_turn"] is None, x)
+    on, off = facts(attack_techniques=["T1218"]), facts(attack_techniques=["T1566"])
+    g = Rec(["hard"]).start("hard").turn("hard", "hard turn 1", [on]).turn("hard", "hard turn 2", [off, on])
+    x = items(g.view(), "hard")[1]["F04"]
+    check("gone: out and back within one turn is no spell", x.get("gone") == [], x)
+    x = items(g.turn("hard", "hard turn 3", [off]).turn("hard", "hard turn 4", [on, off]).view(), "hard")[1]["F04"]
+    check("gone: back and out within one turn does not split the spell", x.get("gone") == [[3, None]], x)
     f = next(e for e in r.view()["feed"] if e["id"] == "c2_ip")
     check("feed: a revision names what changed", f["revisions"] == [{"turn": 6, "changed": {"value": ["192.0.2.1", "192.0.2.44"]}}], f)
     r.add("score", module="hard", label="hard", checks=[{"id": k, "ok": k == "initial_vector"} for k in kbview.scenario_hard.CORE_KEYS])

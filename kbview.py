@@ -259,7 +259,10 @@ class _Pass:
                     it["updates"].append(turn)
             it["withdrawn_turn"] = None
             if it["gone"] and it["gone"][-1][1] is None:
-                it["gone"][-1][1] = turn
+                if it["gone"][-1][0] == turn:       # out and back within one turn: no spell
+                    it["gone"].pop()
+                else:
+                    it["gone"][-1][1] = turn
             if not h:
                 it["entry"] = eid
             if eid not in h:
@@ -269,7 +272,10 @@ class _Pass:
             h.remove(eid)
             if not h:
                 it["withdrawn_turn"] = turn
-                it["gone"].append([turn, None])
+                if it["gone"] and it["gone"][-1][1] == turn:     # back and out within one turn: the same spell
+                    it["gone"][-1][1] = None
+                else:
+                    it["gone"].append([turn, None])
             elif it["entry"] == eid:
                 it["entry"] = h[0]
 

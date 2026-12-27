@@ -59,7 +59,7 @@ A group has `id`, `label`, `status` (as above, and `done` for a level that is ov
 | `recorded_turn` | the first turn it was recorded |
 | `updates` | later turns at which the entry that holds it was changed or restored |
 | `withdrawn_turn` | the turn it left the knowledge base; null again when it comes back |
-| `gone` | `[[from_turn, to_turn], ...]`: each spell outside the knowledge base after it was first recorded (withdrawn, value changed, finding edited); `to_turn` is null while it is still out. The item is gone at turn T when `from_turn <= T < to_turn` |
+| `gone` | `[[from_turn, to_turn], ...]`: each spell outside the knowledge base after it was first recorded (withdrawn, value changed, finding edited); `to_turn` is null while it is still out. The item is gone at turn T when `from_turn <= T < to_turn`. Only where a turn ends counts: out and back within one turn is no spell |
 | `verdict` | `verified`, `wrong`, `false_positive` (feed and extra only), `missed`, `neutral` or null |
 | `verdict_provisional` | true until the official score of that test (scanplus: of that level) exists |
 | `entry` | the id of the feed entry that holds it (within the same test and group), or null |
