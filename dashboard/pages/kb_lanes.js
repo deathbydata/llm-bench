@@ -99,8 +99,9 @@
     const hot = live && !s.fin && s.now;
     const lamp = K.lamp(s.st, s.prov, K.itemTitle(it, s)), id = h('span', { class: 'kbl-id' }, idOf(t, it)), end = h('span', { class: 'kbl-r ' + rc }, r);
     const cls = 'kbl-' + (row ? 'row' : 'tile') + ' kbl-is-' + s.st + (hot ? ' kbl-hot' : '');
-    if (row) return h('div', { class: cls, title: K.itemTitle(it, s) }, lamp, id, h('span', { class: 'kbl-name' }, it.label), end);
-    return h('div', { class: cls, title: K.itemTitle(it, s) }, h('div', { class: 'kbl-head' }, lamp, id, h('span', { class: 'kbl-turns' }, turns), end), h('div', { class: 'kbl-name' }, it.label));
+    const btn = (...body) => K.hit(h('button', { class: cls, type: 'button', title: K.itemTitle(it, s) }, body), c, t.id, it.id);
+    if (row) return btn(lamp, id, h('span', { class: 'kbl-name' }, it.label), end);
+    return btn(h('div', { class: 'kbl-head' }, lamp, id, h('span', { class: 'kbl-turns' }, turns), end), h('div', { class: 'kbl-name' }, it.label));
   }
   const avg = (c, t, gid) => h('div', { class: 'kbl-avg' }, h('div', { class: 'label' }, 'average wait'), h('div', { class: 'kbl-mono' }, (c.avgWait(t, gid) || '-') + ' turns'));
 
@@ -134,19 +135,22 @@
     if (r.changed.withdrawn) return h('div', { class: 'kbl-rev' }, 'turn ' + r.turn + ': ' + (r.changed.withdrawn[1] ? 'withdrawn' : 'restored'));
     return h('div', { class: 'kbl-rev' }, Object.keys(r.changed).map((k) => h('div', { class: 'kbl-clamp' }, 'turn ' + r.turn + ': ' + k + ' changed, ' + text(r.changed[k][0]) + ' → ' + text(r.changed[k][1]))));
   }
-  function article(t, e) {
+  function article(c, t, e) {
     const sev = e.fields.severity, word = e.withdrawn ? 'withdrawn' : e.verdict ? K.WORD[e.verdict === 'verified' ? 'ok' : e.verdict] : '';
     const tone = e.verdict === 'verified' ? ' kbl-a' : e.verdict === 'false_positive' ? ' kbl-w' : e.verdict === 'wrong' || e.verdict === 'missed' || e.withdrawn ? ' kbl-f' : '';
-    return h('article', { class: 'kbl-entry' + (e.withdrawn ? ' kbl-gone' : '') + (e.now ? ' kbl-new' : '') },
-      h('div', { class: 'kbl-line' }, K.lamp(entryState(e), entryProv(e), word || 'recorded'), h('span', { class: 'kbl-eid kbl-grow' }, e.id), h('span', { class: 'kbl-mono' }, (t.id === 'scanplus' && e.group ? e.group + ' ' : '') + 'turn ' + e.turn)),
+    const eid = h(e.item ? 'button' : 'span', { class: 'kbl-eid kbl-grow', type: e.item ? 'button' : false }, e.id);
+    const el = h('article', { class: 'kbl-entry' + (e.withdrawn ? ' kbl-gone' : '') + (e.now ? ' kbl-new' : '') },
+      h('div', { class: 'kbl-line' }, K.lamp(entryState(e), entryProv(e), word || 'recorded'), eid, h('span', { class: 'kbl-mono' }, (t.id === 'scanplus' && e.group ? e.group + ' ' : '') + 'turn ' + e.turn)),
       sev || word ? h('div', { class: 'kbl-line' }, sev ? h('span', { class: 'kbl-tag' }, text(sev)) : null, word ? h('span', { class: 'kbl-tag' + tone + (entryProv(e) ? ' kbl-provtag' : '') }, word) : null) : null,
       h('div', { class: 'kbl-fields kbl-clamp' }, Object.keys(e.fields).filter((k) => k !== 'severity').map((k) => k + ' ' + text(e.fields[k])).join('  ·  ')),
       e.revisions.map(revision));
+    if (e.item) { K.hit(eid, c, e.test, e.item); el.classList.add('kb-diveable'); el.addEventListener('click', (ev) => { if (ev.target !== eid) eid.click(); }); }
+    return el;
   }
   function feedPanel(c, st, ctx) {
     const t = c.test(st.test) || c.tests[0], list = c.feed(t.id);
     const chips = c.tests.map((x) => h('button', { class: 'k-chip' + (x.id === t.id ? ' k-on' : ''), type: 'button', 'aria-label': 'Entries of ' + x.id, on: { click: () => ctx.setTest(x.id) } }, x.id + ' ' + c.feed(x.id).length));
-    const box = h('div', { class: 'kbl-list' }, list.length ? list.map((e) => article(t, e)) : h('div', { class: 'kbl-mono' }, 'no entry yet'));
+    const box = h('div', { class: 'kbl-list' }, list.length ? list.map((e) => article(c, t, e)) : h('div', { class: 'kbl-mono' }, 'no entry yet'));
     return { box, el: h('aside', { class: 'panel kbl-feed', 'aria-label': 'Knowledge base entries' }, h('div', { class: 'kbl-title' }, h('b', {}, 'Entries'), h('span', { class: 'kbl-headline' }, String(list.length))), h('div', { class: 'k-chips' }, chips), box) };
   }
 
@@ -166,18 +170,19 @@
   function bars(a, ta, b, tb) {
     const rows = new Map();
     for (const [c, t, side] of [[a, ta, 0], [b, tb, 1]]) for (const it of laneItems(c, t)) {
-      const k = it.group + '/' + it.id; if (!rows.has(k)) rows.set(k, { id: idOf(t, it), label: it.label, group: t.groups.length > 1 ? it.group : '', v: [null, null] });
+      const k = it.group + '/' + it.id; if (!rows.has(k)) rows.set(k, { id: idOf(t, it), item: it.id, label: it.label, group: t.groups.length > 1 ? it.group : '', v: [null, null] });
       rows.get(k).v[side] = c.state(t, it);
     }
     const max = Math.max(1, ...[...rows.values()].flatMap((r) => r.v.map((s) => (s && (s.lag !== null ? s.lag : s.waiting)) || 0)));
-    const bar = (s, side) => {
+    const bar = (s, side, iid) => {
       const n = s ? (s.lag !== null ? s.lag : s.waiting) : null, [w, cls] = s ? words(s) : ['not an item', ''];
       const label = s && s.lag !== null && (s.st === 'ok' || s.st === 'rec') ? w : s && s.lag !== null ? '+' + s.lag + ' ' + w : w;
-      return h('span', { class: 'kbl-barline' }, n === null ? null : K.css(h('span', { class: 'kbl-bar kbl-' + side + (s.lag === null ? ' kbl-open' : '') }), { width: pc(Math.max(0, n) / max * 70) }), h('span', { class: 'kbl-r ' + cls }, label));
+      const el = h(s ? 'button' : 'span', { class: 'kbl-barline', type: s ? 'button' : false }, n === null ? null : K.css(h('span', { class: 'kbl-bar kbl-' + side + (s.lag === null ? ' kbl-open' : '') }), { width: pc(Math.max(0, n) / max * 70) }), h('span', { class: 'kbl-r ' + cls }, label));
+      return s ? K.hit(el, side === 'a' ? a : b, (side === 'a' ? ta : tb).id, iid) : el;
     };
     const key = (side, c) => h('span', { class: 'kbl-key2' }, h('span', { class: 'kbl-bar kbl-' + side }), side.toUpperCase() + ' ' + K.packOf(c.run));
     return h('section', { class: 'panel kbl-lags' }, h('div', { class: 'kbl-title' }, h('b', {}, 'Turns from seen to recorded'), h('span', { class: 'kbl-headline' }), key('a', a), key('b', b)),
-      [...rows.values()].map((r) => h('div', { class: 'kbl-lag' }, h('span', { class: 'kbl-id' }, (r.group ? r.group + ' ' : '') + r.id), h('span', { class: 'kbl-lagname' }, r.label), h('span', { class: 'kbl-pair' }, bar(r.v[0], 'a'), bar(r.v[1], 'b')))));
+      [...rows.values()].map((r) => h('div', { class: 'kbl-lag' }, h('span', { class: 'kbl-id' }, (r.group ? r.group + ' ' : '') + r.id), h('span', { class: 'kbl-lagname' }, r.label), h('span', { class: 'kbl-pair' }, bar(r.v[0], 'a', r.item), bar(r.v[1], 'b', r.item)))));
   }
   // the entry that was revised most in either run, version by version
   function history(a, b, test) {
@@ -189,7 +194,7 @@
     const first = Object.assign({}, e.fields);
     for (const r of [...e.revisions].reverse()) K.undo(e, first, r);
     const version = (turn, what, body) => h('div', { class: 'kbl-version' }, h('div', { class: 'kbl-mono' }, 'turn ' + turn + '  ' + what), body);
-    return h('section', { class: 'panel kbl-history' }, h('div', { class: 'kbl-title' }, h('b', { class: 'kbl-eid' }, e.id), h('span', { class: 'kbl-headline' }, side + ' ' + K.packOf(c.run))),
+    return h('section', { class: 'panel kbl-history' }, h('div', { class: 'kbl-title' }, e.item ? K.hit(h('button', { class: 'kbl-eid', type: 'button' }, e.id), c, e.test, e.item) : h('b', { class: 'kbl-eid' }, e.id), h('span', { class: 'kbl-headline' }, side + ' ' + K.packOf(c.run))),
       version(e.turn, 'recorded', h('div', {}, Object.keys(first).map((k) => h('div', { class: 'kbl-clamp' }, h('span', { class: 'kbl-key' }, k + ' '), text(first[k]))))),
       e.revisions.map((r) => (r.changed.withdrawn ? version(r.turn, r.changed.withdrawn[1] ? 'withdrawn' : 'restored', null)
         : version(r.turn, 'changed ' + Object.keys(r.changed).join(', '), Object.keys(r.changed).map((k) => (Array.isArray(r.changed[k][1]) ? chips(r.changed[k][1])
