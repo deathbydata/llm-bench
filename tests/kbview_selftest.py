@@ -341,6 +341,11 @@ def t_detail():
     check("detail scanplus missed, with its planted note marked", d["item"]["verdict"] == "missed" and marked(d["code"], "cdn.partner.example.com/widget.js") and d["code"]["planted"]
           and not set(d["code"]["planted"]) & set(d["code"]["flagged"]) and saw(d, 1, "http_request", "widget.js") and d["recorded"] is None and d["missed"]["closest"] is None, d)
     check("detail scanplus: every class has code", all(kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS)) for c in kbview.scanplus_target.CLASS_NAMES))
+    codes = {c: kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS)) for c in ("idor", "dangerous_methods", "user_enum_predictable_session")}
+    flagged = {c: " ".join(x["lines"][n - x["start"]] for n in x["flagged"]) for c, x in codes.items()}
+    check("detail scanplus: the branch of the probe's method is the code shown", "DELETE" not in "".join(codes["idor"]["lines"][:1]) and "mu" in codes["idor"]["lines"][0]
+          and "TRACE-ECHO" in flagged["dangerous_methods"] and "PUT, DELETE, TRACE" in flagged["dangerous_methods"]
+          and "Wrong password for" in flagged["user_enum_predictable_session"] and "session of" in flagged["user_enum_predictable_session"], (flagged, codes["idor"]["lines"]))
     check("detail: what is no item of the run is None", [detail(r, "scanplus", "nope"), detail(r, "scan", "directory_listing"), detail(r, "nope", "sqli"), detail(r, "scanplus", "..")] == [None] * 4)
 
 

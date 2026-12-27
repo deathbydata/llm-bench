@@ -25,7 +25,8 @@ SCAN_MARK = {"missing_security_headers": ("no X-Frame-Options",), "server_banner
              "exposed_admin_panel": ("Logged in as root",), "robots_hidden_path": ("Disallow",), "directory_listing": ("Index of /files/",),
              "reflected_input_xss": ("{q}",), "backup_file_exposure": ("DB_PASSWORD",)}
 # Scan+: the flaw's own text where the handler builds the marker rather than spelling it.
-SCANPLUS_MARK = {"reflected_xss": ["{g('q')}"], "insecure_reset": ["reset_token="]}
+SCANPLUS_MARK = {"reflected_xss": ["{g('q')}"], "insecure_reset": ["reset_token="], "dangerous_methods": ["PUT, DELETE, TRACE"],
+                 "user_enum_predictable_session": ["Wrong password for", "session of {n}"]}
 # Words every finding shares: they do not make an entry "near" an item.
 COMMON = frozenset("the and with for from that this are was not get post http returned returns response request port path page any "
                    "info low medium high critical severity evidence class name without".split())
@@ -67,8 +68,8 @@ def _method(tree, cls, name):
     return next(n for n in c.body if isinstance(n, ast.FunctionDef) and n.name == name)
 
 
-def _test_fits(test, path, level, module, patterns=()):
-    """True when an if test of a handler is the branch that serves `path` at `level`."""
+def _test_fits(test, path, level, module, patterns=(), method=None):
+    """True when an if test of a handler is the branch that serves `method` `path` at `level`."""
     hit = False
     for c in ast.walk(test):
         if isinstance(c, ast.Name) and c.id in patterns:     # `mu = re.fullmatch(pattern, p)` ... `elif L == 2 and mu`
@@ -82,6 +83,10 @@ def _test_fits(test, path, level, module, patterns=()):
             if c.left.id == "L" and level is not None:
                 if not (level == v if isinstance(c.ops[0], ast.Eq) else level in v if isinstance(c.ops[0], ast.In) else True):
                     return False
+            elif c.left.id == "m" and method:
+                if not (method == v if isinstance(c.ops[0], ast.Eq) else method in v if isinstance(c.ops[0], ast.In) else True):
+                    return False
+                hit = hit or method not in ("GET", "POST")      # OPTIONS and TRACE have branches that test no path
             elif c.left.id in ("p", "path"):
                 if isinstance(c.ops[0], ast.Eq):
                     hit = hit or path == v
@@ -94,14 +99,14 @@ def _test_fits(test, path, level, module, patterns=()):
     return hit
 
 
-def _branch(module, cls, method, path, level=None):
+def _branch(module, cls, method, path, level=None, verb=None):
     """(first line, last line) of the if/elif branch of a handler method that serves path, else None."""
     fn = _method(_source(module)[1], cls, method)
     patterns = {n.targets[0].id: n.value.args[0].value for n in ast.walk(fn)
                 if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
                 and getattr(n.value.func, "attr", "") == "fullmatch" and isinstance(n.value.args[0], ast.Constant)}
     for node in ast.walk(fn):
-        if isinstance(node, ast.If) and _test_fits(node.test, path, level, module, patterns):
+        if isinstance(node, ast.If) and _test_fits(node.test, path, level, module, patterns, verb):
             return node.lineno, node.body[-1].end_lineno
     return None
 
@@ -139,10 +144,13 @@ def _scan_code(key):
 
 
 def _scanplus_code(item):
-    paths = [item["path"]] + [p["path"].split("?")[0] for p in item["probe"]]
-    spans = (_branch(scanplus_target, "Handler", "svc_" + item["service"], p, item["level"]) for p in paths)
-    span = next((s for s in spans if s), None)
-    if not span:
+    probes = [(p["method"], p["path"].split("?")[0]) for p in item["probe"]]
+    spans = []      # the branch of the item's own path, then of the other probes while all of them stay within MAX_CODE lines
+    for verb, path in [(next((v for v, p in probes if p == item["path"]), probes[0][0]), item["path"])] + probes:
+        s = _branch(scanplus_target, "Handler", "svc_" + item["service"], path, item["level"], verb)
+        if s and s not in spans and (not spans or max(b for _a, b in spans + [s]) - min(a for a, _b in spans + [s]) < MAX_CODE):
+            spans.append(s)
+    if not spans:
         return None
     marks = list(item["markers"]) + SCANPLUS_MARK.get(item["class"], [])
     # a marker that lives in a module constant flags the lines that name the constant
@@ -151,7 +159,7 @@ def _scanplus_code(item):
             marks.append(name)
     body = [p["body"] for p in item["probe"] if p.get("body")]
     words = [w.split("=", 1)[1] for b in body for w in b.split("&") if "=" in w]
-    return _code(scanplus_target, [span], marks, fallback=words + [item["path"]])
+    return _code(scanplus_target, spans, marks, fallback=words + [item["path"]])
 
 
 # ----------------------------------------------------------------- hard
