@@ -2065,7 +2065,7 @@ PORT_MODULES = {"scan", "scanplus", "juiceshop"}
 QUEUE_BUSY = "the run queue is active; add this run to the queue instead"
 QUEUE_OPS = {"add": {"args", "note", "time_limit_min", "min_free_ram_gb", "front", "added_by"},
              "edit": {"id", "args", "note", "time_limit_min", "min_free_ram_gb"}, "remove": {"id"}, "move": {"id", "position"},
-             "duplicate": {"id", "front", "added_by"}, "clear-finished": set(), "pause": set(), "resume": set(), "cancel": {"by"},
+             "duplicate": {"id", "front", "added_by"}, "clear-finished": set(), "pause": set(), "resume": set(), "cancel": {"by", "id"},
              "settings": None, "reset": set()}         # None: the fields are checked by RunQueue.set_settings
 
 
@@ -2097,6 +2097,16 @@ class QueueHandle:
         return self.proc.poll()
 
 
+class Child:
+    """One process this dashboard started: a manual call, a tune, or (item set) the run queue's child for that item."""
+    def __init__(self, proc, cid, kind):
+        self.proc, self.cid, self.kind = proc, cid, kind
+        self.item, self.stopping = None, False        # stopping: asked to stop, so an end without a call_end is "cancelled"
+
+    def alive(self):
+        return self.proc.poll() is None
+
+
 class Control:
     settings_path = os.path.join(HERE, SETTINGS_FILE)     # fixed; only the self-test points an instance elsewhere
     prompts_path = os.path.join(HERE, "prompts")          # saved prompts; fixed, only the self-test points an instance elsewhere
@@ -2108,12 +2118,11 @@ class Control:
         self.results, self.enabled = os.path.abspath(results_dir), enabled
         self.bench_config = bench_config
         self.token = secrets.token_urlsafe(24)
-        self.proc, self.cid, self.stopping = None, None, False
-        self.kinds = {}              # call id -> "bench" / "tune" for the calls this dashboard started
+        self.children = {}           # call id -> Child, in start order; ended ones stay (their kind and console output)
         self.grace = 15.0            # seconds between the stop request and the forced kill
         self.lock = threading.Lock()
-        self.queue, self._qproc, self._real_pre = None, None, None
-        self._cw = {"item": None, "dir_mt": None, "scan_t": 0.0, "recs": {}}     # the command watcher (see _cmd_watch)
+        self.queue, self._real_pre = None, None
+        self._cw = {}                # queue item id -> its command watcher: {dir_mt, scan_t, recs} (see _cmd_watch)
         self._cw_lock, self._cw_logged = threading.Lock(), set()
         self._fork_mods = {}         # (recording path, size, mtime_ns, rid) -> module (see _fork_module)
         self.prompts = prompts_store.PromptStore(self.prompts_path, text_max=FORK_MAX_SYSTEM)     # reads and writes nothing until used
@@ -2121,10 +2130,11 @@ class Control:
         if queue_path and enabled:
             import runqueue
             self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
-            self.queue = runqueue.RunQueue(queue_path, self._queue_spawn, validate=self.validate, busy=self.active, slot_lock=self.lock,
+            self.queue = runqueue.RunQueue(queue_path, self._queue_spawn, validate=self.validate, busy=self._manual_active, slot_lock=self.lock,
                                            preconditions=lambda it: self._queue_pre(it), kill=lambda h: self._queue_kill(h),
                                            outcome=lambda it, h: self._queue_outcome(it, h), poll=lambda h: self._queue_poll(h),
-                                           pid_alive=lambda pid, created: self._queue_alive(pid, created))
+                                           pid_alive=lambda pid, created: self._queue_alive(pid, created), models=self.entries,
+                                           scan=lambda args: bool(PORT_MODULES & set(self.validate(args).modules)))
             self.queue.start()
 
     # -- run queue
@@ -2140,10 +2150,13 @@ class Control:
 
     def queue_summary(self):
         if self.queue is None:
-            return {"available": False, "paused": True, "paused_reason": None, "broken": None, "running": None, "waiting": 0}
+            return {"available": False, "paused": True, "paused_reason": None, "broken": None, "running": None,
+                    "running_items": [], "waiting": 0}
         st = self.queue.state()
         return {"available": True, "paused": st["paused"], "paused_reason": st["paused_reason"], "broken": st["broken"],
-                "running": st["current"], "waiting": sum(1 for it in st["items"] if it.get("state") == "waiting")}
+                "running": st["current"],         # the first running item; running_items has them all (no lanes: a client sees hosts only)
+                "running_items": [{k: r[k] for k in ("id", "call_id", "pid", "proc_created", "stopping")} for r in st["running"]],
+                "waiting": sum(1 for it in st["items"] if it.get("state") == "waiting")}
 
     def _queue_spawn(self, item):
         """RunQueue's spawn: called with self.lock already held by the queue (never take it again here)."""
@@ -2154,8 +2167,9 @@ class Control:
             raise RuntimeError(err)
         final = self._final_args(args, ns, "off")
         cid = self._spawn(self.build_cmd(final), item.get("note") or None, "bench")
-        self._qproc = self.proc
-        return QueueHandle(self.proc, cid, final)
+        ch = self.children[cid]
+        ch.item = item["id"]
+        return QueueHandle(ch.proc, cid, final)
 
     def _queue_pre(self, item):
         ns = self.validate(list(item["args"]))
@@ -2167,8 +2181,9 @@ class Control:
         p = getattr(h, "proc", None)
         if p is None or p.poll() is not None:
             return
-        if p is self.proc:
-            self.stopping = True
+        for ch in list(self.children.values()):
+            if ch.proc is p:
+                ch.stopping = True
         self._break(p)
 
     def _queue_outcome(self, item, h):
@@ -2251,14 +2266,20 @@ class Control:
             self._cw_lock.release()
 
     def _cmd_watch_step(self):
-        """Follow the recordings of the running queue item that have a command file; read only their new bytes."""
-        q, cw = self.queue, self._cw
-        it = q.running_item() if q is not None else None
-        if it is None or it.get("state") != "running":
-            cw.update(item=None, dir_mt=None, recs={})
-            return
-        if cw["item"] != it["id"]:
-            cw.update(item=it["id"], dir_mt=None, scan_t=0.0, recs={})
+        """Follow the recordings of every running queue item that have a command file; read only their new bytes."""
+        its = [it for it in (self.queue.running_items() if self.queue is not None else []) if it.get("state") == "running"]
+        for k in set(self._cw) - {it["id"] for it in its}:
+            del self._cw[k]
+        fault = None
+        for it in its:
+            try:
+                self._cmd_watch_item(it, self._cw.setdefault(it["id"], {"dir_mt": None, "scan_t": 0.0, "recs": {}}), len(its) == 1)
+            except Exception as e:          # the other items are still followed; _cmd_watch logs it
+                fault = e
+        if fault is not None:
+            raise fault
+
+    def _cmd_watch_item(self, it, cw, alone):
         live = os.path.join(self.results, "live")
         try:
             mt = os.stat(live).st_mtime_ns
@@ -2266,27 +2287,38 @@ class Control:
             return
         if mt != cw["dir_mt"] or time.monotonic() - cw["scan_t"] > 30:     # a new command file changes the folder
             cw["dir_mt"], cw["scan_t"] = mt, time.monotonic()
-            started = it.get("started_t")
             with os.scandir(live) as sc:
                 names = [e.name for e in sc if e.name.endswith(CMD_SUFFIX)]
             for n in names:
                 fid = n[:-len(CMD_SUFFIX)]
                 if fid in cw["recs"] or not LIVE_ID_RE.fullmatch(fid) or WIN_RESERVED_RE.match(fid):
                     continue
-                t0 = self._run_start_t(os.path.join(live, fid + ".jsonl"))
-                if isinstance(started, (int, float)) and isinstance(t0, (int, float)) and t0 >= started - 5:   # this item's run
+                if self._item_owns(it, self._run_start(os.path.join(live, fid + ".jsonl")), alone):
                     cw["recs"][fid] = {"off": 0, "ids": {}, "skip": False, "seen": set(), "acks": set()}
         for fid, st in cw["recs"].items():
             self._cmd_follow(it, live, fid, st)
 
     @staticmethod
-    def _run_start_t(path):
+    def _item_owns(it, start, alone):
+        """Whether the recording with this run_start event is the queue item's own: started by its process (pid and creation
+        time).  One that names no process counts by its start time, and only while a single item runs (alone)."""
+        t0, started = (start or {}).get("t"), it.get("started_t")
+        if isinstance(t0, bool) or not isinstance(t0, (int, float)) or not isinstance(started, (int, float)) or t0 < started - 5:
+            return False
+        pid, created = start.get("pid"), start.get("pid_created")
+        if pid is None or it.get("pid") is None:
+            return alone
+        return pid == it["pid"] and (created is None or it.get("proc_created") is None or created == it["proc_created"])
+
+    @staticmethod
+    def _run_start(path):
+        """The run_start event a recording begins with, or None."""
         try:
             with open(path, "rb") as f:
                 e = json.loads(f.readline(65536))
         except (OSError, ValueError):
             return None
-        return e.get("t") if isinstance(e, dict) and e.get("ev") == "run_start" and not isinstance(e.get("t"), bool) else None
+        return e if isinstance(e, dict) and e.get("ev") == "run_start" else None
 
     def _cmd_follow(self, it, live, fid, st):
         # the harness deletes the command file at run end: keep the ids already seen
@@ -2385,6 +2417,8 @@ class Control:
             raise ValueError('added_by must be "user" or "agent"')
         if op == "cancel" and body.get("by", "user") not in ("user", "agent"):
             raise ValueError('by must be "user" or "agent"')
+        if op == "cancel" and "id" in body and not isinstance(body["id"], str):
+            raise ValueError("id must be the id of a queue item")
         if op in ("edit", "remove", "move", "duplicate") and "id" not in body:
             raise ValueError("id is required")
         iid = body.get("id")
@@ -2413,7 +2447,7 @@ class Control:
             return 200, out
         run = {"edit": lambda: q.edit(iid, fields), "remove": lambda: q.remove(iid), "duplicate": lambda: q.duplicate(iid, front=front, added_by=by),
                "clear-finished": q.clear_finished, "pause": q.pause, "resume": q.resume,
-               "cancel": lambda: q.cancel_running(by=cancel_by("Queue page cancel", ua, addr, body.get("by"))),
+               "cancel": lambda: q.cancel_running(by=cancel_by("Queue page cancel", ua, addr, body.get("by")), item_id=iid),
                "settings": lambda: q.set_settings(body), "reset": q.reset}
         return 200, run[op]()
 
@@ -2486,7 +2520,7 @@ class Control:
             raise ValueError("nothing to change: give sampling and/or system_prefix")
         with self.lock:
             if self.active():
-                return 409, {"error": "a call is running; change model profiles when it has finished", "active": self.cid}
+                return 409, {"error": "a call is running; change model profiles when it has finished", "active": self.active_cid()}
             try:
                 with open(self.config_path(), encoding="utf-8") as f:
                     cfg = json.load(f)
@@ -2573,14 +2607,14 @@ class Control:
         return None
 
     def _cfg_usage(self):
-        """name -> {running, waiting, items}: the running child's argv and the queue's waiting / starting / running items."""
-        run = self._argv_models(getattr(self.proc, "args", None)) if self.active() else False
+        """name -> {running, waiting, items}: the running children's argv and the queue's waiting / starting / running items."""
+        runs = [self._argv_models(getattr(ch.proc, "args", None)) for ch in self.live_children()]
         items = [it for it in (self.queue.state()["items"] if self.queue is not None else []) if it.get("state") in ("waiting", "starting", "running")]
         named = [(it, self._argv_models(it.get("args"))) for it in items]
 
         def use(n):
             hit = [it for it, ms in named if ms is None or n in ms]
-            return {"running": run is None or bool(run and n in run), "waiting": sum(it["state"] == "waiting" for it in hit),
+            return {"running": any(ms is None or n in ms for ms in runs), "waiting": sum(it["state"] == "waiting" for it in hit),
                     "items": [it.get("id") for it in hit]}
         return use
 
@@ -2918,8 +2952,21 @@ class Control:
                 return e["t"]
         return None
 
+    def live_children(self):
+        """The children running now, the longest running first."""
+        return [ch for ch in list(self.children.values()) if ch.alive()]
+
     def active(self):
-        return self.proc is not None and self.proc.poll() is None
+        """Anything this dashboard started is running (a manual call, a tune or a queue item)."""
+        return bool(self.live_children())
+
+    def active_cid(self):
+        """The call id of the first running child, or None."""
+        return next((ch.cid for ch in self.live_children()), None)
+
+    def _manual_active(self):
+        """A manual call or a tune is running: the run queue starts nothing beside it."""
+        return any(ch.item is None for ch in self.live_children())
 
     def info(self):
         import bench_fit, tune
@@ -2951,10 +2998,12 @@ class Control:
                 m["reasoning_effective"] = {"value": vals["reasoning_budget"], "source": "global"}
             else:
                 m["reasoning_effective"] = {"value": own, "source": "entry" if own is not None else "none"}
+        live = self.live_children()
         return {"control": self.enabled, "token": self.token, "models": models, "tests": list(bench_fit.MODULES),
-                "aliases": bench_fit.ALIASES, "active": self.cid if self.active() else None, "port_busy": self.port_busy(),
+                "aliases": bench_fit.ALIASES, "active": live[0].cid if live else None,
+                "active_calls": [{"id": ch.cid, "kind": ch.kind, "queue_item": ch.item} for ch in live], "port_busy": self.port_busy(),
                 "port_busy_scan": self.port_busy(SCAN_PORT),
-                "active_kind": self.kinds.get(self.cid, "bench") if self.active() else None,
+                "active_kind": live[0].kind if live else None,
                 "tune": {"params": list(tune.PARAMS), "candidates": tune.CANDIDATES, "cases": tune.cases(), "seeds_max": tune.SEEDS_MAX,
                          "min_gain": tune.MIN_GAIN}, "queue": self.queue_summary(), "fork_caps": self.fork_caps()}
 
@@ -3239,7 +3288,7 @@ class Control:
             if self.queue_blocks():
                 return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
-                return 409, {"error": "a call is already running; stop it first", "active": self.cid}
+                return 409, {"error": "a call is already running; stop it first", "active": self.active_cid()}
             err = self._port_error(ns)
             if err:
                 return 409, {"error": err}
@@ -3259,11 +3308,8 @@ class Control:
         return None
 
     def _final_args(self, args, ns, viz):
-        """The same-second wait, then the bench_fit arguments as launched (the caller holds self.lock)."""
-        # two processes started in the same second would share a result file name, so keep 2 s away from the last start
-        t = self.last_call_start()
-        if t is not None and 0 <= time.time() - t < 2:
-            time.sleep(max(0.0, 2 - (time.time() - t)))
+        """The bench_fit arguments as launched.  Runs started in the same second are safe: each reserves its own result
+        stamp (engine/locks.py reserve_stamp)."""
         final = list(args) + ["--viz", viz, "--color", "never", "--no-keys"]
         if ns.rerun is None:
             final += ["--rerun", "always"]
@@ -3272,7 +3318,7 @@ class Control:
         return final
 
     def _spawn(self, cmd, text, kind):
-        """Start the one child process of this dashboard (the caller holds self.lock and has checked active/port)."""
+        """Start one child process (the caller holds self.lock and has checked what else runs, and the ports)."""
         import subprocess, uuid
         cid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         os.makedirs(os.path.join(self.results, "calls"), exist_ok=True)
@@ -3281,14 +3327,13 @@ class Control:
                    LLMBENCH_CALL_TEXT=(str(text)[:500].replace("\0", "") if text else ""))
         out = open(os.path.join(self.results, "calls", cid + ".log"), "wb")
         try:
-            self.proc = subprocess.Popen(cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=out,
-                                         stderr=subprocess.STDOUT, env=env,
-                                         creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            proc = subprocess.Popen(cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, env=env,
+                                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         finally:
             out.close()
-        self.cid, self.stopping = cid, False
-        self.kinds[cid] = kind
-        threading.Thread(target=self._watch, args=(self.proc, cid), daemon=True).start()
+        ch = self.children[cid] = Child(proc, cid, kind)
+        threading.Thread(target=self._watch, args=(ch,), daemon=True).start()
         return cid
 
     def build_tune_cmd(self, args):
@@ -3312,10 +3357,10 @@ class Control:
             if self.queue_blocks():
                 return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
-                return 409, {"error": "a call is already running; stop it first", "active": self.cid}
+                return 409, {"error": "a call is already running; stop it first", "active": self.active_cid()}
             if self.port_busy():
                 return 409, {"error": f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"}
-            t = self.last_call_start()      # same 2 s spacing from the last start as launch
+            t = self.last_call_start()      # tune.py names its recording by the second and reserves nothing: keep 2 s away from the last start
             if t is not None and 0 <= time.time() - t < 2:
                 time.sleep(max(0.0, 2 - (time.time() - t)))
             args = ["--model", model, "--ctx", str(ctx), "--params", ",".join(params), "--seeds", str(seeds)]
@@ -3323,32 +3368,38 @@ class Control:
                 args += ["--config", self.bench_config]
             return 200, {"id": self._spawn(self.build_tune_cmd(args), f"tune {model} at ctx {ctx}", "tune"), "argv": args}
 
-    def _watch(self, p, cid):
+    def _watch(self, ch):
         """When the child ends, make sure the call log has an end line (a force-killed run cannot write its own)."""
-        rc = p.wait()
+        from engine.locks import append_line
+        rc = ch.proc.wait()
         time.sleep(0.3)
-        if not any(c["id"] == cid and c.get("end") for c in self.calls()):
+        if not any(c["id"] == ch.cid and c.get("end") for c in self.calls()):
             try:
-                with open(os.path.join(self.results, "calls.jsonl"), "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"ev": "call_end", "id": cid, "t": round(time.time(), 3), "exit_code": rc, "stamps": [],
-                                        "status": "cancelled" if self.stopping else "error", "by": "dashboard"}) + "\n")
+                append_line(os.path.join(self.results, "calls.jsonl"), json.dumps(
+                    {"ev": "call_end", "id": ch.cid, "t": round(time.time(), 3), "exit_code": rc, "stamps": [],
+                     "status": "cancelled" if ch.stopping else "error", "by": "dashboard"}))
             except OSError:
                 pass
 
     def stop(self, ua=None, addr=None, source="Stop button"):
-        """ua, addr, source: recorded as who cancelled when the call is the queue's running item."""
-        import signal
-        p = self.proc
-        if p is None or p.poll() is not None:
+        """Stop the running call.  ua, addr, source: recorded as who cancelled when the call is a queue item.  With several
+        queue items running nothing is stopped: each is cancelled by its id."""
+        live = self.live_children()
+        if not live:
             return {"stopped": False, "message": "no call is running"}
-        if self.queue is not None and p is self._qproc and self.queue.holds_slot():
-            try:            # the queue's running item: the queue records it cancelled and carries on
-                self.queue.cancel_running(by=cancel_by(source, ua, addr))
+        if len(live) > 1:
+            return {"stopped": False, "queue": True, "message": f"{len(live)} queue items are running; cancel one of them on the Queue page"}
+        return self._stop_child(live[0], cancel_by(source, ua, addr))
+
+    def _stop_child(self, ch, by):
+        if self.queue is not None and ch.item is not None:
+            try:            # a running item of the queue: the queue records it cancelled and carries on
+                self.queue.cancel_running(by=by, item_id=ch.item)
                 return {"stopped": True, "message": "queue item cancelled", "grace_s": self.grace, "queue": True}
             except ValueError:
                 pass
-        self.stopping = True
-        return {"stopped": True, "message": self._break(p), "grace_s": self.grace}
+        ch.stopping = True
+        return {"stopped": True, "message": self._break(ch.proc), "grace_s": self.grace}
 
     def _break(self, p):
         """CTRL_BREAK to the child's own process group, then the forced tree kill after the grace period."""
@@ -3382,13 +3433,19 @@ class Control:
 
     def shutdown(self):
         if self.queue is not None:
-            self.queue.stop()        # the runner first, so no next item starts while the active call is stopped
-        if self.active():
-            self.stop(source="dashboard shutdown")
+            self.queue.stop()        # the runner first, so no next item starts while the running calls are stopped
+        live = self.live_children()
+        for ch in live:
             try:
-                self.proc.wait(self.grace + 5)
+                self._stop_child(ch, cancel_by("dashboard shutdown"))
+            except Exception:            # one child that cannot be asked never keeps the others running
+                pass
+        end = time.monotonic() + self.grace + 5
+        for ch in live:
+            try:
+                ch.proc.wait(max(0.1, end - time.monotonic()))
             except Exception:
-                self._kill_tree(self.proc)
+                self._kill_tree(ch.proc)
         if self.queue is not None:
             self.queue.close()
 
@@ -3417,18 +3474,18 @@ class Control:
                         merged[cid]["end"] = e
         except OSError:
             pass
-        out = []
+        out, live = [], {ch.cid for ch in self.live_children()}
         for cid in reversed(order):
-            c = merged[cid]
-            c["active"] = bool(self.active() and self.cid == cid)
+            c, ch = merged[cid], self.children.get(cid)
+            c["active"] = cid in live
             c["status"] = "running" if c["active"] else (c["end"] or {}).get("status", "unfinished")
             c["has_output"] = os.path.isfile(os.path.join(self.results, "calls", cid + ".log"))
-            c["kind"] = "tune" if c["start"].get("kind") == "tune" or self.kinds.get(cid) == "tune" else "bench"
+            c["kind"] = "tune" if c["start"].get("kind") == "tune" or ch is not None and ch.kind == "tune" else "bench"
             out.append(c)
         return out
 
     def output(self, cid, start):
-        if not CALL_ID_RE.match(cid) or (cid != self.cid and not any(c["id"] == cid for c in self.calls())):
+        if not CALL_ID_RE.match(cid) or (cid not in self.children and not any(c["id"] == cid for c in self.calls())):
             return None
         path = os.path.join(self.results, "calls", cid + ".log")
         try:
@@ -3437,7 +3494,8 @@ class Control:
                 raw = f.read(200_000)
         except OSError:
             return {"text": "", "next": start, "active": False, "missing": True}
-        act = bool(self.active() and self.cid == cid)
+        ch = self.children.get(cid)
+        act = ch is not None and ch.alive()
         if act and b"\n" in raw:
             raw = raw[:raw.rfind(b"\n") + 1]
         return {"text": raw.decode("utf-8", "replace"), "next": start + len(raw), "active": act}
@@ -4042,6 +4100,10 @@ def make_handler(results, ctl, lan=False, auth=None):
                             it.pop(k, None)
                         it.update(reason=None, error=None)            # they can quote arguments
                     st["last_error"] = None
+                    for r in st["running"]:
+                        r["lanes"] = None
+                    for w in [*st["waits"], *([st["waiting_on"]] if st["waiting_on"] else [])]:
+                        w["reasons"] = ["the model's server is busy with another client" if x.startswith("lane ") else x for x in w["reasons"]]
                 return self._json(st, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
                 try:
@@ -4479,7 +4541,7 @@ def selftest_control(ok):
                            (dict(tgood, args=["--selftest"]), "unknown field"), (dict(tgood, config="x.json"), "unknown field"), ({"ctx": 4096}, "unknown model")):
             c, _, r = rcall(base1, U, body)
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"tune {str(body)[:70]}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
-        ok(ctl.proc is None, "nothing was spawned by rejected tunes")
+        ok(not ctl.children, "nothing was spawned by rejected tunes")
         inf = rcall(base1, "/api/control/info")[2]
         gm = [x for x in inf["models"] if x["name"] == "good"][0]
         ok(inf["tune"]["params"] == ["prefix", "temperature", "top_p", "repeat_penalty", "reasoning"] and inf["tune"]["cases"]["tools"] == 10 and inf["tune"]["cases"]["sqli"] == 13
@@ -4557,7 +4619,7 @@ def selftest_control(ok):
                            (["--models", "good", "--tests", "juiceshop", "--target-allow-public", "http://8.8.8.8:3000"], "not allowed")):
             c, _, r = call(base1, L, {"args": args})
             ok(c == 400 and frag.lower() in json.dumps(r).lower(), f"launch {args}: 400 ({r.get('error', r) if isinstance(r, dict) else r})")
-        ok(ctl.proc is None, "nothing was spawned by rejected launches")
+        ok(not ctl.children, "nothing was spawned by rejected launches")
         ok(ctl.validate(["--models", "good", "--tests", "cap"]).modules == ["cap"] and ctl.validate(["--models", "good", "--tests", "hard,cap,sast"]).modules == ["hard", "cap", "sast"],
            "validate: --tests cap is accepted, after hard")
         def refusal(args):
@@ -4667,7 +4729,8 @@ def selftest_control(ok):
         ok(call(base1, "/api/control/stop", {})[2]["stopped"] is False, "stop with nothing running is harmless")
     finally:
         if ctl.active():
-            ctl._kill_tree(ctl.proc)
+            for ch in ctl.live_children():
+                ctl._kill_tree(ch.proc)
         for s in (s1, s2):
             s.shutdown(); s.server_close()
         os.environ.pop("DUMMY_PIDFILE", None); os.environ.pop("DUMMY_STUBBORN", None)
@@ -4711,8 +4774,8 @@ def selftest_remote_control(ok):
         return call("/api/control/launch", {"args": list(args)})
 
     def done():
-        if rc.active():
-            rc._kill_tree(rc.proc)
+        for ch in rc.live_children():
+            rc._kill_tree(ch.proc)
         t0 = time.time()
         while rc.active() and time.time() - t0 < 10:
             time.sleep(0.1)
@@ -4772,20 +4835,12 @@ def selftest_remote_control(ok):
         t0 = time.time()
         c, r = launch("--models", "priv", "--tests", "gen")
         dt = time.time() - t0
-        ok(c == 200 and dt >= 1.9, f"remote: waits 2 s after a call_start under 2 s old while 8090 is busy ({c}, {dt:.1f} s)")
+        ok(c == 200 and dt < 1.7, f"remote: no wait after a call_start of the same second: each run reserves its stamp ({c}, {dt:.1f} s)")
         done()
         busy.clear()
-
-        def started(age):
-            with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
-                f.write(json.dumps({"ev": "call_start", "id": "outside", "t": time.time() - age}) + "\n")
-            return time.time()
-        t0 = started(1.0)
-        c, r = launch("--models", "loc", "--tests", "gen")
-        dt = time.time() - t0
-        ok(c == 200 and 0.8 <= dt < 1.8, f"remote: any launch waits only the rest of 2 s after a call_start 1 s old, 8090 free ({c} {r}, {dt:.1f} s)")
-        done()
-        t0 = started(0.0)
+        t0 = time.time()
+        with open(os.path.join(rc.results, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"ev": "call_start", "id": "outside", "t": t0}) + "\n")
         c, r = call("/api/control/tune", {"model": "loc", "ctx": 4096})
         dt = time.time() - t0
         ok(c == 200 and dt >= 1.9, f"remote: tune waits 2 s after a fresh call_start ({c} {r}, {dt:.1f} s)")
@@ -4846,6 +4901,114 @@ while True:
 '''
 
 
+def selftest_parallel(ok):
+    """Two queue items on two lanes at once: the calls, info, cancel by id, stop, the command watcher and shutdown."""
+    import tempfile, shutil
+    tmp = tempfile.mkdtemp(prefix="dash-parallel-")
+    child, cfgp = os.path.join(tmp, "qchild.py"), os.path.join(tmp, "models.json")
+    open(child, "w").write(QUEUE_CHILD)
+    cfg = {n: {"ctx": [4096], "endpoint": f"http://127.0.0.1:{p}/v1", "api_model": n} for n, p in (("ra", 9), ("rb", 7), ("rb2", 7), ("rc", 5))}
+    cfg["loc"] = {"ctx": [4096], "path": "x"}
+    json.dump({"models": cfg}, open(cfgp, "w"))
+    c = Control(os.path.join(tmp, "res"), True, cfgp, queue_path=os.path.join(tmp, "q", "run-queue.json"))
+    live = os.path.join(c.results, "live")
+    os.makedirs(live)
+    c.build_cmd = lambda args: [sys.executable, child, *args]
+    c.port_busy, c._real_pre, c.grace = (lambda port=BENCH_PORT: False), (lambda it: []), 3.0
+    c.queue.tick_s = 0.05
+
+    def wait(cond, secs=25):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def add(m, tests="gen"):
+        return c.queue_op("add", {"args": ["--models", m, "--tests", tests]})[1]["added"]
+
+    def st(iid):
+        return next(i for i in c.queue.state()["items"] if i["id"] == iid)
+
+    def started(iid):        # its child has written call_start, so its CTRL_BREAK handler is about to be set
+        return st(iid)["state"] == "running" and any(x["id"] == st(iid)["call_id"] for x in c.calls())
+
+    def ended():
+        with open(os.path.join(c.results, "calls.jsonl"), encoding="utf-8") as f:
+            return {e["id"]: e["status"] for e in map(json.loads, f) if e.get("ev") == "call_end"}
+    try:
+        c.queue_op("settings", {"settle_s": 0, "load_retry_wait_s": 0, "paused": False})
+        a, b, b2 = add("ra"), add("rb"), add("rb2")
+        ok(wait(lambda: started(a) and started(b)), f"parallel: items on two lanes run at the same time ({st(a)['state']} {st(b)['state']})")
+        A, B = st(a), st(b)
+        ok(st(b2)["state"] == "waiting", "parallel: a second item for a busy lane waits")
+        inf = c.info()
+        ok(inf["active"] == A["call_id"] and inf["active_kind"] == "bench" and inf["queue"]["running"] == a
+           and [(x["id"], x["kind"], x["queue_item"]) for x in inf["active_calls"]] == [(A["call_id"], "bench", a), (B["call_id"], "bench", b)]
+           and [x["id"] for x in inf["queue"]["running_items"]] == [a, b] and "127.0.0.1" not in json.dumps(inf["queue"]),
+           f"parallel: info lists both calls, the single fields name the first ({inf['active']} {inf['active_calls']} {inf['queue']})")
+        ok({x["id"] for x in c.calls() if x["active"]} == {A["call_id"], B["call_id"]} and all(c.output(x["call_id"], 0)["active"] for x in (A, B)),
+           "parallel: the call list and the console mark both active")
+        use = c._cfg_usage()
+        ok(use("ra")["running"] and use("rb")["running"] and not use("loc")["running"], "parallel: used_by marks the models of every running call")
+        code, r = c.launch(["--models", "rc", "--tests", "gen"])
+        ok(code == 409 and r.get("queue") is True, f"parallel: a manual launch is refused while queue items run ({code} {r})")
+        r = c.stop()
+        ok(r["stopped"] is False and "2 queue items" in r["message"] and c.queue.holds_slot(), f"parallel: Stop with two items running stops neither ({r})")
+        for body in ({}, {"id": "nope"}, {"id": 5}):
+            try:
+                c.queue_op("cancel", body)
+                ok(False, f"parallel: cancel {body} is refused")
+            except ValueError as e:
+                ok(str(e) != "", f"parallel: cancel {body} is refused while two run ({e})")
+        # the watcher: an accepted retry on b's recording extends b only; a recording of no known process extends nobody
+        for fid, pid, created in (("runb", B["pid"], B["proc_created"]), ("runx", B["pid"], 1), ("runy", None, None)):
+            with open(os.path.join(live, fid + CMD_SUFFIX), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "k-" + fid, "t": time.time(), "by": "user", "op": "retry", "module": "gen"}) + "\n")
+            with open(os.path.join(live, fid + ".jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"ev": "run_start", "t": time.time(), "tests": ["gen"], "pid": pid, "pid_created": created}) + "\n"
+                        + json.dumps({"ev": "test_retry", "t": time.time(), "id": "k-" + fid, "module": "gen", "attempt": 2, "prev_s": 1200}) + "\n")
+            os.utime(live)
+        ok(wait(lambda: st(b)["limit_extensions"]) and not wait(lambda: st(a)["limit_extensions"] or len(st(b)["limit_extensions"]) > 1, 0.5)
+           and st(b)["time_limit_min"] == B["time_limit_min"] + 30 and st(a)["time_limit_min"] == A["time_limit_min"],
+           f"parallel: a retry accepted by one run extends that run's item only ({st(a)['limit_extensions']} {st(b)['limit_extensions']})")
+        s1 = {"t": 100.0, "pid": 5}
+        ok(Control._item_owns({"started_t": 99, "pid": None}, s1, True) and not Control._item_owns({"started_t": 99, "pid": None}, s1, False)
+           and Control._item_owns({"started_t": 99, "pid": 5}, s1, False) and not Control._item_owns({"started_t": 200, "pid": 5}, s1, True)
+           and not Control._item_owns({"started_t": 99, "pid": 6}, s1, True) and not Control._item_owns({"started_t": 99, "pid": 5}, None, True),
+           "parallel: a recording is an item's by its process; by start time only when one item runs and no process is named")
+        time.sleep(0.3)
+        c.queue_op("cancel", {"id": b, "by": "agent"})
+        ok(wait(lambda: st(b)["state"] == "cancelled" and started(b2)) and st(a)["state"] == "running" and st(a)["cancelled_by"] is None
+           and str(st(b)["cancelled_by"]).startswith("agent, Queue page cancel"), "parallel: cancel by id ends one item; its lane takes the next")
+        # a child that dies unasked is "error" even while another one is being stopped
+        c.queue_op("pause", {})
+        time.sleep(0.3)
+        cb = c.children[st(b2)["call_id"]]
+        cb.stopping = True
+        c._kill_tree(c.children[A["call_id"]].proc)
+        c._kill_tree(cb.proc)
+        ok(wait(lambda: {A["call_id"], cb.cid} <= set(ended())) and ended()[A["call_id"]] == "error" and ended()[cb.cid] == "cancelled",
+           f"parallel: each killed child gets its own end status ({ended()})")
+        ok(wait(lambda: not c.queue.holds_slot()), "parallel: both items ended")
+        # rules a and b through the dashboard's own validation
+        for i in c.queue.state()["items"]:          # the killed ones wait for their load-failure retry
+            if i["state"] == "waiting":
+                c.queue_op("remove", {"id": i["id"]})
+        s_a, s_b, lo, g = add("ra", "scan"), add("rb", "scan"), add("loc"), add("rc")
+        c.queue_op("resume", {})
+        ok(wait(lambda: started(s_a) and started(g)) and st(s_b)["state"] == st(lo)["state"] == "waiting",
+           "parallel: one scan-type item at a time, a local item waits, a later remote item passes both")
+        time.sleep(0.3)
+        kids = c.live_children()
+        c.shutdown()
+        ok(len(kids) == 2 and not c.active() and all(k.stopping for k in kids), "parallel: shutdown stops every child")
+    finally:
+        c.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_queue(ok):
     """The run queue wired into the control path: route gating, validation, one child at a time, stop, outcome, restart.
     A fake child stands in for bench_fit; ports and the real preconditions are stubbed; everything lives in a temp folder."""
@@ -4872,7 +5035,7 @@ def selftest_queue(ok):
         orig = c._spawn
         def sp(cmd, text, kind, c=c, orig=orig):
             cid = orig(cmd, text, kind)
-            spawned.append((c, cid, c.proc, cmd))
+            spawned.append((c, cid, c.children[cid].proc, cmd))
             return cid
         c._spawn = sp
         if c.queue is not None:
@@ -4948,7 +5111,7 @@ def selftest_queue(ok):
     G = ["--tests", "gen"]
     try:
         inf = req(b, "/api/control/info")[1]["queue"]
-        ok(inf == {"available": True, "paused": True, "paused_reason": None, "broken": None, "running": None, "waiting": 0},
+        ok(inf == {"available": True, "paused": True, "paused_reason": None, "broken": None, "running": None, "running_items": [], "waiting": 0},
            f"queue: info shows an available queue that starts paused {inf}")
         ok(req(bnq, "/api/control/info")[1]["queue"]["available"] is False and ro.queue is None and noq.queue is None,
            "queue: no queue without a path or without --control")
@@ -5008,6 +5171,21 @@ def selftest_queue(ok):
            "queue: GET /api/queue strips args, argv and note for a locked LAN client")
         ok(all(i.get("reason") is None and i.get("error") is None for i in r["items"]) and r.get("last_error") is None and "secret" not in json.dumps(r),
            "queue: GET /api/queue blanks reason, error and last_error for a locked LAN client")
+        real_state = ctl.queue.state
+
+        def lane_state():       # an item running on one endpoint, another held by a busy one
+            w = {"id": bb, "since": 0, "next": 0, "reasons": ["lane secret-rig:8080 is busy with another client", "free RAM"]}
+            return dict(real_state(), running=[{"id": a, "lanes": ["secret-rig:8080"]}], waits=[w], waiting_on=w)
+        ctl.queue.state = lane_state
+        try:
+            c, r = req(bl, "/api/queue")
+            lan_srv._test_client = None
+            c2, r2 = req(b, "/api/queue")
+        finally:
+            del ctl.queue.state
+        ok(c == 200 and "secret-rig" not in json.dumps(r) and r["running"][0]["id"] == a and r["waiting_on"]["reasons"][1] == "free RAM"
+           and c2 == 200 and r2["running"][0]["lanes"] == ["secret-rig:8080"] and "secret-rig" in r2["waits"][0]["reasons"][0],
+           "queue: GET /api/queue names no endpoint of a running or held item to a locked LAN client; on the machine it does")
         lan_srv._test_client = None
         c, r = req(b, "/api/queue")
         ok(c == 200 and r["items"][0]["args"] == add_ok["args"] and r["items"][0]["note"] == "secret note a", "queue: GET /api/queue on the machine has the arguments")
@@ -5107,7 +5285,7 @@ def selftest_queue(ok):
         # second Control on the same queue file
         d2 = mk("d2-res")
         time.sleep(0.5)
-        ok(d2.queue.state()["broken"] and d2.queue_summary()["broken"] and d2.proc is None, f"queue: a second Control on the same file is broken {d2.queue_summary()}")
+        ok(d2.queue.state()["broken"] and d2.queue_summary()["broken"] and not d2.children, f"queue: a second Control on the same file is broken {d2.queue_summary()}")
         try:
             d2.queue_op("resume", {}); ok(False, "queue: resume on a broken queue is refused")
         except ValueError:
@@ -5126,7 +5304,7 @@ def selftest_queue(ok):
         c3 = mk("c3-res")
         time.sleep(1.2)
         z = next(i for i in c3.queue.state()["items"] if i["id"] == zz)
-        ok(len(spawned) == n0 and c3.proc is None and z["state"] not in ("starting", "running") and c3.queue.state()["paused"],
+        ok(len(spawned) == n0 and not c3.children and z["state"] not in ("starting", "running") and c3.queue.state()["paused"],
            f"queue: after a restart a running item is not started again and the queue is paused ({z['state']}, paused {c3.queue.state()['paused']})")
         c3.shutdown()
         # corrupt queue file: the dashboard stays up, broken, resume refused
@@ -5138,7 +5316,7 @@ def selftest_queue(ok):
         c, r = req(b4, "/api/control/info")
         ok(c == 200 and r["queue"]["broken"] and r["queue"]["paused"], f"queue: a corrupt file leaves the dashboard up with the queue broken {r['queue']}")
         c, r = req(b4, "/api/control/queue/resume", {}, token=c4.token)
-        ok(c == 400 and c4.proc is None, f"queue: resume on a corrupt queue -> 400 ({r})")
+        ok(c == 400 and not c4.children, f"queue: resume on a corrupt queue -> 400 ({r})")
         # a hand-written queue file whose waiting items have bad args: loaded, resumed, the items end skipped, nothing spawned
         hp = os.path.join(tmp, "q5", "run-queue.json")
         os.makedirs(os.path.dirname(hp))
@@ -5155,7 +5333,7 @@ def selftest_queue(ok):
         c6.queue.set_settings({"settle_s": 0, "load_retry_wait_s": 0})
         c6.queue_op("resume", {})
         sk = lambda: {i["id"]: i["state"] for i in c6.queue.state()["items"]}
-        ok(wait(lambda: sk() == {h1: "skipped", h2: "skipped"}) and len(spawned) == n0 and c6.proc is None,
+        ok(wait(lambda: sk() == {h1: "skipped", h2: "skipped"}) and len(spawned) == n0 and not c6.children,
            f"queue: a hand-written file with --config or an unknown flag in args: items skipped, nothing spawned {sk()}")
         c6.shutdown()
         # outcome mapping, called directly: only the result files named in this call's call_end line count
@@ -5771,8 +5949,8 @@ def selftest_testcmd(ok):
         rq.tick()
         ok(st0["id"] == iid and c1 == 200 and lim() == (120, [(k1["id"], 30)]) and rq._runs[iid].deadline == dl + 30 * 60,
            f"watcher: test_retry with prev_s 1200 extends the item by 30 min ({lim()})")
-        ok(wctl._cw["recs"].get("run", {}).get("off") == os.path.getsize(rp) and "prev" not in wctl._cw["recs"],
-           f"watcher: reads the recording up to its end; an earlier run's recording is not followed ({wctl._cw['recs']})")
+        ok(wctl._cw[iid]["recs"].get("run", {}).get("off") == os.path.getsize(rp) and "prev" not in wctl._cw[iid]["recs"],
+           f"watcher: reads the recording up to its end; an earlier run's recording is not followed ({wctl._cw[iid]['recs']})")
         rq.tick()
         ok(lim() == (120, [(k1["id"], 30)]), f"watcher: a second tick does nothing ({lim()})")
         ack(ev="test_goto", id="unknown-id", module="gen", attempt=2, prev_s=99999)
@@ -5812,9 +5990,9 @@ def selftest_testcmd(ok):
         ack(ev="test_dropped", id=k9["id"], module="tools", why="end_after")
         rq.tick()
         acked = {k1["id"], k3["id"], k4["id"], k6["id"], k9["id"], k10["id"]}
-        ok((c5, c6, c7, c8, c9, c10) == (200,) * 6 and wctl._cw["recs"]["run"]["acks"] == acked,
+        ok((c5, c6, c7, c8, c9, c10) == (200,) * 6 and wctl._cw[iid]["recs"]["run"]["acks"] == acked,
            f"watcher: only the first event with a command's id, named for its op, is its ack (not after a refusal, not test_dropped why end_after) "
-           f"({(c5, c6, c7, c8, c9, c10)} {wctl._cw['recs']['run']['acks'] - acked} {acked - wctl._cw['recs']['run']['acks']})")
+           f"({(c5, c6, c7, c8, c9, c10)} {wctl._cw[iid]['recs']['run']['acks'] - acked} {acked - wctl._cw[iid]['recs']['run']['acks']})")
         ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]), f"watcher: drop, reorder and end_after extend nothing ({lim()})")
         c, r = wr.test_cmd("run", "drop", "agent")
         ok(c == 409 and "run ending" in r["error"], f"test-cmd: the end_after event in the recording sets the mark ({c} {r})")
@@ -5824,7 +6002,7 @@ def selftest_testcmd(ok):
         rq._poll = lambda h: wctl2._queue_poll(h)
         rq.tick()
         rq.tick()
-        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]) and "run" in wctl2._cw["recs"] and wctl2._cw["recs"]["run"]["acks"] == acked,
+        ok(lim() == (165, [(k1["id"], 30), (k3["id"], 30), (k4["id"], 15)]) and "run" in wctl2._cw[iid]["recs"] and wctl2._cw[iid]["recs"]["run"]["acks"] == acked,
            f"watcher: after a simulated restart nothing is extended twice ({lim()})")
         # a fault in the watcher is logged once and never stops the runner
         def boom():
@@ -6726,7 +6904,7 @@ def selftest_prompts(ok):
            f"prompts: the list skips an unreadable file and ignores foreign ones ({r.get('skipped')})")
         ok(req(s1, P + "save", {"name": "Broken", "text": "t"})[0] == 409 and open(os.path.join(pdir, prompts_store.file_name("Broken"))).read() == "{bad",
            "prompts: a save never overwrites an unreadable file")
-        ok(sorted(os.listdir(res)) == [] and ctl.proc is None, "prompts: nothing written under the results folder, nothing spawned")
+        ok(sorted(os.listdir(res)) == [] and not ctl.children, "prompts: nothing written under the results folder, nothing spawned")
     finally:
         for s in (s1, s2, s3):
             s.shutdown(); s.server_close()
@@ -6997,7 +7175,7 @@ def selftest_config_editor(ok):
         c3, r3 = post("save-entry", name="qm2", rename_from="qm", entry=V, force=True)
         c, r = post("delete-entry", name="qm", force=True)
         ok(c3 == 400 and c == 200 and "qm" not in disk()[1]["models"], f"config editor: rename has no force; delete with force is accepted ({c3} {c} {r.get('error')})")
-        ctl.proc = types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "bench_fit.py", "--models", "loc,gone", "--ctx", "4096"])
+        ctl.children["x"] = Child(types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "bench_fit.py", "--models", "loc,gone", "--ctx", "4096"]), "x", "bench")
         b5 = disk()[1]
         e3 = {"ctx": [8192], "path": gguf}
         c, r = post("save-entry", name="loc", entry=e3)
@@ -7006,10 +7184,10 @@ def selftest_config_editor(ok):
            f"config editor: a save while a call runs succeeds and used_by marks its models ({c} {r.get('error')} {u})")
         c, r = post("delete-entry", name="gone")
         ok(c == 409 and "the running call" in r.get("error", "") and r.get("running") is True, f"config editor: delete of a model the running call names -> 409 ({c} {r})")
-        ctl.proc = types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "tune.py", "--model", "hosted"])
+        ctl.children["x"] = Child(types.SimpleNamespace(poll=lambda: None, args=[sys.executable, "tune.py", "--model", "hosted"]), "x", "tune")
         u = {m["name"]: m["used_by"]["running"] for m in req(0, R)[1].get("models") or []}
         ok(u and all(u.values()), f"config editor: a running call without --models counts as naming every model ({u})")
-        ctl.proc = None
+        ctl.children.clear()
         # ---- pruning: the newest 50 are kept; files this code did not write are never listed, restored or deleted
         foreign = ["models.json.20000101-000000-0000.json", f"models.json.{ar}-0000.json", f"models.json.{ar}-0000.auto.json"]
         for fn in foreign:
@@ -7049,7 +7227,7 @@ def selftest_config_editor(ok):
             f.write(rawk)
         ok(seen and not any(MARK.encode() in raw or PW.encode() in raw for raw in seen), f"config editor: no API key value or endpoint password in any of {len(seen)} responses")
     finally:
-        ctl.proc = None
+        ctl.children.clear()
         for s in servers:
             s.shutdown(); s.server_close()
         for c in (ctl, ro):
@@ -7363,7 +7541,7 @@ def selftest_lan(ok, tmp):
                            ("/api/control/tune", {"model": "good", "ctx": 4096}), ("/api/control/model-profile", {"model": "good", "sampling": {"temperature": 0.5}})):
             c, r = req(bl, path, host=f"192.168.0.111:{port}", body=body, token=ctl.token)
             ok(c == 403 and "only available on the machine" in (r or {}).get("error", ""), f"lan: {path} from a remote device -> 403 even with a valid token")
-        ok(ctl.proc is None and json.load(open(cfgp)) == {"models": {"good": {"ctx": [4096], "path": "y"}}}, "lan: nothing was started or written by the refused remote requests")
+        ok(not ctl.children and json.load(open(cfgp)) == {"models": {"good": {"ctx": [4096], "path": "y"}}}, "lan: nothing was started or written by the refused remote requests")
         lan_srv._test_client = "8.8.8.8"
         ok(req(bl, "/api/runs")[0] == 403 and req(bl, "/")[0] == 403 and req(bl, "/api/control/info")[0] == 403 and req(bl, "/api/control/translate", body={"text": "x"}, token=ctl.token)[0] == 403,
            "lan: a client outside the private ranges gets 403 for everything")
@@ -7542,7 +7720,7 @@ def selftest_auth(ok, tmp):
         ok(secret not in everything and wrong not in everything and any("login ok from 192.168.0.50" in s for s in said) and any("login FAILED from 192.168.0.50" in s for s in said)
            and all(re.fullmatch(r"\[auth\] \d{4}-\d\d-\d\d \d\d:\d\d:\d\d login (ok|FAILED) from [\d.]+( \(failure \d+\))?", s) for s in said),
            f"login: the log has address and time only, never a password ({len(said)} lines)")
-        ok(ctl.proc is None, "login: nothing was spawned")
+        ok(not ctl.children, "login: nothing was spawned")
     finally:
         for s in servers.values():
             s.shutdown(); s.server_close()
@@ -7710,7 +7888,7 @@ def selftest_trash(ok, tmp0):
         ok(good and c == 200 and r["removed"] == ["20260102-100000-0"], "trash: a logged-in remote device may delete")
         s3._test_client = None
         req(s1, RES, {"trash_ids": r["trash_ids"]})
-        ok(not [n for n in os.listdir(tmp) if n.endswith(".trash-tmp")] and ctl.proc is None, "trash: no temp file left, nothing spawned")
+        ok(not [n for n in os.listdir(tmp) if n.endswith(".trash-tmp")] and not ctl.children, "trash: no temp file left, nothing spawned")
     finally:
         for s in (s1, s2, s3):
             s.shutdown(); s.server_close()
@@ -7845,9 +8023,9 @@ def selftest_cache(ok, tmp0):
         ok(names() == ["good"], "cache: info lists the models file")
         json.dump({"models": {"good": {"ctx": [4096], "path": "y"}, "extra": {"ctx": [2048], "path": "z"}}}, open(mp, "w"))
         ok(names() == ["good", "extra"], "cache: info follows a changed models file at once")
-        ctl.cid, ctl.proc = "c1", type("P", (), {"poll": lambda self: None})()
+        ctl.children["c1"] = Child(type("P", (), {"poll": lambda self: None})(), "c1", "bench")
         ok(json.loads(raw("/api/control/info")[1])["active"] == "c1", "cache: info shows an active call at once")
-        ctl.proc = None
+        ctl.children.clear()
         ok(json.loads(raw("/api/control/info")[1])["active"] is None, "cache: info shows the call ended at once")
         srv.shutdown()
     finally:
@@ -8617,6 +8795,7 @@ def selftest():
         srv.shutdown(); srv.server_close()
 
     selftest_control(ok)
+    selftest_parallel(ok)
     selftest_queue(ok)
     selftest_hold(ok)
     selftest_testcmd(ok)
