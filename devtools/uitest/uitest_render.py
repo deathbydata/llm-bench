@@ -1,5 +1,6 @@
 """Headless browser smoke test: load every dashboard page (read-only, no --control) on synthetic temp results and fail on a
-"Rendering failed" message, a JS exception or a console error.  Prints one PASS/FAIL line per page and check, exits non-zero on any
+"Rendering failed" message, a JS exception or a console error.  It also fails when a page reads a field that a /api/ JSON reply
+does not have and optional_fields.json does not list ("<route>: <path>": "<reason>"); --write-optional rewrites that list.  Prints one PASS/FAIL line per page and check, exits non-zero on any
 failure.  One browser instance, hard 240 s limit."""
 import json, os, re, sys, tempfile, threading, time
 
@@ -12,6 +13,38 @@ from uitest_columns import WS
 from uitest_runs_test import synthetic
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import kbview_selftest as kbrec      # its invented recording builder
+
+OPTIONAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "optional_fields.json")
+# Injected before page scripts: parsed /api/ replies are wrapped in Proxies that note every read of a key the server did not send.
+# A route's segment after /api/<name>/ is an id (except under control/); so is any later segment of digits or 8+ hex, "-" and "_".
+RECORDER = r"""(() => {
+  const missing = window.__missingReads = new Set(), proxies = new WeakMap(), sent = new WeakSet();
+  const skip = ['then', 'toJSON', 'constructor', '$$typeof', '__proto__'];
+  const route = (u) => new URL(u, location.href).pathname.split('/').map((s, i) =>
+    s && ((i === 3 && !u.includes('/api/control/')) || (i > 3 && /^(\d+|[0-9a-f_-]{8,})$/i.test(s))) ? '<id>' : s).join('/');
+  const mark = (v) => { if (v && typeof v === 'object') { sent.add(v); Object.values(v).forEach(mark); } };
+  const wrap = (v, r, path) => {
+    if (!v || typeof v !== 'object' || !sent.has(v)) return v;
+    if (!proxies.has(v)) proxies.set(v, new Proxy(v, { get(t, k) {
+      if (typeof k !== 'string') return t[k];
+      const index = /^\d+$/.test(k), sub = Array.isArray(t) && index ? path + '[]' : (path ? path + '.' : '') + k;
+      if (!(k in t)) { if (!index && !skip.includes(k)) missing.add(r + ': ' + sub); return undefined; }
+      return wrap(t[k], r, sub);
+    } }));
+    return proxies.get(v);
+  };
+  const json = Response.prototype.json;
+  Response.prototype.json = async function () {
+    const v = await json.call(this), u = this.url || this.__url || '';
+    if (!u || !new URL(u, location.href).pathname.startsWith('/api/')) return v;
+    mark(v);
+    return wrap(v, route(u), '');
+  };
+  // a Response built by a stub has no url: tag it with the one asked for, also when a test replaces window.fetch
+  const tag = (f) => (u, o) => f.call(window, u, o).then((r) => { if (!r.url && !r.__url) r.__url = String(u); return r; });
+  let cur = tag(window.fetch);
+  Object.defineProperty(window, 'fetch', { configurable: true, get: () => cur, set: (f) => { cur = tag(f); } });
+})()"""
 
 fails = []
 npass = [0]
@@ -178,8 +211,16 @@ def tap_log(folder):
     return path, res(4, "late answer for four")
 
 
-def main():
+def main(write_optional=False):
     global edge
+    optional = {}
+    if os.path.exists(OPTIONAL):
+        with open(OPTIONAL, encoding="utf-8") as fh:
+            optional = json.load(fh)
+    if not write_optional:
+        todo = sorted(k for k, why in optional.items() if why == "TODO")
+        ok(not todo, "optional fields: every entry has a reason" + (f" ({todo[:5]})" if todo else ""))
+    pending, seen = set(), set()      # missing reads of the page under test; of the whole run
     dbg = uihelp.free_port()
     tmp = tempfile.mkdtemp(prefix="dash-render-ui-")
     res = os.path.join(tmp, "res")
@@ -197,6 +238,8 @@ def main():
     edge = uihelp.start_edge(tmp, dbg, "1500,1000")
     ws = uihelp.connect(EvWS, dbg)
     ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1000, deviceScaleFactor=1, mobile=False)
+    ws.call("Page.enable")
+    ws.call("Page.addScriptToEvaluateOnNewDocument", source=RECORDER)
 
     def ev(js):
         r = ws.call("Runtime.evaluate", expression=js, awaitPromise=True, returnByValue=True)
@@ -215,7 +258,19 @@ def main():
             time.sleep(0.25)
         return False
 
+    def harvest():
+        got = ev("(() => { const s = window.__missingReads, a = [...(s || [])]; s?.clear(); return a; })()") or []
+        pending.update(got)
+
+    def check_fields(name):
+        harvest()
+        seen.update(pending)
+        bad = [] if write_optional else sorted(k for k in pending if optional.get(k, "TODO") == "TODO")
+        ok(not bad, f"{name}: reads only fields the server sends" + (f" ({len(bad)}: {bad[:5]})" if bad else ""))
+        pending.clear()
+
     def goto(url):
+        harvest()      # the new document starts with an empty set
         ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
         ws.call("Page.navigate", url=url); ws.call("Page.bringToFront")
 
@@ -245,6 +300,7 @@ def main():
     for pid, hashq, sub in routes:
         ws.events.clear()
         goto(base + "/" + hashq)
+        pending.clear()
         loaded = until("(() => { const m = document.querySelector('#main'); return !!m && m.children.length > 0 && !/^Loading/.test(m.innerText.trim()); })()")
         if sub and loaded:
             ev(f"[...document.querySelectorAll('#main .tabbtn')].find((b) => b.textContent === {json.dumps(dict(score='Scoreboard', trends='Trends', tests='Tests', details='Details')[sub])})?.click()")
@@ -255,6 +311,7 @@ def main():
         ok(not bad, f"{pid}: no render error" + (f" ({str(bad)[:160]})" if bad else ""))
         probs = ws.problems()
         ok(not probs, f"{pid}: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+        check_fields(pid)
 
     # the Knowledge base page: both views on the live, the finished and the older run, at the end and in the middle, then Compare
     big = "[...document.querySelectorAll('.kb-big')].map((e) => e.textContent).join('|')"
@@ -262,6 +319,7 @@ def main():
     for v in ("lanes", "scope"):
         ws.events.clear()
         goto(base + "/#tab=kb&kv=" + v)
+        pending.clear()
         ok(until(drawn + f" && document.querySelector('.kb-view-{v}').getAttribute('aria-pressed') === 'true'"), f"kb/{v}: the page mounts with this view on")
         ok(ev("document.querySelector('#main select').value") == KB_LIVE and ev("!!document.querySelector('.kb-live') && !!document.querySelector('.kb-provisional')"), f"kb/{v}: the live run is the default, marked live and provisional")
         ok(ev(big) == "2 / 18|2 / 17|1 / 17|0", f"kb/{v}: the counters of the live run ({ev(big)})")
@@ -283,6 +341,7 @@ def main():
         bad = ev("/Rendering failed/.test(document.querySelector('#main').textContent)")
         probs = ws.problems()
         ok(not bad and not probs, f"kb/{v}: no render error, JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+        check_fields(f"kb/{v}")
     # the cursor before, at and after a revision or a withdrawal
     def cur(fid, js):
         ev(f"window.__k = null; Bench.getJSON('/api/kb/{fid}').then((d) => {{ const at = (p) => Bench.kb.cursor(d, p, ''); window.__k = JSON.stringify({js}); }}).catch((e) => {{ window.__k = 'error ' + e; }})")
@@ -348,6 +407,7 @@ def main():
     stub = ws.call("Page.addScriptToEvaluateOnNewDocument", source="(() => { const real = window.fetch; window.fetch = (u, o) => String(u).split('?')[0].endsWith('/api/queue') ? Promise.resolve(new Response(" + json.dumps(json.dumps(q)) + ", { headers: { 'Content-Type': 'application/json' } })) : real(u, o); })()")
     ws.events.clear()
     goto(base + "/#tab=queue")
+    pending.clear()
     until("!!document.querySelector('#qmod')", 10)
     with open(os.path.join(res, "live", QUEUE_RUN + ".jsonl"), "w", encoding="utf-8") as fh:
         fh.write(queue_run)
@@ -357,11 +417,13 @@ def main():
     ws.drain()
     probs = ws.problems()
     ok(not probs, f"queue: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+    check_fields("queue")
     ws.call("Page.removeScriptToEvaluateOnNewDocument", identifier=stub["result"]["identifier"] if "result" in stub else stub["identifier"])
 
     # the Prompt stream page: turns matched by id, only new messages, log text stays text, appends leave open expanders alone
     ws.events.clear()
     goto(base + "/#tab=tap")
+    pending.clear()
     turns = "[...document.querySelectorAll('.tp-turn')]"
     ok(until(turns + ".length === 4"), f"tap: the page mounts with four turns ({ev(turns + '.length')})")
     texts = ev(turns + ".map((e) => e.textContent)") or [""] * 4
@@ -429,6 +491,15 @@ def main():
     ws.drain()
     probs = ws.problems()
     ok(not probs, f"tap: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+    check_fields("tap")
+    if write_optional:
+        with open(OPTIONAL, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({k: optional.get(k, "TODO") for k in sorted(seen)}, fh, indent=1)
+            fh.write("\n")
+        print(f"wrote {len(seen)} entries to {OPTIONAL}", flush=True)
+    else:
+        for k in sorted(set(optional) - seen):
+            print("optional field not seen in this run: " + k, flush=True)
 
 
 def summary():
@@ -437,7 +508,7 @@ def summary():
 
 def run():
     try:
-        main()
+        main("--write-optional" in sys.argv[1:])
     except Exception as e:
         import traceback; traceback.print_exc(); ok(False, f"test crashed: {type(e).__name__}: {e}")
     finally:

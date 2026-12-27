@@ -25,7 +25,7 @@ Moved from `AGENTS.md` section 6. All tests are offline self-tests. The harness'
 | `devtools/results.py --selftest` | the read-only results viewer |
 | `bench_fit.py --selftest-scanplus` | real nmap and nuclei, several minutes: never in a unit; once per build only if scanplus changed |
 
-`devtools/uitest/uitest_render.py` loads every dashboard page in one headless browser against a temp results folder (no `--control`) and fails on a "Rendering failed" message, a JS exception or a console error. The selector runs it for dashboard changes and CI runs it in `windows-extras`. The deeper per-page UI tests still run once per build, driving each page in one headless Edge instance against a temp results folder. The UI tests find Edge or Chromium themselves; set `UITEST_BROWSER` to override the choice.
+`devtools/uitest/uitest_render.py` loads every dashboard page in one headless browser against a temp results folder (no `--control`) and fails on a "Rendering failed" message, a JS exception or a console error. It also fails when a page reads a field that a `/api/` JSON reply does not have, unless `devtools/uitest/optional_fields.json` lists it with a reason (`--write-optional` rewrites the list; an entry left as `TODO` fails). The selector runs it for dashboard changes and CI runs it in `windows-extras`. The deeper per-page UI tests still run once per build, driving each page in one headless Edge instance against a temp results folder. The UI tests find Edge or Chromium themselves; set `UITEST_BROWSER` to override the choice.
 
 ## Reading results from the command line
 
