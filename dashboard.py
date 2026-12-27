@@ -8299,6 +8299,21 @@ def selftest():
                 code = repr(e)[:80]
             ok(code == 200 and odd.encode() in body if p == "/api/live" else code == 200, f"{p}: NaN, Infinity and a lone surrogate still give strict JSON ({code})")
         os.remove(os.path.join(tmp, "live", odd + ".jsonl"))
+        # _json_bytes alone: normal data as before, NaN without a surrogate, -Infinity and a bad key replaced, TypeError still raised
+        norm = {"a": [1, 2.5, None, True], "é": "x"}
+        ok(_json_bytes(norm) == json.dumps(norm, ensure_ascii=False).encode("utf-8"), "_json_bytes: normal data byte-identical to json.dumps")
+        try:
+            jb = json.loads(_json_bytes({"n": float("nan"), "m": float("-inf")}), parse_constant=no_const)
+        except ValueError as e:
+            jb = repr(e)
+        ok(jb == {"n": "NaN", "m": "-Infinity"}, f"_json_bytes: NaN and -Infinity alone give strict JSON ({jb})")
+        ok(json.loads(_json_bytes({"k\udc80": "v\ud800"})) == {"k?": "v?"}, "_json_bytes: a lone surrogate in a key or value is replaced")
+        try:
+            _json_bytes({"o": object()})
+            te = "no error"
+        except TypeError:
+            te = "TypeError"
+        ok(te == "TypeError", f"_json_bytes: an unserialisable object still raises TypeError ({te})")
         # 404s
         for p in ("/api/detail/%s/secret.txt" % nid, "/api/detail/%s/../../x" % nid, "/api/detail/nope/log-tail",
                   f"/api/detail/{nid}/bogus", "/api/run/nope", "/secret.txt", "/results/secret.txt",
