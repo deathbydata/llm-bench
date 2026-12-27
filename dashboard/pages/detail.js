@@ -156,7 +156,8 @@
     const others = new Map();
     for (const k of Object.keys(r)) {
       if (shown.has(k) || /_continuations$/.test(k) || (S.reg.get(k) && S.reg.get(k).module === 'system') || k === 'tools_total' || k === 'run_edits' || k === 'run_edited' || /_attempts(_log)?$/.test(k)) continue;
-      const mod = k.includes('_') ? k.split('_', 1)[0] : 'other';
+      const mod = k.startsWith('juice_') ? 'juiceshop' : k.split('_', 1)[0];
+      if (!Object.keys(S.modules).includes(mod)) continue;      // live_file and other non-module keys are no section
       if (!others.has(mod)) others.set(mod, []); others.get(mod).push(k);
     }
     const retried = Object.keys(r).filter((k) => /_attempts_log$/.test(k) && Array.isArray(r[k]) && r[k].length).map((k) => k.slice(0, -13));
