@@ -585,7 +585,8 @@ class Results:
         self._progress = {}     # live file path -> {"off": bytes read, "plan", "edits", "cur"} (see _live_progress)
         self._progress_lock = threading.Lock()
         self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
-        self._kb_lock = threading.Lock()
+        self._kb_lock = threading.Lock()     # guards _kb and _kb_locks, never held while a recording is read
+        self._kb_locks = {}     # live file path -> the lock of its computation
         self._taps = {}         # tap log path -> {"at": byte offset of every line start and of the end, "requests", "head"} (see _tap_index)
         self._taps_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
@@ -1488,18 +1489,23 @@ class Results:
         import kbview
         rows, _index = self.snapshot()
         row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
-        with self._kb_lock:         # one reader computes, the others wait for its answer
+        with self._kb_lock:
+            one = self._kb_locks.setdefault(path, threading.Lock())
+        with one:                   # one reader of a run computes, the others wait for its answer; other runs go on
             st = os.stat(path)
             sig = (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
-            c = self._kb.pop(path, None)
+            with self._kb_lock:
+                c = self._kb.get(path)
             if c is None or (c[0] != sig and (c[2]["run"]["status"] != "live" or time.monotonic() - c[1] >= KB_LIVE_S)):
                 now, d = time.monotonic(), kbview.timeline(path, row)
                 # model output can hold NaN or half a surrogate pair, which the browser or the UTF-8 encoder refuses
                 d = json.loads(json.dumps(d, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
                 c = (sig, now, d)
-            self._kb[path] = c      # the newest last: the oldest goes first
-            while len(self._kb) > KB_KEEP:
-                del self._kb[next(iter(self._kb))]
+            with self._kb_lock:
+                self._kb.pop(path, None)
+                self._kb[path] = c  # the newest last: the oldest goes first
+                while len(self._kb) > KB_KEEP:
+                    del self._kb[next(iter(self._kb))]
             return c[2]
 
     # ---- tap logs: taps/<id>.jsonl, written by prompttap.py
@@ -6329,6 +6335,34 @@ def selftest_kb(ok):
         for k in r.live_files():
             r.kb(k)
         ok(len(r._kb) == KB_KEEP, f"kb: at most KB_KEEP runs are kept ({len(r._kb)})")
+        import kbview
+        real, held, entered, got = kbview.timeline, threading.Event(), threading.Event(), {}
+        def slow(p, row):
+            if os.path.basename(p) == lid + ".jsonl":
+                entered.set(); held.wait(20)
+            return real(p, row)
+        def read(key, run):
+            t = threading.Thread(target=lambda: got.__setitem__(key, r.kb(run)), daemon=True)
+            t.start()
+            return t
+        r._kb.clear()
+        kbview.timeline = slow
+        try:
+            first = read("first", lid)
+            entered.wait(10)
+            other = read("other", fid)
+            other.join(5)
+            ok(entered.is_set() and got.get("other") is not None, "kb: one run being computed does not block another run")
+            second = read("second", lid)
+            second.join(0.5)
+            waited = second.is_alive()
+            held.set()
+            for t in (first, second, other):
+                t.join(20)
+            ok(waited and got.get("first") is not None and got.get("first") is got.get("second"), "kb: a second reader of the same run waits and gets the same object")
+        finally:
+            held.set()
+            kbview.timeline = real
         html = get(s1, "/")[1].decode()
         at = [html.find(f'src="/pages/{n}.js"') for n in ("kb", "kb_lanes", "kb_scope")]
         ok(0 < at[0] < at[1] < at[2] and all(get(s1, f"/pages/{n}.js")[0] == 200 for n in ("kb", "kb_lanes", "kb_scope")), f"kb: the shell and both views are served, the shell first ({at})")

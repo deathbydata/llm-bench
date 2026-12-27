@@ -432,3 +432,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d1,J1-safe-json-check,check,opus,57686,21,ok,"diff check with the full dashboard self-test: go, 1 test gap fixed in the check, 1 break (#220)"
 2026-12-27,d1,V1-live-diet-build,lean,sonnet,107179,29,ok,"trimmed /api/live run_start, gzip in _send, KB picker filter; #186 suffixes (#222)"
 2026-12-27,d1,V1-live-diet-check,check,opus,63881,32,ok,"diff check: go, 1 fault fixed in the check (gzip q=0 case), 1 break (#222)"
+2026-12-27,d1,V2-kb-links-guard-build,lean,sonnet,101812,19,ok,"KB links on Live and Detail, kb() lock per run, guard stop label (#224)"
+2026-12-27,d1,V2-kb-links-guard-check,check,opus,61766,34,ok,"diff check: go, 1 fault fixed in the check (Detail link for errored tests), 2 breaks; _kb_locks grows per recording, left (#224)"
