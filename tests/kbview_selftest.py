@@ -357,6 +357,15 @@ def t_near():
     check("detail: a closest entry found by shared words is marked so", [x[1:] for x in got] == [("a", "words")], got)
 
 
+def t_cut():
+    """A recording keeps only the start of a long tool result: the excerpt says the evidence may lie past it."""
+    r = Rec(["hard"]).start("hard")
+    r.turn("hard", "hard turn 1", [("read_log", {}, "1: nothing here", ["F06"])])
+    r.ev[-1]["result_len"] = 19000
+    e = detail(r, "hard", "F06")["evidence"]
+    check("detail: a cut tool result is marked", e["cut"] is True and e["evidence_lines"] == [], e)
+
+
 def t_copied():
     """kbdetail's own tables against the scorer and the target, so they cannot drift unnoticed."""
     h, want = kbview.scenario_hard, kbdetail.HARD_EXPECTED
@@ -386,7 +395,7 @@ def t_tables():
 
 
 if __name__ == "__main__":
-    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near, t_copied):
+    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near, t_cut, t_copied):
         fn()
     print(f"kbview self-test: {len(PASS)} passed, {len(FAIL)} failed")
     sys.exit(1 if FAIL else 0)

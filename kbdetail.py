@@ -308,7 +308,9 @@ def _excerpt(test, item, planted, event, turn):
         s = max(0, at - 250)
         return ("…" if s else "") + t[s:s + MAX_LINE] + "…"
     part = [cut(t) for t in lines[a:a + MAX_OUT]]
+    full = event.get("result_len")        # the recording keeps the start of a long result only
     return {"turn": turn, "name": event.get("name"), "arguments": args, "output": part, "first_line": a + 1, "total_lines": len(lines),
+            "cut": isinstance(full, int) and full > len(result),
             "evidence_lines": [i - a + 1 for i in hits if a <= i < a + MAX_OUT]}
 
 
