@@ -77,6 +77,7 @@
     {"match": "scores.py", "tests": ["scores", "dashboard"]},
     {"match": "lenient.py", "tests": ["engine-lenient", "bench"]},
     {"match": "**/*kbview*.py", "tests": ["kbview"]},
+    {"match": "kbdetail.py", "tests": ["kbview"]},
     {"match": "**/prompttap*.py", "tests": ["prompttap"]},
     {"match": "devtools/rescore.py", "tests": ["engine-lenient"]},
     {"match": "scripts/forkplay.py", "tests": ["engine-forkplay", "bench"]},
