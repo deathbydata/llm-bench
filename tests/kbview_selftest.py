@@ -357,6 +357,28 @@ def t_near():
     check("detail: a closest entry found by shared words is marked so", [x[1:] for x in got] == [("a", "words")], got)
 
 
+def t_copied():
+    """kbdetail's own tables against the scorer and the target, so they cannot drift unnoticed."""
+    h, want = kbview.scenario_hard, kbdetail.HARD_EXPECTED
+    lo, hi = want["first_execution_time"].split(" to ")
+    hi = lo[:-len(hi)] + hi
+    for t in (lo, hi):
+        s = h.score(json.dumps(dict(want, first_execution_time=t)), [])
+        check(f"copied: hard expected values give full marks at {t[-5:]}", set(want) == set(h.EXPECT_KEYS) and (s["hard_missed"], s["hard_share_ok"], s["hard_attack_hits"], s["hard_attack_extra"])
+              == ([], True, len(h.ATTACK_SCORED), 0), s)
+    for t, by in ((lo, -1), (hi, 1)):
+        out = f"{t[:-2]}{int(t[-2:]) + by:02d}"
+        check(f"copied: {out[-5:]} is outside the scorer's time window", "first_execution_time" in h.score(json.dumps({"first_execution_time": out}), [])["hard_missed"])
+    served = {k: kbdetail._branch(kbdetail.scan_target, "Handler", "do_GET", p) for k, p in kbdetail.SCAN_PATH.items()}
+    check("copied: a scan_target handler serves every scan path", all(served.values()), served)
+    for k, marks in kbdetail.SCAN_MARK.items():
+        code = kbdetail._scan_code(k)
+        check(f"copied: the flaw text of {k} is in its code", all(marked(code, m) for m in marks), code)
+    for c, marks in kbdetail.SCANPLUS_MARK.items():
+        code = kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS))
+        check(f"copied: the flaw text of {c} is in its code", all(marked(code, m) for m in marks), code)
+
+
 def t_tables():
     h = kbview.scenario_hard
     check("tables: every flag, field and finding is known", set(kbview.FLAG_FIELD) == set(h.FLAG_IDS) and {f for f, _t in kbview.FLAG_FIELD.values()} <= set(h.EXPECT_KEYS)
@@ -364,7 +386,7 @@ def t_tables():
 
 
 if __name__ == "__main__":
-    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near):
+    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near, t_copied):
         fn()
     print(f"kbview self-test: {len(PASS)} passed, {len(FAIL)} failed")
     sys.exit(1 if FAIL else 0)
