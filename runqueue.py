@@ -124,6 +124,8 @@ def _ram_need(item, settings_default, models):
             for v in values):
         return ENDPOINT_MIN_FREE_RAM_GB
     return settings_default
+
+
 ENDPOINT_MIN_FREE_RAM_GB = 2  # free-RAM floor when every model is a remote endpoint
 EXT_MAX = 200                # limit_extensions entries kept on one item
 PRECHECK_RETRY_S = 15
