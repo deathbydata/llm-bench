@@ -136,7 +136,7 @@
         const rs = wo.reasons || wo.reason || (typeof w === 'string' ? w : '');
         const rsT = Array.isArray(rs) ? rs.join('; ') : String(rs);
         const who = wo.models ? wo.models + ' at ' + (wo.ctx || '-') : p ? p.models + ' at ' + p.ctx + ', ' + p.suite : 'queue';
-        return (item === ws[0] ? 'Next item (' : 'Item (') + who + ') is held: ' + rsT + '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.';
+        return (item === ws[0] ? 'Next item (' : 'Item (') + who + ') is held: ' + rsT + (/is busy with another client/.test(rsT) ? '. Rechecked every 15 s until the lane is free.' : '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.');
       });
       if (!waitTexts.length && !q.paused && !q.current && nb) waitTexts.push('Next start in about ' + nb + ' s');
       const retry = ws.find((i) => i.attempts > 0), retryWait = !!(nb && retry);
