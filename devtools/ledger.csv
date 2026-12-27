@@ -426,3 +426,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,a6,C1-cache-build,core,sonnet,83547,16,ok,"hard-core patch: scan, scanplus, juiceshop and qset chats reuse the prompt cache via _profiled (#214)"
 2026-12-27,a6,C1-cache-check,check,opus,56866,10,ok,"narrow diff check on the owner's word, not the rule 5.8 full check: no-go, 1 should-fix in the request path, 0 fixed in the check (#214)"
 2026-12-27,a6,C1-cache-fix,core,sonnet,52532,6,ok,gen and prefill keep the caller's cache flag; fix was outside fix-mode limits (request path) (#214)
+2026-12-27,d1,K3-kb-restore-build,lean,sonnet,82670,17,ok,kbview gone spells read by kb.js; contract edit (#221)
+2026-12-27,d1,K3-kb-restore-check,check,sonnet,46527,15,ok,"diff check with fixes: go, 2 faults fixed in the check, 2 breaks (#221)"

@@ -51,7 +51,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `modules/scenario_hard.py` | 1,170 |
 | `scores.py`, `viz.py` | 1,000 / 800 |
 | `prompts_store.py`, `modules/juiceshop_test.py`, `modules/scan_test.py` | 970 / 650 / 610 |
-| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,100 / 840 / 770 / 710 / 840 / 540 / 530 |
+| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,110 / 840 / 770 / 710 / 840 / 540 / 530 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,020 |
 | `scripts/tune.py`, `scripts/forkplay.py` | 460 / 520 |
 | `dashboard/pages/live.js`, `dashboard/app.js` | 950 / 810 (very long lines) |
@@ -61,7 +61,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `lenient.py` | 950 |
 | `tests/engine_lenient.py` | 750 |
 | `suites/__init__.py` | 500 |
-| `kbview.py` | 540 |
+| `kbview.py` | 550 |
 | `prompttap.py` | 670 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
