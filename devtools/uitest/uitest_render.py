@@ -127,6 +127,25 @@ def link_recordings(res):
         json.dump({"meta": {}, "rows": rows}, fh)
 
 
+QUEUE_RUN, QUEUE_DONE = "20260101-000003_invented-queuerun_4096", "20260101-000004_invented-queuedone_4096"
+QUEUE_PID, QUEUE_CREATED = 4321, 133000000000000000
+
+
+def queue_recordings(res):
+    """A running queue item's recording (found by pid + creation time) and a finished item's result row, call log and recording."""
+    run = kbrec.Rec(["tools"], submit=False).start("tools", 10)
+    run.ev[0].update(pid=QUEUE_PID, pid_created=QUEUE_CREATED)
+    done = kbrec.Rec(["tools"], submit=False).start("tools", 10).add("module_end", module="tools", status="ok", headline="8/10").add("run_end", status="ok")
+    for fid, rec in ((QUEUE_RUN, run), (QUEUE_DONE, done)):
+        with open(os.path.join(res, "live", fid + ".jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(rec.text())
+    with open(os.path.join(res, "20251231-110000.json"), "w", encoding="utf-8") as fh:
+        json.dump({"meta": {}, "rows": [{"time": "2025-12-31T11:00:00", "model": "queue-done", "ctx": 4096, "error": "", "tests": "tools", "module_status": {"tools": "ok"}, "live_file": f"live/{QUEUE_DONE}.jsonl"}]}, fh)
+    with open(os.path.join(res, "calls.jsonl"), "a", encoding="utf-8") as fh:
+        for ev, extra in (("call_start", {}), ("call_end", {"stamps": ["20251231-110000"]})):
+            fh.write(json.dumps(dict(ev=ev, id="20251231-110000-abcd", t=time.time(), **extra)) + "\n")
+
+
 XSS = "<img src=x onerror=window.__pwn=1>"
 
 
@@ -168,6 +187,7 @@ def main():
     synthetic(res)
     kb_recordings(res)
     link_recordings(res)
+    queue_recordings(res)
     dashboard.TAPS_DIR = os.path.join(tmp, "taps")
     tap_path, tap_late = tap_log(dashboard.TAPS_DIR)
     ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False   # no --control: read-only state
@@ -320,6 +340,20 @@ def main():
     until(notes + ".length === 3", 10)
     got = ev(notes) or []
     ok(sorted(got) == ["loop stopped by the cut-off guard: hard", "test ended by user (forced final): hard", "test ended by user (forced final): scan"], f"live: a guard stop is named, a plain End test is not ({got})")
+
+    # the Queue page: a running and a finished item find their recordings (the queue itself is stubbed: no --control here)
+    q = {"paused": False, "current": "q1", "items": [
+        {"id": "q1", "state": "running", "call_id": "20260101-000000-beef", "pid": QUEUE_PID, "proc_created": QUEUE_CREATED, "args": None, "started_t": time.time()},
+        {"id": "q2", "state": "ok", "call_id": "20251231-110000-abcd", "args": None, "started_t": 1.0, "ended_t": 2.0}]}
+    stub = ws.call("Page.addScriptToEvaluateOnNewDocument", source="(() => { const real = window.fetch; window.fetch = (u, o) => String(u).split('?')[0].endsWith('/api/queue') ? Promise.resolve(new Response(" + json.dumps(json.dumps(q)) + ", { headers: { 'Content-Type': 'application/json' } })) : real(u, o); })()")
+    ws.events.clear()
+    goto(base + "/#tab=queue")
+    ok(until("/now: tools/.test(document.querySelector('#qmod')?.textContent || '')", 10), "queue: the running item finds its recording by pid and creation time")
+    ok(until(f"!!document.querySelector('.qfin a[href=\"#tab=live&lf={QUEUE_DONE}\"]')", 15), "queue: the finished item links to its row's recording")
+    ws.drain()
+    probs = ws.problems()
+    ok(not probs, f"queue: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+    ws.call("Page.removeScriptToEvaluateOnNewDocument", identifier=stub["result"]["identifier"] if "result" in stub else stub["identifier"])
 
     # the Prompt stream page: turns matched by id, only new messages, log text stays text, appends leave open expanders alone
     ws.events.clear()

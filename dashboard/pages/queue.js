@@ -71,7 +71,7 @@
 
   // opts.fill(args, label): put an argument list into the Launch command field
   function build(opts) {
-    let busyT = 0; let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '';
+    let busyT = 0; let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '', lfPid = null;
     let live = [], liveT = 0, calls = [], runRows = [], resT = 0, filter = 'all', shown = PAGE;
     const nowS = () => Date.now() / 1000;
     const msg = h('div', { class: 'note' });
@@ -152,7 +152,8 @@
     }
     async function pollModule(item) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
       try {
-        const f = ((await B.getJSON('/api/live')).files || []).find((x) => x.call_id === item.call_id);
+        const f = ((await B.getJSON('/api/live')).files || []).filter((x) => item.pid && x.run_start.pid === item.pid && x.run_start.pid_created === item.proc_created)
+          .sort((a, b) => b.last_t - a.last_t)[0];     // one process records each model / ctx / repeat: the newest
         if (!f) return;
         if (f.id !== lfId) { lfId = f.id; lfNext = 0; cur = ''; }
         const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + lfNext);
@@ -165,6 +166,7 @@
       const it = q.current && (q.items || []).find((i) => i.id === q.current);
       tickEl = barEl = lineEl = null;
       if (!it) { fill(running, ); return; }
+      if (lfPid !== it.pid) { lfPid = it.pid; lfId = ''; lfNext = 0; cur = ''; }
       const p = parts(it.args), lm = limitMin(it);
       barEl = h('i', {}); lineEl = h('div', { class: 'note' });
       const fillArgs = () => (it.args ? opts.fill(it.args, 'queue item ' + (p ? p.models : '')) : null);
@@ -226,8 +228,6 @@
       return runRows.filter((r) => stamps.some((st) => String(r.id).startsWith(st) || String(r.file || '').includes(st)));
     };
     const lfOf = (it, r) => {     // recording id of the item, or ''
-      const f = it.call_id ? live.find((x) => x.call_id === it.call_id) : null;
-      if (f) return f.id;
       const id = r && typeof r.live_file === 'string' && r.live_file.endsWith('.jsonl') ? r.live_file.split('/').pop().slice(0, -6) : '';
       return id && live.some((x) => x.id === id) ? id : '';
     };

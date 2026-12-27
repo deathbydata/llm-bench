@@ -368,7 +368,7 @@ ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
 
 
 # the /api/live list is polled every 2 s: only the run_start fields its readers use (kb.js; plus suite / suite_v out of settings) (#216)
-LIVE_LIST_START_KEYS = ("model", "ctx", "tests")
+LIVE_LIST_START_KEYS = ("model", "ctx", "tests", "pid", "pid_created")     # pid, pid_created: queue.js (#223)
 
 
 def _non_metric(k):
@@ -8332,14 +8332,14 @@ def selftest():
         ok(lj2["events"] == [] and lj2["next"] == 99, "live from past the end")
         # the list is light (#216) and large JSON replies are gzipped
         import gzip, http.client
-        heavy_start = {"t": time.time() - 5, "ev": "run_start", "v": 1, "model": "m-heavy", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "pad": "s" * 9000},
+        heavy_start = {"t": time.time() - 5, "ev": "run_start", "v": 1, "pid": 4321, "pid_created": 133000000000000000, "model": "m-heavy", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "pad": "s" * 9000},
                        "server_args": ["a" * 9000], "sampling": {"pad": "p" * 9000}, "plans": {"hard": [1, "turns", True]}}
         heavy = "20260101-000000_m-heavy_4096"
         put(f"live/{heavy}.jsonl", json.dumps(heavy_start) + "\n")
         code, _, body = get("/api/live")
         rs = next(f for f in json.loads(body)["files"] if f["id"] == heavy)["run_start"]
         keys = globals().get("LIVE_LIST_START_KEYS", ())
-        ok(code == 200 and not {"settings", "server_args", "sampling"} & set(rs) and keys and all(rs.get(k) == heavy_start[k] for k in keys)
+        ok(code == 200 and not {"settings", "server_args", "sampling"} & set(rs) and keys and {"pid", "pid_created"} <= set(rs) and all(rs.get(k) == heavy_start[k] for k in keys)
            and rs.get("suite") == "agentic" and rs.get("suite_v") == "9", f"live list: run_start is cut to what the list's readers use (reply {len(body)} bytes)")
         one = json.loads(get(f"/api/live/{heavy}")[2])
         ok(one["events"][0] == heavy_start, "live: /api/live/<id> still sends the whole run_start")
