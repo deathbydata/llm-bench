@@ -1068,8 +1068,9 @@ class RunQueue:
 
     def _maybe_start(self):
         """Start every waiting item that can start now, in queue order (a load-failure retry first).  An item whose lane is
-        busy is passed over.  An item held by an unmet precondition keeps its place before later items of its own lane, not
-        before the others.  With max_parallel 1 only the head of the queue is looked at."""
+        busy is passed over.  An item held by an unmet precondition keeps its place before later items of its own lane (of
+        the busy lane, when one is), not before the others; a local item waits for an earlier one whose first check is
+        still going on.  With max_parallel 1 only the head of the queue is looked at."""
         now = self._mono()
         with self._lock:
             s = dict(self._data["settings"])
@@ -1082,7 +1083,7 @@ class RunQueue:
         one = s["max_parallel"] == 1
         if not items or len(self._runs) >= s["max_parallel"] or self._busy():
             return self._hold()
-        models, keep, held = self._models(), set(), set()
+        models, keep, held, checking = self._models(), set(), set(), False
         for it in items[:1] if one else items:
             if len(self._runs) >= s["max_parallel"]:
                 break
@@ -1097,7 +1098,7 @@ class RunQueue:
             if why:
                 continue
             key = frozenset((EXCLUSIVE,)) if res is None else res
-            if key & held:
+            if key & held or res is None and checking:
                 continue
             keep.add(it["id"])
             r = self._try(it, res, s, now, models)
@@ -1106,8 +1107,10 @@ class RunQueue:
             if r == "checking" and res is None:     # an exclusive item's turn: nothing may overtake it while it is being checked
                 keep.update(x["id"] for x in items)
                 break
-            if r != "gone":
-                held |= key
+            w = self._waits.get(it["id"])
+            if r != "gone":                         # the scan turn is held only by an item about to start
+                held |= key if w is None else set(w["busy"]) or key - {SCAN_PORTS}
+            checking |= r == "checking" and w is None
         with self._lock:
             for t in (self._waits, self._checks):
                 for k in [k for k in t if k not in keep]:
@@ -2378,6 +2381,26 @@ def selftest():
             chk(len(going(two)) == 2, "max_parallel 2: no third item")
             chk(all(raises(lambda v=v: two.q.set_settings({"max_parallel": v})) for v in (0, 17, 1.5)), "max_parallel: 1 to 16")
 
+        def t_held_only_its_lane():
+            e = par("held")
+            a, b, c = rem(e, "c1,d1", "scan"), rem(e, "e1", "scan"), rem(e, "d1")
+            e.lane["rig:8080"] = True
+            e.adv(0)
+            e.adv(1)
+            chk(e.st(a)["state"] == "waiting" and going(e) == [b, c], "held: a busy lane holds neither the scan turn nor the item's other lanes")
+            chk(all(set(w) == {"id", "since", "reasons", "next"} for w in e.q.state()["waits"]), "held: state() lists a wait without its lanes")
+            f = par("turn")
+            a, b = rem(f, "c1"), rem(f, "loc")
+            f.adv(0)
+            f.adv(10)
+            chk(going(f) == [a] and f.st(b)["state"] == "waiting", "turn: a local item does not overtake a remote one whose lane is being read")
+            g = par("turn-busy")
+            a, b = rem(g, "c1"), rem(g, "loc")
+            g.lane["rig:8080"] = True
+            g.adv(0)
+            g.adv(1)
+            chk(going(g) == [b], "turn: it does pass one held by a busy lane")
+
         def t_lane_idle():
             seen, ans = [], [False, True, None, False]
 
@@ -2550,7 +2573,7 @@ def selftest():
                 time.sleep(0.005)
             chk(held and going(f) == [a], "slow: a local item at the head is not overtaken while it is being checked")
 
-        for fn in (t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
+        for fn in (t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_held_only_its_lane, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
             try:
                 fn()
             except Exception as ex2:
