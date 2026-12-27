@@ -5725,9 +5725,9 @@ def selftest_testcmd(ok):
             return x["time_limit_min"], [(e["id"], e["min"]) for e in x["limit_extensions"]]
         c1, k1 = wr.test_cmd("run", "retry", "gen")
         ack(ev="test_retry", id=k1["id"], module="gen", attempt=2, prev_s=1200)
-        dl = rq._deadline
+        dl = rq._runs[iid].deadline
         rq.tick()
-        ok(st0["id"] == iid and c1 == 200 and lim() == (120, [(k1["id"], 30)]) and rq._deadline == dl + 30 * 60,
+        ok(st0["id"] == iid and c1 == 200 and lim() == (120, [(k1["id"], 30)]) and rq._runs[iid].deadline == dl + 30 * 60,
            f"watcher: test_retry with prev_s 1200 extends the item by 30 min ({lim()})")
         ok(wctl._cw["recs"].get("run", {}).get("off") == os.path.getsize(rp) and "prev" not in wctl._cw["recs"],
            f"watcher: reads the recording up to its end; an earlier run's recording is not followed ({wctl._cw['recs']})")
