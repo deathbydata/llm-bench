@@ -438,3 +438,9 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d1,V3-tap-tail-check,check,opus,52613,19,ok,"diff check: go, 2 nits fixed in the check, 1 break; unbounded prepended blobs left for a fix unit (#226)"
 2026-12-27,d1,V4-queue-live-match-build,lean,sonnet,83980,11,ok,"Queue page matches running items by pid and pid_created, finished by result rows; pid keys in LIVE_LIST_START_KEYS (#225)"
 2026-12-27,d1,V4-queue-live-match-check,check,sonnet,59000,20,ok,"diff check: go, 1 fault fixed in the check (recording looked up every tick), 1 break; uitest_queue 2 failures predate (V6); interim finish notice (#225)"
+2026-12-27,d1,V5-tap-blob-route-build,lean,sonnet,84780,12,ok,tail reply carries only tap_start; blob route /api/tap/<id>/blob/<hash>; tap.js fetches missing blobs (#227)
+2026-12-27,d1,V5-tap-blob-route-check,check,sonnet,61170,17,ok,"diff check: go, 2 faults fixed in the check, 1 test added (#227)"
+2026-12-27,d1,R4-lean-tests-check,check,sonnet,41352,3,ok,"read-only rules check: go with 6 edits, applied by the integrator; the rules text was written by the main session (#228)"
+2026-12-27,d1,V6-queue-uitest-build,lean,sonnet,59968,8,ok,uitest_queue: 2 stale checks updated (stale since 2026-12-04); check: integrator diff read (#229)
+2026-12-27,d1,V7-ci-uitests-build,lean,sonnet,68163,15,ok,"windows-ui CI matrix job, 9 uitests; check: integrator diff read (#231, Fixes #230)"
+2026-12-27,d1,V7b-uitest-live-stale-build,lean,sonnet,55272,4,ok,"uitest_live: Duplicate -> RELAUNCH, stale since 2026-12-04; 273/0 locally; check: integrator diff read (#231)"
