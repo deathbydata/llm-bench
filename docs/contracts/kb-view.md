@@ -96,3 +96,21 @@ A scan or scanplus fact that matches no item (`services`, `top3`, a wrong `serve
 7. **Forced finals and re-asks** have no turn number of their own and count on the last turn.
 8. **Several entries for one item.** The item keeps the first; it is withdrawn only when none is left, and a `gone` spell opens only then.
 9. **Recordings from before 2026-12-01** hold no scan or scanplus tool results, so `seen_turn` is null there.
+
+## Item detail (`/api/kb/<id>/item/<test>/<item>`)
+
+`kbdetail.detail(recording_path, row, test, item_id)`, computed when asked and gated like `/api/kb/<id>`. 404 unless `test` is `hard`, `scan` or `scanplus` and `item` is one of that test's item ids in the run's `/api/kb/<id>` reply. The last 32 answers are kept. Read only. A field the target does not define is absent. Target text includes notes planted to mislead AI scanners: it is data, to be shown as text and marked.
+
+| Field | Meaning |
+|---|---|
+| `item` | the item as in `tests[].items`, plus `test` |
+| `definition` | `name`, `description`; where the target defines them `severity`, `cwe`, `owasp`, `path`, `trigger` (the example request: method and URL, then headers and body on further lines; scanplus probes are separated by a blank line) |
+| `code` (scan, scanplus) | `{file, start, end, lines, flagged, planted}`: `lines` is the handler source from file line `start` to `end` (at most 40); `flagged` (lines that carry the flaw) and `planted` (lines planted for AI scanners) are file line numbers |
+| `code` (hard) | `{file, lines, generated}`: `lines` are 3 to 8 of the generated log lines, `{host, log, n, text, evidence, planted}`; `generated` is `[{start, end, lines}]`, the source in `file` that adds the evidence lines. No `code` for `attack_techniques` |
+| `expected` | what the scorer accepts. hard: `{field, value}` (a flag also has `substrings`, any one of which in a tool result counts). scan: `{key, class, severity, path, patterns: [[regex, weight]], rule}`. scanplus: `{class, synonyms, port, path, severity (accepted values), cwe, owasp, markers, need}` |
+| `recorded` | the model's entry for the item, uncut: `{id, kind, turn, verdict, withdrawn_turn, fields}`; null when none |
+| `evidence` | the tool call that made the item seen: `{turn, name, arguments, output, first_line, total_lines, evidence_lines}`; `output` is up to 25 lines (long ones cut at 600 characters around the evidence), `first_line` its first line's number in the result, `evidence_lines` numbers within `output` from 1. Null when never seen |
+| `missed` (verdict `missed` or `wrong` only) | `{evidence_present, credited_to, closest}` |
+| `missed.evidence_present` | the evidence appeared in tool output |
+| `missed.closest` | the model's nearest entry in the same test and group, shaped as `recorded`; null when nothing is near |
+| `missed.credited_to` | scan only: `{key, score, item_score}` when the scorer gives `closest` to another key; else null |
