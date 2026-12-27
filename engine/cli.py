@@ -26,6 +26,7 @@ import viz
 
 from engine.state import state
 from engine.fingerprints import KEYS, check_effort, console_key, config_fp, effort_of, module_fp
+from engine.locks import append_line, reserve_stamp
 from engine.results import append_history, report_md, save
 from engine.request import (HERE, RESULTS, SAMPLING_KEYS, check_final_reask, check_parallel_tool_calls, check_prefix, check_sampling, profile_of,
                             continue_setup, effort_refusal, empty_setup, rbudget_setup)
@@ -347,8 +348,7 @@ def call_log(ev, **kw):
         return
     try:
         os.makedirs(RESULTS, exist_ok=True)
-        with open(os.path.join(RESULTS, "calls.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(dict({"ev": ev, "t": round(time.time(), 3)}, **kw), ensure_ascii=False) + "\n")
+        append_line(os.path.join(RESULTS, "calls.jsonl"), json.dumps(dict({"ev": ev, "t": round(time.time(), 3)}, **kw), ensure_ascii=False))
     except Exception:
         pass
 
@@ -664,7 +664,7 @@ def _run_all(a, cfg, names, tests, ctx_list, rerun, plans):
         except ImportError:
             pass
     scan_test.POLL = KEYS.poll      # the scanner polling loop also watches the skip key
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = reserve_stamp(RESULTS)
     RUN_STAMPS.append(stamp)
     meta = {"stamp": stamp, "quick": a.quick, "tests": tests, "hard_guard": a.hard_guard, "hard_no_canary": a.hard_no_canary, "config": a.config, "rerun": rerun}
     rows = []

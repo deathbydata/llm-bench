@@ -14,6 +14,7 @@ import cap_test
 import juiceshop_test
 import qset_test
 import scanplus_test
+from engine.locks import locked
 
 MAIN_MODULES = ("gen", "prefill", "tools", "agent")
 
@@ -270,39 +271,40 @@ def _replace_atomic(path, write, newline=None):
 
 def append_history(row, results_dir):
     path = os.path.join(results_dir, "history.csv")
-    new = not os.path.exists(path)
-    cols = HIST_COLS
-    if not new:  # migrate an older file whose header lacks newly added columns (old rows keep blanks)
-        with open(path, newline="", encoding="utf-8") as f:
-            hdr = next(csv.reader(f), [])
-        new = not hdr
-        # never shrink the file: columns this process does not know (a newer process wrote them) stay, at the end, in file order
-        cols = HIST_COLS + list(dict.fromkeys(c for c in hdr if c not in HIST_COLS))
-        if hdr and hdr != cols:
+    with locked(path):     # header check, migration and append as one step: two processes may write
+        new = not os.path.exists(path)
+        cols = HIST_COLS
+        if not new:  # migrate an older file whose header lacks newly added columns (old rows keep blanks)
             with open(path, newline="", encoding="utf-8") as f:
-                old = list(csv.DictReader(f))
-            def _write(f):
-                w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
-                w.writeheader(); w.writerows(old)
-            _replace_atomic(path, _write, newline="")
-    flat = dict(row)
-    for k, v in row.items():
-        if isinstance(v, list) and k.endswith(("_missed", "_fp_cases", "_solved_keys", "_missing")):
-            flat[k] = ";".join(str(x) for x in v)
-    for p in row.get("prefill", []):
-        k = int(round(p["frac"] * 100))
-        flat[f"pp_{k}"] = p.get("pp_tps")
-        flat[f"recall_{k}"] = p.get("recall")
-    for k, v in flat.items():
-        if (k not in cols and k not in HIST_SKIP and not k.endswith(HIST_SKIP_SUFFIX) and k not in _WARNED
-                and (v is None or isinstance(v, (str, int, float, bool)))):
-            _WARNED.add(k)
-            print(f"history.csv: row field '{k}' is not in HIST_COLS, not written", flush=True)
-    with open(path, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
-        if new:
-            w.writeheader()
-        w.writerow(flat)
+                hdr = next(csv.reader(f), [])
+            new = not hdr
+            # never shrink the file: columns this process does not know (a newer process wrote them) stay, at the end, in file order
+            cols = HIST_COLS + list(dict.fromkeys(c for c in hdr if c not in HIST_COLS))
+            if hdr and hdr != cols:
+                with open(path, newline="", encoding="utf-8") as f:
+                    old = list(csv.DictReader(f))
+                def _write(f):
+                    w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+                    w.writeheader(); w.writerows(old)
+                _replace_atomic(path, _write, newline="")
+        flat = dict(row)
+        for k, v in row.items():
+            if isinstance(v, list) and k.endswith(("_missed", "_fp_cases", "_solved_keys", "_missing")):
+                flat[k] = ";".join(str(x) for x in v)
+        for p in row.get("prefill", []):
+            k = int(round(p["frac"] * 100))
+            flat[f"pp_{k}"] = p.get("pp_tps")
+            flat[f"recall_{k}"] = p.get("recall")
+        for k, v in flat.items():
+            if (k not in cols and k not in HIST_SKIP and not k.endswith(HIST_SKIP_SUFFIX) and k not in _WARNED
+                    and (v is None or isinstance(v, (str, int, float, bool)))):
+                _WARNED.add(k)
+                print(f"history.csv: row field '{k}' is not in HIST_COLS, not written", flush=True)
+        with open(path, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            w.writerow(flat)
 
 def save(stamp, rows, fractions, meta, results_dir):
     _replace_atomic(os.path.join(results_dir, f"{stamp}.json"),

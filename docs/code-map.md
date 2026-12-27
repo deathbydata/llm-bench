@@ -52,6 +52,7 @@ Never read a file over 800 lines whole. Use its section table.
 | `engine/runner.py` | 718 | engine | module selection, `run_one`, `run_modules`, reruns |
 | `engine/fingerprints.py` | 220 | engine | module and config fingerprints, skip key |
 | `engine/results.py` | 234 | engine | report tables, result file writing, history |
+| `engine/locks.py` | 144 | engine | lock file, whole-line append, unique result stamp (two processes, one results folder) |
 | `engine/server.py` | 212 | engine | llama-server start, wait, stop (hard core) |
 | `engine/cli.py` | 525 | engine | `build_parser`, `main`, `--list-*`, self-test dispatch |
 
