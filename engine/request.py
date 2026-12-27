@@ -2424,7 +2424,7 @@ def _abandon(box):
     sock = getattr(conn, "sock", None)
     if sock is not None:
         try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
         except OSError:
             pass
         try:
