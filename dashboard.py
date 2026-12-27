@@ -6259,7 +6259,7 @@ def selftest_tap(ok):
         ok(c == 200 and d["files"][0] == {"id": "20260103-000000_odd", "name": "a?b", "start": 2000, "requests": None, "live": False}, f"tap: a strange first line gives a valid list with a number as its start ({c} {b[:200]})")
         direct = Results(res)
         ok(direct.tap_events(tid, 0) and not any(direct.tap_events(p, 0) for p in ("../outside", "..\\outside", os.path.join(tmp, "outside"), "../res/live/" + tid)), "tap: an id is looked up in the folder's listing, never joined into a path")
-        bad = ["nope", "..%2Foutside", "..%2F..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", tid + ".jsonl", tid + "%00", tid + "%0A", "a" * 300, "", tid + "/x", tid + "?after=x"]
+        bad = ["nope", "..%2Foutside", "..%2F..%2Foutside", "..%5Coutside", "%2e%2e", ".hidden", "CON", tid + ".jsonl", tid + "%00", tid + "%0A", "a" * 300, "", tid + "/x", tid + "?after=x", tid + "?tail=x", tid + "?tail=1.5", tid + "?tail=" + "9" * 5000]
         got = {p: get(s1, "/api/tap/" + p) for p in bad}
         ok(all(v[0] == 404 for v in got.values()) and not any(os.path.basename(tmp).encode() in v[1] for v in got.values()), f"tap: an unknown, malformed or path-like id is 404 and shows no path ({ {p: v[0] for p, v in got.items()} })")
         same = []
