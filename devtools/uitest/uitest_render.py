@@ -250,6 +250,8 @@ def main():
     ok(got == '[[null,null,false,0],[false,"low",false,1],[true,"low",true,0],[false,"low",false,1],[false,"high",false,1]]', f"kb: withdrawn only from the withdrawal to the restore; two changes in one reply undo to the first value ({got})")
     got = cur(KB_BACK, "(() => { d.feed.forEach((e) => { e.revisions = []; e.withdrawn_turn = null; }); return [2, 3, 4].map((p) => { const c = at(p), t = c.tests[0]; return c.state(t, t.items.find((i) => i.id === 'exposed_env')).withdrawn; }); })()")
     ok(got == '[false,true,false]', f"kb: an item out without a withdrawn revision is shown gone between its two turns ({got})")
+    got = cur(KB_BACK, "[2, 3, 4].map((p) => { const c = at(p), t = c.tests[0]; return c.state(t, t.items.find((i) => i.id === 'exposed_env')).since; })")
+    ok(got == '[null,3,null]', f"kb: a gone item names the turn that spell began, also after it came back ({got})")
     got = cur(KB_LIVE, "(() => { d.tests.forEach((t) => t.items.forEach((i) => { i.verdict = null; })); d.extra = [Object.assign({}, d.feed[0], { verdict: 'wrong', reason: 'decoy' })]; return at(null).total.provisional; })()")
     ok(got == "1", f"kb: a provisional trap alone counts as provisional ({got})")
     goto(base + f"/#tab=kb&kv=lanes&km=compare&kt=hard&kr={KB_DONE}&kb={KB_LIVE}"); until(drawn)
