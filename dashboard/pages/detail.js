@@ -71,7 +71,9 @@
     const lfId = typeof r.live_file === 'string' && r.live_file.endsWith('.jsonl') ? r.live_file.split('/').pop().slice(0, -6) : '';
     const liveBtn = h('button', { class: 'btn', type: 'button', id: 'open-live', disabled: true, title: lfId ? 'checking the recording...' : 'No recording for this run', on: { click: () => go('live', { lf: lfId }) } }, 'Open in Live monitor');
     out.querySelector('p').insertBefore(liveBtn, del); out.querySelector('p').insertBefore(document.createTextNode(' '), del);
-    if (lfId) getJSON('/api/live').then((j) => { const ok = (j.files || []).some((x) => x.id === lfId); liveBtn.disabled = !ok; liveBtn.title = ok ? 'open the recording of this run in the Live monitor' : 'No recording for this run'; }).catch(() => { liveBtn.title = 'No recording for this run'; });
+    const kbBtn = lfId && modsOf(r).some((m) => m === 'hard' || m === 'scan' || m === 'scanplus') ? h('button', { class: 'btn', type: 'button', disabled: true, title: 'checking the recording...', on: { click: () => go('kb', { kb: { v: S.kb.v, run: lfId, b: '', mode: 'one', test: '' } }) } }, 'Knowledge base') : null;
+    if (kbBtn) { out.querySelector('p').insertBefore(kbBtn, del); out.querySelector('p').insertBefore(document.createTextNode(' '), del); }
+    if (lfId) getJSON('/api/live').then((j) => { const ok = (j.files || []).some((x) => x.id === lfId); liveBtn.disabled = !ok; liveBtn.title = ok ? 'open the recording of this run in the Live monitor' : 'No recording for this run'; if (kbBtn) { kbBtn.disabled = !ok; kbBtn.title = ok ? 'open the Knowledge base page on this run' : 'No recording for this run'; } }).catch(() => { liveBtn.title = 'No recording for this run'; });
     if (r.error) out.appendChild(h('div', {}, h('h3', {}, 'Error'), pre(String(r.error))));
     out.appendChild(h('h3', {}, 'Configuration'));
     out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Sampling', B.samplingText(r) || '(not recorded)'], ['Seed', r.seed ?? ''],

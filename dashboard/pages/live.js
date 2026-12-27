@@ -37,6 +37,16 @@
     return null;
   }
   const NOTE_EV = { hold: 1, release: 1, end_test: 1, force_end: 1 };
+  // the engine records a loop_stopped problem before the end_test by which its cut-off guard ends a module (#170)
+  function markGuard(evs) {
+    const seen = new Set();
+    for (const e of evs) {
+      if (e.ev === 'run_start') seen.clear();
+      else if (e.ev === 'module_start') seen.delete(e.module);
+      else if (e.ev === 'problem' && e.kind === 'loop_stopped') seen.add(e.module);
+      else if (e.ev === 'end_test') { e.guard = seen.has(e.module); seen.delete(e.module); }
+    }
+  }
   function noteText(e) {
     if (e.ev === 'compact') return 'context compacted: ' + (e.n_changed || 0) + ' tool result' + (e.n_changed === 1 ? '' : 's') + ', ' + Number(e.chars_before || 0).toLocaleString('en-US') + ' -> ' + Number(e.chars_after || 0).toLocaleString('en-US') + ' chars';
     if (e.ev === 'forced_final') return 'forced final (' + (e.why === 'end_test' ? 'End test' : e.why === 'turn_cap' ? 'turn cap' : String(e.why || 'forced').replace(/_/g, ' ')) + ')' + (e.late ? ', late' : '');
@@ -45,6 +55,7 @@
     if (e.ev === 'release') return 'released after ' + Math.round(e.held_s || 0) + ' s';
     if (e.ev === 'end_test' && e.op === 'retry') return 'test ended for a retry' + (e.module ? ': ' + e.module : '');
     if (e.ev === 'end_test' && e.op === 'goto') return 'test ended to go to ' + (e.module ? e.module : 'another test');
+    if (e.ev === 'end_test' && e.guard) return 'loop stopped by the cut-off guard' + (e.module ? ': ' + e.module : '');
     if (e.ev === 'end_test') return 'test ended by user' + (e.mode ? ' (' + String(e.mode).replace(/_/g, ' ') + ')' : '') + (e.module ? ': ' + e.module : '');
     return 'test force-ended' + (e.module ? ': ' + e.module : '');
   }
@@ -54,6 +65,7 @@
   function derive(evs) {
     const m = { start: null, end: null, mods: new Map(), atts: new Map(), kc: new Map(), pkey: new Map(), reqs: new Map(), order: [], turns: 0, contKeys: new Set(), reaskKeys: new Set(), emptyKeys: new Set(), problems: [], finals: [], scores: [], flags: new Map(), notes: [], pre: new Map(), fin: new Map(), cur: '', label: '', last: null, t0: 0, t1: 0, plan: null, endsAfterPlan: 0, pend: null, pendList: [], running: null, endAfter: null };
     const carry = new Map(), vers = new Map(); let prev = null;
+    markGuard(evs);
     // mods: the CURRENT (last) attempt of each module; atts: every attempt, keyed 'module#attempt'
     const attOf = (mod, a) => { const k = mod + '#' + a; let x = m.atts.get(k); if (!x) { x = { name: mod, attempt: a, n: 0, state: 'queued' }; m.atts.set(k, x); const c = m.mods.get(mod); if (!c || a >= c.attempt) m.mods.set(mod, x); } return x; };
     const queue = (t) => { const q = m.mods.get(t); if (!q) attOf(t, 1); else if (q.state === 'dropped') { q.state = 'queued'; q.status = ''; } };
@@ -220,6 +232,7 @@
     // marker kinds on the scrubber; a later unit adds 'prompt' events (system-prompt version changes) by emitting ev 'prompt'
     function markers(evs) {
       const out = [], carry = new Map(), last = new Map(); let turn = 0;
+      markGuard(evs);
       // some tests (scanplus) record no tool_result events: mark their tool calls from the response instead
       const hasRes = new Set(); for (const e of evs) if (e.ev === 'tool_result') hasRes.add(e.id);
       evs.forEach((e, i) => {
@@ -833,6 +846,7 @@
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
       hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'badge ok', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'RELAUNCH')));
+      if (['hard', 'scan', 'scanplus'].some((t) => { const x = m.mods.get(t); return x && x.state !== 'dropped'; })) hero.lastChild.append(' ', h('button', { class: 'badge ok', type: 'button', title: 'Open the Knowledge base page on this run', on: { click: () => go('kb', { kb: { v: S.kb.v, run: f.id, b: '', mode: 'one', test: '' } }) } }, 'KNOWLEDGE BASE'));
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),
