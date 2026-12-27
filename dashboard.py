@@ -8,7 +8,7 @@ page (start / stop one benchmark call, see the README) and the model-profile edi
 only thing the dashboard itself writes is a model's "sampling" / "system_prefix" in the models config, the launched
 call writes the results.
 """
-import argparse, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
+import argparse, gzip, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
 import modules_store             # uploaded test modules (GET /api/modules, POST /api/control/modules/<op>); stdlib only, not imported into the harness
@@ -360,10 +360,15 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
 NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "_force_ended", "_held_s",
                               "_final_forced", "_final_missed", "_final_missed_kinds", "_final_unrecovered", "_final_reasks",
                               "_continuations", "_empty_retries", "_refused",     # _refused: provider refusals (#144)
-                              "_loop_stopped")      # _loop_stopped: modules ended by the cut-off guard (#141)
+                              "_loop_stopped",      # _loop_stopped: modules ended by the cut-off guard (#141)
+                              "_reasoning_trimmed", "_ctx_full_retries")      # run diagnostics, not scores (#186)
 # <module>_attempts / <module>_attempts_log: a retried module's attempt count and its earlier attempts (the plain fields are the
 # last).  Matched on the whole key, not as a suffix: scan_oos_attempts, juice_oos_attempts ... are real metrics.
 ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
+
+
+# the /api/live list is polled every 2 s: only the run_start fields its readers use (kb.js; plus suite / suite_v out of settings) (#216)
+LIVE_LIST_START_KEYS = ("model", "ctx", "tests")
 
 
 def _non_metric(k):
@@ -1388,7 +1393,10 @@ class Results:
                         active = bool(runqueue.pid_alive(pid, pc))
                     except Exception:
                         pass        # the check cannot be made: keep the wait rule
-            rows.append({"id": fid, "run_start": start, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
+            st = start.get("settings") if isinstance(start.get("settings"), dict) else {}
+            light = {k: start[k] for k in LIVE_LIST_START_KEYS if k in start}
+            light.update({k: st[k] for k in ("suite", "suite_v") if k in st})
+            rows.append({"id": fid, "run_start": light, "last_t": lt, "ended": ended, "end_status": last.get("status") if ended else None,
                          "active": active, "waiting": waiting and active, "size": size, "held": os.path.isfile(path[:-6] + ".hold"),
                          "ending": self.ending(fid), "force_ending": self.force_ending(fid)})
             try:
@@ -3611,10 +3619,16 @@ def make_handler(results, ctl, lan=False, auth=None):
                 sys.stderr.write("[dash] " + fmt % a + "\n")
 
         def _send(self, code, body, ctype, head=False, extra=None):
+            zipped = {}
+            if len(body) >= 16384 and ctype.startswith("application/json") and any(
+                    e.split(";")[0].strip().lower() == "gzip" and not re.search(r";\s*q=0(\.0*)?\s*$", e)
+                    for e in (self.headers.get("Accept-Encoding") or "").split(",")):
+                body = gzip.compress(body, 6, mtime=0)
+                zipped = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in list(SEC_HEADERS.items()) + list((extra or {}).items()):
+            for k, v in list(SEC_HEADERS.items()) + list((extra or {}).items()) + list(zipped.items()):
                 self.send_header(k, v)
             self.end_headers()
             if not head:
@@ -6911,6 +6925,7 @@ def selftest_settings(ok):
         ok(_non_metric("parallel_tool_calls") and _non_metric("tmpl_parallel_tools"),
            "settings: the entry's parallel_tool_calls and the template's tmpl_parallel_tools (#93) are never score metrics")
         ok(_non_metric("effort") and _non_metric("server_effort_levels"), "settings: effort and server_effort_levels (#197) are never score metrics")
+        ok(_non_metric("hard_reasoning_trimmed") and _non_metric("scan_ctx_full_retries"), "settings: <module>_reasoning_trimmed and <module>_ctx_full_retries are never score metrics (#186)")
         ok(all(os.path.isfile(os.path.join(HERE, n)) for n in DEFS_FILES) and {"engine/core.py", "engine/fingerprints.py"} <= set(DEFS_FILES),
            f"defs: every DEFS_FILES entry exists on disk, engine/core.py and engine/fingerprints.py among them ({[n for n in DEFS_FILES if not os.path.isfile(os.path.join(HERE, n))]})")
         # ---- no file: defaults
@@ -8281,6 +8296,39 @@ def selftest():
         code, _, body = get(f"/api/live/{lid}?from=99")
         lj2 = json.loads(body)
         ok(lj2["events"] == [] and lj2["next"] == 99, "live from past the end")
+        # the list is light (#216) and large JSON replies are gzipped
+        import gzip, http.client
+        heavy_start = {"t": time.time() - 5, "ev": "run_start", "v": 1, "model": "m-heavy", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "pad": "s" * 9000},
+                       "server_args": ["a" * 9000], "sampling": {"pad": "p" * 9000}, "plans": {"hard": [1, "turns", True]}}
+        heavy = "20260101-000000_m-heavy_4096"
+        put(f"live/{heavy}.jsonl", json.dumps(heavy_start) + "\n")
+        code, _, body = get("/api/live")
+        rs = next(f for f in json.loads(body)["files"] if f["id"] == heavy)["run_start"]
+        keys = globals().get("LIVE_LIST_START_KEYS", ())
+        ok(code == 200 and not {"settings", "server_args", "sampling"} & set(rs) and keys and all(rs.get(k) == heavy_start[k] for k in keys)
+           and rs.get("suite") == "agentic" and rs.get("suite_v") == "9", f"live list: run_start is cut to what the list's readers use (reply {len(body)} bytes)")
+        one = json.loads(get(f"/api/live/{heavy}")[2])
+        ok(one["events"][0] == heavy_start, "live: /api/live/<id> still sends the whole run_start")
+
+        def raw(path, method="GET", enc=None):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=30)
+            try:
+                c.request(method, path, headers={"Accept-Encoding": enc} if enc else {})
+                r = c.getresponse()
+                return {k.lower(): v for k, v in r.getheaders()}, r.read()
+            finally:
+                c.close()
+        big = f"/api/live/{heavy}"
+        ph, pb = raw(big)
+        zh, zb = raw(big, enc="br, gzip")
+        ok(len(pb) >= 16384 and "content-encoding" not in ph and zh.get("content-encoding") == "gzip" and zh.get("vary") == "Accept-Encoding"
+           and int(zh["content-length"]) == len(zb) < len(pb) and json.loads(gzip.decompress(zb))["events"] == json.loads(pb)["events"],
+           f"gzip: a large JSON reply is compressed for a client that asks ({len(pb)} -> {len(zb)} bytes)")
+        hh, hb = raw(big, "HEAD", "gzip")
+        ok(hb == b"" and hh.get("content-encoding") == "gzip" and hh.get("vary") == "Accept-Encoding" and int(hh["content-length"]) == len(zb), "gzip: HEAD has the headers and no body")
+        sh, sb = raw("/api/live/ended", enc="gzip")
+        ok(len(sb) < 16384 and "content-encoding" not in sh and "content-encoding" not in raw(big, enc="identity")[0], "gzip: a small reply, or a client that does not ask, gets plain JSON")
+        os.remove(os.path.join(tmp, "live", heavy + ".jsonl"))
         ok(set(lj2["activity"]) == set(ACT_KEYS) and "gpu" in lj2 and "activity" not in json.loads(get("/api/live/ended")[2]), "live: activity+gpu only for the active file")
         for p in ("/api/live/nope", "/api/live/..%2fsecret", "/api/live/%2e%2e", "/api/live/secret.txt", f"/api/live/{lid}.jsonl", "/api/live/20260102-100000.json"):
             ok(get(p)[0] == 404, f"live 404 for {p}")

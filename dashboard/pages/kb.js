@@ -119,7 +119,8 @@
   const startOf = (f) => (f && f.run_start) || {};
   const testsOf = (f) => { const t = startOf(f).tests; return Array.isArray(t) ? t.filter((x) => TESTS.includes(x)) : []; };
   const stampOf = (f) => { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/.exec(f.id); return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] : f.id; };
-  const packIn = (f) => { const s = startOf(f).settings || {}; return s.suite ? s.suite + (s.suite_v ? ':' + s.suite_v : '') : ''; };
+  const packIn = (f) => { const s = startOf(f); return s.suite ? s.suite + (s.suite_v ? ':' + s.suite_v : '') : ''; };
+  const hasKb = (f) => testsOf(f).length > 0 || ((f.plan && f.plan.modules) || []).some((x) => TESTS.includes(x));
   const runLabel = (f) => [stampOf(f), startOf(f).model || '', startOf(f).ctx || '', packIn(f), f.active ? 'live' : ''].filter(Boolean).join('  ');
   function viewId() {
     let v = S.kb.v; if (!views.has(v)) { try { v = localStorage.getItem(STORE); } catch (e) { v = ''; } }
@@ -185,7 +186,8 @@
     async function tick(list) {
       if (dead) return; if (busy) { busy = 'again'; return; } busy = true;
       try {
-        if (!listed || list) { files = (await B.getJSON('/api/live')).files; listed = true; drawPicks(); }
+        if (!listed || list) { files = (await B.getJSON('/api/live')).files; listed = true; }
+        drawPicks();
         const a = pickA(); await fetchRun('a', a); if (compare()) await fetchRun('b', pickB(a)); err = '';
       } catch (e) { err = String(e && e.message || e); }
       const again = busy === 'again'; busy = false; if (dead) return;
@@ -194,10 +196,12 @@
 
     // --- drawing
     function drawPicks() {
-      for (const sel of [selA, selB]) {
+      const a = pickA(), b = pickB(a);
+      for (const [sel, open] of [[selA, a], [selB, b]]) {
+        const list = files.filter((f) => hasKb(f) || (open && f.id === open.id));       // runs with a knowledge base, and the one open
         if (document.activeElement === sel) continue;       // an open list is not rebuilt under the pointer
-        const sig = files.map((f) => f.id + (f.active ? '*' : '')).join('|'); if (sel._sig === sig) continue; sel._sig = sig;
-        sel.replaceChildren(...files.map((f) => h('option', { value: f.id }, runLabel(f))));
+        const sig = list.map((f) => f.id + (f.active ? '*' : '')).join('|'); if (sel._sig === sig) continue; sel._sig = sig;
+        sel.replaceChildren(...list.map((f) => h('option', { value: f.id }, runLabel(f))));
       }
     }
     function drawBar() {
