@@ -440,7 +440,7 @@ def _llama_lanes(args, models):
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
-        return None                           # the key goes to the entry's own endpoint only
+        return None                           # the key goes to the entry's own endpoint only (nor to a proxy, see lane_busy)
 
 
 def lane_busy(entry):
@@ -453,7 +453,7 @@ def lane_busy(entry):
         if key:
             req.add_unredirected_header("Authorization", "Bearer " + key)
         end, text = time.monotonic() + LANE_READ_S, b""
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=LANE_READ_S) as r:
+        with urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=LANE_READ_S) as r:
             while time.monotonic() < end and len(text) < 2 ** 20:
                 part = r.read1(65536)
                 if not part:
@@ -2405,6 +2405,16 @@ def selftest():
                     res.append(lane_busy(ent))
                 chk(res == [False, True, True, None, None, None], f"idle: the metrics answer is read {res}")
                 chk(set(got) == {("/metrics", "Bearer k-123")}, f"idle: GET /metrics beside /v1, with the entry's key, no redirect followed {got}")
+                got.clear()
+                box.update(code=200)
+                old = {k: os.environ.pop(k, None) for k in ("http_proxy", "no_proxy")}
+                os.environ["http_proxy"] = f"http://127.0.0.1:{srv.server_address[1]}"
+                try:
+                    v = lane_busy(dict(ent, endpoint="http://127.0.0.1:1/v1"))
+                finally:
+                    del os.environ["http_proxy"]
+                    os.environ.update({k: x for k, x in old.items() if x is not None})
+                chk(v is None and not got, f"idle: the key is not sent to a configured proxy {got}")
             finally:
                 del os.environ["RUNQUEUE_SELFTEST_KEY"]
                 srv.shutdown()
