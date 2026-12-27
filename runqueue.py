@@ -12,7 +12,9 @@ Which items run together
 ------------------------
   A lane is the host:port of a models.json entry's `endpoint`.  An item whose --models are all remote endpoints holds the
   lanes of its models; items that share no lane run at the same time, up to the setting max_parallel (1 = one at a time, in
-  queue order).  Two rules keep the rest exclusive: (a) an item naming a local or unknown model, or no --models, runs alone;
+  queue order).  The setting is always
+  saved, and a version from before it refuses a queue file that has it ("unknown setting": the queue is broken there until
+  the key is taken out of the file or the queue is reset).  Two rules keep the rest exclusive: (a) an item naming a local or unknown model, or no --models, runs alone;
   (b) at most one running item has a scan-type module (its ports are fixed; a per-run port block would replace the
   SCAN_PORTS resource).  A waiting item that cannot start is passed over for a later one that can.  The settle gap and the
   load-retry wait belong to what the ended item used: its lanes, or everything when it ran alone.
