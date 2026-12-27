@@ -587,7 +587,7 @@ class Results:
         self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
         self._kb_lock = threading.Lock()     # guards _kb and _kb_locks, never held while a recording is read
         self._kb_locks = {}     # live file path -> the lock of its computation
-        self._taps = {}         # tap log path -> {"at": byte offset of every line start and of the end, "req", "blob": line numbers, "head", "id"} (see _tap_index)
+        self._taps = {}         # tap log path -> {"at": byte offset of every line start and of the end, "req", "blob": line numbers, "hash": {blob hash: line}, "head", "id"} (see _tap_index)
         self._taps_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
         self._scoring = (None, None, "")     # (file signature, config, error)
@@ -1510,14 +1510,14 @@ class Results:
 
     # ---- tap logs: taps/<id>.jsonl, written by prompttap.py
     def _tap_index(self, path):
-        """Where each complete line of a tap log starts, which lines are requests and blobs, and its first event; reads only what was added."""
+        """Where each complete line of a tap log starts, which lines are requests and blobs (and each blob hash), and its first event; reads only what was added."""
         with self._taps_lock, open(path, "rb") as f:
             c = self._taps.get(path)
             st, first = os.fstat(f.fileno()), f.readline()
             born = getattr(st, "st_birthtime", st.st_ctime if os.name == "nt" else 0)     # elsewhere st_ctime moves on every write
             fid = (st.st_ino, born, first if first.endswith(b"\n") else None)
             if c is None or st.st_size < c["at"][-1] or (len(c["at"]) > 1 and c["id"] != fid):
-                c = self._taps[path] = {"at": [0], "req": [], "blob": [], "head": None, "id": fid}
+                c = self._taps[path] = {"at": [0], "req": [], "blob": [], "hash": {}, "head": None, "id": fid}
             c["id"] = fid
             f.seek(c["at"][-1])
             for line in f:
@@ -1528,6 +1528,9 @@ class Results:
                 kind = re.match(rb'\{"ev": ?"(request|blob)"', line)
                 if kind:
                     c["req" if kind[1] == b"request" else "blob"].append(len(c["at"]) - 1)
+                    h = kind[1] == b"blob" and re.search(rb'"hash": ?"([0-9a-f]{16})"', line)
+                    if h:
+                        c["hash"].setdefault(h[1].decode(), len(c["at"]) - 1)
                 c["at"].append(c["at"][-1] + len(line))
             return c
 
@@ -1559,7 +1562,7 @@ class Results:
 
     def tap_events(self, tid, after, tail=None):
         """The events after line `after` and the line to ask from next, or None when there is no such log.
-        With `tail` it starts at the tail-th last request, after the tap_start and blob lines before it, and counts the requests skipped."""
+        With `tail` it starts at the tail-th last request, after the tap_start line, and counts the requests skipped."""
         path = self._jsonl_dir(TAPS_DIR).get(tid)
         if path is None:
             return None
@@ -1569,8 +1572,7 @@ class Results:
             req = c["req"][:]
             skipped = max(0, len(req) - max(1, min(tail, TAP_MAX_EVENTS)))
             after = req[skipped] if skipped else 0
-            start = ([0] if (c["head"] or {}).get("ev") == "tap_start" else []) + c["blob"]
-            head, extra = sorted({i for i in start if i < after}), {"skipped": skipped}
+            head, extra = [0] if after and (c["head"] or {}).get("ev") == "tap_start" else [], {"skipped": skipped}
         n = after = min(after, len(at) - 1)
         while n < len(at) - 1 and n - after < TAP_MAX_EVENTS and (n == after or at[n + 1] - at[after] <= TAP_MAX_BYTES):
             n += 1
@@ -1582,6 +1584,20 @@ class Results:
             f.seek(at[after])
             events += [self._tap_event(f.readline()) for _ in range(n - after)]
             return {"events": events, "next": n, "more": n < len(at) - 1, **extra}
+
+    def tap_blob(self, tid, h):
+        """The blob event with hash `h`, or None."""
+        path = self._jsonl_dir(TAPS_DIR).get(tid)
+        if path is None:
+            return None
+        c = self._tap_index(path)
+        n = c["hash"].get(h)
+        if n is None:
+            return None
+        with open(path, "rb") as f:
+            f.seek(c["at"][n])
+            e = self._tap_event(f.readline())
+        return e if e.get("ev") == "blob" and e.get("hash") == h else None
 
     def held(self, fid):
         return os.path.isfile(os.path.join(self.folder, "live", fid + ".hold"))
@@ -3901,6 +3917,12 @@ def make_handler(results, ctl, lan=False, auth=None):
                 except (ValueError, OSError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if len(parts) == 5 and parts[:2] == ["api", "tap"] and parts[3] == "blob":
+                try:
+                    d = results.tap_blob(parts[2], parts[4]) if re.fullmatch(r"[0-9a-f]{16}", parts[4]) and LIVE_ID_RE.match(parts[2]) else None
+                except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if parts[:2] == ["api", "prompts"] and len(parts) in (2, 3):     # saved prompts: gated like /api/live (run content)
                 v = urllib.parse.parse_qs(parsed.query).get("version", [""])[0]
                 if len(parts) == 3 and v and not re.fullmatch(r"[1-9][0-9]{0,8}", v):
@@ -6188,7 +6210,7 @@ def selftest_tap(ok):
     os.makedirs(os.path.join(res, "live")); os.makedirs(taps)
     tid, old = "20260102-000000_invented", "20260101-000000_old"
     ev = [{"ev": "tap_start", "t": 1000.5, "upstream": "127.0.0.1:1/v1", "bind": "127.0.0.1", "port": 18200, "name": "invented", "version": "1"},
-          {"ev": "blob", "t": 1001, "hash": "ab", "kind": "system", "text": "You are invented."}]
+          {"ev": "blob", "t": 1001, "hash": "ab" * 8, "kind": "system", "text": "You are invented."}]
     for i in range(1, 301):
         ev += [{"ev": "request", "t": 1001 + i, "id": i, "method": "POST", "path": "/v1/chat/completions", "messages": [{"role": "user", "content": f"turn {i}"}]},
                {"ev": "response", "t": 1001 + i, "id": i, "status": 200, "content": "ok"}]
@@ -6266,9 +6288,10 @@ def selftest_tap(ok):
         for client, host, method in ((None, None, None), ("192.168.0.50", None, None), ("8.8.8.8", None, None), (None, "evil.example", None), ("192.168.0.50", "evil.example", None), (None, None, "POST")):
             for s in (s1, s2):
                 s._test_client = client
-                same.append((get(s, "/api/tap", host, method)[0], get(s, "/api/tap/" + tid, host, method)[0], get(s, "/api/kb/" + tid, host, method)[0]))
+                same.append((get(s, "/api/tap", host, method)[0], get(s, "/api/tap/" + tid, host, method)[0], get(s, "/api/kb/" + tid, host, method)[0],
+                             get(s, "/api/tap/" + tid + "/blob/" + "ab" * 8, host, method)[0]))
                 s._test_client = None
-        ok(all(a == b == c for a, b, c in same) and {200, 403, 405} <= {a for a, _b, _c in same}, f"tap: refused exactly where /api/kb/<id> is, by address, Host and method ({same})")
+        ok(all(a == b == c == e for a, b, c, e in same) and {200, 403, 405} <= {x[0] for x in same}, f"tap: refused exactly where /api/kb/<id> is, by address, Host and method ({same})")
         html, (c, js) = get(s1, "/")[1].decode(), get(s1, "/pages/tap.js")
         js = js.decode()
         ok(c == 200 and 0 < html.find('src="/pages/kb_scope.js"') < html.find('src="/pages/tap.js"'), "tap: the page script is served and loaded after the Knowledge base")
@@ -6294,8 +6317,8 @@ def selftest_tap(ok):
         while d["more"] and pages < 20:
             d = json.loads(get(s1, f"/api/tap/{big}?after={d['next']}")[1])
             got += d["events"]; pages += 1
-        want = [bev[0]] + [e for e in bev[:start] if e["ev"] == "blob"] + bev[start:]
-        ok(got == want and skipped == 700 and pages > 1, f"tap: tail starts at the k-th last request after tap_start and the earlier blobs, then pages to the end ({len(got)}/{len(want)}, skipped {skipped}, {pages} pages)")
+        want = [bev[0]] + bev[start:]
+        ok(got == want and skipped == 700 and pages > 1, f"tap: tail starts at the k-th last request after tap_start alone, then pages to the end ({len(got)}/{len(want)}, skipped {skipped}, {pages} pages)")
         d = json.loads(get(s1, f"/api/tap/{tid}?tail=500")[1])
         ok(d.get("skipped") == 0 and d["events"] == (ev + [{"ev": "request", "half": 1}])[:500], f"tap: a tail longer than the log is the whole log ({d.get('skipped')})")
         ok(unopened is None and row()["requests"] == 1200, f"tap: the list does not index an unopened log and counts an opened one ({unopened})")
@@ -6317,6 +6340,32 @@ def selftest_tap(ok):
         n = next(x for x in direct.tap_list() if x["id"].endswith("_swap"))["requests"]
         os.remove(swap)
         ok(sizes[0] == sizes[1] and got["events"] == [json.loads(two)] and got["next"] == 1 and n == 1, f"tap: a different file of the same size is re-indexed ({sizes}, {got['next']}, {n})")
+        churn = "20260107-000000_churn"         # a system prompt that changes every turn
+        cev = [{"ev": "tap_start", "t": 1, "name": "churn", "version": "1"}]
+        for i in range(1, 701):
+            cev += [{"ev": "blob", "t": i, "hash": f"{i:016x}", "kind": "system", "text": f"prompt {i}"},
+                    {"ev": "request", "t": i, "id": i, "system": {"hash": f"{i:016x}", "chars": 9}}]
+        with open(os.path.join(taps, churn + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in cev))
+        d = json.loads(get(s1, f"/api/tap/{churn}?tail=500")[1])
+        start = next(i for i, e in enumerate(cev) if e["ev"] == "request" and e["id"] == 201)
+        ok(d["events"] == [cev[0]] + cev[start:start + TAP_MAX_EVENTS] and d["skipped"] == 200 and d["more"], f"tap: a tail reply has only tap_start before its window ({len(d['events'])} events, {d['next']})")
+        h = f"{7:016x}"
+        c, b = get(s1, f"/api/tap/{churn}/blob/{h}")
+        ok(c == 200 and json.loads(b) == cev[13], f"tap: the blob route returns the blob of a hash ({c} {b[:200]})")
+        missing = [get(s1, p)[0] for p in (f"/api/tap/{churn}/blob/{'f' * 16}", f"/api/tap/nope/blob/{h}", f"/api/tap/..%2Foutside/blob/{h}")]
+        ok(c == 200 and missing == [404] * 3, f"tap: an unknown hash or log gives 404 from the blob route ({missing})")
+        reads, index = [], Results._tap_index
+        Results._tap_index = lambda self, p: (reads.append(p), index(self, p))[1]
+        try:
+            good = get(s1, f"/api/tap/{churn}/blob/{h}")[0]
+            seen = len(reads)
+            del reads[:]
+            odd = ["000000000000000A", "0" * 15, "0" * 17, "..%2F", "", h + "%0A"]
+            codes = [get(s1, f"/api/tap/{churn}/blob/{x}")[0] for x in odd]
+        finally:
+            Results._tap_index = index
+        ok(good == 200 and seen == 1 and codes == [404] * len(odd) and not reads, f"tap: a hash that is not 16 lowercase hex digits is 404 before any file is read ({good}, {seen}, {codes}, {len(reads)})")
     finally:
         TAPS_DIR, TAP_MAX_BYTES = keep
         for s in (s1, s2):

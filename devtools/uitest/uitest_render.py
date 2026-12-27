@@ -384,7 +384,8 @@ def main():
     ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 4"), "tap: the opened expander stays open")
     long_path = os.path.join(os.path.dirname(tap_path), "20260105-000000_long.jsonl")
     with open(long_path, "w", encoding="utf-8") as fh:
-        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x"}) + "\n" for i in range(503)))
+        fh.write(json.dumps({"ev": "blob", "t": 1000, "hash": "bbbb2222" * 2, "kind": "system", "text": "fetched system prompt"}) + "\n")     # before the tail
+        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x", "session": "ab"[i % 2], "system": {"hash": "bbbb2222" * 2, "chars": 21}}) + "\n" for i in range(503)))
     os.utime(long_path, (1000, 1000))
     opt = "document.querySelector('option[value=\"20260105-000000_long\"]')"
     until("!!" + opt, 8)
@@ -395,6 +396,35 @@ def main():
     until("/older turns not shown/.test(document.querySelector('#main').textContent)", 10)
     asked = ev("window.__tapq.filter((u) => u.includes('_long'))") or [""]
     ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older turns not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500"), f"tap: a long log is asked for by its tail and the skipped turns are counted ({asked[:2]})")
+    ev("document.querySelector('.tp-turn details').open = true")
+    until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10)
+    fetched = ev("window.__tapq.filter((u) => u.includes('_long/blob/'))") or []
+    ev(turns + "[1].querySelector('details').open = true")     # the other session's fold waited on the same fetch
+    both = until(turns + ".slice(0, 2).every((t) => t.querySelector('.tp-blob')?.textContent === 'fetched system prompt')", 10)
+    ok(len(fetched) == 1 and fetched[0].endswith("/blob/" + "bbbb2222" * 2) and both, f"tap: a system prompt the tail reply did not carry is fetched once for both turns that need it ({fetched})")
+    last = turns + ".at(-1)"
+    def turn(i, session, h):        # one more request in the long log, its system prompt fold opened
+        with open(long_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x", "session": session, "system": {"hash": h, "chars": 9}}) + "\n")
+        ok(until(f"{last}?.querySelector('.tp-id').textContent === '#{i}'", 10), f"tap: turn {i} appears")
+        ev(last + ".querySelector('details').open = true")
+    says = lambda text: until(f"{last}.querySelector('.tp-blob')?.textContent === '{text}'", 10)
+    gone = "cccc3333" * 2
+    turn(900, "c", gone); says("text not in the log")
+    turn(901, "d", gone); shown404 = says("text not in the log")
+    time.sleep(0.5)
+    fetched = ev(f"window.__tapq.filter((u) => u.endsWith('/blob/{gone}'))") or []
+    ok(shown404 and len(fetched) == 1, f"tap: a blob that is not in the log is asked for once ({len(fetched)})")
+    ev("(() => { const B = window.Bench, g = B.getJSON; let n = 0; B.getJSON = (u) => !u.endsWith('/blob/' + 'dddd4444'.repeat(2)) ? g(u) : n++ ? Promise.resolve({ text: 'second try' }) : new Promise((_, no) => { window.__tapno = no; }); })()")
+    turn(902, "e", "dddd4444" * 2)
+    waiting = says("loading...")
+    ok(waiting, "tap: a fold opened before its blob arrives says it is loading")
+    ev("window.__tapno(new Error('HTTP 500 for x'))")
+    failed = says("text not in the log")
+    ev(last + ".querySelector('details').open = false")
+    time.sleep(0.2)
+    ev(last + ".querySelector('details').open = true")
+    ok(failed and says("second try"), "tap: a failed blob fetch is tried again when the fold is opened")
     ev("window.Bench.getJSON = window.__tapg")
     ws.drain()
     probs = ws.problems()
