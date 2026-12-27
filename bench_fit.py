@@ -99,6 +99,7 @@ Code layout (this file is the entry script; the engine is the package engine/):
                           deliberate [scores change])
   engine/runner.py        test selection, the rerun plan, run_one and run_modules
   engine/results.py       report tables, the result file, history.csv
+  engine/locks.py         lock file, whole-line append, unique result stamp (two processes, one results folder)
   engine/cli.py           build_parser, main, the call log, --list-*, the --selftest* flags, --tune (imports tune.py)
 This file re-imports every engine name, so bench_fit.X keeps working for dashboard.py, tune.py, tests/ and devtools/.
 """

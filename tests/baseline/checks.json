@@ -478,12 +478,12 @@
     "runs": 1
    },
    "engine_profile.py:selftest_remote_run_flow": {
-    "checks": 36,
+    "checks": 39,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_remote_run_llama": {
-    "checks": 44,
+    "checks": 45,
     "failed": 0,
     "runs": 1
    },
@@ -749,7 +749,7 @@
    110,
    157
   ],
-  "total_checks": 7537,
+  "total_checks": 7541,
   "total_failed": 0
  },
  "--selftest-hard": {

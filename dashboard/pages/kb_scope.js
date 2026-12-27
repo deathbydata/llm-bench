@@ -52,9 +52,9 @@
         put(dot, m, r);
         if (o.labels) {
           const left = Math.cos(m) < 0, mid = !many && Math.abs(Math.cos(m)) < .28, sub = meta(t, it, s);
-          const lb = h('span', { class: 'kbs-lb' + (many ? ' kbs-spoke' : '') + (mid ? ' kbs-mid' : left ? ' kbs-left' : '') + (s.st === 'off' ? ' kbs-dim' : bad ? ' kbs-bad' : '') },
+          const lb = h('button', { type: 'button', class: 'kbs-lb' + (many ? ' kbs-spoke' : '') + (mid ? ' kbs-mid' : left ? ' kbs-left' : '') + (s.st === 'off' ? ' kbs-dim' : bad ? ' kbs-bad' : '') },
             h('span', { class: 'kbs-name' }, it.label), sub ? h('span', { class: 'kbs-lbsub' + (s.st === 'seen' ? ' kbs-acc' : '') }, many && s.st === 'seen' && s.waiting !== null ? String(s.waiting) : sub) : null);
-          put(lb, m, R + o.off);
+          B.kb.hit(lb, c, t.id, it.id); put(lb, m, R + o.off); dot.addEventListener('click', () => lb.click()); dot.classList.add('kb-diveable');
           const deg = m * 180 / Math.PI;
           if (many) lb.style.transform = left ? 'translate(-100%, -50%) rotate(' + (deg + 180).toFixed(1) + 'deg)' : 'translate(0, -50%) rotate(' + deg.toFixed(1) + 'deg)';
           else lb.style.transform = 'translate(' + (mid ? '-50%' : left ? '-100%' : '0') + ', ' + (-50 + 50 * Math.sin(m)).toFixed(0) + '%)';
@@ -119,16 +119,16 @@
   }
 
   // ------------------------------------------------------------------ the stage board and the other entries
-  function card(t, it, s) {
+  function card(c, t, it, s) {
     const bad = BAD.includes(s.st), dot = B.kb.lamp(s.st, s.prov, title(t, it, s));
     const word = bad || s.st === 'neutral' ? WORD(s.st) : '', m = meta(t, it, s);
-    return h('div', { class: 'kbs-card' + (bad ? ' kbs-cbad' : s.st === 'ok' ? ' kbs-cok' + (s.prov ? ' kbs-cpv' : '') : s.now ? ' kbs-cnow' : ''), title: title(t, it, s) },
+    return B.kb.hit(h('button', { type: 'button', class: 'kbs-card' + (bad ? ' kbs-cbad' : s.st === 'ok' ? ' kbs-cok' + (s.prov ? ' kbs-cpv' : '') : s.now ? ' kbs-cnow' : ''), title: title(t, it, s) },
       h('div', { class: 'kbs-line' }, dot, h('span', { class: 'kbs-id' }, it.id), h('span', { class: 'kbs-cname' }, it.label)),
-      m || s.rec ? h('div', { class: 'kbs-meta' }, h('span', {}, m), word && word !== m ? h('span', {}, word) : null, s.rec && it.entry ? h('span', {}, it.entry) : null) : null);
+      m || s.rec ? h('div', { class: 'kbs-meta' }, h('span', {}, m), word && word !== m ? h('span', {}, word) : null, s.rec && it.entry ? h('span', {}, it.entry) : null) : null), c, t.id, it.id);
   }
   function board(c, t) {
     const cols = [[], [], [], []];
-    for (const it of t.items) { const s = c.state(t, it); cols[stage(s)].push(card(t, it, s)); }
+    for (const it of t.items) { const s = c.state(t, it); cols[stage(s)].push(card(c, t, it, s)); }
     return h('section', { class: 'panel', 'aria-label': 'Stage board' }, h('div', { class: 'kbs-head' }, h('span', { class: 'label' }, 'Stage board, ' + t.id)),
       h('div', { class: 'kbs-board' }, cols.map((list, k) => h('div', { class: 'kbs-col' }, h('div', { class: 'kbs-colhead' }, h('span', {}, k === 2 && isOld(t) ? 'In the final answer' : COLS[k]), h('span', { class: 'kbs-n' }, String(list.length))), list))));
   }
@@ -171,8 +171,8 @@
     const cell = (c, t, id, name) => {
       const it = t.items.find((x) => x.id === id); if (!it) return h('div', { class: 'kbs-cell kbs-mono' }, name + '  not in this run');
       const s = c.state(t, it), word = s.st === 'rec' && isOld(t) ? 'in the final answer' : WORD(s.st);
-      return h('div', { class: 'kbs-cell' + (BAD.includes(s.st) ? ' kbs-bad' : '') }, h('span', { class: 'kbs-mono' }, name), B.kb.lamp(s.st, s.prov, title(t, it, s)), h('span', {}, word + (s.prov ? ', provisional' : '')),
-        h('span', { class: 'kbs-mono' }, [s.seen ? 'seen ' + it.seen_turn : '', s.rec ? (isOld(t) ? 'answered ' : 'recorded ') + it.recorded_turn : '', s.withdrawn ? 'withdrawn ' + s.since : ''].filter(Boolean).join(', ')));
+      return B.kb.hit(h('button', { type: 'button', class: 'kbs-cell' + (BAD.includes(s.st) ? ' kbs-bad' : '') }, h('span', { class: 'kbs-mono' }, name), B.kb.lamp(s.st, s.prov, title(t, it, s)), h('span', {}, word + (s.prov ? ', provisional' : '')),
+        h('span', { class: 'kbs-mono' }, [s.seen ? 'seen ' + it.seen_turn : '', s.rec ? (isOld(t) ? 'answered ' : 'recorded ') + it.recorded_turn : '', s.withdrawn ? 'withdrawn ' + s.since : ''].filter(Boolean).join(', '))), c, t.id, id);
     };
     return h('section', { class: 'panel', 'aria-label': 'Items' }, h('div', { class: 'kbs-head' }, h('span', { class: 'label' }, 'Items, ' + ta.id)),
       ids.map((id) => h('div', { class: 'kbs-row' }, h('div', { class: 'kbs-line' }, h('span', { class: 'kbs-id' }, id), h('span', { class: 'kbs-cname' }, (ta.items.find((x) => x.id === id) || tb.items.find((x) => x.id === id)).label)), cell(a, ta, id, 'A'), cell(b, tb, id, 'B'))));
