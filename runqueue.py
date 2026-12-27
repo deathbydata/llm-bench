@@ -12,7 +12,9 @@ Which items run together
 ------------------------
   A lane is the host:port of a models.json entry's `endpoint`.  An item whose --models are all remote endpoints holds the
   lanes of its models; items that share no lane run at the same time, up to the setting max_parallel (1 = one at a time, in
-  queue order).  Two rules keep the rest exclusive: (a) an item naming a local or unknown model, or no --models, runs alone;
+  queue order).  The setting is always
+  saved, and a version from before it refuses a queue file that has it ("unknown setting": the queue is broken there until
+  the key is taken out of the file or the queue is reset).  Two rules keep the rest exclusive: (a) an item naming a local or unknown model, or no --models, runs alone;
   (b) at most one running item has a scan-type module (its ports are fixed; a per-run port block would replace the
   SCAN_PORTS resource).  A waiting item that cannot start is passed over for a later one that can.  The settle gap and the
   load-retry wait belong to what the ended item used: its lanes, or everything when it ran alone.
@@ -32,6 +34,7 @@ Which items run together
   scan(args)         -> bool: the arguments include a scan-type module (default: every item counts as having one).
   lane_busy(entry)   -> True while the entry's llama-server serves somebody else, False idle, None cannot tell (does not
                      block).  Asked twice, 10 s apart, before a remote item starts, for entries with "server": "llama".
+                     A busy lane is waited for as long as it takes: it never counts toward precheck_wait_s.
   threads            the checks before a start run on their own thread, so a slow one never delays watching other runs.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
                      `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM
@@ -440,7 +443,7 @@ def _llama_lanes(args, models):
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
-        return None                           # the key goes to the entry's own endpoint only
+        return None                           # the key goes to the entry's own endpoint only (nor to a proxy, see lane_busy)
 
 
 def lane_busy(entry):
@@ -453,7 +456,7 @@ def lane_busy(entry):
         if key:
             req.add_unredirected_header("Authorization", "Bearer " + key)
         end, text = time.monotonic() + LANE_READ_S, b""
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=LANE_READ_S) as r:
+        with urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=LANE_READ_S) as r:
             while time.monotonic() < end and len(text) < 2 ** 20:
                 part = r.read1(65536)
                 if not part:
@@ -687,7 +690,8 @@ class RunQueue:
                 runs.append(dict({k: it.get(k) for k in ("pid", "proc_created", "call_id", "started_t", "time_limit_min")}, id=r.id,
                                  adopted=r.adopted, lanes=None if r.res is None else sorted(r.res - {SCAN_PORTS}),
                                  scan=r.res is None or SCAN_PORTS in r.res, stopping=bool(r.cancel or r.timed_out or r.killed)))
-            waits = [copy.deepcopy(self._waits[it["id"]]) for it in d["items"] if it["id"] in self._waits]
+            waits = [{k: copy.deepcopy(v) for k, v in self._waits[it["id"]].items() if k != "busy"}
+                     for it in d["items"] if it["id"] in self._waits]
             return {"path": self.path, "broken": self.broken, "paused": bool(d["settings"]["paused"] or self.broken),
                     "settings": dict(d["settings"]), "items": copy.deepcopy(d["items"]), "running": runs,
                     "current": runs[0]["id"] if runs else None, "adopted": bool(runs and runs[0]["adopted"]),
@@ -1066,8 +1070,9 @@ class RunQueue:
 
     def _maybe_start(self):
         """Start every waiting item that can start now, in queue order (a load-failure retry first).  An item whose lane is
-        busy is passed over.  An item held by an unmet precondition keeps its place before later items of its own lane, not
-        before the others.  With max_parallel 1 only the head of the queue is looked at."""
+        busy is passed over.  An item held by an unmet precondition keeps its place before later items of its own lane (of
+        the busy lane, when one is), not before the others; a local item waits for an earlier one whose first check is
+        still going on.  With max_parallel 1 only the head of the queue is looked at."""
         now = self._mono()
         with self._lock:
             s = dict(self._data["settings"])
@@ -1080,7 +1085,7 @@ class RunQueue:
         one = s["max_parallel"] == 1
         if not items or len(self._runs) >= s["max_parallel"] or self._busy():
             return self._hold()
-        models, keep, held = self._models(), set(), set()
+        models, keep, held, checking = self._models(), set(), set(), False
         for it in items[:1] if one else items:
             if len(self._runs) >= s["max_parallel"]:
                 break
@@ -1095,7 +1100,7 @@ class RunQueue:
             if why:
                 continue
             key = frozenset((EXCLUSIVE,)) if res is None else res
-            if key & held:
+            if key & held or res is None and checking:
                 continue
             keep.add(it["id"])
             r = self._try(it, res, s, now, models)
@@ -1104,8 +1109,10 @@ class RunQueue:
             if r == "checking" and res is None:     # an exclusive item's turn: nothing may overtake it while it is being checked
                 keep.update(x["id"] for x in items)
                 break
-            if r != "gone":
-                held |= key
+            w = self._waits.get(it["id"])
+            if r != "gone":                         # the scan turn is held only by an item about to start
+                held |= key if w is None else set(w["busy"]) or key - {SCAN_PORTS}
+            checking |= r == "checking" and w is None
         with self._lock:
             for t in (self._waits, self._checks):
                 for k in [k for k in t if k not in keep]:
@@ -1149,15 +1156,19 @@ class RunQueue:
         if job.error is not None:                 # a check error, not an unmet condition: pause, skip nothing
             self._self_pause(f"paused: the precondition check failed: {job.error}")
             return "stop"
-        if job.value:
+        busy, reasons = job.value
+        if reasons:
             self._checks.pop(iid, None)
             with self._lock:
                 w = self._waits.setdefault(iid, {"id": iid, "since": now})
-                w.update(reasons=job.value, next=now + PRECHECK_RETRY_S)
-            if now - w["since"] >= s["precheck_wait_s"]:
-                self._waits.pop(iid, None)
+                if busy or w.get("busy"):         # time spent waiting for a busy lane never counts toward the skip
+                    w["since"] = now
+                w.update(reasons=reasons, next=now + PRECHECK_RETRY_S, busy=busy)
+            if not busy and now - w["since"] >= s["precheck_wait_s"]:
+                with self._lock:
+                    self._waits.pop(iid, None)
                 self._finish_skip(iid, f"not started: preconditions still unmet after {s['precheck_wait_s']} s: "
-                                  + "; ".join(job.value))
+                                  + "; ".join(reasons))
                 return "gone"
             return "unmet"
         if c["phase"] == 1:
@@ -1167,10 +1178,12 @@ class RunQueue:
         return self._start_item(it, res)
 
     def _check(self, lanes, probe):
-        """The reasons not to start (run on a check thread): each lane in use by somebody else, then, unless probe is None,
-        the injected preconditions."""
-        busy = [f"lane {k} is busy with another client" for k, ents in lanes.items() if any(self._lane_busy(e) for e in ents)]
-        return busy or ([str(r) for r in (self._pre(probe) or [])] if probe is not None else [])
+        """(lanes in use by somebody else, the reasons not to start), run on a check thread.  The injected preconditions are
+        asked only when no lane is in use and probe is not None."""
+        busy = [k for k, ents in lanes.items() if any(self._lane_busy(e) for e in ents)]
+        if busy:
+            return busy, [f"lane {k} is busy with another client" for k in busy]
+        return busy, [str(r) for r in (self._pre(probe) or [])] if probe is not None else []
 
     def _start_item(self, it, res):
         with self.slot_lock:
@@ -2336,11 +2349,20 @@ def selftest():
                 and [w["id"] for w in st["waits"]] == [a], f"head: a busy lane holds its own items in order, not another lane's {st['waits']}")
             for _ in range(20):
                 e.adv(15)
-            chk(e.st(a)["state"] == "skipped" and "busy with another client" in e.st(a)["reason"] and e.st(a2)["state"] == "waiting",
-                "head: a lane busy for precheck_wait_s skips its first item only")
+            chk(e.st(a)["state"] == e.st(a2)["state"] == "waiting" and e.q.state()["waiting_on"]["id"] == a,
+                f"head: a lane busy for longer than precheck_wait_s keeps its item waiting, never skipped ({e.st(a)['reason']})")
+            e.reasons = ["low RAM"]                      # another unmet precondition counts from when the lane was idle
             e.lane.clear()
             e.adv(15)
             e.adv(10)
+            chk(e.st(a)["state"] == "waiting" and e.q.state()["waiting_on"]["reasons"] == ["low RAM"], "head: the busy time does not count for another precondition")
+            for _ in range(13):
+                e.adv(15)
+                e.adv(10)
+            chk(e.st(a)["state"] == "skipped" and "low RAM" in e.st(a)["reason"], "head: another unmet precondition still skips after precheck_wait_s")
+            e.reasons = []
+            for _ in range(3):
+                e.adv(15)
             chk(going(e) == [b, a2], "head: the lane's next item starts once it is idle")
             one = par("head-one", 1)
             a, b = rem(one, "c1"), rem(one, "d1")
@@ -2360,6 +2382,26 @@ def selftest():
                 two.adv(10)
             chk(len(going(two)) == 2, "max_parallel 2: no third item")
             chk(all(raises(lambda v=v: two.q.set_settings({"max_parallel": v})) for v in (0, 17, 1.5)), "max_parallel: 1 to 16")
+
+        def t_held_only_its_lane():
+            e = par("held")
+            a, b, c = rem(e, "c1,d1", "scan"), rem(e, "e1", "scan"), rem(e, "d1")
+            e.lane["rig:8080"] = True
+            e.adv(0)
+            e.adv(1)
+            chk(e.st(a)["state"] == "waiting" and going(e) == [b, c], "held: a busy lane holds neither the scan turn nor the item's other lanes")
+            chk(all(set(w) == {"id", "since", "reasons", "next"} for w in e.q.state()["waits"]), "held: state() lists a wait without its lanes")
+            f = par("turn")
+            a, b = rem(f, "c1"), rem(f, "loc")
+            f.adv(0)
+            f.adv(10)
+            chk(going(f) == [a] and f.st(b)["state"] == "waiting", "turn: a local item does not overtake a remote one whose lane is being read")
+            g = par("turn-busy")
+            a, b = rem(g, "c1"), rem(g, "loc")
+            g.lane["rig:8080"] = True
+            g.adv(0)
+            g.adv(1)
+            chk(going(g) == [b], "turn: it does pass one held by a busy lane")
 
         def t_lane_idle():
             seen, ans = [], [False, True, None, False]
@@ -2405,6 +2447,16 @@ def selftest():
                     res.append(lane_busy(ent))
                 chk(res == [False, True, True, None, None, None], f"idle: the metrics answer is read {res}")
                 chk(set(got) == {("/metrics", "Bearer k-123")}, f"idle: GET /metrics beside /v1, with the entry's key, no redirect followed {got}")
+                got.clear()
+                box.update(code=200)
+                old = {k: os.environ.pop(k, None) for k in ("http_proxy", "no_proxy")}
+                os.environ["http_proxy"] = f"http://127.0.0.1:{srv.server_address[1]}"
+                try:
+                    v = lane_busy(dict(ent, endpoint="http://127.0.0.1:1/v1"))
+                finally:
+                    del os.environ["http_proxy"]
+                    os.environ.update({k: x for k, x in old.items() if x is not None})
+                chk(v is None and not got, f"idle: the key is not sent to a configured proxy {got}")
             finally:
                 del os.environ["RUNQUEUE_SELFTEST_KEY"]
                 srv.shutdown()
@@ -2523,7 +2575,7 @@ def selftest():
                 time.sleep(0.005)
             chk(held and going(f) == [a], "slow: a local item at the head is not overtaken while it is being checked")
 
-        for fn in (t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
+        for fn in (t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_held_only_its_lane, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
             try:
                 fn()
             except Exception as ex2:

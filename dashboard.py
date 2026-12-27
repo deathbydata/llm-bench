@@ -5171,6 +5171,21 @@ def selftest_queue(ok):
            "queue: GET /api/queue strips args, argv and note for a locked LAN client")
         ok(all(i.get("reason") is None and i.get("error") is None for i in r["items"]) and r.get("last_error") is None and "secret" not in json.dumps(r),
            "queue: GET /api/queue blanks reason, error and last_error for a locked LAN client")
+        real_state = ctl.queue.state
+
+        def lane_state():       # an item running on one endpoint, another held by a busy one
+            w = {"id": bb, "since": 0, "next": 0, "reasons": ["lane secret-rig:8080 is busy with another client", "free RAM"]}
+            return dict(real_state(), running=[{"id": a, "lanes": ["secret-rig:8080"]}], waits=[w], waiting_on=w)
+        ctl.queue.state = lane_state
+        try:
+            c, r = req(bl, "/api/queue")
+            lan_srv._test_client = None
+            c2, r2 = req(b, "/api/queue")
+        finally:
+            del ctl.queue.state
+        ok(c == 200 and "secret-rig" not in json.dumps(r) and r["running"][0]["id"] == a and r["waiting_on"]["reasons"][1] == "free RAM"
+           and c2 == 200 and r2["running"][0]["lanes"] == ["secret-rig:8080"] and "secret-rig" in r2["waits"][0]["reasons"][0],
+           "queue: GET /api/queue names no endpoint of a running or held item to a locked LAN client; on the machine it does")
         lan_srv._test_client = None
         c, r = req(b, "/api/queue")
         ok(c == 200 and r["items"][0]["args"] == add_ok["args"] and r["items"][0]["note"] == "secret note a", "queue: GET /api/queue on the machine has the arguments")
