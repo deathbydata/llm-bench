@@ -382,6 +382,20 @@ def main():
         fh.write(json.dumps(tap_late) + "\n")
     ok(until("/late answer for four/.test(document.querySelector('#main').textContent)", 8), "tap: a line added to the log appears")
     ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 4"), "tap: the opened expander stays open")
+    long_path = os.path.join(os.path.dirname(tap_path), "20260105-000000_long.jsonl")
+    with open(long_path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x"}) + "\n" for i in range(503)))
+    os.utime(long_path, (1000, 1000))
+    opt = "document.querySelector('option[value=\"20260105-000000_long\"]')"
+    until("!!" + opt, 8)
+    label = ev(opt + "?.textContent") or ""
+    ok("long" in label and "requests" not in label, f"tap: a log not yet counted shows no request count ({label})")
+    ev("(() => { window.__tapq = []; const B = window.Bench, g = B.getJSON; window.__tapg = g; B.getJSON = (u, ...a) => { window.__tapq.push(u); return g(u, ...a); }; "
+       "const s = document.querySelector('[aria-label=Tap]'); s.value = '20260105-000000_long'; s.dispatchEvent(new Event('change')); })()")
+    until("/older turns not shown/.test(document.querySelector('#main').textContent)", 10)
+    asked = ev("window.__tapq.filter((u) => u.includes('_long'))") or [""]
+    ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older turns not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500"), f"tap: a long log is asked for by its tail and the skipped turns are counted ({asked[:2]})")
+    ev("window.Bench.getJSON = window.__tapg")
     ws.drain()
     probs = ws.problems()
     ok(not probs, f"tap: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))

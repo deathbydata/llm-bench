@@ -434,3 +434,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d1,V1-live-diet-check,check,opus,63881,32,ok,"diff check: go, 1 fault fixed in the check (gzip q=0 case), 1 break (#222)"
 2026-12-27,d1,V2-kb-links-guard-build,lean,sonnet,101812,19,ok,"KB links on Live and Detail, kb() lock per run, guard stop label (#224)"
 2026-12-27,d1,V2-kb-links-guard-check,check,opus,61766,34,ok,"diff check: go, 1 fault fixed in the check (Detail link for errored tests), 2 breaks; _kb_locks grows per recording, left (#224)"
+2026-12-27,d1,V3-tap-tail-build,lean,sonnet,88626,14,ok,"tail= first load with blobs and skipped, lazy list counts, index prune and identity reset; contract (#226)"
+2026-12-27,d1,V3-tap-tail-check,check,opus,52613,19,ok,"diff check: go, 2 nits fixed in the check, 1 break; unbounded prepended blobs left for a fix unit (#226)"
