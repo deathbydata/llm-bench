@@ -113,6 +113,20 @@ def selftest():
                 f.write("taken over")
         chk("locks.release.token", os.path.exists(os.path.join(d, "y.lock")), "release leaves a lock that is no longer ours")
 
+        make = locks._create
+
+        def interrupted(path, data=b""):       # Ctrl+C right after the lock file was made
+            make(path, data)
+            raise KeyboardInterrupt
+        with _engine.patched(locks, _create=interrupted):
+            try:
+                with locks.locked(os.path.join(d, "z")):
+                    pass
+                hit = False
+            except KeyboardInterrupt:
+                hit = True
+        chk("locks.interrupted", hit and not os.path.exists(os.path.join(d, "z.lock")), "an interrupt while acquiring leaves no lock behind")
+
         with _engine.patched(locks, locked=functools.partial(locks.locked, timeout=0.2)):
             locks.append_line(p, "kept")
         with open(p, encoding="utf-8") as f:
