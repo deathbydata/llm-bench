@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Prompt stream (#218): a big tap log opens at its newest 500 turns (`/api/tap/<id>?tail=`, with a count of older turns not shown), and the log list reads only each log's first line, so logs are no longer read whole; an index whose log was deleted or replaced is dropped or rebuilt.
 - Knowledge base links (#217): the Live page and a run's Detail page have a Knowledge base button for runs with hard, scan or scanplus; one run's Knowledge base data being computed no longer holds up other runs.
 - Cut-off guard label (#170): the Live monitor says "loop stopped by the cut-off guard" for a guard stop instead of "test ended by user".
 - Lighter Live list (#216): `/api/live` sends only the run fields the pages read (model, context, tests, suite) instead of each run's whole settings, and large JSON replies are gzip-compressed for browsers that ask; the Knowledge base run picker lists only runs with hard, scan or scanplus.
