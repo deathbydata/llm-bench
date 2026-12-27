@@ -377,6 +377,11 @@ def main():
     time.sleep(0.5)
     fetched = ev(f"window.__tapq.filter((u) => u.endsWith('/blob/{gone}'))") or []
     ok(shown404 and len(fetched) == 1, f"tap: a blob that is not in the log is asked for once ({len(fetched)})")
+    ev("(() => { const B = window.Bench, g = B.getJSON; let n = 0; B.getJSON = (u) => !u.endsWith('/blob/' + 'dddd4444'.repeat(2)) ? g(u) : n++ ? Promise.resolve({ text: 'second try' }) : new Promise((_, no) => { window.__tapno = no; }); })()")
+    turn(902, "e", "dddd4444" * 2)
+    waiting = says("loading...")
+    ok(waiting, "tap: a fold opened before its blob arrives says it is loading")
+    ev("window.__tapno(new Error('HTTP 500 for x'))")
     ev("window.Bench.getJSON = window.__tapg")
     ws.drain()
     probs = ws.problems()

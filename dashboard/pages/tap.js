@@ -90,9 +90,11 @@
 
     // a system prompt or the tool definitions: one line, the text filled in when it is opened
     function blobFold(title, hash) {
-      const body = h('div', {}), d = fold(title, body), blobs = log.blobs;
-      want(hash, () => { if (body.firstChild) body.firstChild.textContent = blobs.get(hash); });
-      d.addEventListener('toggle', () => { if (d.open && !body.firstChild) body.append(h('div', { class: 'tp-text tp-blob', text: blobs.has(hash) ? blobs.get(hash) : 'text not in the log' })); });
+      const body = h('div', {}), d = fold(title, body), L = log;
+      const text = () => (L.blobs.has(hash) ? L.blobs.get(hash) : L.wanted.get(hash) ? 'loading...' : 'text not in the log');
+      const fill = () => { if (body.firstChild) body.firstChild.textContent = text(); };
+      want(hash, fill);
+      d.addEventListener('toggle', () => { if (d.open && !body.firstChild) body.append(h('div', { class: 'tp-text tp-blob', text: text() })); });
       return d;
     }
 
@@ -109,6 +111,7 @@
         for (const f of waiting) f();
       }, (x) => {
         if (String(x && x.message).startsWith('HTTP 404 ')) L.wanted.set(hash, null); else L.wanted.delete(hash);
+        for (const f of waiting) f();
       });
     }
 
