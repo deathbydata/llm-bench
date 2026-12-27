@@ -61,7 +61,7 @@
     const list = (k) => (p.get(k) || '').split(',').filter(Boolean);
     S.tab = pages.has(p.get('tab')) ? p.get('tab') : 'live';
     S.doc = (p.get('doc') || '').slice(0, 80);
-    S.lf = p.get('lf') || ''; S.rq = p.get('rq') || '';
+    S.lf = p.get('lf') || ''; S.lt = (p.get('lt') || '').slice(0, 40); S.rq = p.get('rq') || '';
     S.sel = list('sel').slice(0, 200);
     S.run = p.get('run') || '';
     S.cfg = list('cfg');
@@ -84,6 +84,7 @@
     if (S.sel.length) p.set('sel', S.sel.join(','));
     if (S.run) p.set('run', S.run);
     if (S.lf) p.set('lf', S.lf);
+    if (S.lt && S.tab === 'live') p.set('lt', S.lt);
     if (S.rq) p.set('rq', S.rq);
     if (S.cfg.length) p.set('cfg', S.cfg.join(','));
     if (S.met.length) p.set('met', S.met.join(','));

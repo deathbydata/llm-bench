@@ -446,3 +446,11 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,d1,V7b-uitest-live-stale-build,lean,sonnet,55272,4,ok,"uitest_live: Duplicate -> RELAUNCH, stale since 2026-12-04; 273/0 locally; check: integrator diff read (#231)"
 2026-12-27,q2,Q2-endpoint-ram-floor-build,lean,sonnet,65437,12,ok,"queue free-RAM floor for endpoint-only runs (#237, Fixes #236)"
 2026-12-27,q2,Q2-endpoint-ram-floor-check,check,sonnet,42286,10,ok,diff-checker GO; 2 nits fixed in the check (#237)
+2026-12-27,d2,V8-api-field-reads-build,lean,sonnet,124879,25,ok,"uitest_render missing-field recorder, optional_fields.json (301); found 4 real page bugs (#238, Fixes #233)"
+2026-12-27,d2,V8b-field-read-fixes-build,lean,sonnet,74848,12,ok,"leaderboard leader suite, juice->juiceshop, detail real modules only; check: integrator diff read (#238)"
+2026-12-27,d2,D3-kb-item-detail-build,lean,sonnet,174457,22,ok,"kbdetail.py + /api/kb/<id>/item/<test>/<item>, contract (#242, part of #240)"
+2026-12-27,d2,D3-kb-item-detail-check,check,sonnet,115984,20,ok,"diff check: go, 4 faults fixed in the check (handler branch, closest method, table tie test, cut evidence) (#242)"
+2026-12-27,d2,D4-kb-dive-page-build,lean,sonnet,170246,32,ok,"kb_dive.js dialog, items clickable, Live lt=; check: integrator diff read; finish notice may be interim (#246, Fixes #240)"
+2026-12-27,d2,CI-assessment,research,opus,112158,34,ok,"CI history and value review: verdict per job, top 5 improvements (led to #233, #234, #235)"
+2026-12-27,d2,KB-deep-dive-data,research,sonnet,129882,20,ok,real sample items for the #240 mock-up
+2026-12-27,d2,KB-deep-dive-mockup,page,sonnet,151535,24,ok,"Design canvas mock-up, 5 artboards; 4 dives approved, page redesign not (#240)"
