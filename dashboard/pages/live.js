@@ -354,44 +354,51 @@
     });
     const rcEnd = rcBtn('End test', 'End the current test now and score its answer', '', () => rcPost('/api/control/end-test', { recording: rcF.id, module: rcCur(rcF) }, 'End the ' + rcCur(rcF) + ' test now and score its answer?'));
     const rcForce = rcBtn('Force end', 'Stop the current test now without scoring it', 'danger', () => rcPost('/api/control/force-end', { recording: rcF.id, module: rcCur(rcF) }, 'Force-end the ' + rcCur(rcF) + ' test? It stops now and is not scored.'));
-    // Hard stop: ends the whole run.  How depends on who started it: the queue's running item (pause, then cancel), a dashboard launch (stop), or a terminal (not possible)
+    // Hard stop: ends the whole run.  How depends on who started it: the queue item that owns the recording (cancel by id), a dashboard launch (stop), or a terminal (not possible)
     const rcHard = rcBtn('Hard stop', 'End the whole run now', 'danger', () => hardStop()), rcWhy = h('span', { class: 'rc-hint hs-why' });
     rcHard.hidden = true; rcWhy.hidden = true; dat(rcHard, 'cmd', 'hard-stop');
-    const hardKind = () => { const i = rcInfo.v; return !i || !i.control ? '' : i.queue && i.queue.running ? 'queue' : i.active ? 'launch' : 'terminal'; };
-    // what the stop would end, from the queue's running item (/api/queue: args) or the active call (/api/calls: start.argv); null while unknown
+    const running = () => (rcInfo.v && rcInfo.v.queue && rcInfo.v.queue.running_items) || [];
+    const hardKind = () => { const i = rcInfo.v; return !i || !i.control ? '' : running().length ? 'queue' : i.active ? 'launch' : 'terminal'; };
+    const runStart = () => rcF && rcF.events.find((e) => e.ev === 'run_start');
+    function hardOwner() {     // the running queue item whose process wrote the recording; a recording without a pid belongs to the only one
+      const rs = runStart(), l = running();
+      if (rs && rs.pid) return l.find((x) => x.pid === rs.pid && x.proc_created === rs.pid_created) || null;
+      return l.length === 1 ? l[0] : null;
+    }
+    // what the stop would end, from the owning queue item (/api/queue: args) or the active call (/api/calls: start.argv); null while unknown
     const argVal = (a, f) => { const i = a.indexOf(f); if (i >= 0 && i + 1 < a.length) return String(a[i + 1]); const p = a.find((x) => String(x).startsWith(f + '=')); return p ? String(p).slice(f.length + 1) : ''; };
     function hardTarget(kind) {
-      const t = rcInfo.tgt; if (!t || t.kind !== kind || !Array.isArray(t.args)) return null;
+      let t = rcInfo.tgt; if (!t || t.kind !== kind) return null;
+      if (kind === 'queue') { const o = hardOwner(); t = o && t.items.find((x) => x.id === o.id); }
+      if (!t || !Array.isArray(t.args)) return null;
       const list = (f) => argVal(t.args, f).split(',').map((x) => x.trim()).filter(Boolean);
       return { models: list('--models'), ctx: list('--ctx'), tests: list('--tests') };
     }
     const hardText = (g) => g ? [g.models.join(', '), g.ctx.length ? 'at ' + g.ctx.join(', ') : '', g.tests.length ? '(' + g.tests.join(', ') + ')' : ''].filter(Boolean).join(' ') : '';
     function hardMismatch(kind) {     // true only when the thing to stop is known and is not the recording on screen
-      const g = hardTarget(kind), rs = rcF && rcF.events.find((e) => e.ev === 'run_start'); if (!g || !rs) return false;
+      const rs = runStart();
+      if (kind === 'queue') { if (!hardOwner()) return true; if (rs && rs.pid) return false; }
+      const g = hardTarget(kind); if (!g || !rs) return false;
       if (g.models.length && rs.model != null && !g.models.includes(String(rs.model))) return true;
       return !!(g.ctx.length && rs.ctx != null && !g.ctx.includes(String(rs.ctx)));
     }
     async function hardLoad() {       // best effort: a failure leaves the target unknown, and the stop works as before
       rcInfo.tgt = null; const i = rcInfo.v, k = hardKind();
       try {
-        if (k === 'queue') { const r = await B.ctl.api('/api/queue'); const it = r.ok && (r.j.items || []).find((x) => x.id === i.queue.running); if (it && Array.isArray(it.args)) rcInfo.tgt = { kind: k, args: it.args }; }
+        if (k === 'queue') { const r = await B.ctl.api('/api/queue'); if (r.ok) rcInfo.tgt = { kind: k, items: r.j.items || [] }; }
         else if (k === 'launch') { const r = await B.ctl.api('/api/calls'); const c = r.ok && (r.j.calls || []).find((x) => x.id === i.active); if (c && c.start && Array.isArray(c.start.argv)) rcInfo.tgt = { kind: k, args: c.start.argv }; }
       } catch (e) { /* unknown */ }
     }
     async function hardStop() {
       const kind = hardKind(); if (rcBusy || (kind !== 'queue' && kind !== 'launch') || hardMismatch(kind)) return;
-      const what = hardText(hardTarget(kind));
-      if (!confirm('Stop the whole run now?' + (what ? ' ' + what + '.' : kind === 'launch' && rcInfo.v.active ? ' Call ' + rcInfo.v.active + '.' : '') + (kind === 'queue' ? ' The queue will be paused.' : ''))) return;
+      const what = hardText(hardTarget(kind)), owner = kind === 'queue' ? hardOwner().id : null;
+      if (!confirm('Stop the whole run now?' + (what ? ' ' + what + '.' : kind === 'launch' && rcInfo.v.active ? ' Call ' + rcInfo.v.active + '.' : ''))) return;
       rcBusy = true; rcMsg.textContent = '';
       try {
         if (!B.ctl.token) await B.ctl.info();
         if (kind === 'queue') {
-          const p = await B.ctl.api('/api/control/queue/pause', {});
-          if (!p.ok) rcMsg.textContent = 'could not pause the queue, so the run was not stopped: ' + ((p.j && p.j.error) || ('request failed (' + p.status + ')'));
-          else {
-            const c = await B.ctl.api('/api/control/queue/cancel', {});
-            rcMsg.textContent = c.ok ? 'queue paused; the running item was cancelled' : 'queue paused, but the cancel failed (' + ((c.j && c.j.error) || ('request failed (' + c.status + ')')) + '); the queue stays paused';
-          }
+          const c = await B.ctl.api('/api/control/queue/cancel', { id: owner });
+          rcMsg.textContent = c.ok ? 'the running item was cancelled' : 'the cancel failed (' + ((c.j && c.j.error) || ('request failed (' + c.status + ')')) + ')';
         } else {
           const r = await B.ctl.api('/api/control/stop', {});
           rcMsg.textContent = r.ok ? ((r.j && r.j.message) || 'stopped') : ((r.j && r.j.error) || ('request failed (' + r.status + ')'));
@@ -473,7 +480,7 @@
       rcHold.disabled = !ok || rcBusy; rcEnd.disabled = !ok || rcBusy || !cur || !!f.ending; rcForce.disabled = !ok || rcBusy || !cur || !!f.force_ending;
       const hk = hardKind(), mm = hardMismatch(hk); rcHard.hidden = !g.show; rcHard.disabled = rcBusy || mm || (hk !== 'queue' && hk !== 'launch');
       rcWhy.textContent = hk === 'terminal' ? 'this run was started outside the dashboard; it can only be ended test by test' : mm ? 'the run on screen is not the one the queue is running' : ''; rcWhy.hidden = !rcWhy.textContent;
-      rcHard.title = rcWhy.textContent ? rcWhy.textContent : !ok ? 'control is not available' : 'End the whole run now' + (hk === 'queue' ? ' (pauses the queue, then cancels the running item)' : '');
+      rcHard.title = rcWhy.textContent ? rcWhy.textContent : !ok ? 'control is not available' : 'End the whole run now' + (hk === 'queue' ? ' (cancels its queue item)' : '');
       rcHint.textContent = !ok ? 'control is not available (unlock this device or start the dashboard with control)' : !g.ok ? g.why : !cur ? 'no test is running right now' : '';
       rcRetry.disabled = !g.ok || rcBusy || !cur; rcRetry.title = !g.ok ? g.why : !cur ? 'no test is running right now' : 'Restart ' + cur + ' from its beginning; the current attempt is kept but not scored';
       const mk = endMark(f); rcEndAfter.setAttribute('aria-pressed', String(mk.on)); rcEndAfter.textContent = mk.on ? 'Ending after this test - cancel' : 'End after this test';

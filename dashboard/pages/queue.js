@@ -71,7 +71,8 @@
 
   // opts.fill(args, label): put an argument list into the Launch command field
   function build(opts) {
-    let busyT = 0; let q = null, info = null, busy = false, editId = null, tickEl = null, barEl = null, lineEl = null, sig = '', fsig = '', cur = '', lfNext = 0, lfId = '', lfPid = null;
+    let busyT = 0; let q = null, info = null, busy = false, editId = null, tickEl = null, sig = '', fsig = '';
+    const lf = new Map();     // per running item id: {pid, id (recording), next, cur (module), modEl, aEl}
     let live = [], liveT = 0, calls = [], runRows = [], resT = 0, filter = 'all', shown = PAGE;
     const nowS = () => Date.now() / 1000;
     const msg = h('div', { class: 'note' });
@@ -106,7 +107,7 @@
     const form = h('details', { class: 'qdet qadd' }, h('summary', {}, 'add an item with a time limit'), fArgs, fNote,
       h('div', { class: 'toolbar2' }, h('label', {}, 'time limit (min) ', fTime), h('label', {}, 'RAM override (GB, optional) ', fRam),
         h('label', { class: 'inline', for: 'qfront' }, fFront, ' add to front'), fAdd), fMsg);
-    const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept']];
+    const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept'], ['max_parallel', 'runs at once (one per lane)']];
     const sIn = new Map(SET.map(([k, l]) => [k, h('input', { type: 'number', step: 'any', 'aria-label': l })]));
     const sSave = h('button', { class: 'btn', type: 'button', on: { click: async () => {
       const body = {}; for (const [k] of SET) { const n = num(sIn.get(k).value); if (n !== null) body[k] = n; }
@@ -121,69 +122,78 @@
     const roWrap = () => { sSave.disabled = fAdd.disabled = !!why(); sSave.title = fAdd.title = why(); };
 
     // ------------------------------------------------------------ queue panel
+    const runs = () => (q.running || (q.current ? [{ id: q.current, adopted: q.adopted }] : [])).map((r) => ({ r, it: (q.items || []).find((i) => i.id === r.id) })).filter((x) => x.it);
     function paintStatus() {
       const items = q.items || [], now = nowS();
-      const ws = items.filter((i) => i.state === 'waiting'), run = items.find((i) => i.id === q.current);
+      const ws = items.filter((i) => i.state === 'waiting'), run = runs();
       const nb = typeof q.not_before === 'number' && q.not_before > now ? Math.ceil(q.not_before - now) : 0;
       const state = q.broken ? 'broken' : q.paused ? 'paused' : q.current ? 'running' : (q.waiting_on || ws.length) ? 'waiting' : 'idle';
       const c = state === 'running' ? 'ok' : state === 'broken' ? 'fail' : state === 'idle' ? 'dim' : 'warn';
       const why2 = q.broken ? q.broken : q.paused ? (q.paused_reason || '') : '';
-      let wait = '';
-      if (!q.paused && !q.current && q.waiting_on) {
-        const w = q.waiting_on, p = parts(ws[0] && ws[0].args), wo = typeof w === 'object' ? w : {};
+      const held = q.paused ? [] : q.waits && q.waits.length ? q.waits : !q.current && q.waiting_on ? [q.waiting_on] : [];
+      const waitTexts = held.map((w) => {
+        const item = items.find((i) => w && i.id === w.id) || ws[0], p = parts(item && item.args), wo = typeof w === 'object' ? w : {};
         const rs = wo.reasons || wo.reason || (typeof w === 'string' ? w : '');
         const rsT = Array.isArray(rs) ? rs.join('; ') : String(rs);
         const who = wo.models ? wo.models + ' at ' + (wo.ctx || '-') : p ? p.models + ' at ' + p.ctx + ', ' + p.suite : 'queue';
-        wait = 'Next item (' + who + ') is held: ' + rsT + '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.';
-      } else if (!q.paused && !q.current && nb) wait = 'Next start in about ' + nb + ' s';
-      const retryWait = !!(nb && ws[0] && ws[0].attempts > 0);
-      const total = ws.reduce((a, i) => a + limitMin(i), 0) + (run ? limitMin(run) : 0);
+        return (item === ws[0] ? 'Next item (' : 'Item (') + who + ') is held: ' + rsT + (/is busy with another client/.test(rsT) ? '. Rechecked every 15 s until the lane is free.' : '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.');
+      });
+      if (!waitTexts.length && !q.paused && !q.current && nb) waitTexts.push('Next start in about ' + nb + ' s');
+      const retry = ws.find((i) => i.attempts > 0), retryWait = !!(nb && retry);
+      const total = ws.concat(run.map((x) => x.it)).reduce((a, i) => a + limitMin(i), 0);
       const restart = q.paused && items.some((i) => i.state === 'interrupted' && !items.some((o) => o !== i && FINISHED.includes(o.state) && (o.ended_t || 0) > (i.ended_t || 0)));
       fill(status, 
         h('div', { class: 'k-head' },
           h('div', { class: 'k-headl' }, h('span', { class: 'label' }, 'queue'), h('span', { class: 'k-state k-' + c }, '[' + state + ']'),
-            h('span', { class: 'note' }, (q.current ? 1 : 0) + ' running · ' + ws.length + ' waiting' + (total ? ' · about ' + hours(total) + ' of limits' : '') + (q.runner_alive === false ? ' · runner not alive' : ''))),
-          h('div', { class: 'k-headr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, '') : null,
+            h('span', { class: 'note' }, run.length + ' running · ' + ws.length + ' waiting' + (total ? ' · about ' + hours(total) + ' of limits' : '') + (q.runner_alive === false ? ' · runner not alive' : ''))),
+          h('div', { class: 'k-headr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel', { id: retry.id }); }, '') : null,
             q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null,
             q.paused ? btn('Resume', () => post('resume'), 'primary') : btn('Pause', () => post('pause')))),
-        why2 ? h('div', { class: 'note' }, why2) : null, wait ? h('div', { class: 'note' }, wait) : null,
+        why2 ? h('div', { class: 'note' }, why2) : null, waitTexts.map((t) => h('div', { class: 'note' }, t)),
         restart ? h('div', { class: 'note' }, 'The queue was paused by a dashboard restart. Press Resume to continue.') : null,
         q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : null);
     }
-    async function pollModule(item) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
+    async function pollModule(item, files) {       // current module of the item's call, read the way the Live monitor does: the last module_start event
+      const st = lf.get(item.id);
       try {
-        const f = ((await B.getJSON('/api/live')).files || []).filter((x) => item.pid && x.run_start.pid === item.pid && x.run_start.pid_created === item.proc_created)
+        const f = files.filter((x) => item.pid && x.run_start.pid === item.pid && x.run_start.pid_created === item.proc_created)
           .sort((a, b) => b.last_t - a.last_t)[0];     // one process records each model / ctx / repeat: the newest
-        if (lfPid !== item.pid || !f) return;     // an older item's answer is dropped
-        if (f.id !== lfId) { lfId = f.id; lfNext = 0; cur = ''; }
-        const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + lfNext);
-        for (const e of d.events || []) if (e.ev === 'module_start') cur = e.module;
-        if (d.events && d.events.length) lfNext = d.next;
-        const el = document.getElementById('qmod'); if (el) el.textContent = cur ? 'now: ' + cur : '';
-        const a = document.getElementById('qlive'); if (a) a.href = '#tab=live&lf=' + encodeURIComponent(lfId);
+        if (!st || st.pid !== item.pid || !f) return;     // an older item's answer is dropped
+        if (f.id !== st.id) { st.id = f.id; st.next = 0; st.cur = ''; }
+        const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + st.next);
+        for (const e of d.events || []) if (e.ev === 'module_start') st.cur = e.module;
+        if (d.events && d.events.length) st.next = d.next;
+        if (st.modEl) st.modEl.textContent = st.cur ? 'now: ' + st.cur : '';
+        if (st.aEl) st.aEl.href = '#tab=live&lf=' + encodeURIComponent(st.id);
       } catch (e) { /* the live feed is optional */ }
     }
     function paintRunning() {
-      const it = q.current && (q.items || []).find((i) => i.id === q.current);
-      tickEl = barEl = lineEl = null;
-      if (!it) { fill(running, ); return; }
-      if (lfPid !== it.pid) { lfPid = it.pid; lfId = ''; lfNext = 0; cur = ''; }
-      const p = parts(it.args), lm = limitMin(it);
-      barEl = h('i', {}); lineEl = h('div', { class: 'note' });
-      const fillArgs = () => (it.args ? opts.fill(it.args, 'queue item ' + (p ? p.models : '')) : null);
-      tickEl = { _upd() {
-        const el = it.started_t ? Date.now() / 1000 - it.started_t : null;
-        lineEl.textContent = el === null ? '' : 'running ' + dur(el) + (lm ? ' of a ' + lm + ' min limit' : '');
-        barEl.style.width = el !== null && lm ? Math.min(100, Math.max(1, el / (lm * 60) * 100)) + '%' : '0%';
-      } };
-      tickEl._upd();
-      fill(running, h('div', { class: 'qrun' },
-        h('div', { class: 'qrunrow' },
-          h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
-            h('span', { class: 'k-muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
-          h('div', { class: 'k-acts' }, it.call_id ? h('a', { class: 'k-act k-pri', id: 'qlive', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
-            linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, 'link'))),
-        it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl));
+      const list = runs(), ticks = [];
+      for (const id of [...lf.keys()]) if (!list.some((x) => x.it.id === id)) lf.delete(id);
+      tickEl = list.length ? { _upd() { for (const t of ticks) t(); } } : null;
+      fill(running, list.map(({ r, it }, n) => {
+        if (!lf.has(it.id) || lf.get(it.id).pid !== it.pid) lf.set(it.id, { pid: it.pid, id: '', next: 0, cur: '' });
+        const st = lf.get(it.id), p = parts(it.args), lm = limitMin(it);
+        const barEl = h('i', {}), lineEl = h('div', { class: 'note' });
+        const fillArgs = () => (it.args ? opts.fill(it.args, 'queue item ' + (p ? p.models : '')) : null);
+        ticks.push(() => {
+          const el = it.started_t ? Date.now() / 1000 - it.started_t : null;
+          lineEl.textContent = el === null ? '' : 'running ' + dur(el) + (lm ? ' of a ' + lm + ' min limit' : '');
+          barEl.style.width = el !== null && lm ? Math.min(100, Math.max(1, el / (lm * 60) * 100)) + '%' : '0%';
+        });
+        ticks[n]();
+        st.modEl = h('span', { class: 'k-muted', id: n ? false : 'qmod' }, st.cur ? 'now: ' + st.cur : '');
+        st.aEl = it.call_id ? h('a', { class: 'k-act k-pri', id: n ? false : 'qlive', href: '#tab=live' + (st.id ? '&lf=' + encodeURIComponent(st.id) : '') }, 'Open in Live monitor') : null;
+        const box = h('div', { class: 'qrun' },
+          h('div', { class: 'qrunrow' },
+            h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
+              st.modEl, it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, r.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
+            h('div', { class: 'k-acts' }, st.aEl,
+              linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel', { id: it.id }); }, 'link'))),
+          it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl);
+        box.dataset.item = it.id;
+        return box;
+      }));
     }
     function paintWaiting() {
       const ws = (q.items || []).filter((i) => i.state === 'waiting');
@@ -293,9 +303,13 @@
       try { calls = (await B.getJSON('/api/calls')).calls || []; } catch (e) { /* optional */ }
       try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
     }
-    function pollRunning() {     // every tick: the recording appears, and its module moves on, while the queue itself stays unchanged
-      const it = q.current && (q.items || []).find((i) => i.id === q.current);
-      if (it && it.call_id) pollModule(it);
+    async function pollRunning() {     // every tick: the recording appears, and its module moves on, while the queue itself stays unchanged
+      const list = runs().map((x) => x.it).filter((i) => i.call_id);
+      if (!list.length) return;
+      try {
+        const files = (await B.getJSON('/api/live')).files || [];
+        await Promise.all(list.map((it) => pollModule(it, files)));
+      } catch (e) { /* the live feed is optional */ }
     }
     async function tick() {
       if (busy && Date.now() - busyT < 20000) return; busy = true; busyT = Date.now();   // a hung fetch must not freeze the panel for good

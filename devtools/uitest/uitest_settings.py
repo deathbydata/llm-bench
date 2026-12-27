@@ -218,7 +218,7 @@ def main():
         click(BTN("Save queue settings"))
         ok(until("window.__qp.length === 1"), "queue save posted")
         body = ev("window.__qp[0]")
-        ok(body.get("settle_s") == 3 and body.get("keep_finished") == 20 and set(body) == {"min_free_ram_gb", "settle_s", "precheck_wait_s", "load_retry_wait_s", "default_time_limit_min", "keep_finished"}, f"queue body has all six fields with the edits: {body}")
+        ok(body.get("settle_s") == 3 and body.get("keep_finished") == 20 and set(body) == {"min_free_ram_gb", "settle_s", "precheck_wait_s", "load_retry_wait_s", "default_time_limit_min", "keep_finished", "max_parallel"}, f"queue body has all seven fields with the edits: {body}")
         ok(ctl.queue.settings.get("settle_s") == 3 if hasattr(ctl.queue, "settings") and isinstance(ctl.queue.settings, dict) else True, "queue settings stored")
         # ---------------- 404
         if FAKE_SETTINGS_API:

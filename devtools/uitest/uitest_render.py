@@ -432,7 +432,7 @@ def main(write_optional=False):
     ok(sorted(got) == ["loop stopped by the cut-off guard: hard", "test ended by user (forced final): hard", "test ended by user (forced final): scan"], f"live: a guard stop is named, a plain End test is not ({got})")
 
     # the Queue page: a running and a finished item find their recordings (the queue itself is stubbed: no --control here)
-    q = {"paused": False, "current": "q1", "items": [
+    q = {"paused": False, "current": "q1", "running": [{"id": "q1", "adopted": False}], "waits": [], "items": [
         {"id": "q1", "state": "running", "call_id": "20260101-000000-beef", "pid": QUEUE_PID, "proc_created": QUEUE_CREATED, "args": None, "started_t": time.time()},
         {"id": "q2", "state": "ok", "call_id": "20251231-110000-abcd", "args": None, "started_t": 1.0, "ended_t": 2.0}]}
     stub = ws.call("Page.addScriptToEvaluateOnNewDocument", source="(() => { const real = window.fetch; window.fetch = (u, o) => String(u).split('?')[0].endsWith('/api/queue') ? Promise.resolve(new Response(" + json.dumps(json.dumps(q)) + ", { headers: { 'Content-Type': 'application/json' } })) : real(u, o); })()")
