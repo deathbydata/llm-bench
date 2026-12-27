@@ -453,7 +453,7 @@
     "runs": 1
    },
    "engine_profile.py:selftest_remote_local": {
-    "checks": 1,
+    "checks": 3,
     "failed": 0,
     "runs": 1
    },
@@ -749,7 +749,7 @@
    110,
    157
   ],
-  "total_checks": 7535,
+  "total_checks": 7537,
   "total_failed": 0
  },
  "--selftest-hard": {
