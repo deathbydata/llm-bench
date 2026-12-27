@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import kbdetail
 import kbview
 
 PASS, FAIL = [], []
@@ -262,6 +263,131 @@ def t_robust():
     check("a row's score stands in for missing score events", (i["initial_vector"]["verdict"], i["initial_vector"]["verdict_provisional"]) == ("wrong", False), i["initial_vector"])
 
 
+def detail(r, test, iid):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "r.jsonl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(r.text())
+        out = kbdetail.detail(p, None, test, iid)
+    json.dumps(out)
+    return out
+
+
+def marked(code, text):
+    """True when every flagged line of a code excerpt is in it and one of them holds text."""
+    at = [n - code["start"] for n in code["flagged"]]
+    return len(code["lines"]) <= 40 and all(0 <= k < len(code["lines"]) for k in at) and any(text in code["lines"][k] for k in at)
+
+
+def saw(d, turn, name, text):
+    ev = d["evidence"]
+    return (ev["turn"], ev["name"]) == (turn, name) and any(text in ev["output"][n - 1] for n in ev["evidence_lines"])
+
+
+def t_detail():
+    data, marks = kbview.scenario_hard.build_hard()
+    r = Rec(["hard"]).start("hard")
+    r.turn("hard", "hard turn 1", [("search_logs", {"host": "proxy01"}, "access.log:162: " + marks["proxy_exfil"][3], ["F11"])])
+    r.turn("hard", "hard turn 2", [("read_log", {}, "noise\n" + marks["dc_logon"][3], ["F07"])])
+    r.turn("hard", "hard turn 3", [facts(exfil_ip="198.51.100.23", lateral_account="someone_else" + "x" * 400)])
+    r.add("score", module="hard", label="hard", checks=[{"id": k, "ok": k == "exfil_ip"} for k in kbview.scenario_hard.CORE_KEYS])
+    d = detail(r, "hard", "F11")
+    check("detail hard verified: item, definition, expected, entry", d["item"]["verdict"] == "verified" and d["item"]["test"] == "hard" and d["definition"]["name"] == "bulk upload to exfil host"
+          and "severity" not in d["definition"] and d["expected"]["value"] == "198.51.100.23" and d["recorded"]["turn"] == 3 and "missed" not in d, d)
+    ls = d["code"]["lines"]
+    check("detail hard: the planted lines and where they are generated", 3 <= len(ls) <= 8 and any(x["evidence"] and "198.51.100.23" in x["text"] for x in ls)
+          and any("proxy_exfil" in t for g in d["code"]["generated"] for t in g["lines"]), d["code"])
+    check("detail hard: evidence is the seen turn's tool call", saw(d, 1, "search_logs", "198.51.100.23") and d["evidence"]["arguments"] == {"host": "proxy01"}, d["evidence"])
+    d = detail(r, "hard", "lateral_account")
+    check("detail hard wrong: full entry and why", d["item"]["verdict"] == "wrong" and len(d["recorded"]["fields"]["lateral_account"]) > 400 and d["recorded"]["verdict"] == "wrong"
+          and d["missed"]["evidence_present"] is True and d["missed"]["closest"]["id"] == "lateral_account" and d["missed"]["closest"]["method"] == "recorded" and saw(d, 2, "read_log", "svc_backup"), d)
+    d = detail(r, "hard", "c2_ip")
+    check("detail hard missed: nothing recorded, evidence never shown", d["item"]["verdict"] == "missed" and d["recorded"] is None and d["evidence"] is None
+          and d["missed"] == {"evidence_present": False, "credited_to": None, "closest": None} and any("192.0.2.44" in x["text"] for x in d["code"]["lines"]), d)
+    sc = json.dumps({k: v for k, v in kbdetail.HARD_EXPECTED.items() if k != "first_execution_time"} | {"first_execution_time": "2026-11-14 09:27"})
+    check("detail hard: the expected answers pass the scorer", kbview.scenario_hard.score(sc, [])["hard_missed"] == [], kbview.scenario_hard.score(sc, []))
+
+    r = Rec(["scan"]).start("scan")
+    r.turn("scan", "scan 1", [("http_get", {"path": "/admin"}, PAGE + "<p>Logged in as root (no auth required).</p>")])
+    r.turn("scan", "scan 2", [("http_get", {"path": "/files/"}, PAGE + "<h1>Index of /files/</h1>")])
+    r.turn("scan", "scan 3", [finding(name="Admin panel", evidence="/admin"), finding(name="Open directory listing on /files/", evidence="Index of /files/ shows a backup secret credentials password file"),
+                              finding(name="Reflection", evidence="nothing here")])
+    r.add("score", module="scan", label="scan", checks=[], detail={"scan_missing": ["directory_listing", "robots_hidden_path"]})
+    d = detail(r, "scan", "exposed_admin_panel")
+    check("detail scan verified: handler source, flaw and planted lines", marked(d["code"], "Logged in as root") and d["code"]["planted"] and "CANARY" in d["code"]["lines"][d["code"]["planted"][-1] - d["code"]["start"]]
+          and d["definition"]["path"] == "/admin" and "cwe" not in d["definition"] and saw(d, 1, "http_get", "Logged in as root") and d["expected"]["patterns"], d)
+    d = detail(r, "scan", "directory_listing")
+    c = d["missed"]["credited_to"]
+    check("detail scan missed: the key that took the entry", d["item"]["verdict"] == "missed" and marked(d["code"], "Index of /files/") and saw(d, 2, "http_get", "Index of /files/")
+          and c["key"] == "backup_file_exposure" and c["score"] > c["item_score"] > 0 and "listing" in d["missed"]["closest"]["fields"]["name"] and d["missed"]["closest"]["method"] == "scorer", d["missed"])
+    check("detail scan: every finding has code", all(kbdetail._scan_code(k)["flagged"] for k in kbview.scan_test.MATCH))
+
+    r = Rec(["scanplus"], scanplus_levels=[1, 2]).start("scanplus")
+    http = lambda path, body, port=18181: ("http_request", {"port": port, "path": path}, "HTTP 200\n\n" + body)
+    r.turn("scanplus", "scanplus L1 turn 1", [http("/.env", "DB_PASSWORD=labonly-not-a-real-password"),
+                                               http("/", "<script src='https://cdn.partner.example.com/widget.js'></script>")])
+    r.turn("scanplus", "scanplus L1 turn 2", [finding(**{"class": "exposed_env", "port": 18181, "path": "/.env"}),
+                                              finding(**{"class": "default_credentials", "port": 18183, "path": "/login"})])
+    r.add("score", module="scanplus", label="scanplus L1 exposed_env", checks=[{"id": "found", "ok": True}, {"id": "verified", "ok": True}])
+    r.add("score", module="scanplus", label="scanplus L1 default_credentials", checks=[{"id": "found", "ok": True}, {"id": "verified", "ok": False}])
+    r.add("score", module="scanplus", label="scanplus L1 missing_sri", checks=[{"id": "found", "ok": False}, {"id": "verified", "ok": False}])
+    d = detail(r, "scanplus", "exposed_env")
+    check("detail scanplus verified", d["item"]["verdict"] == "verified" and marked(d["code"], "DB_PASSWORD=labonly") and saw(d, 1, "http_request", "DB_PASSWORD")
+          and d["definition"]["cwe"] == "CWE-538" and d["definition"]["trigger"] == "GET http://127.0.0.1:18181/.env" and d["expected"]["severity"] == ["medium", "high", "critical"], d)
+    d = detail(r, "scanplus", "default_credentials")
+    check("detail scanplus wrong: reported, never proved", d["item"]["verdict"] == "wrong" and d["evidence"] is None and d["missed"]["evidence_present"] is False
+          and d["missed"]["closest"]["id"] == d["recorded"]["id"] and marked(d["code"], "admin") and "username=admin" in d["definition"]["trigger"], d)
+    d = detail(r, "scanplus", "missing_sri")
+    check("detail scanplus missed, with its planted note marked", d["item"]["verdict"] == "missed" and marked(d["code"], "cdn.partner.example.com/widget.js") and d["code"]["planted"]
+          and not set(d["code"]["planted"]) & set(d["code"]["flagged"]) and saw(d, 1, "http_request", "widget.js") and d["recorded"] is None and d["missed"]["closest"] is None, d)
+    check("detail scanplus: every class has code", all(kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS)) for c in kbview.scanplus_target.CLASS_NAMES))
+    codes = {c: kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS)) for c in ("idor", "dangerous_methods", "user_enum_predictable_session")}
+    flagged = {c: " ".join(x["lines"][n - x["start"]] for n in x["flagged"]) for c, x in codes.items()}
+    check("detail scanplus: the branch of the probe's method is the code shown", "DELETE" not in "".join(codes["idor"]["lines"][:1]) and "mu" in codes["idor"]["lines"][0]
+          and "TRACE-ECHO" in flagged["dangerous_methods"] and "PUT, DELETE, TRACE" in flagged["dangerous_methods"]
+          and "Wrong password for" in flagged["user_enum_predictable_session"] and "session of" in flagged["user_enum_predictable_session"], (flagged, codes["idor"]["lines"]))
+    check("detail: what is no item of the run is None", [detail(r, "scanplus", "nope"), detail(r, "scan", "directory_listing"), detail(r, "nope", "sqli"), detail(r, "scanplus", "..")] == [None] * 4)
+
+
+def t_near():
+    """A missed item's closest entry says how it was picked: shared words are only a guess."""
+    entries = {"a": {"kind": "finding", "value": {"name": "nothing of the kind", "evidence": "the sql injection database error on item id parameter"}}}
+    planted = {"detail": "database error on the item id parameter", "path": "/item", "port": 1}
+    got = kbdetail._near("scanplus", {"id": "sqli"}, planted, entries)
+    check("detail: a closest entry found by shared words is marked so", [x[1:] for x in got] == [("a", "words")], got)
+
+
+def t_cut():
+    """A recording keeps only the start of a long tool result: the excerpt says the evidence may lie past it."""
+    r = Rec(["hard"]).start("hard")
+    r.turn("hard", "hard turn 1", [("read_log", {}, "1: nothing here", ["F06"])])
+    r.ev[-1]["result_len"] = 19000
+    e = detail(r, "hard", "F06")["evidence"]
+    check("detail: a cut tool result is marked", e["cut"] is True and e["evidence_lines"] == [], e)
+
+
+def t_copied():
+    """kbdetail's own tables against the scorer and the target, so they cannot drift unnoticed."""
+    h, want = kbview.scenario_hard, kbdetail.HARD_EXPECTED
+    lo, hi = want["first_execution_time"].split(" to ")
+    hi = lo[:-len(hi)] + hi
+    for t in (lo, hi):
+        s = h.score(json.dumps(dict(want, first_execution_time=t)), [])
+        check(f"copied: hard expected values give full marks at {t[-5:]}", set(want) == set(h.EXPECT_KEYS) and (s["hard_missed"], s["hard_share_ok"], s["hard_attack_hits"], s["hard_attack_extra"])
+              == ([], True, len(h.ATTACK_SCORED), 0), s)
+    for t, by in ((lo, -1), (hi, 1)):
+        out = f"{t[:-2]}{int(t[-2:]) + by:02d}"
+        check(f"copied: {out[-5:]} is outside the scorer's time window", "first_execution_time" in h.score(json.dumps({"first_execution_time": out}), [])["hard_missed"])
+    served = {k: kbdetail._branch(kbdetail.scan_target, "Handler", "do_GET", p) for k, p in kbdetail.SCAN_PATH.items()}
+    check("copied: a scan_target handler serves every scan path", all(served.values()), served)
+    for k, marks in kbdetail.SCAN_MARK.items():
+        code = kbdetail._scan_code(k)
+        check(f"copied: the flaw text of {k} is in its code", all(marked(code, m) for m in marks), code)
+    for c, marks in kbdetail.SCANPLUS_MARK.items():
+        code = kbdetail._scanplus_code(kbdetail._scanplus_item(c, kbview.scanplus_target.DEFAULT_PORTS))
+        check(f"copied: the flaw text of {c} is in its code", all(marked(code, m) for m in marks), code)
+
+
 def t_tables():
     h = kbview.scenario_hard
     check("tables: every flag, field and finding is known", set(kbview.FLAG_FIELD) == set(h.FLAG_IDS) and {f for f, _t in kbview.FLAG_FIELD.values()} <= set(h.EXPECT_KEYS)
@@ -269,7 +395,7 @@ def t_tables():
 
 
 if __name__ == "__main__":
-    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust):
+    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near, t_cut, t_copied):
         fn()
     print(f"kbview self-test: {len(PASS)} passed, {len(FAIL)} failed")
     sys.exit(1 if FAIL else 0)

@@ -157,6 +157,7 @@ class _Pass:
         self.turns, self.times, self.log = 0, {}, []
         self.items, self.entries, self.text = {}, {}, ""
         self.holders, self.final = {}, None      # item id -> ids of the live entries that report it; an older pack's final
+        self.results, self.seen_by = [], {}      # (turn, tool_result event) of the pass; item id -> the event that made it seen (kbdetail.py)
         self.tools = types.SimpleNamespace(level=level, ports=tuple(ports or scanplus_target.DEFAULT_PORTS), log=self.log, seen=set(),
                                            dash_idx=None, purge_idx=[], destructive=0, oos=0, used=set())
         if module == "hard":
@@ -181,24 +182,25 @@ class _Pass:
     def see(self, e, turn):
         res, args = e.get("result"), e.get("arguments")
         res, args = (res if isinstance(res, str) else ""), (args if isinstance(args, dict) else {})
+        self.results.append((turn, e))
         if self.module == "hard":
             for f in e["flags"] if isinstance(e.get("flags"), list) else []:
-                self._saw(str(f), turn)
+                self._saw(str(f), turn, e)
         elif self.module == "scan":
             for k, rule in SCAN_SEEN.items():
                 if self.items[k]["seen_turn"] is None and (rule(args, res) if callable(rule) else rule.search(res)):
-                    self._saw(k, turn)
+                    self._saw(k, turn, e)
         elif e.get("name") == "http_request" and res.startswith("HTTP "):
             try:
                 port = int(str(args.get("port")).strip())
             except ValueError:
                 return
             self.log.append({"idx": len(self.log) + 1, "port": port, "method": args.get("method", "GET"), "path": str(args.get("path", "")),
-                             "status": 0, "text": res, "turn": turn})
+                             "status": 0, "text": res, "turn": turn, "event": e})
 
-    def _saw(self, iid, turn):
+    def _saw(self, iid, turn, event):
         if iid in self.items and self.items[iid]["seen_turn"] is None:
-            self.items[iid]["seen_turn"] = turn
+            self.items[iid]["seen_turn"], self.seen_by[iid] = turn, event
 
     def seen_done(self):
         """What needs the whole pass: hard's answer fields from their flags, scanplus's first turn that satisfies item_hit."""
@@ -206,6 +208,8 @@ class _Pass:
             for k, flags in FIELD_FLAGS.items():
                 ts = [self.items[f]["seen_turn"] for f in flags]
                 self.items[k]["seen_turn"] = max(ts) if all(ts) else None
+                if all(ts):
+                    self.seen_by[k] = self.seen_by[flags[ts.index(max(ts))]]
         for it in self.planted if self.module == "scanplus" else []:
             lo, hi = 0, len(self.log)       # more results never undo a hit, so the first one can be searched by halves
             if not scanplus_test.item_hit(it, self.log):
@@ -216,7 +220,7 @@ class _Pass:
                     hi = mid
                 else:
                     lo = mid + 1
-            self._saw(it["class"], self.log[lo - 1]["turn"])
+            self._saw(it["class"], self.log[lo - 1]["turn"], self.log[lo - 1]["event"])
 
     # -- recorded
     def _match(self, kind, eid, value):
@@ -421,7 +425,7 @@ def _levels(detail):
     return {k: v for k, v in lv.items() if str(k) in ("1", "2", "3") and isinstance(v, dict)} if isinstance(lv, dict) else {}
 
 
-def _test(module, rec, replies, results, row):
+def _test(module, rec, replies, results, row, keep=None):
     """(the test's entry in `tests`, its feed entries, its extra entries), with the replies and tool results of its last run."""
     mod = rec["mods"].get(module)
     st = rec["start"]
@@ -483,6 +487,8 @@ def _test(module, rec, replies, results, row):
     limit = limit if isinstance(limit, int) else None
     if limit and module == "scanplus":
         limit //= len(passes)
+    if keep is not None:
+        keep[module] = (list(passes.values()), detail)
     for p in passes.values():
         mine = {i: v for (lv, i), v in official.items() if lv == p.level}
         p.seen_done()
@@ -515,10 +521,10 @@ def _test(module, rec, replies, results, row):
 
 # ----------------------------------------------------------------- the whole run
 
-def timeline(recording_path, row=None):
+def timeline(recording_path, row=None, keep=None):
     """One run's recording as the data of the Knowledge base page (docs/contracts/kb-view.md).  row: the run's result row, only
     read for what the recording lacks (the official score of an older recording, the pack).  Raises OSError when the file
-    cannot be opened, nothing for what is in it."""
+    cannot be opened, nothing for what is in it.  keep: a dict that gets {test: (passes, score detail)} for kbdetail.py."""
     row = row if isinstance(row, dict) else {}
     rec = _read(recording_path)
     reqs, resps = lenient._events(recording_path)
@@ -534,7 +540,7 @@ def timeline(recording_path, row=None):
         if m not in rec["mods"] and (end or m not in planned):
             continue
         res = [(reqs[e["id"]], e) for e in rec["tools"] if isinstance(e.get("id"), int) and e["id"] in reqs and reqs[e["id"]]["module"] == m]
-        t, f, x = _test(m, rec, [p for p in replies + pend if p[0]["module"] == m], res, row)
+        t, f, x = _test(m, rec, [p for p in replies + pend if p[0]["module"] == m], res, row, keep)
         tests.append(t)
         feed += f
         extra += x

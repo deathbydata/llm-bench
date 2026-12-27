@@ -113,6 +113,7 @@ LIVE_WAIT_EVS = frozenset({"request", "forced_final", "problem"})   # a last eve
 LIVE_WAIT_S = 1860   # the engine's HTTP_TIMEOUT (1800 s) plus a minute: the longest a run can wait on one call
 KB_LIVE_S = 2.0              # a live run's Knowledge base data is computed at most this often
 KB_KEEP = 8                  # runs whose Knowledge base data is kept
+KB_ITEM_KEEP = 32        # item-detail answers kept
 TAPS_DIR = os.path.join(HERE, "taps")       # prompttap.py's logs (docs/contracts/prompttap-log.md); read only here
 TAP_LIVE_S = 10              # a tap log written to within this many seconds is live
 TAP_LIST = 100               # newest tap logs listed
@@ -588,6 +589,7 @@ class Results:
         self._kb = {}           # live file path -> (file and row signature, time computed, kbview.timeline)
         self._kb_lock = threading.Lock()     # guards _kb and _kb_locks, never held while a recording is read
         self._kb_locks = {}     # live file path -> the lock of its computation
+        self._kb_items = {}     # (live file path, signature, test, item) -> kbdetail.detail
         self._taps = {}         # tap log path -> {"at": byte offset of every line start and of the end, "req", "blob": line numbers, "hash": {blob hash: line}, "head", "id"} (see _tap_index)
         self._taps_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
@@ -1488,19 +1490,17 @@ class Results:
         if path is None:
             return None
         import kbview
-        rows, _index = self.snapshot()
-        row = next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
+        row = self._kb_row(fid)
         with self._kb_lock:
             one = self._kb_locks.setdefault(path, threading.Lock())
         with one:                   # one reader of a run computes, the others wait for its answer; other runs go on
             st = os.stat(path)
-            sig = (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
+            sig = self._kb_sig(st, row)
             with self._kb_lock:
                 c = self._kb.get(path)
             if c is None or (c[0] != sig and (c[2]["run"]["status"] != "live" or time.monotonic() - c[1] >= KB_LIVE_S)):
                 now, d = time.monotonic(), kbview.timeline(path, row)
-                # model output can hold NaN or half a surrogate pair, which the browser or the UTF-8 encoder refuses
-                d = json.loads(json.dumps(d, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+                d = self._kb_clean(d)
                 c = (sig, now, d)
             with self._kb_lock:
                 self._kb.pop(path, None)
@@ -1508,6 +1508,42 @@ class Results:
                 while len(self._kb) > KB_KEEP:
                     del self._kb[next(iter(self._kb))]
             return c[2]
+
+    def _kb_row(self, fid):
+        rows, _index = self.snapshot()
+        return next((r for r in rows if isinstance(r.get("live_file"), str) and os.path.basename(r["live_file"])[:-6] == fid), None)
+
+    @staticmethod
+    def _kb_sig(st, row):
+        return (st.st_size, st.st_mtime_ns, hashlib.sha1(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest() if row else "")
+
+    @staticmethod
+    def _kb_clean(d):
+        """Model output can hold NaN or half a surrogate pair, which the browser or the UTF-8 encoder refuses."""
+        return json.loads(json.dumps(d, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"), parse_constant=str)
+
+    def kb_item(self, fid, test, item):
+        """kbdetail.detail of one item (docs/contracts/kb-view.md, "Item detail"), or None.  The item must be one of the ids in
+        this run's own kb() reply.  The last KB_ITEM_KEEP answers are kept."""
+        d = self.kb(fid)
+        if d is None or not any(i["id"] == item for t in d["tests"] if t["id"] == test for i in t["items"]):
+            return None
+        import kbdetail
+        path, row = self.live_files()[fid], self._kb_row(fid)
+        key = (path, self._kb_sig(os.stat(path), row), test, item)
+        with self._kb_lock:
+            c = self._kb_items.get(key)
+        if c is None:
+            c = kbdetail.detail(path, row, test, item)
+            if c is None:
+                return None
+            c = self._kb_clean(c)
+        with self._kb_lock:
+            self._kb_items.pop(key, None)
+            self._kb_items[key] = c
+            while len(self._kb_items) > KB_ITEM_KEEP:
+                del self._kb_items[next(iter(self._kb_items))]
+        return c
 
     # ---- tap logs: taps/<id>.jsonl, written by prompttap.py
     def _tap_index(self, path):
@@ -3905,6 +3941,12 @@ def make_handler(results, ctl, lan=False, auth=None):
                 try:
                     d = results.kb(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
                 except (ValueError, OSError):
+                    d = None
+                return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
+            if len(parts) == 6 and parts[:2] == ["api", "kb"] and parts[3] == "item":      # one item of it: gated the same
+                try:
+                    d = results.kb_item(parts[2], parts[4], parts[5]) if LIVE_ID_RE.match(parts[2]) and parts[4] in ("hard", "scan", "scanplus") else None
+                except (ValueError, OSError, KeyError):
                     d = None
                 return self._json(d, 200, head) if d is not None else self._json({"error": "not found"}, 404, head)
             if parts == ["api", "tap"]:                             # tap logs: gated like /api/live and /api/kb (prompts and replies)
@@ -6425,6 +6467,23 @@ def selftest_kb(ok):
                 same.append((get(s, "/api/kb/" + fid, host, method)[0], get(s, "/api/live/" + fid, host, method)[0]))
                 s._test_client = None
         ok(all(a == b for a, b in same) and {200, 403, 405} <= {a for a, _b in same}, f"kb: refused exactly where /api/live/<id> is, by address, Host and method ({same})")
+        one = fid + "/item/hard/F01"
+        c, b = get(s1, "/api/kb/" + one)
+        d = json.loads(b)
+        ok(c == 200 and d["item"]["id"] == "F01" and d["item"]["test"] == "hard" and d["definition"]["name"] and d["evidence"]["name"] == "read_log" and d["code"]["lines"],
+           f"kb item: the route returns one item's detail ({c} {str(d)[:160]})")
+        bad = [fid + "/item/nope/F01", fid + "/item/hard/nope", fid + "/item/scan/F01", fid + "/item/hard/..", fid + "/item/hard/..%2F..%2Foutside",
+               fid + "/item/hard%2F..%2Fhard/F01", "..%2Foutside/item/hard/F01", "nope/item/hard/F01", one + "/x", fid + "/item/hard"]
+        got = {p: get(s1, "/api/kb/" + p) for p in bad}
+        ok(all(v[0] == 404 for v in got.values()) and not any(os.path.basename(tmp).encode() in v[1] for v in got.values()),
+           f"kb item: an unknown or path-like test or item is 404 ({ {p: v[0] for p, v in got.items()} })")
+        same = []
+        for client, host, method in ((None, None, None), ("192.168.0.50", None, None), ("8.8.8.8", None, None), (None, "evil.example", None), ("192.168.0.50", "evil.example", None), (None, None, "POST")):
+            for s in (s1, s2):
+                s._test_client = client
+                same.append((get(s, "/api/kb/" + one, host, method)[0], get(s, "/api/kb/" + fid, host, method)[0]))
+                s._test_client = None
+        ok(all(a == b for a, b in same) and {200, 403, 405} <= {a for a, _b in same}, f"kb item: refused exactly where /api/kb/<id> is ({same})")
         odd = "20260104-000000_odd_4096"
         put(odd + ".jsonl", lines(ev[:3] + [{"t": 4, "ev": "response", "id": 1, "content": "", "tool_calls": [{"name": "record_case_facts", "arguments": '{"c2_ip": NaN, "initial_vector": "a\\ud800b"}'}]}]))
         try:
