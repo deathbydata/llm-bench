@@ -32,6 +32,7 @@ Which items run together
   scan(args)         -> bool: the arguments include a scan-type module (default: every item counts as having one).
   lane_busy(entry)   -> True while the entry's llama-server serves somebody else, False idle, None cannot tell (does not
                      block).  Asked twice, 10 s apart, before a remote item starts, for entries with "server": "llama".
+                     A busy lane is waited for as long as it takes: it never counts toward precheck_wait_s.
   threads            the checks before a start run on their own thread, so a slow one never delays watching other runs.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
                      `min_free_ram_gb`.  Default `real_preconditions` (ports 8090/18080, llama-server on 8090, free RAM
@@ -687,7 +688,8 @@ class RunQueue:
                 runs.append(dict({k: it.get(k) for k in ("pid", "proc_created", "call_id", "started_t", "time_limit_min")}, id=r.id,
                                  adopted=r.adopted, lanes=None if r.res is None else sorted(r.res - {SCAN_PORTS}),
                                  scan=r.res is None or SCAN_PORTS in r.res, stopping=bool(r.cancel or r.timed_out or r.killed)))
-            waits = [copy.deepcopy(self._waits[it["id"]]) for it in d["items"] if it["id"] in self._waits]
+            waits = [{k: copy.deepcopy(v) for k, v in self._waits[it["id"]].items() if k != "busy"}
+                     for it in d["items"] if it["id"] in self._waits]
             return {"path": self.path, "broken": self.broken, "paused": bool(d["settings"]["paused"] or self.broken),
                     "settings": dict(d["settings"]), "items": copy.deepcopy(d["items"]), "running": runs,
                     "current": runs[0]["id"] if runs else None, "adopted": bool(runs and runs[0]["adopted"]),
@@ -1149,15 +1151,19 @@ class RunQueue:
         if job.error is not None:                 # a check error, not an unmet condition: pause, skip nothing
             self._self_pause(f"paused: the precondition check failed: {job.error}")
             return "stop"
-        if job.value:
+        busy, reasons = job.value
+        if reasons:
             self._checks.pop(iid, None)
             with self._lock:
                 w = self._waits.setdefault(iid, {"id": iid, "since": now})
-                w.update(reasons=job.value, next=now + PRECHECK_RETRY_S)
-            if now - w["since"] >= s["precheck_wait_s"]:
-                self._waits.pop(iid, None)
+                if busy or w.get("busy"):         # time spent waiting for a busy lane never counts toward the skip
+                    w["since"] = now
+                w.update(reasons=reasons, next=now + PRECHECK_RETRY_S, busy=busy)
+            if not busy and now - w["since"] >= s["precheck_wait_s"]:
+                with self._lock:
+                    self._waits.pop(iid, None)
                 self._finish_skip(iid, f"not started: preconditions still unmet after {s['precheck_wait_s']} s: "
-                                  + "; ".join(job.value))
+                                  + "; ".join(reasons))
                 return "gone"
             return "unmet"
         if c["phase"] == 1:
@@ -1167,10 +1173,12 @@ class RunQueue:
         return self._start_item(it, res)
 
     def _check(self, lanes, probe):
-        """The reasons not to start (run on a check thread): each lane in use by somebody else, then, unless probe is None,
-        the injected preconditions."""
-        busy = [f"lane {k} is busy with another client" for k, ents in lanes.items() if any(self._lane_busy(e) for e in ents)]
-        return busy or ([str(r) for r in (self._pre(probe) or [])] if probe is not None else [])
+        """(lanes in use by somebody else, the reasons not to start), run on a check thread.  The injected preconditions are
+        asked only when no lane is in use and probe is not None."""
+        busy = [k for k, ents in lanes.items() if any(self._lane_busy(e) for e in ents)]
+        if busy:
+            return busy, [f"lane {k} is busy with another client" for k in busy]
+        return busy, [str(r) for r in (self._pre(probe) or [])] if probe is not None else []
 
     def _start_item(self, it, res):
         with self.slot_lock:
@@ -2336,11 +2344,20 @@ def selftest():
                 and [w["id"] for w in st["waits"]] == [a], f"head: a busy lane holds its own items in order, not another lane's {st['waits']}")
             for _ in range(20):
                 e.adv(15)
-            chk(e.st(a)["state"] == "skipped" and "busy with another client" in e.st(a)["reason"] and e.st(a2)["state"] == "waiting",
-                "head: a lane busy for precheck_wait_s skips its first item only")
+            chk(e.st(a)["state"] == e.st(a2)["state"] == "waiting" and e.q.state()["waiting_on"]["id"] == a,
+                f"head: a lane busy for longer than precheck_wait_s keeps its item waiting, never skipped ({e.st(a)['reason']})")
+            e.reasons = ["low RAM"]                      # another unmet precondition counts from when the lane was idle
             e.lane.clear()
             e.adv(15)
             e.adv(10)
+            chk(e.st(a)["state"] == "waiting" and e.q.state()["waiting_on"]["reasons"] == ["low RAM"], "head: the busy time does not count for another precondition")
+            for _ in range(13):
+                e.adv(15)
+                e.adv(10)
+            chk(e.st(a)["state"] == "skipped" and "low RAM" in e.st(a)["reason"], "head: another unmet precondition still skips after precheck_wait_s")
+            e.reasons = []
+            for _ in range(3):
+                e.adv(15)
             chk(going(e) == [b, a2], "head: the lane's next item starts once it is idle")
             one = par("head-one", 1)
             a, b = rem(one, "c1"), rem(one, "d1")
