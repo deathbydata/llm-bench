@@ -831,10 +831,19 @@
       upd();
       return { el, upd, openEd() { ed.hidden = false; } };
     }
+    // lt=<test>[:L<level>]:<turn> (from the Knowledge base deep dive): the playhead goes to the end of that turn, once
+    function jump(f) {
+      const x = /^(hard|scan|scanplus)(?::(L\d))?:(\d+)$/.exec(S.lt), evs = f.events; if (S.lf !== f.id) return;
+      S.lt = ''; B.saveHash(); if (!x) return;
+      const want = new RegExp('^' + x[1] + (x[2] ? ' ' + x[2] : '') + '(?: turn)? ' + x[3] + '$'), at = marks.filter((k) => k.kind === 'turn').map((k) => k.i);
+      const i = at.filter((k) => want.test(evs[k].label || '')).pop(); if (i === undefined) return;
+      const j = at.find((k) => k > i); P = (j === undefined ? evs.length : j) - 1; follow = P >= evs.length - 1;
+    }
     function paint(f) {
       const n = f.events.length;
       if (f.id !== curId) { curId = f.id; extra = 0; follow = true; stopPlay(); mkSig = ''; }
       reindex(f);
+      if (S.lt && n) jump(f);
       if (follow || P > n - 1) { P = n - 1; follow = true; }
       const m = derive(follow ? f.events : f.events.slice(0, P + 1)); curM = m; const st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
       bar.hidden = false;

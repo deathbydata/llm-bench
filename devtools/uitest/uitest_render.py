@@ -21,7 +21,7 @@ RECORDER = r"""(() => {
   const missing = window.__missingReads = new Set(), proxies = new WeakMap(), sent = new WeakSet();
   const skip = ['then', 'toJSON', 'constructor', '$$typeof', '__proto__'];
   const route = (u) => new URL(u, location.href).pathname.split('/').map((s, i) =>
-    s && ((i === 3 && !u.includes('/api/control/')) || (i > 3 && /^(\d+|[0-9a-f_-]{8,})$/i.test(s))) ? '<id>' : s).join('/');
+    s && ((i === 3 && !u.includes('/api/control/')) || (i > 3 && /^(\d+|[0-9a-f_-]{8,})$/i.test(s))) ? '<id>' : s).join('/').replace(/\/item\/[^/]+\/[^/]+$/, '/item/<test>/<item>');
   const mark = (v) => { if (v && typeof v === 'object') { sent.add(v); Object.values(v).forEach(mark); } };
   const wrap = (v, r, path) => {
     if (!v || typeof v !== 'object' || !sent.has(v)) return v;
@@ -342,6 +342,37 @@ def main(write_optional=False):
         probs = ws.problems()
         ok(not bad and not probs, f"kb/{v}: no render error, JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
         check_fields(f"kb/{v}")
+    # the deep dive: one item of each test (a scan item that was never seen has no evidence), Esc, focus, and the Live jump
+    def esc():
+        for kind in ("keyDown", "keyUp"):
+            ws.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    shown = "!!document.querySelector('dialog.kbd[open] .kbd-cols pre')"
+    for v, fid, test, item in (("lanes", KB_DONE, "hard", "F01"), ("lanes", KB_LIVE, "scan", ""), ("scope", KB_DONE, "scanplus", "exposed_env"), ("lanes", KB_DONE, "scanplus", "sqli")):
+        ws.events.clear()
+        goto(base + f"/#tab=kb&kv={v}&kr={fid}&kt={test}")
+        pending.clear()
+        sel = f"#main button[data-dive^=\\'{fid}/{test}/{item}\\']"
+        if v == "scope":
+            sel = f"#main button.kbs-card[data-dive$=\\'/{item}\\']"
+        ok(until(f"!!document.querySelector('{sel}')"), f"kb/dive {test} {item}: the item is a button in {v}")
+        key = ev(f"(() => {{ const b = document.querySelector('{sel}'); b.focus(); b.click(); return b.dataset.dive; }})()")
+        ok(until(shown), f"kb/dive {key}: the pop-up shows code or evidence")
+        ok(ev("!!document.querySelector('dialog.kbd .kbd-title h2') && !!document.querySelector('dialog.kbd .kbd-title .kbl-tag') && !!document.querySelector('dialog.kbd button[aria-label=Close]')"),
+           f"kb/dive {key}: the header has name, verdict and close")
+        esc()
+        ok(until("!document.querySelector('dialog.kbd')") and ev("document.activeElement && document.activeElement.dataset.dive") == key, f"kb/dive {key}: Esc closes and focus returns to the item")
+        ws.drain()
+        probs = ws.problems()
+        ok(not probs, f"kb/dive {key}: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+        check_fields("kb/dive " + test)
+    goto(base + f"/#tab=kb&kv=lanes&kr={KB_DONE}")
+    ok(until("!!document.querySelector('#main article.kb-diveable button')"), "kb/dive: a feed entry with an item is a button")
+    ev("document.querySelector('#main article.kb-diveable').click()")
+    ok(until(shown + " && !!document.querySelector('dialog.kbd .kbd-time button')"), "kb/dive: the entry opens the pop-up with its timeline")
+    ev("[...document.querySelectorAll('dialog.kbd .kbd-tags button')].pop().click()")
+    ok(until("/tab=live/.test(location.hash) && !/lt=/.test(location.hash) && !document.querySelector('dialog.kbd') && /^REPLAY$/.test(document.querySelector('.pb-state')?.textContent || '')"),
+       f"kb/dive: a timeline marker opens the Live replay at that turn ({ev('location.hash')} {ev('document.querySelector(\'.pb-pos\')?.textContent')})")
+    pending.clear()
     # the cursor before, at and after a revision or a withdrawal
     def cur(fid, js):
         ev(f"window.__k = null; Bench.getJSON('/api/kb/{fid}').then((d) => {{ const at = (p) => Bench.kb.cursor(d, p, ''); window.__k = JSON.stringify({js}); }}).catch((e) => {{ window.__k = 'error ' + e; }})")
