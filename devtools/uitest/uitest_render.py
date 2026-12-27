@@ -105,6 +105,7 @@ def kb_recordings(res):
 
 
 LINK_KB, LINK_NONE = "20260101-000000_invented-guard_4096", "20260101-000001_invented-tools_4096"
+LINK_ERR = "20260101-000002_invented-scanerr_4096"      # scan ran but ended in an error: still has a knowledge base
 
 
 def link_recordings(res):
@@ -116,11 +117,12 @@ def link_recordings(res):
     g.start("scan", 40).turn("scan", "scan turn 1", content="{}").add("end_test", module="scan", mode="forced_final")
     g.add("module_end", module="scan", status="ok", headline="0/7").add("run_end", status="ok")
     t = kbrec.Rec(["tools"], submit=False).start("tools", 10).add("module_end", module="tools", status="ok", headline="8/10").add("run_end", status="ok")
+    e = kbrec.Rec(["scan"]).start("scan", 40).turn("scan", "scan turn 1", content="{}").add("module_end", module="scan", status="error", headline="").add("run_end", status="ok")
     rows = []
-    for k, (fid, rec, mod) in enumerate(((LINK_KB, g, "hard"), (LINK_NONE, t, "tools"))):
+    for k, (fid, rec, mod) in enumerate(((LINK_KB, g, "hard"), (LINK_NONE, t, "tools"), (LINK_ERR, e, "scan"))):
         with open(os.path.join(res, "live", fid + ".jsonl"), "w", encoding="utf-8") as fh:
             fh.write(rec.text())
-        rows.append({"time": f"2025-12-31T10:00:0{k}", "model": "link-" + mod, "ctx": 4096, "error": "", "tests": mod, "module_status": {mod: "ok"}, "live_file": f"live/{fid}.jsonl"})
+        rows.append({"time": f"2025-12-31T10:00:0{k}", "model": "link-" + mod, "ctx": 4096, "error": "", "tests": mod, "module_status": {mod: "error: chat failed" if rec is e else "ok"}, "live_file": f"live/{fid}.jsonl"})
     with open(os.path.join(res, "20251231-100000.json"), "w", encoding="utf-8") as fh:
         json.dump({"meta": {}, "rows": rows}, fh)
 
@@ -299,16 +301,17 @@ def main():
     # the Knowledge base link on Live and Detail; the label of a cut-off guard stop
     link = "[...document.querySelectorAll('#main button, #main a')].find((e) => /^knowledge base$/i.test(e.textContent.trim()) && !e.hidden)"
     ids = json.loads(ev("fetch('/api/runs').then((r) => r.json()).then((j) => JSON.stringify(Object.fromEntries((j.rows || j.runs || j).map((r) => [r.model, r.id]))))"))
-    for page, has, hashq, ready in (("detail", True, "#tab=detail&run=" + ids.get("link-hard", ""), "!!document.querySelector('#open-live')"),
-                                    ("detail", False, "#tab=detail&run=" + ids.get("link-tools", ""), "!!document.querySelector('#open-live')"),
-                                    ("live", True, "#tab=live&lf=" + LINK_KB, "/link|invented/.test(document.querySelector('#main h1')?.textContent || '')"),
-                                    ("live", False, "#tab=live&lf=" + LINK_NONE, "/invented/.test(document.querySelector('#main h1')?.textContent || '')")):
+    for page, has, hashq, ready in (("detail", LINK_KB, "#tab=detail&run=" + ids.get("link-hard", ""), "!!document.querySelector('#open-live')"),
+                                    ("detail", LINK_ERR, "#tab=detail&run=" + ids.get("link-scan", ""), "!!document.querySelector('#open-live')"),
+                                    ("detail", "", "#tab=detail&run=" + ids.get("link-tools", ""), "!!document.querySelector('#open-live')"),
+                                    ("live", LINK_KB, "#tab=live&lf=" + LINK_KB, "/link|invented/.test(document.querySelector('#main h1')?.textContent || '')"),
+                                    ("live", "", "#tab=live&lf=" + LINK_NONE, "/invented/.test(document.querySelector('#main h1')?.textContent || '')")):
         goto(base + "/" + hashq)
         ok(until(ready), f"{page}: the run with{'' if has else 'out'} hard/scan/scanplus is drawn")
         if has:
             ok(until(f"!!{link} && !{link}.disabled", 10), f"{page}: the Knowledge base link is there")
             ev(link + "?.click()")
-            ok(until(f"/tab=kb/.test(location.hash) && location.hash.includes('kr={LINK_KB}')", 5), f"{page}: the link opens the Knowledge base on this run ({ev('location.hash')})")
+            ok(until(f"/tab=kb/.test(location.hash) && location.hash.includes('kr={has}')", 5), f"{page}: the link opens the Knowledge base on this run ({ev('location.hash')})")
         else:
             time.sleep(0.8)
             ok(not ev(f"!!{link}"), f"{page}: no Knowledge base link for a run without those tests")
