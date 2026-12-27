@@ -112,5 +112,5 @@ A scan or scanplus fact that matches no item (`services`, `top3`, a wrong `serve
 | `evidence` | the tool call that made the item seen: `{turn, name, arguments, output, first_line, total_lines, evidence_lines}`; `output` is up to 25 lines (long ones cut at 600 characters around the evidence), `first_line` its first line's number in the result, `evidence_lines` numbers within `output` from 1. Null when never seen |
 | `missed` (verdict `missed` or `wrong` only) | `{evidence_present, credited_to, closest}` |
 | `missed.evidence_present` | the evidence appeared in tool output |
-| `missed.closest` | the model's nearest entry in the same test and group, shaped as `recorded`; null when nothing is near |
+| `missed.closest` | the model's nearest entry in the same test and group, shaped as `recorded` plus `method`: `recorded` (the entry the model recorded for this item), `scorer` (the scorer's own matching), `field` (the same answer field) or `words` (shared words only, a weak guess: not to be shown as the model's attempt at this item); null when nothing is near |
 | `missed.credited_to` | scan only: `{key, score, item_score}` when the scorer gives `closest` to another key; else null |

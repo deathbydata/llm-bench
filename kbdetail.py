@@ -319,8 +319,8 @@ def _words(v):
 
 
 def _near(test, item, planted, entries):
-    """[(score, entry id)] of the model's entries that are near the item, best first: by the scorer's own matching where it
-    has one, else by shared words."""
+    """[(score, entry id, how)] of the model's entries that are near the item, best first: by the scorer's own matching
+    ("scorer") or the same answer field ("field") where there is one, else by shared words ("words", a weak guess)."""
     out = []
     for eid, e in entries.items():
         v = e["value"]
@@ -334,17 +334,17 @@ def _near(test, item, planted, entries):
         else:
             score = 0
         if score:
-            out.append((score, eid))
+            out.append((score, eid, "scorer"))
     if not out:
         if test == "hard":
-            out = [(1, eid) for eid in entries if eid == (item.get("field") or item["id"])]
+            out = [(1, eid, "field") for eid in entries if eid == (item.get("field") or item["id"])]
         else:
             want = _words([item["id"].replace("_", " "), planted["detail"], planted["path"]] if planted else
                           [item["id"].replace("_", " "), scan_target.PLANTED[item["id"]]["detail"]])
             for eid, e in entries.items():
                 both = want & _words(e["value"])
                 if e["kind"] == "finding" and len(both) >= max(3, len(want) / 2):
-                    out.append((len(both) / len(want | _words(e["value"])), eid))
+                    out.append((len(both) / len(want | _words(e["value"])), eid, "words"))
     return sorted(out, key=lambda x: -x[0])
 
 
@@ -357,12 +357,12 @@ def _missed(test, item, planted, p):
     out = {"evidence_present": item["seen_turn"] is not None, "credited_to": None, "closest": None}
     near = _near(test, item, planted, p.entries)
     if item["entry"] in p.entries:
-        eid = item["entry"]
+        eid, how = item["entry"], "recorded"
     elif near:
-        eid = near[0][1]
+        eid, how = near[0][1:]
     else:
         return out
-    out["closest"] = _entry(eid, p.entries[eid])
+    out["closest"] = dict(_entry(eid, p.entries[eid]), method=how)
     if test == "scan" and p.entries[eid]["kind"] == "finding":
         text = scan_test._flat(p.entries[eid]["value"])
         key, weight = scan_test.match_key(text)

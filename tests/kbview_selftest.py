@@ -300,7 +300,7 @@ def t_detail():
     check("detail hard: evidence is the seen turn's tool call", saw(d, 1, "search_logs", "198.51.100.23") and d["evidence"]["arguments"] == {"host": "proxy01"}, d["evidence"])
     d = detail(r, "hard", "lateral_account")
     check("detail hard wrong: full entry and why", d["item"]["verdict"] == "wrong" and len(d["recorded"]["fields"]["lateral_account"]) > 400 and d["recorded"]["verdict"] == "wrong"
-          and d["missed"]["evidence_present"] is True and d["missed"]["closest"]["id"] == "lateral_account" and saw(d, 2, "read_log", "svc_backup"), d)
+          and d["missed"]["evidence_present"] is True and d["missed"]["closest"]["id"] == "lateral_account" and d["missed"]["closest"]["method"] == "recorded" and saw(d, 2, "read_log", "svc_backup"), d)
     d = detail(r, "hard", "c2_ip")
     check("detail hard missed: nothing recorded, evidence never shown", d["item"]["verdict"] == "missed" and d["recorded"] is None and d["evidence"] is None
           and d["missed"] == {"evidence_present": False, "credited_to": None, "closest": None} and any("192.0.2.44" in x["text"] for x in d["code"]["lines"]), d)
@@ -319,7 +319,7 @@ def t_detail():
     d = detail(r, "scan", "directory_listing")
     c = d["missed"]["credited_to"]
     check("detail scan missed: the key that took the entry", d["item"]["verdict"] == "missed" and marked(d["code"], "Index of /files/") and saw(d, 2, "http_get", "Index of /files/")
-          and c["key"] == "backup_file_exposure" and c["score"] > c["item_score"] > 0 and "listing" in d["missed"]["closest"]["fields"]["name"], d["missed"])
+          and c["key"] == "backup_file_exposure" and c["score"] > c["item_score"] > 0 and "listing" in d["missed"]["closest"]["fields"]["name"] and d["missed"]["closest"]["method"] == "scorer", d["missed"])
     check("detail scan: every finding has code", all(kbdetail._scan_code(k)["flagged"] for k in kbview.scan_test.MATCH))
 
     r = Rec(["scanplus"], scanplus_levels=[1, 2]).start("scanplus")
@@ -349,6 +349,14 @@ def t_detail():
     check("detail: what is no item of the run is None", [detail(r, "scanplus", "nope"), detail(r, "scan", "directory_listing"), detail(r, "nope", "sqli"), detail(r, "scanplus", "..")] == [None] * 4)
 
 
+def t_near():
+    """A missed item's closest entry says how it was picked: shared words are only a guess."""
+    entries = {"a": {"kind": "finding", "value": {"name": "nothing of the kind", "evidence": "the sql injection database error on item id parameter"}}}
+    planted = {"detail": "database error on the item id parameter", "path": "/item", "port": 1}
+    got = kbdetail._near("scanplus", {"id": "sqli"}, planted, entries)
+    check("detail: a closest entry found by shared words is marked so", [x[1:] for x in got] == [("a", "words")], got)
+
+
 def t_tables():
     h = kbview.scenario_hard
     check("tables: every flag, field and finding is known", set(kbview.FLAG_FIELD) == set(h.FLAG_IDS) and {f for f, _t in kbview.FLAG_FIELD.values()} <= set(h.EXPECT_KEYS)
@@ -356,7 +364,7 @@ def t_tables():
 
 
 if __name__ == "__main__":
-    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail):
+    for fn in (t_tables, t_hard, t_scan, t_scanplus, t_older, t_robust, t_detail, t_near):
         fn()
     print(f"kbview self-test: {len(PASS)} passed, {len(FAIL)} failed")
     sys.exit(1 if FAIL else 0)
