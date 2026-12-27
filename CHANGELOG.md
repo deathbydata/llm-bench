@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Knowledge base links (#217): the Live page and a run's Detail page have a Knowledge base button for runs with hard, scan or scanplus; one run's Knowledge base data being computed no longer holds up other runs.
+- Cut-off guard label (#170): the Live monitor says "loop stopped by the cut-off guard" for a guard stop instead of "test ended by user".
 - Lighter Live list (#216): `/api/live` sends only the run fields the pages read (model, context, tests, suite) instead of each run's whole settings, and large JSON replies are gzip-compressed for browsers that ask; the Knowledge base run picker lists only runs with hard, scan or scanplus.
 - Diagnostic counters (#186): `<module>_reasoning_trimmed` and `<module>_ctx_full_retries` are no longer treated as score metrics; Detail shows them with the other run-control fields.
 - Safe JSON (#215): every dashboard reply is strict JSON and always encodes; a NaN, Infinity or broken character in a recording no longer makes the Live page show "could not load" or drop the reply (such values arrive as text).
