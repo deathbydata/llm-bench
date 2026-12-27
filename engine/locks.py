@@ -93,11 +93,12 @@ def locked(path, timeout=10.0, stale=30.0):
     benchmark must never lose its result over a lock).  A lock older than `stale` seconds is taken over."""
     lock = path + ".lock"
     token = f"{os.getpid()} {uuid.uuid4().hex}".encode()
-    held = _acquire(lock, token, timeout, stale)
+    held = None
     try:
+        held = _acquire(lock, token, timeout, stale)
         yield held
     finally:
-        if held:
+        if held is not False:       # None: interrupted while acquiring; the lock may be ours already (the token tells)
             _release(lock, token)
 
 
