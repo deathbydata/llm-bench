@@ -655,7 +655,7 @@ def main():
         ev(f"(() => {{ const t = ({TA})(2); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
         ok(ev(f"(({WHY})(2)).hidden") is True and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 2').disabled") is False, "continue+cap: Fork from turn 2 enables after an edit")
 
-        # ---------------- hard stop and Duplicate on a live run (the control calls are stubbed in the page)
+        # ---------------- hard stop and RELAUNCH on a live run (the control calls are stubbed in the page)
         write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
         STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };
           window.__queue = { items: [{ id: 'q1', args: ['--models', 'beta', '--ctx', '4096', '--tests', 'alpha,beta'] }] }; window.__calls = { calls: [{ id: 'c1', start: { argv: ['--models', 'beta', '--ctx=4096', '--tests', 'alpha'] } }] };
@@ -708,11 +708,11 @@ def main():
         ok(until("window.__ask.length === 1", 10) and ev("window.__ask") == ["Stop the whole run now? The queue will be paused."], f"hard stop: fallback confirm: {ev('window.__ask')}")
         ev("window.__info.queue.running = null"); ev("window.__info = Object.assign({}, window.__info)")
         ok(ev("[...document.querySelectorAll('.rc-strip .btn')].map((b) => b.textContent).filter((t) => /^(End test|Force end)/.test(t)).length") == 2, "hard stop: End test and Force end are still there")
-        ev("[...document.querySelectorAll('.hero button.link')].find((b) => b.textContent === 'Duplicate').click()")
-        ok(until("location.hash.includes('tab=launch')", 8), f"duplicate: opens the Launch page: {ev('location.hash')}")
-        ok(["launchCmd", "llmbench --models beta --ctx 4096 --tests alpha"] in ev("window.__stored"), f"duplicate: a run without a result row hands over its command: {ev('window.__stored')}")
-        ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.link')].some((b) => b.textContent === 'Duplicate')") is True,
-           "hard stop: a finished recording has no button; Duplicate is still offered")
+        ev("[...document.querySelectorAll('.hero button.badge.ok')].find((b) => b.textContent === 'RELAUNCH').click()")
+        ok(until("location.hash.includes('tab=launch')", 8), f"relaunch: opens the Launch page: {ev('location.hash')}")
+        ok(["launchCmd", "llmbench --models beta --ctx 4096 --tests alpha"] in ev("window.__stored"), f"relaunch: a run without a result row hands over its command: {ev('window.__stored')}")
+        ok(goto(base2 + f"/#tab=live&lf={FIN}", "document.querySelectorAll('.col-main .card').length > 0") and ev("document.querySelector('.rc-strip').hidden") is True and ev(HS + ".hidden") is True and ev("[...document.querySelectorAll('.hero button.badge.ok')].some((b) => b.textContent === 'RELAUNCH')") is True,
+           "hard stop: a finished recording has no button; RELAUNCH is still offered")
 
         # srv2 stays up: the sections below navigate to base2, and a closed server refuses every new connection (only Edge's kept-alive ones still worked)
 
