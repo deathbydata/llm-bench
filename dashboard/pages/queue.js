@@ -122,7 +122,7 @@
     const roWrap = () => { sSave.disabled = fAdd.disabled = !!why(); sSave.title = fAdd.title = why(); };
 
     // ------------------------------------------------------------ queue panel
-    const runs = () => (q.running || []).map((r) => ({ r, it: (q.items || []).find((i) => i.id === r.id) })).filter((x) => x.it);
+    const runs = () => (q.running || (q.current ? [{ id: q.current, adopted: q.adopted }] : [])).map((r) => ({ r, it: (q.items || []).find((i) => i.id === r.id) })).filter((x) => x.it);
     function paintStatus() {
       const items = q.items || [], now = nowS();
       const ws = items.filter((i) => i.state === 'waiting'), run = runs();

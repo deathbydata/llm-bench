@@ -383,7 +383,7 @@ def main():
         ev("""(() => { const t = Date.now() / 1000 - 60, run = (id, m) => ({ id, state: 'running', args: ['--models', m, '--ctx', '4096', '--tests', 'tools'], started_t: t, time_limit_min: 30, attempts: 1, call_id: 'c' + id, pid: null });
           const Q = { paused: false, current: 'a1', settings: {}, items: [run('a1', 'okm'), run('b2', 'slow'), { id: 'w3', state: 'waiting', args: ['--models', 'okm', '--ctx', '4096', '--tests', 'tools'], time_limit_min: 30, attempts: 0 }],
             running: [{ id: 'a1', adopted: false }, { id: 'b2', adopted: true }], waits: [{ id: 'w3', reasons: ['lane x is busy'] }], waiting_on: null };
-          window.__cancel = []; const of = window.fetch; window.fetch = (u, o) => { u = String(u); const j = () => Promise.resolve(new Response(JSON.stringify(Q), { status: 200 }));
+          window.__Q = Q; window.__cancel = []; const of = window.fetch; window.fetch = (u, o) => { u = String(u); const j = () => Promise.resolve(new Response(JSON.stringify(Q), { status: 200 }));
             if (/\/api\/queue$/.test(u)) return j(); if (u.endsWith('/api/control/queue/cancel')) { window.__cancel.push(JSON.parse(o.body)); return j(); } return of(u, o); }; })()""")
         ok(until("document.querySelectorAll('.qrun').length === 2"), "two running: two running blocks")
         t = text()
@@ -391,6 +391,8 @@ def main():
         ok(ev("[...document.querySelectorAll('.qrun')].map((e) => /adopted after restart/.test(e.innerText)).join()") == "false,true" and ev("document.querySelectorAll('#qmod').length === 1 && document.querySelectorAll('#qlive').length === 1"), "two running: adopted per item, ids on the first only")
         click(BTN("Cancel running item", "document.querySelectorAll('.qrun')[1]"))
         ok(until("window.__cancel.length === 1") and ev("window.__cancel[0].id") == "b2", f"two running: Cancel on the second posts its id: {ev('window.__cancel')}")
+        ev("delete window.__Q.running; window.__Q.adopted = true")     # a dashboard not restarted yet: no `running` list
+        ok(until("document.querySelectorAll('.qrun').length === 1 && /adopted after restart/.test(document.querySelector('.qrun').innerText)"), "queue: a reply without a running list still shows the current item")
         ok(goto(base + "/#tab=queue&x=1", "!!document.querySelector('details.qset')"), "max_parallel: Queue page again")
         ev("document.querySelector('details.qset').open = true")
         MPI = "document.querySelector('input[aria-label=\"runs at once (one per lane)\"]')"
