@@ -136,14 +136,14 @@ def queue_recordings(res):
     run = kbrec.Rec(["tools"], submit=False).start("tools", 10)
     run.ev[0].update(pid=QUEUE_PID, pid_created=QUEUE_CREATED)
     done = kbrec.Rec(["tools"], submit=False).start("tools", 10).add("module_end", module="tools", status="ok", headline="8/10").add("run_end", status="ok")
-    for fid, rec in ((QUEUE_RUN, run), (QUEUE_DONE, done)):
-        with open(os.path.join(res, "live", fid + ".jsonl"), "w", encoding="utf-8") as fh:
-            fh.write(rec.text())
+    with open(os.path.join(res, "live", QUEUE_DONE + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(done.text())
     with open(os.path.join(res, "20251231-110000.json"), "w", encoding="utf-8") as fh:
         json.dump({"meta": {}, "rows": [{"time": "2025-12-31T11:00:00", "model": "queue-done", "ctx": 4096, "error": "", "tests": "tools", "module_status": {"tools": "ok"}, "live_file": f"live/{QUEUE_DONE}.jsonl"}]}, fh)
     with open(os.path.join(res, "calls.jsonl"), "a", encoding="utf-8") as fh:
         for ev, extra in (("call_start", {}), ("call_end", {"stamps": ["20251231-110000"]})):
             fh.write(json.dumps(dict(ev=ev, id="20251231-110000-abcd", t=time.time(), **extra)) + "\n")
+    return run.text()     # written after the page is up: a started item has no recording yet
 
 
 XSS = "<img src=x onerror=window.__pwn=1>"
@@ -187,7 +187,7 @@ def main():
     synthetic(res)
     kb_recordings(res)
     link_recordings(res)
-    queue_recordings(res)
+    queue_run = queue_recordings(res)
     dashboard.TAPS_DIR = os.path.join(tmp, "taps")
     tap_path, tap_late = tap_log(dashboard.TAPS_DIR)
     ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False   # no --control: read-only state
@@ -348,7 +348,11 @@ def main():
     stub = ws.call("Page.addScriptToEvaluateOnNewDocument", source="(() => { const real = window.fetch; window.fetch = (u, o) => String(u).split('?')[0].endsWith('/api/queue') ? Promise.resolve(new Response(" + json.dumps(json.dumps(q)) + ", { headers: { 'Content-Type': 'application/json' } })) : real(u, o); })()")
     ws.events.clear()
     goto(base + "/#tab=queue")
-    ok(until("/now: tools/.test(document.querySelector('#qmod')?.textContent || '')", 10), "queue: the running item finds its recording by pid and creation time")
+    until("!!document.querySelector('#qmod')", 10)
+    with open(os.path.join(res, "live", QUEUE_RUN + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(queue_run)
+    ok(until("/now: tools/.test(document.querySelector('#qmod')?.textContent || '')", 10), "queue: the running item finds its later recording by pid and creation time")
+    ok(until(f"!!document.querySelector('.qrun a[href=\"#tab=live&lf={QUEUE_RUN}\"]')", 5), "queue: the running item links to its recording")
     ok(until(f"!!document.querySelector('.qfin a[href=\"#tab=live&lf={QUEUE_DONE}\"]')", 15), "queue: the finished item links to its row's recording")
     ws.drain()
     probs = ws.problems()

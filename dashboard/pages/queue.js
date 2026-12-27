@@ -154,12 +154,13 @@
       try {
         const f = ((await B.getJSON('/api/live')).files || []).filter((x) => item.pid && x.run_start.pid === item.pid && x.run_start.pid_created === item.proc_created)
           .sort((a, b) => b.last_t - a.last_t)[0];     // one process records each model / ctx / repeat: the newest
-        if (!f) return;
+        if (lfPid !== item.pid || !f) return;     // an older item's answer is dropped
         if (f.id !== lfId) { lfId = f.id; lfNext = 0; cur = ''; }
         const d = await B.getJSON('/api/live/' + encodeURIComponent(f.id) + '?from=' + lfNext);
         for (const e of d.events || []) if (e.ev === 'module_start') cur = e.module;
         if (d.events && d.events.length) lfNext = d.next;
         const el = document.getElementById('qmod'); if (el) el.textContent = cur ? 'now: ' + cur : '';
+        const a = document.getElementById('qlive'); if (a) a.href = '#tab=live&lf=' + encodeURIComponent(lfId);
       } catch (e) { /* the live feed is optional */ }
     }
     function paintRunning() {
@@ -180,10 +181,9 @@
         h('div', { class: 'qrunrow' },
           h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
             h('span', { class: 'k-muted', id: 'qmod' }, cur ? 'now: ' + cur : ''), it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, q.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
-          h('div', { class: 'k-acts' }, it.call_id ? h('a', { class: 'k-act k-pri', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
+          h('div', { class: 'k-acts' }, it.call_id ? h('a', { class: 'k-act k-pri', id: 'qlive', href: '#tab=live' + (lfId ? '&lf=' + encodeURIComponent(lfId) : '') }, 'Open in Live monitor') : null,
             linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel'); }, 'link'))),
         it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl));
-      if (it.call_id) pollModule(it);
     }
     function paintWaiting() {
       const ws = (q.items || []).filter((i) => i.state === 'waiting');
@@ -293,13 +293,17 @@
       try { calls = (await B.getJSON('/api/calls')).calls || []; } catch (e) { /* optional */ }
       try { runRows = (await B.getJSON('/api/runs')).rows || []; } catch (e) { /* optional */ }
     }
+    function pollRunning() {     // every tick: the recording appears, and its module moves on, while the queue itself stays unchanged
+      const it = q.current && (q.items || []).find((i) => i.id === q.current);
+      if (it && it.call_id) pollModule(it);
+    }
     async function tick() {
       if (busy && Date.now() - busyT < 20000) return; busy = true; busyT = Date.now();   // a hung fetch must not freeze the panel for good
       try {
         const i = await ctl.info(); if (i.ok) info = i.j;
         const r = await ctl.api('/api/queue');
         if (r.status === 404) { q = null; sig = ''; fill(running, ); fill(waiting, ); finished.hidden = true; fill(status, h('div', { class: 'label' }, 'queue'), h('div', { class: 'k-dim' }, 'The run queue is not available (start the dashboard with --control).')); }
-        else if (r.ok) { q = r.j; finished.hidden = false; paint(false); await loadResults(); paint(false); }   // paint the queue first: a slow /api/runs must not hold back waiting_on and the rows
+        else if (r.ok) { q = r.j; finished.hidden = false; paint(false); pollRunning(); await loadResults(); paint(false); }   // paint the queue first: a slow /api/runs must not hold back waiting_on and the rows
         else msg.textContent = r.j.error || ('HTTP ' + r.status);
       } catch (e) { msg.textContent = 'queue poll failed: ' + (e && e.message || e); }
       busy = false;
