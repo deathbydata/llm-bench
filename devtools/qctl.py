@@ -140,10 +140,12 @@ def cmd_resume(base, a):
 
 def cmd_cancel(base, a):
     body = {"by": a.by}
-    if a.id:
+    if a.id is not None:
+        if not a.id.strip():     # an unset shell variable must not cancel the only running item
+            raise QErr("empty item id")
         body["id"] = resolve(base, a.id)
     post(base, "cancel", body)
-    print("cancelled", body["id"]) if a.id else print("cancelled")
+    print("cancelled", body["id"]) if "id" in body else print("cancelled")
 
 
 def cmd_wait(base, a):
@@ -336,6 +338,8 @@ def selftest():
     rc, o = run("cancel")
     ok(rc == 1 and o.strip() == "error: several items are running: give an id" and "id" not in seen[-1][2], "cancel without id: the server's error is shown")
     st["several"] = False
+    sent = len(seen)
+    ok(run("cancel", "")[0] == 1 and len(seen) == sent, "cancel with an empty id: refused, nothing sent")
     ok(run("wait-idle", "--timeout", "0.2")[0] == 2, "wait-idle times out while running")
     st["items"][2]["state"] = "ok"
     ok(run("wait-idle", "--timeout", "1")[0] == 0, "wait-idle returns when idle")
