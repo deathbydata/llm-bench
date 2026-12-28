@@ -228,11 +228,17 @@ def pick(maps, run, points, pinned=None):
     return best[0] if len(best) == 1 else None
 
 
-def _says(vuln, rule, text):
-    slug = lambda s: re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-")
-    have = f"-{slug(rule)}-"
-    return (any(slug(r) and f"-{slug(r)}-" in have for r in vuln["match"].get("rule_any", []))
-            or any(_has(text, t) for t in vuln["match"].get("text_any", [])))
+@functools.lru_cache(maxsize=4096)
+def _slug(text):
+    return f"-{re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')}-"
+
+
+def _matching(vulns, rule, text):
+    """The vulns a rule id or text names. A text match is the more exact: with one, rule and class matches drop out."""
+    said = [v for v in vulns if any(_has(text, t) for t in v["match"].get("text_any", []))]
+    have = _slug(str(rule or "")[:MAX_STRING])
+    return said or [v for v in vulns if any(_slug(r) != "--" and _slug(r) in have
+                                            for r in v["match"].get("rule_any", []) + [v.get("class", "")])]
 
 
 def apply(map, points, links, findings, run_ended):
@@ -250,7 +256,9 @@ def apply(map, points, links, findings, run_ended):
             continue
         here = [v for v in out["vulns"] if v["endpoint"] == eid]
         text = f"{p.get('label') or ''} {p.get('evidence') or ''} {p.get('kind') or ''}"
-        hit = [v for v in here if _says(v, p.get("kind"), text)] or (here if len(here) == 1 else [])
+        hit = _matching(here, p.get("kind"), text)
+        if not hit and len(here) == 1 and not _matching(out["vulns"], p.get("kind"), text):
+            hit = here              # nothing says which: the one known vuln of the page
         found.update(v["id"] for v in hit)
         if eid and not hit:
             extra_points.append(p.get("id"))
@@ -260,10 +268,8 @@ def apply(map, points, links, findings, run_ended):
         off = any(got and whole for got, whole in _paths(where)[0])     # a URL or path not on the map stays off it,
         eid = eid or _endpoint_for(out, f.get("title"), alias=not off)  # unless the title names a path that is
         text = f"{f.get('title') or ''} {where or ''}"
-        hit = [v for v in out["vulns"] if _says(v, f.get("rule"), text)]
-        if eid:
-            hit = [v for v in hit if v["endpoint"] == eid]
-        elif off or len(hit) != 1:     # no endpoint: only an unambiguous match counts
+        hit = _matching([v for v in out["vulns"] if eid in (None, v["endpoint"])], f.get("rule"), text)
+        if not eid and ( off or len(hit) != 1):     # no endpoint: only an unambiguous match counts
             hit = []
         found.update(v["id"] for v in hit)
         if not hit:
