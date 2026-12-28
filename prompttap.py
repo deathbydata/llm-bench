@@ -184,9 +184,9 @@ def _operation(path):
 
 
 def _error_type(kind, message):
-    """The exception's class name when the message starts or ends with one, else the kind (`client_gone`, `upstream`)."""
+    """The exception's class name when the message starts or ends with one, else `client_gone`, or what http.client calls a reply that ends too soon."""
     m = re.fullmatch(r"(?:the reply broke off: )?(\w+)(?:: .*)?", message, re.S)
-    return m[1] if m else kind
+    return m[1] if m else "IncompleteRead" if kind == "upstream" else kind
 
 
 class Calls:
@@ -294,7 +294,9 @@ class Calls:
             parts = [{"type": k, "content": s.text(v)} for k, v in (("reasoning", out["reasoning"]), ("text", out["content"])) if v]
             parts += [_call_part(c["id"], c["name"], c["arguments"], s) for c in out["tool_calls"]]
             if parts or not failed:
-                reason = out["finish_reason"]
+                reason = None if failed else out["finish_reason"]
+                if failed:              # also an error event in the middle of a stream
+                    a["lab.partial"] = True
                 a["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts,
                                                 "finish_reason": "tool_call" if reason in ("tool_calls", "function_call") else reason and s.text(reason)}]
         if failed:

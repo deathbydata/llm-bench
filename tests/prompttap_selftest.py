@@ -443,6 +443,20 @@ def t_delta():
     check("delta: 500 conversations are remembered, the one idle longest goes", len(calls.known) == 500 and add(14403, "agent 0") == (2, 1) and add(14403, "a") == (1, 0))
 
 
+def t_end():
+    calls, s = prompttap.Calls("x", "h", 1), prompttap.Scrub()
+    rec, _ = calls.begin(0, "POST", "/v1/chat/completions", 1, {"messages": [{"role": "user", "content": "a"}]}, s)
+    r = prompttap.Reply("text/event-stream", False)
+    for b in sse(delta("stop", content="Hel"), {"error": {"message": "out of memory"}}):
+        r.feed(b)
+    out = r.result()
+    e = calls.end(rec, 1, 1, s, 200, out, 1)
+    a = e["attributes"]
+    check("end: an error in the middle of a stream: what arrived is partial, without a finish reason", (e["status"], e["error_message"], a.get("lab.partial"), said(e)[0], a["gen_ai.output.messages"][0]["finish_reason"]) == ("error", "out of memory", True, "Hel", None), e)
+    a = calls.end(rec, 1, 1, s, 200, dict(out, error=None), 1, ("upstream", "the reply broke off before its end"))["attributes"]
+    check("end: a reply shorter than its length has an exception class as error type", a["error.type"] == "IncompleteRead", a)
+
+
 def t_convert():
     tmp = tempfile.mkdtemp(prefix="prompttap-")
     try:
@@ -583,7 +597,7 @@ def t_render():
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if __name__ == "__main__":
-    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_convert, t_refuse, t_gone, t_render):
+    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_convert, t_refuse, t_gone, t_render):
         try:
             fn()
         except Exception as e:
