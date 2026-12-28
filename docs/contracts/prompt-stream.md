@@ -23,7 +23,7 @@ says otherwise.
   the call begins: the same `v`, `trace_id`, `span_id`, `start_time` and attributes known so far
   (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
   everything and replaces it: a reader keeps the last line per `span_id`. A call still `started`
-  when its writer stopped never gets an end line: show it as unfinished once the log is no longer live. `prompttap` writes
+  when its writer stopped never gets an end line: show it as unfinished once its log has had no new line for more than 30 minutes. `prompttap` writes
   start lines; the gateway does not, so its calls show only when they end.
 - `prompttap` files are per session and never deleted by the writer; the 14-day rule below is
   the gateway's.
@@ -58,7 +58,7 @@ says otherwise.
 | `gen_ai.output.messages` | message[] | The full reply, also when streamed. Has `finish_reason`. Absent on errors, except with `lab.partial`: then it holds what arrived, `finish_reason` null |
 | `gen_ai.system_instructions` | part[] | Copy of the system messages. First call, then only when changed |
 | `gen_ai.tool.definitions` | object[] | `type`, `name`, `description`, `parameters`. First call, then only when changed |
-| `lab.system.hash`, `lab.tools.hash` | string | On every call that has them. Absent = this call had none |
+| `lab.system.hash`, `lab.tools.hash` | string | 16 lowercase hex digits. On every call that has them. Absent = this call had none |
 | `lab.route`, `lab.lane` | string | Route the client asked for; deployment that served it (absent if none was reached) |
 | `lab.caller`, `client.address` | string | Name of the client's key (absent if it has none); address the gateway saw |
 | `lab.call_index` | int | 1 for the agent's first recorded call |
@@ -97,8 +97,9 @@ agents were active. In the last three `lab.call_index` starts at 1 again. If you
 
 ## Not recorded
 There is no session line: a `prompttap` log with no calls yet is an empty file, and the tap's bind address and upstream path are not in the log. 
-Headers, API keys, upstream addresses, inline media data, other call types (embeddings,
-`/v1/messages`, `/v1/responses`). A call the client abandons mid-stream may leave no line, and
+Headers, API keys, upstream addresses and inline media data, by either writer. Other call types
+(embeddings, `/v1/messages`, `/v1/responses`): the gateway writes no record for them; `prompttap`
+writes a record without their text (see `gen_ai.operation.name`). A call the client abandons mid-stream may leave no line, and
 calls are dropped if the disk fails. Text that looks like an `sk-` key is masked, but prompts and
 replies are otherwise complete: treat the files as sensitive.
 
