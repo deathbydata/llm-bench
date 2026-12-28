@@ -30,9 +30,9 @@
       "notes": "Formulas, weights, ranks and the lenient second score. scores.py formulas and scoring.json weights are hard core."
     },
     "web": {
-      "paths": ["dashboard.py", "dashboard/**"],
+      "paths": ["dashboard.py", "dashboard/**", "agent_monitor/**"],
       "owner": "dashboard session",
-      "notes": "HTTP server, login, routes, results and live views, trash, and the front-end pages. dashboard.py also holds the Control class (target: control/) and about 3,350 lines of self-tests (target: tests/)."
+      "notes": "HTTP server, login, routes, results and live views, trash, and the front-end pages. dashboard.py also holds the Control class (target: control/) and about 3,350 lines of self-tests (target: tests/). agent_monitor/ is a separate loopback app that imports nothing from the rest."
     }
   },
   "unassigned": {

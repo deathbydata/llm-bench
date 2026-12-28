@@ -592,6 +592,25 @@ def t_styles():
         text = json.dumps(rec)
         check(f"styles: {name} is noted without its data", DATA not in text and '"blob"' in text and '"image/png"' in text, text)
 
+    pic = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA}}
+    rules = (("base64 without its data: prefix", [[{"type": "input_image", "image_url": DATA}], [{"type": "input_image", "image_url": {"url": DATA}}], [{"type": "input_image", "image_url": "data:" + DATA}],
+                                                  [{"type": "input_file", "file_url": DATA}], [{"type": "input_file", "file_data": DATA}], [{"type": "image", "source": {"type": "url", "url": DATA}}]]),
+             ("a list in a content list", [[[pic]], [[[{"type": "input_image", "image_url": "data:image/png;base64," + DATA}]]]]),
+             ("a dict without a type", [{"image_url": DATA}, {"data": DATA}, {"file_data": DATA}, {"source": pic["source"]}]))
+    for style, field, result in (("messages", "messages", lambda c: {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": c}]}),
+                                 ("responses", "input", lambda c: {"type": "function_call_output", "call_id": "t", "output": c})):
+        def mapped(item, path="/v1/" + style, field=field):
+            return prompttap.Calls("tap", "", 0).begin(0, "POST", path, 1, {field: [item]}, prompttap.Scrub())[0]
+        for name, shapes in rules:
+            texts = [json.dumps(mapped(item)) for c in shapes for item in ({"role": "user", "content": c}, result(c))]
+            check(f"{style}: {name} leaves no data in the log", not [t for t in texts if DATA in t], next((t for t in texts if DATA in t), ""))
+        got = mapped({"role": "user", "content": [{"type": "text" if style == "messages" else "input_text", "text": "hi"}, pic if style == "messages" else {"type": "input_image", "image_url": "data:image/png;base64," + DATA},
+                                                  {"type": "image", "source": {"type": "url", "url": "http://pic.example/a.png"}} if style == "messages" else {"type": "input_image", "image_url": "http://pic.example/a.png"}]})
+        parts = got["attributes"]["gen_ai.input.messages"][0]["parts"]
+        size = len(DATA) if style == "messages" else len("data:image/png;base64," + DATA)
+        check(f"{style}: well-formed text, image and URL image keep their parts", parts == [{"type": "text", "content": "hi"}, {"type": "blob", "modality": "image", "mime_type": "image/png", "lab.omitted_chars": size},
+                                                                                           {"type": "uri", "modality": "image", "uri": "http://pic.example/a.png"}], parts)
+
     calls, got = prompttap.Calls("tap", "", 0), []
     for n in (1, 3):            # a developer item in the middle, as Codex sends them
         items = [{"role": "user", "content": "go"}, {"role": "developer", "content": "new rule"}, {"role": "user", "content": "more"}][:n]
