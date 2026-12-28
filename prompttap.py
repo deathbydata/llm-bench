@@ -24,6 +24,7 @@ FIELDS = ("temperature", "top_p", "top_k", "min_p", "max_tokens", "max_completio
           "reasoning_budget_tokens", "thinking", "thinking_budget_tokens", "chat_template_kwargs")
 ROLES, SYSTEM_ROLES = ("system", "developer", "user", "assistant", "tool"), ("system", "developer")
 OTHER_API_RE = re.compile(r"/(?:messages|responses)(?:/|$)")        # not chat completions, though the body can look like one
+STYLES = {"/v1/messages": "messages", "/v1/responses": "responses"}       # recorded like chats, after _mapped()
 KEY_LIKE = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}")
 ERROR_PRIVATE_RE = re.compile(r"https?://\S+|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|(?<![A-Za-z0-9])sk-\S+|(?i:bearer)\s+\S+|\b[0-9a-fA-F]{32,}\b")
 MAX_CONVERSATIONS, IDLE_S = 500, 2 * 3600       # remembered for the message delta; a forgotten one is recorded in full again
@@ -177,6 +178,86 @@ def _session(body, msgs):
     return _hash(_text(system) + "\0" + _text(next((m.get("content") for m in msgs if m.get("role") == "user"), None)))[:8]
 
 
+def _media(kind, mime, data, url):
+    """An image or document: its address, or a note of the inline data."""
+    if url and not url.lower().startswith("data:"):
+        return {"type": "uri", "modality": kind, "uri": url}
+    if url:
+        mime, data = re.split("[;,]", url[5:205])[0], url
+    return {"type": "blob", "modality": kind, "mime_type": mime, "lab.omitted_chars": len(data)}
+
+
+def _block(b):
+    """One content block of /v1/messages or /v1/responses as a part, not yet scrubbed; None: nothing to record."""
+    if not isinstance(b, dict):
+        return {"type": "text", "content": _text(b)}
+    kind, src = b.get("type"), _dict(b.get("source"))
+    if kind in ("text", "input_text", "output_text"):
+        return {"type": "text", "content": _text(b.get("text"))}
+    if kind == "thinking":
+        return {"type": "reasoning", "content": _text(b.get("thinking"))}
+    if kind == "redacted_thinking":
+        return None
+    if kind == "tool_use":
+        return {"type": "tool_call", "id": b.get("id"), "name": _text(b.get("name")), "arguments": b.get("input")}
+    if kind == "tool_result":
+        return {"type": "tool_call_response", "id": b.get("tool_use_id"), "response": _response(b.get("content"))}
+    if kind in ("image", "document"):
+        return _media(kind, _text(src.get("media_type")), _text(src.get("data")), _text(src.get("url")))
+    if kind == "input_image":
+        return _media("image", "", "", _text(b.get("image_url")))
+    if kind == "input_file":
+        data = _text(b.get("file_data"))
+        return _media("document", "", data, _text(b.get("file_url")) or (data if data.startswith("data:") else ""))
+    return {"type": "_OTHER", "type_original": _text(kind)}
+
+
+def _blocks(content):
+    if not isinstance(content, list):
+        return [{"type": "text", "content": _text(content)}] if _text(content) else []
+    return [p for p in map(_block, content) if p]
+
+
+def _response(content):
+    """A tool's result: its text, or parts when it holds more than text."""
+    parts = _blocks(content)
+    return "".join(p["content"] for p in parts) if all(p["type"] == "text" for p in parts) else parts
+
+
+def _item(x):
+    """One item of a /v1/responses `input` list as one message."""
+    kind = x.get("type") or ("message" if x.get("role") else None)
+    if kind == "message":
+        return {"role": _text(x.get("role")), "parts": _blocks(x.get("content"))}
+    if kind == "function_call":
+        raw = _text(x.get("arguments"))
+        parsed = _loads(raw, parse_constant=_not_json) if len(raw) <= MAX_STR else None
+        return {"role": "assistant", "parts": [{"type": "tool_call", "id": x.get("call_id"), "name": _text(x.get("name")), "arguments": parsed if isinstance(parsed, dict) else raw}]}
+    if kind == "function_call_output":
+        return {"role": "tool", "parts": [{"type": "tool_call_response", "id": x.get("call_id"), "response": _response(x.get("output"))}]}
+    if kind == "reasoning":
+        return {"role": "assistant", "parts": [{"type": "reasoning", "content": _text(p.get("text"))} for p in _list(x.get("summary")) if isinstance(p, dict)]}
+    return {"role": x.get("role") or "assistant", "parts": [{"type": "_OTHER", "type_original": _text(kind)}]}
+
+
+def _mapped(style, body):
+    """A /v1/messages or /v1/responses request as (system texts, messages, tools), before hashing and counting.  `cache_control` is left out."""
+    if style == "messages":
+        top, schema = body.get("system"), "input_schema"
+        msgs = [{"role": _text(m.get("role")), "parts": _blocks(m.get("content"))} for m in body["messages"] if isinstance(m, dict)]
+    else:
+        top, schema, given = body.get("instructions"), "parameters", body.get("input")
+        msgs = [{"role": "user", "parts": _blocks(given)}] if isinstance(given, str) else [_item(x) for x in _list(given) if isinstance(x, dict)]
+    system = [p["content"] for p in _blocks(top) if p["type"] == "text"]
+    system += [p["content"] for m in msgs if m["role"] in SYSTEM_ROLES for p in m["parts"] if p["type"] == "text"]
+    tools = []
+    for t in _list(body.get("tools")):
+        if isinstance(t, dict):
+            f = _dict(t.get("function")) or t       # a converted old log names its tools the chat way
+            tools.append({"type": t.get("type") or "function", "name": f.get("name"), "description": f.get("description"), "parameters": f.get(schema)})
+    return system, msgs, tools
+
+
 def _operation(path):
     """The name of a call that is not recorded as a chat; `chat` itself promises messages, so _chat() sets it."""
     last = path.rstrip("/").rpartition("/")[2][:60]
@@ -210,34 +291,50 @@ class Calls:
         if isinstance(body, dict):
             if isinstance(body.get("model"), str):
                 a["gen_ai.request.model"] = s.text(body["model"])
-            if isinstance(body.get("messages"), list) and not OTHER_API_RE.search(path):
+            style = STYLES.get(_text(path).split("?")[0]) if method == "POST" else None
+            if style == "messages" and isinstance(body.get("messages"), list) or style == "responses" and isinstance(body.get("input"), (str, list)):
+                a["lab.api.style"] = style
+                commit = self._chat(a, t, body, s, session, style)
+            elif isinstance(body.get("messages"), list) and not OTHER_API_RE.search(path):
                 commit = self._chat(a, t, body, s, session)
         if s.cut:
             a["lab.truncated"] = True
         return rec, commit
 
-    def _chat(self, a, t, body, s, session):
-        msgs = [m for m in body["messages"] if isinstance(m, dict)]
-        tools = [x for x in _list(body.get("tools")) or _list(body.get("functions")) if isinstance(x, dict)]
-        system = [m.get("content") for m in msgs if m.get("role") in SYSTEM_ROLES] or [x for x in (body.get("system") or body.get("instructions"),) if x]
+    def _chat(self, a, t, body, s, session, style=None):
+        if style:
+            system, msgs, tools = _mapped(style, body)
+        else:
+            msgs = [m for m in body["messages"] if isinstance(m, dict)]
+            tools = [x for x in _list(body.get("tools")) or _list(body.get("functions")) if isinstance(x, dict)]
+            system = [m.get("content") for m in msgs if m.get("role") in SYSTEM_ROLES] or [x for x in (body.get("system") or body.get("instructions"),) if x]
         hashes = [_hash(_text(m)) for m in msgs]
         system_hash, tools_hash = _hash(_text(system)) if system else None, _hash(_text(tools)) if tools else None
-        conv = session or (_session(body, msgs) if msgs else None)
+        if style and msgs:
+            conv = session or _hash(_text(system) + "\0" + _text(next((m["parts"] for m in msgs if m["role"] == "user"), None)))[:8]
+        else:
+            conv = session or (_session(body, msgs) if msgs else None)
         while self.known and t - next(iter(self.known.values()))[0] > IDLE_S:
             self.known.popitem(last=False)
         _, calls, known, old_system, old_tools = self.known.get(conv) or (0, 0, [], None, None)
         rewritten = hashes[:len(known)] != known
         base = 0 if rewritten else len(known)
+        previous = body.get("previous_response_id") if style == "responses" else None
+        if previous:        # the history is at the server: only what was sent is recorded
+            base, rewritten = 0, False
+            a["lab.previous_response_id"] = s.text(previous)
 
         stream = body.get("stream") is True
         a.update({"gen_ai.operation.name": "chat", "gen_ai.request.stream": stream, "lab.stream": stream})
         used = {"stream"} if isinstance(body.get("stream"), bool) else set()
-        for field, keys in (("temperature", ("temperature",)), ("top_p", ("top_p",)), ("max_tokens", ("max_tokens", "max_completion_tokens"))):
+        for field, keys in (("temperature", ("temperature",)), ("top_p", ("top_p",)), ("max_tokens", ("max_output_tokens",) if style == "responses" else ("max_tokens", "max_completion_tokens"))):
             key = next((k for k in keys if _number(body.get(k))), None)
             if key:
                 a["gen_ai.request." + field] = body[key]
                 used.add(key)
         params = {k: s.value(body[k]) for k in FIELDS if k in body and k not in used}
+        if style == "messages" and "stop_sequences" in body:
+            params["stop"] = s.value(body["stop_sequences"])
         if params:
             a["lab.params"] = params
         if conv:
@@ -251,7 +348,7 @@ class Calls:
             a["lab.tools.hash"] = tools_hash
             if tools_hash != old_tools:
                 a["gen_ai.tool.definitions"] = [_tool(x, s) for x in tools]
-        a["gen_ai.input.messages"] = [_message(m, s) for m in msgs[base:]]
+        a["gen_ai.input.messages"] = [s.value(m) if style else _message(m, s) for m in msgs[base:]]
 
         def commit():
             if conv:
@@ -299,7 +396,7 @@ class Calls:
                 if failed:              # also an error event in the middle of a stream
                     a["lab.partial"] = True
                 a["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts,
-                                                "finish_reason": "tool_call" if reason in ("tool_calls", "function_call") else reason and s.text(reason)}]
+                                                "finish_reason": "tool_call" if reason in ("tool_calls", "function_call", "tool_use") else reason and s.text(reason)}]
         if failed:
             a["error.type"] = s.text(failed[0])
         if s.cut:
@@ -369,10 +466,11 @@ class Log:
 
 
 class Reply:
-    """Reads a copy of the reply for the log: a JSON body, or a chat completion put together again from its SSE chunks."""
+    """Reads a copy of the reply for the log: a JSON body, or a reply put together again from its SSE chunks or events."""
 
-    def __init__(self, ctype, encoded):
+    def __init__(self, ctype, encoded, style=None):
         self.sse, self.keep = ctype.startswith("text/event-stream"), not encoded
+        self.style, self.usage, self.items = style, {}, {}       # items: index of a block or output item -> its tool call
         self.size, self.done, self.bad, self.buf, self.data = 0, False, False, bytearray(), []
         self.content, self.reasoning, self.calls, self.other = [], [], [], {}
 
@@ -406,7 +504,11 @@ class Reply:
                 self.bad = True
 
     def _take(self, d, part):
-        """One chunk (`delta`) or one whole reply (`message`)."""
+        """One chunk or event (`delta`) or one whole reply (`message`)."""
+        if self.style == "messages":
+            return self._messages(d)
+        if self.style == "responses":
+            return self._responses(d, part == "message")
         for k in ("usage", "timings"):
             if isinstance(d.get(k), dict):
                 self.other[k] = d[k]
@@ -441,6 +543,121 @@ class Reply:
         cur["name"] = cur["name"] or _text(f.get("name"))
         cur["arguments"].append(_text(f.get("arguments")))
 
+    def _error(self, e):
+        self.other["error"] = _text(e.get("message") or e) if isinstance(e, dict) else _text(e)
+
+    def _names(self, d):
+        for k in ("id", "model"):
+            if isinstance(d.get(k), str):
+                self.other.setdefault(k, d[k])
+
+    def _tool_call(self, call_id, name, arguments="", initial=""):
+        cur = {"key": None, "id": call_id, "name": _text(name), "arguments": [_text(arguments)], "input": initial}
+        self.calls.append(cur)
+        return cur
+
+    def _content(self, b):
+        """One content block of a /v1/messages reply."""
+        if b.get("type") == "text" and b.get("text"):
+            self.content.append(_text(b["text"]))
+        elif b.get("type") == "thinking" and b.get("thinking"):
+            self.reasoning.append(_text(b["thinking"]))
+
+    def _messages(self, d):
+        kind, index = d.get("type"), _text(d.get("index"))
+        if kind == "error" or d.get("error"):
+            self.done = True
+            return self._error(d.get("error") or d)
+        if kind in ("message_start", "message"):
+            m = _dict(d.get("message")) if kind == "message_start" else d
+            self._names(m)
+            self.usage.update(_dict(m.get("usage")))
+            for b in _list(m.get("content")):
+                if _dict(b).get("type") == "tool_use":
+                    self._tool_call(b.get("id"), b.get("name"), _text(b.get("input")))
+                else:
+                    self._content(_dict(b))
+            if m.get("stop_reason"):
+                self.other["finish_reason"] = m["stop_reason"]
+        elif kind == "content_block_start":
+            b = _dict(d.get("content_block"))
+            if b.get("type") == "tool_use":
+                self.items[index] = self._tool_call(b.get("id"), b.get("name"), initial=_text(b.get("input")))
+            else:
+                self._content(b)
+        elif kind == "content_block_delta":
+            x = _dict(d.get("delta"))
+            if x.get("type") == "text_delta":
+                self.content.append(_text(x.get("text")))
+            elif x.get("type") == "thinking_delta":
+                self.reasoning.append(_text(x.get("thinking")))
+            elif x.get("type") == "input_json_delta" and index in self.items:
+                self.items[index]["arguments"].append(_text(x.get("partial_json")))
+        elif kind == "message_delta":
+            self.usage.update({k: v for k, v in _dict(d.get("usage")).items() if v is not None})
+            if _dict(d.get("delta")).get("stop_reason"):
+                self.other["finish_reason"] = d["delta"]["stop_reason"]
+        elif kind == "message_stop":
+            self.done = True
+
+    def _responses(self, d, whole):
+        kind, index = d.get("type"), _text(d.get("output_index"))
+        if whole:
+            self._response(d)
+        elif kind == "error":
+            self.done = True
+            self._error(d.get("error") or d)
+        elif kind in ("response.created", "response.in_progress"):
+            self._names(_dict(d.get("response")))
+        elif kind in ("response.output_text.delta", "response.refusal.delta"):
+            self.content.append(_text(d.get("delta")))
+        elif kind in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+            self.reasoning.append(_text(d.get("delta")))
+        elif kind == "response.output_item.added":
+            x = _dict(d.get("item"))
+            if x.get("type") == "function_call":
+                self.items[index] = self._tool_call(x.get("call_id"), x.get("name"), x.get("arguments"))
+        elif kind == "response.function_call_arguments.delta" and index in self.items:
+            self.items[index]["arguments"].append(_text(d.get("delta")))
+        elif kind in ("response.completed", "response.incomplete", "response.failed"):
+            self.done = True
+            self._response(_dict(d.get("response")))
+            if kind == "response.failed":
+                self.other.setdefault("error", "the response failed")
+
+    def _response(self, r):
+        """A whole response object; its output replaces what the deltas gave."""
+        self._names(r)
+        self.usage.update(_dict(r.get("usage")))
+        if r.get("error"):
+            self._error(r["error"])
+        output = [x for x in _list(r.get("output")) if isinstance(x, dict)]
+        if output:
+            self.content, self.reasoning, self.calls = [], [], []
+        for x in output:
+            of = lambda key, field: "".join(_text(p.get(field)) for p in _list(x.get(key)) if isinstance(p, dict) and p.get(field))
+            if x.get("type") == "message":
+                self.content.append(of("content", "text") + of("content", "refusal"))
+            elif x.get("type") == "reasoning":
+                self.reasoning.append(of("summary", "text") or of("content", "text"))
+            elif x.get("type") == "function_call":
+                self._tool_call(x.get("call_id"), x.get("name"), x.get("arguments"))
+        if r.get("status") == "completed":
+            self.other["finish_reason"] = "tool_calls" if self.calls else "stop"
+        elif r.get("status") == "incomplete":
+            self.other["finish_reason"] = _text(_dict(r.get("incomplete_details")).get("reason")) or "incomplete"
+
+    def _usage(self):
+        """The usage of the two other styles under the chat names."""
+        u = self.usage
+        read, total = u.get("cache_read_input_tokens"), u.get("input_tokens")
+        if self.style == "messages":        # its input_tokens leaves out what the cache read and wrote
+            if _number(total):
+                total += sum(v for v in (read, u.get("cache_creation_input_tokens")) if _number(v))
+        else:
+            read = _dict(u.get("input_tokens_details")).get("cached_tokens")
+        return {"prompt_tokens": total, "completion_tokens": u.get("output_tokens"), "prompt_tokens_details": {"cached_tokens": read}}
+
     def result(self):
         if self.keep and self.sse:
             for line in (bytes(self.buf), b""):         # a last chunk without its blank line
@@ -450,8 +667,8 @@ class Reply:
             if isinstance(d, dict):
                 self._take(d, "message")
         return {"bytes": self.size, "content": "".join(self.content), "reasoning": "".join(self.reasoning),
-                "tool_calls": [{"id": c["id"], "name": c["name"], "arguments": "".join(c["arguments"])} for c in self.calls],
-                "finish_reason": None, "usage": None, **self.other}
+                "tool_calls": [{"id": c["id"], "name": c["name"], "arguments": "".join(c["arguments"]) or c.get("input", "")} for c in self.calls],
+                "finish_reason": None, "usage": self._usage() if self.usage else None, **self.other}
 
 
 # ---- the proxy
@@ -585,7 +802,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn.endheaders(raw or None)
             r = conn.getresponse()
             status = r.status
-            reply = Reply((r.getheader("Content-Type") or "").lower(), (r.getheader("Content-Encoding") or "identity").lower() != "identity")
+            reply = Reply((r.getheader("Content-Type") or "").lower(), (r.getheader("Content-Encoding") or "identity").lower() != "identity", rec["attributes"].get("lab.api.style"))
             first, problem = self.answer(r, reply, state, t0)
         except Exception as e:          # whatever it is: the call gets its end line
             # never str(e): it can hold the path with its query
@@ -599,7 +816,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if not state["sent"] and problem[0] == "upstream":
                 self.fail(502, "the upstream did not answer")
-        if problem and reply is not None and reply.done:        # it stopped reading after [DONE]: nothing was lost
+        if problem and reply is not None and reply.done:        # it stopped reading after the last event: nothing was lost
             problem = None
         srv.log.end(rec, round((time.monotonic() - t0) * 1000), scrub, reply, status=status, first=first if reply is not None and reply.sse else None, problem=problem)
 

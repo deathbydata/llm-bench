@@ -42,7 +42,8 @@ Fields only this tap writes (all are in the contract):
 | `lab.truncated` | A string longer than 2 MB was cut and ends in ` [truncated]` |
 | `lab.record_error` | Something could not be read for the log; the traffic itself was forwarded |
 
-- A request that is not a chat completion (another path, `/v1/messages`, `/v1/responses`, a body that is not JSON) has a short record: its operation name is taken from the path, with sizes, status, model and times, but no text.
+- `POST /v1/messages` and `POST /v1/responses` are recorded like chat completions (the contract's "Other API styles").
+- Any other request that is not a chat completion (another path, a body that is not JSON) has a short record: its operation name is taken from the path, with sizes, status, model and times, but no text.
 - `error.type` is the exception's class, `client_gone` when the harness hung up, or the HTTP status code when the endpoint refused the call. A reply that broke off has `status` `error`, `lab.partial` and what had arrived.
 
 The logs hold prompts and replies in clear text. `taps/` is git-ignored, and nothing deletes it. Not logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key` and cookie headers, query strings, and inline images and audio; a key, cookie or query value, or a body field such as `api_key`, of 8 characters or more is also redacted where it appears in that request's logged text, and so is text that looks like an `sk-` key. Other secrets inside a prompt, a reply or the URL's path are logged as they are.
