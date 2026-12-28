@@ -380,6 +380,16 @@ def test_server(ok, tmp):
         close(r)
         ok(all(x.get("Content-Security-Policy") == "default-src 'self'" and x.get("X-Content-Type-Options") == "nosniff" and x.get("Cache-Control") == "no-store"
                and not any(k.lower().startswith("access-control") for k in x) for x in heads), "every reply has the safety headers and none for CORS")
+        raw = []
+        for start in ("GET /api/info", "GET /api/info HTTP/x", "GET /" + "a" * 70000 + " HTTP/1.1"):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as c, c.makefile("rb") as f:
+                c.sendall(f"{start}\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+                try:
+                    raw.append(f.readline() + f.read(400))
+                except OSError:         # reset after the refusal: what was read of it is lost
+                    raw.append(b"reset")
+        ok(all(x == b"reset" or x.startswith(b"HTTP/1.0 4") and b"default-src 'self'" in x and b"nosniff" in x and b"no-store" in x for x in raw)
+           and raw[0] != b"reset", "a malformed or HTTP/0.9 request is refused, with the safety headers")
         info = json.loads(g[2])
         ok(info["version"] == server.__version__ and info["settings"] == ["port", "prompt_stream_dir"] and d.encode() not in g[2] and json.dumps(d)[1:-1].encode() not in g[2],
            "/api/info: the settings' names, not their values")

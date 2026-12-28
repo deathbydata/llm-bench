@@ -124,6 +124,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(code, {"error": text})
 
     def _handle(self):
+        if self.request_version == "HTTP/0.9":      # it has no headers, in the request or the reply
+            self.request_version = "HTTP/1.0"
+            return self.send_error(400)
         try:
             if not self._host_ok():
                 return self._refuse(403, "wrong Host")
