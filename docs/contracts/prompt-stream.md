@@ -24,7 +24,9 @@ says otherwise.
   (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
   everything and replaces it: a reader keeps the last line per `span_id`. A call still `started`
   when its writer stopped never gets an end line: show it as unfinished once its log has had no new line for more than 30 minutes. Both writers
-  write one line at the start and one at the end (the gateway since 2026-12-28).
+  write one line at the start and one at the end (the gateway since 2026-12-28). A start line may
+  be bare: the gateway's holds no input messages, system instructions or tool definitions, which
+  arrive only on its end line. A reader must take a call's whole content from its last line.
 - `prompttap` files are per session and never deleted by the writer; the 14-day rule below is
   the gateway's.
 - Split on `\n` only (text may hold U+2028). The last line may be half-written: wait for its
