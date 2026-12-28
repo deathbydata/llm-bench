@@ -1,4 +1,4 @@
-"""Offline self-test of prompttap.py (docs/contracts/prompttap-log.md): a tap in front of a fake upstream, both on 127.0.0.1 port 0.
+"""Offline self-test of prompttap.py and devtools/tapconvert.py (docs/contracts/prompt-stream.md): a tap in front of a fake upstream, both on 127.0.0.1 port 0.
 Run: uv run --no-project python tests/prompttap_selftest.py"""
 import contextlib
 import http.client
@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompttap
+from devtools import tapconvert
 
 PASS, FAIL = [], []
 KEY, COOKIE, QUERY = "sk-invented-key-0123456789", "invented-cookie-value", "invented-query-secret"
@@ -26,6 +27,57 @@ def check(name, ok, got=""):
         print(f"FAIL {name}: {got}")
 
 
+def last_lines(records):
+    """The last line of every call, in the order the calls began: what a reader keeps."""
+    out = {}
+    for r in records:
+        out[r["span_id"]] = r
+    return list(out.values())
+
+
+def rebuild(records):
+    """The contract's rule.  -> the full message list of every chat call, in order"""
+    chats, out = {}, []
+    for r in last_lines(records):
+        a = r["attributes"]
+        if "lab.messages.base" in a:
+            conv = a.get("gen_ai.conversation.id")
+            chats[conv] = chats.get(conv, [])[:a["lab.messages.base"]] + a["gen_ai.input.messages"]
+            out.append(chats[conv])
+    return out
+
+
+def shape(messages):
+    """What the harness sent, in the contract's shape: written apart from prompttap's own code."""
+    def args(s):
+        try:
+            return json.loads(s)
+        except ValueError:
+            return s
+
+    def parts(c):
+        if isinstance(c, str):
+            return [{"type": "text", "content": c}]
+        return [{"type": "text", "content": p["text"]} if p["type"] == "text" else {"type": "uri", "modality": "image", "uri": p["image_url"]["url"]} for p in c or []]
+    out = []
+    for m in messages:
+        if m["role"] == "tool":
+            ps = [{"type": "tool_call_response", "id": m["tool_call_id"], "response": m["content"]}]
+        else:
+            ps = [{"type": "reasoning", "content": m["reasoning_content"]}] if m.get("reasoning_content") else []
+            ps += parts(m["content"])
+            ps += [{"type": "tool_call", "id": c["id"], "name": c["function"]["name"], "arguments": args(c["function"]["arguments"])} for c in m.get("tool_calls", [])]
+        out.append({"role": m["role"], "parts": ps})
+    return out
+
+
+def said(r):
+    """(text, reasoning, tool calls) of a record's reply."""
+    ps = r["attributes"].get("gen_ai.output.messages", [{"parts": []}])[0]["parts"]
+    of = lambda kind: "".join(p["content"] for p in ps if p["type"] == kind)
+    return of("text"), of("reasoning"), [{k: p[k] for k in ("id", "name", "arguments")} for p in ps if p["type"] == "tool_call"]
+
+
 def sse(*chunks, end=b"data: [DONE]\n\n"):
     return [b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks] + ([end] if end else [])
 
@@ -34,7 +86,7 @@ def delta(finish=None, **d):
     return {"choices": [{"index": 0, "delta": d, "finish_reason": finish}]}
 
 
-STREAM = sse(delta(role="assistant", content=""), delta(reasoning_content="hm "), delta(reasoning_content="ok"), delta(content="Hel"), delta(content="lo \u00e9"),
+STREAM = sse(dict(delta(role="assistant", content=""), id="chatcmpl-9", model="real-model"), delta(reasoning_content="hm "), delta(reasoning_content="ok"), delta(content="Hel"), delta(content="lo \u00e9"),
              delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "scan", "arguments": '{"ho'}}]),
              delta(tool_calls=[{"index": 0, "function": {"arguments": 'st": "a"}'}}]),
              delta(tool_calls=[{"index": 1, "id": "c2", "function": {"name": "stop", "arguments": "{}"}}]),
@@ -144,13 +196,16 @@ class Lab:
         with open(self.tap.log.path, "rb") as f:
             return f.read()
 
-    def events(self, ev=None, n=0):
-        """The log's events; waits until `n` of the kind are there, as a reply is logged just after it was sent."""
+    def lines(self):
+        return [json.loads(x) for x in self.raw().splitlines()]
+
+    def calls(self, n=0):
+        """The last line of every call; waits until `n` have ended, as a reply is logged just after it was sent."""
         t0 = time.time()
         while True:
-            es = [e for e in map(json.loads, self.raw().splitlines()) if ev in (None, e["ev"])]
-            if len(es) >= n or time.time() - t0 > 10:
-                return es
+            rs = last_lines(self.lines())
+            if sum(r["status"] != "started" for r in rs) >= n or time.time() - t0 > 10:
+                return rs
             time.sleep(0.02)
 
 
@@ -173,12 +228,20 @@ def t_stream():
         c.request("POST", "/v1/plain", b"{}")
         check("stream: the client's connection can be used again", c.getresponse().status == 200)
         c.close()
-        got = {e["id"]: e for e in lab.events("response", 3)}
-        e = got.get(1, {})
-        check("log: a stream is put together", (e.get("content"), e.get("reasoning"), e.get("finish_reason"), e.get("usage"), e.get("timings")) == ("Hello \u00e9", "hm ok", "tool_calls", {"prompt_tokens": 11, "completion_tokens": 7}, {"predicted_ms": 5}), e)
-        check("log: tool calls are put together", e.get("tool_calls") == [{"id": "c1", "name": "scan", "arguments": '{"host": "a"}'}, {"id": "c2", "name": "stop", "arguments": "{}"}], e.get("tool_calls"))
-        check("log: times are there and the first byte came before the end", 0 <= e.get("ttfb_ms", -1) <= e.get("ms", -1) and "partial" not in e, e)
-        check("log: a whole reply is read, both of its calls apart", got.get(2, {}).get("content") == "plain" and [c["name"] for c in got[2]["tool_calls"]] == ["a", "b"], got.get(2))
+        got = lab.calls(3)
+        a = got[0]["attributes"]
+        check("log: a stream is put together", (*said(got[0])[:2], a.get("gen_ai.response.finish_reasons"), a.get("gen_ai.usage.input_tokens"), a.get("gen_ai.usage.output_tokens"), a.get("lab.timings"), a["gen_ai.output.messages"][0]["finish_reason"]) == ("Hello \u00e9", "hm ok", ["tool_calls"], 11, 7, {"predicted_ms": 5}, "tool_call"), a)
+        check("log: the server's own model name and id", (a["gen_ai.request.model"], a.get("gen_ai.response.model"), a.get("gen_ai.response.id")) == ("invented", "real-model", "chatcmpl-9"), a)
+        check("log: tool calls are put together", said(got[0])[2] == [{"id": "c1", "name": "scan", "arguments": {"host": "a"}}, {"id": "c2", "name": "stop", "arguments": {}}], said(got[0]))
+        check("log: times are there and the first byte came before the end", 0 <= a.get("lab.ttft_ms", -1) <= a.get("lab.duration_ms", -1) and "lab.partial" not in a and got[0]["start_time"] <= got[0]["end_time"], got[0])
+        check("log: a whole reply is read, both of its calls apart, no first-byte time", said(got[1])[0] == "plain" and [c["name"] for c in said(got[1])[2]] == ["a", "b"] and "lab.ttft_ms" not in got[1]["attributes"], got[1])
+        lines = lab.lines()
+        starts = [r for r in lines if r["status"] == "started"]
+        ends = {r["span_id"]: r for r in lines if r["status"] != "started"}
+        check("log: a start line, then an end line with the same ids that repeats it", len(starts) == len(ends) == 3 and all(
+            lines.index(s) < lines.index(ends[s["span_id"]]) and "end_time" not in s and s["trace_id"] == ends[s["span_id"]]["trace_id"] and s["start_time"] == ends[s["span_id"]]["start_time"]
+            and s["attributes"].items() <= ends[s["span_id"]]["attributes"].items() for s in starts), lines)
+        check("log: the overlapping call ended first", lines[1]["span_id"] == starts[1]["span_id"] and lines[2]["span_id"] == starts[1]["span_id"] and lines[2]["status"] == "ok", lines[:3])
 
 
 def t_pass():
@@ -197,7 +260,19 @@ def t_pass():
         check("pass: HEAD has headers and no body", got[0] == 200 and got[3] == b"" and int(dict(got[2])["Content-Length"]) > 0, got)
         got = lab.ask("/v1/x", b"\xff\x00raw", method="PATCH")
         check("pass: any method and body goes through", got[0] == 200 and lab.up.got[-1][0] == "PATCH" and lab.up.got[-1][3] == b"\xff\x00raw", lab.up.got[-1])
-        check("log: a body that is not JSON has its length only", {k: v for k, v in lab.events("request")[-1].items() if k != "t"} == {"ev": "request", "id": 4, "method": "PATCH", "path": "/v1/x", "bytes": 5}, lab.events("request")[-1])
+        a = lab.calls(4)[-1]["attributes"]
+        check("log: a body that is not JSON has its operation and sizes only", (a["gen_ai.operation.name"], a["http.request.method"], a["url.path"], a["lab.request.bytes"]) == ("x", "PATCH", "/v1/x", 5) and a["lab.response.bytes"] > 0 and a["http.response.status_code"] == 200 and not [k for k in a if "messages" in k or "conversation" in k], a)
+        for p, op in (("/v1/completions", "text_completion"), ("/v1/embeddings", "embeddings"), ("/v1/messages", "messages")):
+            lab.ask(p, dict(CHAT, prompt="PRIVATE"))
+            r = lab.calls(1)[-1] if op != "messages" else lab.calls(7)[-1]
+            check(f"log: {p} with a `messages` body is told apart by API", r["attributes"]["gen_ai.operation.name"] == ("chat" if op != "messages" else op) and ("gen_ai.input.messages" in r["attributes"]) == (op != "messages"), r)
+        lab.ask("/v1/completions", {"model": "invented", "prompt": "PRIVATE"})
+        r = lab.calls(8)[-1]
+        check("log: a text completion has its name and model, not its text", r["attributes"]["gen_ai.operation.name"] == "text_completion" and r["attributes"]["gen_ai.request.model"] == "invented" and b"PRIVATE" not in lab.raw(), r)
+        for bad in (b"no json", b"{}"):
+            lab.ask("/v1/chat/completions", bad)
+        ops = [r["attributes"]["gen_ai.operation.name"] for r in lab.calls(10)[-2:]]
+        check("log: a chat path without messages is not called a chat", ops == ["chat_completions"] * 2, ops)
         check("pass: a reply without a length", lab.ask("/v1/close")[3] == b"until the end")
         with socket.create_connection(("127.0.0.1", lab.tap.server_address[1]), 20) as s:
             s.sendall(b"POST /v1/stream HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}")
@@ -234,8 +309,19 @@ def t_dead():
         check("dead: 502 with a short JSON error", got[0] == 502 and set(d) == {"error"} and len(got[3]) < 200, got)
         check("dead: no traceback, path or query", not any(x in got[3].decode() + err.getvalue() for x in ("Traceback", ".py", lab.dir, HERE, QUERY)), (got[3], err.getvalue()))
         check("dead: an upstream that hangs up without an answer is a 502 too", lab.ask("/v1/hangup", CHAT)[0] == 502)
-        e = lab.events("error", 2)
-        check("dead: both are logged as upstream errors", [(x["id"], x["kind"]) for x in e] == [(1, "upstream"), (2, "upstream")] and QUERY.encode() not in lab.raw(), e)
+        e = lab.calls(2)
+        check("dead: both are logged as errors with their class", [(x["status"], x["attributes"]["error.type"]) for x in e] == [("error", "ConnectionRefusedError"), ("error", "RemoteDisconnected")] and all(x["error_message"].startswith(x["attributes"]["error.type"]) and "gen_ai.output.messages" not in x["attributes"] for x in e) and QUERY.encode() not in lab.raw(), e)
+        def odd():
+            c = connect()
+            def boom():
+                raise RuntimeError("PRIVATE")
+            c.getresponse = boom
+            return c
+        lab.tap.connection = odd
+        got = lab.ask("/v1/plain", CHAT)
+        lab.tap.connection = connect
+        e = lab.calls(3)
+        check("dead: an exception nobody expected is a 502 and still has its end line", got[0] == 502 and len(e) == 3 and (e[2]["status"], e[2]["attributes"].get("error.type")) == ("error", "RuntimeError") and b"PRIVATE" not in lab.raw(), (got, e))
         c, r = lab.ask("/v1/broken", CHAT, read=False)
         try:
             r.read()
@@ -243,8 +329,8 @@ def t_dead():
         except http.client.IncompleteRead:
             cut = True
         c.close()
-        e = lab.events("error", 3)
-        check("dead: a reply that breaks off is broken off for the client too, and logged", cut and len(e) == 3 and e[2]["kind"] == "upstream" and lab.events("response")[-1].get("partial") is True, (cut, e))
+        e = lab.calls(4)
+        check("dead: a reply that breaks off is broken off for the client too, and logged", cut and len(e) == 4 and e[3]["status"] == "error" and e[3]["attributes"]["error.type"] == "IncompleteRead" and e[3]["attributes"].get("lab.partial") is True and said(e[3])[0] == "Hel", (cut, e))
 
 
 def t_secret():
@@ -255,57 +341,172 @@ def t_secret():
             lab.ask(f"{path}?key={QUERY}", body, headers=h)
         got = lab.up.got[0]
         check("secret: the key, cookie and query reach the upstream untouched", got[2].get("Authorization") == "Bearer " + KEY and got[2].get("Cookie") == h["Cookie"] and got[1].endswith("?key=" + QUERY), got)
-        lab.events("response", 3)
+        rs = lab.calls(3)
         raw = lab.raw()
         found = [s for s in (KEY, COOKIE, QUERY, "cHJveHktc2VjcmV0", "azure-invented-key", "other-invented-key", "in-body") if s.encode() in raw]
         check("secret: none of them is in the log, also not when prompt or endpoint repeats the key", not found and b"bad key [redacted]" in raw and b"the sessionid" in raw, found)
+        check("secret: a refused call is an error with the code and the endpoint's text", (rs[1]["status"], rs[1]["attributes"]["error.type"], rs[1]["error_message"], rs[1]["attributes"]["http.response.status_code"]) == ("error", "429", "bad key [redacted]", 429), rs[1])
         lab.ask(f"/v1/repeat?key={QUERY}%2Fx", {"model": "invented", "api_key": "invented-body-key", "messages": []}, headers=h)
-        e, raw = lab.events("response", 4)[-1], lab.raw()
+        e, raw = lab.calls(4)[-1], lab.raw()
         found = [s for s in (KEY, COOKIE, QUERY, "cHJveHktc2VjcmV0", "azure-invented-key", "other-invented-key", "invented-body-key") if s.encode() in raw]
-        check("secret: no key header, cookie, query value or api_key field that the endpoint repeats is in the log", not found and "bad request: /v1/repeat?[redacted]" in e.get("error", ""), (found, e.get("error")))
+        check("secret: no key header, cookie, query value or api_key field that the endpoint repeats is in the log", not found and "bad request: /v1/repeat?[redacted]" in e.get("error_message", ""), (found, e))
+        nested = {"number": 1234567890, "k-invented-key-field": {"1234567890": "x"}}
+        lab.ask("/v1/plain?n=1234567890&x=k-invented-key-field&y=response&z=assistant", {"model": "invented", "messages": [{"role": "user", "content": "sk-another-invented-key-000"}, {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "function": {"name": "f", "arguments": json.dumps(nested)}}]}, {"role": "tool", "tool_call_id": "1", "content": "ok"}],
+                 "tools": [{"type": "function", "function": {"name": "f", "parameters": nested}}], "chat_template_kwargs": nested})
+        r = lab.calls(5)[-1]
+        check("secret: nor in keys and numbers of arguments, tools and settings; key-like text is masked", not any(s in json.dumps(r["attributes"]) for s in ("1234567890", "k-invented-key-field", "another-invented")), r)
+        check("secret: a query value that is a word of the format breaks no record", [m["role"] for m in r["attributes"]["gen_ai.input.messages"]] == ["user", "assistant", "tool"] and r["attributes"]["gen_ai.input.messages"][2]["parts"] == [{"type": "tool_call_response", "id": "1", "response": "ok"}], r)
 
 
 def t_log():
     with Lab() as lab:
-        lab.ask("/v1/stream", CHAT)
-        lab.ask("/v1/stream", dict(CHAT, messages=CHAT["messages"] + [{"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "function": {"name": "scan", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "r"}]))
-        lab.ask("/v1/stream", dict(CHAT, messages=[CHAT["messages"][0], {"role": "user", "content": "another agent \ud800"}], top_p=float("nan")))
-        lab.events("response", 3)
-        es = lab.events()
-        check("log: it starts with tap_start", es[0]["ev"] == "tap_start" and es[0]["upstream"] == f"127.0.0.1:{lab.up.server_address[1]}" and es[0]["port"] == lab.tap.server_address[1] and set(es[0]) == {"ev", "t", "upstream", "bind", "port", "name", "version"}, es[0])
-        blobs, reqs = [e for e in es if e["ev"] == "blob"], [e for e in es if e["ev"] == "request"]
-        check("log: one blob per hash, before its first request", [b["kind"] for b in blobs] == ["system", "tools"] and [e["ev"] for e in es[1:4]] == ["blob", "blob", "request"] and blobs[0]["text"] == "SYSTEM PROMPT" and json.loads(blobs[1]["text"]) == CHAT["tools"], blobs)
-        r = reqs[0]
-        check("log: the request's fields", (r["model"], r["system"], r["tools"], r["params"]) == ("invented", {"hash": blobs[0]["hash"], "chars": 13}, {"hash": blobs[1]["hash"], "names": ["scan"]}, {"temperature": 0.2, "max_tokens": 50, "stream": True}), r)
-        check("log: messages, the system prompt as a reference", r["messages"] == [{"role": "system", "hash": blobs[0]["hash"], "chars": 13}, {"role": "user", "content": "go"}] and reqs[1]["messages"][3] == {"role": "tool", "content": "r", "tool_call_id": "c1"}, reqs[1]["messages"])
-        check("log: a session is one agent's turns", reqs[0]["session"] == reqs[1]["session"] != reqs[2]["session"], [x["session"] for x in reqs])
-        check("log: NaN is text and half a surrogate pair is replaced", reqs[2]["params"]["top_p"] == "nan" and reqs[2]["messages"][1]["content"] == "another agent ?", reqs[2])
-        big, order = lab.tap.log, []
-        write, in_blob = big.write, threading.Event()
-
-        def slow(ev, *a, **kw):         # the first request is still writing its blob when the second one names it
-            if ev == "blob":
-                in_blob.set()
-                time.sleep(0.3)
-            write(ev, *a, **kw)
-            order.append(ev)
-        big.write = slow
-        one = threading.Thread(target=big.blob, args=("system", "shared prompt"), daemon=True)
-        one.start()
-        in_blob.wait(10)
-        big.blob("system", "shared prompt")
-        order.append("second")
-        one.join(10)
-        big.write = write
-        check("log: a blob is written before an overlapping request can name it", order == ["blob", "second"], order)
-        big.write("request", id=9, messages=[{"content": "\u00e9" * 1_500_000}])
-        e = lab.events()[-1]
-        check("log: a string is cut at 2 MB with a mark", e.get("truncated") is True and len(e["messages"][0]["content"].encode()) < 2_000_100 and e["messages"][0]["content"].endswith("[truncated]"), len(e["messages"][0]["content"]))
+        up = lab.up.server_address[1]
+        again = CHAT["messages"] + [{"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "function": {"name": "scan", "arguments": '{"n": NaN}'}}]}, {"role": "tool", "tool_call_id": "c1", "content": "r"}]
+        for body in (CHAT, dict(CHAT, messages=again), dict(CHAT, messages=[CHAT["messages"][0], {"role": "user", "content": "another agent \ud800"}], top_p=float("nan"), top_k=5)):
+            lab.ask("/v1/stream", body)
+        rs = lab.calls(3)
+        a, b, c = (r["attributes"] for r in rs)
+        check("log: every record has its version, ids and where it came from", all(set(r) == {"v", "trace_id", "span_id", "start_time", "end_time", "status", "attributes"} and r["v"] == 1 and len(r["trace_id"]) == 32 and len(r["span_id"]) == 16 and r["start_time"][-5] == "." and r["start_time"].endswith("Z") for r in rs)
+              and (a["lab.source"], a["lab.tap.name"], a["server.address"], a["server.port"], a["gen_ai.provider.name"]) == ("prompttap", "lab", "127.0.0.1", up, "openai"), rs[0])
+        check("log: the request's fields", (a["gen_ai.operation.name"], a["gen_ai.request.model"], a["gen_ai.request.temperature"], a["gen_ai.request.max_tokens"], a["gen_ai.request.stream"], a["lab.stream"]) == ("chat", "invented", 0.2, 50, True, True) and "lab.params" not in a, a)
+        check("log: the system prompt and the tools", a["gen_ai.system_instructions"] == [{"type": "text", "content": "SYSTEM PROMPT"}] and a["gen_ai.tool.definitions"] == [{"type": "function", "name": "scan", "parameters": {}}] and len(a["lab.system.hash"]) == len(a["lab.tools.hash"]) == 16, a)
+        check("log: a conversation is one agent's turns", a["gen_ai.conversation.id"] == b["gen_ai.conversation.id"] != c["gen_ai.conversation.id"], (a, b, c))
+        check("log: arguments that are not JSON stay text", b["gen_ai.input.messages"][0]["parts"][0]["arguments"] == '{"n": NaN}', b)
+        check("log: NaN is text, other settings are kept and half a surrogate pair is replaced", c["lab.params"] == {"top_p": "nan", "top_k": 5} and "gen_ai.request.top_p" not in c and c["gen_ai.input.messages"][1]["parts"][0]["content"] == "another agent ?", c)
+        big = lab.tap.log
+        media = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}, {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}}, {"type": "file", "file": {"file_data": "QUJD"}}, {"type": "text", "text": "\u00e9" * 1_500_000}]
+        lab.ask("/v1/plain", dict(CHAT, messages=[{"role": "user", "content": media}]))
+        r = lab.calls(4)[-1]["attributes"]
+        parts = r["gen_ai.input.messages"][0]["parts"]
+        check("log: inline media is noted, not stored", parts[:3] == [{"type": "blob", "modality": "image", "mime_type": "image/png", "lab.omitted_chars": 26}, {"type": "blob", "modality": "audio", "mime_type": "audio/wav", "lab.omitted_chars": 4}, {"type": "_OTHER", "type_original": "file"}] and b"QUJD" not in lab.raw(), parts[:3])
+        check("log: a string is cut at 2 MB with a mark", r.get("lab.truncated") is True and len(parts[3]["content"].encode()) < 2_000_100 and parts[3]["content"].endswith("[truncated]"), len(parts[3]["content"]))
+        chat = big.calls._chat
+        def broken(*a):
+            raise KeyError("PRIVATE")
+        big.calls._chat = broken
+        got = lab.ask("/v1/plain", CHAT)
+        big.calls._chat = chat
+        r = lab.calls(5)[-1]
+        check("log: a request that cannot be recorded is forwarded, with a note in its record", got[0] == 200 and r["status"] == "ok" and r["attributes"].get("lab.record_error") == "request not recorded: KeyError" and b"PRIVATE" not in lab.raw(), (got[0], r))
+        result = prompttap.Reply.result
+        prompttap.Reply.result = broken
+        got = lab.ask("/v1/plain", CHAT)
+        r = lab.calls(6)[-1]
+        prompttap.Reply.result = result
+        check("log: so is a reply that cannot", got[0] == 200 and r["status"] == "error" and r["attributes"].get("lab.record_error") == "reply not recorded: KeyError", (got[0], r))
         path, big.path = big.path, os.path.join(lab.dir, "none", "x.jsonl")
         with contextlib.redirect_stderr(io.StringIO()) as err:
             got = lab.ask("/v1/plain", CHAT)
         big.path = path
         check("log: a log that cannot be written does not stop a request", got[0] == 200 and err.getvalue().count("could not write") == 1, (got, err.getvalue()))
+        lab.ask("/v1/plain", dict(CHAT, messages=[{"role": "user", "content": "lost?"}]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            big.path = os.path.join(lab.dir, "none", "x.jsonl")
+            lab.ask("/v1/plain", dict(CHAT, messages=[{"role": "user", "content": "lost?"}, {"role": "user", "content": "this one was"}]))
+            time.sleep(0.2)
+        big.path = path
+        n = len(lab.calls())
+        lab.ask("/v1/plain", dict(CHAT, messages=[{"role": "user", "content": "lost?"}, {"role": "user", "content": "this one was"}, {"role": "user", "content": "this one is not"}]))
+        a = lab.calls(n + 1)[-1]["attributes"]
+        check("log: messages whose line could not be written are recorded with the next call", a["lab.messages.base"] == 1 and len(a["gen_ai.input.messages"]) == 2, a)
+
+
+def t_delta():
+    call = {"role": "assistant", "content": None, "reasoning_content": "look first", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "scan", "arguments": '{"host": "a"}'}}, {"id": "c2", "type": "function", "function": {"name": "stop", "arguments": "not json"}}]}
+    first = CHAT["messages"]
+    second = first + [call, {"role": "tool", "tool_call_id": "c1", "content": "port 80"}, {"role": "tool", "tool_call_id": "c2", "content": "no"}]
+    other = [{"role": "system", "content": "OTHER"}, {"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "https://img.invalid/a.png"}}]}]
+    third = first + [{"role": "user", "content": "a summary"}]
+    more_tools = CHAT["tools"] + [{"type": "function", "function": {"name": "stop", "description": "End"}}]
+    late_system = third + [{"role": "system", "content": "NEW RULE"}]
+    sent = [(first, CHAT["tools"]), (second, CHAT["tools"]), (other, CHAT["tools"]), (second, CHAT["tools"]), (third, CHAT["tools"]), (third + [call], more_tools), (late_system, more_tools), (first, [])]
+    with Lab() as lab:
+        for i, (messages, tools) in enumerate(sent, 1):
+            lab.ask("/v1/plain", dict(CHAT, messages=messages, tools=tools))
+            lab.calls(i)
+        rs = [r["attributes"] for r in lab.calls(len(sent))]
+        got = [(a["lab.call_index"], a["lab.messages.total"], a["lab.messages.base"], a["lab.messages.rewritten"], len(a["gen_ai.input.messages"])) for a in rs]
+        check("delta: only new messages; all of them on first sight and when the history changed", got == [(1, 2, 0, False, 2), (2, 5, 2, False, 3), (1, 2, 0, False, 2), (3, 5, 5, False, 0), (4, 3, 0, True, 3), (5, 4, 3, False, 1), (6, 4, 0, True, 4), (7, 2, 0, True, 2)], got)
+        check("delta: the system prompt again only when it changed", [i for i, a in enumerate(rs) if "gen_ai.system_instructions" in a] == [0, 2, 6, 7] and all("lab.system.hash" in a for a in rs) and [p["content"] for p in rs[6]["gen_ai.system_instructions"]] == ["SYSTEM PROMPT", "NEW RULE"], [sorted(a) for a in rs])
+        check("delta: the tools again only when they changed, no hash without tools", [i for i, a in enumerate(rs) if "gen_ai.tool.definitions" in a] == [0, 2, 5] and ["lab.tools.hash" in a for a in rs] == [True] * 7 + [False], [sorted(a) for a in rs])
+        check("delta: the records rebuild to exactly what the harness sent", rebuild(lab.lines()) == [shape(m) for m, _ in sent], rebuild(lab.lines()))
+        check("delta: so do the start lines alone", rebuild([r for r in lab.lines() if r["status"] == "started"]) == [shape(m) for m, _ in sent])
+    calls, s = prompttap.Calls("x", "h", 1), prompttap.Scrub()
+
+    def add(t, text):
+        rec, commit = calls.begin(t, "POST", "/v1/chat/completions", 1, {"messages": [{"role": "user", "content": text}]}, s)
+        commit()
+        return rec["attributes"]["lab.call_index"], rec["attributes"]["lab.messages.base"]
+    check("delta: a conversation is forgotten after 2 idle hours", [add(0, "a"), add(7200, "a"), add(14401, "a")] == [(1, 0), (2, 1), (1, 0)])
+    for i in range(500):
+        add(14402, f"agent {i}")
+    check("delta: 500 conversations are remembered, the one idle longest goes", len(calls.known) == 500 and add(14403, "agent 0") == (2, 1) and add(14403, "a") == (1, 0))
+
+
+def t_end():
+    calls, s = prompttap.Calls("x", "h", 1), prompttap.Scrub()
+    rec, _ = calls.begin(0, "POST", "/v1/chat/completions", 1, {"messages": [{"role": "user", "content": "a"}]}, s)
+    r = prompttap.Reply("text/event-stream", False)
+    for b in sse(delta("stop", content="Hel"), {"error": {"message": "out of memory"}}):
+        r.feed(b)
+    out = r.result()
+    e = calls.end(rec, 1, 1, s, 200, out, 1)
+    a = e["attributes"]
+    check("end: an error in the middle of a stream: what arrived is partial, without a finish reason", (e["status"], e["error_message"], a.get("lab.partial"), said(e)[0], a["gen_ai.output.messages"][0]["finish_reason"]) == ("error", "out of memory", True, "Hel", None), e)
+    a = calls.end(rec, 1, 1, s, 200, dict(out, error=None), 1, ("upstream", "the reply broke off before its end"))["attributes"]
+    check("end: a reply shorter than its length has an exception class as error type", a["error.type"] == "IncompleteRead", a)
+
+
+def t_convert():
+    tmp = tempfile.mkdtemp(prefix="prompttap-")
+    try:
+        old, new = os.path.join(tmp, "old.jsonl"), os.path.join(tmp, "old.v1.jsonl")
+        shutil.copy(os.path.join(HERE, "tests", "data", "prompttap_v0_sample.jsonl"), old)
+        with open(old, "ab") as f:
+            f.write(b'{"ev": "request", "t": 17')     # the tap was killed here
+        with open(old, "rb") as f:
+            before = f.read()
+
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                return tapconvert.main(list(argv)), out.getvalue() + err.getvalue()
+
+        def read(path):
+            with open(path, "rb") as f:
+                return f.read()
+        code, text = run(old)
+        lines = [json.loads(x) for x in read(new).splitlines()]
+        rs, call = last_lines(lines), {"role": "assistant", "content": None, "reasoning_content": "look first", "tool_calls": [{"id": "c1", "function": {"name": "scan", "arguments": '{"host": "a"}'}}, {"id": "c2", "function": {"name": "stop", "arguments": "not json"}}]}
+        m, user = CHAT["messages"], lambda text: {"role": "user", "content": text}
+        want = [m, m + [call, {"role": "tool", "tool_call_id": "c1", "content": "port 80"}, {"role": "tool", "tool_call_id": "c2", "content": "no"}], m + [user("summary of the above")],
+                [{"role": "system", "content": [{"type": "text", "text": "PART PROMPT"}]}, {"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "https://img.invalid/a.png"}}]}],
+                m, m + [user("again")], m, m + [user("still running")]]
+        check("convert: the records rebuild to the same conversations", code == 0 and rebuild(lines) == [shape(x) for x in want], (text, rebuild(lines)))
+        check("convert: the delta rule is applied", [r["attributes"].get("lab.messages.base") for r in rs] == [0, 2, 0, 0, 0, None, 2, 0, 2], [r["attributes"].get("lab.messages.base") for r in rs])
+        check("convert: a start and an end line per call, a running one starts only", [r["status"] for r in rs] == ["ok"] * 4 + ["error", "ok", "error", "error", "started"] and len(lines) == 17 and [r["attributes"].get("error.type") for r in rs if r["status"] == "error"] == ["429", "RemoteDisconnected", "IncompleteRead"], [r["status"] for r in rs])
+        a = rs[0]["attributes"]
+        check("convert: reply, times, tap and tools", said(rs[0])[:2] == ("Hello \u00e9", "hm ok") and (a["lab.ttft_ms"], a["lab.duration_ms"], a["lab.tap.name"], a["server.address"], a["gen_ai.usage.input_tokens"], a["gen_ai.tool.definitions"]) == (2, 3, "lab", "127.0.0.1", 11, [{"type": "function", "name": "scan", "parameters": {}}]) and rs[7]["attributes"]["lab.partial"] is True, a)
+        check("convert: the old log is untouched", read(old) == before)
+        made = read(new)
+        check("convert: a new-format file is refused and untouched", run(new)[0] == 2 and "already in the new format" in run(new)[1] and read(new) == made and sorted(os.listdir(tmp)) == ["old.jsonl", "old.v1.jsonl"], (run(new), os.listdir(tmp)))
+        check("convert: no file is overwritten, the old log neither", run(old)[0] == 2 and run(old, "-o", old)[0] == 2 and read(old) == before and read(new) == made)
+        with open(os.path.join(tmp, "e.jsonl"), "w") as f:
+            f.write('{"a": 1}\n')
+        check("convert: a file that is no tap log is refused", run(os.path.join(tmp, "e.jsonl"))[0] == 2 and not os.path.exists(os.path.join(tmp, "e.v1.jsonl")))
+        odd = os.path.join(tmp, "odd.jsonl")
+        with open(odd, "w") as f:
+            f.write('{"ev": "error", "t": 1, "id": 1, "kind": "client_gone", "message": "gone"}\n')
+        code, made = run(odd)[0], json.loads(read(os.path.join(tmp, "odd.v1.jsonl")))
+        check("convert: what the old log does not say is left out", code == 0 and not {"http.request.method", "url.path", "lab.request.bytes"} & set(made["attributes"]), made)
+        os.remove(os.path.join(tmp, "odd.v1.jsonl"))
+        with open(odd, "a") as f:
+            f.write('{"ev": "request", "t": 1e300, "id": 2}\n')
+        check("convert: a damaged log is one line of error and leaves no file", run(odd)[0] == 2 and not os.path.exists(os.path.join(tmp, "odd.v1.jsonl")))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = prompttap.main(["--render", old])
+        check("convert: --render refuses an old log in one line that names the converter", code == 2 and "devtools/tapconvert.py" in err.getvalue() and err.getvalue().count("\n") == 1, (code, err.getvalue()))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def t_refuse():
@@ -359,14 +560,17 @@ def t_gone():
             else:
                 time.sleep(0.4)
             c.close()
-            e = lab.events("error", i)
-            check(f"gone: {path} leaves a client_gone event", len(e) == i and e[-1]["kind"] == "client_gone" and e[-1]["id"] == i, e)
+            e = lab.calls(i)
+            check(f"gone: {path} leaves a client_gone record", len(e) == i and e[-1]["status"] == "error" and e[-1]["attributes"]["error.type"] == "client_gone", e)
             t0 = time.time()
             while (busy() or len(lab.up.hung_up) < i) and time.time() - t0 < 10:
                 time.sleep(0.05)
             check(f"gone: {path} closes the upstream connection and leaves no thread", lab.up.hung_up == [True] * i and not busy(), (lab.up.hung_up, busy()))
-        e = lab.events("response")
-        check("gone: what had arrived is logged as partial", len(e) == 1 and e[0].get("partial") is True and e[0]["content"] == "Hel", e)
+        check("gone: what had arrived is logged as partial", e[0]["attributes"].get("lab.partial") is True and said(e[0])[0] == "Hel" and "gen_ai.output.messages" not in e[1]["attributes"], e)
+        with socket.create_connection(("127.0.0.1", lab.tap.server_address[1]), 20) as s:
+            s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 50\r\n\r\n{")
+        e = lab.calls(3)
+        check("gone: a client that leaves inside its request has one line", len(e) == 3 and e[-1]["attributes"].get("error.type") == "client_gone" and sum(r["span_id"] == e[-1]["span_id"] for r in lab.lines()) == 1, e[-1])
 
 
 def t_render():
@@ -374,35 +578,35 @@ def t_render():
         two = CHAT["messages"] + [{"role": "assistant", "content": "Hello \u00e9", "tool_calls": [{"id": "c1", "function": {"name": "scan", "arguments": '{"host": "a"}'}}, {"id": "c2", "function": {"name": "stop", "arguments": "{}"}}]},
                                   {"role": "tool", "tool_call_id": "c1", "content": "port 80 \x1b[2J open"}, {"role": "user", "content": "Note.\nYou have 5 turns left."}]
         lab.ask("/v1/stream", CHAT)
-        lab.events("response", 1)
+        lab.calls(1)
         lab.ask("/v1/stream", dict(CHAT, messages=two))
-        lab.events("response", 2)
+        lab.calls(2)
         lines = list(prompttap.render_events(prompttap.read_log(lab.tap.log.path)))
         text = "\n".join(lines)
-        h = lab.events("blob")[0]["hash"]
+        h = lab.lines()[0]["attributes"]["lab.system.hash"]
         check("render: the system prompt is folded, once", text.count(f"system {h[:8]} 13 chars") == 1 and "SYSTEM PROMPT" not in text, text)
         check("render: a tool call with its arguments", '#1 calls scan {"host": "a"}' in text, text)
         check("render: only new messages, and not the reply again", text.count("user: go") == 1 and "assistant" not in text and "tool: port 80" in text, text)
         check("render: a budget notice is marked, nothing else is", [s.strip() for s in lines if "[BUDGET]" in s] == ["[BUDGET] You have 5 turns left."], text)
         check("render: finish reason, tokens and time", "finish tool_calls, tokens 11 in 7 out, 0." in text, text)
-        check("render: no control character unless --color", "\x1b" not in text and "\x1b[" in "\n".join(prompttap.render_events(lab.events(), color=True)))
+        check("render: no control character unless --color", "\x1b" not in text and "\x1b[" in "\n".join(prompttap.render_events(lab.lines(), color=True)))
         with open(lab.tap.log.path, "ab") as f:
-            f.write(b'{"ev": "error", "id": 9')
+            f.write(b'{"v": 1, "span_id": "9"')
         it, out = prompttap.read_log(lab.tap.log.path, follow=True, wait=0.02), []
         t = threading.Thread(target=lambda: out.extend(next(it) for _ in range(len(lab_events) + 1)), daemon=True)
         lab_events = lab.raw().splitlines()[:-1]
         t.start()
         time.sleep(0.2)
         with open(lab.tap.log.path, "ab") as f:
-            f.write(b', "kind": "parse"}\n')
+            f.write(b', "status": "ok"}\n')
         t.join(10)
-        check("render: follow waits for the end of a half-written line", not t.is_alive() and out[-1].get("kind") == "parse", out[-1:])
+        check("render: follow waits for the end of a half-written line", not t.is_alive() and out[-1].get("status") == "ok", out[-1:])
 
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if __name__ == "__main__":
-    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_refuse, t_gone, t_render):
+    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_convert, t_refuse, t_gone, t_render):
         try:
             fn()
         except Exception as e:

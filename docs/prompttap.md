@@ -30,9 +30,32 @@ WSL cannot normally reach `127.0.0.1` on Windows. Run `ip route show default` in
 
 ## What is logged
 
-One `taps/<date-time>_<name>.jsonl` per tap session (`--dir` changes the folder): system prompts, tool definitions, messages, sampling settings, replies, reasoning, tool calls, token counts and times. The format is `docs/contracts/prompttap-log.md`.
+One `taps/<date-time>_<name>.jsonl` per tap session (`--dir` changes the folder), in the record format of [contracts/prompt-stream.md](contracts/prompt-stream.md): one line when a call starts and one that replaces it when the call ends. Per chat call: the messages, sampling settings, reply, reasoning, tool calls, token counts and times. A record has only the messages that are new since the conversation's previous call, and the system prompt and tool definitions only when they are new or changed; the contract says how to put a conversation together again.
 
-The logs hold full prompts and replies in clear text. `taps/` is git-ignored, and nothing deletes it. Not logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key` and cookie headers, and query strings; a key, cookie or query value, or a body field such as `api_key`, of 8 characters or more is also redacted where it appears in that request's logged text. Other secrets inside a prompt, a reply or the URL's path are logged as they are.
+Fields only this tap writes (all are in the contract):
+
+| Field | Meaning |
+|---|---|
+| `http.request.method`, `url.path`, `http.response.status_code` | The request line without its query, and the endpoint's answer |
+| `lab.request.bytes`, `lab.response.bytes` | Body sizes |
+| `lab.params` | Settings that were sent and have no field of their own (`top_k`, `seed`, `chat_template_kwargs`, ...) |
+| `lab.truncated` | A string longer than 2 MB was cut and ends in ` [truncated]` |
+| `lab.record_error` | Something could not be read for the log; the traffic itself was forwarded |
+
+- A request that is not a chat completion (another path, `/v1/messages`, `/v1/responses`, a body that is not JSON) has a short record: its operation name is taken from the path, with sizes, status, model and times, but no text.
+- `error.type` is the exception's class, `client_gone` when the harness hung up, or the HTTP status code when the endpoint refused the call. A reply that broke off has `status` `error`, `lab.partial` and what had arrived.
+
+The logs hold prompts and replies in clear text. `taps/` is git-ignored, and nothing deletes it. Not logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key` and cookie headers, query strings, and inline images and audio; a key, cookie or query value, or a body field such as `api_key`, of 8 characters or more is also redacted where it appears in that request's logged text, and so is text that looks like an `sk-` key. Other secrets inside a prompt, a reply or the URL's path are logged as they are.
+
+## Logs from before version 2
+
+Older logs have another format (`tap_start`, `blob`, `request`, `response` and `error` events), which `--render` refuses. Convert one with:
+
+```
+uv run --no-project python devtools/tapconvert.py taps/<log>.jsonl [-o <new>.jsonl]
+```
+
+It writes `taps/<log>.v1.jsonl` next to the old log, which stays as it is. It overwrites nothing and refuses a log that is already in the new format. A call that was still running when the old log ended has a start line only.
 
 ## What it does not do
 
