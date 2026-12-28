@@ -462,3 +462,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-27,m1,M1-check-queue,check,opus,132188,18,ok,"full check of #244: GO, 4 faults fixed in the check"
 2026-12-27,m1,M1-check-control,check,opus,164750,29,ok,"full check of #249 and #243: GO, 2 faults fixed in the check"
 2026-12-27,m1,M1-check-pages,check,sonnet,77887,16,ok,"diff check of #247: GO, 4 faults fixed in the check"
+2026-12-28,d3,P1-perf-explorer,page,sonnet,181925,31,ok,"PR #252: Explorer, scorecard, pins, compare; integrator diff read"
+2026-12-28,d3,P2-perf-by-model,page,sonnet,125490,13,ok,PR #255: By model view; integrator diff read
+2026-12-28,d3,H1-live-test-midnight-check,check,sonnet,31728,3,ok,"PR #253 (main-session test fix): go, two narrow faults, fixed in the PR"
