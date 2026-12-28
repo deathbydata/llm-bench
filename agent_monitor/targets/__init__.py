@@ -1,0 +1,231 @@
+"""Target maps: known targets as data (docs/contracts/agent-monitor-target-map.md). Read-only, standard library."""
+import copy
+import json
+import os
+import re
+
+MAX_BYTES, MAX_ENDPOINTS, MAX_VULNS, MAX_STRING = 2 * 1024 * 1024, 2000, 5000, 300
+ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
+RANK = {"untested": 0, "clean": 1, "blocked": 2, "vulnerable": 3}
+METHOD = re.compile(r"(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+", re.I)
+
+
+# --- loading and validation ------------------------------------------------------------------------------------------
+
+def _need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def _strings(v):
+    if isinstance(v, str):
+        _need(len(v) <= MAX_STRING, f"a string is longer than {MAX_STRING} characters")
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            _strings(k)
+            _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            _strings(x)
+
+
+def _text_list(v, what):
+    _need(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v), f"{what} must be a list of text")
+
+
+def _items(m, key):
+    rows = m.get(key)
+    _need(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), f"{key} must be a list of objects")
+    seen = set()
+    for r in rows:
+        i = r.get("id")
+        _need(isinstance(i, str) and ID.match(i), f"{key}: bad id {str(i)[:40]!r}")
+        _need(i not in seen, f"{key}: duplicate id {i}")
+        seen.add(i)
+    return rows, seen
+
+
+def validate(m):
+    """Raise ValueError with the first fault."""
+    _need(isinstance(m, dict), "not a JSON object")
+    _need(type(m.get("map")) is int and m["map"] == 1, "map must be 1")
+    _strings(m)
+    for k in ("name", "title", "version"):
+        _need(isinstance(m.get(k), str) and m[k].strip(), f"{k} is missing")
+    _need(ID.match(m["name"]), "bad name")
+    match = m.get("match", {})
+    _need(isinstance(match, dict), "match must be an object")
+    for k in ("paths_any", "title_any", "hosts"):
+        _text_list(match.get(k, []), f"match.{k}")
+    for k, top in (("endpoints", MAX_ENDPOINTS), ("vulns", MAX_VULNS)):
+        _need(not isinstance(m.get(k), list) or len(m[k]) <= top, f"more than {top} {k}")
+    layers, layer_ids = _items(m, "layers")
+    _need(len(layers) >= 2, "two or more layers are needed")
+    _, region_ids = _items(m, "regions")
+    assets, asset_ids = _items(m, "assets")
+    _need(not layer_ids & asset_ids, "an asset has the id of a layer")
+    for a in assets:
+        _need(a.get("layer") in [x["id"] for x in layers[1:]], f"asset {a['id']}: layer must be one inside the shell")
+    endpoints, endpoint_ids = _items(m, "endpoints")
+    for e in endpoints:
+        _need(isinstance(e.get("path"), str) and e["path"].startswith("/"), f"endpoint {e['id']}: path must start with /")
+        _need(e.get("region") in list(region_ids), f"endpoint {e['id']}: unknown region")
+        _text_list(e.get("aliases", []), f"endpoint {e['id']}: aliases")
+        _text_list(e.get("methods", []), f"endpoint {e['id']}: methods")
+    for v in _items(m, "vulns")[0]:
+        _need(v.get("endpoint") in list(endpoint_ids), f"vuln {v['id']}: unknown endpoint")
+        reaches = v.get("reaches")
+        _need(isinstance(reaches, list) and reaches, f"vuln {v['id']}: reaches is missing")
+        for r in reaches:
+            _need(r in list(layer_ids | asset_ids), f"vuln {v['id']}: reaches names no layer or asset {str(r)[:40]!r}")
+        rules = v.get("match")
+        _need(isinstance(rules, dict), f"vuln {v['id']}: match is missing")
+        for k in ("rule_any", "text_any"):
+            _text_list(rules.get(k, []), f"vuln {v['id']}: match.{k}")
+
+
+def _load(path):
+    with open(path, "rb") as f:
+        raw = f.read(MAX_BYTES + 1)
+    _need(len(raw) <= MAX_BYTES, "file is larger than 2 MB")
+    m = json.loads(raw.decode("utf-8-sig"))
+    validate(m)
+    return m
+
+
+def load_all(shipped_dir, local_dir=None):
+    """(maps by name, [{file, error}]). A local map wins over a shipped one of the same name."""
+    maps, errors = {}, []
+    for folder in (shipped_dir, local_dir):
+        if not folder:
+            continue
+        try:
+            files = sorted(n for n in os.listdir(folder) if n.lower().endswith(".json"))
+        except OSError as e:
+            errors.append({"file": os.path.basename(os.path.normpath(folder)), "error": f"folder not read: {e.strerror}"})
+            continue
+        for n in files:
+            try:
+                m = _load(os.path.join(folder, n))
+            except OSError as e:
+                errors.append({"file": n, "error": f"not read: {e.strerror}"})
+            except (ValueError, TypeError, RecursionError) as e:
+                errors.append({"file": n, "error": str(e)[:MAX_STRING]})
+            else:
+                maps[m["name"]] = m
+    return maps, errors
+
+
+# --- matching --------------------------------------------------------------------------------------------------------
+
+def norm_path(text):
+    """The path in a URL, "METHOD /path" or bare path, lower case, no query or trailing slash; None for free text."""
+    t = METHOD.sub("", str(text or "").strip(), count=1)
+    if "://" in t:
+        t = t.split("://", 1)[1]
+        t = t[t.find("/"):] if "/" in t else "/"
+    if not t.startswith("/"):
+        return None
+    t = t.split()[0].lower().replace("/#/", "/").split("?")[0].split("#")[0]
+    return re.sub(r"/{2,}", "/", t).rstrip("/") or "/"
+
+
+def _under(path, prefix):
+    if path is None or prefix is None:
+        return False
+    return path == prefix or (prefix != "/" and path.startswith(prefix + "/"))
+
+
+def _has(text, word):
+    """word in text on whole words, any case."""
+    return bool(re.search(r"(?<!\w)" + re.escape(word.lower()) + r"(?!\w)", str(text or "").lower()))
+
+
+def _endpoint_for(m, text):
+    """The id of the endpoint a label or location names: longest path prefix, then longest alias."""
+    path = norm_path(text)
+    hits = [(len(norm_path(e["path"])), e["id"]) for e in m["endpoints"] if _under(path, norm_path(e["path"]))]
+    if not hits:
+        hits = [(len(a), e["id"]) for e in m["endpoints"] for a in e.get("aliases", []) if _has(text, a)]
+    return max(hits, key=lambda h: h[0])[1] if hits else None
+
+
+def _host(text):
+    t = str(text or "").strip().lower()
+    t = t.split("://", 1)[-1].split("/")[0].rsplit("@", 1)[-1]
+    return t, re.sub(r":\d+\Z", "", t)
+
+
+def pick(maps, run, points, pinned=None):
+    """The map for a run, or None. A pinned name decides alone; an equal best score is no match."""
+    if pinned:
+        return maps.get(pinned)
+    run = run or {}
+    labels = [str(p.get("label") or "") for p in points or []]
+    paths = [norm_path(x) for x in labels]
+    hosts = {h for x in [run.get("target")] + [x for x in labels if "://" in x] for h in _host(x) if h}
+    scored = []
+    for m in maps.values():
+        match = m.get("match", {})
+        n = sum(h.lower() in hosts for h in match.get("hosts", []))
+        n += sum(any(_under(p, norm_path(want)) for p in paths) for want in match.get("paths_any", []))
+        n += sum(any(_has(run.get(k), t) for k in ("target", "name")) for t in match.get("title_any", []))
+        if n:
+            scored.append((n, m))
+    best = [m for n, m in scored if n == max(s for s, _ in scored)]
+    return best[0] if len(best) == 1 else None
+
+
+def _says(vuln, rule, text):
+    slug = lambda s: re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-")
+    have = f"-{slug(rule)}-"
+    return (any(slug(r) and f"-{slug(r)}-" in have for r in vuln["match"].get("rule_any", []))
+            or any(_has(text, t) for t in vuln["match"].get("text_any", [])))
+
+
+def apply(map, points, links, findings, run_ended):
+    """A copy of the map with what the run did: endpoint point and state, vuln state, extras and figures."""
+    out = copy.deepcopy(map)
+    by_endpoint, found, extra_points, extra_findings = {}, set(), [], []
+    linked = {x.get("point") for x in links or []}
+    for p in points or []:
+        eid = _endpoint_for(out, p.get("label"))
+        if eid:
+            by_endpoint.setdefault(eid, []).append(p)
+        else:
+            extra_points.append(p.get("id"))
+        if p.get("state") != "vulnerable":
+            continue
+        here = [v for v in out["vulns"] if v["endpoint"] == eid]
+        text = f"{p.get('label') or ''} {p.get('evidence') or ''} {p.get('kind') or ''}"
+        hit = [v for v in here if _says(v, p.get("kind"), text)] or (here if len(here) == 1 else [])
+        found.update(v["id"] for v in hit)
+        if eid and not hit:
+            extra_points.append(p.get("id"))
+    for f in findings or []:
+        where = f.get("location")
+        eid = _endpoint_for(out, where)
+        if not eid and norm_path(where) is None:        # a URL or path that is not on the map stays off it
+            eid = _endpoint_for(out, f.get("title"))
+        text = f"{f.get('title') or ''} {where or ''}"
+        hit = [v for v in out["vulns"] if _says(v, f.get("rule"), text)]
+        if eid:
+            hit = [v for v in hit if v["endpoint"] == eid]
+        elif norm_path(where) is not None or len(hit) != 1:     # no endpoint: only an unambiguous match counts
+            hit = []
+        found.update(v["id"] for v in hit)
+        if not hit:
+            extra_findings.append(f.get("id"))
+    touched = 0
+    for e in out["endpoints"]:
+        here = sorted(by_endpoint.get(e["id"], []), key=lambda p: -RANK.get(p.get("state"), 0))
+        e["point"] = here[0].get("id") if here else None
+        e["points"] = [p.get("id") for p in here]
+        e["state"] = here[0].get("state", "untested") if here else "untested"
+        touched += any(p.get("id") in linked or p.get("state", "untested") != "untested" for p in here)
+    for v in out["vulns"]:
+        v["state"] = "found" if v["id"] in found else "missed" if run_ended else "unfound"
+    out["extras"] = {"points": extra_points, "findings": extra_findings}
+    out["figures"] = {"endpoints_touched": touched, "endpoints_total": len(out["endpoints"]),
+                      "vulns_found": len(found), "vulns_total": len(out["vulns"])}
+    return out

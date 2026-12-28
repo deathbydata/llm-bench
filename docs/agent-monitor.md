@@ -50,3 +50,15 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 - The memory limits are counts, not bytes: many calls that each resend a long, full list use more.
 - At most 8 event clients; the 9th gets 503. A client that does not read for 5 minutes is closed.
 - Text from the stream stays in memory: it is not written to disk or logged. The page puts it in with `textContent` only.
+
+## Target maps
+A target map is one JSON file that describes a known target: its endpoints, the layers and assets inside, its known
+vulnerabilities and what each one reaches. Format and limits: [contracts/agent-monitor-target-map.md](contracts/agent-monitor-target-map.md).
+
+- Shipped maps are in `agent_monitor/targets/` (DVWA, Juice Shop). Drop your own `*.json` in the folder named by the
+  `target_maps_dir` setting; a local map wins over a shipped one with the same `name`.
+- A map that fails validation is listed with its error and not used.
+- **A map is an answer key.** Keep it out of anything an agent under test can read. It is shown to the person watching
+  only, and nothing from it is sent to a run, a model or the gateway.
+- Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`); the server does not call it yet. Self-test:
+  `uv run --no-project python -m agent_monitor.selftest_targets`.
