@@ -70,12 +70,14 @@ To add a badge, add one line to `BADGE_RULES` in `dashboard/app.js`: a function 
 Configurations are split by suite, so baseline and agentic runs are never averaged together. Four tabs (Scoreboard, Trends, Tests, Details) over one set of filters. The tabs and the maths are in [Summary scores and the Compare page](scoring-and-results.md#summary-scores-and-the-compare-page).
 
 ## Model performance (EVALUATE > Model performance)
-One scorecard per configuration, dev suites included, each with a suite badge. A configuration is model + context + configuration fingerprint + suite and version (the same grouping the Compare Scoreboard uses; dev and frozen rows of one suite version are one configuration); runs older than the fingerprint group by model + context.
-- A scorecard shows the total score with its coverage ("4 of 5 domains"), a profile of the five domains, and each module under its domain with the number of runs and the min to max range. Failed and cancelled runs are left out and counted in a note. A module whose runs used different test versions is flagged.
-- Optional statistics, each switchable and remembered: time, turns, and tokens per module. Tokens are two numbers: generated, and processed (prompt tokens summed over the module's requests; multi-turn tests re-send the conversation, so this is not conversation length). They come from the live recording, so a run without a recording shows a blank.
-- A module expands to its individual cases with the pass rate across the runs.
-- Tick scorecards to see them side by side; the best value in a row is marked with a triangle. "Open in Compare" sends their runs to the Compare page, replacing any selection made on the Runs page.
-- Each Compare Scoreboard row links to its scorecard.
+Every configuration, dev suites included, with the suite as a badge. A configuration is model + context + configuration fingerprint + suite and version (the same grouping the Compare Scoreboard uses; dev and frozen rows of one suite version are one configuration); runs older than the fingerprint group by model + context. The page has two views, Explorer and By model (not built yet); it fetches `/api/configs` once, filters in the browser, refreshes every 60 s and remembers its state in this browser.
+- Explorer: a sortable table with the total (bar, run range, "n of 5 domains"), the five domains as coloured cells, runs (with the failed count), generation tok/s and last run; 40 rows at a time.
+- Search: words match model, suite, settings, fingerprint and `ctx:<n>`; `total>70` and `total<50` filter on the total. `/` focuses the box. Selects filter by suite, context and coverage; "One row per model" keeps each model's first row and expands on request.
+- Views: All, Broad coverage (4+ domains), Context 64k and up, Repeated (3+ runs), Run in the last 7 days, No score (configurations without a score show only here).
+- Scorecard (click a model name; beside the table, below it on a narrow window): total and coverage, the domains, each test with its runs, range, time, turns and tokens (generated, and processed: prompt tokens summed over the requests; both from the live recording), a MIXED VERSIONS flag, the per-case pass rates of a test, injection resistance, speed, and the runs. Failed and cancelled runs are left out and counted.
+- Pins: tick configurations in the table or single runs in a scorecard; two or more can be compared.
+- Compare: one column per pinned item against a baseline (the first, or "Set as baseline"), with deltas, ★ on the best value, and differing context, suite, settings and the like marked. "Shared tests only" recomputes total and domains over the tests every column has; "Hide equal rows" and "Time and tokens" do what they say. "Open in Compare" sends the runs of all columns to the Compare page, replacing any selection made on the Runs page.
+- Leaderboard entries and Compare Scoreboard rows link to the scorecard.
 
 ## Leaderboard (EVALUATE > Leaderboard)
 - Dev-pack rows are left off unless "include dev suites" is on (`/api/leaderboard?dev=1`). Entries carry suite labels, e.g. `model @ ctx · agentic 1.1 dev`.
