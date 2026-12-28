@@ -198,9 +198,10 @@ class Calls:
 
     def bare(self, t, method, path, size, s):
         """The start record of a call without what its body says."""
+        wire = {"http.request.method": s.text(method), "url.path": s.text(path), "lab.request.bytes": size}       # a converted log may lack them
         return {"v": 1, "trace_id": token_hex(16), "span_id": token_hex(8), "start_time": _iso(t), "status": "started",
                 "attributes": {"gen_ai.operation.name": s.text(_operation(path)), "gen_ai.provider.name": "openai", **self.source,
-                               "http.request.method": s.text(method), "url.path": s.text(path), "lab.request.bytes": size}}
+                               **{k: v for k, v in wire.items() if v not in (None, "")}}}
 
     def begin(self, t, method, path, size, body, s, session=None):
         """-> (start record, function to call once it is in the file)"""

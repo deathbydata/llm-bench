@@ -104,7 +104,7 @@ def main(argv=None):
             for rec in convert(a.log):
                 f.write(prompttap.dump(rec))
                 n += 1
-    except (Refused, OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
+    except Exception as e:      # a damaged log can hold anything; no half-made file stays behind
         if made:
             os.remove(out)
         why = str(e) if isinstance(e, Refused) else e.strerror if isinstance(e, OSError) else f"unexpected content ({type(e).__name__})"

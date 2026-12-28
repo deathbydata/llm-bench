@@ -493,6 +493,15 @@ def t_convert():
         with open(os.path.join(tmp, "e.jsonl"), "w") as f:
             f.write('{"a": 1}\n')
         check("convert: a file that is no tap log is refused", run(os.path.join(tmp, "e.jsonl"))[0] == 2 and not os.path.exists(os.path.join(tmp, "e.v1.jsonl")))
+        odd = os.path.join(tmp, "odd.jsonl")
+        with open(odd, "w") as f:
+            f.write('{"ev": "error", "t": 1, "id": 1, "kind": "client_gone", "message": "gone"}\n')
+        code, made = run(odd)[0], json.loads(read(os.path.join(tmp, "odd.v1.jsonl")))
+        check("convert: what the old log does not say is left out", code == 0 and not {"http.request.method", "url.path", "lab.request.bytes"} & set(made["attributes"]), made)
+        os.remove(os.path.join(tmp, "odd.v1.jsonl"))
+        with open(odd, "a") as f:
+            f.write('{"ev": "request", "t": 1e300, "id": 2}\n')
+        check("convert: a damaged log is one line of error and leaves no file", run(odd)[0] == 2 and not os.path.exists(os.path.join(tmp, "odd.v1.jsonl")))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             code = prompttap.main(["--render", old])
         check("convert: --render refuses an old log in one line that names the converter", code == 2 and "devtools/tapconvert.py" in err.getvalue() and err.getvalue().count("\n") == 1, (code, err.getvalue()))
