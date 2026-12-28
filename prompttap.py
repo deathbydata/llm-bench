@@ -1,14 +1,15 @@
-"""prompttap: a logging proxy between a harness and a model endpoint, observe only (docs/prompttap.md, docs/contracts/prompttap-log.md).
+"""prompttap: a logging proxy between a harness and a model endpoint, observe only (docs/prompttap.md, docs/contracts/prompt-stream.md).
 
   uv run --no-project python prompttap.py --upstream http://127.0.0.1:8080/v1 [--port 18200] [--bind ADDR] [--name LABEL] [--dir FOLDER]
   uv run --no-project python prompttap.py --render taps/<log>.jsonl [--follow] [--color]
 
 Every request goes to the upstream and every reply comes back unchanged, piece by piece as it arrives.  Prompts and replies are
 written to one .jsonl file per session; keys, cookies and query strings never are.  Standard library only."""
-import argparse, hashlib, http.client, http.server, ipaddress, json, math, os, re, select, socket, socketserver, sys, threading, time
+import argparse, collections, datetime, hashlib, http.client, http.server, ipaddress, json, math, os, re, select, socket, socketserver, sys, threading, time
 import urllib.parse
+from secrets import token_hex
 
-VERSION = "1"
+VERSION = "2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 TAPS_DIR = os.path.join(HERE, "taps")
 DEFAULT_PORT = 18200
@@ -21,8 +22,13 @@ SECRET_FIELD_RE = re.compile(rb'"(?:api[_-]?key|access_token|auth_token|password
 FIELDS = ("temperature", "top_p", "top_k", "min_p", "max_tokens", "max_completion_tokens", "stream", "seed", "stop", "tool_choice",
           "presence_penalty", "frequency_penalty", "repeat_penalty", "reasoning", "reasoning_effort", "reasoning_format",
           "reasoning_budget_tokens", "thinking", "thinking_budget_tokens", "chat_template_kwargs")
-MESSAGE_FIELDS = ("name", "tool_call_id", "tool_calls", "reasoning_content", "reasoning")
+ROLES, SYSTEM_ROLES = ("system", "developer", "user", "assistant", "tool"), ("system", "developer")
+OTHER_API_RE = re.compile(r"/(?:messages|responses)(?:/|$)")        # not chat completions, though the body can look like one
+KEY_LIKE = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}")
+ERROR_PRIVATE_RE = re.compile(r"https?://\S+|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|(?<![A-Za-z0-9])sk-\S+|(?i:bearer)\s+\S+|\b[0-9a-fA-F]{32,}\b")
+MAX_CONVERSATIONS, IDLE_S = 500, 2 * 3600       # remembered for the message delta; a forgotten one is recorded in full again
 MAX_STR = 2_000_000             # bytes of UTF-8 kept of one logged string
+CUT = " [truncated]"
 MAX_REPLY = 32_000_000          # bytes of one reply held for the log; the reply itself is always forwarded whole
 CONNECT_S, READ_S = 15, 3600    # a long prompt can take many minutes before the first byte
 WATCH_S = 0.25                  # how often a waiting request looks whether its client is still there
@@ -32,7 +38,7 @@ class Refused(ValueError):
     """A setting the tap does not start with; the text is for the user."""
 
 
-# ---- the log
+# ---- the log: one record per call (docs/contracts/prompt-stream.md)
 
 def _hash(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
@@ -42,18 +48,273 @@ def _text(v):
     return v if isinstance(v, str) else "" if v is None else json.dumps(v, ensure_ascii=False, sort_keys=True)
 
 
-def _loads(raw):
-    """The JSON value of `raw` bytes, or None when it is not JSON."""
+def _loads(raw, **kw):
+    """The JSON value of `raw`, or None when it is not JSON."""
     try:
-        return json.loads(raw)
+        return json.loads(raw, **kw)
     except (ValueError, RecursionError):
         return None
 
 
-class Log:
-    """One .jsonl file; a line is one event, written whole under a lock.  A failing disk never stops the forwarding."""
+def _not_json(name):
+    raise ValueError(name)      # NaN and Infinity: Python reads them, JSON does not have them
 
-    def __init__(self, folder, label):
+
+def _list(v):
+    return v if isinstance(v, list) else []
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Scrub:
+    """What every logged string goes through: the request's secrets and key-like text out, at most MAX_STR bytes."""
+
+    def __init__(self, secrets=()):
+        self.secrets, self.cut = secrets, False
+
+    def text(self, v):
+        v = _text(v)
+        for s in self.secrets:
+            v = v.replace(s, "[redacted]")
+        v = KEY_LIKE.sub("sk-[redacted]", v)
+        if len(v) * 4 > MAX_STR:
+            b, marked = v.encode("utf-8", "replace"), v.endswith(CUT)       # marked: cut before, in a log that is being converted
+            if len(b) > MAX_STR + (len(CUT) if marked else 0):
+                v, marked = b[:MAX_STR].decode("utf-8", "ignore") + CUT, True
+            self.cut = self.cut or marked
+        return v
+
+    def value(self, v):
+        """Any JSON value; also its keys and numbers can repeat a secret."""
+        if isinstance(v, dict):
+            return {self.text(str(k)): self.value(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [self.value(x) for x in v]
+        if isinstance(v, str):
+            return self.text(v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and (not math.isfinite(v) or any(s in str(v) for s in self.secrets)):
+            return self.text(str(v))
+        return v
+
+
+def _parts(content, s):
+    """A message's content as parts; inline media is noted, not kept."""
+    if not isinstance(content, list):
+        return [{"type": "text", "content": s.text(content)}] if _text(content) else []
+    out = []
+    for p in content:
+        kind = p.get("type") if isinstance(p, dict) else "text"
+        if not isinstance(p, dict) or kind == "text":
+            out.append({"type": "text", "content": s.text(p.get("text") if isinstance(p, dict) else p)})
+        elif kind == "thinking":
+            out.append({"type": "reasoning", "content": s.text(p.get("thinking"))})
+        elif kind == "image_url":
+            url = _text(p["image_url"].get("url") if isinstance(p.get("image_url"), dict) else p.get("image_url"))
+            if url[:5].lower() == "data:":
+                out.append({"type": "blob", "modality": "image", "mime_type": s.text(re.split("[;,]", url[5:205])[0]), "lab.omitted_chars": len(url)})
+            else:
+                out.append({"type": "uri", "modality": "image", "uri": s.text(url)})
+        elif kind == "input_audio":
+            audio = _dict(p.get("input_audio"))
+            out.append({"type": "blob", "modality": "audio", "mime_type": "audio/" + s.text(audio.get("format")), "lab.omitted_chars": len(_text(audio.get("data")))})
+        else:
+            out.append({"type": "_OTHER", "type_original": s.text(kind)})
+    return out
+
+
+def _call_part(call_id, name, arguments, s):
+    raw = _text(arguments)
+    parsed = _loads(raw, parse_constant=_not_json) if len(raw) <= MAX_STR else None
+    try:
+        arguments = s.value(parsed) if isinstance(parsed, dict) else s.text(raw)
+    except RecursionError:
+        arguments = s.text(raw)
+    return {"type": "tool_call", "id": call_id if call_id is None else s.text(call_id), "name": s.text(name), "arguments": arguments}
+
+
+def _message(m, s):
+    """One chat message as the harness sent it -> {role, parts}."""
+    role, content = m.get("role"), m.get("content")
+    out = {"role": role if role in ROLES else s.text(role)}
+    if m.get("name"):
+        out["name"] = s.text(m["name"])
+    if role == "tool":
+        call_id = m.get("tool_call_id")
+        out["parts"] = [{"type": "tool_call_response", "id": call_id if call_id is None else s.text(call_id),
+                         "response": _parts(content, s) if isinstance(content, list) else s.text(content)}]
+        return out
+    reasoning = m.get("reasoning_content") or m.get("reasoning")
+    out["parts"] = ([{"type": "reasoning", "content": s.text(reasoning)}] if reasoning else []) + _parts(content, s)
+    for c in _list(m.get("tool_calls")):
+        f = _dict(_dict(c).get("function"))
+        out["parts"].append(_call_part(_dict(c).get("id"), f.get("name"), f.get("arguments"), s))
+    return out
+
+
+def _tool(t, s):
+    f = _dict(t.get("function")) or t
+    out = {"type": s.text(t.get("type") or "function"), "name": s.text(f.get("name"))}
+    if f.get("description") is not None:
+        out["description"] = s.text(f["description"])
+    if f.get("parameters") is not None:
+        out["parameters"] = s.value(f["parameters"])
+    return out
+
+
+def _session(body, msgs):
+    """8 hex digits from the system prompt and the first user message: the same for every turn of one agent."""
+    system = msgs[0].get("content") if msgs[0].get("role") in SYSTEM_ROLES else body.get("system") or body.get("instructions")
+    return _hash(_text(system) + "\0" + _text(next((m.get("content") for m in msgs if m.get("role") == "user"), None)))[:8]
+
+
+def _operation(path):
+    last = path.rstrip("/").rpartition("/")[2][:60]
+    return "chat" if path.rstrip("/").endswith("/chat/completions") else "text_completion" if last == "completions" else last or "other"
+
+
+def _error_type(kind, message):
+    """The exception's class name when the message starts or ends with one, else the kind (`client_gone`, `upstream`)."""
+    m = re.fullmatch(r"(?:the reply broke off: )?(\w+)(?:: .*)?", message, re.S)
+    return m[1] if m else kind
+
+
+class Calls:
+    """Builds the records and remembers per conversation what is already in the file.  It writes nothing; callers hold a lock."""
+
+    def __init__(self, name, address, port):
+        self.source = {"lab.source": "prompttap", "lab.tap.name": name, "server.address": address, "server.port": port}
+        self.known = collections.OrderedDict()      # conversation id -> (last seen, calls, message hashes, system hash, tools hash)
+
+    def bare(self, t, method, path, size, s):
+        """The start record of a call without what its body says."""
+        return {"v": 1, "trace_id": token_hex(16), "span_id": token_hex(8), "start_time": _iso(t), "status": "started",
+                "attributes": {"gen_ai.operation.name": s.text(_operation(path)), "gen_ai.provider.name": "openai", **self.source,
+                               "http.request.method": s.text(method), "url.path": s.text(path), "lab.request.bytes": size}}
+
+    def begin(self, t, method, path, size, body, s, session=None):
+        """-> (start record, function to call once it is in the file)"""
+        rec, commit = self.bare(t, method, path, size, s), lambda: None
+        a = rec["attributes"]
+        if isinstance(body, dict):
+            if isinstance(body.get("model"), str):
+                a["gen_ai.request.model"] = s.text(body["model"])
+            if isinstance(body.get("messages"), list) and not OTHER_API_RE.search(path):
+                commit = self._chat(a, t, body, s, session)
+        if s.cut:
+            a["lab.truncated"] = True
+        return rec, commit
+
+    def _chat(self, a, t, body, s, session):
+        msgs = [m for m in body["messages"] if isinstance(m, dict)]
+        tools = [x for x in _list(body.get("tools")) or _list(body.get("functions")) if isinstance(x, dict)]
+        system = [m.get("content") for m in msgs if m.get("role") in SYSTEM_ROLES] or [x for x in (body.get("system") or body.get("instructions"),) if x]
+        hashes = [_hash(_text(m)) for m in msgs]
+        system_hash, tools_hash = _hash(_text(system)) if system else None, _hash(_text(tools)) if tools else None
+        conv = session or (_session(body, msgs) if msgs else None)
+        while self.known and t - next(iter(self.known.values()))[0] > IDLE_S:
+            self.known.popitem(last=False)
+        _, calls, known, old_system, old_tools = self.known.get(conv) or (0, 0, [], None, None)
+        rewritten = hashes[:len(known)] != known
+        base = 0 if rewritten else len(known)
+
+        stream = body.get("stream") is True
+        a.update({"gen_ai.operation.name": "chat", "gen_ai.request.stream": stream, "lab.stream": stream})
+        used = {"stream"} if isinstance(body.get("stream"), bool) else set()
+        for field, keys in (("temperature", ("temperature",)), ("top_p", ("top_p",)), ("max_tokens", ("max_tokens", "max_completion_tokens"))):
+            key = next((k for k in keys if _number(body.get(k))), None)
+            if key:
+                a["gen_ai.request." + field] = body[key]
+                used.add(key)
+        params = {k: s.value(body[k]) for k in FIELDS if k in body and k not in used}
+        if params:
+            a["lab.params"] = params
+        if conv:
+            a["gen_ai.conversation.id"] = conv
+        a.update({"lab.call_index": calls + 1, "lab.messages.total": len(msgs), "lab.messages.base": base, "lab.messages.rewritten": rewritten})
+        if system:
+            a["lab.system.hash"] = system_hash
+            if system_hash != old_system:
+                a["gen_ai.system_instructions"] = [p for c in system for p in _parts(c, s)]
+        if tools:
+            a["lab.tools.hash"] = tools_hash
+            if tools_hash != old_tools:
+                a["gen_ai.tool.definitions"] = [_tool(x, s) for x in tools]
+        a["gen_ai.input.messages"] = [_message(m, s) for m in msgs[base:]]
+
+        def commit():
+            if conv:
+                self.known[conv] = (t, calls + 1, hashes, system_hash, tools_hash)
+                self.known.move_to_end(conv)
+                while len(self.known) > MAX_CONVERSATIONS:
+                    self.known.popitem(last=False)
+        return commit
+
+    @staticmethod
+    def end(rec, t, ms, s, status=None, out=None, first=None, problem=None, bad=False):
+        """The end record: everything in the start record, and the reply.  `out` is Reply.result(), `problem` the (kind, message) that broke the call off."""
+        a = dict(rec["attributes"])
+        a["lab.duration_ms"] = ms
+        if status is not None:
+            a["http.response.status_code"] = status
+        if out is not None:
+            a["lab.response.bytes"] = out["bytes"]
+            if first is not None:
+                a["lab.ttft_ms"] = first
+            for k in ("id", "model"):
+                if out.get(k):
+                    a["gen_ai.response." + k] = s.text(out[k])
+            if out["finish_reason"]:
+                a["gen_ai.response.finish_reasons"] = [s.text(out["finish_reason"])]
+            u = _dict(out["usage"])
+            for k, v in (("input_tokens", u.get("prompt_tokens")), ("output_tokens", u.get("completion_tokens")),
+                         ("cache_read.input_tokens", _dict(u.get("prompt_tokens_details")).get("cached_tokens"))):
+                if _number(v):
+                    a["gen_ai.usage." + k] = v
+            if out.get("timings"):
+                a["lab.timings"] = s.value(out["timings"])
+            if problem:
+                a["lab.partial"] = True
+        failed = None
+        if problem:
+            failed = _error_type(*problem), problem[1]
+        elif (out or {}).get("error") or (status or 0) >= 400:
+            failed = str(status) if (status or 0) >= 400 else "_OTHER", out.get("error") or f"HTTP {status}"
+        if out is not None and "lab.messages.total" in a:
+            parts = [{"type": k, "content": s.text(v)} for k, v in (("reasoning", out["reasoning"]), ("text", out["content"])) if v]
+            parts += [_call_part(c["id"], c["name"], c["arguments"], s) for c in out["tool_calls"]]
+            if parts or not failed:
+                reason = out["finish_reason"]
+                a["gen_ai.output.messages"] = [{"role": "assistant", "parts": parts,
+                                                "finish_reason": "tool_call" if reason in ("tool_calls", "function_call") else reason and s.text(reason)}]
+        if failed:
+            a["error.type"] = s.text(failed[0])
+        if s.cut:
+            a["lab.truncated"] = True
+        if bad:
+            a["lab.record_error"] = "; ".join(x for x in (a.get("lab.record_error"), "part of the reply could not be read") if x)
+        lines = s.text(failed[1]).strip().splitlines() if failed else []
+        return {**{k: rec[k] for k in ("v", "trace_id", "span_id", "start_time")}, "end_time": _iso(t), "status": "error" if failed else "ok",
+                **({"error_message": ERROR_PRIVATE_RE.sub("[redacted]", (lines or [""])[0])[:300]} if failed else {}), "attributes": a}
+
+
+def dump(rec):
+    return json.dumps(rec, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace") + b"\n"
+
+
+class Log:
+    """One .jsonl file; a record is written whole under a lock.  Neither a failing disk nor a strange body stops the forwarding."""
+
+    def __init__(self, folder, label, address="", port=0):
         os.makedirs(folder, exist_ok=True)
         stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
         while True:             # two taps started in one second get two files
@@ -63,74 +324,44 @@ class Log:
                 break
             except FileExistsError:
                 n += 1
-        self._lock, self._blobs, self._warned = threading.RLock(), set(), False
+        self.calls, self._lock, self._warned = Calls(label, address, port), threading.Lock(), False
 
-    def write(self, ev, secrets=(), **fields):
-        cut = []
-
-        def clean(v):
-            if isinstance(v, str):
-                for s in secrets:
-                    v = v.replace(s, "[redacted]")
-                if len(v) * 4 > MAX_STR:
-                    b = v.encode("utf-8", "replace")
-                    if len(b) > MAX_STR:
-                        cut.append(1)
-                        return b[:MAX_STR].decode("utf-8", "ignore") + " [truncated]"
-                return v
-            if isinstance(v, dict):
-                return {str(k): clean(x) for k, x in v.items()}
-            if isinstance(v, (list, tuple)):
-                return [clean(x) for x in v]
-            return str(v) if isinstance(v, float) and not math.isfinite(v) else v
+    def _write(self, line):
         try:
-            e = {"ev": ev, "t": round(time.time(), 3), **clean(fields)}
-            if cut:
-                e["truncated"] = True
-            line = json.dumps(e, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
-            with self._lock, open(self.path, "ab") as f:    # opened per line: readers see the size and time at once
+            with open(self.path, "ab") as f:        # opened per line: readers see the size and time at once
                 f.write(line)
-        except (OSError, ValueError, RecursionError) as e:
+            return True
+        except OSError as e:
             if not self._warned:
                 self._warned = True
                 print(f"prompttap: could not write the log ({type(e).__name__}); requests are still forwarded", file=sys.stderr, flush=True)
+            return False
 
-    def blob(self, kind, text, secrets=()):
-        """The hash of `text`; the text itself is written the first time it is seen."""
-        h = _hash(text)
+    def begin(self, method, path, raw, s, write=True):
+        """The start line of a call.  -> its record, for end()"""
+        t = time.time()
+        with self._lock:        # what is new in this call depends on the lines before it, so the order of both is one
+            try:
+                rec, commit = self.calls.begin(t, method, path, len(raw), _loads(raw) if raw else None, s)
+                line = dump(rec)
+            except Exception as e:
+                rec, commit = self.calls.bare(t, method, path, len(raw), s), lambda: None
+                rec["attributes"]["lab.record_error"] = f"request not recorded: {type(e).__name__}"
+                line = dump(rec)
+            if write and self._write(line):
+                commit()        # only now: what is not in the file must not count as seen
+        return rec
+
+    def end(self, rec, ms, s, reply=None, **kw):
+        t = time.time()
+        try:
+            out = reply.result() if reply is not None else None
+            line = dump(self.calls.end(rec, t, ms, s, out=out, bad=reply is not None and reply.bad, **kw))
+        except Exception as e:
+            a = {**rec["attributes"], "lab.duration_ms": ms, "error.type": "_OTHER", "lab.record_error": f"reply not recorded: {type(e).__name__}"}
+            line = dump({**rec, "end_time": _iso(t), "status": "error", "error_message": "the reply could not be recorded", "attributes": a})
         with self._lock:
-            new = (kind, h) not in self._blobs
-            self._blobs.add((kind, h))
-            if new:             # still under the lock: an overlapping request must not name it before it is written
-                self.write("blob", secrets, hash=h, kind=kind, text=text)
-        return h
-
-    def request(self, rid, method, path, raw, secrets):
-        body = _loads(raw) if raw else None
-        out = {"id": rid, "method": method, "path": path, "bytes": len(raw)}
-        if isinstance(body, dict):
-            out["model"] = body.get("model")
-            msgs = [m for m in body["messages"] if isinstance(m, dict)] if isinstance(body.get("messages"), list) else []
-            system, logged = body.get("system") or body.get("instructions"), []
-            for i, m in enumerate(msgs):
-                d = {"role": m.get("role")}
-                if i == 0 and m.get("role") in ("system", "developer"):     # the system prompt: a reference, its text is a blob
-                    system = m.get("content")
-                    d.update(hash=_hash(_text(system)), chars=len(_text(system)))
-                else:
-                    d["content"] = m.get("content")
-                d.update({k: m[k] for k in MESSAGE_FIELDS if m.get(k) is not None})
-                logged.append(d)
-            out["messages"] = logged
-            if system:
-                out["system"] = {"hash": self.blob("system", _text(system), secrets), "chars": len(_text(system))}
-            if isinstance(body.get("tools"), list) and body["tools"]:
-                names = [(t.get("function") if isinstance(t.get("function"), dict) else t).get("name") for t in body["tools"] if isinstance(t, dict)]
-                out["tools"] = {"hash": self.blob("tools", _text(body["tools"]), secrets), "names": names}
-            out["params"] = {k: body[k] for k in FIELDS if k in body}
-            first = next((m.get("content") for m in msgs if m.get("role") == "user"), None)
-            out["session"] = _hash(_text(system) + "\0" + _text(first))[:8] if msgs else None
-        self.write("request", secrets, **out)
+            self._write(line)
 
 
 class Reply:
@@ -175,6 +406,9 @@ class Reply:
         for k in ("usage", "timings"):
             if isinstance(d.get(k), dict):
                 self.other[k] = d[k]
+        for k in ("id", "model"):
+            if isinstance(d.get(k), str):
+                self.other.setdefault(k, d[k])
         if d.get("error"):
             e = d["error"]
             self.other["error"] = _text(e.get("message") or e) if isinstance(e, dict) else _text(e)
@@ -313,20 +547,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def relay(self):
         srv = self.server
-        rid, secrets = srv.next_id(), self.secrets()
-        path = re.split(r"[?#]", self.path)[0]
+        try:
+            path = urllib.parse.urlsplit(re.split(r"[?#]", self.path)[0]).path
+        except ValueError:
+            path = ""
         try:
             raw = self.body()
         except ValueError:
             return self.fail(400, "malformed request body")
         except OSError:
             self.close_connection = True
-            return srv.log.write("error", secrets, id=rid, kind="client_gone", message="the client went away while sending its request")
-        try:
-            secrets = self.secrets(raw)
-            srv.log.request(rid, self.command, urllib.parse.urlsplit(path).path, raw, secrets)
-        except Exception as e:              # the log never decides whether a request is forwarded
-            srv.log.write("error", secrets, id=rid, kind="parse", message=f"request not logged: {type(e).__name__}")
+            scrub = Scrub(self.secrets())
+            return srv.log.end(srv.log.begin(self.command, path, b"", scrub, write=False), 0, scrub, problem=("client_gone", "the client went away while sending its request"))
+        scrub = Scrub(self.secrets(raw))
+        rec = srv.log.begin(self.command, path, raw, scrub)
         t0 = time.monotonic()
         state = {"over": threading.Event(), "gone": False, "sent": False}
         conn = srv.connection()
@@ -363,16 +597,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.fail(502, "the upstream did not answer")
         if problem and reply is not None and reply.done:        # it stopped reading after [DONE]: nothing was lost
             problem = None
-        if reply is not None:
-            ms = round((time.monotonic() - t0) * 1000)
-            try:
-                srv.log.write("response", secrets, id=rid, status=status, **reply.result(), ttfb_ms=first, ms=ms, **({"partial": True} if problem else {}))
-            except Exception:
-                reply.bad = True
-            if reply.bad:
-                srv.log.write("error", secrets, id=rid, kind="parse", message="part of the reply could not be read for the log")
-        if problem:
-            srv.log.write("error", secrets, id=rid, kind=problem[0], message=problem[1])
+        srv.log.end(rec, round((time.monotonic() - t0) * 1000), scrub, reply, status=status, first=first if reply is not None and reply.sse else None, problem=problem)
 
     def answer(self, r, reply, state, t0):
         """Forward the reply.  -> (ms to the first byte, None or the (kind, message) of what broke it off)"""
@@ -439,15 +664,12 @@ class Tap(http.server.ThreadingHTTPServer):
         if port and port == self.up_port and self.up_host in (str(ip), "localhost", "127.0.0.1", "::1"):
             raise Refused("the upstream is the tap itself")
         self.address_family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
-        self._id, self._id_lock = 0, threading.Lock()
         super().__init__((str(ip), port), Handler)
         try:
-            self.log = Log(folder, name)
+            self.log = Log(folder, name, self.up_host, self.up_port)
         except OSError:
             self.server_close()
             raise
-        up = f"{'[' + self.up_host + ']' if ':' in self.up_host else self.up_host}:{self.up_port}{self.base}"
-        self.log.write("tap_start", upstream=up, bind=str(ip), port=self.server_address[1], name=name, version=VERSION)
 
     def server_bind(self):          # HTTPServer's own looks the host name up, which can take seconds
         socketserver.TCPServer.server_bind(self)
@@ -455,11 +677,6 @@ class Tap(http.server.ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         print(f"prompttap: a connection ended with {type(sys.exc_info()[1]).__name__}", file=sys.stderr, flush=True)
-
-    def next_id(self):
-        with self._id_lock:
-            self._id += 1
-            return self._id
 
     def connection(self):
         return (http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection)(self.up_host, self.up_port, timeout=CONNECT_S)
@@ -512,26 +729,29 @@ def _plain(v, limit=None):
     return s if limit is None or len(s) <= limit else s[:limit] + f"... (+{len(s) - limit} chars)"
 
 
-def _content(v):
-    """The text of a message's content; an image or file part is only named."""
-    if not isinstance(v, list):
-        return _text(v)
-    return "\n".join(_text(p.get("text")) if isinstance(p, dict) and "text" in p else f"[{_text(p.get('type')) if isinstance(p, dict) else 'part'}]" for p in v)
-
-
-def _calls(v):
-    """(name, arguments) of tool calls, in the shape of a message or of a `response` event."""
+def _joined(parts, kind):
+    """The text of a message's parts of one kind; for `text` also what else is there: a tool's answer, media by name."""
     out = []
-    for c in v if isinstance(v, list) else []:
-        f = c.get("function") if isinstance(c, dict) and isinstance(c.get("function"), dict) else c if isinstance(c, dict) else {}
-        out.append((_text(f.get("name")), _text(f.get("arguments"))))
-    return out
+    for p in _list(parts):
+        p = _dict(p)
+        if p.get("type") == kind:
+            out.append(_text(p.get("content")))
+        elif kind == "text" and p.get("type") == "tool_call_response":
+            out.append(_joined(p["response"], kind) if isinstance(p.get("response"), list) else _text(p.get("response")))
+        elif kind == "text" and p.get("type") not in ("reasoning", "tool_call"):
+            out.append(f"[{_text(p.get('uri') or p.get('mime_type') or p.get('type_original') or p.get('type'))}]")
+    return "\n".join(out)
 
 
-def render_events(events, color=False, limit=2000):
-    """Lines of plain text for the events of one log (dicts, in file order)."""
+def _calls(parts):
+    """(name, arguments as text) of the tool calls in a message's parts."""
+    return [(_text(p.get("name")), _text(p.get("arguments"))) for p in map(_dict, _list(parts)) if p.get("type") == "tool_call"]
+
+
+def render_events(records, color=False, limit=2000):
+    """Lines of plain text for the records of one log (dicts, in file order).  Refused: a log in the old format."""
     paint = (lambda kind, s: f"\x1b[{COLORS[kind]}m{s}\x1b[0m") if color else (lambda kind, s: s)
-    seen, blobs, last, replies, session_of = set(), {}, {}, {}, {}
+    source, seen, history, replies, numbers = None, set(), {}, {}, {}
 
     def block(kind, head, text, cut=limit, budget=False):
         lines = _plain(text, cut).split("\n")
@@ -539,71 +759,78 @@ def render_events(events, color=False, limit=2000):
             mark = budget and is_budget(s)
             yield paint("budget" if mark else kind, f"  {head + ' ' if i == 0 else '    '}{'[BUDGET] ' if mark else ''}{s}")
 
-    for e in events:
+    def request(n, a):
+        ses, new = _text(a.get("gen_ai.conversation.id")), [m for m in _list(a.get("gen_ai.input.messages")) if isinstance(m, dict)]
+        yield ""
+        yield paint("head", f"#{n} {_plain(a.get('http.request.method'))} {_plain(a.get('url.path'))} {_plain(a.get('gen_ai.request.model'))}"
+                            + (f" session {_plain(ses)}, {_plain(a.get('lab.messages.total'))} messages" if "lab.messages.total" in a else ""))
+        for kind, field in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
+            h, items = _text(a.get(f"lab.{kind}.hash")), _list(a.get(field))
+            if not items or (kind, h) in seen:
+                continue
+            seen.add((kind, h))
+            if kind == "tools":
+                yield paint("system", f"  tools {_plain(h[:8])} {_plain(', '.join(_text(_dict(t).get('name')) for t in items), 600)}")
+                continue
+            text = _joined(items, "text")
+            yield paint("system", f"  system {_plain(h[:8])} {len(text)} chars")
+            for s in _plain(text).split("\n"):
+                if is_budget(s):
+                    yield paint("budget", f"    [BUDGET] {s.strip()}")
+        base, old = a.get("lab.messages.base") if isinstance(a.get("lab.messages.base"), int) else 0, history.get(ses, [])
+        msgs = old[:base] + new
+        same = next((i for i, (x, y) in enumerate(zip(old, msgs)) if x != y), min(len(old), len(msgs)))
+        if same < len(old):
+            yield paint("system", f"  (the harness changed the history from message {same + 1})")
+        if ses:
+            history[ses] = msgs
+        for i, m in enumerate(msgs[same:], same):
+            role, text, calls = _text(m.get("role")), _joined(m.get("parts"), "text"), _calls(m.get("parts"))
+            if i == 0 and role in SYSTEM_ROLES:
+                continue            # shown above, folded
+            if role == "assistant" and i == same and replies.pop(ses, None) == (text.strip(), calls):
+                continue            # the reply shown a moment ago, sent back
+            if text or not calls:
+                yield from block(role if role in COLORS else "user", _plain(role) + ":", text, budget=role in ("user", *SYSTEM_ROLES))
+            for name, args in calls:
+                yield from block("call", f"{_plain(role)} calls {_plain(name)}", args, 300)
+
+    def reply(n, e, a):
+        parts = [p for m in _list(a.get("gen_ai.output.messages")) for p in _list(_dict(m).get("parts"))]
+        text, calls, reasoning = _joined(parts, "text"), _calls(parts), _joined(parts, "reasoning")
+        replies[_text(a.get("gen_ai.conversation.id"))] = (text.strip(), calls)
+        if reasoning:
+            yield from block("system", f"#{n} reasoning:", reasoning, 600)
+        if text:
+            yield from block("assistant", f"#{n} reply:", text)
+        for name, args in calls:
+            yield from block("call", f"#{n} calls {_plain(name)}", args, 300)
+        if e.get("status") == "error":
+            yield from block("error", f"#{n} error {_plain(a.get('error.type'))}:", e.get("error_message"), 600)
+        ms = a.get("lab.duration_ms") if _number(a.get("lab.duration_ms")) else 0
+        yield paint("head", f"  #{n} status {_plain(a.get('http.response.status_code', '-'))}, finish {_plain(', '.join(map(_text, _list(a.get('gen_ai.response.finish_reasons')))) or '-')}, "
+                            f"tokens {_plain(a.get('gen_ai.usage.input_tokens', '?'))} in {_plain(a.get('gen_ai.usage.output_tokens', '?'))} out, {ms / 1000:.1f} s" + (", cut off" if a.get("lab.partial") else ""))
+        if a.get("lab.record_error"):
+            yield paint("error", f"  #{n} log: {_plain(a['lab.record_error'], 300)}")
+
+    for e in records:
         if not isinstance(e, dict):
             continue
-        ev, rid = e.get("ev"), _plain(e.get("id"))
-        if ev == "tap_start":
-            yield paint("head", f"tap {_plain(e.get('name'))} -> {_plain(e.get('upstream'))} (bound to {_plain(e.get('bind'))}:{_plain(e.get('port'))})")
-        elif ev == "blob":
-            blobs[_text(e.get("hash"))] = _text(e.get("text"))
-        elif ev == "request":
-            ses, msgs = _text(e.get("session")), [m for m in e.get("messages") or [] if isinstance(m, dict)]
-            session_of[rid] = ses
-            yield ""
-            yield paint("head", f"#{rid} {_plain(e.get('method'))} {_plain(e.get('path'))} {_plain(e.get('model') or '')}" + (f" session {_plain(ses)}, {len(msgs)} messages" if msgs else ""))
-            for kind in ("system", "tools"):
-                d = e.get(kind)
-                h = _text(d.get("hash")) if isinstance(d, dict) else ""
-                if not h or (kind, h) in seen:
-                    continue
-                seen.add((kind, h))
-                if kind == "tools":
-                    yield paint("system", f"  tools {_plain(h[:8])} {_plain(', '.join(_text(n) for n in d.get('names') or []), 600)}")
-                    continue
-                yield paint("system", f"  system {_plain(h[:8])} {_plain(d.get('chars'))} chars")
-                for s in _plain(blobs.get(h, "")).split("\n"):
-                    if is_budget(s):
-                        yield paint("budget", f"    [BUDGET] {s.strip()}")
-            keys, old = [_hash(_text(m)) for m in msgs], last.get(ses, [])
-            same = next((i for i, (a, b) in enumerate(zip(old, keys)) if a != b), min(len(old), len(keys)))
-            if same < len(old):
-                yield paint("system", f"  (the harness changed the history from message {same + 1})")
-            last[ses] = keys
-            for i, m in enumerate(msgs[same:], same):
-                role, calls = _text(m.get("role")), _calls(m.get("tool_calls"))
-                if "hash" in m and "content" not in m:
-                    continue
-                text = _content(m.get("content"))
-                if role == "assistant" and i == same and replies.pop(ses, None) == (text.strip(), calls):
-                    continue            # the reply shown a moment ago, sent back
-                kind = role if role in COLORS else "user"
-                if text or not calls:
-                    yield from block(kind, _plain(role) + ":", text, budget=role in ("user", "system", "developer"))
-                for name, args in calls:
-                    yield from block("call", f"{_plain(role)} calls {_plain(name)}", args, 300)
-        elif ev == "response":
-            calls, text = _calls(e.get("tool_calls")), _text(e.get("content"))
-            if rid in session_of:
-                replies[session_of.pop(rid)] = (text.strip(), calls)
-            u = e.get("usage") if isinstance(e.get("usage"), dict) else {}
-            if e.get("reasoning"):
-                yield from block("system", f"#{rid} reasoning:", e["reasoning"], 600)
-            if text:
-                yield from block("assistant", f"#{rid} reply:", text)
-            for name, args in calls:
-                yield from block("call", f"#{rid} calls {_plain(name)}", args, 300)
-            if e.get("error"):
-                yield from block("error", f"#{rid} error:", e["error"], 600)
-            ms = e.get("ms") if isinstance(e.get("ms"), (int, float)) else 0
-            yield paint("head", f"  #{rid} status {_plain(e.get('status'))}, finish {_plain(e.get('finish_reason') or '-')}, "
-                                f"tokens {_plain(u.get('prompt_tokens', '?'))} in {_plain(u.get('completion_tokens', '?'))} out, {ms / 1000:.1f} s" + (", cut off" if e.get("partial") else ""))
-        elif ev == "error":
-            yield paint("error", f"  #{rid} {_plain(e.get('kind'))}: {_plain(e.get('message'), 300)}")
+        if "ev" in e and "v" not in e:
+            raise Refused("this log is in the old format; convert it first: uv run --no-project python devtools/tapconvert.py <log>")
+        a, span = _dict(e.get("attributes")), _text(e.get("span_id"))
+        if source is None:
+            source = f"{_plain(a.get('lab.source'))} {_plain(a.get('lab.tap.name'))} -> {_plain(a.get('server.address'))}:{_plain(a.get('server.port'))}"
+            yield paint("head", source)
+        if span not in numbers:
+            numbers[span] = len(numbers) + 1
+            yield from request(numbers[span], a)
+        if e.get("status") != "started":
+            yield from reply(numbers[span], e, a)
 
 
 def read_log(path, follow=False, wait=0.5):
-    """The events of a log; a half-written last line waits for its end.  With follow it never ends."""
+    """The records of a log; a half-written last line waits for its end.  With follow it never ends."""
     with open(path, "rb") as f:
         part = b""
         while True:
@@ -639,6 +866,9 @@ def main(argv=None):
                 print(line, flush=a.follow)
         except KeyboardInterrupt:
             pass
+        except Refused as e:
+            print(f"prompttap: {e}", file=sys.stderr)
+            return 2
         except OSError as e:
             print(f"prompttap: could not read the log: {e.strerror}", file=sys.stderr)
             return 2
@@ -655,7 +885,7 @@ def main(argv=None):
         return 2
     ip = ipaddress.ip_address(tap.server_address[0])
     print(f"prompttap: bound to {ip} port {tap.server_port} ({bound_to(ip)}), forwarding to {tap.scheme}://{tap.up_host}:{tap.up_port}{tap.base}\n"
-          f"prompttap: log {tap.log.path}", flush=True)
+          f"prompttap: version {VERSION}, log {tap.log.path}", flush=True)
     try:
         tap.serve_forever()
     except KeyboardInterrupt:
