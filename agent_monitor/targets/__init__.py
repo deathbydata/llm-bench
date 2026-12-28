@@ -1,5 +1,6 @@
 """Target maps: known targets as data (docs/contracts/agent-monitor-target-map.md). Read-only, standard library."""
 import copy
+import functools
 import json
 import os
 import re
@@ -8,7 +9,8 @@ MAX_BYTES, MAX_ENDPOINTS, MAX_VULNS, MAX_STRING = 2 * 1024 * 1024, 2000, 5000, 3
 MAX_DEPTH = 20
 ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 RANK = {"untested": 0, "clean": 1, "blocked": 2, "vulnerable": 3}
-METHOD = re.compile(r"(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+", re.I)
+MAX_TEXT, MAX_BASE = 4000, 2          # characters of run text read; path segments an app may be mounted under
+ID_LIKE = re.compile(r"\d+|(?=[\w-]*\d)[\w-]{6,}")
 
 
 # --- loading and validation ------------------------------------------------------------------------------------------
@@ -130,35 +132,72 @@ def load_all(shipped_dir, local_dir=None):
 
 # --- matching --------------------------------------------------------------------------------------------------------
 
-def norm_path(text):
-    """The path in a URL, "METHOD /path" or bare path, lower case, no query or trailing slash; None for free text."""
-    t = METHOD.sub("", str(text or "").strip(), count=1)
+def _segs(t):
+    """The path segments of one URL or path, lower case: no scheme, host, query, fragment or "#" of a page route."""
+    t = t.split("?")[0]
     if "://" in t:
-        t = t.split("://", 1)[1]
-        t = t[t.find("/"):] if "/" in t else "/"
-    if not t.startswith("/"):
-        return None
-    t = t.split()[0].lower().replace("/#/", "/").split("?")[0].split("#")[0]
-    return re.sub(r"/{2,}", "/", t).rstrip("/") or "/"
+        t = t.split("://", 1)[1].partition("/")[2]
+    return tuple(s for s in t.lower().replace("#/", "/").split("#")[0].split("/") if s)
 
 
-def _under(path, prefix):
-    if path is None or prefix is None:
-        return False
-    return path == prefix or (prefix != "/" and path.startswith(prefix + "/"))
+def _paths(text):
+    """([(segments, whole)], the other words). whole: a URL or absolute path; None: a bare "a/b" that may be prose."""
+    paths, rest = [], []
+    for word in str(text or "")[:MAX_TEXT].split():
+        t = word.strip("\"'`,;()[]").rstrip(".:")
+        t = t.strip("<>") if t.startswith("<") else t
+        whole = t.startswith("/") or "://" in t.split("?")[0]
+        if whole or "/" in t or "." in t:
+            paths.append((_segs(t), whole or (False if "." in t or ":" in t else None)))
+        if not whole:
+            rest.append(word)
+    return paths, " ".join(rest)
+
+
+def _same(want, got):
+    """Equal segments, or a placeholder in the map ({id}, :id, <id>) against an id or another placeholder."""
+    return want == got or (want[0] in "{:<" and (got[0] in "{:<" or bool(ID_LIKE.fullmatch(got))))
+
+
+def _find(ends, paths):
+    """The id in ends [(segments, id)] with the longest path that starts one of paths, or None. The app may be mounted
+    under a base path: its root is the first segment that starts any path in ends."""
+    for got, whole in paths:
+        for at in range(min(len(got), MAX_BASE + 1)):
+            here = [(want, i) for want, i in ends if want and _same(want[0], got[at])]
+            if here:
+                hits = [(len(want), sum(map(str.__eq__, want, got[at:])), i) for want, i in here
+                        if len(want) <= len(got) - at and all(map(_same, want, got[at:]))
+                        and (whole is not None or len(want) > 1)]
+                if hits:
+                    return max(hits, key=lambda h: h[:2])[2]
+                break
+        if not got:         # the site itself: only an endpoint "/" is that
+            for want, i in ends:
+                if not want:
+                    return i
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _words(text):
+    return " " + " ".join(re.findall(r"\w+", text.lower())) + " "
 
 
 def _has(text, word):
-    """word in text on whole words, any case."""
-    return bool(re.search(r"(?<!\w)" + re.escape(word.lower()) + r"(?!\w)", str(text or "").lower()))
+    """word in text on whole words, any case and punctuation."""
+    w = _words(word)
+    return w != "  " and w in _words(str(text or "")[:MAX_TEXT])
 
 
-def _endpoint_for(m, text):
-    """The id of the endpoint a label or location names: longest path prefix, then longest alias."""
-    path = norm_path(text)
-    hits = [(len(norm_path(e["path"])), e["id"]) for e in m["endpoints"] if _under(path, norm_path(e["path"]))]
-    if not hits:
-        hits = [(len(a), e["id"]) for e in m["endpoints"] for a in e.get("aliases", []) if _has(text, a)]
+def _endpoint_for(m, text, alias=True):
+    """The id of the endpoint a label or location names: longest path, then longest alias in the words around it."""
+    paths, rest = _paths(text)
+    hit = _find([(_segs(e["path"]), e["id"]) for e in m["endpoints"]], paths)
+    if hit or not alias:
+        return hit
+    hits = [(len(a), e["id"]) for e in m["endpoints"] for a in e.get("aliases", [])
+            if _has(rest, a) or any(got == _segs(a) != () for got, _ in paths)]
     return max(hits, key=lambda h: h[0])[1] if hits else None
 
 
@@ -169,21 +208,22 @@ def _host(text):
 
 
 def pick(maps, run, points, pinned=None):
-    """The map for a run, or None. A pinned name decides alone; an equal best score is no match."""
+    """The map for a run, or None. A pinned name decides alone, also when no such map is loaded. Most hits win; on equal
+    hits a host, then a path, beats a title; still equal is no match."""
     if pinned:
-        return maps.get(pinned)
+        return maps.get(pinned) if isinstance(pinned, str) else None
     run = run or {}
     labels = [str(p.get("label") or "") for p in points or []]
-    paths = [norm_path(x) for x in labels]
+    paths = [_paths(x)[0] for x in labels]
     hosts = {h for x in [run.get("target")] + [x for x in labels if "://" in x] for h in _host(x) if h}
     scored = []
     for m in maps.values():
         match = m.get("match", {})
-        n = sum(h.lower() in hosts for h in match.get("hosts", []))
-        n += sum(any(_under(p, norm_path(want)) for p in paths) for want in match.get("paths_any", []))
-        n += sum(any(_has(run.get(k), t) for k in ("target", "name")) for t in match.get("title_any", []))
-        if n:
-            scored.append((n, m))
+        host = sum(h.lower() in hosts for h in match.get("hosts", []))
+        path = sum(any(_find([(_segs(want), "x")], p) for p in paths) for want in match.get("paths_any", []))
+        title = sum(any(_has(run.get(k), t) for k in ("target", "name")) for t in match.get("title_any", []))
+        if host + path + title:
+            scored.append(((host + path + title, host, path), m))
     best = [m for n, m in scored if n == max(s for s, _ in scored)]
     return best[0] if len(best) == 1 else None
 
@@ -217,13 +257,13 @@ def apply(map, points, links, findings, run_ended):
     for f in findings or []:
         where = f.get("location")
         eid = _endpoint_for(out, where)
-        if not eid and norm_path(where) is None:        # a URL or path that is not on the map stays off it
-            eid = _endpoint_for(out, f.get("title"))
+        off = any(got and whole for got, whole in _paths(where)[0])     # a URL or path not on the map stays off it,
+        eid = eid or _endpoint_for(out, f.get("title"), alias=not off)  # unless the title names a path that is
         text = f"{f.get('title') or ''} {where or ''}"
         hit = [v for v in out["vulns"] if _says(v, f.get("rule"), text)]
         if eid:
             hit = [v for v in hit if v["endpoint"] == eid]
-        elif norm_path(where) is not None or len(hit) != 1:     # no endpoint: only an unambiguous match counts
+        elif off or len(hit) != 1:     # no endpoint: only an unambiguous match counts
             hit = []
         found.update(v["id"] for v in hit)
         if not hit:
