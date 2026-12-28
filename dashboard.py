@@ -1598,14 +1598,26 @@ class Results:
         """Where each complete line of a log starts, its calls (by span_id), agents and definitions; reads only what was added.
         "at": byte offsets of line starts and of the end; "calls": {span_id: still running}; "start": the line each call first
         appears on; "ctx": {conversation: its last line and hashes}; "def": {hash: (line, kind, attribute)}; "old": retired format."""
-        with self._taps_lock, open(path, "rb") as f:
+        with self._taps_lock:
+            c, st = self._taps.get(path), os.stat(path)
+            sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+            if c is None or c["sig"] != sig:        # an unchanged log is not opened again
+                c = self._tap_read(path)
+                c["sig"] = sig
+            return c
+
+    def _tap_read(self, path):
+        """_tap_index for a new or changed log; the caller holds the lock."""
+        with open(path, "rb") as f:
             c = self._taps.get(path)
             st, first = os.fstat(f.fileno()), f.readline()
             born = getattr(st, "st_birthtime", st.st_ctime if os.name == "nt" else 0)     # elsewhere st_ctime moves on every write
             fid = (st.st_ino, born, first if first.endswith(b"\n") else None)
             if c is None or st.st_size < c["at"][-1] or (len(c["at"]) > 1 and c["id"] != fid):
-                c = self._taps[path] = {"at": [0], "calls": {}, "start": [], "ctx": {}, "def": {}, "old": None, "name": None, "id": fid}
+                c = self._taps[path] = {"at": [0], "calls": {}, "start": [], "ctx": {}, "def": {}, "old": None, "name": None, "id": fid, "sig": None}
             c["id"] = fid
+            if c["old"]:
+                return c
             f.seek(c["at"][-1])
             for line in f:
                 if not line.endswith(b"\n"):        # the writer is mid-write
@@ -1617,8 +1629,10 @@ class Results:
                     continue
                 if c["old"] is None:
                     c["old"] = "ev" in e and "span_id" not in e
+                if c["old"]:        # nothing else of it is shown
+                    break
                 sid = e.get("span_id")
-                if c["old"] or not isinstance(sid, str):
+                if not isinstance(sid, str):
                     continue
                 a = e["attributes"] if isinstance(e.get("attributes"), dict) else {}
                 if sid not in c["calls"]:
@@ -6512,7 +6526,7 @@ def selftest_modules(ok):
 def selftest_tap(ok):
     """GET /api/tap and /api/tap/<id> (docs/contracts/prompttap-log.md, Routes): both folders, paging, the id checks, the same gating as /api/kb/<id>; the page is listed and served."""
     global TAPS_DIR, TAP_MAX_BYTES, TAP_SETTINGS, TAP_DIR_TTL
-    import shutil, tempfile, urllib.request, urllib.error
+    import io, shutil, tempfile, urllib.request, urllib.error
     tmp = tempfile.mkdtemp(prefix="dash-tap-")
     res, taps, keep = os.path.join(tmp, "res"), os.path.join(tmp, "taps"), (TAPS_DIR, TAP_MAX_BYTES, TAP_SETTINGS, TAP_DIR_TTL)
     gwdir, spath = os.path.join(tmp, "gw"), os.path.join(tmp, "settings.json")
@@ -6646,6 +6660,15 @@ def selftest_tap(ok):
         ok(missing == [404] * 3, f"tap: an unknown hash or log gives 404 from the blob route ({missing})")
         direct = Results(res)
         direct.tap_events(big, 0)
+        direct.tap_list()
+        opened = []
+        globals()["open"] = lambda p, *a, **k: (opened.append(p), io.open(p, *a, **k))[1]
+        try:
+            direct.tap_list()
+        finally:
+            del globals()["open"]
+        ok(not [p for p in opened if p.endswith(".jsonl")], f"tap: listing again opens no log that did not change ({opened})")
+        ok(len(direct._taps[os.path.join(taps, old + ".jsonl")]["at"]) == 2, "tap: a log of the retired format is not read past its first record")
         os.remove(bpath)
         direct.tap_list()
         ok(not any(big in p for p in direct._taps), "tap: a deleted log's index entry is dropped")
