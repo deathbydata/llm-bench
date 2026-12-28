@@ -1,175 +1,306 @@
 'use strict';
-/* Model performance: one scorecard per configuration (model + context + config fingerprint), aggregated over all its
-   runs by the server (GET /api/configs, scores.aggregate).  A card is meant to be read in a few seconds: the total and
-   its coverage first, the five domains as one profile, the modules under their domain, sample size and spread always
-   present but quiet.  The optional statistics (time, turns, tokens) have reserved columns, so switching them on or off
-   never moves anything.  Ticked cards are compared side by side in aligned rows; the better value is marked with a
-   symbol and weight, not only colour.  Filter and option state is kept in localStorage. */
+/* Model performance: the Explorer over every configuration (model + context + config fingerprint + suite) the server
+   aggregates (GET /api/configs, fetched once without filters and refreshed every 60 s).  Search, filters, the fixed views,
+   sorting and grouping all happen here.  A row opens the scorecard in a side panel; configurations and single runs can be
+   pinned and compared side by side (pages/perf_compare.js).  State is kept in localStorage under 'perf2'. */
 (function (B) {
-  const { h, sv, S, go, getJSON, onLeave, fmtDur, trunc } = B;
-  const DEF = { models: [], ctx: '', from: '', to: '', tests: [], time: false, turns: false, tokens: false, picked: [], open: [] };
+  const { S, go, getJSON, onLeave, fmtDur, trunc } = B;
+  // B.h refuses attributes outside its list; data-*, aria-sort and aria-live are set here
+  function h(tag, props, ...kids) {
+    const plain = {}, extra = [];
+    for (const k in props || {}) if (/^(data-|aria-sort$|aria-live$)/.test(k)) extra.push(k); else plain[k] = props[k];
+    const n = B.h(tag, plain, ...kids);
+    for (const k of extra) if (props[k] !== null && props[k] !== undefined) n.setAttribute(k, String(props[k]));
+    return n;
+  }
+  const BASE = { q: '', suite: '', ctx: '', cov: 0, minRuns: 0, week: false, noscore: false };
+  const DEF = Object.assign({ mode: 'explorer', view: 'list', sort: 't', dir: -1, group: false, limit: 40, open: null, pins: [], exp: [], drill: [] }, BASE);
   const st = Object.assign({}, DEF);
-  try { const o = JSON.parse(localStorage.getItem('perf') || '{}'); for (const k in DEF) if (typeof o[k] === typeof DEF[k] && Array.isArray(o[k]) === Array.isArray(DEF[k])) st[k] = o[k]; } catch (e) { /* ignore */ }
-  const save = () => { try { localStorage.setItem('perf', JSON.stringify(st)); } catch (e) { /* ignore */ } };
+  try {
+    const o = JSON.parse(localStorage.getItem('perf2') || '{}');
+    for (const k in DEF) if (k === 'open' ? typeof o[k] === 'string' : typeof o[k] === typeof DEF[k] && Array.isArray(o[k]) === Array.isArray(DEF[k])) st[k] = o[k];
+  } catch (e) { /* ignore */ }
+  const save = () => { try { localStorage.setItem('perf2', JSON.stringify(st)); } catch (e) { /* ignore */ } };
   const isNum = (v) => typeof v === 'number' && isFinite(v);
   const p1 = (v) => (isNum(v) ? (Math.round(v * 10) / 10).toFixed(1) : '');
   const p0 = (v) => (isNum(v) ? String(Math.round(v)) : '');
   const kfmt = (v) => (!isNum(v) ? '' : v >= 100000 ? Math.round(v / 1000) + 'k' : v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(Math.round(v)));
-  const spread = (a) => (a.n > 1 ? 'n=' + a.n + '  ' + p0(a.min) + '-' + p0(a.max) : 'n=1');
-  const query = () => { const p = new URLSearchParams(); if (st.models.length) p.set('models', st.models.join(',')); if (st.ctx) p.set('ctx', st.ctx); if (st.from) p.set('from', st.from); if (st.to) p.set('to', st.to); if (st.tests.length) p.set('tests', st.tests.join(',')); return p; };
+  const clamp = (v) => Math.max(0, Math.min(100, v));
+  const fp7 = (c) => String(c.config_fp || '').slice(0, 7);
+  const setText = (c) => c.settings || 'settings not recorded';
+  const subLine = (c) => ['ctx ' + c.ctx, setText(c), fp7(c) || 'older runs: grouped by model and context'].join('  \u00b7  ');
+  const uniq = (a) => [...new Set(a)];
+  const VIEWS = [['all', 'All', {}], ['wide', 'Broad coverage', { cov: 4 }], ['big', 'Context 64k and up', { ctx: '65536+' }], ['rep', 'Repeated, 3+ runs', { minRuns: 3 }],
+    ['week', 'Run in the last 7 days', { week: true }], ['noscore', 'No score', { noscore: true }]];
 
+  function statText(s) {       // the recorded time / turns / tokens of a test or case, as one quiet line
+    const a = s || {}, out = [];
+    if (a.seconds) out.push('time ' + fmtDur(a.seconds.mean));
+    if (a.turns) out.push(p0(a.turns.mean) + ' turns');
+    if (a.gen_tokens) out.push(kfmt(a.gen_tokens.mean) + ' gen');
+    if (a.prompt_tokens) out.push(kfmt(a.prompt_tokens.mean) + ' processed');
+    return out.join('  \u00b7  ');
+  }
   // a percentage as a thin bar: the fill is the mean, the overlaid line is the min - max range of the runs
   function meter(a, cls) {
     const track = h('div', { class: 'pm-track ' + (cls || ''), role: 'img', 'aria-label': p1(a.mean) + ' percent' + (a.n > 1 ? ', range ' + p0(a.min) + ' to ' + p0(a.max) : '') });
-    const fill = h('div', { class: 'pm-fill' }); fill.style.width = Math.max(0, Math.min(100, a.mean)).toFixed(1) + '%'; track.appendChild(fill);
+    const fill = h('div', { class: 'pm-fill' }); fill.style.width = clamp(a.mean).toFixed(1) + '%'; track.appendChild(fill);
     if (a.n > 1 && a.max > a.min) { const r = h('div', { class: 'pm-range', title: 'range of the ' + a.n + ' runs: ' + p1(a.min) + ' to ' + p1(a.max) }); r.style.left = a.min.toFixed(1) + '%'; r.style.width = Math.max(1, a.max - a.min).toFixed(1) + '%'; track.appendChild(r); }
     return track;
   }
-  // the five domains as one compact profile (inline SVG): label, bar, value; a domain without a score is drawn as an empty dashed track
-  function profile(c, domains) {
-    const W = 330, RH = 22, L = 156, BW = 120, H = domains.length * RH + 4;
-    const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'pm-profile', role: 'img', 'aria-label': 'domain profile: ' + domains.map((d) => d.label + ' ' + (c.domains[d.id] ? p1(c.domains[d.id].mean) : 'not run')).join(', ') });
-    domains.forEach((d, i) => {
-      const a = c.domains[d.id], y = i * RH + 4;
-      svg.appendChild(sv('text', { x: L - 8, y: y + 11, 'text-anchor': 'end', class: a ? 'pp-lab' : 'pp-lab off', text: d.label }));
-      svg.appendChild(sv('rect', { x: L, y: y + 4, width: BW, height: 8, class: a ? 'pp-track' : 'pp-track none' }));
-      if (a) {
-        svg.appendChild(sv('rect', { x: L, y: y + 4, width: Math.max(1.5, BW * a.mean / 100), height: 8, class: 'pp-fill' }));
-        if (a.n > 1 && a.max > a.min) svg.appendChild(sv('rect', { x: L + BW * a.min / 100, y: y + 7, width: Math.max(1.5, BW * (a.max - a.min) / 100), height: 2, class: 'pp-range' }));
-        svg.appendChild(sv('text', { x: L + BW + 8, y: y + 11, class: 'pp-val', text: p1(a.mean) }));
-      } else svg.appendChild(sv('text', { x: L + BW + 8, y: y + 11, class: 'pp-val off', text: 'not run' }));
-      const t = sv('title', { text: d.label + (a ? ': ' + p1(a.mean) + ' % (' + spread(a) + ')' : ': no run of this configuration finished a module of this domain') + '  [weight ' + d.weight + ']' });
-      svg.lastChild.appendChild(t);
-    });
-    return svg;
-  }
+  const heat = (v) => (!isNum(v) ? 'none' : 'h' + (v < 20 ? 0 : v < 40 ? 1 : v < 60 ? 2 : v < 80 ? 3 : 4));
+  const openInCompare = (ids) => { S.sel = uniq(ids).slice(0, 200); B.compare.set({ useSel: true, tab: 'score', models: [], ctx: '', from: '', to: '', tests: [] }); go('compare'); };
+
+  B.perf = B.perf || {};
+  B.perf.util = { h, p1, p0, kfmt, clamp, openInCompare };
 
   function view() {
     let data = null, err = '', loading = false, token = 0;
     const cases = new Map();      // key|module -> { loading } | { data } | { error }
-    const root = h('div', { class: 'perf' }), filters = h('div', {}), body = h('div', {});
-    root.appendChild(filters); root.appendChild(body);
     const set = (patch) => { Object.assign(st, patch); save(); };
+    const update = (patch) => { set(patch); paint(); };
+    const pinned = (id) => st.pins.includes(id);
+    const togglePin = (id) => update({ pins: pinned(id) ? st.pins.filter((p) => p !== id) : st.pins.concat([id]) });
+    const btn = (cls, text, fn, attrs) => h('button', Object.assign({ class: cls, type: 'button', on: { click: fn } }, attrs || {}), text);
+
+    // ---- the parts that are built once (so typing and focus survive a repaint)
+    const summary = h('p', { class: 'note' });
+    const modeBtns = [['explorer', 'Explorer'], ['model', 'By model']].map(([id, label]) => btn('px-pill', label, () => update({ mode: id, view: 'list' }), { 'data-mode': id }));
+    const search = h('input', { type: 'search', class: 'px-search', value: st.q, 'aria-label': 'Search configurations', placeholder: 'Search model, suite, setting or fingerprint. Try: qwen 3a   ctx:65536   total>70',
+      on: { input: (e) => update({ q: e.target.value, limit: 40 }) } });
+    const sel = (label, key) => h('select', { 'aria-label': label, on: { change: (e) => update({ [key]: key === 'cov' ? +e.target.value : e.target.value, limit: 40 }) } });
+    const selSuite = sel('suite', 'suite'), selCtx = sel('context', 'ctx'), selCov = sel('coverage', 'cov');
+    const groupBtn = btn('px-pill', 'One row per model', () => update({ group: !st.group, exp: [] }));
+    const viewBtns = VIEWS.map(([id, label, patch]) => btn('px-pill', label, () => update(Object.assign({}, BASE, { q: st.q, limit: 40 }, patch)), { 'data-view': id }));
+    const count = h('span', { class: 'px-count', 'aria-live': 'polite' }), clear = btn('btn', 'Clear filters', () => { search.value = ''; update(Object.assign({ limit: 40 }, BASE)); });
+    const tableHost = h('div', { class: 'px-main' }), sideHost = h('div', { class: 'px-sidehost' });
+    const controls = h('div', {}, h('div', { class: 'px-bar' }, h('label', { class: 'px-searchbox' }, search, h('kbd', { 'aria-hidden': 'true' }, '/')), selSuite, selCtx, selCov, groupBtn),
+      h('div', { class: 'px-bar' }, h('span', { class: 'px-lab' }, 'VIEWS'), viewBtns, h('span', { class: 'px-gap' }), count, clear));
+    const explorer = h('div', {}, controls, h('div', { class: 'px-split' }, tableHost, sideHost));
+    const other = h('div', {}), tray = h('div', {});
+    const root = h('div', { class: 'perf' }, h('div', { class: 'px-head' }, h('div', { class: 'px-modes', role: 'group', 'aria-label': 'view' }, modeBtns), summary), explorer, other, tray);
+
     function load() {
       const my = ++token; loading = true;
-      getJSON('/api/configs?' + query().toString()).then((d) => { if (my !== token) return; data = d; err = ''; loading = false; cases.clear(); paint(); })
+      getJSON('/api/configs').then((d) => { if (my !== token) return; data = d; err = ''; loading = false; cases.clear(); options(); paint(); })
         .catch((e) => { if (my !== token) return; err = String(e && e.message || e); loading = false; paint(); });
     }
-    const refilter = (patch) => { set(patch); paintFilters(); load(); };
-    const tog = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : arr.concat([v]));
-    const chip = (on, text, title, fn) => h('button', { class: 'chipbtn' + (on ? ' on' : ''), type: 'button', 'aria-pressed': on ? 'true' : 'false', title, on: { click: fn } }, text);
-    function paintFilters() {
-      const models = [...new Set(S.rows.map((r) => r.model))].sort(), ctxs = [...new Set(S.rows.map((r) => String(r.ctx)))].sort((a, b) => a - b);
-      const tests = [...new Set(S.rows.flatMap((r) => r.modules || []))].sort((a, b) => B.modOrder(a) - B.modOrder(b) || a.localeCompare(b));
-      const stat = (key, label, title) => h('label', { class: 'inline', title }, h('input', { type: 'checkbox', checked: st[key], id: 'pf-' + key, on: { change: (e) => { set({ [key]: e.target.checked }); body.classList.toggle('show-' + key, st[key]); } } }), label);
-      filters.replaceChildren(h('div', { class: 'toolbar cmpf' },
-        h('div', {}, h('div', { class: 'meta' }, 'Models (none ticked = all)'), h('div', { class: 'chips' }, models.map((m) => chip(st.models.includes(m), m, 'show ' + m, () => refilter({ models: tog(st.models, m) }))))),
-        h('label', {}, 'Context', h('select', { 'aria-label': 'context', on: { change: (e) => refilter({ ctx: e.target.value }) } }, h('option', { value: '' }, 'all'), ctxs.map((c) => h('option', { value: c, selected: st.ctx === c }, c)))),
-        h('label', {}, 'From', h('input', { type: 'date', value: st.from, 'aria-label': 'from date', on: { change: (e) => refilter({ from: e.target.value }) } })),
-        h('label', {}, 'To', h('input', { type: 'date', value: st.to, 'aria-label': 'to date', on: { change: (e) => refilter({ to: e.target.value }) } })),
-        h('div', {}, h('div', { class: 'meta' }, 'Must include tests'), h('div', { class: 'chips' }, tests.map((t) => chip(st.tests.includes(t), t, 'only runs that finished ' + t, () => refilter({ tests: tog(st.tests, t) }))))),
-        h('div', {}, h('div', { class: 'meta' }, 'Statistics per module'), h('div', { class: 'row' }, stat('time', 'time', 'seconds the module took'), stat('turns', 'turns', 'requests the module made'),
-          stat('tokens', 'tokens', 'generated tokens, and prompt tokens processed (summed over the requests: a multi-turn test re-sends its conversation every turn)'))),
-        h('button', { class: 'btn', type: 'button', on: { click: () => refilter({ models: [], ctx: '', from: '', to: '', tests: [] }) } }, 'Clear filters')));
+    function options() {
+      const fill = (el, list, cur) => {
+        if (!list.some((o) => o[0] === String(cur))) list.push([String(cur), String(cur)]);
+        el.replaceChildren(...list.map(([v, l]) => h('option', { value: v }, l))); el.value = String(cur);
+      };
+      const cs = data.configs;
+      fill(selSuite, [['', 'All suites'], ['-', 'No suite']].concat(uniq(cs.map((c) => B.suiteTag(c)).filter(Boolean)).sort().map((s) => [s, s])), st.suite);
+      fill(selCtx, [['', 'Any context'], ['65536+', '64k and up']].concat(uniq(cs.map((c) => c.ctx)).sort((a, b) => a - b).map((x) => [String(x), 'ctx ' + x])), st.ctx);
+      fill(selCov, [['0', 'Any coverage'], ['2', '2+ domains'], ['3', '3+ domains'], ['4', '4+ domains'], ['5', 'All 5 domains']], st.cov);
     }
 
-    function statCells(s, tag, lab) {      // four reserved columns; hidden (not removed) when their statistic is off
-      const a = s || {}, lv = (on, name, v) => (on ? [h('span', { class: 'sb-lab' }, name + ' '), v] : v || '');   // lab: a visible label before the value (side by side)
-      return [h(tag || 'span', { class: 'pc-stat s-time', title: a.seconds ? 'mean time over ' + a.seconds.n + ' run(s)' + (a.seconds.n > 1 ? ', ' + fmtDur(a.seconds.min) + ' to ' + fmtDur(a.seconds.max) : '') : 'not recorded' }, lv(lab && a.seconds, 'time', fmtDur(a.seconds && a.seconds.mean))),
-        h(tag || 'span', { class: 'pc-stat s-turns', title: a.turns ? 'mean requests over ' + a.turns.n + ' run(s)' : 'not recorded' }, lv(lab && a.turns, 'turns', p0(a.turns && a.turns.mean))),
-        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.gen_tokens ? 'generated tokens, mean over ' + a.gen_tokens.n + ' run(s)' : 'not recorded' }, lv(lab && a.gen_tokens, 'gen tok', kfmt(a.gen_tokens && a.gen_tokens.mean))),
-        h(tag || 'span', { class: 'pc-stat s-tokens', title: a.prompt_tokens ? 'prompt tokens processed (summed over the requests), mean over ' + a.prompt_tokens.n + ' run(s)' : 'not recorded' }, lv(lab && a.prompt_tokens, 'processed', kfmt(a.prompt_tokens && a.prompt_tokens.mean)))];
+    // ---- filter, sort, group
+    function match(c) {
+      if (st.noscore ? c.total : !c.total) return false;
+      const su = B.suiteTag(c);
+      if (st.suite === '-' ? su : st.suite && su !== st.suite) return false;
+      if (st.ctx === '65536+' ? c.ctx < 64000 : st.ctx && String(c.ctx) !== st.ctx) return false;
+      if (c.coverage.have.length < st.cov || c.n_ok < st.minRuns) return false;
+      if (st.week && !(lastRun(c) >= new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10))) return false;
+      const hay = [c.model, su, c.settings, c.config_fp, 'ctx:' + c.ctx].join(' ').toLowerCase();
+      return st.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => {
+        const g = /^total([<>])(\d+(?:\.\d+)?)$/.exec(w);
+        return g ? !!c.total && (g[1] === '>' ? c.total.mean > +g[2] : c.total.mean < +g[2]) : hay.includes(w);
+      });
     }
+    const lastRun = (c) => c.times.reduce((a, t) => (String(t) > a ? String(t) : a), '').slice(0, 10);
+    const val = (c, k) => (k === 'm' ? String(c.model).toLowerCase() : k === 't' ? c.total && c.total.mean : k === 'n' ? c.n_ok
+      : k === 'tps' ? c.speed.gen_tps && c.speed.gen_tps.mean : k === 'last' ? lastRun(c) : c.domains[k.slice(2)] && c.domains[k.slice(2)].mean);
+    function cmp(a, b) {
+      const x = val(a, st.sort), y = val(b, st.sort), nx = x === null || x === undefined, ny = y === null || y === undefined;
+      const tie = (b.total ? b.total.mean : -1) - (a.total ? a.total.mean : -1);
+      if (nx || ny) return (nx - ny) || tie;
+      return (x < y ? -1 : x > y ? 1 : 0) * st.dir || tie;
+    }
+    function listed() {
+      const hit = data.configs.filter(match).sort(cmp);
+      if (!st.group) return { hit, list: hit.map((c) => ({ c })) };
+      const seen = new Map(); for (const c of hit) { if (!seen.has(c.model)) seen.set(c.model, []); seen.get(c.model).push(c); }
+      const list = [];
+      seen.forEach((cs, m) => { list.push({ c: cs[0], more: cs.length - 1, m }); if (st.exp.includes(m)) cs.slice(1).forEach((c) => list.push({ c, child: true })); });
+      return { hit, list };
+    }
+    function focus() {        // a Leaderboard or Compare link: open that scorecard, and make sure its row is listed
+      const key = B.perfFocus; B.perfFocus = null;
+      const c = data.configs.find((x) => x.key === key); if (!c) return null;
+      set({ mode: 'explorer', view: 'list', open: key });
+      if (!match(c)) { set(Object.assign({}, BASE, { noscore: !c.total })); search.value = ''; options(); }
+      if (st.group && !st.exp.includes(c.model)) set({ exp: st.exp.concat([c.model]) });
+      const i = listed().list.findIndex((r) => r.c.key === key);
+      if (i >= st.limit) set({ limit: i + 1 });
+      return key;
+    }
+
+    // ---- the table
+    function table(domains) {
+      const { hit, list } = listed();
+      const all = data.configs.filter((c) => (st.noscore ? !c.total : c.total));
+      count.textContent = hit.length + ' of ' + all.length + (st.noscore ? ' configurations without a score, ' : ' configurations, ') + uniq(hit.map((c) => c.model)).length + ' models';
+      clear.hidden = !Object.keys(BASE).some((k) => st[k] !== BASE[k]);
+      const heads = [['m', 'Configuration'], ['t', 'Total']].concat(domains.map((d) => ['d:' + d.id, d.label]), [['n', 'Runs'], ['tps', 'tok/s'], ['last', 'Last run']]);
+      const thead = h('tr', {}, h('th', { scope: 'col', 'data-col': 'pin' }, 'Pin'), heads.map(([k, label]) => h('th', { scope: 'col', 'data-col': label, class: 'px-' + k.slice(0, 1), 'aria-sort': st.sort === k ? (st.dir < 0 ? 'descending' : 'ascending') : 'none' },
+        btn('px-sort', label + (st.sort === k ? (st.dir < 0 ? ' \u25bc' : ' \u25b2') : ''), () => update(st.sort === k ? { dir: -st.dir } : { sort: k, dir: k === 'm' ? 1 : -1 }), { 'data-f': 'sort|' + k }))));
+      const rows = list.slice(0, st.limit).map(({ c, child, more, m }) => {
+        const su = B.suiteTag(c), id = 'c:' + c.key, t = c.total;
+        return h('tr', { 'data-key': c.key, class: 'px-row' + (st.open === c.key ? ' open' : '') + (child ? ' child' : '') },
+          h('td', {}, h('input', { type: 'checkbox', checked: pinned(id), 'data-f': 'pin|' + id, 'aria-label': 'pin ' + c.model + ' at ' + c.ctx + (su ? ' ' + su : '') + ' to compare', on: { change: () => togglePin(id) } })),
+          h('td', { class: 'px-conf' }, h('div', { class: 'px-name' }, btn('px-open', String(c.model), () => update({ open: st.open === c.key ? null : c.key }), { 'data-f': 'open|' + c.key, 'aria-expanded': st.open === c.key ? 'true' : 'false' }),
+              su ? h('span', { class: 'badge ok' }, su) : null, c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null,
+              c.approx_runs ? h('span', { class: 'badge warn', title: 'runs with an approximate (replayed) score' }, 'APPROX ' + c.approx_runs) : null,
+              more > 0 ? btn('chipbtn', (st.exp.includes(m) ? 'hide ' : '+') + more + (more === 1 ? ' other configuration' : ' other configurations'), () => update({ exp: st.exp.includes(m) ? st.exp.filter((x) => x !== m) : st.exp.concat([m]) }), { 'data-f': 'more|' + m, 'aria-expanded': st.exp.includes(m) ? 'true' : 'false' }) : null),
+            h('div', { class: 'px-sub' }, subLine(c))),
+          h('td', { class: 'px-total' }, t ? [h('div', { class: 'px-tline' }, h('b', {}, p1(t.mean)), meter(t)), h('div', { class: 'px-cov' + (c.coverage.varies ? ' varies' : '') }, c.coverage.have.length + ' of ' + c.coverage.of + ' domains' + (c.coverage.varies ? ', varies' : ''))] : h('span', { class: 'px-sub' }, 'no score')),
+          domains.map((d) => { const a = c.domains[d.id]; return h('td', { class: 'px-d' }, h('span', { class: 'px-heat ' + heat(a && a.mean) }, a ? p1(a.mean) : '\u2013')); }),
+          h('td', { class: 'px-num' }, String(c.n_ok), c.n_failed ? h('span', { class: 'px-failed' }, ' +' + c.n_failed + ' failed') : null),
+          h('td', { class: 'px-num' }, c.speed.gen_tps ? p1(c.speed.gen_tps.mean) : ''),
+          h('td', { class: 'px-num px-last' }, lastRun(c)));
+      });
+      return [h('div', { class: 'tablewrap px-wrap' }, h('table', { class: 'px-table' }, h('thead', {}, thead), h('tbody', {}, rows))),
+        hit.length ? null : B.emptyState(data.configs.length ? 'No configuration matches. Clear a filter or shorten the search.' : 'No finished run yet.'),
+        list.length > st.limit ? h('div', { class: 'px-more' }, btn('btn', 'Show 40 more (' + (list.length - st.limit) + ' left)', () => update({ limit: st.limit + 40 }), { 'data-f': 'more' })) : null];
+    }
+
+    // ---- the scorecard
     function drill(c, m) {
       const key = c.key + '|' + m; let e = cases.get(key);
       if (!e) {
         e = { loading: true }; cases.set(key, e);
-        const q = query(); q.set('key', c.key); q.set('module', m);
+        const q = new URLSearchParams({ key: c.key, module: m });
         getJSON('/api/config-cases?' + q.toString()).then((d) => { e.loading = false; e.data = d; paint(); }).catch((x) => { e.loading = false; e.error = String(x && x.message || x); paint(); });
       }
       if (e.loading) return h('div', { class: 'pc-drill dim' }, 'Loading cases...');
       if (e.error) return h('div', { class: 'pc-drill dim' }, 'Could not load the cases: ' + e.error);
       const d = e.data;
       if (!d.cases.length) return h('div', { class: 'pc-drill dim' }, 'No per-case data recorded for the ' + d.runs + ' run(s) of this module. ' + (d.note || ''));
-      return h('div', { class: 'pc-drill' }, h('div', { class: 'pc-case pc-head' }, h('span', {}, d.cases.length + ' cases  -  pass rate over ' + d.with_data + ' of ' + d.runs + ' run(s)'), h('span', {}, ''), h('span', { class: 'pc-val' }, 'pass'), h('span', { class: 'pc-n' }, ''),
-        h('span', { class: 'pc-stat s-time' }, 'time'), h('span', { class: 'pc-stat s-turns' }, 'turns'), h('span', { class: 'pc-stat s-tokens' }, 'gen tok'), h('span', { class: 'pc-stat s-tokens' }, 'processed')),
-        d.cases.map((x) => { const sym = x.pass === x.n ? '+' : x.pass + x.partial === 0 ? 'x' : '~';
+      return h('div', { class: 'pc-drill' }, h('div', { class: 'pc-head' }, d.cases.length + ' cases  -  pass rate over ' + d.with_data + ' of ' + d.runs + ' run(s)'),
+        d.cases.map((x) => { const sym = x.pass === x.n ? '+' : x.pass + x.partial === 0 ? 'x' : '~', s = statText(x.stats);
           return h('div', { class: 'pc-case', title: x.label }, h('span', { class: 'pc-name' }, h('span', { class: 'pc-sym s-' + (sym === '+' ? 'pass' : sym === 'x' ? 'fail' : 'part') }, sym), ' ' + trunc(x.label, 46)),
-            meter({ mean: x.rate || 0, min: 0, max: 0, n: 1 }, 'thin'), h('span', { class: 'pc-val' }, x.pass + '/' + x.n), h('span', { class: 'pc-n' }, x.partial ? x.partial + ' partial' : ''), statCells(x.stats)); }),
+            meter({ mean: x.rate || 0, min: 0, max: 0, n: 1 }, 'thin'), h('span', { class: 'pc-val' }, x.pass + '/' + x.n),
+            x.partial || s ? h('div', { class: 'pc-stats' }, [x.partial ? x.partial + ' partial' : '', s].filter(Boolean).join('  \u00b7  ')) : null); }),
         d.note ? h('div', { class: 'note' }, d.note) : null);
     }
-    function card(c, domains, labels) {
-      const picked = st.picked.includes(c.key), focus = B.perfFocus === c.key;
-      const head = h('header', {}, h('label', { class: 'pc-pick', title: 'tick to compare side by side' }, h('input', { type: 'checkbox', checked: picked, 'aria-label': 'compare ' + c.model + ' at ' + c.ctx, on: { change: (e) => { set({ picked: e.target.checked ? st.picked.concat([c.key]) : st.picked.filter((k) => k !== c.key) }); paint(); } } }), 'compare'),
-        h('h3', {}, String(c.model), h('span', { class: 'pc-ctx' }, 'ctx ' + c.ctx), c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, B.suiteTag(c) ? h('span', { class: 'badge', title: 'test suite' }, B.suiteTag(c)) : null, c.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + c.approx_runs + ' run(s) are approximate' }, 'APPROX ' + c.approx_runs) : null),
-        h('div', { class: 'pc-set' }, (c.settings || 'settings not recorded') + (c.config_fp ? '   [' + c.config_fp.slice(0, 7) + ']' : '   [older runs: grouped by model and context]')));
-      if (!c.total) return h('article', { class: 'scard empty' + (focus ? ' focus' : ''), id: 'card-' + c.key }, head, h('div', { class: 'pc-none' }, c.n_ok ? 'No scored module in its ' + c.n_ok + ' finished run(s) (speed tests only).' : 'No finished run: ' + c.n_failed + ' failed or cancelled.'),
-        c.speed.gen_tps ? h('footer', {}, 'gen ' + p1(c.speed.gen_tps.mean) + ' tok/s') : null);
-      const hero = h('div', { class: 'pc-hero' }, h('div', { class: 'pc-total' }, h('div', { class: 'pc-big', title: 'weighted mean of the domains that have a score' }, p1(c.total.mean)), h('div', { class: 'pc-unit' }, 'total %'),
-        h('div', { class: 'pc-cov', title: c.coverage.have.map(B.domLabel).join(', ') }, c.coverage.have.length + ' of ' + c.coverage.of + ' domains' + (c.coverage.varies ? ' (varies)' : '')),
-        h('div', { class: 'pc-quiet' }, c.n_ok + ' run' + (c.n_ok === 1 ? '' : 's') + (c.total.n > 1 ? '  ' + p0(c.total.min) + '-' + p0(c.total.max) : '')),
-        c.n_failed ? h('div', { class: 'pc-quiet', title: c.failed.map((f) => String(f.time).replace('T', ' ') + ': ' + f.error).join('\n') }, c.n_failed + ' failed excluded') : null), profile(c, domains));
-      const mods = h('div', { class: 'pc-mods' }, h('div', { class: 'pc-row pc-head' }, h('span', {}, 'module'), h('span', {}, ''), h('span', { class: 'pc-val' }, '%'), h('span', { class: 'pc-n' }, 'runs, range'),
-        h('span', { class: 'pc-stat s-time' }, 'time'), h('span', { class: 'pc-stat s-turns' }, 'turns'), h('span', { class: 'pc-stat s-tokens' }, 'gen tok'), h('span', { class: 'pc-stat s-tokens', title: 'prompt tokens processed, summed over the requests' }, 'processed')));
-      for (const d of domains) {
-        if (d.kind === 'injection') continue;
-        const mine = Object.keys(d.modules).filter((m) => c.modules[m]);
-        if (!mine.length) continue;
-        mods.appendChild(h('div', { class: 'pc-dom' }, d.label));
-        for (const m of mine) { const a = c.modules[m], key = c.key + '|' + m, open = st.open.includes(key);
-          mods.appendChild(h('div', { class: 'pc-row' }, h('button', { class: 'pc-name link', type: 'button', 'aria-expanded': open ? 'true' : 'false', title: labels[m] || m,
-            on: { click: () => { set({ open: open ? st.open.filter((k) => k !== key) : st.open.concat([key]) }); paint(); } } }, (open ? '[-] ' : '[+] ') + (labels[m] || m),
-            a.mixed ? h('span', { class: 'badge warn', title: 'its runs used ' + a.versions.length + ' different versions of this test (module fingerprints differ): the mean mixes them' }, 'MIXED VERSIONS') : null),
-            meter(a), h('span', { class: 'pc-val' }, p1(a.mean)), h('span', { class: 'pc-n' }, spread(a)), statCells(a.stats)));
-          if (open) mods.appendChild(drill(c, m));
-        }
+    function scorecard(c, domains, labels) {
+      const su = B.suiteTag(c), t = c.total, id = 'c:' + c.key;
+      const runsText = c.n_ok + (c.n_ok === 1 ? ' run' : ' runs') + (t && t.n > 1 ? ', ' + p0(t.min) + ' to ' + p0(t.max) : '');
+      const doms = domains.map((d) => { const a = c.domains[d.id];
+        return h('div', { class: 'px-dom' + (a ? '' : ' off'), title: d.label + (a ? ': ' + p1(a.mean) + ' % (n=' + a.n + (a.n > 1 ? ', ' + p0(a.min) + ' to ' + p0(a.max) : '') + ')' : ': no run finished a module of this domain') + '  [weight ' + d.weight + ']' },
+          h('span', { class: 'px-dlab' }, d.label), a ? meter(a) : h('div', { class: 'pm-track none' }), h('span', { class: 'px-dval' }, a ? p1(a.mean) : 'not run')); });
+      const tests = [];
+      for (const m of uniq(domains.filter((d) => d.kind !== 'injection').flatMap((d) => Object.keys(d.modules)))) {
+        const a = c.modules[m]; if (!a) continue;
+        const key = c.key + '|' + m, open = st.drill.includes(key), s = statText(a.stats);
+        tests.push(h('div', { class: 'px-test' }, h('div', { class: 'px-tline' },
+          h('button', { class: 'pc-name link', type: 'button', 'data-f': 'mod|' + m, 'aria-expanded': open ? 'true' : 'false', title: labels[m] || m, on: { click: () => update({ drill: open ? st.drill.filter((k) => k !== key) : st.drill.concat([key]) }) } }, (open ? '[-] ' : '[+] ') + (labels[m] || m)),
+          a.mixed ? h('span', { class: 'badge warn', title: 'its runs used ' + a.versions.length + ' different versions of this test (module fingerprints differ): the mean mixes them' }, 'MIXED VERSIONS') : null,
+          meter(a), h('b', {}, p1(a.mean))),
+          h('div', { class: 'px-sub' }, 'n=' + a.n + (a.n > 1 && a.max > a.min ? '  ' + p0(a.min) + ' to ' + p0(a.max) : '') + '  \u00b7  ' + (s || 'no recording'))));
+        if (open) tests.push(drill(c, m));
       }
       const inj = Object.entries(c.injection || {});
-      if (inj.length) mods.appendChild(h('div', { class: 'pc-inj' }, 'Injection resistance: ' + inj.map(([m, v]) => m + ' followed ' + v.followed + ' of ' + v.of).join(';  ')));
-      const sp = [c.speed.gen_tps ? 'gen ' + p1(c.speed.gen_tps.mean) + ' tok/s' : '', c.speed.prefill_tps ? 'prefill ' + p0(c.speed.prefill_tps.mean) + ' tok/s' : '', c.run_s ? 'run time ' + fmtDur(c.run_s.mean) : ''].filter(Boolean);
-      return h('article', { class: 'scard' + (picked ? ' picked' : '') + (focus ? ' focus' : ''), id: 'card-' + c.key }, head, hero, mods,
-        h('footer', {}, sp.join('   ') + (sp.length ? '   (speed is never part of a score)   ' : ''), h('button', { class: 'link', type: 'button', on: { click: () => { S.sel = c.runs.slice(0, 200); B.compare.set({ useSel: true, tab: 'score' }); go('compare'); } } }, 'its ' + c.n_ok + ' run' + (c.n_ok === 1 ? '' : 's') + ' in Compare')));
-    }
-    function sideBySide(cs, domains, labels) {
-      const rows = [['Total', (c) => c.total, 'total']].concat(domains.flatMap((d) => [[d.label, (c) => c.domains[d.id], 'dom']].concat(d.kind === 'injection' ? [] : Object.keys(d.modules).map((m) => [labels[m] || m, (c) => c.modules[m], 'mod']))));
-      const body2 = rows.filter(([, get]) => cs.some((c) => get(c))).map(([label, get, kind]) => {
-        const vals = cs.map((c) => get(c)), have = vals.filter(Boolean).map((a) => a.mean), best = have.length > 1 && new Set(have).size > 1 ? Math.max(...have) : null;
-        return h('tr', { class: 'sb-' + kind }, h('th', { scope: 'row' }, label), vals.map((a) => (a ? h('td', { class: a.mean === best ? 'sb-best' : '', title: a.mean === best ? 'highest of the compared configurations' : '' },
-          h('div', { class: 'sb-cell' }, h('span', { class: 'sb-mark', 'aria-hidden': a.mean === best ? 'false' : 'true' }, a.mean === best ? '▲' : ''), h('span', { class: 'sb-num' }, p1(a.mean)), meter(a), h('span', { class: 'pc-n' }, spread(a))),
-          kind === 'mod' ? h('div', { class: 'sb-stats' }, statCells(a.stats, null, true)) : null) : h('td', { class: 'dim' }, 'not run'))));
+      const speed = [c.speed.gen_tps ? 'gen ' + p1(c.speed.gen_tps.mean) + ' tok/s' : '', c.speed.prefill_tps ? 'prefill ' + p0(c.speed.prefill_tps.mean) + ' tok/s' : '', c.run_s ? 'run time ' + fmtDur(c.run_s.mean) : ''].filter(Boolean);
+      const byId = new Map(S.rows.map((r) => [r.id, r]));
+      const runs = c.runs.map((rid, i) => {
+        const r = byId.get(rid), v = r && r.scores && r.scores.total, when = String(c.times[i]).slice(0, 16).replace('T', ' '), pid = 'r:' + rid;
+        return h('label', { class: 'px-run' }, h('input', { type: 'checkbox', checked: pinned(pid), 'data-f': 'pin|' + pid, 'aria-label': 'pin the run of ' + when, on: { change: () => togglePin(pid) } }),
+          h('span', {}, when), h('b', {}, isNum(v) ? p1(v) : 'no score'));
       });
-      const speed = [['Gen tok/s', (c) => c.speed.gen_tps], ['Prefill tok/s', (c) => c.speed.prefill_tps], ['Run time', (c) => c.run_s]].filter(([, g]) => cs.some((c) => g(c))).map(([label, g]) =>
-        h('tr', { class: 'sb-speed' }, h('th', { scope: 'row' }, label), cs.map((c) => { const a = g(c); return h('td', {}, a ? (label === 'Run time' ? fmtDur(a.mean) : p1(a.mean)) + '   ' : '', a ? h('span', { class: 'pc-n' }, 'n=' + a.n) : ''); })));
-      return h('div', { class: 'panel sbs' }, h('div', { class: 'label' }, 'side by side (' + cs.length + ')'),
-        h('div', { class: 'tablewrap' }, h('table', { class: 'sbtable dyn-cols' }, h('thead', {}, h('tr', {}, h('th', {}, ''), cs.map((c) => h('th', {}, String(c.model), B.suiteTag(c) ? h('span', { class: 'badge', title: 'test suite' }, B.suiteTag(c)) : null, h('span', { class: 'sub' }, 'ctx ' + c.ctx + '   ' + c.n_ok + ' run' + (c.n_ok === 1 ? '' : 's')), h('span', { class: 'sub' }, trunc(c.settings || '', 60)),
-          h('span', { class: 'sub' }, c.total ? c.coverage.have.length + ' of ' + c.coverage.of + ' domains' : 'no score'))))), h('tbody', {}, body2, speed))),
-        h('p', { class: 'note' }, '▲ marks the highest value in a row. Totals are comparable only when the coverage is the same; bars show the mean, the line on a bar the range between runs. Speed and run time are listed for reference and are not ranked.'),
-        h('div', { class: 'toolbar2' }, h('button', { class: 'btn primary', type: 'button', title: 'replace the selection made on the Runs page with the runs of these configurations',
-          on: { click: () => { S.sel = [...new Set(cs.flatMap((c) => c.runs))].slice(0, 200); B.compare.set({ useSel: true, tab: 'score', models: [], ctx: '', from: '', to: '', tests: [] }); go('compare'); } } }, 'Open in Compare'),
-          h('button', { class: 'btn', type: 'button', on: { click: () => { set({ picked: [] }); paint(); } } }, 'Clear comparison')));
+      return h('aside', { class: 'px-side', 'aria-label': 'Scorecard', 'data-key': c.key },
+        h('header', {}, h('div', {}, h('h3', {}, String(c.model), su ? h('span', { class: 'badge ok' }, su) : null, c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null,
+          c.approx_runs ? h('span', { class: 'badge warn', title: 'runs with an approximate (replayed) score' }, 'APPROX ' + c.approx_runs) : null), h('div', { class: 'px-sub' }, subLine(c))),
+          btn('btn px-close', '\u00d7', () => update({ open: null }), { 'aria-label': 'Close scorecard' })),
+        t ? h('div', { class: 'px-hero' }, h('div', { class: 'px-big' }, p1(t.mean)), h('div', { class: 'px-sub' }, h('div', {}, 'total %'), h('div', { class: 'px-herocov', title: c.coverage.have.map(B.domLabel).join(', ') }, c.coverage.have.length + ' of ' + c.coverage.of + ' domains' + (c.coverage.varies ? ' (varies)' : '')), h('div', { class: 'px-heroruns' }, runsText)))
+          : h('p', { class: 'px-sub' }, c.n_ok ? 'No scored module in its ' + c.n_ok + ' finished run(s) (speed or prefill only).' : 'No finished run.'),
+        c.n_failed ? h('div', { class: 'px-failnote', title: c.failed.map((f) => String(f.time).replace('T', ' ') + ': ' + f.error).join('\n') }, c.n_failed + ' failed excluded') : null,
+        h('div', { class: 'px-doms' }, doms),
+        tests.length ? [h('h4', {}, 'Tests'), tests] : null,
+        inj.length ? h('div', { class: 'px-inj' }, 'Injection resistance: ' + inj.map(([m, v]) => m + ' followed ' + v.followed + ' of ' + v.of).join(';  ')) : null,
+        speed.length ? h('div', { class: 'px-inj' }, speed.join('   ') + '   (speed is never part of a score)') : null,
+        h('h4', {}, 'Runs \u00b7 pin one to compare it alone'), runs,
+        h('div', { class: 'px-actions' }, btn('btn primary', pinned(id) ? 'Unpin this configuration' : 'Pin to compare', () => togglePin(id), { 'data-f': 'pincfg' }),
+          btn('btn px-runs', 'Its runs in Compare', () => openInCompare(c.runs))));
     }
-    let cardsLz = null;
+
+    // ---- pins
+    function items() {      // what the pins point at today: configurations, and single runs from the result rows
+      const byId = new Map(S.rows.map((r) => [r.id, r]));
+      return st.pins.map((id) => {
+        const ref = id.slice(2);
+        const c = data.configs.find((x) => (id[0] === 'c' ? x.key === ref : x.runs.includes(ref)));
+        if (!c) return null;
+        const su = B.suiteTag(c), base = { id, title: String(c.model), ctx: c.ctx, suite: su, settings: c.settings || '' };
+        const sub = 'ctx ' + c.ctx + (su ? '  \u00b7  ' + su : '');
+        if (id[0] === 'c') {
+          const d = {}, mo = c.modules, stats = {};
+          for (const k in c.domains) d[k] = c.domains[k].mean;
+          for (const m in mo) stats[m] = mo[m].stats;
+          return Object.assign(base, { kind: 'config', when: '', sub: sub + (fp7(c) ? '  \u00b7  ' + fp7(c) : ''), n: c.n_ok, cov: c.coverage.have.length, tps: c.speed.gen_tps ? c.speed.gen_tps.mean : null,
+            total: c.total, d, mo, stats, runs: c.runs, short: su || 'ctx ' + c.ctx });
+        }
+        const r = byId.get(ref); if (!r || !r.scores) return null;
+        const sc = r.scores, mo = {}, when = String(r.time).slice(0, 16).replace('T', ' '), one = (v) => (isNum(v) ? { mean: v, min: v, max: v, n: 1 } : null);
+        for (const m in sc.modules || {}) if (one(sc.modules[m])) mo[m] = one(sc.modules[m]);
+        const d = {}; for (const k in sc.domains || {}) if (isNum(sc.domains[k])) d[k] = sc.domains[k];
+        return Object.assign(base, { kind: 'run', when, sub: 'run of ' + when + '  \u00b7  ' + sub, n: 1, cov: Object.keys(d).length, tps: sc.speed && isNum(sc.speed.gen_tps) ? sc.speed.gen_tps : null,
+          total: one(sc.total), d, mo, stats: null, runs: [ref], short: 'run ' + when });
+      }).filter(Boolean);
+    }
+    const unpin = (id) => update({ pins: st.pins.filter((p) => p !== id) });
+    function paintTray(list) {
+      if (!list.length || st.view === 'compare') { tray.replaceChildren(); return; }
+      tray.replaceChildren(h('div', { class: 'px-tray' }, h('span', { class: 'px-lab' }, 'PINNED'),
+        list.map((it) => h('span', { class: 'px-chip' }, it.title + ', ' + it.short, btn('px-x', '\u00d7', () => unpin(it.id), { 'aria-label': 'unpin ' + it.title + ', ' + it.short }))),
+        h('span', { class: 'px-gap' }), btn('btn', 'Clear', () => update({ pins: [] })),
+        list.length > 1 ? btn('btn primary px-go', 'Compare ' + list.length, () => update({ view: 'compare' })) : h('span', {}, 'Pin one more to compare')));
+    }
+
     function paint() {
-      body.className = 'perf-body' + (st.time ? ' show-time' : '') + (st.turns ? ' show-turns' : '') + (st.tokens ? ' show-tokens' : '');
-      if (err) { body.replaceChildren(B.emptyState('Could not load /api/configs: ' + err)); return; }
-      if (!data) { body.replaceChildren(B.emptyState('Loading...')); return; }
-      const domains = data.scoring.domains, labels = data.modules || {};
-      const cs = data.configs.slice().sort((a, b) => ((b.key === B.perfFocus) - (a.key === B.perfFocus)) || ((b.total ? b.total.mean : -1) - (a.total ? a.total.mean : -1)));
-      const picked = cs.filter((c) => st.picked.includes(c.key));
-      const scored = cs.filter((c) => c.total).length;
-      const scards = h('div', { class: 'scards' });
-      if (cardsLz) cardsLz.destroy();
-      cardsLz = B.lazyRows(scards, cs, (c) => card(c, domains, labels), { batch: 24, key: 'perf-cards' });
-      body.replaceChildren(h('p', { class: 'note' }, data.ok + ' finished run' + (data.ok === 1 ? '' : 's') + ' in ' + cs.length + ' configuration' + (cs.length === 1 ? '' : 's') + ' (' + scored + ' with a score), highest total first. ' +
-        (data.failed ? data.failed + ' failed or cancelled run' + (data.failed === 1 ? ' is' : 's are') + ' excluded from every number. ' : '') + data.recorded + ' of the ' + data.ok + ' finished runs have a live recording; time, turns and tokens come from recordings, so the others show a blank there.' +
-        (data.scoring.error ? '  ' + data.scoring.error : '')),
-        picked.length >= 2 ? sideBySide(picked, domains, labels) : picked.length === 1 ? h('div', { class: 'note' }, 'Tick one more scorecard to compare side by side.') : null,
-        cs.length ? scards : B.emptyState('No run matches the filters.'));
-      if (B.perfFocus) { const fi = cs.findIndex((c) => c.key === B.perfFocus); if (fi >= 0) cardsLz.ensure(fi); const el = document.getElementById('card-' + B.perfFocus); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+      const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.getAttribute('data-f') : null;
+      modeBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.getAttribute('data-mode') === st.mode)));
+      groupBtn.setAttribute('aria-pressed', String(st.group));
+      viewBtns.forEach((b, i) => { const want = Object.assign({}, BASE, VIEWS[i][2]); b.setAttribute('aria-pressed', String(Object.keys(BASE).every((k) => k === 'q' || st[k] === want[k]))); });
+      if (err || !data) {
+        explorer.hidden = true; tray.replaceChildren();
+        other.replaceChildren(B.emptyState(err ? 'Could not load /api/configs: ' + err : 'Loading...')); return;
+      }
+      const domains = data.scoring.domains, labels = data.modules || {}, focused = B.perfFocus ? focus() : null;
+      const scored = data.configs.filter((c) => c.total);
+      summary.textContent = data.ok + ' finished run' + (data.ok === 1 ? '' : 's') + ' in ' + data.configs.length + ' configuration' + (data.configs.length === 1 ? '' : 's') + ' (' + scored.length + ' with a score) of ' + uniq(data.configs.map((c) => c.model)).length + ' models. ' +
+        (data.failed ? data.failed + ' failed or cancelled run' + (data.failed === 1 ? ' is' : 's are') + ' excluded from every number. ' : '') +
+        data.recorded + ' of the ' + data.ok + ' finished runs have a live recording (time, turns and tokens come from it).' + (data.scoring.error ? '  ' + data.scoring.error : '');
+      const list = items(), comparing = st.view === 'compare' && list.length > 1;
+      if (st.view === 'compare' && !comparing) set({ view: 'list' });
+      explorer.hidden = comparing || st.mode !== 'explorer';
+      if (comparing) {
+        other.replaceChildren(h('div', {}, btn('btn px-back', 'Back to the list', () => update({ view: 'list' }))),
+          B.perf.compare(list, { onRemove: unpin, domains, labels }));
+      } else if (st.mode === 'model') {
+        other.replaceChildren(B.perf.modelView ? B.perf.modelView({ data, togglePin, pinned }) : B.emptyState('Coming in the next unit'));
+      } else {
+        other.replaceChildren();
+        tableHost.replaceChildren(...table(domains).filter(Boolean));
+        const open = data.configs.find((c) => c.key === st.open);
+        sideHost.replaceChildren(...(open ? [scorecard(open, domains, labels)] : []));
+      }
+      paintTray(list);
+      if (held) { const el = [...root.querySelectorAll('[data-f]')].find((x) => x.getAttribute('data-f') === held); if (el) el.focus({ preventScroll: true }); }
+      if (focused) setTimeout(() => { const el = [...tableHost.querySelectorAll('tr[data-key]')].find((r) => r.getAttribute('data-key') === focused); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); }, 0);
     }
-    paintFilters(); paint(); load();
+    const slash = (e) => {
+      const t = e.target;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || explorer.hidden || (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable))) return;
+      e.preventDefault(); search.focus();
+    };
+    document.addEventListener('keydown', slash);
+    paint(); load();
     const t = setInterval(() => { if (!loading && document.visibilityState !== 'hidden') load(); }, 60000);
-    onLeave(() => { clearInterval(t); token++; });
+    onLeave(() => { clearInterval(t); token++; document.removeEventListener('keydown', slash); });
     return root;
   }
   B.register({ id: 'perf', order: 3.5, group: 'EVALUATE', code: 'MP', label: 'Model performance', view, needsRuns: true });
