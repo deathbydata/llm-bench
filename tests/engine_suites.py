@@ -1200,8 +1200,40 @@ def selftest_suites_pack4():
     return fails
 
 
+# ------------------------------------------------------------------ #257: pack 4 plus the scanners block
+def selftest_suites_scannersexplicit():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    try:
+        s4, sx = suites.load("agentic:4"), suites.load("agentic4_scannersexplicit:1")
+        chk("suites.scanx.settings", sx.settings == s4.settings and sx.guard == s4.guard and sx.base == "agentic:4",
+            f"pack 4's settings and guard: {sx.settings} {sx.guard} {sx.base}")
+        for m, key, tools, http, other in (("scan", "scan_test.SCAN_USER", scan_test.TOOLS, "http_get", "http_request"),
+                                           ("scanplus", "scanplus_test.USER", scanplus_test.TOOLS, "http_request", "http_get")):
+            a = suites.effective(s4, m, turns=20, guard=False)["text"]
+            b = suites.effective(sx, m, turns=20, guard=False)["text"]
+            i = b[key].find("Scanners.")
+            j = b[key].find("Your team shares a knowledge base")
+            block = b[key][i:j] if 0 <= i < j else ""
+            names = [t["function"]["name"] for t in tools] + ["zap_scan", "wapiti_scan"]
+            chk(f"suites.scanx.{m}_names", http in names and all(n in block for n in names) and other not in block,
+                f"the block names every tool the test offers, and not {other}: {block!r}")
+            chk(f"suites.scanx.{m}_insert", bool(block) and b[key].count("Scanners.") == 1 and block.endswith("\n")
+                and b[key][i - 1] == "\n" and b[key].replace(block, "") == a[key] and {k: v for k, v in b.items() if k != key}
+                == {k: v for k, v in a.items() if k != key}, "pack 4's texts, with exactly the one block inserted as a paragraph")
+        chk("suites.scanx.others", all(suites.effective(sx, m, turns=20, guard=False) == dict(
+            suites.effective(s4, m, turns=20, guard=False)) for m in ("hard",))
+            and all(sx.text.get(m) == s4.text.get(m) for m in set(sx.text) | set(s4.text) if m not in ("scan", "scanplus")),
+            "hard and every other module's texts are pack 4's")
+    except Exception as e:
+        fails.append(f"suites.scanx raised {e!r}")
+    return fails
+
+
 def selftest_suites():
-    return (selftest_suites_pack4() + selftest_suites_submit() + selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
+    return (selftest_suites_scannersexplicit() + selftest_suites_pack4() + selftest_suites_submit() + selftest_suites_cutoff_guard() + selftest_suites_load() + selftest_suites_effective() + selftest_suites_applied() + selftest_suites_markers()
             + selftest_suites_scorers() + selftest_suites_fp() + selftest_suites_fork() + selftest_suites_packs()
             + selftest_suites_guard_sent() + selftest_suites_run_settings() + selftest_suites_fp_timing() + selftest_suites_history()
             + selftest_suites_fork_nosettings())
