@@ -1597,7 +1597,7 @@ class Results:
     def _tap_index(self, path):
         """Where each complete line of a log starts, its calls (by span_id), agents and definitions; reads only what was added.
         "at": byte offsets of line starts and of the end; "calls": {span_id: still running}; "start": the line each call first
-        appears on; "ctx": {conversation: its last line and hashes}; "def": {hash: (line, kind, attribute)}; "old": retired format."""
+        appears on; "agents": the conversation ids; "def": {hash: (line, kind, attribute)}; "old": retired format."""
         with self._taps_lock:
             c, st = self._taps.get(path), os.stat(path)
             sig = (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -1614,7 +1614,7 @@ class Results:
             born = getattr(st, "st_birthtime", st.st_ctime if os.name == "nt" else 0)     # elsewhere st_ctime moves on every write
             fid = (st.st_ino, born, first if first.endswith(b"\n") else None)
             if c is None or st.st_size < c["at"][-1] or (len(c["at"]) > 1 and c["id"] != fid):
-                c = self._taps[path] = {"at": [0], "calls": {}, "start": [], "ctx": {}, "def": {}, "old": None, "name": None, "id": fid, "sig": None}
+                c = self._taps[path] = {"at": [0], "calls": {}, "start": [], "agents": set(), "def": {}, "old": None, "name": None, "id": fid, "sig": None}
             c["id"] = fid
             if c["old"]:
                 return c
@@ -1640,15 +1640,12 @@ class Results:
                 c["calls"][sid] = e.get("status") == "started"
                 if c["name"] is None and isinstance(a.get("lab.tap.name"), str):
                     c["name"] = a["lab.tap.name"]
-                hashes = {}
                 for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
                     h = a.get(f"lab.{kind}.hash")
-                    if isinstance(h, str):
-                        hashes[kind] = h
-                        if key in a:
-                            c["def"].setdefault(h, (n, kind, key))
+                    if isinstance(h, str) and key in a:
+                        c["def"].setdefault(h, (n, kind, key))
                 if isinstance(a.get("gen_ai.conversation.id"), str):
-                    c["ctx"][a["gen_ai.conversation.id"]] = (n, hashes)
+                    c["agents"].add(a["gen_ai.conversation.id"])
             return c
 
     @staticmethod
@@ -1677,14 +1674,13 @@ class Results:
             except OSError:
                 continue
             out.append({"id": tid, "source": "gateway" if tid in gw else "prompttap", "name": tid[3:] if tid in gw else c["name"] or tid,
-                        "size": st.st_size, "mtime": st.st_mtime, "calls": len(c["calls"]), "agents": len(c["ctx"]),
+                        "size": st.st_size, "mtime": st.st_mtime, "calls": len(c["calls"]), "agents": len(c["agents"]),
                         "running": sum(c["calls"].values()), "old": bool(c["old"])})
         return {"files": out, **({"problem": problem} if problem else {})}
 
     def tap_events(self, tid, after, tail=None):
         """The records after line `after` and the line to ask from next, or None when there is no such log.  Start and end
-        lines are both sent.  With `tail` it starts at the first line of the tail-th last call, counts the calls skipped and
-        names, per conversation in the tail, the hashes of its last system instructions and tool definitions."""
+        lines are both sent.  With `tail` it starts at the first line of the tail-th last call and counts the calls skipped."""
         path = self._tap_path(tid)
         if path is None:
             return None
@@ -1696,7 +1692,7 @@ class Results:
             start = c["start"][:]
             skipped = max(0, len(start) - max(1, min(tail, TAP_MAX_EVENTS)))
             after = start[skipped] if skipped else 0
-            extra = {"skipped": skipped, "context": {k: h for k, (n, h) in list(c["ctx"].items()) if n >= after}}
+            extra = {"skipped": skipped}
         n = after = min(after, len(at) - 1)
         while n < len(at) - 1 and n - after < TAP_MAX_EVENTS and (n == after or at[n + 1] - at[after] <= TAP_MAX_BYTES):
             n += 1
@@ -6646,12 +6642,11 @@ def selftest_tap(ok):
         bpath = os.path.join(taps, big + ".jsonl")
         write(bpath, bev)
         d = api(f"{big}?tail=500")
-        ctx = d.get("context")
         got, skipped, pages = list(d["records"]), d.get("skipped"), 1
         while d["more"] and pages < 20:
             d = api(f"{big}?after={d['next']}")
             got += d["records"]; pages += 1
-        ok(got == bev[start:] and skipped == 702 and ctx == {"a": {"system": h1, "tools": h2}}, f"tap: tail starts at the k-th last call and names each conversation's definitions ({len(got)}, skipped {skipped}, {ctx})")
+        ok(got == bev[start:] and skipped == 702, f"tap: tail starts at the k-th last call and counts the calls before it ({len(got)}, skipped {skipped})")
         a, b = api(f"{big}/blob/{h1}"), api(f"{big}/blob/{h2}")
         ok(a == {"hash": h1, "kind": "system", "value": sysv} and b == {"hash": h2, "kind": "tools", "value": toolv}, f"tap: the blob route returns definitions from before the tail by their hash ({a}, {b})")
         d = api(f"{tid}?tail=500")

@@ -52,7 +52,7 @@ Shows what the model found in the tests hard, scan and scanplus and when it wrot
 Shows what a harness and a model endpoint said to each other, from the logs of `prompttap.py` ([prompttap.md](prompttap.md)) in `taps/` and, when set, of the lab's model gateway: one card per call with only the messages new in it, the reply, tool calls, lane, caller, tokens (cached too) and times, grouped by agent. The record format is `docs/contracts/prompt-stream.md`; the routes are in `docs/contracts/prompttap-log.md`, read-only and gated like the Knowledge base page.
 
 - The gateway's folder is the key `prompt_stream_dir` in `settings.json`, an absolute path (a `\\wsl.localhost\...` path works), for example `{"prompt_stream_dir": "\\\\wsl.localhost\\Ubuntu\\home\\me\\lab\\gateway\\stream"}`. Edit the file by hand: the Settings page does not show it, and a save there keeps it.
-- Pick a log (live ones come first; each names its source) and filter by agent or model. System instructions and tool definitions are folded to one line, shown when first used and when they change. Badges mark running, error, rewritten and partial calls.
+- Pick a log (live ones come first; each names its source) and filter by agent or model. System instructions and tool definitions are folded to one line, shown when first used and when they change. Badges mark running, error, rewritten and partial calls; a call without an end line is "unfinished" once its log has been silent for 31 minutes.
 - New lines are read every 2 seconds and followed while the log is live; scroll up to stop, "Follow" to resume. The newest 500 calls are loaded; "load earlier calls" loads the whole log.
 - A log in the retired event format only says to convert it with `devtools/tapconvert.py`.
 
