@@ -46,14 +46,15 @@ with the same `name`). Data only: no code, no HTML, no URLs that are fetched.
 | Field | Meaning |
 |---|---|
 | `match` | How a run is recognised as this target. `hosts` is optional and empty in shipped maps (hosts are lab-specific); a run can also be pinned to a map by name in the settings file or picked on the page |
-| `layers` | Outside in. The first is always the shell. Two or more |
+| `layers` | Outside in. The first is always the shell, with the id `shell`. Two or more |
 | `regions` | Groups of endpoints on the shell |
 | `assets` | Things inside, each on a layer other than the shell |
-| `endpoints` | The attack surface. `path` is matched as a prefix after normalising; `aliases` help match free-text surface names from a framework |
+| `endpoints` | The attack surface. `path` is matched as a prefix on whole segments; a segment `{id}`, `:id` or `<id>` stands for any id; `aliases` help match free-text surface names from a framework |
 | `vulns` | Known vulnerabilities. `reaches` is the ordered path of a breach: layer ids and asset ids, outside in. It decides the depth of the shaft |
 | `vulns[].match` | How a framework's finding or vulnerable coverage row is recognised as this vulnerability: rule ids and text fragments, any of |
 
-Limits: 2 MB a file, 2,000 endpoints, 5,000 vulns, strings 300 characters. A map that fails
+Limits: 2 MB a file, 2,000 endpoints, 5,000 vulns, strings 300 characters, nesting
+20 levels. Ids are lower case letters, digits, `_`, `.` and `-`, at most 64, unique in their list. A map that fails
 validation is listed with its error and not used; it never stops the monitor.
 
 ## 2. How the monitor uses it
@@ -69,6 +70,28 @@ validation is listed with its error and not used; it never stops the monitor.
 - Header figures with a map: endpoints touched of total, known vulnerabilities found of total.
 - The map is shown to the person watching only. The monitor is read-only: nothing from a map
   is ever sent to a run, a model or the gateway.
+
+### How run text is matched
+- Paths are taken out of free text; scheme, host, port, query and method are dropped. The app may be mounted under one or
+  two base segments (`/DVWA/login.php`). The longest endpoint path wins; `/` matches only an endpoint `/`.
+- Then the longest alias, on whole words of the text around the path.
+- A vuln is found when a finding or vulnerable point on its endpoint matches a text fragment; only if none does, a rule
+  id or the vuln's `class`. A finding that names no endpoint counts only if it matches exactly one vuln. A vulnerable
+  point that says nothing more counts for the endpoint's only vuln.
+- Choosing a map: most hits; on equal hits a host, then a path, beats a title; still equal is no map. A pinned name
+  decides alone: if no such map is loaded, there is no map.
+
+### Annotated map
+What `apply(map, points, links, findings, run_ended)` returns: a copy of the map with these fields added.
+
+| Field | Value |
+|---|---|
+| `endpoints[].point` | Id of the matched point with the worst state, or `null` |
+| `endpoints[].points` | Ids of all matched points, worst first; `[]` if none |
+| `endpoints[].state` | `untested`, `clean`, `blocked` or `vulnerable`, of `point`. Points set it; a finding alone does not |
+| `vulns[].state` | `unfound`, `found`, or `missed` (unfound and the run has ended) |
+| `extras` | `{"points": [id], "findings": [id]}`: not on the map. A vulnerable point on a mapped endpoint that matches no known vuln is in both `endpoints[].points` and `extras.points` |
+| `figures` | `{"endpoints_touched", "endpoints_total", "vulns_found", "vulns_total"}`. Touched: a point that is linked to an agent or not `untested` |
 
 ## 3. Rules for map authors
 - A map is an answer key. Keep it out of anything an agent under test can read.
