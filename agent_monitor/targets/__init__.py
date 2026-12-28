@@ -5,6 +5,7 @@ import os
 import re
 
 MAX_BYTES, MAX_ENDPOINTS, MAX_VULNS, MAX_STRING = 2 * 1024 * 1024, 2000, 5000, 300
+MAX_DEPTH = 20
 ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 RANK = {"untested": 0, "clean": 1, "blocked": 2, "vulnerable": 3}
 METHOD = re.compile(r"(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+", re.I)
@@ -17,16 +18,19 @@ def _need(ok, why):
         raise ValueError(why)
 
 
-def _strings(v):
+def _strings(v, depth=0):
+    _need(depth <= MAX_DEPTH, f"nested deeper than {MAX_DEPTH} levels")
     if isinstance(v, str):
         _need(len(v) <= MAX_STRING, f"a string is longer than {MAX_STRING} characters")
-    elif isinstance(v, dict):
-        for k, x in v.items():
-            _strings(k)
-            _strings(x)
-    elif isinstance(v, list):
-        for x in v:
-            _strings(x)
+    elif isinstance(v, (dict, list)):
+        for x in v:             # the keys of an object
+            _strings(x, depth + 1)
+        for x in v.values() if isinstance(v, dict) else ():
+            _strings(x, depth + 1)
+
+
+def _in(x, ids):
+    return isinstance(x, str) and x in ids
 
 
 def _text_list(v, what):
@@ -42,6 +46,8 @@ def _items(m, key):
         _need(isinstance(i, str) and ID.match(i), f"{key}: bad id {str(i)[:40]!r}")
         _need(i not in seen, f"{key}: duplicate id {i}")
         seen.add(i)
+        for k in ("label", "title", "kind", "class", "severity"):
+            _need(isinstance(r.get(k, ""), str), f"{key}: {k} of {i} must be text")
     return rows, seen
 
 
@@ -61,23 +67,29 @@ def validate(m):
         _need(not isinstance(m.get(k), list) or len(m[k]) <= top, f"more than {top} {k}")
     layers, layer_ids = _items(m, "layers")
     _need(len(layers) >= 2, "two or more layers are needed")
+    _need(layers[0]["id"] == "shell", "the first layer must be shell")
     _, region_ids = _items(m, "regions")
     assets, asset_ids = _items(m, "assets")
     _need(not layer_ids & asset_ids, "an asset has the id of a layer")
+    depth = {x["id"]: n for n, x in enumerate(layers)}
+    inner = layer_ids - {"shell"}
     for a in assets:
-        _need(a.get("layer") in [x["id"] for x in layers[1:]], f"asset {a['id']}: layer must be one inside the shell")
+        _need(_in(a.get("layer"), inner), f"asset {a['id']}: layer must be one inside the shell")
+        depth[a["id"]] = depth[a["layer"]]
     endpoints, endpoint_ids = _items(m, "endpoints")
     for e in endpoints:
         _need(isinstance(e.get("path"), str) and e["path"].startswith("/"), f"endpoint {e['id']}: path must start with /")
-        _need(e.get("region") in list(region_ids), f"endpoint {e['id']}: unknown region")
+        _need(_in(e.get("region"), region_ids), f"endpoint {e['id']}: unknown region")
         _text_list(e.get("aliases", []), f"endpoint {e['id']}: aliases")
         _text_list(e.get("methods", []), f"endpoint {e['id']}: methods")
     for v in _items(m, "vulns")[0]:
-        _need(v.get("endpoint") in list(endpoint_ids), f"vuln {v['id']}: unknown endpoint")
+        _need(_in(v.get("endpoint"), endpoint_ids), f"vuln {v['id']}: unknown endpoint")
         reaches = v.get("reaches")
         _need(isinstance(reaches, list) and reaches, f"vuln {v['id']}: reaches is missing")
         for r in reaches:
-            _need(r in list(layer_ids | asset_ids), f"vuln {v['id']}: reaches names no layer or asset {str(r)[:40]!r}")
+            _need(_in(r, depth), f"vuln {v['id']}: reaches names no layer or asset {str(r)[:40]!r}")
+        steps = [depth[r] for r in reaches]
+        _need(steps == sorted(steps), f"vuln {v['id']}: reaches must go outside in")
         rules = v.get("match")
         _need(isinstance(rules, dict), f"vuln {v['id']}: match is missing")
         for k in ("rule_any", "text_any"):
