@@ -133,6 +133,8 @@ def test_shapes(ok, tmp):
 
     ok(conv(f"you are agent {B}.") == B, "match hit")
     ok(conv({"messages": [{"content": f"id {C}"}]}) == C, "match hit in a record object")
+    ok(conv({"messages": [{"content": f"your id:\n{C}\tgo"}]}) == C, "match hit after a line break in a record object")
+    ok(all(conv(t) is None for t in (f"{B}{C}", f"ab{B}", f"{B}-1111-4222-8333-444455556666", B.upper())), "match only a whole id")
     ok(conv("no id here") is None and conv(f"x{B}0") is None, "match miss")
     ok(conv(f"{B} and {C}") is None, "match ambiguous")
     ok(conv(B, when="2026-01-01T00:00:00Z") is None, "match before the window")

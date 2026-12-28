@@ -134,7 +134,8 @@ def match(run, conversation):
     if None in (began, end, first, record) or not began <= first <= end:
         return None
     text = record if isinstance(record, str) else json.dumps(record, ensure_ascii=False)
-    words = set(re.findall(r"(?<![0-9a-zA-Z])[0-9a-f]{8}(?![0-9a-zA-Z])", text))
+    # a whole word (an escaped line break or tab may stand before it), and not the start of a UUID
+    words = set(re.findall(r"(?:(?<![0-9a-zA-Z])|(?<=\\[nrt]))[0-9a-f]{8}(?![0-9a-zA-Z]|-[0-9a-f]{4}-)", text))
     hits = [a["id"] for a in tree(run)["agents"] if a["id"] in words]
     return hits[0] if len(hits) == 1 else None
 
