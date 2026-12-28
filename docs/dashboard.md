@@ -49,10 +49,12 @@ Shows what the model found in the tests hard, scan and scanplus and when it wrot
 - **Limits.** A recording keeps 4,000 characters of each tool result, so evidence after that is not counted as seen, and a scanplus item can read "not confirmed" until the official score. Scan and scanplus recordings from before 2026-12-01 have no tool results, so nothing is marked seen. In packs without the knowledge-base tools everything counts as recorded in the final answer. Items without a scored answer are grey and never "missed". A run without these three tests shows no data.
 
 ## Prompt stream (prompttap) (OBSERVE > Prompt stream)
-Shows what a harness and a model endpoint said to each other, from the logs of `prompttap.py` ([prompttap.md](prompttap.md)): one turn per request with only the messages that are new in it, the reply, tool calls, tokens and times. It reads `GET /api/tap` and `GET /api/tap/<id>` (`docs/contracts/prompttap-log.md`), read-only and gated like the Knowledge base page.
+Shows what a harness and a model endpoint said to each other, from the logs of `prompttap.py` ([prompttap.md](prompttap.md)) in `taps/` and, when set, of the lab's model gateway: one card per call with only the messages new in it, the reply, tool calls, lane, caller, tokens (cached too) and times, grouped by agent. The record format is `docs/contracts/prompt-stream.md`; the routes are in `docs/contracts/prompttap-log.md`, read-only and gated like the Knowledge base page.
 
-- Pick a tap (the live one comes first) and filter by session or model. The system prompt and tool definitions are folded to one line, shown when first used and when they change.
-- New turns are added every 2 seconds and followed while the tap is live; scroll up to stop, "Follow" to resume. At most the newest 500 turns are shown.
+- The gateway's folder is the key `prompt_stream_dir` in `settings.json`, an absolute path (a `\\wsl.localhost\...` path works), for example `{"prompt_stream_dir": "\\\\wsl.localhost\\Ubuntu\\home\\me\\lab\\gateway\\stream"}`. Edit the file by hand: the Settings page does not show it, and a save there keeps it.
+- Pick a log (live ones come first; each names its source) and filter by agent or model. System instructions and tool definitions are folded to one line, shown when first used and when they change. Badges mark running, error, rewritten and partial calls.
+- New lines are read every 2 seconds and followed while the log is live; scroll up to stop, "Follow" to resume. The newest 500 calls are loaded; "load earlier calls" loads the whole log.
+- A log in the retired event format only says to convert it with `devtools/tapconvert.py`.
 
 ## Request inspector
 For the code modules the submitted file is shown in full with line numbers in the centre column. Recordings made before 2026-11-30 15:16 lack the prompts of all but the first case per module; the dashboard rebuilds them from the test definition when the test version still matches, marked "reconstructed from the test definition". During a live run outcome marks are shown as provisional until the module's real scores arrive.
