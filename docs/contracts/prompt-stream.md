@@ -43,7 +43,7 @@ says otherwise.
 ## Attributes
 | Field | Type | Meaning |
 |---|---|---|
-| `gen_ai.operation.name` | string | Always `chat` |
+| `gen_ai.operation.name` | string | `chat` for a chat call. `prompttap` also records other requests it forwards (other paths, bodies that are not JSON chat, `/v1/messages`, `/v1/responses`) with another name taken from the path, sizes, status and times, and no messages: list them plainly |
 | `gen_ai.provider.name` | string | API style of the upstream: `openai` for any OpenAI-compatible server |
 | `gen_ai.request.model` | string | Model name sent upstream |
 | `gen_ai.response.model` | string | `gateway`: usually the route name, because the gateway overwrites it. `prompttap`: what the server returned |
@@ -52,9 +52,9 @@ says otherwise.
 | `gen_ai.request.stream`, `lab.stream` | bool | Same value |
 | `gen_ai.usage.input_tokens`, `.output_tokens` | int | Whole prompt (not only the new messages), reply |
 | `gen_ai.usage.cache_read.input_tokens` | int | Part of the input served from the lane's cache |
-| `gen_ai.conversation.id` | string | One per agent: hash of its first system and first user message |
+| `gen_ai.conversation.id` | string | One per agent: a hash of its first system and first user message. Each writer hashes its own way (`gateway`: 64 hex digits, `prompttap`: 8), so ids match only within one writer's logs |
 | `gen_ai.input.messages` | message[] | Messages from index `lab.messages.base` on; may be empty |
-| `gen_ai.output.messages` | message[] | The full reply, also when streamed. Has `finish_reason`. Absent on errors |
+| `gen_ai.output.messages` | message[] | The full reply, also when streamed. Has `finish_reason`. Absent on errors, except with `lab.partial`: then it holds what arrived, `finish_reason` null |
 | `gen_ai.system_instructions` | part[] | Copy of the system messages. First call, then only when changed |
 | `gen_ai.tool.definitions` | object[] | `type`, `name`, `description`, `parameters`. First call, then only when changed |
 | `lab.system.hash`, `lab.tools.hash` | string | On every call that has them. Absent = this call had none |
@@ -64,11 +64,15 @@ says otherwise.
 | `lab.messages.total`, `.base` | int | Messages in the request; index of the first one in this record |
 | `lab.messages.rewritten` | bool | Earlier messages changed or were removed; the full list is here |
 | `lab.duration_ms`, `lab.ttft_ms` | int | Whole call; first stream event of any kind (streams only) |
-| `error.type` | string | Errors only: exception class |
+| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), or `client_gone` |
 | `lab.source` | string | `gateway` or `prompttap` |
 | `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
 | `lab.partial` | bool | `prompttap` only: the reply broke off; what arrived is in the output |
 | `lab.timings` | object | `prompttap` only: the server's own timings object when it sent one |
+| `lab.params` | object | `prompttap` only: the other sampling and limit fields the client sent, under their own names |
+| `lab.request.bytes`, `lab.response.bytes`, `http.request.method`, `http.response.status_code`, `url.path` | int, int, string, int, string | `prompttap` only: the wire. `url.path` has no query |
+| `lab.truncated` | bool | `prompttap` only: a string over 2 MB was cut and ends in ` [truncated]` |
+| `lab.record_error` | string | `prompttap` only: part of this record could not be built; the traffic was forwarded unchanged |
 
 A message is `{"role", "parts": [...]}`, role `system`, `user`, `assistant` or `tool`. Parts:
 `text` and `reasoning` (`content`), `tool_call` (`id`, `name`, `arguments`: object, or string if
@@ -76,7 +80,7 @@ it was not valid JSON), `tool_call_response` (`id`, `response`), `uri` (`uri`), 
 media: `mime_type` and `lab.omitted_chars`, no data), `_OTHER` (`type_original`, not copied).
 
 ## Rebuilding a conversation
-Per `gen_ai.conversation.id`, in file and line order:
+Per `gen_ai.conversation.id`, in the order of each call's first line in the file (its start line when the writer wrote one, else its only line), using the last line of each call for its content:
 
     messages = messages[:base] + record["gen_ai.input.messages"]
 
@@ -91,6 +95,7 @@ agents were active. In the last three `lab.call_index` starts at 1 again. If you
   repeated runs. Their calls interleave and show as `rewritten`.
 
 ## Not recorded
+There is no session line: a `prompttap` log with no calls yet is an empty file, and the tap's bind address and upstream path are not in the log. 
 Headers, API keys, upstream addresses, inline media data, other call types (embeddings,
 `/v1/messages`, `/v1/responses`). A call the client abandons mid-stream may leave no line, and
 calls are dropped if the disk fails. Text that looks like an `sk-` key is masked, but prompts and
