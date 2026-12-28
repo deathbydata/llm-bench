@@ -1,0 +1,147 @@
+"""Plugin loader (docs/contracts/agent-monitor-plugin.md): one folder per agent framework."""
+import copy
+import importlib.util
+import json
+import os
+import re
+import sys
+import traceback
+
+CONTRACT = 1
+FALLBACK = "stream"
+KEYS = {"contract", "name", "title", "callers", "runs_setting", "capabilities", "views", "default_view"}
+VIEWS = ("graph", "orbit", "panels", "feed")
+# capability -> what a missing source or a failing adapter gives
+EMPTY = {
+    "tree": {"agents": [], "flags": []},
+    "notes": [],
+    "plan": {"todos": [], "extras": []},
+    "findings": [],
+    "surface": {"points": [], "links": []},
+    "usage": {},
+    "sequence": {"steps": [], "current": None},
+}
+_ALWAYS = {"runs": [], "match": None}
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_cache = {}             # plugins folder -> {name: record}
+
+
+def _strings(v):
+    return isinstance(v, list) and all(isinstance(s, str) and s for s in v)
+
+
+def validate(m, folder):
+    """What is wrong with a manifest, or None."""
+    if not isinstance(m, dict):
+        return "plugin.json is not an object"
+    if set(m) - KEYS:
+        return "unknown key: " + ", ".join(sorted(set(m) - KEYS))
+    c = m.get("contract")
+    if type(c) is not int or not 1 <= c <= CONTRACT:
+        return f"contract must be from 1 to {CONTRACT}"
+    name = m.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) or name != folder:
+        return "name must be the folder name: lower-case letters, digits and -"
+    if not isinstance(m.get("title"), str) or not m["title"]:
+        return "title is missing"
+    for key in ("callers", "capabilities", "views"):
+        if not _strings(m.get(key)):
+            return f"{key} must be a list of strings"
+    if set(m["capabilities"]) - set(EMPTY):
+        return "unknown capability"
+    if set(m["views"]) - set(VIEWS):
+        return "unknown view"
+    if "default_view" in m and m["default_view"] not in m["views"]:
+        return "default_view is not one of views"
+    setting = m.get("runs_setting")
+    if (setting is not None or m["capabilities"]) and not (isinstance(setting, str) and re.fullmatch(r"[a-z0-9_]+", setting)):
+        return "runs_setting must be a settings key, not a path"
+    return None
+
+
+def _where(e):
+    """An exception as type and source line only: its message may quote run content."""
+    frames = traceback.extract_tb(e.__traceback__)
+    at = f" at {os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else ""
+    return type(e).__name__ + at
+
+
+def _import(path, name):
+    modname = f"_am_plugin_{name}_{abs(hash(path))}"
+    spec = importlib.util.spec_from_file_location(modname, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(modname, None)
+        raise
+    return module
+
+
+def _load(folder, name):
+    record = {"name": name, "manifest": None, "module": None, "error": None, "errors": {}}
+    try:
+        with open(os.path.join(folder, name, "plugin.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        record["error"] = validate(m, name)
+        if record["error"]:
+            return record
+        record["manifest"] = m
+        if m["capabilities"]:
+            module = _import(os.path.join(folder, name, "adapter.py"), name)
+            lacking = [f for f in [*_ALWAYS, *m["capabilities"]] if not callable(getattr(module, f, None))]
+            if lacking:
+                record["error"] = "adapter.py lacks: " + ", ".join(lacking)
+            else:
+                record["module"] = module
+    except (Exception, SystemExit) as e:
+        record["error"] = _where(e)
+    return record
+
+
+def _registry(folder=None):
+    folder = os.path.abspath(folder or _HERE)
+    if folder not in _cache:
+        found, claimed = {}, set()
+        for name in sorted(os.listdir(folder)):
+            if not os.path.isfile(os.path.join(folder, name, "plugin.json")):
+                continue
+            record = found[name] = _load(folder, name)
+            if not record["error"]:
+                taken = claimed & set(record["manifest"]["callers"])
+                if taken:
+                    record["error"] = "caller already claimed: " + ", ".join(sorted(taken))
+                else:
+                    claimed |= set(record["manifest"]["callers"])
+        _cache[folder] = found
+    return _cache[folder]
+
+
+def plugins(folder=None):
+    """Every plugin folder: its manifest, its load error (then it is skipped) and its adapter's errors so far."""
+    return [{**(r["manifest"] or {}), "name": r["name"], "error": r["error"], "errors": dict(r["errors"])}
+            for r in _registry(folder).values()]
+
+
+def for_caller(caller, folder=None):
+    """The name of the plugin that claims this `lab.caller` value; `stream` when none does."""
+    for name, r in _registry(folder).items():
+        if not r["error"] and caller in r["manifest"]["callers"]:
+            return name
+    return FALLBACK
+
+
+def call(plugin, capability, run, *args, folder=None):
+    """One adapter function.  `run` is an item of the plugin's runs() (for "runs": the run folder;
+    "match" also takes the conversation).  Gives the empty value when the plugin cannot."""
+    empty = {**EMPTY, **_ALWAYS}
+    if capability not in empty:
+        raise ValueError(f"unknown capability: {capability}")
+    r = _registry(folder).get(plugin)
+    if r and r["module"] and not r["error"] and (capability in _ALWAYS or capability in r["manifest"]["capabilities"]):
+        try:
+            return getattr(r["module"], capability)(run, *args)
+        except (Exception, SystemExit) as e:
+            r["errors"][capability] = _where(e)
+    return copy.deepcopy(empty[capability])
