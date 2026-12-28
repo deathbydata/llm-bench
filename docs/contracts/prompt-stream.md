@@ -1,14 +1,31 @@
 # Prompt stream: record contract (v1)
 
-A LiteLLM gateway writes one JSON line for every chat call that passes through it. This page
-is for whoever builds a reader. Field names follow the OpenTelemetry GenAI semantic
-conventions (development status, read 2026-12-28); lab-only fields start with `lab.`.
+One JSON line for every chat call, in one shape, from two writers. This page is for whoever
+builds a writer or a reader. Field names follow the OpenTelemetry GenAI semantic conventions
+(development status, read 2026-12-28); lab-only fields start with `lab.`. It replaces the event
+format of `prompttap-log.md`, whose Routes section still describes the dashboard's routes.
+
+## Writers
+| Writer | `lab.source` | Files | Sees |
+|---|---|---|---|
+| The lab gateway's callback (outside this repo) | `gateway` | `~/lab/gateway/stream/YYYY-MM-DD.jsonl` | Every call through the gateway, with route, lane and caller |
+| `prompttap.py` (a proxy in front of one endpoint) | `prompttap` | `taps/<YYYYmmdd-HHMMSS>_<label>.jsonl`, one per tap session | The wire: the real response model, cut-off replies, time to first byte |
+
+A reader lists both folders (the gateway folder is a path in `settings.json`; absent = not
+shown) and treats each file as one log. Everything below holds for both writers unless a row
+says otherwise.
 
 ## Files
 - `~/lab/gateway/stream/YYYY-MM-DD.jsonl`, UTF-8. The date is the UTC day the line was
   written, so a call that ends near midnight can be in the next day's file.
 - Append-only. Files older than 14 days are deleted on the first write of a new day.
-- One call is one line, written when the call ends. Nothing shows while a call is running.
+- One call is one line, written when the call ends. A writer may also write a start line when
+  the call begins: the same `v`, `trace_id`, `span_id`, `start_time` and attributes known so far
+  (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
+  everything and replaces it: a reader keeps the last line per `span_id`. `prompttap` writes
+  start lines; the gateway does not, so its calls show only when they end.
+- `prompttap` files are per session and never deleted by the writer; the 14-day rule below is
+  the gateway's.
 - Split on `\n` only (text may hold U+2028). The last line may be half-written: wait for its
   `\n`. Skip any other line that is not valid JSON (a killed gateway can leave one).
 - Ignore fields you do not know. `v` changes only if an existing field changes meaning.
@@ -19,7 +36,7 @@ conventions (development status, read 2026-12-28); lab-only fields start with `l
 | `v` | int | 1 |
 | `trace_id`, `span_id` | hex string, 32 / 16 | Random per call. Group by conversation id instead |
 | `start_time`, `end_time` | string | UTC, ISO 8601, milliseconds, `Z` |
-| `status` | string | `ok` or `error` |
+| `status` | string | `ok`, `error`, or `started` on a start line |
 | `error_message` | string | Errors only: first line, at most 300 characters, addresses and keys masked |
 | `attributes` | object | Everything below. A field without a value is left out |
 
@@ -29,7 +46,7 @@ conventions (development status, read 2026-12-28); lab-only fields start with `l
 | `gen_ai.operation.name` | string | Always `chat` |
 | `gen_ai.provider.name` | string | API style of the upstream: `openai` for any OpenAI-compatible server |
 | `gen_ai.request.model` | string | Model name sent upstream |
-| `gen_ai.response.model` | string | Usually the route name, because the gateway overwrites it |
+| `gen_ai.response.model` | string | `gateway`: usually the route name, because the gateway overwrites it. `prompttap`: what the server returned |
 | `gen_ai.response.id`, `gen_ai.response.finish_reasons` | string, string[] | As returned, e.g. `["tool_calls"]` |
 | `gen_ai.request.temperature`, `.top_p`, `.max_tokens` | number | Only if the client sent them |
 | `gen_ai.request.stream`, `lab.stream` | bool | Same value |
@@ -48,6 +65,10 @@ conventions (development status, read 2026-12-28); lab-only fields start with `l
 | `lab.messages.rewritten` | bool | Earlier messages changed or were removed; the full list is here |
 | `lab.duration_ms`, `lab.ttft_ms` | int | Whole call; first stream event of any kind (streams only) |
 | `error.type` | string | Errors only: exception class |
+| `lab.source` | string | `gateway` or `prompttap` |
+| `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
+| `lab.partial` | bool | `prompttap` only: the reply broke off; what arrived is in the output |
+| `lab.timings` | object | `prompttap` only: the server's own timings object when it sent one |
 
 A message is `{"role", "parts": [...]}`, role `system`, `user`, `assistant` or `tool`. Parts:
 `text` and `reasoning` (`content`), `tool_call` (`id`, `name`, `arguments`: object, or string if
