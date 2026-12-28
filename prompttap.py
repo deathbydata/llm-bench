@@ -583,7 +583,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = r.status
             reply = Reply((r.getheader("Content-Type") or "").lower(), (r.getheader("Content-Encoding") or "identity").lower() != "identity")
             first, problem = self.answer(r, reply, state, t0)
-        except (OSError, http.client.HTTPException, ValueError) as e:
+        except Exception as e:          # whatever it is: the call gets its end line
             # never str(e): it can hold the path with its query
             problem = ("upstream", f"{type(e).__name__}{': ' + e.strerror if isinstance(e, OSError) and e.strerror else ''}")
         finally:

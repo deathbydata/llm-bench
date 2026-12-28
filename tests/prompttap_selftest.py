@@ -307,6 +307,17 @@ def t_dead():
         check("dead: an upstream that hangs up without an answer is a 502 too", lab.ask("/v1/hangup", CHAT)[0] == 502)
         e = lab.calls(2)
         check("dead: both are logged as errors with their class", [(x["status"], x["attributes"]["error.type"]) for x in e] == [("error", "ConnectionRefusedError"), ("error", "RemoteDisconnected")] and all(x["error_message"].startswith(x["attributes"]["error.type"]) and "gen_ai.output.messages" not in x["attributes"] for x in e) and QUERY.encode() not in lab.raw(), e)
+        def odd():
+            c = connect()
+            def boom():
+                raise RuntimeError("PRIVATE")
+            c.getresponse = boom
+            return c
+        lab.tap.connection = odd
+        got = lab.ask("/v1/plain", CHAT)
+        lab.tap.connection = connect
+        e = lab.calls(3)
+        check("dead: an exception nobody expected is a 502 and still has its end line", got[0] == 502 and len(e) == 3 and (e[2]["status"], e[2]["attributes"].get("error.type")) == ("error", "RuntimeError") and b"PRIVATE" not in lab.raw(), (got, e))
         c, r = lab.ask("/v1/broken", CHAT, read=False)
         try:
             r.read()
@@ -314,8 +325,8 @@ def t_dead():
         except http.client.IncompleteRead:
             cut = True
         c.close()
-        e = lab.calls(3)
-        check("dead: a reply that breaks off is broken off for the client too, and logged", cut and len(e) == 3 and e[2]["status"] == "error" and e[2]["attributes"]["error.type"] == "IncompleteRead" and e[2]["attributes"].get("lab.partial") is True and said(e[2])[0] == "Hel", (cut, e))
+        e = lab.calls(4)
+        check("dead: a reply that breaks off is broken off for the client too, and logged", cut and len(e) == 4 and e[3]["status"] == "error" and e[3]["attributes"]["error.type"] == "IncompleteRead" and e[3]["attributes"].get("lab.partial") is True and said(e[3])[0] == "Hel", (cut, e))
 
 
 def t_secret():
