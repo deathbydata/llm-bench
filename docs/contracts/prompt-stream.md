@@ -40,7 +40,7 @@ says otherwise.
 | `trace_id`, `span_id` | hex string, 32 / 16 | Random per call. Group by conversation id instead |
 | `start_time`, `end_time` | string | UTC, ISO 8601, milliseconds, `Z` |
 | `status` | string | `ok`, `error`, or `started` on a start line |
-| `error_message` | string | Errors only: first line, at most 300 characters, addresses and keys masked |
+| `error_message` | string | Errors only: first line, at most 300 characters, addresses and keys masked. `gateway`: on calls that are not chats only the HTTP status or the error class, never the text |
 | `attributes` | object | Everything below. A field without a value is left out |
 
 ## Attributes
@@ -73,7 +73,7 @@ says otherwise.
 | `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER`. `gateway`: on chat and Messages calls, a client that leaves before the first piece of a stream gives LiteLLM's own error, `HTTPException` with a message that starts with `499` |
 | `lab.source` | string | `gateway` or `prompttap` |
 | `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
-| `lab.partial` | bool | The reply broke off; what arrived is in the output. `gateway`: only when the client left mid-stream (`error.type` `client_gone`) or a Responses reply failed; when the upstream broke off, its error record has no output |
+| `lab.partial` | bool | The reply broke off; what arrived is in the output. `gateway`: only when the client left mid-stream (`error.type` `client_gone`) or a Responses reply failed; when the upstream broke off, its error record has no output. A client that leaves a call that is not streamed is not noticed: `ok`. So is a chat whose finish reason had already arrived; on the other styles a client that leaves at the very last event can still read `client_gone` |
 | `lab.timings` | object | `prompttap` only: the server's own timings object when it sent one |
 | `lab.params` | object | `prompttap` only: the other sampling and limit fields the client sent, under their own names |
 | `lab.request.bytes`, `lab.response.bytes` | int | `prompttap`: the wire. `gateway`: only on calls that are not chats, on the end line: the size of the request and reply as JSON, close to the wire but not equal |
