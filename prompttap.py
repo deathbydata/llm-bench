@@ -178,8 +178,9 @@ def _session(body, msgs):
 
 
 def _operation(path):
+    """The name of a call that is not recorded as a chat; `chat` itself promises messages, so _chat() sets it."""
     last = path.rstrip("/").rpartition("/")[2][:60]
-    return "chat" if path.rstrip("/").endswith("/chat/completions") else "text_completion" if last == "completions" else last or "other"
+    return "chat_completions" if path.rstrip("/").endswith("/chat/completions") else "text_completion" if last == "completions" else "other" if last in ("", "chat") else last
 
 
 def _error_type(kind, message):

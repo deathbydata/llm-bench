@@ -269,6 +269,10 @@ def t_pass():
         lab.ask("/v1/completions", {"model": "invented", "prompt": "PRIVATE"})
         r = lab.calls(8)[-1]
         check("log: a text completion has its name and model, not its text", r["attributes"]["gen_ai.operation.name"] == "text_completion" and r["attributes"]["gen_ai.request.model"] == "invented" and b"PRIVATE" not in lab.raw(), r)
+        for bad in (b"no json", b"{}"):
+            lab.ask("/v1/chat/completions", bad)
+        ops = [r["attributes"]["gen_ai.operation.name"] for r in lab.calls(10)[-2:]]
+        check("log: a chat path without messages is not called a chat", ops == ["chat_completions"] * 2, ops)
         check("pass: a reply without a length", lab.ask("/v1/close")[3] == b"until the end")
         with socket.create_connection(("127.0.0.1", lab.tap.server_address[1]), 20) as s:
             s.sendall(b"POST /v1/stream HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}")
