@@ -342,6 +342,17 @@ def main(write_optional=False):
         probs = ws.problems()
         ok(not bad and not probs, f"kb/{v}: no render error, JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
         check_fields(f"kb/{v}")
+    # the run's test pack on the Knowledge base page: the green pill and its dialog, one per compared run
+    PILL = "document.querySelector('#main .suitepill')"
+    goto(base + f"/#tab=kb&kv=lanes&kr={KB_DONE}")
+    ok(until(f"{PILL} && {PILL}.textContent === 'AGENTIC 9' && !/agentic:9/.test(document.querySelector('.kb-head').textContent)"), f"kb/pack: the header shows the pill, not the plain name ({ev(PILL + '?.textContent')})")
+    ev(f"{PILL}.focus(); {PILL}.click()")
+    ok(until("!!document.querySelector('.suitedlg[open]')"), "kb/pack: clicking opens the dialog")
+    ev("document.querySelector('.suitedlg button').click()")
+    ok(until(f"!document.querySelector('.suitedlg') && document.activeElement === {PILL}"), "kb/pack: Close closes it and focus returns to the pill")
+    for v in ("lanes", "scope"):
+        goto(base + f"/#tab=kb&kv={v}&km=compare&kt=hard&kr={KB_DONE}&kb={KB_LIVE}")
+        ok(until("[...document.querySelectorAll('#main .kb-body .suitepill')].map((b) => b.textContent).join() === 'AGENTIC 9,AGENTIC 9'"), f"kb/pack {v}: each compared run has its own pill")
     # the deep dive: one item of each test (a scan item that was never seen has no evidence), Esc, focus, and the Live jump
     def esc():
         for kind in ("keyDown", "keyUp"):

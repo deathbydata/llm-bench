@@ -411,6 +411,37 @@
     },
   };
 
+  // The run's test pack: a green pill, and a dialog saying what the pack is.  s: {suite, suite_v, suite_dev}.  /api/suites is read once per page visit.
+  let packs = null, packsP = null;      // packs: null until read, [] when it could not be
+  const packList = () => packsP || (onLeave(() => { packs = packsP = null; }), packsP = ctl.api('/api/suites').then((r) => (r.ok && r.j.suites) || [], () => []).then((l) => (packs = l)));
+  const packOf = (spec) => (packs || []).find((p) => (p.suite === 'baseline' ? 'baseline' : p.suite + ':' + p.version) === spec);
+  const packSpec = (s) => (suiteTag(s) ? s.suite + ':' + (s.suite_v || '1') : 'baseline');
+  const packTitle = (spec) => { const t = ((packOf(spec) || {}).summary || ''), m = /^.*?[.!?](?=\s|$)/.exec(t); return m ? m[0] : t; };
+  function suitePill(s) {
+    const spec = packSpec(s), pill = h('button', { class: 'badge ok suitepill', type: 'button', title: packTitle(spec), on: { click: () => packList().then(() => packDialog(s, pill)) } }, (suiteTag(s) || 'baseline').toUpperCase());
+    if (!packs) packList().then(() => { pill.title = packTitle(spec); });
+    return pill;
+  }
+  function packDialog(s, opener) {
+    const nth = [...document.querySelectorAll('.suitepill')].indexOf(opener);      // a repaint may replace the pill while the dialog is open
+    if (document.querySelector('.suitedlg')) return;
+    const spec = packSpec(s), own = packOf(spec), base = spec === 'baseline', none = 'The description of this pack is not available on this dashboard.';
+    const chain = [], seen = new Set([spec]);
+    for (let p = own, b; p && !base; p = packOf(b)) { b = p.base || 'baseline'; if (seen.has(b)) break; seen.add(b); chain.push([b, packOf(b)]); }
+    const set = Object.entries((own && own.settings) || {});
+    const dlg = h('dialog', { class: 'aboutdlg suitedlg', 'aria-label': 'Test pack' },
+      h('div', { class: 'label' }, 'test pack'),
+      h('h2', { class: 'aboutname' }, base ? 'baseline' : s.suite + ' ' + (s.suite_v || '1'), s.suite_dev && !base ? h('span', { class: 'badge' }, 'DEV') : null),
+      h('p', { class: 'suite-sum' }, (own && own.summary) || none),
+      ...(own && own.summary ? [h('div', { class: 'label' }, 'Settings this pack sets'),
+        set.length ? h('dl', { class: 'suite-set' }, set.map(([k, v]) => [h('dt', {}, k), h('dd', {}, JSON.stringify(v))])) : h('p', { class: 'dim' }, 'none')] : []),
+      ...(chain.length ? [h('div', { class: 'label' }, 'Built on'), h('ul', { class: 'suite-chain' }, chain.map(([b, p]) => h('li', {}, h('b', {}, b.replace(':', ' ')), ' ', (p && p.summary) || none)))] : []),
+      h('div', { class: 'aboutbtns' }, h('button', { class: 'navitem', type: 'button', on: { click: () => dlg.close() } }, 'Close')));
+    dlg.addEventListener('close', () => { dlg.remove(); const b = opener.isConnected ? opener : document.querySelectorAll('.suitepill')[nth]; if (b) b.focus(); });
+    document.body.appendChild(dlg);
+    if (dlg.showModal) dlg.showModal(); else dlg.open = true;
+  }
+
   // ------------------------------------------------------------------ router, nav, shell
   const pages = new Map(), leave = [];
   const GROUPS = ['OBSERVE', 'EVALUATE', 'CONTROL'];
@@ -802,7 +833,7 @@
     while (ref) { const nx = ref.nextSibling; container.removeChild(ref); ref = nx; }
     return want.length;
   }
-  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
+  window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, suitePill, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
     statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
