@@ -14,7 +14,7 @@
     return n;
   }
   const BASE = { q: '', suite: '', ctx: '', cov: 0, minRuns: 0, week: false, noscore: false };
-  const DEF = Object.assign({ mode: 'explorer', view: 'list', sort: 't', dir: -1, group: false, limit: 40, open: null, pins: [], exp: [], drill: [] }, BASE);
+  const DEF = Object.assign({ mode: 'explorer', view: 'list', sort: 't', dir: -1, group: false, limit: 40, open: null, pins: [], exp: [], drill: [], mSel: '', mSort: 'best', mSuite: '' }, BASE);
   const st = Object.assign({}, DEF);
   try {
     const o = JSON.parse(localStorage.getItem('perf2') || '{}');
@@ -281,7 +281,7 @@
         other.replaceChildren(h('div', {}, btn('btn px-back', 'Back to the list', () => update({ view: 'list' }))),
           B.perf.compare(list, { onRemove: unpin, domains, labels }));
       } else if (st.mode === 'model') {
-        other.replaceChildren(B.perf.modelView ? B.perf.modelView({ data, togglePin, pinned }) : B.emptyState('Coming in the next unit'));
+        other.replaceChildren(B.perf.modelView ? B.perf.modelView({ data, togglePin, pinned, st, update, unpin, items: list, domains, labels, card: (c) => scorecard(c, domains, labels) }) : B.emptyState('Coming in the next unit'));
       } else {
         other.replaceChildren();
         tableHost.replaceChildren(...table(domains).filter(Boolean));

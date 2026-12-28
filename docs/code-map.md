@@ -159,6 +159,7 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 | `dashboard/pages/live.js` | 720 | Live monitor (feed, playback, run controls, fork editor) |
 | `dashboard/pages/perf.js` | 307 | model performance: Explorer, scorecard, pins |
 | `dashboard/pages/perf_compare.js` | 91 | model performance: side-by-side compare |
+| `dashboard/pages/perf_model.js` | 119 | model performance: By model view |
 | `dashboard/pages/queue.js` | 314 | Queue and Finished panels (mounted by Launch) |
 | `dashboard/pages/runs.js` | 204 | runs list |
 | `dashboard/pages/settings.js` | 156 | Settings page |
