@@ -52,7 +52,7 @@ def _loads(raw, **kw):
     """The JSON value of `raw`, or None when it is not JSON."""
     try:
         return json.loads(raw, **kw)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, MemoryError):
         return None
 
 
