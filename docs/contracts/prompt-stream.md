@@ -70,7 +70,7 @@ says otherwise.
 | `lab.messages.total`, `.base` | int | Messages in the request; index of the first one in this record |
 | `lab.messages.rewritten` | bool | Earlier messages changed or were removed; the full list is here |
 | `lab.duration_ms`, `lab.ttft_ms` | int | Whole call; first stream event of any kind (streams only) |
-| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER`. `gateway`: a client that leaves before the first piece of a stream gives LiteLLM's own error, `HTTPException` with a message that starts with `499` |
+| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER`. `gateway`: on chat and Messages calls, a client that leaves before the first piece of a stream gives LiteLLM's own error, `HTTPException` with a message that starts with `499` |
 | `lab.source` | string | `gateway` or `prompttap` |
 | `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
 | `lab.partial` | bool | The reply broke off; what arrived is in the output. `gateway`: only when the client left mid-stream (`error.type` `client_gone`) or a Responses reply failed; when the upstream broke off, its error record has no output |
