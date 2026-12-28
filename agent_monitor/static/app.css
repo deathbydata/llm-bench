@@ -1,0 +1,4 @@
+body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; background: #101418; color: #dde3e8; }
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid #2a323a; }
+td:first-child { font-family: monospace; max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

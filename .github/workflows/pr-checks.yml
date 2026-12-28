@@ -109,6 +109,8 @@ jobs:
           uv run --no-project python devtools/select_tests.py --check-syntax @files
       - name: dashboard pages render (headless Edge)
         run: uv run --no-project python devtools/uitest/uitest_render.py
+      - name: agent monitor self-test
+        run: uv run --no-project python -m agent_monitor --selftest
       - name: dashboard self-test (retry once for WinError 10053 flake)
         shell: pwsh
         run: |

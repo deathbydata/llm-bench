@@ -12,6 +12,7 @@ devtools/.test.lock
 .run-queue.json*
 models.backups/
 settings.json
+agent_monitor/settings.json
 settings.json.tmp*
 plans/
 /prompts/

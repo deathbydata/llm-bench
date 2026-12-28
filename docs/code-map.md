@@ -36,6 +36,7 @@ Never read a file over 800 lines whole. Use its section table.
 | `modules/scan_test.py` | 588 | engine | scan module: tools, scoring (fingerprinted) |
 | `modules/scanplus_target.py` | 780 | engine | harder vulnerable lab for scanplus (fingerprinted) |
 | `modules/scanplus_test.py` | 1,307 | engine | scanplus module: tools, scoring, board, run; see table (fingerprinted) |
+| `agent_monitor/` | 1,250 | web | agent live monitor: prompt stream reader (`stream.py`), loopback server (`server.py`), page ([agent-monitor.md](agent-monitor.md)) |
 | `models.example.json` | 142 | data | example models config |
 | `run-bench.cmd`, `run-dashboard.cmd` | 2 each | process | launchers |
 
