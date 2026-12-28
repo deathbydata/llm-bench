@@ -18,7 +18,7 @@ from .stream import Store, Tail, clean
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 SETTINGS = os.path.join(HERE, "settings.json")
-DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300}
+DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300, "max_mb": 256}
 FORBIDDEN_PORTS = {3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2"}
@@ -46,8 +46,9 @@ def load_settings(path=None):
     for k in ("max_conversations", "max_calls"):
         if type(s[k]) is not int or s[k] < 1:
             raise ValueError(f"{k} must be a whole number from 1")
-    if type(s["tail_mb"]) not in (int, float) or not 0 < s["tail_mb"] <= 1024:
-        raise ValueError("tail_mb must be a number above 0, at most 1024")
+    for k, top in (("tail_mb", 1024), ("max_mb", 65536)):
+        if type(s[k]) not in (int, float) or not 0 < s[k] <= top:
+            raise ValueError(f"{k} must be a number above 0, at most {top}")
     d = s["prompt_stream_dir"]
     if not isinstance(d, str) or (d and not os.path.isabs(os.path.expanduser(d))):
         raise ValueError("prompt_stream_dir must be an absolute path")
@@ -214,7 +215,7 @@ class App:
     def __init__(self, settings, keys=(), static=STATIC, ping_s=PING_S, stall_s=STALL_S, poll_s=POLL_S):
         check_port(settings["port"])
         self.keys, self.static, self.ping_s, self.stall_s, self.poll_s = list(keys), static, ping_s, stall_s, poll_s
-        self.store = Store(settings["max_conversations"], settings["max_calls"])
+        self.store = Store(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024))
         d = settings["prompt_stream_dir"]
         self.tail = Tail(d, settings["tail_mb"]) if d else None
         self.clients = threading.BoundedSemaphore(MAX_CLIENTS)

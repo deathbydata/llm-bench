@@ -213,6 +213,29 @@ def test_limits(ok):
     ok(len(s.events) == stream.MAX_EVENTS and s.state(seq)["reset"] and s.wait(seq, 0)[1] and not s.state(s.seq)["reset"], "the event list is bounded; an older number gives a reset")
     ok(s.state(s.seq + 1)["reset"], "a number from the future gives a reset")
 
+    def held(s):
+        convs = s.conversations.values()
+        return (sum(c.size for c in s.calls.values()) + sum(stream._weight(c.prefix[1]) for c in convs)
+                + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
+
+    s = stream.Store(max_bytes=1000000)
+    for i in range(60):
+        s.feed(line(rec(f"a{i}", f"c{i // 3}", new=["x" * 50000], lab__system__hash=f"h{i}", gen_ai__system_instructions=["y" * 20000])))
+    ok(s.bytes == held(s) <= 1000000 and list(s.conversations) == [f"c{i}" for i in range(20 - len(s.conversations), 20)] and len(s.conversations) > 2,
+       "max_bytes: the oldest conversations are dropped first")
+    s = stream.Store(max_bytes=1000000)
+    for i in range(40):
+        s.feed(line(rec(f"a{i}", new=["x" * 50000, f"m{i}"])))
+    c = s.conversation("c1")
+    ok(s.bytes == held(s) <= 1000000 and len(c["calls"]) > 5 and c["messages"][1] == msg("m39") and not c["conversation"]["earlier_missing"],
+       "max_bytes: a conversation alone loses its oldest calls")
+    s = stream.Store(max_bytes=1000000)
+    for i in range(40):
+        s.feed(line(rec(f"a{i}", base=i, new=[f"{i} " + "x" * 50000])))
+    c = s.conversation("c1")
+    ok(s.bytes == held(s) <= 1000000 and c["conversation"]["earlier_missing"] and c["conversation"]["messages"] == 40 and texts(c["messages"])[-1].startswith("39 "),
+       "max_bytes: a list too long to hold loses its oldest messages, marked as not loaded")
+
     big = stream.cut_message(msg("é" * 200000))
     ok(big["parts"][0]["content"].endswith(stream.CUT) and stream._size(big) < stream.MAX_BODY + 200, "a message over 64 KB is cut with a marker")
     ok(stream.cut_message(msg("x" * 60000)) == msg("x" * 60000), "a message under 64 KB is kept whole")
@@ -284,7 +307,7 @@ def test_settings(ok, tmp):
     with contextlib.redirect_stderr(err):
         code = server.main(["--settings", p])
     ok(code == 2 and "8090" in err.getvalue(), "the program does not start on a forbidden port")
-    bad = ({"port": 0}, {"port": "1"}, {"port": True}, {"tail_mb": 0}, {"max_calls": 0}, {"max_conversations": 1.5}, {"prompt_stream_dir": "rel"}, [], "{")
+    bad = ({"port": 0}, {"port": "1"}, {"port": True}, {"tail_mb": 0}, {"max_mb": 0}, {"max_mb": "1"}, {"max_calls": 0}, {"max_conversations": 1.5}, {"prompt_stream_dir": "rel"}, [], "{")
     ok(all(refused(load, b) for b in bad) and refused(server.load_settings, os.path.join(tmp, "none.json")), "wrong settings are refused")
     with open(os.path.join(server.HERE, "settings.example.json"), encoding="utf-8") as f:
         ok(set(json.load(f)) == set(server.DEFAULTS), "the example holds every key")

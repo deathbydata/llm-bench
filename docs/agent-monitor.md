@@ -21,6 +21,7 @@ Standard library only.
 | `tail_mb` | 8 | How much of the newest file the first load reads |
 | `max_conversations` | 400 | Conversations kept; the one unchanged for longest is dropped |
 | `max_calls` | 300 | Calls kept per conversation; the oldest is dropped, its messages stay in the rebuilt list |
+| `max_mb` | 256 | About how much memory all conversations take together, before the oldest are dropped |
 
 Other keys are kept and ignored.
 
@@ -47,6 +48,8 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 ## Limits
 - The stream is polled once a second. The last 2,000 changes are held for resuming.
 - One message keeps at most 64 KB of text and is then marked as cut. System prompts and tool definitions are kept whole.
-- The memory limits are counts, not bytes: many calls that each resend a long, full list use more.
+- Over `max_mb` the conversations unchanged for longest go first; a conversation alone loses its oldest calls, and messages
+  that no longer fit read as earlier turns not loaded. The newest call always stays. The size is an estimate (text plus a
+  fixed amount per message and call); the process itself takes more.
 - At most 8 event clients; the 9th gets 503. A client that does not read for 5 minutes is closed.
 - Text from the stream stays in memory: it is not written to disk or logged. The page puts it in with `textContent` only.
