@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- prompttap records the prompts and replies of `/v1/messages` (Anthropic Messages) and `/v1/responses` (OpenAI Responses) calls, not only sizes and times. (#267, PR #269)
+- Prompt stream: calls with a bare start line (the gateway's) now show their input, system text and tools; prompttap records reasoning tokens. (PR #270)
 - prompttap now writes the prompt-stream record format (OpenTelemetry GenAI field names, start and end line per call, only the messages new since the agent's previous call); `devtools/tapconvert.py` converts old tap logs. Calls to `/v1/messages`, `/v1/responses` and `/v1/completions` are recorded without their text for now (#267). (#263, PR #265)
 - docs: one record contract for prompt logs, `docs/contracts/prompt-stream.md`, shared by prompttap and the lab gateway's capture. (#263, PR #264)
 - Prompt stream page reads the new record format from `taps/` and from the gateway folder named by `prompt_stream_dir` in settings.json. (#263, PR #266)

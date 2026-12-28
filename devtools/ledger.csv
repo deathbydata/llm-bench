@@ -470,3 +470,6 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-28,d4,L2-kb-suite-pill,page,sonnet,92550,15,ok,"PR #261: shared pill, Knowledge base; integrator diff read"
 2026-12-28,ps1,prompttap writes prompt-stream records,core,opus,194660,27,ok,PR 265
 2026-12-28,ps1,"check: prompttap PR 265, 7 faults fixed in the check",check,opus,144623,17,ok,PR 265
+2026-12-29,ps2,PM1 prompttap Messages and Responses,build,sonnet,111481,9,ok,PR #269; 233 non-test lines against 150-200 estimated
+2026-12-29,ps2,PM1 check,check,opus,89374,12,ok,"PR #269, diff-checker; fixed 4 faults in the check"
+2026-12-29,ps2,PF1 Prompt stream bare start lines,build,sonnet,94873,9,ok,PR #270; check was the integrator's diff read
