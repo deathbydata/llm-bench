@@ -115,6 +115,7 @@ Comparing suites is the point, so suites sit side by side; they are never averag
 - **Server configuration key.** `scores.config_key` includes the suite as well (`|s:<suite> <version>`, no " dev"), so `/api/configs`, the Leaderboard and `/api/config-cases` keep suites apart; `/api/leaderboard` leaves dev-suite rows out unless `dev=1`.
 - **Runs and Runs [test]** (the main comparison view): a Suite column (badge, with "dev"), suite filter chips (default: all), and on each non-baseline row a small delta per score column against the same model and ctx's most recent baseline run.
 - **Launcher:** a required suite drop-down, blank by default, filled from `GET /api/suites`; a "several suites" choice adds one queue entry per suite. The Queue page shows each entry's suite (read from its `--suite` argument).
+- **`GET /api/suites` pack text:** each entry also has `summary` (the pack file's docstring, whitespace collapsed, at most 600 characters) and `settings` (the pack's own `SETTINGS`, or `{}`); baseline has a fixed summary. A pack that cannot be read keeps its entry without the two fields.
 - The launch and queue routes accept `--suite`, `--guard` and `--no-guard` (the `ALLOWED_FLAGS` allow-list).
 - The "is this result current" check (`DEFS_SCRIPT`) computes the sast/sqli/xss fingerprints for the row's suite.
 - Deferred (issue): a dedicated uplift column or view on the Leaderboard.
