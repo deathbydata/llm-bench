@@ -176,6 +176,7 @@
         if (a[key] !== undefined) log.blobs.set(str(a['lab.' + kind + '.hash']), a[key]);
       }
       let turn = log.turns.get(r.span_id);
+      if (turn === null) return;      // the end of a call already dropped from the page
       if (turn) { draw(turn, r, a); return; }
       turn = newTurn(r, a);
       draw(turn, r, a);
@@ -184,7 +185,7 @@
       turn.el.hidden = !visible(turn);
       stream.append(turn.el);
       while (!log.whole && log.shown.length > MAX_TURNS) {
-        const old = log.shown.shift(); old.el.remove(); log.turns.delete(old.span); log.dropped++;
+        const old = log.shown.shift(); old.el.remove(); log.turns.set(old.span, null); log.dropped++;
       }
     }
 

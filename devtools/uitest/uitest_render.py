@@ -532,8 +532,13 @@ def main(write_optional=False):
     ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older calls not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500 && /earlier messages not loaded/.test(" + turns + "[0].textContent)"), f"tap: a long log is asked for by its tail, the skipped calls are counted and missing history is named ({asked[:2]})")
     ev("document.querySelector('.tp-turn details').open = true")
     ok(until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10), "tap: a system prompt from before the tail is fetched by its hash")
+    with open(long_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(tap_rec(503, "cc", base=503, messages=[tap_text("user", "m503")])) + "\n")
+        fh.write(json.dumps(tap_rec(3, "cc", base=3, messages=[tap_text("user", "m3")], reply=[{"type": "text", "content": "end of a dropped call"}])) + "\n")
+        fh.write(json.dumps(tap_rec(504, "cc", base=504, messages=[tap_text("user", "m504")])) + "\n")
+    ok(until("/m504$/.test(" + turns + ".at(-1).textContent)", 10) and ev(turns + ".length === 500 && !/end of a dropped call/.test(document.querySelector('#main').textContent)"), "tap: a late end line of a call no longer shown does not come back as a new call")
     ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'load earlier calls').click()")
-    ok(until(turns + ".length === 503 && !/not loaded/.test(document.querySelector('#main').textContent)", 15), "tap: loading earlier calls shows them all")
+    ok(until(turns + ".length === 505 && !/not loaded/.test(document.querySelector('#main').textContent)", 15), "tap: loading earlier calls shows them all")
     ev(pick_log.format("20260103-000000_odd"))
     until(turns + ".length === 4", 10)
     texts = (ev(turns + ".map((e) => e.textContent)") or []) + [""] * 4
