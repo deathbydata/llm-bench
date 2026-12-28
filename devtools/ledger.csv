@@ -466,3 +466,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-28,d3,P2-perf-by-model,page,sonnet,125490,13,ok,PR #255: By model view; integrator diff read
 2026-12-28,d3,H1-live-test-midnight-check,check,sonnet,31728,3,ok,"PR #253 (main-session test fix): go, two narrow faults, fixed in the PR"
 2026-12-28,sx1,SX1-scanners-pack,page,sonnet,96472,15,ok,"pack agentic4_scannersexplicit:1 (#257, PR #259); integrator diff read, one wording fix"
+2026-12-28,d4,L1-live-suite-pill,page,sonnet,105684,25,ok,"PR #258: Live pack pill, /api/suites summary and settings; integrator diff read"
+2026-12-28,d4,L2-kb-suite-pill,page,sonnet,92550,15,ok,"PR #261: shared pill, Knowledge base; integrator diff read"
