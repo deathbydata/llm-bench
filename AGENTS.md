@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 8,910 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 9,000 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
 | `runqueue.py` | 2,610 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 920 / 740 |
@@ -62,8 +62,9 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/engine_lenient.py` | 750 |
 | `suites/__init__.py` | 500 |
 | `kbview.py` | 560 |
-| `prompttap.py` | 670 |
-| `devtools/uitest/uitest_render.py` | 580 |
+| `prompttap.py` | 900 |
+| `devtools/uitest/uitest_render.py` | 590 |
+| `tests/prompttap_selftest.py` | 620 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 
