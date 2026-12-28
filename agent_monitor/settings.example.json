@@ -3,5 +3,6 @@
   "prompt_stream_dir": "/path/to/stream",
   "tail_mb": 8,
   "max_conversations": 400,
-  "max_calls": 300
+  "max_calls": 300,
+  "max_mb": 256
 }
