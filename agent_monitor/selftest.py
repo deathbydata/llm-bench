@@ -1,0 +1,511 @@
+"""Offline self-test: python -m agent_monitor --selftest.  Invented lines in temp folders, a free port, no fixed one."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+import traceback
+
+from . import server, stream
+
+T0 = 1767323045.0       # 2026-01-02T03:04:05Z
+
+
+class Clock:
+    def __init__(self):
+        self.now = T0
+
+    def __call__(self):
+        return self.now
+
+
+def rec(span, conv="c1", status="ok", base=0, new=(), reply=None, start="2026-01-02T03:04:05.000Z", **attrs):
+    a = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "demo-model", "lab.lane": "demo-lane", "lab.route": "demo",
+         "lab.caller": "tool-x", "lab.messages.base": base}
+    if conv is not None:
+        a["gen_ai.conversation.id"] = conv
+    e = {"v": 1, "trace_id": "0" * 32, "span_id": span, "start_time": start, "status": status, "attributes": a}
+    if status != "started":
+        e["end_time"] = "2026-01-02T03:04:07.000Z"
+        a["gen_ai.input.messages"] = [msg(t) for t in new]
+        a.update({"gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 2, "lab.duration_ms": 1500, "lab.ttft_ms": 400})
+        if reply:
+            a["gen_ai.output.messages"] = [msg(reply, "assistant")]
+    a.update({k.replace("__", "."): v for k, v in attrs.items()})
+    return e
+
+
+def msg(text, role="user"):
+    return {"role": role, "parts": [{"type": "text", "content": text}]}
+
+
+def line(e):
+    return json.dumps(e).encode() + b"\n"
+
+
+def texts(messages):
+    return [m["parts"][0]["content"] for m in messages]
+
+
+def spans(lines):
+    return [json.loads(x)["span_id"] for x in lines]
+
+
+def append(path, *chunks):
+    with open(path, "ab") as f:
+        for c in chunks:
+            f.write(c if isinstance(c, bytes) else line(c))
+
+
+def free_port():
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            if s.getsockname()[1] not in server.FORBIDDEN_PORTS:
+                return s.getsockname()[1]
+
+
+def refused(f, *a):
+    try:
+        f(*a)
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+def until(f, seconds=5):
+    end = time.monotonic() + seconds
+    while not f():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def test_store(ok):
+    clock = Clock()
+    s = stream.Store(clock=clock)
+    s.feed(line(rec("a1", status="started")))
+    c = s.state()["calls"][0]
+    ok(c["status"] == "started" and s.state()["conversations"][0]["running"] == 1, "a start line gives a running call")
+    s.feed(line(rec("a1", new=["one"], reply="r1")))
+    st = s.state()
+    c = st["calls"][0]
+    ok(len(st["calls"]) == 1 and c["status"] == "ok" and st["conversations"][0]["running"] == 0, "the end line is paired by span_id")
+    ok((c["lane"], c["route"], c["caller"], c["model"], c["input_tokens"], c["output_tokens"], c["duration_ms"], c["ttft_ms"])
+       == ("demo-lane", "demo", "tool-x", "demo-model", 10, 2, 1500, 400), "the call keeps lane, route, caller, model, tokens and times")
+    s.feed(line(rec("b1", "c2", "error", new=["x"], error__type="429")))
+    b = [x for x in s.state()["calls"] if x["span_id"] == "b1"]
+    ok(b and b[0]["status"] == "error" and b[0]["error_type"] == "429", "an end line with no start line is a call")
+    ok(not s.feed(line(rec("a1", status="started"))) and s.calls["a1"].info["status"] == "ok", "a start line read again does not reopen a call")
+    s.feed(line(rec("b1", "c2", new=["x"])))
+    ok(s.calls["b1"].info["status"] == "ok", "a second end line (a retry) replaces the first")
+
+    # the 30-minute rule
+    s.feed(line(rec("d1", "c3", "started")), "day1")
+    clock.now += 1799
+    s.feed(line(rec("d2", "c3", new=["x"])), "day1")
+    clock.now += 1799
+    s.sweep()
+    before = s.calls["d1"].info["status"]
+    clock.now += 2
+    s.feed(line(rec("d3", "c6", new=["x"])), "day2")
+    seq = s.seq
+    s.sweep()
+    ok(before == "started" and s.calls["d1"].info["status"] == "unfinished", "unfinished once its own log had no new line for 30 minutes, not before")
+    ok([x["span_id"] for x in s.state(seq)["calls"]] == ["d1"], "the unfinished mark is a change")
+    s.feed(line(rec("d1", "c3", new=["late"])))
+    ok(s.calls["d1"].info["status"] == "ok", "a late end line replaces the mark")
+    s.feed(line(rec("d4", "c3", "started")), "day3", clock.now - 1801)
+    s.sweep()
+    ok(s.calls["d4"].info["status"] == "unfinished", "a log that was already quiet when it was read: unfinished at once")
+
+    # records nobody expected
+    n = s.bad
+    for bad in (b"{half\n", b"[]\n", b"null\n", b'{"v":1}\n', b'{"span_id":5}\n', b"\xff\xfe\n", b"[" * 100000 + b"\n"):
+        s.feed(bad)
+    ok(s.bad == n + 7, "lines that are not records are counted and skipped")
+    s.feed(line({"span_id": "w1", "status": 7, "start_time": 5, "attributes": {k: {"x": [1]} for k in rec("q", new=["x"])["attributes"]}}))
+    s.feed(line({"span_id": "w2", "attributes": "no"}))
+    s.feed(line(rec("w3", "c4", "paused", new=["x"], lab__new_field=[1])))
+    ok({"w1", "w2", "w3"} <= set(s.calls) and s.calls["w3"].info["status"] == "paused", "wrong types, unknown fields and unknown statuses do not fail")
+    s.feed(b'{"span_id":"n1","status":"ok","attributes":{"gen_ai.conversation.id":"c5","lab.duration_ms":NaN,'
+           b'"gen_ai.input.messages":[{"role":"user","parts":[{"type":"text","content":"x\\ud800y","n":Infinity}]}]}}\n')
+    ok(json.loads(server.json_bytes(s.conversation("c5")))["messages"][0]["parts"][0] == {"type": "text", "content": "x?y", "n": None},
+       "NaN, Infinity and lone surrogates are cleaned")
+    ok(server.json_bytes({"a": float("nan"), "b": "\ud800"}) == b'{"a":null,"b":"?"}', "the JSON writer cleans too")
+
+    # a start line that does not name its conversation
+    s = stream.Store(clock=clock)
+    s.feed(line(rec("m1", None, "started")))
+    seq = s.seq
+    s.feed(line(rec("m1", "c9", new=["x"])))
+    ok(list(s.conversations) == ["c9"] and s.state(seq)["removed_conversations"] == [stream.NO_CONVERSATION], "a call moves to the conversation its end line names")
+
+
+def test_rebuild(ok):
+    s = stream.Store()
+    s.feed(line(rec("a1", new=["sys", "u1"], reply="r1")))
+    s.feed(line(rec("a2", base=2, new=["r1", "t1"], reply="r2")))
+    c = s.conversation("c1")
+    ok(texts(c["messages"]) == ["sys", "u1", "r1", "t1"] and not c["conversation"]["earlier_missing"], "messages[:base] + input")
+    ok(texts(c["calls"][1]["input"]) == ["r1", "t1"] and texts(c["calls"][1]["output"]) == ["r2"], "each call has its new messages and its reply")
+    s.feed(line(rec("a3", base=1, new=["u2"])))
+    ok(texts(s.conversation("c1")["messages"]) == ["sys", "u2"], "a smaller base cuts the list")
+    s.feed(line(rec("a4", base=0, new=["new"], lab__messages__rewritten=True)))
+    ok(texts(s.conversation("c1")["messages"]) == ["new"], "base 0 replaces the list")
+
+    # order: that of the first lines, whatever ends first
+    s = stream.Store()
+    s.feed(line(rec("a1", status="started")))
+    s.feed(line(rec("a2", status="started", base=1)))
+    s.feed(line(rec("a2", base=1, new=["two"])))
+    early = s.conversation("c1")["conversation"]["earlier_missing"]
+    s.feed(line(rec("a1", new=["one"])))
+    c = s.conversation("c1")
+    ok(early and texts(c["messages"]) == ["one", "two"] and not c["conversation"]["earlier_missing"], "calls that end out of order are rebuilt in start order")
+
+    s = stream.Store()
+    s.feed(line(rec("a5", base=10, new=["k", "l"])))
+    s.feed(line(rec("a6", base=12, new=["m"])))
+    c = s.conversation("c1")
+    ok(c["conversation"]["earlier_missing"] and s.state()["conversations"][0]["earlier_missing"] and c["messages_missing"] == 10
+       and texts(c["messages"]) == ["k", "l", "m"], "fewer than base messages: earlier turns not loaded")
+    s.feed(line(rec("a7", base=1, new=["z"])))
+    ok(s.conversation("c1")["conversation"]["earlier_missing"], "a base inside the missing part stays marked")
+    s.feed(line(rec("a8", new=["all"])))
+    c = s.conversation("c1")
+    ok(not c["conversation"]["earlier_missing"] and texts(c["messages"]) == ["all"], "the next base of 0 clears the marker")
+
+    s = stream.Store()
+    sysm, tools = [{"type": "text", "content": "S" * 100000}], [{"type": "function", "name": "ls"}]
+    s.feed(line(rec("h1", new=["x"], lab__system__hash="aa", gen_ai__system_instructions=sysm, lab__tools__hash="bb", gen_ai__tool__definitions=tools)))
+    s.feed(line(rec("h2", "c2", new=["y"], lab__system__hash="aa", lab__tools__hash="bb")))
+    s.feed(line(rec("h3", "c3", new=["y"], lab__system__hash="aa", gen_ai__system_instructions=[{"type": "text", "content": "other"}])))
+    c = s.conversation("c2")
+    ok(c["system"] == {"aa": sysm} and c["tools"] == {"bb": tools}, "a call that sends only the hashes gets the first full copy, uncut")
+    ok(s.conversation("c3")["system"]["aa"] == sysm, "the first copy of a hash is kept")
+
+
+def test_limits(ok):
+    s = stream.Store(max_conversations=3, max_calls=4)
+    for i in range(7):
+        s.feed(line(rec(f"a{i}", base=i, new=[f"m{i}"])))
+    c = s.conversation("c1")
+    ok(len(c["calls"]) == 4 and c["conversation"]["calls_dropped"] == 3 and len(s.calls) == 4, "max_calls: the oldest calls are dropped")
+    ok(texts(c["messages"]) == [f"m{i}" for i in range(7)] and not c["conversation"]["earlier_missing"], "dropped calls leave their messages to the rebuild")
+    ok(not s.feed(line(rec("a0", new=["m0"]))) and "a0" not in s.calls, "a late line does not bring a dropped call back")
+    seq = s.seq
+    for i in range(3):
+        s.feed(line(rec(f"b{i}", f"d{i}", new=["x"], lab__system__hash=f"h{i}", gen_ai__system_instructions=["x"])))
+    ok(list(s.conversations) == ["d0", "d1", "d2"] and set(s.calls) == {"b0", "b1", "b2"} and s.state(seq)["removed_conversations"] == ["c1"],
+       "max_conversations: the oldest is dropped and reported")
+    for i in range(50):
+        s.feed(line(rec(f"e{i}", f"e{i}", new=["x"], lab__system__hash=f"g{i}", gen_ai__system_instructions=["x"])))
+    ok(len(s.defs["system"]) <= 7 and "g49" in s.defs["system"], "system prompts nobody uses any more are dropped")
+    with s.changed:
+        for _ in range(stream.MAX_EVENTS + 10):
+            s._event("conversation", "e49")
+    ok(len(s.events) == stream.MAX_EVENTS and s.state(seq)["reset"] and s.wait(seq, 0)[1] and not s.state(s.seq)["reset"], "the event list is bounded; an older number gives a reset")
+    ok(s.state(s.seq + 1)["reset"], "a number from the future gives a reset")
+
+    def held(s):
+        convs = s.conversations.values()
+        return (sum(c.size for c in s.calls.values()) + sum(stream._weight(c.prefix[1]) for c in convs)
+                + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
+
+    s = stream.Store(max_bytes=1000000)
+    for i in range(60):
+        s.feed(line(rec(f"a{i}", f"c{i // 3}", new=["x" * 50000], lab__system__hash=f"h{i}", gen_ai__system_instructions=["y" * 20000])))
+    ok(s.bytes == held(s) <= 1000000 and list(s.conversations) == [f"c{i}" for i in range(20 - len(s.conversations), 20)] and len(s.conversations) > 2,
+       "max_bytes: the oldest conversations are dropped first")
+    s = stream.Store(max_bytes=1000000)
+    for i in range(40):
+        s.feed(line(rec(f"a{i}", new=["x" * 50000, f"m{i}"])))
+    c = s.conversation("c1")
+    ok(s.bytes == held(s) <= 1000000 and len(c["calls"]) > 5 and c["messages"][1] == msg("m39") and not c["conversation"]["earlier_missing"],
+       "max_bytes: a conversation alone loses its oldest calls")
+    s = stream.Store(max_bytes=1000000)
+    for i in range(40):
+        s.feed(line(rec(f"a{i}", base=i, new=[f"{i} " + "x" * 50000])))
+    c = s.conversation("c1")
+    ok(s.bytes == held(s) <= 1000000 and c["conversation"]["earlier_missing"] and c["conversation"]["messages"] == 40 and texts(c["messages"])[-1].startswith("39 "),
+       "max_bytes: a list too long to hold loses its oldest messages, marked as not loaded")
+
+    big = stream.cut_message(msg("é" * 200000))
+    ok(big["parts"][0]["content"].endswith(stream.CUT) and stream._size(big) < stream.MAX_BODY + 200, "a message over 64 KB is cut with a marker")
+    ok(stream.cut_message(msg("x" * 60000)) == msg("x" * 60000), "a message under 64 KB is kept whole")
+    odd = stream.cut_message({"role": "tool", "parts": [{"type": "tool_call_response", "response": list(range(50000))}]})
+    ok(odd["role"] == "tool" and stream._size(odd) < stream.MAX_BODY + 200, "a message whose bulk is not text is cut too")
+
+
+def test_tail(ok, tmp):
+    def fresh(name, **kw):
+        d = os.path.join(tmp, name)
+        os.mkdir(d)
+        return d, stream.Tail(d, **kw)
+
+    d, t = fresh("t1")
+    ok(list(stream.Tail(os.path.join(tmp, "none")).poll()) == [] and list(t.poll()) == [], "a missing or empty folder gives nothing")
+    p1, p2 = os.path.join(d, "2026-01-02.jsonl"), os.path.join(d, "2026-01-03.jsonl")
+    append(p1, rec("a1"))
+    append(os.path.join(d, "notes.jsonl"), rec("no"))
+    ok(spans(t.poll()) == ["a1"] and list(t.poll()) == [], "a day file is read once, other names never")
+    whole = line(rec("a2"))
+    append(p1, whole[:40])
+    half = list(t.poll())
+    append(p1, whole[40:])
+    ok(half == [] and spans(t.poll()) == ["a2"], "a half-written last line waits for its newline")
+    append(p1, rec("a3"))
+    append(p2, rec("b1"))
+    ok(spans(t.poll()) == ["a3", "b1"], "a new day: the old file is finished, then the new one read")
+    append(p1, rec("a4"))
+    append(p2, rec("b2"))
+    os.utime(p1, (T0, T0))
+    got = [(json.loads(x)["span_id"], *t.at) for x in t.poll()]
+    ok([x[0] for x in got] == ["a4", "b2"], "a late line in the old file is still read")
+    ok(got[0][1:] == ("2026-01-02.jsonl", T0) and got[1][1] == "2026-01-03.jsonl", "a line comes with its log's name and time")
+    with open(p2, "wb") as f:
+        f.write(line(rec("c1")))
+    ok(spans(t.poll()) == ["c1"], "a truncated file is read from its start")
+    with open(p2, "wb") as f:
+        f.write(line(rec("e1")) + line(rec("e2")) + line(rec("e3")))
+    ok(spans(t.poll()) == ["e1", "e2", "e3"], "a file rewritten to a larger size is read from its start")
+    new = os.path.join(d, "new.tmp")
+    append(new, *[rec(f"f{i}") for i in range(5)])
+    os.replace(new, p2)
+    ok(spans(t.poll()) == [f"f{i}" for i in range(5)], "a replaced file is read from its start")
+
+    keep, stream.MAX_LINE = stream.MAX_LINE, 2000
+    try:
+        append(p2, b'"' + b"x" * 5000)
+        got = list(t.poll())
+        append(p2, b'x"\n', rec("g1"))
+        ok(got == [] and spans(t.poll()) == ["g1"], "a line over MAX_LINE is skipped, also when it comes in pieces")
+    finally:
+        stream.MAX_LINE = keep
+
+    d, t = fresh("t2", tail_mb=0.001)
+    append(os.path.join(d, "2026-01-01.jsonl"), rec("old"))
+    append(os.path.join(d, "2026-01-02.jsonl"), *[rec(f"n{i:03}") for i in range(100)])
+    got = spans(t.poll())
+    ok(got and got[-1] == "n099" and len(got) * len(line(rec("n000"))) <= 1049, "the first load reads whole lines of the newest file's last tail_mb only")
+    append(os.path.join(d, "2026-01-01.jsonl"), rec("old2"))
+    ok(spans(t.poll()) == ["old2"], "the file before the newest is followed from its end")
+
+
+def test_settings(ok, tmp):
+    p = os.path.join(tmp, "s.json")
+
+    def load(obj):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(obj if isinstance(obj, str) else json.dumps(obj))
+        return server.load_settings(p)
+
+    s, keys = load({"port": 9000, "later": {"a": 1}})
+    ok(s["later"] == {"a": 1} and s["tail_mb"] == 8 and keys == ["later", "port"], "unknown keys are kept, absent ones get the default")
+    ports = (3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183)
+    ok(all("another service" in refused(load, {"port": n}) for n in ports), "forbidden ports are refused")
+    err = io.StringIO()
+    with open(p, "w", encoding="utf-8") as f:
+        f.write('{"port": 8090}')
+    with contextlib.redirect_stderr(err):
+        code = server.main(["--settings", p])
+    ok(code == 2 and "8090" in err.getvalue(), "the program does not start on a forbidden port")
+    bad = ({"port": 0}, {"port": "1"}, {"port": True}, {"tail_mb": 0}, {"max_mb": 0}, {"max_mb": "1"}, {"max_calls": 0}, {"max_conversations": 1.5}, {"prompt_stream_dir": "rel"}, [], "{")
+    ok(all(refused(load, b) for b in bad) and refused(server.load_settings, os.path.join(tmp, "none.json")), "wrong settings are refused")
+    with open(os.path.join(server.HERE, "settings.example.json"), encoding="utf-8") as f:
+        ok(set(json.load(f)) == set(server.DEFAULTS), "the example holds every key")
+
+
+def test_server(ok, tmp):
+    d = os.path.join(tmp, "stream")
+    os.mkdir(d)
+    log = os.path.join(d, "2026-01-02.jsonl")
+    append(log, rec("a1", "c/1 é", new=["hello secret"], reply="r"))
+    append(os.path.join(tmp, "outside.js"), b"x")
+    port = free_port()
+    app = server.App({**server.DEFAULTS, "port": port, "prompt_stream_dir": d}, ["port", "prompt_stream_dir"], ping_s=0.3)
+    threading.Thread(target=app.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    app.start_watch()
+    clients = []
+
+    def req(path, method="GET", host=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            c.putrequest(method, path, skip_host=True)
+            for h in [f"127.0.0.1:{port}"] if host is None else host:
+                c.putheader("Host", h)
+            if body:
+                c.putheader("Content-Length", str(len(body)))
+            c.endheaders(body)
+            r = c.getresponse()
+            endless = r.status == 200 and path == "/api/events" and method == "GET"     # let in where it should not be: do not wait for its end
+            return r.status, dict(r.getheaders()), b"" if endless else r.read()
+        finally:
+            c.close()
+
+    def events(last=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", "/api/events", headers={} if last is None else {"Last-Event-ID": str(last)})
+        r = c.getresponse()
+        clients.append((c, r))
+        return r
+
+    def close(r):
+        for c, x in clients:
+            if x is r:
+                x.close()
+                c.close()
+
+    def event(r):
+        """The next event as {field: value}, pings left out."""
+        out = {}
+        while True:
+            x = r.readline().decode().rstrip("\n")
+            if not x and out:
+                return out
+            if x and not x.startswith(":"):
+                k, _, v = x.partition(": ")
+                out[k] = v
+
+    try:
+        ok(until(lambda: app.store.calls), "the watcher feeds the store")
+        ok(app.server.server_address[0] == "127.0.0.1", "bound to 127.0.0.1")
+        good = [req("/api/info", host=[h])[0] for h in (f"127.0.0.1:{port}", f"localhost:{port}", f"LOCALHOST:{port}")]
+        bad = [req(p, m, h)[0] for p in ("/", "/api/state", "/api/events", "/static/app.js") for m in ("GET", "POST")
+               for h in ([f"evil.example:{port}"], ["127.0.0.1"], [f"127.0.0.1:{port + 1}"], [], [f"127.0.0.1:{port}", "evil.example"])]
+        ok(good == [200] * 3 and set(bad) == {403}, f"Host: only 127.0.0.1 and localhost with the port ({good}, {set(bad)})")
+        r = [req("/api/state", m, body=b"{}") for m in ("POST", "PUT", "DELETE", "OPTIONS", "PATCH", "BREW")]
+        ok({x[0] for x in r} == {405} and r[0][1]["Allow"] == "GET, HEAD", "other methods: 405")
+        g, h = req("/api/info"), req("/api/info", "HEAD")
+        ok(h[0] == 200 and h[2] == b"" and h[1]["Content-Length"] == str(len(g[2])), "HEAD: the headers without the body")
+        ok(req("/api/events", "HEAD")[0] == 200, "HEAD on the event route ends at once")
+        r = events()
+        heads = [req("/")[1], g[1], req("/none")[1], req("/", host=["x"])[1], req("/", "POST")[1], req("/static/app.js")[1], dict(r.getheaders())]
+        close(r)
+        ok(all(x.get("Content-Security-Policy") == "default-src 'self'" and x.get("X-Content-Type-Options") == "nosniff" and x.get("Cache-Control") == "no-store"
+               and not any(k.lower().startswith("access-control") for k in x) for x in heads), "every reply has the safety headers and none for CORS")
+        raw = []
+        for start in ("GET /api/info", "GET /api/info HTTP/x", "GET /" + "a" * 70000 + " HTTP/1.1"):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as c, c.makefile("rb") as f:
+                c.sendall(f"{start}\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+                try:
+                    raw.append(f.readline() + f.read(400))
+                except OSError:         # reset after the refusal: what was read of it is lost
+                    raw.append(b"reset")
+        ok(all(x == b"reset" or x.startswith(b"HTTP/1.0 4") and b"default-src 'self'" in x and b"nosniff" in x and b"no-store" in x for x in raw)
+           and raw[0] != b"reset", "a malformed or HTTP/0.9 request is refused, with the safety headers")
+        info = json.loads(g[2])
+        ok(info["version"] == server.__version__ and info["settings"] == ["port", "prompt_stream_dir"] and d.encode() not in g[2] and json.dumps(d)[1:-1].encode() not in g[2],
+           "/api/info: the settings' names, not their values")
+
+        st = json.loads(req("/api/state")[2])
+        ok(st["reset"] and [c["id"] for c in st["conversations"]] == ["c/1 é"] and b"secret" not in req("/api/state")[2], "/api/state: everything, without message text")
+        seq = st["seq"]
+        now = json.loads(req(f"/api/state?after={seq}")[2])
+        append(log, rec("b1", "c2", new=["x"]))
+        until(lambda: "b1" in app.store.calls)
+        diff = json.loads(req(f"/api/state?after={seq}")[2])
+        ok(not now["reset"] and now["conversations"] == now["calls"] == [] and not diff["reset"] and [c["id"] for c in diff["conversations"]] == ["c2"]
+           and [c["span_id"] for c in diff["calls"]] == ["b1"] and diff["seq"] > seq, "/api/state?after: only what changed")
+        ok([req("/api/state?after=" + x)[0] for x in ("-1", "x", "1" * 40)] == [400] * 3, "a bad `after`: 400")
+        c = req("/api/conversation/c%2F1%20%C3%A9")
+        ok(c[0] == 200 and texts(json.loads(c[2])["messages"]) == ["hello secret"] and req("/api/conversation/none")[0] == 404, "/api/conversation: the messages, or 404")
+
+        page = req("/")
+        ok(page[0] == 200 and page[1]["Content-Type"].startswith("text/html") and b"/static/app.js" in page[2] and req("/static/app.css")[0] == 200, "the page and its files are served")
+        esc = ["../server.py", "..%2fserver.py", "%2e%2e/settings.example.json", "..%5cserver.py", "..\\settings.example.json", "/etc/passwd", "C:/Windows/win.ini",
+               "x/../../settings.example.json", "", ".", "index.html/", "index.html%00.js", "index.html::$DATA", ".hidden.js", "%252e%252e/settings.example.json"]
+        ok({req("/static/" + x.replace("\\", "%5C"))[0] for x in esc} == {404}, "no path leaves static/")
+        root = os.path.join(tmp, "static")
+        os.mkdir(root)
+        append(os.path.join(root, "a.py"), b"x")
+        append(os.path.join(root, "a.js"), b"x")
+        link = True
+        try:
+            os.symlink(os.path.join(tmp, "outside.js"), os.path.join(root, "l.js"))
+        except OSError:                 # Windows without the right to make links
+            link = False
+        ok(server.static_path("a.js", root) and not server.static_path("a.py", root) and not (link and server.static_path("l.js", root)), "only listed extensions, no link out")
+
+        r = events()
+        for n in range(4):              # the best of four: a busy machine can hold one up
+            t = time.monotonic()
+            append(log, rec(f"s1{n}", "c3", new=["x"]))
+            e = event(r)
+            took = time.monotonic() - t
+            if took < 2:
+                break
+        data = json.loads(e["data"])
+        ok(took < 2 and data["span_id"] == f"s1{n}" and data["conversation"] == "c3" and str(data["seq"]) == e["id"], f"an appended line is an event within 2 s ({took:.2f} s)")
+        ok(r.readline() == b": ping\n", "a quiet stream sends pings")
+        close(r)
+        append(log, rec("s2", "c3", new=["x"]), rec("s3", "c3", new=["x"]))
+        until(lambda: "s3" in app.store.calls)
+        r = events(e["id"])
+        got = [json.loads(event(r)["data"]) for _ in range(2)]
+        ok([x["span_id"] for x in got] == ["s2", "s3"] and got[0]["seq"] == int(e["id"]) + 1, "Last-Event-ID resumes with nothing lost")
+        close(r)
+        r = events(5)
+        x = event(r)
+        ok(x["event"] == "reset" and int(x["id"]) == app.store.seq, "a Last-Event-ID that is too old gives a reset")
+        close(r)
+
+        ok(until(lambda: app.clients._value == server.MAX_CLIENTS), "a client that leaves frees its place")
+        rs = [events() for _ in range(server.MAX_CLIENTS)]
+        over = req("/api/events")[0]
+        ok([r.status for r in rs] == [200] * 8 and over == 503, "the 9th event client gets 503")
+        close(rs[0])
+        until(lambda: app.clients._value == 1)
+        r = events()
+        ok(r.status == 200, "and gets in when one leaves")
+        for x in rs[1:] + [r]:
+            close(x)
+        until(lambda: app.clients._value == server.MAX_CLIENTS)
+
+        app.stall_s = 5
+        c = socket.socket()
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        c.connect(("127.0.0.1", port))
+        after = app.store.seq
+        with app.store.changed:
+            for _ in range(stream.MAX_EVENTS - 10):
+                app.store._event("conversation", "x" * 250)
+        c.sendall(f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nLast-Event-ID: {after}\r\n\r\n".encode())
+        took_slot = until(lambda: app.clients._value == server.MAX_CLIENTS - 1)
+        r = events()
+        append(log, rec("s9", "c3", new=["x"]))
+        x = json.loads(event(r)["data"])
+        ok(x["span_id"] == "s9" and app.clients._value == server.MAX_CLIENTS - 2, "a client that does not read holds up neither the watcher nor another client")
+        close(r)
+        ok(took_slot and until(lambda: app.clients._value == server.MAX_CLIENTS, 20), "a client that does not read is closed")
+        c.close()
+    finally:
+        for c, x in clients:
+            x.close()
+            c.close()
+        app.close()
+
+
+def run():
+    counts = [0, 0]
+
+    def ok(cond, name):
+        counts[0 if cond else 1] += 1
+        if not cond:
+            print("FAIL", name)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_server, (tmp,))):
+            try:
+                test(ok, *args)
+            except Exception as e:
+                traceback.print_exc()
+                ok(False, f"{test.__name__} stopped: {type(e).__name__}")
+    print(f"passed {counts[0]}, failed {counts[1]}")
+    return 1 if counts[1] else 0

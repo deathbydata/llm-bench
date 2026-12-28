@@ -1,0 +1,55 @@
+# Agent live monitor
+
+A small loopback web app that follows the prompt stream ([contracts/prompt-stream.md](contracts/prompt-stream.md)) and shows
+which agents talk to which model, live. This is the base: the stream reader and the server, for any agent harness. The
+page is a placeholder that lists conversations. It reads only: it controls no run, starts no model, and writes nothing.
+
+## Start
+```
+uv run --no-project python -m agent_monitor                       # from the repo folder; settings from agent_monitor/settings.json
+uv run --no-project python -m agent_monitor --settings <path>
+uv run --no-project python -m agent_monitor --selftest            # offline, temp folders, a free port
+```
+Copy `agent_monitor/settings.example.json` to `agent_monitor/settings.json` (git-ignored) and set the stream folder.
+Standard library only.
+
+## Settings
+| Key | Default | Meaning |
+|---|---|---|
+| `port` | 8791 | Port on 127.0.0.1. Refused: 3000, 3001, 4000, 8080-8083, 8090, 8765, 18080, 18181-18183 |
+| `prompt_stream_dir` | none | Absolute path of the folder with the `YYYY-MM-DD.jsonl` files |
+| `tail_mb` | 8 | How much of the newest file the first load reads |
+| `max_conversations` | 400 | Conversations kept; the one unchanged for longest is dropped |
+| `max_calls` | 300 | Calls kept per conversation; the oldest is dropped, its messages stay in the rebuilt list |
+| `max_mb` | 256 | About how much memory all conversations take together, before the oldest are dropped |
+
+Other keys are kept and ignored.
+
+## Routes
+GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
+
+| Route | Gives |
+|---|---|
+| `/api/info` | Version, the names of the settings in the file (never values), whether the stream folder was found, lines skipped |
+| `/api/state?after=<seq>` | Conversations and calls changed since `seq`, without message text; `seq` to ask from next |
+| `/api/conversation/<id>` | `messages` as rebuilt after the last call; per call its new messages (`input`), `messages_base` and reply (`output`); system prompts and tool definitions by hash |
+| `/api/events` | Server-sent events, one per change, with `id` = `seq`; resumes from `Last-Event-ID` |
+| `/`, `/static/<file>` | The page |
+
+- In `/api/state`, `reset: true` means the reply is everything: replace what you hold. Otherwise apply
+  `removed_conversations` (with their calls) and `removed_calls` first, then the changed ones.
+- An event holds `seq`, `type` (`call`, `call_removed`, `conversation`, `removed`), `conversation`, `span_id` and `status`, no
+  text: fetch `/api/state` after it. An event named `reset` means the missed changes are no longer held. Without
+  `Last-Event-ID` the events begin at the connection, so load `/api/state` once it is open.
+- `earlier_missing`: earlier turns not loaded (the log holds fewer than `lab.messages.base` messages). It clears at the next
+  call that sends the full list. `messages_missing` says how many.
+- Status is the record's own, plus `unfinished`: no end line, and the day file it started in has had no new line for over 30 minutes (the contract's rule). A late end line replaces it.
+
+## Limits
+- The stream is polled once a second. The last 2,000 changes are held for resuming.
+- One message keeps at most 64 KB of text and is then marked as cut. System prompts and tool definitions are kept whole.
+- Over `max_mb` the conversations unchanged for longest go first; a conversation alone loses its oldest calls, and messages
+  that no longer fit read as earlier turns not loaded. The newest call always stays. The size is an estimate (text plus a
+  fixed amount per message and call); the process itself takes more.
+- At most 8 event clients; the 9th gets 503. A client that does not read for 5 minutes is closed.
+- Text from the stream stays in memory: it is not written to disk or logged. The page puts it in with `textContent` only.

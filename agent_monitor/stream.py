@@ -1,0 +1,461 @@
+"""Reader of the prompt stream (docs/contracts/prompt-stream.md), for any agent harness.
+
+Tail follows the day files of one folder and yields complete lines; Store turns lines into calls and conversations.
+Everything stays in memory: nothing is written to disk, and no text from the stream is printed."""
+import bisect
+import collections
+import itertools
+import json
+import math
+import os
+import re
+import threading
+import time
+
+DAY_FILE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl")
+MAX_LINE = 32 * 1024 * 1024         # a longer line is skipped
+ANCHOR = 4096                       # bytes kept from before the offset, to notice a rewritten file
+MAX_BODY = 64 * 1024                # bytes of text kept of one message
+MAX_DEPTH = 60
+CUT = " [cut by the monitor]"
+UNFINISHED_S = 30 * 60
+MAX_EVENTS = 2000
+NO_CONVERSATION = "(no conversation)"
+
+
+# ---------------------------------------------------------------- the files
+
+class _File:
+    def __init__(self):
+        self.id = self.sig = None
+        self.offset = 0
+        self.anchor = b""
+        self.skipping = False       # the offset is inside a line that is not wanted
+
+
+class Tail:
+    """Follows the YYYY-MM-DD.jsonl files of `folder` by (file id, offset)."""
+
+    def __init__(self, folder, tail_mb=8):
+        self.folder = folder
+        self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))
+        self.files = {}             # name -> _File
+        self.first = None           # the oldest file followed; None until the first load
+        self.unplaced = {}          # files of the first load not opened yet: name -> is it the newest
+        self.ok = False             # the folder could be listed at the last poll
+        self.at = ("", None)        # the last yielded line's log: file name and time of its last change
+
+    def poll(self):
+        """Yields every complete line added since the last poll, oldest file first."""
+        try:
+            names = sorted(n for n in os.listdir(self.folder) if DAY_FILE_RE.fullmatch(n))
+        except OSError:
+            self.ok = False
+            return
+        self.ok = True
+        if not names:
+            return
+        if self.first is None:      # first load: the newest file's tail, and the one before it only from its end on
+            self.first = names[-2:][0]
+            self.unplaced = {n: n == names[-1] for n in names[-2:]}
+        for name in names:
+            if name < self.first:
+                continue
+            f = self.files.get(name)
+            try:
+                if f is None:
+                    f = _File()
+                    if name in self.unplaced:
+                        self._place(f, os.path.join(self.folder, name), self.unplaced[name])
+                        del self.unplaced[name]
+                    self.files[name] = f
+                yield from self._read(f, os.path.join(self.folder, name))
+            except OSError:
+                continue            # tried again at the next poll
+
+    def _place(self, f, path, newest):
+        """Where the first load of a file starts."""
+        with open(path, "rb") as h:
+            st = os.fstat(h.fileno())
+            f.id = (st.st_dev, st.st_ino)
+            start = max(0, st.st_size - (self.tail_bytes if newest else 0))
+            if start:
+                h.seek(start - 1)
+                f.skipping = h.read(1) != b"\n"     # mid-line: drop the rest of it
+            f.offset = start
+            f.anchor = self._anchor(h, start)
+
+    @staticmethod
+    def _anchor(h, offset):
+        n = min(ANCHOR, offset)
+        h.seek(offset - n)
+        return h.read(n)
+
+    def _read(self, f, path):
+        st = os.stat(path)
+        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        if sig == f.sig:
+            return
+        with open(path, "rb") as h:
+            st = os.fstat(h.fileno())
+            fid = (st.st_dev, st.st_ino)
+            if f.id is not None and (fid != f.id or st.st_size < f.offset or self._anchor(h, f.offset) != f.anchor):
+                f.offset, f.anchor, f.skipping = 0, b"", False      # replaced or truncated: start this file again
+            f.id = fid
+            self.at = (os.path.basename(path), st.st_mtime)
+            h.seek(f.offset)
+            while True:
+                line = h.readline(MAX_LINE)
+                if line.endswith(b"\n"):
+                    f.offset += len(line)
+                    f.anchor = (f.anchor + line[-ANCHOR:])[-ANCHOR:]
+                    if f.skipping:
+                        f.skipping = False
+                    else:
+                        yield line
+                elif line and (f.skipping or len(line) >= MAX_LINE):
+                    f.offset += len(line)
+                    f.anchor = (f.anchor + line[-ANCHOR:])[-ANCHOR:]
+                    f.skipping = True
+                else:               # the end, or a half-written line: wait for its newline
+                    break
+        f.sig = sig
+
+
+# ---------------------------------------------------------------- values from the stream
+
+def clean(v, depth=0):
+    """A copy that is always valid JSON: no NaN or Infinity, no lone surrogates, no endless nesting."""
+    if isinstance(v, str):
+        try:
+            v.encode("utf-8")
+            return v
+        except UnicodeEncodeError:
+            return v.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (dict, list, tuple)):
+        if depth >= MAX_DEPTH:
+            return "[nested too deep]"
+        if isinstance(v, dict):
+            return {clean(str(k)): clean(x, depth + 1) for k, x in v.items()}
+        return [clean(x, depth + 1) for x in v]
+    return v
+
+
+def _size(v):
+    if isinstance(v, str):
+        return len(v.encode("utf-8")) + 2
+    if isinstance(v, dict):
+        return 2 + sum(_size(k) + _size(x) for k, x in v.items())
+    if isinstance(v, list):
+        return 2 + sum(map(_size, v))
+    return 8
+
+
+def _cut_text(s, n):
+    b = s.encode("utf-8")
+    return s if len(b) <= n else b[:n].decode("utf-8", "ignore") + CUT
+
+
+def cut_message(m):
+    """The message, with its text cut to MAX_BODY bytes in all."""
+    if not isinstance(m, dict):
+        m = {"role": "_OTHER", "parts": [{"type": "_OTHER", "content": m}]}
+    if _size(m) <= MAX_BODY:
+        return m
+    left = MAX_BODY
+
+    def walk(v):
+        nonlocal left
+        if isinstance(v, str):
+            s = _cut_text(v, left)
+            left = max(0, left - len(v.encode("utf-8")))
+            return s
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return [walk(x) for x in v] if isinstance(v, list) else v
+
+    out = walk(m)
+    if _size(out) > MAX_BODY + 4096:        # its bulk is not in its strings: keep it as cut text
+        role = m.get("role")
+        out = {"role": role if isinstance(role, str) and len(role) < 50 else "_OTHER",
+               "parts": [{"type": "text", "content": _cut_text(json.dumps(m, ensure_ascii=False), MAX_BODY)}]}
+    return out
+
+
+def _weight(messages):
+    """About the bytes these messages take in memory: their text, and 1 KB each for the objects around it."""
+    return sum(1024 + _size(m) for m in messages or ())
+
+
+def _text(v, n=300):
+    return v[:n] if isinstance(v, str) and v else None
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1 << 53 else None
+
+
+# ---------------------------------------------------------------- calls and conversations
+
+class _Call:
+    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq", "size")
+
+
+class _Conversation:
+    def __init__(self, cid):
+        self.id = cid
+        self.calls = []             # by the order of each call's first line
+        self.dropped = 0
+        self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
+        self.prefix_size = 0
+        self.seq = 0
+
+
+def _fold(missing, messages, call):
+    """The contract's rule, messages = messages[:base] + input, when the first `missing` messages were never read."""
+    if call.input is None:          # a bare start line says nothing about the messages
+        return missing, messages
+    if missing < call.base <= missing + len(messages):
+        return missing, messages[:call.base - missing] + call.input
+    return call.base, call.input
+
+
+class Store:
+    """The calls and conversations of the stream.  Thread-safe."""
+
+    def __init__(self, max_conversations=400, max_calls=300, clock=time.time, max_bytes=256 << 20):
+        self.max_conversations, self.max_calls, self.clock = max(1, max_conversations), max(1, max_calls), clock
+        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes and the defs held, about
+        self.changed = threading.Condition(threading.RLock())
+        self.conversations = collections.OrderedDict()      # least recently changed first
+        self.calls = {}             # span_id -> _Call
+        self.open = {}              # the calls that still run
+        self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
+        self.gc_at = 2 * self.max_conversations
+        self.heard = {}             # log -> when it got its last line
+        self.evicted = collections.OrderedDict()            # span ids of dropped calls: a late line must not bring one back
+        self.order = 0
+        self.bad = 0
+        # Starts at the clock, so a number from before a restart is older than every event here and gives a reset.
+        self.seq = self.floor = int(clock() * 1000)         # floor: the newest change no longer in `events`
+        self.events = collections.deque()                   # one per sequence number
+
+    # ---- changes
+
+    def _event(self, kind, cid, span=None, status=None):
+        self.seq += 1
+        self.events.append({"seq": self.seq, "type": kind, "conversation": cid, "span_id": span, "status": status})
+        if len(self.events) > MAX_EVENTS:
+            self.floor = self.events.popleft()["seq"]
+        self.changed.notify_all()
+
+    def _touch(self, call):
+        cid = call.info["conversation"]
+        self._event("call", cid, call.info["span_id"], call.info["status"])
+        call.seq = self.conversations[cid].seq = self.seq
+        self.conversations.move_to_end(cid)
+
+    def feed(self, line, log="", at=None):
+        """Takes one line of the log named `log`, last written at `at` (default: now).  True if it changed something; a line
+        that is not a record is counted and skipped."""
+        self.heard[log] = min(self.clock(), math.inf if at is None else at)
+        try:
+            e = clean(json.loads(line))
+        except (ValueError, RecursionError):
+            e = None
+        if not isinstance(e, dict) or not isinstance(e.get("span_id"), str) or not e["span_id"]:
+            with self.changed:
+                self.bad += 1
+            return False
+        a = e.get("attributes")
+        a = a if isinstance(a, dict) else {}
+        span = e["span_id"][:64]
+        status = _text(e.get("status"), 40) or "unknown"
+        is_open = status not in ("ok", "error") and (status == "started" or not e.get("end_time"))
+        with self.changed:
+            old = self.calls.get(span)
+            if span in self.evicted or (old and is_open and not old.open):
+                return False        # dropped, or a start line read again after its end line
+            c = _Call()
+            if old:
+                c.order, c.log = old.order, old.log
+            else:
+                self.order += 1
+                c.order, c.log = self.order, log
+            c.open = is_open
+            c.seq = 0
+            c.base = max(0, int(_num(a.get("lab.messages.base")) or 0))
+            c.input, c.output = ([cut_message(m) for m in v] if isinstance(v, list) else None
+                                 for v in (a.get("gen_ai.input.messages"), a.get("gen_ai.output.messages")))
+            c.size = 2048 + _weight(c.input) + _weight(c.output)
+            reasons = a.get("gen_ai.response.finish_reasons")
+            cid = _text(a.get("gen_ai.conversation.id"), 256) or (old.info["conversation"] if old else NO_CONVERSATION)
+            c.info = {
+                "span_id": span, "conversation": cid, "status": status,
+                "start_time": _text(e.get("start_time"), 40), "end_time": _text(e.get("end_time"), 40),
+                "operation": _text(a.get("gen_ai.operation.name")), "source": _text(a.get("lab.source")),
+                "lane": _text(a.get("lab.lane")), "route": _text(a.get("lab.route")), "caller": _text(a.get("lab.caller")),
+                "model": _text(a.get("gen_ai.request.model")), "response_model": _text(a.get("gen_ai.response.model")),
+                "input_tokens": _num(a.get("gen_ai.usage.input_tokens")), "output_tokens": _num(a.get("gen_ai.usage.output_tokens")),
+                "cache_read_tokens": _num(a.get("gen_ai.usage.cache_read.input_tokens")),
+                "duration_ms": _num(a.get("lab.duration_ms")), "ttft_ms": _num(a.get("lab.ttft_ms")),
+                "error_type": _text(a.get("error.type")), "error_message": _text(e.get("error_message")),
+                "finish_reasons": [_text(r) for r in reasons[:10]] if isinstance(reasons, list) else None,
+                "partial": a.get("lab.partial") is True, "rewritten": a.get("lab.messages.rewritten") is True,
+                "messages_base": c.base, "messages_total": _num(a.get("lab.messages.total")),
+                "system_hash": _text(a.get("lab.system.hash"), 64), "tools_hash": _text(a.get("lab.tools.hash"), 64)}
+            self._link(c, old)
+            for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
+                h = c.info[kind + "_hash"]
+                if h and a.get(key) and h not in self.defs[kind]:
+                    self.defs[kind][h] = a[key]
+                    self.bytes += _size(a[key])
+            self._limit(cid)
+        return True
+
+    def _link(self, c, old):
+        span, cid = c.info["span_id"], c.info["conversation"]
+        if old:
+            was = self.conversations[old.info["conversation"]]
+            was.calls.remove(old)
+            self.bytes -= old.size
+            if was.id != cid:       # the start line did not name the conversation yet
+                if was.calls or was.dropped:
+                    self._event("conversation", was.id)
+                    was.seq = self.seq
+                else:
+                    del self.conversations[was.id]
+                    self._event("removed", was.id)
+        conv = self.conversations.get(cid)
+        if conv is None:
+            conv = self.conversations[cid] = _Conversation(cid)
+        bisect.insort(conv.calls, c, key=lambda x: x.order)
+        self.calls[span] = c
+        self.bytes += c.size
+        self.open.pop(span, None)
+        if c.open:
+            self.open[span] = c
+        self._touch(c)
+
+    def _forget(self, call):
+        span = call.info["span_id"]
+        self.bytes -= call.size
+        self.calls.pop(span, None)
+        self.open.pop(span, None)
+
+    def _set_prefix(self, conv, prefix):
+        conv.prefix, size = prefix, _weight(prefix[1])
+        self.bytes += size - conv.prefix_size
+        conv.prefix_size = size
+
+    def _drop_call(self, conv):
+        call = conv.calls.pop(0)
+        self._set_prefix(conv, _fold(*conv.prefix, call))
+        conv.dropped += 1
+        self._forget(call)
+        self.evicted[call.info["span_id"]] = None
+        if len(self.evicted) > MAX_EVENTS:
+            self.evicted.popitem(last=False)
+        self._event("call_removed", conv.id, call.info["span_id"])
+        conv.seq = self.seq
+
+    def _drop_conversation(self):
+        gone, conv = self.conversations.popitem(last=False)
+        self.bytes -= conv.prefix_size
+        for call in conv.calls:
+            self._forget(call)
+        self._event("removed", gone)
+
+    def _drop_defs(self):
+        for kind, d in self.defs.items():
+            used = {c.info[kind + "_hash"] for c in self.calls.values()}
+            self.bytes -= sum(_size(v) for h, v in d.items() if h not in used)
+            self.defs[kind] = {h: v for h, v in d.items() if h in used}
+        self.gc_at = 2 * max(self.max_conversations, sum(map(len, self.defs.values())))
+
+    def _limit(self, cid):
+        conv = self.conversations[cid]          # the newest: _touch put it last
+        while len(conv.calls) > self.max_calls:
+            self._drop_call(conv)
+        while len(self.conversations) > self.max_conversations:
+            self._drop_conversation()
+        if sum(map(len, self.defs.values())) > self.gc_at:
+            self._drop_defs()
+        while self.bytes > self.max_bytes:
+            if len(self.conversations) > 1:
+                self._drop_conversation()
+            elif conv.prefix[1]:                # its messages count as not loaded from here on
+                self._set_prefix(conv, (conv.prefix[0] + len(conv.prefix[1]), []))
+            elif len(conv.calls) > 1:
+                self._drop_call(conv)
+            else:
+                break
+            self._drop_defs()
+
+    def sweep(self):
+        """Marks the running calls whose log has had no new line for over 30 minutes.  A later end line still replaces the mark."""
+        with self.changed:
+            now = self.clock()
+            for call in [c for c in self.open.values() if now - self.heard[c.log] > UNFINISHED_S]:
+                call.open = False
+                call.info["status"] = "unfinished"
+                del self.open[call.info["span_id"]]
+                self._touch(call)
+
+    # ---- views
+
+    def _summary(self, conv):
+        infos = [c.info for c in conv.calls]
+
+        def last(key):
+            return next((i[key] for i in reversed(infos) if i[key] is not None), None)
+
+        missing, messages = conv.prefix
+        for c in conv.calls:
+            missing, messages = _fold(missing, messages, c)
+        return {"id": conv.id, "seq": conv.seq, "caller": last("caller"), "route": last("route"), "lane": last("lane"), "model": last("model"),
+                "calls": len(infos), "calls_dropped": conv.dropped, "running": sum(c.open for c in conv.calls),
+                "errors": sum(i["status"] == "error" for i in infos), "unfinished": sum(i["status"] == "unfinished" for i in infos),
+                "input_tokens": sum(i["input_tokens"] or 0 for i in infos), "output_tokens": sum(i["output_tokens"] or 0 for i in infos),
+                "first_time": infos[0]["start_time"] if infos else None, "last_time": last("end_time") or last("start_time"),
+                "messages": missing + len(messages), "earlier_missing": missing > 0}
+
+    def _is_reset(self, after):
+        return after < self.floor or after > self.seq
+
+    def state(self, after=0):
+        """What changed after `after`, without message text.  reset: this is everything, replace what you hold."""
+        with self.changed:
+            reset = self._is_reset(after)
+            convs = [c for c in self.conversations.values() if reset or c.seq > after]
+            gone = [] if reset else list(itertools.islice(self.events, after - self.floor, None))
+            return {"seq": self.seq, "reset": reset,
+                    "removed_conversations": [e["conversation"] for e in gone if e["type"] == "removed"],
+                    "removed_calls": [e["span_id"] for e in gone if e["type"] == "call_removed"],
+                    "conversations": [self._summary(c) for c in convs],
+                    "calls": [{**k.info, "seq": k.seq} for c in convs for k in c.calls if reset or k.seq > after]}
+
+    def conversation(self, cid):
+        """One conversation: `messages` as rebuilt after its last call, and each call's own new messages and reply; or None."""
+        with self.changed:
+            conv = self.conversations.get(cid)
+            if conv is None:
+                return None
+            missing, messages = conv.prefix
+            calls = []
+            for c in conv.calls:
+                missing, messages = _fold(missing, messages, c)
+                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": missing > 0})
+            return {"seq": self.seq, "conversation": self._summary(conv), "messages_missing": missing, "messages": messages, "calls": calls,
+                    **{kind: {h: d.get(h) for h in {c.info[kind + "_hash"] for c in conv.calls} if h} for kind, d in self.defs.items()}}
+
+    def wait(self, after, timeout, limit=500):
+        """(events after `after`, reset, current seq), as soon as there is one or after `timeout` seconds."""
+        with self.changed:
+            self.changed.wait_for(lambda: self.seq != after, timeout)
+            if self._is_reset(after):
+                return [], True, self.seq
+            start = after - self.floor
+            return list(itertools.islice(self.events, start, start + limit)), False, self.seq
