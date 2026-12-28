@@ -368,6 +368,8 @@ class Calls:
     def end(rec, t, ms, s, status=None, out=None, first=None, problem=None, bad=False):
         """The end record: everything in the start record, and the reply.  `out` is Reply.result(), `problem` the (kind, message) that broke the call off."""
         a = dict(rec["attributes"])
+        if not problem and (out or {}).get("cut") and (status or 0) < 400:
+            problem = "upstream", "the reply broke off before its last event"
         a["lab.duration_ms"] = ms
         if status is not None:
             a["http.response.status_code"] = status
@@ -672,7 +674,8 @@ class Reply:
             d = _loads(bytes(self.buf))
             if isinstance(d, dict):
                 self._take(d, "message")
-        return {"bytes": self.size, "content": "".join(self.content), "reasoning": "".join(self.reasoning),
+        cut = bool(self.style and self.sse and self.keep and not self.done)       # both styles always send a last event
+        return {"bytes": self.size, "cut": cut, "content": "".join(self.content), "reasoning": "".join(self.reasoning),
                 "tool_calls": [{"id": c["id"], "name": c["name"], "arguments": "".join(c["arguments"]) or c.get("input", "")} for c in self.calls],
                 "finish_reason": None, "usage": self._usage() if self.usage else None, **self.other}
 

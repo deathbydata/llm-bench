@@ -569,7 +569,7 @@ def t_styles():
     failed = events(*R_DELTAS, {"type": "response.failed", "response": {"status": "failed", "output": [], "error": {"message": "boom"}}})
     short = events({"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": R_OUTPUT[1:2]}})
     bad = (M_STREAM[0], b"data: {not json\n\n" + M_STREAM[1])
-    for name, style, reply, status, reason, text in (("an error event", "messages", stop, "error", None, ""), ("a cut-off stream keeps its deltas", "responses", cut, "ok", None, "Hel"),
+    for name, style, reply, status, reason, text in (("an error event", "messages", stop, "error", None, ""), ("a stream without its last event is broken off and keeps its deltas", "responses", cut, "error", None, "Hel"),
                                                      ("a failed response", "responses", failed, "error", None, "Hel"), ("an incomplete response", "responses", short, "ok", ["max_output_tokens"], "Hello"),
                                                      ("a malformed event", "messages", bad, "ok", ["tool_use"], "Hello")):
         with Lab() as lab:
@@ -605,6 +605,14 @@ def t_styles():
             r = prompttap.Reply("text/event-stream", False, style)
             r.feed(b"event: error\ndata: " + json.dumps(d).encode() + b"\n\n")
             check(f"{style}: an error event without the type `error` is an error", r.done and r.result().get("error") == "out of memory", r.result())
+
+    for style, reply in (("messages", M_STREAM), ("responses", R_STREAM)):
+        for name, data, want in (("cut", reply[1][:reply[1].rindex(b"event: ")], ("error", True, "IncompleteRead")), ("without its last blank line", reply[1].rstrip(), ("ok", None, None))):
+            with Lab() as lab:
+                lab.up.canned = (reply[0], data)
+                lab.ask("/v1/" + style, turns(style, 1))
+                r = lab.calls(1)[-1]
+                check(f"{style}: a stream {name}", (r["status"], r["attributes"].get("lab.partial"), r["attributes"].get("error.type")) == want, r)
 
 
 def t_convert_messages():

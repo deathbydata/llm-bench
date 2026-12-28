@@ -113,6 +113,8 @@ these paths with or without a query, in the same format. The mapping is made bef
 - Limits: `max_output_tokens` -> `gen_ai.request.max_tokens`, `stop_sequences` -> `lab.params.stop`.
 - Finish reason: Messages gives its `stop_reason` (`tool_use` reads `tool_call` in the output message). Responses has
   none: `tool_calls` or `stop` when completed, else the `incomplete_details.reason`.
+- A stream that ends without its last event (`message_stop`, `response.completed`, `.incomplete`, `.failed`, or an error)
+  broke off: `status` `error`, `error.type` `IncompleteRead`, `lab.partial`.
 - Usage: Messages `input_tokens` leaves out cache reads and writes, so the record's input is `input_tokens +
   cache_read_input_tokens + cache_creation_input_tokens`, and the cache read is `cache_read`. Responses
   `input_tokens` already includes `input_tokens_details.cached_tokens`.
