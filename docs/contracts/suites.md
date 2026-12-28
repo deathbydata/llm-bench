@@ -28,6 +28,7 @@ A **suite** is a named, versioned set of prompt texts and default settings, run 
 | agentic | 3.1a | v3.1 + the cut-off guard |
 | agentic | 4 | 3a + the answers of hard, scan and scanplus recorded through knowledge-base tools (`submit`, #187); only the sentences about the answer are reworded (task, turn budget, out-of-turns text) |
 | agentic | 4.1 | 4 + advice in the task text to record each finding (hard: each fact) as soon as it is confirmed |
+| agentic4_scannersexplicit | 1 | agentic:4 + a "Scanners" block naming the scanner tools in the scan and scanplus tasks (#257) |
 
 A version is numbers separated by dots, optionally ending in one lower-case letter (`3a`, `3.1a`): a variant of that version that changes only a setting. Order: `3` < `3a` < `3b` < `3c` < `3.1` < `3.1a` < `4` < `4.1` (`suites.version_key`). Two letters or an upper-case letter are refused.
 
