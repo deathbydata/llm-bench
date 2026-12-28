@@ -1,5 +1,7 @@
 # Contract: the prompttap log and its routes (issue #212)
 
+**The record format is now [prompt-stream.md](prompt-stream.md).** Only the Routes section below is current; the file and event sections describe the retired format.
+
 Between `prompttap.py` (writes the log), the dashboard's routes in `dashboard.py` and the Prompt stream page (`dashboard/pages/tap.js`). Whoever changes a side edits this file.
 
 ## File
@@ -30,11 +32,11 @@ Never logged: the `Authorization`, `Proxy-Authorization`, `api-key`, `x-api-key`
 
 ## Routes
 
-Read-only, refused exactly where `/api/kb/<id>` is.
+Read-only, refused exactly where `/api/kb/<id>` is. Two folders are read: `taps/`, and the gateway folder named by the string key `prompt_stream_dir` of `settings.json` (read from the file only; absent, empty, not absolute or not a directory = not shown; a `\\wsl.localhost\...` path works). In the gateway folder only `YYYY-MM-DD.jsonl` names are logs. A file is opened only if it was listed and its real path is inside the folder. A folder listing is kept for 3 seconds.
 
-- `GET /api/tap` -> `{files: [{id, name, start, requests, live}], now}`, newest first, at most 100. `start` is epoch seconds. `requests` is null until the log has been opened. `live`: written to in the last 10 seconds, so it is false while a long request is the only one running.
-- `GET /api/tap/<id>?after=<n>` -> `{events, next, more}`: the events after line `n` (0 for the start), at most 500 and about 8 MB; ask again with `after=next`, at once when `more` is true. A line that is not a JSON object comes as `{"ev": "bad_line", "t": 0}`. Unknown ids are 404.
-- `GET /api/tap/<id>?tail=<k>` (k from 1 to 500; less counts as 1, more as 500; `after` is ignored) -> `{events, next, more, skipped}`: like `after=`, but starting at the k-th last `request` line, with only the `tap_start` line put first (no `blob` lines; ask for a missing one by its hash). `skipped` is the number of requests before the start. Go on with `after=next`.
-- `GET /api/tap/<id>/blob/<hash>` -> the `blob` event with that hash (`{ev: "blob", hash, kind, text, ...}`), or 404. `<hash>` is 16 lowercase hex digits; anything else is 404.
+- `GET /api/tap` -> `{files: [{id, source, name, size, mtime, calls, agents, running, old}], now, problem?}`, newest first, at most 100. `source` is `prompttap` or `gateway`; a gateway id is `gw-<date>`. `calls` counts distinct `span_id`, `agents` distinct `gen_ai.conversation.id`, `running` the calls whose last line is `started`. `old`: the first valid line is of the retired event format. `problem`: the gateway folder could not be listed (its files are then left out).
+- `GET /api/tap/<id>?after=<n>` -> `{records, next, more, bad}`: the records after line `n` (0 for the start), at most 500 and about 8 MB; ask again with `after=next`, at once when `more` is true. Start and end lines are both sent: the reader keeps the last per `span_id`. Lines that are not a record are skipped and counted in `bad`; a half-written last line waits. An `old` log gives `{old: true}`. Unknown ids are 404.
+- `GET /api/tap/<id>?tail=<k>` (k from 1 to 500; less counts as 1, more as 500; `after` is ignored) -> also `skipped`: it starts at the first line of the k-th last call, `skipped` counts the calls before it. Definitions from before the tail come from the blob route, by the hashes on each record. Go on with `after=next`.
+- `GET /api/tap/<id>/blob/<hash>` -> `{hash, kind: "system" | "tools", value}`: the definitions this log carries under that `lab.system.hash` or `lab.tools.hash`, or 404. `<hash>` is 16 lowercase hex digits; anything else is 404.
 
 Everything in a log is written by a model or a harness: show it as text, never as HTML.

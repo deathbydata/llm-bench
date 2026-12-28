@@ -182,33 +182,44 @@ def queue_recordings(res):
 XSS = "<img src=x onerror=window.__pwn=1>"
 
 
+def tap_rec(i, agent, status="ok", base=0, messages=(), reply=None, model="model-a", **attrs):
+    """One invented prompt stream record (docs/contracts/prompt-stream.md)."""
+    att = {"gen_ai.operation.name": "chat", "gen_ai.conversation.id": agent, "gen_ai.request.model": model, "lab.messages.base": base, "gen_ai.input.messages": list(messages)}
+    if reply is not None:
+        att.update({"gen_ai.output.messages": [{"role": "assistant", "parts": reply}], "gen_ai.response.finish_reasons": ["stop"],
+                    "gen_ai.usage.input_tokens": 11, "gen_ai.usage.output_tokens": 7, "gen_ai.usage.cache_read.input_tokens": 5,
+                    "lab.duration_ms": 900, "lab.ttft_ms": 40})
+    att.update({k.replace("__", "."): v for k, v in attrs.items()})
+    return {"v": 1, "span_id": f"span{i}", "start_time": f"2026-01-02T03:04:{i % 60:02d}.000Z", "status": status, "attributes": att}
+
+
+def tap_text(role, text):
+    return {"role": role, "parts": [{"type": "text", "content": text}]}
+
+
 def tap_log(folder):
-    """An invented prompttap log: two sessions whose requests overlap, one still waiting.  Returns (path, the answer to add later)."""
+    """An invented log: two agents interleaved, a tool call and its response, an error, a rewritten call and one still
+    running.  Returns (path, the end line of the running call)."""
     os.makedirs(folder)
-    system = {"role": "system", "hash": "aaaa1111", "chars": 40}
-    ask = {"role": "user", "content": "first question " + XSS}
-    call = {"id": "c1", "name": "shell", "arguments": json.dumps({"cmd": XSS})}
-
-    def req(i, session, model, messages, **more):
-        return dict(ev="request", t=1000 + i, id=i, method="POST", path="/v1/chat/completions", model=model, session=session, messages=messages, **more)
-
-    def res(i, content, made=(), **more):
-        return dict(ev="response", t=1100 + i, id=i, status=200, content=content, reasoning="", tool_calls=list(made), finish_reason="stop",
-                    usage={"prompt_tokens": 11, "completion_tokens": 7}, ttfb_ms=40, ms=900, **more)
-    events = [{"ev": "tap_start", "t": 1000, "name": "invented", "version": "1"},
-              {"ev": "blob", "t": 1000, "hash": "aaaa1111", "kind": "system", "text": "system prompt " + XSS},
-              req(1, "s1", "model-a", [system, ask], system={"hash": "aaaa1111", "chars": 40}),
-              req(2, "s2", "model-b", [{"role": "user", "content": "other agent"}]),
-              res(2, "answer for two"),
-              res(1, "answer for one " + XSS, [call]),
-              req(3, "s1", "model-a", [system, ask, {"role": "assistant", "content": "answer for one " + XSS, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": call["arguments"]}}]},
-                                       {"role": "tool", "tool_call_id": "c1", "content": "tool output"}], system={"hash": "aaaa1111", "chars": 40}),
-              res(3, "answer for three"),
-              req(4, "s2", "model-b", [{"role": "user", "content": "other agent"}, {"role": "assistant", "content": "answer for two"}, {"role": "user", "content": "go on"}])]
+    say = lambda t: [{"type": "text", "content": t}]
+    call = {"type": "tool_call", "id": "c1", "name": "shell", "arguments": {"cmd": XSS}}
+    defs = {"lab__system__hash": "aaaa1111" * 2, "gen_ai__system_instructions": say("system prompt " + XSS),
+            "lab__tools__hash": "eeee5555" * 2, "gen_ai__tool__definitions": [{"type": "function", "name": "shell", "description": "run it", "parameters": {"type": "object"}}]}
+    ask = tap_text("user", "first question " + XSS)
+    events = [tap_rec(1, "aa", messages=[ask], reply=say("answer for one " + XSS) + [call], lab__lane="lane-a", lab__caller="tool-x", lab__route="demo", **defs),
+              tap_rec(2, "bb", "started", messages=[tap_text("user", "other agent")], model="model-b"),
+              tap_rec(2, "bb", messages=[tap_text("user", "other agent")], reply=say("answer for two"), model="model-b", gen_ai__response__model="model-served"),
+              tap_rec(3, "aa", base=1, messages=[{"role": "assistant", "parts": say("answer for one " + XSS) + [call]},
+                                                 {"role": "tool", "parts": [{"type": "tool_call_response", "id": "c1", "response": "tool output"}]},
+                                                 {"role": "user", "parts": [{"type": "blob", "mime_type": "image/png", "lab.omitted_chars": 1234}, {"type": "uri", "uri": "file:x"}]}],
+                      reply=say("answer for three"), lab__system__hash="aaaa1111" * 2, lab__tools__hash="eeee5555" * 2),
+              dict(tap_rec(4, "bb", "error", base=3, messages=[tap_text("user", "boom")], model="model-b"), error_message="InternalServerError: cannot reach"),
+              tap_rec(5, "aa", messages=[tap_text("user", "rewritten history")], reply=say("answer for five"), lab__messages__rewritten=True, lab__partial=True),
+              tap_rec(6, "bb", "started", base=7, messages=[tap_text("user", "go on")], model="model-b")]
     path = os.path.join(folder, "20260106-000000_invented.jsonl")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("".join(json.dumps(e) + "\n" for e in events))
-    return path, res(4, "late answer for four")
+    return path, tap_rec(6, "bb", base=7, messages=[tap_text("user", "go on")], reply=say("late answer for six"), model="model-b")
 
 
 def main(write_optional=False):
@@ -230,6 +241,7 @@ def main(write_optional=False):
     link_recordings(res)
     queue_run = queue_recordings(res)
     dashboard.TAPS_DIR = os.path.join(tmp, "taps")
+    dashboard.TAP_SETTINGS, dashboard.TAP_DIR_TTL = os.path.join(tmp, "no-settings.json"), 0
     tap_path, tap_late = tap_log(dashboard.TAPS_DIR)
     ro = dashboard.Control(res, False, os.path.join(tmp, "none.json")); ro.port_busy = lambda port=dashboard.BENCH_PORT: False   # no --control: read-only state
     srv = dashboard.make_server(res, 0, ctl=ro)
@@ -462,73 +474,79 @@ def main(write_optional=False):
     check_fields("queue")
     ws.call("Page.removeScriptToEvaluateOnNewDocument", identifier=stub["result"]["identifier"] if "result" in stub else stub["identifier"])
 
-    # the Prompt stream page: turns matched by id, only new messages, log text stays text, appends leave open expanders alone
+    # the Prompt stream page: calls grouped by agent, only new messages, log text stays text, an end line replaces its start line
     ws.events.clear()
     goto(base + "/#tab=tap")
     pending.clear()
     turns = "[...document.querySelectorAll('.tp-turn')]"
-    ok(until(turns + ".length === 4"), f"tap: the page mounts with four turns ({ev(turns + '.length')})")
-    texts = ev(turns + ".map((e) => e.textContent)") or [""] * 4
-    texts += [""] * (4 - len(texts))
-    ok("answer for one" in texts[0] and "answer for two" in texts[1] and "answer for two" not in texts[0] and "waiting" in texts[3], "tap: overlapping responses land on their own turn, the open request waits")
-    ok("tool output" in texts[2] and "first question" not in texts[2] and "answer for one" not in texts[2] and "history changed" not in texts[2], f"tap: the second turn of a session shows only its new messages ({texts[2][:200]})")
-    ev("document.querySelector('.tp-turn details').open = true")
-    ok(until("!!document.querySelector('.tp-blob')"), "tap: the system prompt opens")
-    ok(XSS in (ev("document.querySelector('.tp-blob').textContent") or "") and texts[0].count(XSS) == 3, "tap: markup in the system prompt, a message, a reply and a tool argument is shown as text")
+    ok(until(turns + ".length === 6"), f"tap: the page mounts with one card per call ({ev(turns + '.length')})")
+    texts = ev(turns + ".map((e) => e.textContent)") or [""] * 6
+    texts += [""] * (6 - len(texts))
+    ok("answer for one" in texts[0] and "answer for two" in texts[1] and "-> model-served" in texts[1] and "lane lane-a" in texts[0] and "cached 5" in texts[0], f"tap: each call shows its reply, lane, models and tokens ({texts[1][:200]})")
+    ok("tool output" in texts[2] and "media omitted, 1234 chars" in texts[2] and "first question" not in texts[2] and "answer for one" not in texts[2] and "not loaded" not in texts[2], f"tap: the next call of an agent shows only its new messages ({texts[2][:200]})")
+    ok("cannot reach" in texts[3] and "error" in texts[3] and "earlier messages not loaded" in texts[3] and "rewritten" in texts[4] and "partial" in texts[4] and "not loaded" not in texts[4], "tap: the error, rewritten, partial and missing-history marks")
+    ok("running" in texts[5] and "waiting" in texts[5], "tap: a call with only a start line shows as running")
+    ev("document.querySelectorAll('.tp-turn details').forEach((d) => { d.open = true; })")
+    ok(until("document.querySelectorAll('.tp-blob').length === 2"), "tap: the system prompt and tools open")
+    blob = ev("[...document.querySelectorAll('.tp-blob')].map((e) => e.textContent).join()") or ""
+    ok(XSS in blob and "run it" in blob and XSS in (ev(turns + "[0].textContent") or ""), "tap: markup in a definition, a message and a tool argument is shown as text")
     ok(ev("document.querySelectorAll('#main img').length === 0 && window.__pwn === undefined"), "tap: no element or script came out of the log")
     shown = turns + ".map((e) => e.hidden ? 0 : 1).join('')"
-    pick = "(() => {{ const s = document.querySelector('[aria-label=Session]'); s.value = '{}'; s.dispatchEvent(new Event('change')); }})()"
-    ev(pick.format("s2"))
+    pick = "(() => {{ const s = document.querySelector('[aria-label=Agent]'); s.value = '{}'; s.dispatchEvent(new Event('change')); }})()"
+    ev(pick.format("bb"))
     only = ev(shown)
     ev(pick.format(""))
-    ok(only == "0101" and ev(shown) == "1111", f"tap: the session filter ({only})")
+    ok(only == "010101" and ev(shown) == "111111", f"tap: the agent filter ({only})")
     with open(tap_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(tap_late) + "\n")
-    ok(until("/late answer for four/.test(document.querySelector('#main').textContent)", 8), "tap: a line added to the log appears")
-    ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 4"), "tap: the opened expander stays open")
-    long_path = os.path.join(os.path.dirname(tap_path), "20260105-000000_long.jsonl")
+    ok(until("/late answer for six/.test(document.querySelector('#main').textContent)", 8), "tap: the end line of the running call appears")
+    ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 6 && !/running/.test(" + turns + "[5].textContent)"), "tap: it replaces its start line in place, the opened expander stays open")
+    folder = os.path.dirname(tap_path)
+    with open(os.path.join(folder, "20260104-000000_old.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write('{"ev": "tap_start", "t": 1}\n')
+    os.utime(os.path.join(folder, "20260104-000000_old.jsonl"), (1000, 1000))
+    odd = [tap_rec(1, "dd", messages=[tap_text("user", "one")], reply=[]), tap_rec(2, "dd"), tap_rec(3, "", model=""),
+           tap_rec(4, "dd", "started", base=1, messages=[tap_text("user", "two")])]
+    for key in ("lab.messages.base", "gen_ai.input.messages"):
+        del odd[1]["attributes"][key], odd[2]["attributes"][key]
+    del odd[2]["attributes"]["gen_ai.conversation.id"], odd[2]["attributes"]["gen_ai.request.model"]
+    odd[2]["attributes"]["gen_ai.operation.name"] = "embeddings"
+    odd_path = os.path.join(folder, "20260103-000000_odd.jsonl")
+    with open(odd_path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(e) + "\n" for e in odd))
+    os.utime(odd_path, (1000, 1000))
+    long_path = os.path.join(folder, "20260105-000000_long.jsonl")
     with open(long_path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"ev": "blob", "t": 1000, "hash": "bbbb2222" * 2, "kind": "system", "text": "fetched system prompt"}) + "\n")     # before the tail
-        fh.write("".join(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x", "session": "ab"[i % 2], "system": {"hash": "bbbb2222" * 2, "chars": 21}}) + "\n" for i in range(503)))
+        fh.write("".join(json.dumps(tap_rec(i, "cc", base=i, messages=[tap_text("user", f"m{i}")], lab__system__hash="bbbb2222" * 2,
+                                            **({"gen_ai__system_instructions": [{"type": "text", "content": "fetched system prompt"}]} if i == 0 else {}))) + "\n" for i in range(503)))
     os.utime(long_path, (1000, 1000))
-    opt = "document.querySelector('option[value=\"20260105-000000_long\"]')"
-    until("!!" + opt, 8)
-    label = ev(opt + "?.textContent") or ""
-    ok("long" in label and "requests" not in label, f"tap: a log not yet counted shows no request count ({label})")
-    ev("(() => { window.__tapq = []; const B = window.Bench, g = B.getJSON; window.__tapg = g; B.getJSON = (u, ...a) => { window.__tapq.push(u); return g(u, ...a); }; "
-       "const s = document.querySelector('[aria-label=Tap]'); s.value = '20260105-000000_long'; s.dispatchEvent(new Event('change')); })()")
-    until("/older turns not shown/.test(document.querySelector('#main').textContent)", 10)
+    opt = lambda n: f"document.querySelector('option[value=\"{n}\"]')"
+    pick_log = "(() => {{ const s = document.querySelector('[aria-label=Tap]'); s.value = '{}'; s.dispatchEvent(new Event('change')); }})()"
+    until("!!" + opt("20260105-000000_long"), 8)
+    label = ev(opt("20260105-000000_long") + "?.textContent") or ""
+    ok("[prompttap]" in label and "503 calls" in label and "retired format" in (ev(opt("20260104-000000_old") + "?.textContent") or ""), f"tap: the picker names source, counts and old logs ({label})")
+    ev("(() => { window.__tapq = []; const B = window.Bench, g = B.getJSON; window.__tapg = g; B.getJSON = (u, ...a) => { window.__tapq.push(u); return g(u, ...a); }; })()")
+    ev(pick_log.format("20260105-000000_long"))
+    until("/older calls not shown/.test(document.querySelector('#main').textContent)", 10)
     asked = ev("window.__tapq.filter((u) => u.includes('_long'))") or [""]
-    ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older turns not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500"), f"tap: a long log is asked for by its tail and the skipped turns are counted ({asked[:2]})")
+    ok(asked[0].endswith("?tail=500") and ev("/(^|\\D)3 older calls not shown/.test(document.querySelector('#main').textContent) && " + turns + ".length === 500 && /earlier messages not loaded/.test(" + turns + "[0].textContent)"), f"tap: a long log is asked for by its tail, the skipped calls are counted and missing history is named ({asked[:2]})")
     ev("document.querySelector('.tp-turn details').open = true")
-    until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10)
-    fetched = ev("window.__tapq.filter((u) => u.includes('_long/blob/'))") or []
-    ev(turns + "[1].querySelector('details').open = true")     # the other session's fold waited on the same fetch
-    both = until(turns + ".slice(0, 2).every((t) => t.querySelector('.tp-blob')?.textContent === 'fetched system prompt')", 10)
-    ok(len(fetched) == 1 and fetched[0].endswith("/blob/" + "bbbb2222" * 2) and both, f"tap: a system prompt the tail reply did not carry is fetched once for both turns that need it ({fetched})")
-    last = turns + ".at(-1)"
-    def turn(i, session, h):        # one more request in the long log, its system prompt fold opened
-        with open(long_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ev": "request", "t": 1000, "id": i, "method": "POST", "path": "/v1/x", "session": session, "system": {"hash": h, "chars": 9}}) + "\n")
-        ok(until(f"{last}?.querySelector('.tp-id').textContent === '#{i}'", 10), f"tap: turn {i} appears")
-        ev(last + ".querySelector('details').open = true")
-    says = lambda text: until(f"{last}.querySelector('.tp-blob')?.textContent === '{text}'", 10)
-    gone = "cccc3333" * 2
-    turn(900, "c", gone); says("text not in the log")
-    turn(901, "d", gone); shown404 = says("text not in the log")
-    time.sleep(0.5)
-    fetched = ev(f"window.__tapq.filter((u) => u.endsWith('/blob/{gone}'))") or []
-    ok(shown404 and len(fetched) == 1, f"tap: a blob that is not in the log is asked for once ({len(fetched)})")
-    ev("(() => { const B = window.Bench, g = B.getJSON; let n = 0; B.getJSON = (u) => !u.endsWith('/blob/' + 'dddd4444'.repeat(2)) ? g(u) : n++ ? Promise.resolve({ text: 'second try' }) : new Promise((_, no) => { window.__tapno = no; }); })()")
-    turn(902, "e", "dddd4444" * 2)
-    waiting = says("loading...")
-    ok(waiting, "tap: a fold opened before its blob arrives says it is loading")
-    ev("window.__tapno(new Error('HTTP 500 for x'))")
-    failed = says("text not in the log")
-    ev(last + ".querySelector('details').open = false")
-    time.sleep(0.2)
-    ev(last + ".querySelector('details').open = true")
-    ok(failed and says("second try"), "tap: a failed blob fetch is tried again when the fold is opened")
+    ok(until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10), "tap: a system prompt from before the tail is fetched by its hash")
+    with open(long_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(tap_rec(503, "cc", base=503, messages=[tap_text("user", "m503")])) + "\n")
+        fh.write(json.dumps(tap_rec(3, "cc", base=3, messages=[tap_text("user", "m3")], reply=[{"type": "text", "content": "end of a dropped call"}])) + "\n")
+        fh.write(json.dumps(tap_rec(504, "cc", base=504, messages=[tap_text("user", "m504")])) + "\n")
+    ok(until("/m504$/.test(" + turns + ".at(-1).textContent)", 10) and ev(turns + ".length === 500 && !/end of a dropped call/.test(document.querySelector('#main').textContent)"), "tap: a late end line of a call no longer shown does not come back as a new call")
+    ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'load earlier calls').click()")
+    ok(until(turns + ".length === 505 && !/not loaded/.test(document.querySelector('#main').textContent)", 15), "tap: loading earlier calls shows them all")
+    ev(pick_log.format("20260103-000000_odd"))
+    until(turns + ".length === 4", 10)
+    texts = (ev(turns + ".map((e) => e.textContent)") or []) + [""] * 4
+    ok("embeddings" in texts[2] and "null" not in texts[2], f"tap: a record that is not a chat call is listed by its operation ({texts[2][:100]})")
+    ok("two" in texts[3] and "not loaded" not in texts[3], f"tap: a record without messages leaves its agent's conversation as it was ({texts[3][:100]})")
+    ok("unfinished" in texts[3] and "running" not in texts[3] and "1 unfinished" in (ev(opt("20260103-000000_odd") + "?.textContent") or ""), f"tap: a started call of a log nobody writes to is unfinished ({texts[3][:100]})")
+    ev(pick_log.format("20260104-000000_old"))
+    ok(until("/This log is in the retired format. Convert it with devtools\\/tapconvert.py./.test(document.querySelector('.tp-stream').textContent) && " + turns + ".length === 0", 10), "tap: an old log shows only the notice")
     ev("window.Bench.getJSON = window.__tapg")
     ws.drain()
     probs = ws.problems()

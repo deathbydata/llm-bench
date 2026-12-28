@@ -1,33 +1,25 @@
 'use strict';
-/* Prompt stream page (docs/contracts/prompttap-log.md): the prompttap logs as a stream of turns, one per request.
-   It reads GET /api/tap and GET /api/tap/<id>?tail=<k> then ?after=<n>, and only ever appends. Everything in a log is untrusted:
+/* Prompt stream page (docs/contracts/prompt-stream.md; routes in prompttap-log.md): the gateway's and prompttap's logs as a
+   stream of calls. It reads GET /api/tap and GET /api/tap/<id>?tail=<k> then ?after=<n>. Everything in a log is untrusted:
    text goes in through h() as text nodes, and no class name or link is made from it. */
 (function () {
   const B = window.Bench, { h, S } = B;
-  const MAX_TURNS = 500, CUT_CHARS = 600, CUT_LINES = 12;
+  const MAX_TURNS = 500, CUT_CHARS = 600, CUT_LINES = 12, LIVE_S = 10, DEAD_S = 1860;     // DEAD_S: longer than any one call may be silent
   const isN = (v) => typeof v === 'number' && isFinite(v);
   const isO = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const list = (v) => (Array.isArray(v) ? v : []);
   const str = (v) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : JSON.stringify(v));
 
-  // the text of a message content: a string, null or a list of parts; a part without text (an image) is named, not dumped
-  function textOf(c) {
-    if (!Array.isArray(c)) return str(c);
-    return c.map((p) => (typeof p === 'string' ? p : isO(p) && typeof p.text === 'string' ? p.text : '[' + str(isO(p) ? p.type : p) + ']')).join('\n');
-  }
-  // tool calls as sent ({function: {name, arguments}}) or as logged from a reply ({name, arguments})
-  const calls = (v) => list(v).filter(isO).map((c) => { const f = isO(c.function) ? c.function : c; return { name: str(f.name), args: str(f.arguments) }; });
-  function hashOf(s) {
-    let a = 0xdeadbeef, b = 0x41c6ce57;
-    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
-    return (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36) + '.' + s.length;
-  }
-  const argsKey = (s) => { try { return JSON.stringify(JSON.parse(s)); } catch (e) { return s; } };
-  const replyKey = (content, toolCalls) => hashOf(JSON.stringify([textOf(content).trim(), calls(toolCalls).map((c) => [c.name, argsKey(c.args)])]));
-  const isSystem = (m) => isO(m) && typeof m.hash === 'string' && m.content === undefined;
-
   const secs = (ms) => (ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms');
-  const clock = (t) => (isN(t) && t > 0 ? new Date(t * 1000).toLocaleTimeString() : '');
+  const when = (t) => { const d = new Date(str(t)); return isNaN(d.getTime()) ? '' : d; };
+  const argsText = (v) => (typeof v === 'string' ? v : str(v));
+  const argsKey = (v) => { if (typeof v !== 'string') return str(v); try { return JSON.stringify(JSON.parse(v)); } catch (e) { return v; } };
+  // what the client sends back of a reply: its text and tool calls (reasoning is often dropped)
+  function echoKey(m) {
+    const parts = list(isO(m) ? m.parts : null).filter(isO);
+    return JSON.stringify([parts.filter((p) => p.type === 'text').map((p) => str(p.content)).join('\n').trim(),
+      parts.filter((p) => p.type === 'tool_call').map((p) => [str(p.name), argsKey(p.arguments)])]);
+  }
 
   // long text is cut, with a button that shows the rest
   function clip(text) {
@@ -41,29 +33,43 @@
     return h('div', {}, body, b);
   }
   const fold = (title, ...kids) => h('details', { class: 'tp-fold' }, h('summary', {}, title), ...kids);
-  const toolFold = (c) => fold('tool call: ' + c.name, clip(c.args));
 
+  function part(p) {
+    if (!isO(p)) return clip(str(p));
+    if (p.type === 'text') return clip(str(p.content));
+    if (p.type === 'reasoning') return fold('reasoning', clip(str(p.content)));
+    if (p.type === 'tool_call') return fold('tool call: ' + str(p.name), clip(argsText(p.arguments)));
+    if (p.type === 'tool_call_response') return h('div', {}, h('div', { class: 'tp-dim' }, 'tool response ' + str(p.id)), clip(argsText(p.response)));
+    if (p.type === 'uri') return clip(str(p.uri));
+    if (p.type === 'blob') return h('div', { class: 'tp-dim' }, 'media omitted, ' + str(p['lab.omitted_chars']) + ' chars');
+    return h('div', { class: 'tp-dim' }, '[' + str(p.type === '_OTHER' ? p.type_original : p.type) + ']');
+  }
   function message(m) {
     if (!isO(m)) return h('div', { class: 'tp-msg' }, clip(str(m)));
-    const role = str(m.role), text = textOf(m.content), thought = str(m.reasoning_content || m.reasoning || '');
-    const who = [role, str(m.name || ''), str(m.tool_call_id || '')].filter(Boolean).join('  ');
-    return h('div', { class: 'tp-msg' + (role === 'user' ? ' tp-user' : '') }, h('div', { class: 'label' }, who),
-      thought ? fold('reasoning', clip(thought)) : null, text ? clip(text) : null, calls(m.tool_calls).map(toolFold));
+    const role = str(m.role);
+    return h('div', { class: 'tp-msg' + (role === 'user' ? ' tp-user' : '') }, h('div', { class: 'label' }, role), list(m.parts).map(part));
+  }
+  // the body of a system or tools fold
+  function defs(kind, value) {
+    if (kind !== 'tools') return h('div', { class: 'tp-text tp-blob' }, list(value).map(part));
+    return h('div', { class: 'tp-text tp-blob' }, list(value).map((t) => (isO(t)
+      ? h('div', {}, str(t.name) + '  ' + str(t.description || ''), t.parameters === undefined ? null : h('div', { class: 'tp-dim' }, str(t.parameters))) : h('div', {}, str(t)))));
   }
 
   function view() {
     let files = [], filesSig = '', cur = '', gen = 0, busyGen = -1, listing = false, dead = false, follow = true, lastY = 0, log = null;
 
     const sel = h('select', { 'aria-label': 'Tap', on: { change: () => { S.tap = sel.value; B.saveHash(); open(sel.value); } } });
-    const selS = h('select', { 'aria-label': 'Session', on: { change: () => filter() } });
+    const selA = h('select', { 'aria-label': 'Agent', on: { change: () => filter() } });
     const selM = h('select', { 'aria-label': 'Model', on: { change: () => filter() } });
     const liveMark = h('span', { class: 'tp-live' }, 'LIVE');
     const followB = h('button', { class: 'k-chip', type: 'button', on: { click: () => { follow = true; drawFollow(); toBottom(); } } }, 'Follow');
-    const note = h('div', { class: 'tp-note' }), older = h('div', { class: 'tp-dim' }), stream = h('div', { class: 'tp-stream' });
-    const bar = h('div', { class: 'tp-bar' }, h('label', { class: 'tp-pick' }, 'Tap', sel), liveMark, h('label', { class: 'tp-pick' }, 'Session', selS), h('label', { class: 'tp-pick' }, 'Model', selM), h('span', { class: 'spacer' }), followB);
-    const none = B.emptyState('No tap logs. Start one with', 'uv run --no-project python prompttap.py --upstream http://127.0.0.1:8080/v1');
-    const root = h('div', { class: 'tp' }, h('h1', {}, 'Prompt stream'), note, none, bar, older, stream);
-    none.hidden = bar.hidden = older.hidden = note.hidden = liveMark.hidden = true;
+    const note = h('div', { class: 'tp-note' }), problem = h('div', { class: 'tp-warn' }), older = h('div', { class: 'tp-dim' }), stream = h('div', { class: 'tp-stream' });
+    const olderB = h('button', { class: 'k-act', type: 'button', on: { click: () => open(cur, true) } }, 'load earlier calls');
+    const bar = h('div', { class: 'tp-bar' }, h('label', { class: 'tp-pick' }, 'Log', sel), liveMark, h('label', { class: 'tp-pick' }, 'Agent', selA), h('label', { class: 'tp-pick' }, 'Model', selM), h('span', { class: 'spacer' }), followB);
+    const none = B.emptyState('No prompt logs. Start one with', 'uv run --no-project python prompttap.py --upstream http://127.0.0.1:8080/v1');
+    const root = h('div', { class: 'tp' }, h('h1', {}, 'Prompt stream'), note, problem, none, bar, older, stream);
+    none.hidden = bar.hidden = older.hidden = note.hidden = problem.hidden = liveMark.hidden = true;
 
     const fileOf = (id) => files.find((f) => f.id === id) || null;
     const drawFollow = () => { followB.classList.toggle('k-on', follow); followB.setAttribute('aria-pressed', String(follow)); };
@@ -78,41 +84,39 @@
     // --- the open log
     function resetOptions(select, all) { select.replaceChildren(h('option', { value: '' }, all)); }
     function addOption(select, seen, value) { if (value && !seen.has(value)) { seen.add(value); select.append(h('option', { value }, value)); } }
-    function open(id) {
-      cur = id; gen++; follow = true; drawFollow();
-      log = { next: 0, turns: new Map(), shown: [], sessions: new Map(), blobs: new Map(), wanted: new Map(), seenS: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false };
+    // `whole`: from the first line, with every call kept
+    function open(id, whole) {
+      cur = id; gen++; follow = !whole; drawFollow();
+      log = { next: 0, turns: new Map(), shown: [], agents: new Map(), blobs: new Map(), wanted: new Map(), seenA: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false, whole: !!whole, dead: !!(fileOf(id) || {}).dead };
       stream.replaceChildren(); older.hidden = true; say('');
-      resetOptions(selS, 'all sessions'); resetOptions(selM, 'all models');
+      resetOptions(selA, 'all agents'); resetOptions(selM, 'all models');
       poll();
     }
-    const visible = (t) => (!selS.value || t.session === selS.value) && (!selM.value || t.model === selM.value);
+    const visible = (t) => (!selA.value || t.agent === selA.value) && (!selM.value || t.model === selM.value);
     function filter() { for (const t of log.shown) t.el.hidden = !visible(t); }
 
-    // a system prompt or the tool definitions: one line, the text filled in when it is opened
-    function blobFold(title, hash) {
+    // system instructions or tool definitions: one line, filled in when it is opened
+    function blobFold(title, kind, hash) {
       const body = h('div', {}), d = fold(title, body), L = log;
-      const text = () => (L.blobs.has(hash) ? L.blobs.get(hash) : L.wanted.get(hash) ? 'loading...' : 'text not in the log');
-      const fill = () => { if (body.firstChild) body.firstChild.textContent = text(); };
-      want(hash, fill);
-      d.addEventListener('toggle', () => {
+      const fill = () => {
         if (!d.open) return;
-        want(hash, fill);       // again after a fetch that failed for another reason than 404
-        if (!body.firstChild) body.append(h('div', { class: 'tp-text tp-blob' }));
-        fill();
-      });
+        if (L.blobs.has(hash)) body.replaceChildren(defs(kind, L.blobs.get(hash)));
+        else body.replaceChildren(h('div', { class: 'tp-text tp-blob' }, L.wanted.get(hash) ? 'loading...' : 'text not in the log'));
+      };
+      d.addEventListener('toggle', () => { if (d.open) { want(hash, fill); fill(); } });
       return d;
     }
 
-    // a blob the reply did not carry (before the tail) is asked for once; null in `wanted` is a 404, not asked again
+    // a definition the records did not carry (before the tail) is asked for once; null in `wanted` is a 404, not asked again
     function want(hash, fill) {
       const L = log;
       if (L.blobs.has(hash) || !/^[0-9a-f]{16}$/.test(hash)) return;
       let waiting = L.wanted.get(hash);
       if (waiting === null) return;
-      if (waiting) { waiting.push(fill); return; }
+      if (waiting) { if (!waiting.includes(fill)) waiting.push(fill); return; }
       L.wanted.set(hash, waiting = [fill]);
       B.getJSON('/api/tap/' + encodeURIComponent(cur) + '/blob/' + hash).then((d) => {
-        L.blobs.set(hash, str(d.text)); L.wanted.delete(hash);
+        L.blobs.set(hash, d.value); L.wanted.delete(hash);
         for (const f of waiting) f();
       }, (x) => {
         if (String(x && x.message).startsWith('HTTP 404 ')) L.wanted.set(hash, null); else L.wanted.delete(hash);
@@ -120,74 +124,68 @@
       });
     }
 
-    function request(e) {
-      const session = typeof e.session === 'string' ? e.session : '', model = str(e.model || '');
-      const head = h('span', { class: 'tp-state' }, 'waiting'), meta = h('div', { class: 'tp-meta' }), sent = h('div', {}), reply = h('div', { class: 'tp-reply' }), errors = h('div', {});
-      const el = h('article', { class: 'panel tp-turn' }, h('div', { class: 'tp-head' }, h('span', { class: 'tp-id' }, '#' + str(e.id)), h('span', {}, clock(e.t)), h('span', { class: 'tp-model' }, model),
-        session ? h('span', { class: 'tp-dim' }, 'session ' + session) : null, h('span', { class: 'spacer' }), head), meta, sent, reply, errors);
-      const turn = { id: e.id, session, model, el, head, meta, reply, errors, replyKey: null, answered: false };
+    // a call's first record: the head, and what this call added to its agent's conversation
+    function newTurn(r, a) {
+      const agent = str(a['gen_ai.conversation.id']), model = str(a['gen_ai.request.model']);
+      let s = log.agents.get(agent);
+      if (!s) { s = { known: 0, gap: false, system: '', tools: '', reply: null }; log.agents.set(agent, s); }
+      const head = h('div', { class: 'tp-head' }), meta = h('div', { class: 'tp-meta' }), sent = h('div', {}), reply = h('div', { class: 'tp-reply' }), errors = h('div', {});
+      const el = h('article', { class: 'panel tp-turn' }, head, meta, sent, reply, errors);
+      const turn = { span: r.span_id, agent, model, el, head, meta, reply, errors, state: s };
 
-      let s = log.sessions.get(session);
-      if (!s) { s = { hashes: [], last: null, system: '', tools: '' }; log.sessions.set(session, s); }
-      const sys = isO(e.system) ? e.system : null, tools = isO(e.tools) ? e.tools : null;
-      if (sys && str(sys.hash) !== s.system) {
-        sent.append(blobFold((s.system ? 'system prompt changed' : 'system prompt') + '  ' + str(sys.hash) + '  ' + str(sys.chars) + ' characters', str(sys.hash)));
-        s.system = str(sys.hash);
+      for (const [kind, label, key] of [['system', 'system prompt', 'gen_ai.system_instructions'], ['tools', 'tools', 'gen_ai.tool.definitions']]) {
+        const hash = str(a['lab.' + kind + '.hash']);
+        if (!hash || hash === s[kind]) continue;
+        sent.append(blobFold(label + (s[kind] ? ' changed' : '') + '  ' + hash + (Array.isArray(a[key]) ? '  ' + a[key].length + (kind === 'tools' ? ' tools' : ' parts') : ''), kind, hash));
+        s[kind] = hash;
       }
-      if (tools && str(tools.hash) !== s.tools) {
-        sent.append(blobFold((s.tools ? 'tools changed' : 'tools') + '  ' + str(tools.hash) + '  ' + list(tools.names).length + ' tools', str(tools.hash)));
-        s.tools = str(tools.hash);
-      }
-      if (Array.isArray(e.messages)) {
-        // without a session there is no earlier request to compare with
-        const msgs = e.messages, hashes = msgs.map((m) => (isSystem(m) ? 'system' : hashOf(JSON.stringify(m))));
-        const before = session ? s.hashes : [];
-        let same = 0; while (same < before.length && same < hashes.length && before[same] === hashes[same]) same++;
-        if (same < before.length) sent.append(h('div', { class: 'tp-warn' }, 'history changed from message ' + (same + 1)));
-        let echo = session && s.last ? s.last.replyKey : null;
-        for (const m of msgs.slice(same)) {
-          if (isSystem(m)) continue;
-          if (echo && isO(m) && m.role === 'assistant' && replyKey(m.content, m.tool_calls) === echo) { echo = null; continue; }
-          sent.append(message(m));
-        }
-        s.hashes = hashes; s.last = turn;
-      } else if (!model) sent.append(h('div', { class: 'tp-dim' }, str(e.method) + ' ' + str(e.path)));
-
-      log.turns.set(e.id, turn); log.shown.push(turn);
-      addOption(selS, log.seenS, session); addOption(selM, log.seenM, model);
-      el.hidden = !visible(turn);
-      stream.append(el);
-      while (log.shown.length > MAX_TURNS) {
-        const old = log.shown.shift(); old.el.remove(); if (log.turns.get(old.id) === old) log.turns.delete(old.id); log.dropped++;
-      }
+      if (!Array.isArray(a['gen_ai.input.messages'])) return turn;      // not a chat call, or its request could not be recorded
+      const base = isN(a['lab.messages.base']) ? a['lab.messages.base'] : 0;
+      let fresh = a['gen_ai.input.messages'];
+      if (!base) s.gap = false; else if (base > s.known) s.gap = true;
+      if (s.gap) sent.append(h('div', { class: 'tp-warn' }, 'earlier messages not loaded'));
+      s.known = base + fresh.length;
+      if (s.reply && fresh.length && isO(fresh[0]) && fresh[0].role === 'assistant' && echoKey(fresh[0]) === s.reply) fresh = fresh.slice(1);
+      sent.append(...fresh.map(message));
+      return turn;
     }
 
-    function response(e, turn) {
-      const u = isO(e.usage) ? e.usage : {}, tm = isO(e.timings) ? e.timings : {};
-      const first = (...v) => v.find(isN);
-      const tin = first(u.prompt_tokens, u.input_tokens, tm.prompt_n), tout = first(u.completion_tokens, u.output_tokens, tm.predicted_n);
-      turn.answered = true; turn.replyKey = replyKey(e.content, e.tool_calls);
-      turn.head.textContent = e.finish_reason ? 'finish: ' + str(e.finish_reason) : 'done';
-      turn.meta.textContent = [tin === undefined ? '' : 'in ' + tin, tout === undefined ? '' : 'out ' + tout, isN(e.ttfb_ms) ? 'first byte ' + secs(e.ttfb_ms) : '', isN(e.ms) ? 'total ' + secs(e.ms) : ''].filter(Boolean).join('   ');
-      if (e.status !== 200) turn.errors.append(h('div', { class: 'tp-err' }, 'status ' + str(e.status)));
-      if (e.partial) turn.errors.append(h('div', { class: 'tp-err' }, 'partial: the reply was cut off'));
-      if (e.error) turn.errors.append(h('div', { class: 'tp-err' }, clip(str(e.error))));
-      const thought = str(e.reasoning || ''), text = textOf(e.content), made = calls(e.tool_calls);
-      if (thought || text || made.length) turn.reply.append(h('div', { class: 'label' }, 'reply'), ...(thought ? [fold('reasoning', clip(thought))] : []), ...(text ? [clip(text)] : []), ...made.map(toolFold));
+    // the call as its latest line says: a start line is replaced in place by the end line
+    function draw(turn, r, a) {
+      const running = r.status === 'started', failed = r.status === 'error';
+      const got = str(a['gen_ai.response.model']), finish = list(a['gen_ai.response.finish_reasons']).map(str).join(', ');
+      const d = when(r.start_time);
+      turn.redraw = running ? () => draw(turn, r, a) : null;
+      const badge = (text, warn) => h('span', { class: warn ? 'badge warn' : 'badge' }, text);
+      turn.head.replaceChildren(h('span', {}, d ? d.toLocaleTimeString() : ''), h('span', { class: 'tp-model' }, (turn.model || str(a['gen_ai.operation.name'])) + (got && got !== turn.model ? ' -> ' + got : '')),
+        ...[turn.agent ? h('span', { class: 'tp-dim' }, 'agent ' + turn.agent) : null, running ? badge(log.dead ? 'unfinished' : 'running') : null, failed ? badge('error', true) : null, a['lab.messages.rewritten'] ? badge('rewritten') : null, a['lab.partial'] ? badge('partial', true) : null].filter(Boolean),
+        h('span', { class: 'spacer' }), h('span', { class: 'tp-state' }, running ? (log.dead ? 'no end line' : 'waiting') : finish ? 'finish: ' + finish : failed ? 'error' : 'done'));
+      const n = (label, v) => (isN(v) ? label + ' ' + v : ''), t = (label, v) => (isN(v) ? label + ' ' + secs(v) : ''), w = (label, v) => (v ? label + ' ' + str(v) : '');
+      turn.meta.textContent = [w('lane', a['lab.lane']), w('caller', a['lab.caller']), w('route', a['lab.route']), n('in', a['gen_ai.usage.input_tokens']), n('out', a['gen_ai.usage.output_tokens']),
+        n('cached', a['gen_ai.usage.cache_read.input_tokens']), t('total', a['lab.duration_ms']), t('first token', a['lab.ttft_ms'])].filter(Boolean).join('   ');
+      turn.errors.replaceChildren(...(r.error_message ? [h('div', { class: 'tp-err' }, clip(str(r.error_message)))] : []));
+      const out = list(a['gen_ai.output.messages']).filter(isO);
+      turn.reply.replaceChildren(...(out.length ? [h('div', { class: 'label' }, 'reply'), ...out.flatMap((m) => list(m.parts).map(part))] : []));
+      if (out.length) turn.state.reply = echoKey(out[out.length - 1]);
     }
 
-    function apply(e) {
-      if (!isO(e)) return;
-      if (e.ev === 'blob') log.blobs.set(str(e.hash), str(e.text));
-      else if (e.ev === 'request') request(e);
-      else if (e.ev === 'bad_line') log.bad++;
-      else if (e.ev === 'response' || e.ev === 'error') {
-        const turn = log.turns.get(e.id); if (!turn) return;       // its request was dropped as too old
-        if (e.ev === 'response') response(e, turn);
-        else {
-          turn.errors.append(h('div', { class: 'tp-err' }, 'error ' + str(e.kind) + ': ', clip(str(e.message))));
-          if (!turn.answered) turn.head.textContent = 'error';
-        }
+    function apply(r) {
+      if (!isO(r) || typeof r.span_id !== 'string') return;
+      const a = isO(r.attributes) ? r.attributes : {};
+      for (const [kind, key] of [['system', 'gen_ai.system_instructions'], ['tools', 'gen_ai.tool.definitions']]) {
+        if (a[key] !== undefined) log.blobs.set(str(a['lab.' + kind + '.hash']), a[key]);
+      }
+      let turn = log.turns.get(r.span_id);
+      if (turn === null) return;      // the end of a call already dropped from the page
+      if (turn) { draw(turn, r, a); return; }
+      turn = newTurn(r, a);
+      draw(turn, r, a);
+      log.turns.set(turn.span, turn); log.shown.push(turn);
+      addOption(selA, log.seenA, turn.agent); addOption(selM, log.seenM, turn.model);
+      turn.el.hidden = !visible(turn);
+      stream.append(turn.el);
+      while (!log.whole && log.shown.length > MAX_TURNS) {
+        const old = log.shown.shift(); old.el.remove(); log.turns.set(old.span, null); log.dropped++;
       }
     }
 
@@ -198,15 +196,21 @@
       try {
         let more = true, got = 0;
         while (more) {
-          const d = await B.getJSON('/api/tap/' + encodeURIComponent(cur) + (L.asked ? '?after=' + L.next : '?tail=' + MAX_TURNS));
+          const d = await B.getJSON('/api/tap/' + encodeURIComponent(cur) + (L.asked ? '?after=' + L.next : L.whole ? '?after=0' : '?tail=' + MAX_TURNS));
           if (dead || g !== gen) return;
+          if (d.old) {      // asked again later: a converted log is read from the start
+            stream.replaceChildren(h('div', { class: 'tp-warn' }, 'This log is in the retired format. Convert it with devtools/tapconvert.py.'));
+            older.hidden = true; L.old = true; say(''); return;
+          }
+          if (L.old) { L.old = false; stream.replaceChildren(); }
           L.asked = true; if (isN(d.skipped)) L.dropped += d.skipped;
-          for (const e of list(d.events)) { try { apply(e); } catch (x) { L.bad++; } got++; }
+          if (isN(d.bad)) L.bad += d.bad;
+          for (const r of list(d.records)) { try { apply(r); } catch (x) { L.bad++; } got++; }
           more = !!d.more && isN(d.next) && d.next > L.next;
           if (isN(d.next)) L.next = d.next;
         }
         older.hidden = !L.dropped && !L.bad;
-        older.textContent = [L.dropped ? L.dropped + ' older turns not shown' : '', L.bad ? L.bad + ' unreadable lines' : ''].filter(Boolean).join('   ');
+        older.replaceChildren([L.dropped ? L.dropped + ' older calls not shown' : '', L.bad ? L.bad + ' unreadable lines' : ''].filter(Boolean).join('   '), ...(L.dropped ? [' ', olderB] : []));
         const f = fileOf(cur);
         if (follow && ((f && f.live) || (L.caughtUp && got))) toBottom();
         L.caughtUp = true; say('');
@@ -217,24 +221,31 @@
       }
     }
 
-    // --- the list of taps
+    // --- the list of logs
+    function optionText(f) {
+      const d = isN(f.mtime) ? new Date(f.mtime * 1000).toLocaleString() : '';
+      return [d, str(f.name), '[' + str(f.source) + ']', str(f.calls) + ' calls', str(f.agents) + ' agents', f.old ? 'retired format' : '', f.running ? str(f.running) + (f.dead ? ' unfinished' : ' running') : '', f.live ? 'live' : ''].filter(Boolean).join('  ');
+    }
     async function pollList() {
       if (dead || listing) return;
       listing = true;
       try {
         const d = await B.getJSON('/api/tap'); if (dead) return;
-        files = list(d.files).filter(isO).sort((a, b) => Number(!!b.live) - Number(!!a.live));      // the server sends newest first
+        files = list(d.files).filter(isO).map((f) => Object.assign({}, f, { live: isN(f.mtime) && isN(d.now) && d.now - f.mtime < LIVE_S, dead: isN(f.mtime) && isN(d.now) && d.now - f.mtime > DEAD_S })).sort((a, b) => Number(b.live) - Number(a.live));      // the server sends newest first
+        const trouble = 'problem' in d ? str(d.problem) : '';
+        problem.textContent = trouble; problem.hidden = !trouble;
         none.hidden = files.length > 0; bar.hidden = !files.length;
-        const sig = JSON.stringify(files.map((f) => [f.id, f.live, f.requests]));
+        const sig = JSON.stringify(files.map((f) => [f.id, f.live, f.dead, f.calls, f.agents, f.running, f.old]));
         if (sig !== filesSig && document.activeElement !== sel) {      // an open list is not rebuilt under the pointer
           filesSig = sig;
-          sel.replaceChildren(...files.map((f) => h('option', { value: str(f.id) }, [isN(f.start) ? new Date(f.start * 1000).toLocaleString() : '', str(f.name), f.requests === null ? '' : str(f.requests) + ' requests', f.live ? 'live' : ''].filter(Boolean).join('  '))));
+          sel.replaceChildren(...files.map((f) => h('option', { value: str(f.id) }, optionText(f))));
         }
         if (!cur && files.length) open(fileOf(S.tap) ? S.tap : files[0].id);
         if (cur) sel.value = cur;
         const f = fileOf(cur); liveMark.hidden = !(f && f.live);
+        if (f && log.dead !== f.dead) { log.dead = f.dead; for (const t of log.shown) if (t.redraw) t.redraw(); }
       } catch (e) {
-        if (!dead) say('Could not load the list of taps: ' + String(e && e.message || e));
+        if (!dead) say('Could not load the list of logs: ' + String(e && e.message || e));
       } finally {
         listing = false;
       }

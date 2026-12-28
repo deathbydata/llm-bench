@@ -163,7 +163,7 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 | `dashboard/pages/queue.js` | 314 | Queue and Finished panels (mounted by Launch) |
 | `dashboard/pages/runs.js` | 204 | runs list |
 | `dashboard/pages/settings.js` | 156 | Settings page |
-| `dashboard/pages/tap.js` | 225 | Prompt stream page: the prompttap logs as turns |
+| `dashboard/pages/tap.js` | 262 | Prompt stream page: the gateway and prompttap logs as calls |
 | `dashboard/pages/time.js` | 116 | time view |
 | `dashboard/pages/tune.js` | 234 | Tune page |
 
