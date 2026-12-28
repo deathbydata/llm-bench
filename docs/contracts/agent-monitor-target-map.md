@@ -78,7 +78,7 @@ validation is listed with its error and not used; it never stops the monitor.
 - A vuln is found when a finding or vulnerable point on its endpoint matches a text fragment; only if none does, a rule
   id or the vuln's `class`. A finding that names no endpoint counts only if it matches exactly one vuln. A vulnerable
   point that says nothing more counts for the endpoint's only vuln.
-- Choosing a map: most hits; on equal hits a host, then a path, beats a title; still equal is no map. A pinned name
+- Choosing a map: most hits (`title_any` counts once); on equal hits a host, then a path, beats a title; still equal is no map. A pinned name
   decides alone: if no such map is loaded, there is no map.
 
 ### Annotated map

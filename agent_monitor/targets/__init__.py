@@ -221,7 +221,7 @@ def pick(maps, run, points, pinned=None):
         match = m.get("match", {})
         host = sum(h.lower() in hosts for h in match.get("hosts", []))
         path = sum(any(_find([(_segs(want), "x")], p) for p in paths) for want in match.get("paths_any", []))
-        title = sum(any(_has(run.get(k), t) for k in ("target", "name")) for t in match.get("title_any", []))
+        title = any(_has(run.get(k), t) for k in ("target", "name") for t in match.get("title_any", []))    # one hit: spellings
         if host + path + title:
             scored.append(((host + path + title, host, path), m))
     best = [m for n, m in scored if n == max(s for s, _ in scored)]
