@@ -244,21 +244,24 @@ def _item(x):
 
 
 def _mapped(style, body):
-    """A /v1/messages or /v1/responses request as (system texts, messages, tools), before hashing and counting.  `cache_control` is left out."""
+    """A /v1/messages or /v1/responses request as (system texts, messages, tools, the first system texts), before hashing and counting.  `cache_control` is left out."""
     if style == "messages":
         top, schema = body.get("system"), "input_schema"
         msgs = [{"role": _text(m.get("role")), "parts": _blocks(m.get("content"))} for m in body["messages"] if isinstance(m, dict)]
     else:
         top, schema, given = body.get("instructions"), "parameters", body.get("input")
         msgs = [{"role": "user", "parts": _blocks(given)}] if isinstance(given, str) else [_item(x) for x in _list(given) if isinstance(x, dict)]
-    system = [p["content"] for p in _blocks(top) if p["type"] == "text"]
-    system += [p["content"] for m in msgs if m["role"] in SYSTEM_ROLES for p in m["parts"] if p["type"] == "text"]
+    texts = lambda parts: [p["content"] for p in parts if p["type"] == "text"]
+    first = system = texts(_blocks(top))
+    if not first and msgs and msgs[0]["role"] in SYSTEM_ROLES:
+        first = texts(msgs[0]["parts"])
+    system = system + [p["content"] for m in msgs if m["role"] in SYSTEM_ROLES for p in m["parts"] if p["type"] == "text"]
     tools = []
     for t in _list(body.get("tools")):
         if isinstance(t, dict):
             f = _dict(t.get("function")) or t       # a converted old log names its tools the chat way
             tools.append({"type": t.get("type") or "function", "name": f.get("name"), "description": f.get("description"), "parameters": f.get(schema)})
-    return system, msgs, tools
+    return system, msgs, tools, first
 
 
 def _operation(path):
@@ -306,15 +309,15 @@ class Calls:
 
     def _chat(self, a, t, body, s, session, style=None):
         if style:
-            system, msgs, tools = _mapped(style, body)
+            system, msgs, tools, lead = _mapped(style, body)
         else:
             msgs = [m for m in body["messages"] if isinstance(m, dict)]
             tools = [x for x in _list(body.get("tools")) or _list(body.get("functions")) if isinstance(x, dict)]
             system = [m.get("content") for m in msgs if m.get("role") in SYSTEM_ROLES] or [x for x in (body.get("system") or body.get("instructions"),) if x]
         hashes = [_hash(_text(m)) for m in msgs]
         system_hash, tools_hash = _hash(_text(system)) if system else None, _hash(_text(tools)) if tools else None
-        if style and msgs:
-            conv = session or _hash(_text(system) + "\0" + _text(next((m["parts"] for m in msgs if m["role"] == "user"), None)))[:8]
+        if style and msgs:          # only the first system text: one added later is the same agent
+            conv = session or _hash(_text(lead) + "\0" + _text(next((m["parts"] for m in msgs if m["role"] == "user"), None)))[:8]
         else:
             conv = session or (_session(body, msgs) if msgs else None)
         while self.known and t - next(iter(self.known.values()))[0] > IDLE_S:

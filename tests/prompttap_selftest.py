@@ -592,6 +592,14 @@ def t_styles():
         text = json.dumps(rec)
         check(f"styles: {name} is noted without its data", DATA not in text and '"blob"' in text and '"image/png"' in text, text)
 
+    calls, got = prompttap.Calls("tap", "", 0), []
+    for n in (1, 3):            # a developer item in the middle, as Codex sends them
+        items = [{"role": "user", "content": "go"}, {"role": "developer", "content": "new rule"}, {"role": "user", "content": "more"}][:n]
+        rec, commit = calls.begin(0, "POST", "/v1/responses", 1, {"input": items}, prompttap.Scrub())
+        commit()
+        got.append(rec["attributes"])
+    check("responses: a later developer item does not start a new conversation", got[0]["gen_ai.conversation.id"] == got[1]["gen_ai.conversation.id"] and got[1]["lab.messages.base"] == 1, got)
+
 
 def t_convert_messages():
     body = {"params": {}, "model": "invented", "messages": [{"role": "user", "content": "go"}], "system": None}
