@@ -22,7 +22,8 @@ says otherwise.
 - One call is one line, written when the call ends. A writer may also write a start line when
   the call begins: the same `v`, `trace_id`, `span_id`, `start_time` and attributes known so far
   (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
-  everything and replaces it: a reader keeps the last line per `span_id`. `prompttap` writes
+  everything and replaces it: a reader keeps the last line per `span_id`. A call still `started`
+  when its writer stopped never gets an end line: show it as unfinished once the log is no longer live. `prompttap` writes
   start lines; the gateway does not, so its calls show only when they end.
 - `prompttap` files are per session and never deleted by the writer; the 14-day rule below is
   the gateway's.
@@ -64,7 +65,7 @@ says otherwise.
 | `lab.messages.total`, `.base` | int | Messages in the request; index of the first one in this record |
 | `lab.messages.rewritten` | bool | Earlier messages changed or were removed; the full list is here |
 | `lab.duration_ms`, `lab.ttft_ms` | int | Whole call; first stream event of any kind (streams only) |
-| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), or `client_gone` |
+| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER` |
 | `lab.source` | string | `gateway` or `prompttap` |
 | `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
 | `lab.partial` | bool | `prompttap` only: the reply broke off; what arrived is in the output |
@@ -74,7 +75,7 @@ says otherwise.
 | `lab.truncated` | bool | `prompttap` only: a string over 2 MB was cut and ends in ` [truncated]` |
 | `lab.record_error` | string | `prompttap` only: part of this record could not be built; the traffic was forwarded unchanged |
 
-A message is `{"role", "parts": [...]}`, role `system`, `user`, `assistant` or `tool`. Parts:
+A message is `{"role", "parts": [...]}`, role `system`, `developer`, `user`, `assistant` or `tool`. Parts:
 `text` and `reasoning` (`content`), `tool_call` (`id`, `name`, `arguments`: object, or string if
 it was not valid JSON), `tool_call_response` (`id`, `response`), `uri` (`uri`), `blob` (inline
 media: `mime_type` and `lab.omitted_chars`, no data), `_OTHER` (`type_original`, not copied).
