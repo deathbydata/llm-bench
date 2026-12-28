@@ -312,5 +312,9 @@
  "/api/tap/<id>: records[].attributes.lab.tools.hash": "optional by contract: a field without a value is left out, and each part type has its own fields",
  "/api/tap/<id>: records[].attributes.lab.ttft_ms": "optional by contract: a field without a value is left out, and each part type has its own fields",
  "/api/tap/<id>: records[].error_message": "only on records of failed calls",
- "/api/tap/<id>: skipped": "only in the reply to a tail request"
+ "/api/tap/<id>: records[].attributes.gen_ai.conversation.id": "optional by contract: absent on records that are not chat calls",
+ "/api/tap/<id>: records[].attributes.gen_ai.input.messages": "optional by contract: absent on records that are not chat calls",
+ "/api/tap/<id>: records[].attributes.gen_ai.request.model": "optional by contract: absent on records that are not chat calls",
+ "/api/tap/<id>: records[].attributes.lab.messages.base": "optional by contract: absent on records that are not chat calls",
+"/api/tap/<id>: skipped": "only in the reply to a tail request"
 }

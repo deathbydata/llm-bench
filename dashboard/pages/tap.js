@@ -4,7 +4,7 @@
    text goes in through h() as text nodes, and no class name or link is made from it. */
 (function () {
   const B = window.Bench, { h, S } = B;
-  const MAX_TURNS = 500, CUT_CHARS = 600, CUT_LINES = 12, LIVE_S = 10;
+  const MAX_TURNS = 500, CUT_CHARS = 600, CUT_LINES = 12, LIVE_S = 10, DEAD_S = 1860;     // DEAD_S: longer than any one call may be silent
   const isN = (v) => typeof v === 'number' && isFinite(v);
   const isO = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const list = (v) => (Array.isArray(v) ? v : []);
@@ -87,7 +87,7 @@
     // `whole`: from the first line, with every call kept
     function open(id, whole) {
       cur = id; gen++; follow = !whole; drawFollow();
-      log = { next: 0, turns: new Map(), shown: [], agents: new Map(), blobs: new Map(), wanted: new Map(), seenA: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false, whole: !!whole };
+      log = { next: 0, turns: new Map(), shown: [], agents: new Map(), blobs: new Map(), wanted: new Map(), seenA: new Set(), seenM: new Set(), dropped: 0, bad: 0, caughtUp: false, asked: false, whole: !!whole, dead: !!(fileOf(id) || {}).dead };
       stream.replaceChildren(); older.hidden = true; say('');
       resetOptions(selA, 'all agents'); resetOptions(selM, 'all models');
       poll();
@@ -139,8 +139,9 @@
         sent.append(blobFold(label + (s[kind] ? ' changed' : '') + '  ' + hash + (Array.isArray(a[key]) ? '  ' + a[key].length + (kind === 'tools' ? ' tools' : ' parts') : ''), kind, hash));
         s[kind] = hash;
       }
+      if (!Array.isArray(a['gen_ai.input.messages'])) return turn;      // not a chat call, or its request could not be recorded
       const base = isN(a['lab.messages.base']) ? a['lab.messages.base'] : 0;
-      let fresh = list(a['gen_ai.input.messages']);
+      let fresh = a['gen_ai.input.messages'];
       if (!base) s.gap = false; else if (base > s.known) s.gap = true;
       if (s.gap) sent.append(h('div', { class: 'tp-warn' }, 'earlier messages not loaded'));
       s.known = base + fresh.length;
@@ -154,11 +155,11 @@
       const running = r.status === 'started', failed = r.status === 'error';
       const got = str(a['gen_ai.response.model']), finish = list(a['gen_ai.response.finish_reasons']).map(str).join(', ');
       const d = when(r.start_time);
+      turn.redraw = running ? () => draw(turn, r, a) : null;
       const badge = (text, warn) => h('span', { class: warn ? 'badge warn' : 'badge' }, text);
-      turn.head.replaceChildren(h('span', {}, d ? d.toLocaleTimeString() : ''), h('span', { class: 'tp-model' }, turn.model + (got && got !== turn.model ? ' -> ' + got : '')),
-        turn.agent ? h('span', { class: 'tp-dim' }, 'agent ' + turn.agent) : null,
-        ...[running ? badge('running') : null, failed ? badge('error', true) : null, a['lab.messages.rewritten'] ? badge('rewritten') : null, a['lab.partial'] ? badge('partial', true) : null].filter(Boolean),
-        h('span', { class: 'spacer' }), h('span', { class: 'tp-state' }, running ? 'waiting' : finish ? 'finish: ' + finish : failed ? 'error' : 'done'));
+      turn.head.replaceChildren(h('span', {}, d ? d.toLocaleTimeString() : ''), h('span', { class: 'tp-model' }, (turn.model || str(a['gen_ai.operation.name'])) + (got && got !== turn.model ? ' -> ' + got : '')),
+        ...[turn.agent ? h('span', { class: 'tp-dim' }, 'agent ' + turn.agent) : null, running ? badge(log.dead ? 'unfinished' : 'running') : null, failed ? badge('error', true) : null, a['lab.messages.rewritten'] ? badge('rewritten') : null, a['lab.partial'] ? badge('partial', true) : null].filter(Boolean),
+        h('span', { class: 'spacer' }), h('span', { class: 'tp-state' }, running ? (log.dead ? 'no end line' : 'waiting') : finish ? 'finish: ' + finish : failed ? 'error' : 'done'));
       const n = (label, v) => (isN(v) ? label + ' ' + v : ''), t = (label, v) => (isN(v) ? label + ' ' + secs(v) : ''), w = (label, v) => (v ? label + ' ' + str(v) : '');
       turn.meta.textContent = [w('lane', a['lab.lane']), w('caller', a['lab.caller']), w('route', a['lab.route']), n('in', a['gen_ai.usage.input_tokens']), n('out', a['gen_ai.usage.output_tokens']),
         n('cached', a['gen_ai.usage.cache_read.input_tokens']), t('total', a['lab.duration_ms']), t('first token', a['lab.ttft_ms'])].filter(Boolean).join('   ');
@@ -222,18 +223,18 @@
     // --- the list of logs
     function optionText(f) {
       const d = isN(f.mtime) ? new Date(f.mtime * 1000).toLocaleString() : '';
-      return [d, str(f.name), '[' + str(f.source) + ']', str(f.calls) + ' calls', str(f.agents) + ' agents', f.old ? 'retired format' : '', f.running ? str(f.running) + ' running' : '', f.live ? 'live' : ''].filter(Boolean).join('  ');
+      return [d, str(f.name), '[' + str(f.source) + ']', str(f.calls) + ' calls', str(f.agents) + ' agents', f.old ? 'retired format' : '', f.running ? str(f.running) + (f.dead ? ' unfinished' : ' running') : '', f.live ? 'live' : ''].filter(Boolean).join('  ');
     }
     async function pollList() {
       if (dead || listing) return;
       listing = true;
       try {
         const d = await B.getJSON('/api/tap'); if (dead) return;
-        files = list(d.files).filter(isO).map((f) => Object.assign({}, f, { live: isN(f.mtime) && isN(d.now) && d.now - f.mtime < LIVE_S })).sort((a, b) => Number(b.live) - Number(a.live));      // the server sends newest first
+        files = list(d.files).filter(isO).map((f) => Object.assign({}, f, { live: isN(f.mtime) && isN(d.now) && d.now - f.mtime < LIVE_S, dead: isN(f.mtime) && isN(d.now) && d.now - f.mtime > DEAD_S })).sort((a, b) => Number(b.live) - Number(a.live));      // the server sends newest first
         const trouble = 'problem' in d ? str(d.problem) : '';
         problem.textContent = trouble; problem.hidden = !trouble;
         none.hidden = files.length > 0; bar.hidden = !files.length;
-        const sig = JSON.stringify(files.map((f) => [f.id, f.live, f.calls, f.agents, f.running, f.old]));
+        const sig = JSON.stringify(files.map((f) => [f.id, f.live, f.dead, f.calls, f.agents, f.running, f.old]));
         if (sig !== filesSig && document.activeElement !== sel) {      // an open list is not rebuilt under the pointer
           filesSig = sig;
           sel.replaceChildren(...files.map((f) => h('option', { value: str(f.id) }, optionText(f))));
@@ -241,6 +242,7 @@
         if (!cur && files.length) open(fileOf(S.tap) ? S.tap : files[0].id);
         if (cur) sel.value = cur;
         const f = fileOf(cur); liveMark.hidden = !(f && f.live);
+        if (f && log.dead !== f.dead) { log.dead = f.dead; for (const t of log.shown) if (t.redraw) t.redraw(); }
       } catch (e) {
         if (!dead) say('Could not load the list of logs: ' + String(e && e.message || e));
       } finally {

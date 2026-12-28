@@ -184,7 +184,7 @@ XSS = "<img src=x onerror=window.__pwn=1>"
 
 def tap_rec(i, agent, status="ok", base=0, messages=(), reply=None, model="model-a", **attrs):
     """One invented prompt stream record (docs/contracts/prompt-stream.md)."""
-    att = {"gen_ai.conversation.id": agent, "gen_ai.request.model": model, "lab.messages.base": base, "gen_ai.input.messages": list(messages)}
+    att = {"gen_ai.operation.name": "chat", "gen_ai.conversation.id": agent, "gen_ai.request.model": model, "lab.messages.base": base, "gen_ai.input.messages": list(messages)}
     if reply is not None:
         att.update({"gen_ai.output.messages": [{"role": "assistant", "parts": reply}], "gen_ai.response.finish_reasons": ["stop"],
                     "gen_ai.usage.input_tokens": 11, "gen_ai.usage.output_tokens": 7, "gen_ai.usage.cache_read.input_tokens": 5,
@@ -505,6 +505,16 @@ def main(write_optional=False):
     with open(os.path.join(folder, "20260104-000000_old.jsonl"), "w", encoding="utf-8") as fh:
         fh.write('{"ev": "tap_start", "t": 1}\n')
     os.utime(os.path.join(folder, "20260104-000000_old.jsonl"), (1000, 1000))
+    odd = [tap_rec(1, "dd", messages=[tap_text("user", "one")], reply=[]), tap_rec(2, "dd"), tap_rec(3, "", model=""),
+           tap_rec(4, "dd", "started", base=1, messages=[tap_text("user", "two")])]
+    for key in ("lab.messages.base", "gen_ai.input.messages"):
+        del odd[1]["attributes"][key], odd[2]["attributes"][key]
+    del odd[2]["attributes"]["gen_ai.conversation.id"], odd[2]["attributes"]["gen_ai.request.model"]
+    odd[2]["attributes"]["gen_ai.operation.name"] = "embeddings"
+    odd_path = os.path.join(folder, "20260103-000000_odd.jsonl")
+    with open(odd_path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(e) + "\n" for e in odd))
+    os.utime(odd_path, (1000, 1000))
     long_path = os.path.join(folder, "20260105-000000_long.jsonl")
     with open(long_path, "w", encoding="utf-8") as fh:
         fh.write("".join(json.dumps(tap_rec(i, "cc", base=i, messages=[tap_text("user", f"m{i}")], lab__system__hash="bbbb2222" * 2,
@@ -524,6 +534,12 @@ def main(write_optional=False):
     ok(until("/fetched system prompt/.test(document.querySelector('.tp-turn').textContent)", 10), "tap: a system prompt from before the tail is fetched by its hash")
     ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'load earlier calls').click()")
     ok(until(turns + ".length === 503 && !/not loaded/.test(document.querySelector('#main').textContent)", 15), "tap: loading earlier calls shows them all")
+    ev(pick_log.format("20260103-000000_odd"))
+    until(turns + ".length === 4", 10)
+    texts = (ev(turns + ".map((e) => e.textContent)") or []) + [""] * 4
+    ok("embeddings" in texts[2] and "null" not in texts[2], f"tap: a record that is not a chat call is listed by its operation ({texts[2][:100]})")
+    ok("two" in texts[3] and "not loaded" not in texts[3], f"tap: a record without messages leaves its agent's conversation as it was ({texts[3][:100]})")
+    ok("unfinished" in texts[3] and "running" not in texts[3] and "1 unfinished" in (ev(opt("20260103-000000_odd") + "?.textContent") or ""), f"tap: a started call of a log nobody writes to is unfinished ({texts[3][:100]})")
     ev(pick_log.format("20260104-000000_old"))
     ok(until("/This log is in the retired format. Convert it with devtools\\/tapconvert.py./.test(document.querySelector('.tp-stream').textContent) && " + turns + ".length === 0", 10), "tap: an old log shows only the notice")
     ev("window.Bench.getJSON = window.__tapg")
