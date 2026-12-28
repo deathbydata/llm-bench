@@ -57,6 +57,7 @@ says otherwise.
 | `gen_ai.request.stream`, `lab.stream` | bool | Same value |
 | `gen_ai.usage.input_tokens`, `.output_tokens` | int | Whole prompt (not only the new messages), reply |
 | `gen_ai.usage.cache_read.input_tokens` | int | Part of the input served from the lane's cache |
+| `gen_ai.usage.reasoning.output_tokens` | int | Optional: reasoning part of the reply's tokens, when the server reports it |
 | `gen_ai.conversation.id` | string | One per agent: a hash of its first system and first user message. Each writer hashes its own way (`gateway`: 64 hex digits, `prompttap`: 8), so ids match only within one writer's logs |
 | `gen_ai.input.messages` | message[] | Messages from index `lab.messages.base` on; may be empty |
 | `gen_ai.output.messages` | message[] | The full reply, also when streamed. Has `finish_reason`. Absent on errors, except with `lab.partial`: then it holds what arrived, `finish_reason` null |

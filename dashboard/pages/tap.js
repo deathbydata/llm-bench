@@ -124,14 +124,25 @@
       });
     }
 
-    // a call's first record: the head, and what this call added to its agent's conversation
-    function newTurn(r, a) {
-      const agent = str(a['gen_ai.conversation.id']), model = str(a['gen_ai.request.model']);
-      let s = log.agents.get(agent);
-      if (!s) { s = { known: 0, gap: false, system: '', tools: '', reply: null }; log.agents.set(agent, s); }
+    // a call's card, empty: fillSent and draw fill it from the call's latest line
+    function newTurn(r) {
       const head = h('div', { class: 'tp-head' }), meta = h('div', { class: 'tp-meta' }), sent = h('div', {}), reply = h('div', { class: 'tp-reply' }), errors = h('div', {});
       const el = h('article', { class: 'panel tp-turn' }, head, meta, sent, reply, errors);
-      const turn = { span: r.span_id, agent, model, el, head, meta, reply, errors, state: s };
+      return { span: r.span_id, el, head, meta, sent, reply, errors };
+    }
+
+    // what a later line can change of the sent part
+    const sentKey = (a) => JSON.stringify(['gen_ai.conversation.id', 'gen_ai.request.model', 'lab.messages.base', 'gen_ai.input.messages', 'lab.system.hash', 'lab.tools.hash'].map((k) => a[k]));
+
+    // what this call added to its agent's conversation; `before` is the agent's state ahead of this call, when it is filled again
+    function fillSent(turn, a, before) {
+      const sent = turn.sent;
+      turn.agent = str(a['gen_ai.conversation.id']); turn.model = str(a['gen_ai.request.model']); turn.key = sentKey(a);
+      let s = log.agents.get(turn.agent);
+      if (!s) { s = { known: 0, gap: false, system: '', tools: '', reply: null }; log.agents.set(turn.agent, s); }
+      if (before) Object.assign(s, before);
+      turn.before = { ...s }; turn.state = s;
+      sent.replaceChildren();
 
       for (const [kind, label, key] of [['system', 'system prompt', 'gen_ai.system_instructions'], ['tools', 'tools', 'gen_ai.tool.definitions']]) {
         const hash = str(a['lab.' + kind + '.hash']);
@@ -139,7 +150,7 @@
         sent.append(blobFold(label + (s[kind] ? ' changed' : '') + '  ' + hash + (Array.isArray(a[key]) ? '  ' + a[key].length + (kind === 'tools' ? ' tools' : ' parts') : ''), kind, hash));
         s[kind] = hash;
       }
-      if (!Array.isArray(a['gen_ai.input.messages'])) return turn;      // not a chat call, or its request could not be recorded
+      if (!Array.isArray(a['gen_ai.input.messages'])) return;      // not a chat call, or its request could not be recorded
       const base = isN(a['lab.messages.base']) ? a['lab.messages.base'] : 0;
       let fresh = a['gen_ai.input.messages'];
       if (!base) s.gap = false; else if (base > s.known) s.gap = true;
@@ -147,7 +158,20 @@
       s.known = base + fresh.length;
       if (s.reply && fresh.length && isO(fresh[0]) && fresh[0].role === 'assistant' && echoKey(fresh[0]) === s.reply) fresh = fresh.slice(1);
       sent.append(...fresh.map(message));
-      return turn;
+    }
+
+    // a later line brought other content (a bare start line's end line): fill this card again, and the agent's later cards after it
+    function refill(turn) {
+      const agent = str(turn.a['gen_ai.conversation.id']);
+      const later = log.shown.slice(log.shown.indexOf(turn) + 1).filter((t) => t.agent === agent);
+      let before = agent === turn.agent ? turn.before : later.length ? later[0].before : null;
+      for (const t of [turn, ...later]) {
+        const open = [...t.el.querySelectorAll('details')].map((d) => d.open);
+        fillSent(t, t.a, before); draw(t, t.r, t.a); before = null;
+        t.el.querySelectorAll('details').forEach((d, i) => { if (open[i]) d.open = true; });
+      }
+      addOption(selA, log.seenA, turn.agent); addOption(selM, log.seenM, turn.model);
+      turn.el.hidden = !visible(turn);
     }
 
     // the call as its latest line says: a start line is replaced in place by the end line
@@ -177,8 +201,14 @@
       }
       let turn = log.turns.get(r.span_id);
       if (turn === null) return;      // the end of a call already dropped from the page
-      if (turn) { draw(turn, r, a); return; }
-      turn = newTurn(r, a);
+      if (turn) {
+        turn.r = r; turn.a = a;
+        if (sentKey(a) === turn.key) draw(turn, r, a); else refill(turn);
+        return;
+      }
+      turn = newTurn(r);
+      turn.r = r; turn.a = a;
+      fillSent(turn, a, null);
       draw(turn, r, a);
       log.turns.set(turn.span, turn); log.shown.push(turn);
       addOption(selA, log.seenA, turn.agent); addOption(selM, log.seenM, turn.model);

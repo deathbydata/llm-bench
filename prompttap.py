@@ -384,7 +384,8 @@ class Calls:
                 a["gen_ai.response.finish_reasons"] = [s.text(out["finish_reason"])]
             u = _dict(out["usage"])
             for k, v in (("input_tokens", u.get("prompt_tokens")), ("output_tokens", u.get("completion_tokens")),
-                         ("cache_read.input_tokens", _dict(u.get("prompt_tokens_details")).get("cached_tokens"))):
+                         ("cache_read.input_tokens", _dict(u.get("prompt_tokens_details")).get("cached_tokens")),
+                         ("reasoning.output_tokens", _dict(u.get("completion_tokens_details")).get("reasoning_tokens"))):
                 if _number(v):
                     a["gen_ai.usage." + k] = v
             if out.get("timings"):
@@ -664,7 +665,8 @@ class Reply:
                 total += sum(v for v in (read, u.get("cache_creation_input_tokens")) if _number(v))
         else:
             read = _dict(u.get("input_tokens_details")).get("cached_tokens")
-        return {"prompt_tokens": total, "completion_tokens": u.get("output_tokens"), "prompt_tokens_details": {"cached_tokens": read}}
+        return {"prompt_tokens": total, "completion_tokens": u.get("output_tokens"), "prompt_tokens_details": {"cached_tokens": read},
+                "completion_tokens_details": u.get("output_tokens_details")}
 
     def result(self):
         if self.keep and self.sse:
@@ -982,6 +984,7 @@ def render_events(records, color=False, limit=2000):
     """Lines of plain text for the records of one log (dicts, in file order).  Refused: a log in the old format."""
     paint = (lambda kind, s: f"\x1b[{COLORS[kind]}m{s}\x1b[0m") if color else (lambda kind, s: s)
     source, seen, history, replies, numbers = None, set(), {}, {}, {}
+    waiting = {}            # span -> attributes of a bare start line: its request is printed from the end line
 
     def block(kind, head, text, cut=limit, budget=False):
         lines = _plain(text, cut).split("\n")
@@ -1054,9 +1057,16 @@ def render_events(records, color=False, limit=2000):
             yield paint("head", source)
         if span not in numbers:
             numbers[span] = len(numbers) + 1
+            waiting[span] = a
+        started = e.get("status") == "started"
+        bare = not any(k in a for k in ("gen_ai.input.messages", "gen_ai.system_instructions", "gen_ai.tool.definitions"))
+        if span in waiting and not (started and bare):
+            del waiting[span]
             yield from request(numbers[span], a)
-        if e.get("status") != "started":
+        if not started:
             yield from reply(numbers[span], e, a)
+    for span, a in waiting.items():         # never ended
+        yield from request(numbers[span], a)
 
 
 def read_log(path, follow=False, wait=0.5):
