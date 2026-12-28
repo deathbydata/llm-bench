@@ -94,6 +94,7 @@
     {"match": "dashboard/pages/runs_test.js", "tests": ["syntax", "ui-render", "ui-runs-test"]},
     {"match": "dashboard/pages/perf.js", "tests": ["syntax", "ui-render", "ui-perf"]},
     {"match": "dashboard/pages/perf_compare.js", "tests": ["syntax", "ui-render", "ui-perf"]},
+    {"match": "dashboard/pages/perf_model.js", "tests": ["syntax", "ui-render", "ui-perf"]},
     {"match": "dashboard/pages/board.js", "tests": ["syntax", "ui-render", "ui-perf"]},
     {"match": "dashboard/pages/live.js", "tests": ["syntax", "ui-render", "ui-live"]},
     {"match": "dashboard/pages/queue.js", "tests": ["syntax", "ui-render", "ui-queue"]},
