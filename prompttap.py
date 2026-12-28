@@ -343,10 +343,10 @@ class Log:
 
     def begin(self, method, path, raw, s, write=True):
         """The start line of a call.  -> its record, for end()"""
-        t = time.time()
+        t, body = time.time(), _loads(raw) if raw else None       # a big body is parsed before the lock: other calls do not wait for it
         with self._lock:        # what is new in this call depends on the lines before it, so the order of both is one
             try:
-                rec, commit = self.calls.begin(t, method, path, len(raw), _loads(raw) if raw else None, s)
+                rec, commit = self.calls.begin(t, method, path, len(raw), body, s)
                 line = dump(rec)
             except Exception as e:
                 rec, commit = self.calls.bare(t, method, path, len(raw), s), lambda: None
