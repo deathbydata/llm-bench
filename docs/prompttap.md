@@ -32,7 +32,7 @@ WSL cannot normally reach `127.0.0.1` on Windows. Run `ip route show default` in
 
 One `taps/<date-time>_<name>.jsonl` per tap session (`--dir` changes the folder), in the record format of [contracts/prompt-stream.md](contracts/prompt-stream.md): one line when a call starts and one that replaces it when the call ends. Per chat call: the messages, sampling settings, reply, reasoning, tool calls, token counts and times. A record has only the messages that are new since the conversation's previous call, and the system prompt and tool definitions only when they are new or changed; the contract says how to put a conversation together again.
 
-Fields this tap adds to the contract's:
+Fields only this tap writes (all are in the contract):
 
 | Field | Meaning |
 |---|---|
