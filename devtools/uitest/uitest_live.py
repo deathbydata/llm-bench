@@ -763,9 +763,13 @@ def main():
         # ---------------- run start and end times
         TIME = r"^\d\d:\d\d:\d\d$"
         DATED = r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$"
+        # a recording that started before local midnight is "another day" to the page, which then rightly shows the date (cont_rec starts 3000 s back)
+        def SAME(name):
+            with open(os.path.join(res, "live", name + ".jsonl")) as f:
+                return TIME if time.localtime(json.loads(f.readline())["t"])[:3] == time.localtime()[:3] else DATED
         ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and re.match(DATED, hnum("started") or "") and re.match(DATED, hnum("ended") or ""), f"times: a run from another day shows the date: {hnum('started')!r} {hnum('ended')!r}")
-        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(TIME, hnum("started") or "") and re.match(TIME, hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
-        ok(goto(base2 + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.col-main .card').length >= 3") and re.match(TIME, hnum("started") or "") and hnum("ended") is None, f"times: a running run shows start only: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(SAME(CONT), hnum("started") or "") and re.match(SAME(CONT), hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.col-main .card').length >= 3") and re.match(SAME(ACT), hnum("started") or "") and hnum("ended") is None, f"times: a running run shows start only: {hnum('started')!r} {hnum('ended')!r}")
 
         # ---------------- run file picker: previous and next
         ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3"), "picker: page loads")
