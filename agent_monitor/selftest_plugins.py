@@ -7,7 +7,7 @@ import traceback
 
 from . import plugins
 
-A, B, C = "0a1b2c3d", "1b2c3d4e", "2c3d4e5f"
+A, B, C, D, E, F = "0a1b2c3d", "1b2c3d4e", "2c3d4e5f", "3d4e5f60", "4e5f6071", "5f607182"
 
 
 def write(path, data):
@@ -20,25 +20,38 @@ def make_run(root, rid, status="running", start="2026-01-02T03:00:00+00:00", end
     d = os.path.join(root, rid)
     write(os.path.join(d, "run.json"), {
         "run_name": rid, "status": status, "start_time": start, "end_time": end, "scan_mode": "quick",
-        "targets_info": [{"type": "web", "original": "http://target.example"}],
-        "llm_usage": {"requests": 3, "input_tokens": 100, "output_tokens": 20, "input_tokens_details": {"cached_tokens": 40}}})
+        "targets_info": [{"type": "web_application", "details": {"target_url": "http://target.example"}, "original": "target.example"}],
+        "llm_usage": {"requests": 3, "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+                      "input_tokens_details": [{"cache_write_tokens": 0, "cached_tokens": 40}], "output_tokens_details": [{"reasoning_tokens": 5}],
+                      "agents": [{"requests": 3, "input_tokens": 100}]}})
     write(os.path.join(d, ".state", "agents.json"), {
-        "statuses": {A: "running", B: "completed", C: "crashed"}, "names": {A: "root", B: "two", C: "three"},
+        "statuses": {A: "running", B: "completed", C: "crashed", D: "running", E: "stopped", F: "failed"},
+        "names": {A: "root", B: "two", C: "three", D: "four", E: "five", F: "six"}, "wait_kinds": {D: "message"},
         "parent_of": {A: None, B: A, C: A}, "metadata": {B: {"task": "look", "skills": ["x"]}},
         "pending_counts": {A: 2}, "errors": {C: "boom"}, "budget_stopped": False, "operator_paused": True})
     write(os.path.join(d, ".state", "notes.json"), {"n1": {
-        "title": "t", "content": "body", "category": "general", "tags": ["a"], "agent_id": B,
+        "title": "t", "content": "body", "category": "wiki", "tags": ["a"], "agent_id": B, "agent_name": "two",
         "created_at": "c", "updated_at": "u"}})
-    write(os.path.join(d, ".state", "todos.json"), {B: {"t1": {"title": "do", "priority": "high", "status": "in_progress"}}})
+    write(os.path.join(d, ".state", "todos.json"), {B: {"t1": {
+        "title": "do", "description": "how", "priority": "high", "status": "in_progress", "created_at": "c", "updated_at": "u", "completed_at": None}}})
     write(os.path.join(d, ".state", "threat_models.json"), {"target": {"summary": "s", "assets": ["a"]}})
     write(os.path.join(d, ".state", "coverage.json"), {
-        "1": {"surface": "/login", "risk_area": "auth", "outcome": "secure", "evidence": "e1", "agent_id": B},
-        "2": {"surface": "/login", "risk_area": "sqli", "outcome": "vulnerable", "evidence": "e2", "agent_id": C},
-        "3": {"surface": "/search", "risk_area": "xss", "outcome": "something new", "agent_id": B}})
+        "1": {"surface": "/login", "risk_area": "auth", "outcome": "no_issue_found", "evidence": "e1", "agent_id": B, "agent_name": "two", "created_at": "c1"},
+        "2": {"surface": "/login", "risk_area": "sqli", "outcome": "reported", "evidence": "e2", "agent_id": C, "agent_name": "three", "created_at": "c2"},
+        "3": {"surface": "/search", "risk_area": "xss", "outcome": "needs_follow_up", "agent_id": B, "agent_name": "two", "created_at": "c3"},
+        "4": {"surface": "/help", "risk_area": "xss", "outcome": "ruled_out", "agent_id": B, "agent_name": "two", "created_at": "c4"},
+        "5": {"surface": "/about", "risk_area": "xss", "outcome": "no_issue_found", "agent_id": B, "agent_name": "two", "created_at": "c5"}})
+
+    def result(rule, level, surface, by, outcome):
+        return {"ruleId": rule, "ruleIndex": 0, "kind": "fail" if level != "none" else "pass", "level": level, "message": {"text": f"about {rule}"},
+                "locations": [{"logicalLocations": [{"fullyQualifiedName": "logical"}]}],
+                "properties": {"strix": {"coverage_outcome": outcome, "risk_area": "x", "surface": surface, "recorded_by": by, "source": "coverage"}}}
+
     write(os.path.join(d, "findings.sarif"), {"version": "2.1.0", "runs": [{"results": [
-        {"ruleId": "R1", "level": "error", "message": {"text": "bad"},
-         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app.py"}, "region": {"startLine": 4}}}]},
-        {"ruleId": "R2", "level": "none", "message": {"text": "meh"}}]}]})
+        result("R0", "none", "/about", B, "no_issue_found"), result("R1", "error", "/login", C, "reported"),
+        result("R2", "note", "/search", "two", "reported"), {"ruleId": "R3", "kind": "pass", "message": {"text": "no level"}},
+        {"ruleId": "R4", "level": "warning", "message": {"text": "plain"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app.py"}, "region": {"startLine": 4}}}]}]}]})
     return d
 
 
@@ -83,29 +96,36 @@ def test_shapes(ok, tmp):
     runs = plugins.call("strix", "runs", root)
     ok([r["id"] for r in runs] == ["new_2", "old_1"], "runs newest first")
     ok([r["status"] for r in runs] == ["running", "ended"] and runs[1]["raw"] == "completed", "run status mapping")
+    ok(runs[1]["target"] == "target.example", "run target")
     ok(set(runs[1]) == {"id", "name", "target", "mode", "status", "raw", "started", "ended"}, "run shape, no folder in it")
     run = runs[0]
     get = lambda cap: plugins.call("strix", cap, run)
 
     t = get("tree")
     by = {a["id"]: a for a in t["agents"]}
-    ok([by[i]["status"] for i in (A, B, C)] == ["running", "done", "failed"] and by[C]["raw"] == "crashed", "agent status mapping")
+    ok([by[i]["status"] for i in (A, B, C, E, F)] == ["running", "done", "failed", "stopped", "failed"] and by[C]["raw"] == "crashed", "agent status mapping")
+    ok(by[D]["status"] == "waiting" and by[D]["raw"] == "running", "a running agent with a wait kind is waiting")
     ok(by[B] == {"id": B, "parent": A, "name": "two", "status": "done", "raw": "completed", "task": "look", "skills": ["x"]}, "agent shape")
     ok("parent" not in by[A] and by[A]["pending"] == 2 and by[C]["error"] == "boom", "optional agent fields")
     ok(t["flags"] == [{"key": "operator_paused", "label": "Paused by operator", "level": "warn"}], "flags")
-    ok(get("notes") == [{"id": "n1", "title": "t", "text": "body", "category": "general", "tags": ["a"], "agent": B,
+    ok(get("notes") == [{"id": "n1", "title": "t", "text": "body", "category": "wiki", "tags": ["a"], "agent": B,
                          "created": "c", "updated": "u"}], "notes shape")
     p = get("plan")
-    ok(p["todos"] == [{"id": "t1", "agent": B, "title": "do", "priority": "high", "status": "active", "raw": "in_progress"}], "todo shape")
+    ok(p["todos"] == [{"id": "t1", "agent": B, "title": "do", "priority": "high", "status": "active", "raw": "in_progress",
+                      "updated": "u"}], "todo shape")
     ok(p["extras"] == [{"title": "Threat model: target", "rows": [{"label": "summary", "value": "s"},
                                                                    {"label": "assets", "value": '["a"]'}]}], "plan extras")
     f = get("findings")
-    ok([x["level"] for x in f] == ["error", "note"] and f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "bad",
-                                                                 "location": "app.py:4"}, "findings shape")
+    ok([x["rule"] for x in f] == ["R1", "R2", "R4"], "a result without a real level is not a finding")
+    ok(f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "about R1", "location": "/login", "agent": C}, "findings shape")
+    ok(len(f) > 1 and f[1].get("agent") == B, "a finding recorded under an agent's name gets its id")
+    ok(f[-1]["location"] == "app.py:4" and "agent" not in f[-1], "a finding without Strix properties")
     s = get("surface")
-    ok([(x["label"], x["state"]) for x in s["points"]] == [("/login", "vulnerable"), ("/search", "untested")], "one point a surface")
+    ok([(x["label"], x["state"]) for x in s["points"]] == [
+        ("/login", "vulnerable"), ("/search", "untested"), ("/help", "clean"), ("/about", "clean")], "one point a surface, outcomes mapped")
+    ok(s["points"][1]["raw"] == "needs_follow_up", "the outcome word is kept")
     ok(s["points"][0]["evidence"] == "e2" and "depth" not in s["points"][0], "point shape")
-    ok(len(s["links"]) == 3 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True}, "a link a row")
+    ok(len(s["links"]) == 5 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True, "time": "c1"}, "a link a row")
     ok(get("usage") == {"requests": 3, "input_tokens": 100, "output_tokens": 20, "cached_tokens": 40}, "usage shape")
 
     def conv(text, caller="strix", when="2026-01-02T03:05:00Z"):

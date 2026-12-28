@@ -9,22 +9,12 @@ MAX_BYTES = 20 * 1024 * 1024
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as _f:
     CALLERS = frozenset(json.load(_f)["callers"])
 
-RUN_STATUS = {"running": "running", "failed": "failed", "interrupted": "interrupted", "completed": "ended", "ended": "ended"}
-AGENT_STATUS = {word: ours for ours, words in (
-    ("running", ("running", "active", "in_progress")),
-    ("waiting", ("waiting", "pending", "idle", "paused", "queued")),
-    ("done", ("completed", "done", "finished", "success")),
-    ("failed", ("failed", "crashed", "error", "llm_failed")),
-    ("stopped", ("stopped", "cancelled", "canceled", "aborted", "terminated", "killed")),
-) for word in words}
-TODO_STATE = {"pending": "todo", "todo": "todo", "in_progress": "active", "active": "active", "done": "done", "completed": "done"}
-# worst first: a surface tried several times shows the worst outcome
-OUTCOMES = (
-    ("vulnerable", ("vulnerable", "confirmed", "reported", "finding")),
-    ("blocked", ("blocked", "filtered")),
-    ("clean", ("clean", "secure", "safe", "not_vulnerable", "no_issue", "no_finding", "ruled_out", "tested")),
-    ("untested", ()),
-)
+# Strix's own words; an unknown one gives the fallback at its use and stays in `raw`
+RUN_STATUS = {"running": "running", "completed": "ended", "interrupted": "interrupted", "failed": "failed"}
+AGENT_STATUS = {"running": "running", "completed": "done", "stopped": "stopped", "failed": "failed", "crashed": "failed"}
+TODO_STATE = {"pending": "todo", "in_progress": "active", "done": "done"}
+OUTCOMES = {"reported": "vulnerable", "no_issue_found": "clean", "ruled_out": "clean", "needs_follow_up": "untested"}
+WORST_FIRST = ("vulnerable", "clean", "untested")      # a surface tried several times shows the first of these
 FLAGS = (("budget_stopped", "Budget used up", "stop"), ("reserve_stopped", "Reserve reached", "stop"),
          ("budget_paused", "Paused on budget", "warn"), ("operator_paused", "Paused by operator", "warn"))
 
@@ -151,8 +141,8 @@ def match(run, conversation):
 
 def tree(run):
     data = _state(run, "agents.json")
-    statuses, names, parents, meta, pending, errors = (
-        _dict(data.get(k)) for k in ("statuses", "names", "parent_of", "metadata", "pending_counts", "errors"))
+    statuses, names, parents, meta, pending, errors, waits = (
+        _dict(data.get(k)) for k in ("statuses", "names", "parent_of", "metadata", "pending_counts", "errors", "wait_kinds"))
     agents = []
     for aid in {**statuses, **names, **parents}:
         m, raw, skills = _dict(meta.get(aid)), _str(statuses.get(aid)), None
@@ -160,8 +150,11 @@ def tree(run):
             skills = [s for s in map(_str, m["skills"]) if s]
         elif isinstance(m.get("skills"), str):
             skills = [s.strip() for s in m["skills"].split(",") if s.strip()]
+        status = AGENT_STATUS.get(_key(raw), "waiting")
+        if status == "running" and waits.get(aid):          # Strix has no word for waiting
+            status = "waiting"
         agents.append(_keep(id=aid, parent=_str(parents.get(aid)), name=_str(names.get(aid)),
-                            status=AGENT_STATUS.get(_key(raw), "waiting"), raw=raw, task=_str(m.get("task")),
+                            status=status, raw=raw, task=_str(m.get("task")),
                             skills=skills, pending=pending.get(aid), error=_str(errors.get(aid))))
     return {"agents": agents, "flags": [{"key": k, "label": label, "level": level} for k, label, level in FLAGS if data.get(k)]}
 
@@ -195,7 +188,6 @@ def plan(run):
 
 
 def surface(run):
-    order = [state for state, _ in OUTCOMES]
     points, links = {}, []
     for row in _state(run, "coverage.json").values():
         row = _dict(row)
@@ -203,9 +195,9 @@ def surface(run):
         if not label:
             continue
         raw = _str(row.get("outcome"))
-        state = next((s for s, words in OUTCOMES if _key(raw) in words), "untested")
+        state = OUTCOMES.get(_key(raw), "untested")
         point = points.get(label)
-        if point is None or order.index(state) < order.index(point["state"]):
+        if point is None or WORST_FIRST.index(state) < WORST_FIRST.index(point["state"]):
             points[label] = _keep(id=label, label=label, kind=_str(row.get("risk_area")), state=state, raw=raw,
                                   evidence=_str(row.get("evidence")))
         if _str(row.get("agent_id")):
@@ -226,17 +218,23 @@ def _location(result):
 
 
 def findings(run):
-    out = []
+    """SARIF results with a real level; Strix also exports its clean coverage rows, as level `none`."""
+    out, ids = [], {}
+    for a in tree(run)["agents"]:
+        ids.setdefault(a.get("name"), []).append(a["id"])
     for sarif_run in _list(_dict(_load(getattr(run, "folder", None), "findings.sarif")).get("runs")):
         for r in _list(_dict(sarif_run).get("results")):
             if not isinstance(r, dict):
                 continue
-            props, rule = _dict(r.get("properties")), _str(r.get("ruleId"))
-            level = _key(r.get("level")) or "warning"           # SARIF's default
+            level = _key(r.get("level")) or ("warning" if r.get("kind") in (None, "fail") else "none")     # SARIF's defaults
+            if level not in ("error", "warning", "note"):
+                continue
+            props, rule = _dict(_dict(r.get("properties")).get("strix")), _str(r.get("ruleId"))
+            by = _str(props.get("recorded_by"))
+            named = ids.get(by, ()) if by else ()               # an agent's name, when only one has it, becomes its id
             out.append(_keep(id=_str(r.get("guid")) or f"{rule or 'finding'}:{len(out)}", rule=rule,
-                             level=level if level in ("error", "warning") else "note",
-                             title=_str(_dict(r.get("message")).get("text")), location=_location(r),
-                             agent=_str(props.get("agent_id")), time=_str(props.get("timestamp") or props.get("created_at"))))
+                             level=level, title=_str(_dict(r.get("message")).get("text")),
+                             location=_str(props.get("surface")) or _location(r), agent=named[0] if len(named) == 1 else by))
     return out
 
 
