@@ -571,7 +571,7 @@ class Reply:
 
     def _messages(self, d):
         kind, index = d.get("type"), _text(d.get("index"))
-        if kind == "error" or d.get("error"):
+        if kind == "error" or d.get("error") or isinstance(d.get("message"), str):      # some servers send their own error object
             self.done = True
             return self._error(d.get("error") or d)
         if kind in ("message_start", "message"):
@@ -610,7 +610,7 @@ class Reply:
         kind, index = d.get("type"), _text(d.get("output_index"))
         if whole:
             self._response(d)
-        elif kind == "error":
+        elif kind == "error" or d.get("error") or isinstance(d.get("message"), str):
             self.done = True
             self._error(d.get("error") or d)
         elif kind in ("response.created", "response.in_progress"):

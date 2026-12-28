@@ -600,6 +600,12 @@ def t_styles():
         got.append(rec["attributes"])
     check("responses: a later developer item does not start a new conversation", got[0]["gen_ai.conversation.id"] == got[1]["gen_ai.conversation.id"] and got[1]["lab.messages.base"] == 1, got)
 
+    for style in ("messages", "responses"):
+        for d in ({"error": {"code": 500, "message": "out of memory"}}, {"code": 500, "message": "out of memory", "type": "server_error"}):
+            r = prompttap.Reply("text/event-stream", False, style)
+            r.feed(b"event: error\ndata: " + json.dumps(d).encode() + b"\n\n")
+            check(f"{style}: an error event without the type `error` is an error", r.done and r.result().get("error") == "out of memory", r.result())
+
 
 def t_convert_messages():
     body = {"params": {}, "model": "invented", "messages": [{"role": "user", "content": "go"}], "system": None}
