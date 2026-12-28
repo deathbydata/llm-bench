@@ -501,6 +501,28 @@ def main(write_optional=False):
         fh.write(json.dumps(tap_late) + "\n")
     ok(until("/late answer for six/.test(document.querySelector('#main').textContent)", 8), "tap: the end line of the running call appears")
     ok(ev("document.querySelector('.tp-turn details').open && " + turns + ".length === 6 && !/running/.test(" + turns + "[5].textContent)"), "tap: it replaces its start line in place, the opened expander stays open")
+    # a bare start line (no messages, system text or tools): the call's content comes from its end line
+    def add(rec):
+        with open(tap_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
+    def bare(i):
+        rec = tap_rec(i, "ee", "started")
+        del rec["attributes"]["gen_ai.input.messages"], rec["attributes"]["lab.messages.base"]
+        return rec
+
+    said = [{"type": "text", "content": "bare reply one"}]
+    add(bare(7))
+    ok(until(turns + ".length === 7", 8) and ev(f"(t => /running/.test(t.textContent) && !/bare question|system prompt|tools/.test(t.textContent))({turns}[6])"), "tap: a bare start line shows as running with no input")
+    add(bare(8))
+    add(tap_rec(7, "ee", messages=[tap_text("user", "bare question")], reply=said, lab__system__hash="cccc3333" * 2, gen_ai__system_instructions=said,
+                lab__tools__hash="dddd4444" * 2, gen_ai__tool__definitions=[{"type": "function", "name": "shell"}]))
+    ok(until("/bare reply one/.test(document.querySelector('#main').textContent)", 8) and ev(f"(t => /bare question/.test(t.textContent) && /system prompt  cccc3333/.test(t.textContent) && /tools  dddd4444/.test(t.textContent) && !/running/.test(t.textContent))({turns}[6])"),
+       f"tap: the end line fills the same card with the input, system, tools and reply ({ev(turns + '[6].textContent')})")
+    add(tap_rec(8, "ee", base=1, messages=[{"role": "assistant", "parts": said}, tap_text("user", "bare follow-up")], reply=[{"type": "text", "content": "bare reply two"}],
+                lab__system__hash="cccc3333" * 2, lab__tools__hash="dddd4444" * 2))
+    ok(until("/bare reply two/.test(document.querySelector('#main').textContent)", 8) and ev(f"(t => /bare follow-up/.test(t.textContent) && !/bare question|bare reply one|not loaded|system prompt/.test(t.textContent))({turns}[7])") and ev(turns + ".length") == 8,
+       f"tap: the next call shows only its new messages, one card per call ({ev(turns + '[7].textContent')})")
     folder = os.path.dirname(tap_path)
     with open(os.path.join(folder, "20260104-000000_old.jsonl"), "w", encoding="utf-8") as fh:
         fh.write('{"ev": "tap_start", "t": 1}\n')

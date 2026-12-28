@@ -738,6 +738,21 @@ def t_gone():
         check("gone: a client that leaves inside its request has one line", len(e) == 3 and e[-1]["attributes"].get("error.type") == "client_gone" and sum(r["span_id"] == e[-1]["span_id"] for r in lab.lines()) == 1, e[-1])
 
 
+def t_reasoning():
+    usage = {"prompt_tokens": 3, "completion_tokens": 9}
+    chat = {"choices": [{"message": {"role": "assistant", "content": "x"}, "finish_reason": "stop"}]}
+    for name, path, body, reply, want in (
+            ("chat", "/v1/chat/completions", CHAT, whole(dict(chat, usage=dict(usage, completion_tokens_details={"reasoning_tokens": 4}))), 4),
+            ("responses", "/v1/responses", turns("responses", 1), whole(dict(R_DONE, usage=dict(R_DONE["usage"], output_tokens_details={"reasoning_tokens": 4}))), 4),
+            ("chat without", "/v1/chat/completions", CHAT, whole(dict(chat, usage=usage)), None),
+            ("responses without", "/v1/responses", turns("responses", 1), R_WHOLE, None)):
+        with Lab() as lab:
+            lab.up.canned = reply
+            lab.ask(path, body)
+            a = lab.calls(1)[-1]["attributes"]
+            check(f"reasoning tokens: {name}", a.get("gen_ai.usage.reasoning.output_tokens") == want and ("gen_ai.usage.reasoning.output_tokens" in a) == (want is not None), a)
+
+
 def t_render():
     with Lab() as lab:
         two = CHAT["messages"] + [{"role": "assistant", "content": "Hello \u00e9", "tool_calls": [{"id": "c1", "function": {"name": "scan", "arguments": '{"host": "a"}'}}, {"id": "c2", "function": {"name": "stop", "arguments": "{}"}}]},
@@ -755,6 +770,10 @@ def t_render():
         check("render: a budget notice is marked, nothing else is", [s.strip() for s in lines if "[BUDGET]" in s] == ["[BUDGET] You have 5 turns left."], text)
         check("render: finish reason, tokens and time", "finish tool_calls, tokens 11 in 7 out, 0." in text, text)
         check("render: no control character unless --color", "\x1b" not in text and "\x1b[" in "\n".join(prompttap.render_events(lab.lines(), color=True)))
+        end = lab.lines()[1]
+        start = dict(end, status="started", attributes={k: v for k, v in end["attributes"].items() if k not in ("gen_ai.input.messages", "gen_ai.system_instructions", "gen_ai.tool.definitions")})
+        bare = "\n".join(prompttap.render_events([start, end]))
+        check("render: a bare start line and its end line print the request", bare.count("user: go") == 1 and bare.count("#1 POST") == 1 and "#1 POST" in "\n".join(prompttap.render_events([start])), bare)
         with open(lab.tap.log.path, "ab") as f:
             f.write(b'{"v": 1, "span_id": "9"')
         it, out = prompttap.read_log(lab.tap.log.path, follow=True, wait=0.02), []
@@ -771,7 +790,7 @@ def t_render():
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if __name__ == "__main__":
-    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_styles, t_convert, t_convert_messages, t_refuse, t_gone, t_render):
+    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_styles, t_convert, t_convert_messages, t_refuse, t_gone, t_reasoning, t_render):
         try:
             fn()
         except Exception as e:
