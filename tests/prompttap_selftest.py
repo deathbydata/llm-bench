@@ -114,7 +114,14 @@ class Up(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         srv.got.append((self.command, self.path, dict(self.headers.items()), body))
         path = self.path.split("?")[0]
-        if path.endswith("/stream") or path.endswith("/hold"):
+        if srv.canned:                      # (content type, body) set by the test
+            ctype, out = srv.canned
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+        elif path.endswith("/stream") or path.endswith("/hold"):
             self.stream(("Set-Cookie", "s=" + COOKIE))
             self.piece(STREAM[0])
             if path.endswith("/hold"):
@@ -167,7 +174,7 @@ class Lab:
     def __init__(self, base="", **kw):
         self.dir = tempfile.mkdtemp(prefix="prompttap-")
         self.up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up)
-        self.up.got, self.up.go, self.up.hung_up = [], threading.Event(), []
+        self.up.got, self.up.go, self.up.hung_up, self.up.canned = [], threading.Event(), [], None
         self.tap = prompttap.Tap(f"http://127.0.0.1:{self.up.server_address[1]}{base}", 0, folder=self.dir, name="lab", **kw)
         for s in (self.up, self.tap):
             threading.Thread(target=s.serve_forever, args=(0.05,), daemon=True, name="serve").start()
@@ -265,7 +272,7 @@ def t_pass():
         for p, op in (("/v1/completions", "text_completion"), ("/v1/embeddings", "embeddings"), ("/v1/messages", "messages")):
             lab.ask(p, dict(CHAT, prompt="PRIVATE"))
             r = lab.calls(1)[-1] if op != "messages" else lab.calls(7)[-1]
-            check(f"log: {p} with a `messages` body is told apart by API", r["attributes"]["gen_ai.operation.name"] == ("chat" if op != "messages" else op) and ("gen_ai.input.messages" in r["attributes"]) == (op != "messages"), r)
+            check(f"log: {p} with a `messages` body is a chat record, the other style marked", r["attributes"]["gen_ai.operation.name"] == "chat" and r["attributes"].get("lab.api.style") == ("messages" if op == "messages" else None), r)
         lab.ask("/v1/completions", {"model": "invented", "prompt": "PRIVATE"})
         r = lab.calls(8)[-1]
         check("log: a text completion has its name and model, not its text", r["attributes"]["gen_ai.operation.name"] == "text_completion" and r["attributes"]["gen_ai.request.model"] == "invented" and b"PRIVATE" not in lab.raw(), r)
@@ -457,6 +464,164 @@ def t_end():
     check("end: a reply shorter than its length has an exception class as error type", a["error.type"] == "IncompleteRead", a)
 
 
+def events(*evs):
+    return ("text/event-stream", b"".join(b"event: %s\ndata: %s\n\n" % (e["type"].encode(), json.dumps(e).encode()) for e in evs))
+
+
+def whole(obj):
+    return ("application/json", json.dumps(obj).encode())
+
+
+DATA = "aW52ZW50ZWQtaW1hZ2U=" * 3
+M_USAGE = {"input_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 1}
+M_BLOCKS = [{"type": "thinking", "thinking": "hm", "signature": "SIG"}, {"type": "text", "text": "Hello"}, {"type": "tool_use", "id": "t1", "name": "scan", "input": {"host": "a"}}]
+M_WHOLE = whole({"type": "message", "id": "msg_1", "model": "real", "content": M_BLOCKS, "stop_reason": "tool_use", "usage": dict(M_USAGE, output_tokens=7)})
+M_STREAM = events({"type": "message_start", "message": {"type": "message", "id": "msg_1", "model": "real", "content": [], "usage": M_USAGE}},
+                  {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+                  {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}},
+                  {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "SIG"}},
+                  {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+                  {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello"}},
+                  {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "scan", "input": {}}},
+                  {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"ho'}},
+                  {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": 'st": "a"}'}},
+                  {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}},
+                  {"type": "message_stop"})
+R_OUTPUT = [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "hm"}]}, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello"}]},
+            {"type": "function_call", "id": "fc_item", "call_id": "t1", "name": "scan", "arguments": '{"host": "a"}'}]
+R_DONE = {"id": "resp_1", "model": "real", "status": "completed", "output": R_OUTPUT, "usage": {"input_tokens": 125, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 100}}}
+R_WHOLE = whole(R_DONE)
+R_DELTAS = ({"type": "response.created", "response": {"id": "resp_1", "model": "real"}},
+            {"type": "response.reasoning_summary_text.delta", "delta": "hm"},
+            {"type": "response.output_text.delta", "delta": "Hel"},
+            {"type": "response.output_item.added", "output_index": 2, "item": {"type": "function_call", "id": "fc_item", "call_id": "t1", "name": "scan", "arguments": ""}},
+            {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": '{"host": "a"}'})
+R_STREAM = events(*R_DELTAS, {"type": "response.completed", "response": R_DONE})
+
+
+def turns(style, n):
+    """The request of turn `n` (1 to 3): a tool round trip, then another question.  The cache mark moves with the last message."""
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA}}
+    mark = {"cache_control": {"type": "ephemeral"}}
+    if style == "messages":
+        msgs = [{"role": "user", "content": [{"type": "text", "text": "look " + KEY}, img]},
+                {"role": "assistant", "content": M_BLOCKS}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "port 80"}]}]},
+                {"role": "assistant", "content": "ok"}, {"role": "user", "content": "more"}][:2 * n - 1]
+        last = msgs[-1]["content"]
+        msgs[-1] = dict(msgs[-1], content=[dict(b, **mark) for b in last] if isinstance(last, list) else [dict({"type": "text", "text": last}, **mark)])
+        return {"model": "invented", "max_tokens": 50, "top_k": 5, "stop_sequences": ["END"], "system": [dict({"type": "text", "text": "SYSTEM PROMPT"}, **(mark if n == 1 else {}))],
+                "messages": msgs, "tools": [dict({"name": "scan", "input_schema": {"type": "object"}}, **mark)]}
+    items = [{"role": "user", "content": [{"type": "input_text", "text": "look " + KEY}, {"type": "input_image", "image_url": "data:image/png;base64," + DATA}]},
+             {"type": "reasoning", "summary": [{"type": "summary_text", "text": "hm"}], "encrypted_content": "SECRETBLOB"},
+             {"type": "function_call", "id": "fc_item", "call_id": "t1", "name": "scan", "arguments": '{"host": "a"}'},
+             {"type": "function_call_output", "call_id": "t1", "output": "port 80"},
+             {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}, {"role": "user", "content": "more"}]
+    return {"model": "invented", "max_output_tokens": 50, "instructions": "SYSTEM PROMPT", "input": items[:(1, 4, 6)[n - 1]], "tools": [{"type": "function", "name": "scan", "parameters": {"type": "object"}}]}
+
+
+def t_styles():
+    for style, stream, reply in (("messages", False, M_WHOLE), ("messages", True, M_STREAM), ("responses", False, R_WHOLE), ("responses", True, R_STREAM)):
+        name, path = f"{style} {'stream' if stream else 'whole'}", "/v1/" + style + "?beta=true"
+        with Lab() as lab:
+            lab.up.canned = reply
+            out = []
+            for n in (1, 2, 3):
+                out.append(lab.ask(path, dict(turns(style, n), stream=stream))[3])
+                lab.calls(n)
+            rs = [r["attributes"] for r in lab.calls(3)]
+            a, r = rs[0], lab.calls(3)[0]
+            check(f"{name}: the bytes to the client are unchanged", out == [reply[1]] * 3, out[0])
+            check(f"{name}: a chat record with its style and limits", (a["gen_ai.operation.name"], a.get("lab.api.style"), a.get("gen_ai.request.max_tokens"), r["status"]) == ("chat", style, 50, "ok")
+                  and (style != "messages" or a["lab.params"] == {"top_k": 5, "stop": ["END"]}), a)
+            check(f"{name}: the reply by parts", said(r) == ("Hello", "hm", [{"id": "t1", "name": "scan", "arguments": {"host": "a"}}]), said(r))
+            reason = "tool_use" if style == "messages" else "tool_calls"
+            check(f"{name}: finish reason, names and usage with cache reads", (a.get("gen_ai.response.finish_reasons"), a["gen_ai.output.messages"][0]["finish_reason"], a.get("gen_ai.response.model"),
+                  a.get("gen_ai.usage.input_tokens"), a.get("gen_ai.usage.output_tokens"), a.get("gen_ai.usage.cache_read.input_tokens")) == ([reason], "tool_call", "real", 125, 7, 100), a)
+            got = [(x["lab.messages.total"], x["lab.messages.base"], x["lab.messages.rewritten"]) for x in rs]
+            want = [(1, 0, False), (3, 1, False), (5, 3, False)] if style == "messages" else [(1, 0, False), (4, 1, False), (6, 4, False)]
+            check(f"{name}: only new messages over three turns, a moved cache mark is no rewrite", got == want and len({x["gen_ai.conversation.id"] for x in rs}) == 1
+                  and ["gen_ai.system_instructions" in x for x in rs] == ["gen_ai.tool.definitions" in x for x in rs] == [True, False, False], got)
+            msgs = rebuild(lab.lines())[-1]
+            kinds = [(m["role"], [p["type"] for p in m["parts"]]) for m in msgs[:3 if style == "messages" else 4]]
+            want = ([("user", ["text", "blob"]), ("assistant", ["reasoning", "text", "tool_call"]), ("user", ["tool_call_response"])] if style == "messages"
+                    else [("user", ["text", "blob"]), ("assistant", ["reasoning"]), ("assistant", ["tool_call"]), ("tool", ["tool_call_response"])])
+            parts = [p for m in msgs for p in m["parts"]]
+            check(f"{name}: request parts by type and a tool round trip", kinds == want and [(p["id"], p.get("response")) for p in parts if p["type"].startswith("tool_call")] == [("t1", None), ("t1", "port 80")], msgs)
+            check(f"{name}: system and tools", a["gen_ai.system_instructions"] == [{"type": "text", "content": "SYSTEM PROMPT"}] and a["gen_ai.tool.definitions"] == [{"type": "function", "name": "scan", "parameters": {"type": "object"}}], a)
+            raw = lab.raw()
+            check(f"{name}: no inline data, mark or signature in the log, the key masked", not [x for x in (DATA, KEY, "cache_control", "SIG", "SECRETBLOB") if x.encode() in raw] and b"sk-[redacted]" in raw, raw[:300])
+
+    with Lab() as lab:
+        lab.up.canned = R_WHOLE
+        lab.ask("/v1/responses", turns("responses", 2))
+        lab.calls(1)
+        lab.ask("/v1/responses", dict(turns("responses", 2), previous_response_id="resp_1"))
+        a = lab.calls(2)[-1]["attributes"]
+        check("responses: with previous_response_id only what was sent, base 0", (a["lab.messages.base"], a["lab.messages.rewritten"], len(a["gen_ai.input.messages"]), a.get("lab.previous_response_id")) == (0, False, 4, "resp_1"), a)
+        for i, p in enumerate(("/v1/messages/count_tokens", "/v1/responses/resp_1", "/v1/responses/resp_1/cancel", "/v1/messages/batches"), 3):
+            lab.ask(p, dict(turns("messages", 1), input="PRIVATE"))
+            a = lab.calls(i)[-1]["attributes"]
+            check(f"styles: {p} stays a plain record", a["gen_ai.operation.name"] != "chat" and "lab.api.style" not in a and "gen_ai.input.messages" not in a, a)
+
+    # endings: (style, reply, status, finish reason, text)
+    stop = events({"type": "message_start", "message": {"id": "m"}}, {"type": "error", "error": {"type": "overloaded_error", "message": "overloaded"}})
+    cut = events(*R_DELTAS)
+    failed = events(*R_DELTAS, {"type": "response.failed", "response": {"status": "failed", "output": [], "error": {"message": "boom"}}})
+    short = events({"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": R_OUTPUT[1:2]}})
+    bad = (M_STREAM[0], b"data: {not json\n\n" + M_STREAM[1])
+    for name, style, reply, status, reason, text in (("an error event", "messages", stop, "error", None, ""), ("a stream without its last event is broken off and keeps its deltas", "responses", cut, "error", None, "Hel"),
+                                                     ("a failed response", "responses", failed, "error", None, "Hel"), ("an incomplete response", "responses", short, "ok", ["max_output_tokens"], "Hello"),
+                                                     ("a malformed event", "messages", bad, "ok", ["tool_use"], "Hello")):
+        with Lab() as lab:
+            lab.up.canned = reply
+            out = lab.ask("/v1/" + style, turns(style, 1))[3]
+            r = lab.calls(1)[-1]
+            check(f"styles: {name}", out == reply[1] and (r["status"], r["attributes"].get("gen_ai.response.finish_reasons"), said(r)[0]) == (status, reason, text), r)
+    for style, reply in (("messages", M_STREAM), ("responses", R_STREAM)):
+        r = prompttap.Reply(reply[0], False, style)
+        r.feed(reply[1])
+        check(f"{style}: the terminal event ends the reply without [DONE]", r.done, r.result())
+
+    # inline data in shapes other clients and servers use
+    odd = {"image_url": {"url": "data:image/png;base64," + DATA}}
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA}}
+    for name, path, body in (("an image_url object", "/v1/responses", {"input": [{"role": "user", "content": [dict(odd, type="input_image")]}]}),
+                             ("a tool output that is one block", "/v1/responses", {"input": [{"type": "function_call_output", "call_id": "t", "output": dict(odd, type="input_image")}]}),
+                             ("a tool result that is one block", "/v1/messages", {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": img}]}]})):
+        rec, _ = prompttap.Calls("tap", "", 0).begin(0, "POST", path, 1, body, prompttap.Scrub())
+        text = json.dumps(rec)
+        check(f"styles: {name} is noted without its data", DATA not in text and '"blob"' in text and '"image/png"' in text, text)
+
+    calls, got = prompttap.Calls("tap", "", 0), []
+    for n in (1, 3):            # a developer item in the middle, as Codex sends them
+        items = [{"role": "user", "content": "go"}, {"role": "developer", "content": "new rule"}, {"role": "user", "content": "more"}][:n]
+        rec, commit = calls.begin(0, "POST", "/v1/responses", 1, {"input": items}, prompttap.Scrub())
+        commit()
+        got.append(rec["attributes"])
+    check("responses: a later developer item does not start a new conversation", got[0]["gen_ai.conversation.id"] == got[1]["gen_ai.conversation.id"] and got[1]["lab.messages.base"] == 1, got)
+
+    for style in ("messages", "responses"):
+        for d in ({"error": {"code": 500, "message": "out of memory"}}, {"code": 500, "message": "out of memory", "type": "server_error"}):
+            r = prompttap.Reply("text/event-stream", False, style)
+            r.feed(b"event: error\ndata: " + json.dumps(d).encode() + b"\n\n")
+            check(f"{style}: an error event without the type `error` is an error", r.done and r.result().get("error") == "out of memory", r.result())
+
+    for style, reply in (("messages", M_STREAM), ("responses", R_STREAM)):
+        for name, data, want in (("cut", reply[1][:reply[1].rindex(b"event: ")], ("error", True, "IncompleteRead")), ("without its last blank line", reply[1].rstrip(), ("ok", None, None))):
+            with Lab() as lab:
+                lab.up.canned = (reply[0], data)
+                lab.ask("/v1/" + style, turns(style, 1))
+                r = lab.calls(1)[-1]
+                check(f"{style}: a stream {name}", (r["status"], r["attributes"].get("lab.partial"), r["attributes"].get("error.type")) == want, r)
+
+
+def t_convert_messages():
+    body = {"params": {}, "model": "invented", "messages": [{"role": "user", "content": "go"}], "system": None}
+    rec, _ = prompttap.Calls("tap", "", 0).begin(0, "POST", "/v1/messages", 1, tapconvert.body_of(body, {}), prompttap.Scrub(), "s1")
+    a = rec["attributes"]
+    check("convert: an old /v1/messages call becomes a chat", (a["gen_ai.operation.name"], a.get("lab.api.style"), a["gen_ai.input.messages"]) == ("chat", "messages", [{"role": "user", "parts": [{"type": "text", "content": "go"}]}]), a)
+
+
 def t_convert():
     tmp = tempfile.mkdtemp(prefix="prompttap-")
     try:
@@ -606,7 +771,7 @@ def t_render():
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if __name__ == "__main__":
-    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_convert, t_refuse, t_gone, t_render):
+    for fn in (t_stream, t_pass, t_dead, t_secret, t_log, t_delta, t_end, t_styles, t_convert, t_convert_messages, t_refuse, t_gone, t_render):
         try:
             fn()
         except Exception as e:

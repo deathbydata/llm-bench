@@ -23,8 +23,10 @@ says otherwise.
   the call begins: the same `v`, `trace_id`, `span_id`, `start_time` and attributes known so far
   (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
   everything and replaces it: a reader keeps the last line per `span_id`. A call still `started`
-  when its writer stopped never gets an end line: show it as unfinished once its log has had no new line for more than 30 minutes. `prompttap` writes
-  start lines; the gateway does not, so its calls show only when they end.
+  when its writer stopped never gets an end line: show it as unfinished once its log has had no new line for more than 30 minutes. Both writers
+  write one line at the start and one at the end (the gateway since 2026-12-28). A start line may
+  be bare: the gateway's holds no input messages, system instructions or tool definitions, which
+  arrive only on its end line. A reader must take a call's whole content from its last line.
 - `prompttap` files are per session and never deleted by the writer; the 14-day rule below is
   the gateway's.
 - Split on `\n` only (text may hold U+2028). The last line may be half-written: wait for its
@@ -44,8 +46,10 @@ says otherwise.
 ## Attributes
 | Field | Type | Meaning |
 |---|---|---|
-| `gen_ai.operation.name` | string | `chat` for a chat call. `prompttap` also records other requests it forwards (other paths, bodies that are not JSON chat, `/v1/messages`, `/v1/responses`) with another name taken from the path, sizes, status and times, and no messages: list them plainly |
-| `gen_ai.provider.name` | string | API style of the upstream: `openai` for any OpenAI-compatible server |
+| `gen_ai.operation.name` | string | `chat` for a chat call, also `POST /v1/messages` and `POST /v1/responses` in `prompttap` (see Other API styles). `prompttap` also records other requests it forwards (other paths, `count_tokens`, `/v1/responses/{id}`, bodies that are not JSON chat) with another name taken from the path, sizes, status and times, and no messages: list them plainly |
+| `gen_ai.provider.name` | string | API style of the upstream: `openai` for any OpenAI-compatible server; `prompttap` writes it for the other styles too (`lab.api.style` tells them apart) |
+| `lab.api.style` | string | `messages` or `responses`; absent on chat completions |
+| `lab.previous_response_id` | string | Responses only, when the client sent one |
 | `gen_ai.request.model` | string | Model name sent upstream |
 | `gen_ai.response.model` | string | `gateway`: usually the route name, because the gateway overwrites it. `prompttap`: what the server returned |
 | `gen_ai.response.id`, `gen_ai.response.finish_reasons` | string, string[] | As returned, e.g. `["tool_calls"]` |
@@ -95,11 +99,33 @@ agents were active. In the last three `lab.call_index` starts at 1 again. If you
 - Two agents with the same first system and user message share one id, also across routes and
   repeated runs. Their calls interleave and show as `rewritten`.
 
+## Other API styles
+`prompttap` records `POST /v1/messages` (Anthropic Messages) and `POST /v1/responses` (OpenAI Responses), exactly
+these paths with or without a query, in the same format. The mapping is made before hashing and counting.
+- Messages: `system` is the system text; one request message is one record message. `text` -> `text`, `thinking` ->
+  `reasoning` (`redacted_thinking` and signatures dropped), `tool_use` -> `tool_call`, `tool_result` ->
+  `tool_call_response` (its text, or parts when it holds more), `image` and `document` -> `blob` without data, or `uri`.
+  `tools[].input_schema` -> `parameters`. `cache_control` is left out.
+- Responses: `instructions` is the system text (with `system` and `developer` items); a string `input` is one user
+  message, a list gives one record message per item: `message` by role, `function_call` -> assistant `tool_call`
+  (its `call_id`), `function_call_output` -> `tool` `tool_call_response`, `reasoning` -> assistant `reasoning`
+  (summary text; `encrypted_content` dropped), anything else `_OTHER`.
+- With `previous_response_id` only what was sent is recorded: `lab.messages.base` 0 and `lab.previous_response_id`.
+  No history is rebuilt, so the rebuild rule below gives only that call's messages.
+- Limits: `max_output_tokens` -> `gen_ai.request.max_tokens`, `stop_sequences` -> `lab.params.stop`.
+- Finish reason: Messages gives its `stop_reason` (`tool_use` reads `tool_call` in the output message). Responses has
+  none: `tool_calls` or `stop` when completed, else the `incomplete_details.reason`.
+- A stream that ends without its last event (`message_stop`, `response.completed`, `.incomplete`, `.failed`, or an error)
+  broke off: `status` `error`, `error.type` `IncompleteRead`, `lab.partial`.
+- Usage: Messages `input_tokens` leaves out cache reads and writes, so the record's input is `input_tokens +
+  cache_read_input_tokens + cache_creation_input_tokens`, and the cache read is `cache_read`. Responses
+  `input_tokens` already includes `input_tokens_details.cached_tokens`.
+
 ## Not recorded
 There is no session line: a `prompttap` log with no calls yet is an empty file, and the tap's bind address and upstream path are not in the log. 
-Headers, API keys, upstream addresses and inline media data, by either writer. Other call types
-(embeddings, `/v1/messages`, `/v1/responses`): the gateway writes no record for them; `prompttap`
-writes a record without their text (see `gen_ai.operation.name`). A call the client abandons mid-stream may leave no line, and
+Headers, API keys, upstream addresses and inline media data, by either writer. Embeddings: the gateway
+writes no record for them; `prompttap` writes a record without their text (see `gen_ai.operation.name`).
+`/v1/messages` and `/v1/responses`: the gateway writes no record for them. A call the client abandons mid-stream may leave no line, and
 calls are dropped if the disk fails. Text that looks like an `sk-` key is masked, but prompts and
 replies are otherwise complete: treat the files as sensitive.
 
