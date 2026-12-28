@@ -344,7 +344,8 @@ def test_server(ok, tmp):
                 c.putheader("Content-Length", str(len(body)))
             c.endheaders(body)
             r = c.getresponse()
-            return r.status, dict(r.getheaders()), r.read()
+            endless = r.status == 200 and path == "/api/events" and method == "GET"     # let in where it should not be: do not wait for its end
+            return r.status, dict(r.getheaders()), b"" if endless else r.read()
         finally:
             c.close()
 
