@@ -178,13 +178,19 @@ def _session(body, msgs):
     return _hash(_text(system) + "\0" + _text(next((m.get("content") for m in msgs if m.get("role") == "user"), None)))[:8]
 
 
+MEDIA_KEYS = {"data", "image_url", "file_data", "source"}       # a dict holding one is never written out as text
+
+
 def _media(kind, mime, data, url):
     """An image or document: its address, or a note of the inline data."""
     url = _text(_dict(url).get("url") if isinstance(url, dict) else url).strip()
-    if url and not url.lower().startswith("data:"):
+    if url[:5].lower() == "data:":
+        head = re.match("[^;,]{0,100}(?=[;,])", url[5:])       # without a `;` or `,` all of it can be the data
+        mime, data = head[0] if head else "", url
+    elif re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", url[:40]):
         return {"type": "uri", "modality": kind, "uri": url}
-    if url:
-        mime, data = re.split("[;,]", url[5:205])[0], url
+    elif url:       # base64 without its data: prefix
+        data = url
     return {"type": "blob", "modality": kind, "mime_type": mime, "lab.omitted_chars": len(data)}
 
 
@@ -214,11 +220,11 @@ def _block(b):
 
 
 def _blocks(content):
-    if isinstance(content, dict) and content.get("type"):       # one block without its list
+    if isinstance(content, dict) and (content.get("type") or not MEDIA_KEYS.isdisjoint(content)):       # one block without its list
         content = [content]
     if not isinstance(content, list):
         return [{"type": "text", "content": _text(content)}] if _text(content) else []
-    return [p for p in map(_block, content) if p]
+    return [p for b in content for p in (_blocks(b) if isinstance(b, list) else [_block(b)]) if p]
 
 
 def _response(content):

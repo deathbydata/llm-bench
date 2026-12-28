@@ -4,7 +4,6 @@ Tail follows the day files of one folder and yields complete lines; Store turns 
 Everything stays in memory: nothing is written to disk, and no text from the stream is printed."""
 import bisect
 import collections
-import datetime
 import itertools
 import json
 import math
@@ -44,6 +43,7 @@ class Tail:
         self.first = None           # the oldest file followed; None until the first load
         self.unplaced = {}          # files of the first load not opened yet: name -> is it the newest
         self.ok = False             # the folder could be listed at the last poll
+        self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
     def poll(self):
         """Yields every complete line added since the last poll, oldest file first."""
@@ -102,6 +102,7 @@ class Tail:
             if f.id is not None and (fid != f.id or st.st_size < f.offset or self._anchor(h, f.offset) != f.anchor):
                 f.offset, f.anchor, f.skipping = 0, b"", False      # replaced or truncated: start this file again
             f.id = fid
+            self.at = (os.path.basename(path), st.st_mtime)
             h.seek(f.offset)
             while True:
                 line = h.readline(MAX_LINE)
@@ -183,6 +184,11 @@ def cut_message(m):
     return out
 
 
+def _weight(messages):
+    """About the bytes these messages take in memory: their text, and 1 KB each for the objects around it."""
+    return sum(1024 + _size(m) for m in messages or ())
+
+
 def _text(v, n=300):
     return v[:n] if isinstance(v, str) and v else None
 
@@ -191,18 +197,10 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1 << 53 else None
 
 
-def _epoch(v):
-    try:
-        t = datetime.datetime.fromisoformat(v)
-        return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
-
-
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
-    __slots__ = ("info", "input", "output", "base", "order", "open", "began", "seq")
+    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq", "size")
 
 
 class _Conversation:
@@ -211,6 +209,7 @@ class _Conversation:
         self.calls = []             # by the order of each call's first line
         self.dropped = 0
         self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
+        self.prefix_size = 0
         self.seq = 0
 
 
@@ -226,14 +225,16 @@ def _fold(missing, messages, call):
 class Store:
     """The calls and conversations of the stream.  Thread-safe."""
 
-    def __init__(self, max_conversations=400, max_calls=300, clock=time.time):
+    def __init__(self, max_conversations=400, max_calls=300, clock=time.time, max_bytes=256 << 20):
         self.max_conversations, self.max_calls, self.clock = max(1, max_conversations), max(1, max_calls), clock
+        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes and the defs held, about
         self.changed = threading.Condition(threading.RLock())
         self.conversations = collections.OrderedDict()      # least recently changed first
         self.calls = {}             # span_id -> _Call
         self.open = {}              # the calls that still run
         self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
         self.gc_at = 2 * self.max_conversations
+        self.heard = {}             # log -> when it got its last line
         self.evicted = collections.OrderedDict()            # span ids of dropped calls: a late line must not bring one back
         self.order = 0
         self.bad = 0
@@ -256,8 +257,10 @@ class Store:
         call.seq = self.conversations[cid].seq = self.seq
         self.conversations.move_to_end(cid)
 
-    def feed(self, line):
-        """Takes one line of a log.  True if it changed something; a line that is not a record is counted and skipped."""
+    def feed(self, line, log="", at=None):
+        """Takes one line of the log named `log`, last written at `at` (default: now).  True if it changed something; a line
+        that is not a record is counted and skipped."""
+        self.heard[log] = min(self.clock(), math.inf if at is None else at)
         try:
             e = clean(json.loads(line))
         except (ValueError, RecursionError):
@@ -276,18 +279,17 @@ class Store:
             if span in self.evicted or (old and is_open and not old.open):
                 return False        # dropped, or a start line read again after its end line
             c = _Call()
-            now = self.clock()
             if old:
-                c.order, c.began = old.order, old.began
+                c.order, c.log = old.order, old.log
             else:
                 self.order += 1
-                c.order = self.order
-                c.began = min(now, _epoch(e.get("start_time")) or now)
+                c.order, c.log = self.order, log
             c.open = is_open
             c.seq = 0
             c.base = max(0, int(_num(a.get("lab.messages.base")) or 0))
             c.input, c.output = ([cut_message(m) for m in v] if isinstance(v, list) else None
                                  for v in (a.get("gen_ai.input.messages"), a.get("gen_ai.output.messages")))
+            c.size = 2048 + _weight(c.input) + _weight(c.output)
             reasons = a.get("gen_ai.response.finish_reasons")
             cid = _text(a.get("gen_ai.conversation.id"), 256) or (old.info["conversation"] if old else NO_CONVERSATION)
             c.info = {
@@ -307,8 +309,9 @@ class Store:
             self._link(c, old)
             for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
                 h = c.info[kind + "_hash"]
-                if h and a.get(key):
-                    self.defs[kind].setdefault(h, a[key])
+                if h and a.get(key) and h not in self.defs[kind]:
+                    self.defs[kind][h] = a[key]
+                    self.bytes += _size(a[key])
             self._limit(cid)
         return True
 
@@ -317,6 +320,7 @@ class Store:
         if old:
             was = self.conversations[old.info["conversation"]]
             was.calls.remove(old)
+            self.bytes -= old.size
             if was.id != cid:       # the start line did not name the conversation yet
                 if was.calls or was.dropped:
                     self._event("conversation", was.id)
@@ -329,6 +333,7 @@ class Store:
             conv = self.conversations[cid] = _Conversation(cid)
         bisect.insort(conv.calls, c, key=lambda x: x.order)
         self.calls[span] = c
+        self.bytes += c.size
         self.open.pop(span, None)
         if c.open:
             self.open[span] = c
@@ -336,37 +341,64 @@ class Store:
 
     def _forget(self, call):
         span = call.info["span_id"]
+        self.bytes -= call.size
         self.calls.pop(span, None)
         self.open.pop(span, None)
 
-    def _limit(self, cid):
-        conv = self.conversations[cid]
-        while len(conv.calls) > self.max_calls:
-            call = conv.calls.pop(0)
-            conv.prefix = _fold(*conv.prefix, call)
-            conv.dropped += 1
+    def _set_prefix(self, conv, prefix):
+        conv.prefix, size = prefix, _weight(prefix[1])
+        self.bytes += size - conv.prefix_size
+        conv.prefix_size = size
+
+    def _drop_call(self, conv):
+        call = conv.calls.pop(0)
+        self._set_prefix(conv, _fold(*conv.prefix, call))
+        conv.dropped += 1
+        self._forget(call)
+        self.evicted[call.info["span_id"]] = None
+        if len(self.evicted) > MAX_EVENTS:
+            self.evicted.popitem(last=False)
+        self._event("call_removed", conv.id, call.info["span_id"])
+        conv.seq = self.seq
+
+    def _drop_conversation(self):
+        gone, conv = self.conversations.popitem(last=False)
+        self.bytes -= conv.prefix_size
+        for call in conv.calls:
             self._forget(call)
-            self.evicted[call.info["span_id"]] = None
-            if len(self.evicted) > MAX_EVENTS:
-                self.evicted.popitem(last=False)
-            self._event("call_removed", cid, call.info["span_id"])
-            conv.seq = self.seq
+        self._event("removed", gone)
+
+    def _drop_defs(self):
+        for kind, d in self.defs.items():
+            used = {c.info[kind + "_hash"] for c in self.calls.values()}
+            self.bytes -= sum(_size(v) for h, v in d.items() if h not in used)
+            self.defs[kind] = {h: v for h, v in d.items() if h in used}
+        self.gc_at = 2 * max(self.max_conversations, sum(map(len, self.defs.values())))
+
+    def _limit(self, cid):
+        conv = self.conversations[cid]          # the newest: _touch put it last
+        while len(conv.calls) > self.max_calls:
+            self._drop_call(conv)
         while len(self.conversations) > self.max_conversations:
-            gone, conv = self.conversations.popitem(last=False)
-            for call in conv.calls:
-                self._forget(call)
-            self._event("removed", gone)
+            self._drop_conversation()
         if sum(map(len, self.defs.values())) > self.gc_at:
-            for kind, d in self.defs.items():
-                used = {c.info[kind + "_hash"] for c in self.calls.values()}
-                self.defs[kind] = {h: v for h, v in d.items() if h in used}
-            self.gc_at = 2 * max(self.max_conversations, sum(map(len, self.defs.values())))
+            self._drop_defs()
+        while self.bytes > self.max_bytes:
+            if len(self.conversations) > 1:
+                self._drop_conversation()
+            elif conv.prefix[1]:                # its messages count as not loaded from here on
+                self._set_prefix(conv, (conv.prefix[0] + len(conv.prefix[1]), []))
+            elif len(conv.calls) > 1:
+                self._drop_call(conv)
+            else:
+                break
+            self._drop_defs()
 
     def sweep(self):
-        """Marks the calls that started over 30 minutes ago and never ended.  A later end line still replaces the mark."""
+        """Marks the running calls whose log has had no new line for over 30 minutes.  A later end line still replaces the mark."""
         with self.changed:
             now = self.clock()
-            for call in [c for c in self.open.values() if now - c.began > UNFINISHED_S]:
+            for call in [c for c in self.open.values() if now - self.heard[c.log] > UNFINISHED_S]:
                 call.open = False
                 call.info["status"] = "unfinished"
                 del self.open[call.info["span_id"]]

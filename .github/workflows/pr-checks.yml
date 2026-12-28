@@ -196,6 +196,8 @@ jobs:
         run: uv run --no-project python modules_store.py --selftest
       - name: qctl
         run: uv run --no-project python devtools/qctl.py --selftest
+      - name: agent monitor self-test
+        run: uv run --no-project python -m agent_monitor --selftest
       - name: JS/CSS/HTML syntax (dashboard tree)
         run: |
           mapfile -t files < <(find dashboard -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' \))
