@@ -45,15 +45,22 @@ def _keep(**fields):
 def _str(v):
     if v is None or v == "":
         return None
-    return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    try:
+        return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    except RecursionError:
+        return None
 
 
 def _load(folder, *parts):
     if not folder:
         return None
     try:
-        path = os.path.join(folder, *parts)
-        if os.path.getsize(path) > MAX_BYTES:
+        path = folder
+        for part in ("", *parts):           # a link could lead out of the run folder
+            path = os.path.join(path, part) if part else path
+            if os.path.islink(path) or os.path.isjunction(path):
+                return None
+        if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
             return None
         with open(path, "rb") as f:
             return json.loads(f.read(MAX_BYTES).decode("utf-8-sig"))
@@ -66,9 +73,9 @@ def _state(run, name):
 
 
 def _epoch(v):
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return float(v)
     try:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
         t = datetime.datetime.fromisoformat(v)
         return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):

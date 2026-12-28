@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import traceback
+from unittest import mock
 
 from . import plugins
 
@@ -161,6 +162,21 @@ def test_shapes(ok, tmp):
     for content in ("", '{"status": "run'):
         write(os.path.join(run.folder, "run.json"), content)
         ok(get("usage") == {} and [r["id"] for r in plugins.call("strix", "runs", root)] == ["old_1"], "bad run.json")
+    nested = make_run(root, "nested_3")
+    for depth in (10_000, 200_000):         # loads but cannot be written back; does not load
+        write(os.path.join(nested, "run.json"), '{"run_name": ' + "[" * depth + "]" * depth + "}")
+        ok("old_1" in [r["id"] for r in plugins.call("strix", "runs", root)], f"one run nested {depth} deep does not hide the others")
+    ok(conv(B, when=10 ** 400) is None and not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "a time out of range")
+    with open(os.path.join(nested, ".state", "notes.json"), "a", encoding="utf-8") as f:
+        f.write(" " * (20 * 1024 * 1024))
+    write(os.path.join(nested, "run.json"), {"status": "running"})
+    big = next(r for r in plugins.call("strix", "runs", root) if r["id"] == "nested_3")
+    ok(plugins.call("strix", "notes", big) == [] and plugins.call("strix", "tree", big)["agents"], "a file over the limit is skipped")
+    real = os.path.islink
+    for part, cap in (("nested_3", "runs"), (".state", "tree"), ("agents.json", "tree")):       # links need a privilege on Windows
+        with mock.patch("os.path.islink", lambda path: os.path.basename(path) == part or real(path)):
+            got = plugins.call("strix", cap, root if cap == "runs" else big)
+        ok("nested_3" not in [r["id"] for r in got] if cap == "runs" else not got["agents"], f"a link is not followed: {part}")
     ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
 
 
