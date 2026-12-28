@@ -582,6 +582,16 @@ def t_styles():
         r.feed(reply[1])
         check(f"{style}: the terminal event ends the reply without [DONE]", r.done, r.result())
 
+    # inline data in shapes other clients and servers use
+    odd = {"image_url": {"url": "data:image/png;base64," + DATA}}
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": DATA}}
+    for name, path, body in (("an image_url object", "/v1/responses", {"input": [{"role": "user", "content": [dict(odd, type="input_image")]}]}),
+                             ("a tool output that is one block", "/v1/responses", {"input": [{"type": "function_call_output", "call_id": "t", "output": dict(odd, type="input_image")}]}),
+                             ("a tool result that is one block", "/v1/messages", {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": img}]}]})):
+        rec, _ = prompttap.Calls("tap", "", 0).begin(0, "POST", path, 1, body, prompttap.Scrub())
+        text = json.dumps(rec)
+        check(f"styles: {name} is noted without its data", DATA not in text and '"blob"' in text and '"image/png"' in text, text)
+
 
 def t_convert_messages():
     body = {"params": {}, "model": "invented", "messages": [{"role": "user", "content": "go"}], "system": None}

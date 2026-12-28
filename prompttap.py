@@ -180,6 +180,7 @@ def _session(body, msgs):
 
 def _media(kind, mime, data, url):
     """An image or document: its address, or a note of the inline data."""
+    url = _text(_dict(url).get("url") if isinstance(url, dict) else url).strip()
     if url and not url.lower().startswith("data:"):
         return {"type": "uri", "modality": kind, "uri": url}
     if url:
@@ -203,9 +204,9 @@ def _block(b):
     if kind == "tool_result":
         return {"type": "tool_call_response", "id": b.get("tool_use_id"), "response": _response(b.get("content"))}
     if kind in ("image", "document"):
-        return _media(kind, _text(src.get("media_type")), _text(src.get("data")), _text(src.get("url")))
+        return _media(kind, _text(src.get("media_type")), _text(src.get("data")), src.get("url"))
     if kind == "input_image":
-        return _media("image", "", "", _text(b.get("image_url")))
+        return _media("image", "", "", b.get("image_url"))
     if kind == "input_file":
         data = _text(b.get("file_data"))
         return _media("document", "", data, _text(b.get("file_url")) or (data if data.startswith("data:") else ""))
@@ -213,6 +214,8 @@ def _block(b):
 
 
 def _blocks(content):
+    if isinstance(content, dict) and content.get("type"):       # one block without its list
+        content = [content]
     if not isinstance(content, list):
         return [{"type": "text", "content": _text(content)}] if _text(content) else []
     return [p for p in map(_block, content) if p]
