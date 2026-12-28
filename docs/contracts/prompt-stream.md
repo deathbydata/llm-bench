@@ -22,7 +22,7 @@ says otherwise.
 - One call is one line, written when the call ends. A writer may also write a start line when
   the call begins: the same `v`, `trace_id`, `span_id`, `start_time` and attributes known so far
   (request fields and input messages), `status` `started`, no `end_time`. The end line repeats
-  everything and replaces it: a reader keeps the last line per `span_id`. A call still `started`
+  everything and replaces it: a reader keeps the last line per `span_id`. The gateway can write two end lines for one call: a failed attempt, then the retry that worked. A call still `started`
   when its writer stopped never gets an end line: show it as unfinished once its log has had no new line for more than 30 minutes. Both writers
   write one line at the start and one at the end (the gateway since 2026-12-28). A start line may
   be bare: the gateway's holds no input messages, system instructions or tool definitions, which
@@ -46,7 +46,7 @@ says otherwise.
 ## Attributes
 | Field | Type | Meaning |
 |---|---|---|
-| `gen_ai.operation.name` | string | `chat` for a chat call, also `POST /v1/messages` and `POST /v1/responses` in `prompttap` (see Other API styles). `prompttap` also records other requests it forwards (other paths, `count_tokens`, `/v1/responses/{id}`, bodies that are not JSON chat) with another name taken from the path, sizes, status and times, and no messages: list them plainly |
+| `gen_ai.operation.name` | string | `chat` for a chat call, also `POST /v1/messages` and `POST /v1/responses` (see Other API styles). Both writers also record other calls with another name, sizes, status and times, and no messages: list them plainly. `prompttap`: any other request it forwards (other paths, `count_tokens`, `/v1/responses/{id}`, bodies that are not JSON chat), named after the path. `gateway`: every other call LiteLLM logs, named after its call type (`embeddings`, `text_completion`, `rerank`, ...); `count_tokens` is not logged |
 | `gen_ai.provider.name` | string | API style of the upstream: `openai` for any OpenAI-compatible server; `prompttap` writes it for the other styles too (`lab.api.style` tells them apart) |
 | `lab.api.style` | string | `messages` or `responses`; absent on chat completions |
 | `lab.previous_response_id` | string | Responses only, when the client sent one |
@@ -70,13 +70,14 @@ says otherwise.
 | `lab.messages.total`, `.base` | int | Messages in the request; index of the first one in this record |
 | `lab.messages.rewritten` | bool | Earlier messages changed or were removed; the full list is here |
 | `lab.duration_ms`, `lab.ttft_ms` | int | Whole call; first stream event of any kind (streams only) |
-| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER` |
+| `error.type` | string | Errors only: an exception class, an HTTP status code as text (`"429"`), `client_gone`, or `_OTHER`. `gateway`: a client that leaves before the first piece of a stream gives LiteLLM's own error, `HTTPException` with a message that starts with `499` |
 | `lab.source` | string | `gateway` or `prompttap` |
 | `lab.tap.name`, `server.address`, `server.port` | string, string, int | `prompttap` only: the session label and the upstream it forwards to (no scheme, path, query or credentials) |
-| `lab.partial` | bool | `prompttap` only: the reply broke off; what arrived is in the output |
+| `lab.partial` | bool | The reply broke off; what arrived is in the output. `gateway`: only when the client left mid-stream (`error.type` `client_gone`) or a Responses reply failed; when the upstream broke off, its error record has no output |
 | `lab.timings` | object | `prompttap` only: the server's own timings object when it sent one |
 | `lab.params` | object | `prompttap` only: the other sampling and limit fields the client sent, under their own names |
-| `lab.request.bytes`, `lab.response.bytes`, `http.request.method`, `http.response.status_code`, `url.path` | int, int, string, int, string | `prompttap` only: the wire. `url.path` has no query |
+| `lab.request.bytes`, `lab.response.bytes` | int | `prompttap`: the wire. `gateway`: only on calls that are not chats, on the end line: the size of the request and reply as JSON, close to the wire but not equal |
+| `http.request.method`, `http.response.status_code`, `url.path` | string, int, string | `prompttap` only: the wire. `url.path` has no query |
 | `lab.truncated` | bool | `prompttap` only: a string over 2 MB was cut and ends in ` [truncated]` |
 | `lab.record_error` | string | `prompttap` only: part of this record could not be built; the traffic was forwarded unchanged |
 
@@ -101,8 +102,8 @@ agents were active. In the last three `lab.call_index` starts at 1 again. If you
   repeated runs. Their calls interleave and show as `rewritten`.
 
 ## Other API styles
-`prompttap` records `POST /v1/messages` (Anthropic Messages) and `POST /v1/responses` (OpenAI Responses), exactly
-these paths with or without a query, in the same format. The mapping is made before hashing and counting.
+Both writers record `POST /v1/messages` (Anthropic Messages) and `POST /v1/responses` (OpenAI Responses), in the same
+format; `prompttap` exactly these paths, with or without a query. The mapping is made before hashing and counting.
 - Messages: `system` is the system text; one request message is one record message. `text` -> `text`, `thinking` ->
   `reasoning` (`redacted_thinking` and signatures dropped), `tool_use` -> `tool_call`, `tool_result` ->
   `tool_call_response` (its text, or parts when it holds more), `image` and `document` -> `blob` without data, or `uri`.
@@ -113,21 +114,22 @@ these paths with or without a query, in the same format. The mapping is made bef
   (summary text; `encrypted_content` dropped), anything else `_OTHER`.
 - With `previous_response_id` only what was sent is recorded: `lab.messages.base` 0 and `lab.previous_response_id`.
   No history is rebuilt, so the rebuild rule below gives only that call's messages.
-- Limits: `max_output_tokens` -> `gen_ai.request.max_tokens`, `stop_sequences` -> `lab.params.stop`.
+- Limits: `max_output_tokens` -> `gen_ai.request.max_tokens`, `stop_sequences` -> `lab.params.stop` (`prompttap` only).
 - Finish reason: Messages gives its `stop_reason` (`tool_use` reads `tool_call` in the output message). Responses has
-  none: `tool_calls` or `stop` when completed, else the `incomplete_details.reason`.
+  none: `tool_calls` or `stop` when completed, else the `incomplete_details.reason`. The gateway sees a Messages reply after
+  LiteLLM translated it, so it writes the chat names there (`tool_calls`, `stop`, `length`).
+- Conversation id in the gateway: the session id the caller chose (an `x-litellm-session-id` or `x-litellm-trace-id` header,
+  or `metadata.session_id`), else the hash. The id of a whole coding session (Claude Code, Codex) is not used: its agents share it.
 - A stream that ends without its last event (`message_stop`, `response.completed`, `.incomplete`, `.failed`, or an error)
-  broke off: `status` `error`, `error.type` `IncompleteRead`, `lab.partial`.
+  broke off: `status` `error`, `error.type` `IncompleteRead`, `lab.partial` (`prompttap`; the gateway writes LiteLLM's error class, without output).
 - Usage: Messages `input_tokens` leaves out cache reads and writes, so the record's input is `input_tokens +
   cache_read_input_tokens + cache_creation_input_tokens`, and the cache read is `cache_read`. Responses
   `input_tokens` already includes `input_tokens_details.cached_tokens`.
 
 ## Not recorded
 There is no session line: a `prompttap` log with no calls yet is an empty file, and the tap's bind address and upstream path are not in the log. 
-Headers, API keys, upstream addresses and inline media data, by either writer. Embeddings: the gateway
-writes no record for them; `prompttap` writes a record without their text (see `gen_ai.operation.name`).
-`/v1/messages` and `/v1/responses`: the gateway writes no record for them. A call the client abandons mid-stream may leave no line, and
-calls are dropped if the disk fails. Text that looks like an `sk-` key is masked, but prompts and
+Headers, API keys, upstream addresses and inline media data, by either writer. Embeddings, text
+completions and other calls that are not chats: a record without their text (see `gen_ai.operation.name`). Calls are dropped if the disk fails. Text that looks like an `sk-` key is masked, but prompts and
 replies are otherwise complete: treat the files as sensitive.
 
 ## Samples (invented)
