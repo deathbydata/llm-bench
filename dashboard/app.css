@@ -40,6 +40,11 @@ body { margin: 0; background: var(--ground); color: var(--text); font: 14px/1.5 
 .nav-collapsed .navfoot .navtext { display: none; }
 .aboutdlg { background: var(--bar); color: var(--text, inherit); border: 1px solid var(--border-2); border-radius: 10px; padding: 18px 22px; max-width: 460px; }
 .aboutdlg::backdrop { background: rgba(0, 0, 0, .6); }
+.suitedlg { max-width: 620px; max-height: 80vh; overflow: auto; }
+.suitedlg h2 .badge { margin-left: 8px; }
+.suite-set { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 6px 0 14px; font: 12px var(--mono); }
+.suite-set dt { color: var(--dim); } .suite-set dd { margin: 0; overflow-wrap: anywhere; }
+.suite-chain { margin: 6px 0 14px; padding-left: 18px; } .suite-chain li { margin-bottom: 6px; } .suite-chain b { font-family: var(--mono); }
 .aboutname { margin: 4px 0; color: var(--bright); font-size: 20px; }
 .aboutmeta { font: 12px var(--mono); color: var(--muted); }
 .aboutbtns { display: flex; gap: 10px; margin-top: 14px; }

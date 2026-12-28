@@ -4049,7 +4049,18 @@ def make_handler(results, ctl, lan=False, auth=None):
                     packs = suites.available()
                 except Exception:
                     packs = []
-                return self._json({"suites": [{"suite": "baseline", "version": "1", "dev": False}] + packs}, 200, head)
+                for p in packs:      # summary (the file's docstring) and SETTINGS; a pack that cannot be read keeps its bare entry
+                    try:
+                        import ast
+                        path = suites.pack_file(p["suite"], p["version"])
+                        with open(path, encoding="utf-8") as f:
+                            doc = ast.get_docstring(ast.parse(f.read())) or ""
+                        p.update(summary=" ".join(doc.split())[:600], settings=getattr(suites._read(path), "SETTINGS", None) or {})
+                    except Exception:
+                        pass
+                bl = {"suite": "baseline", "version": "1", "dev": False, "settings": {},
+                      "summary": "The tests as shipped: no pack changes the prompts, tools or settings."}
+                return self._json({"suites": [bl] + packs}, 200, head)
             if parts == ["api", "tune"]:
                 return self._json({"files": results.tune_list(), "now": time.time()}, 200, head)
             if len(parts) == 3 and parts[:2] == ["api", "tune"]:
@@ -8151,15 +8162,21 @@ def selftest_fill(ok):
             ok(c == 200 and len(j["prompts"]) == 7 and j["recorder_fix"] == RECORDER_FIX, "fill: served at /api/live/<id>/fill")
             import suites
             _av, bl = suites.available, {"suite": "baseline", "version": "1", "dev": False}
-            fake = {"suite": "agentic", "version": "1.1", "dev": True, "base": "agentic:1"}
+            fake = {"suite": "agentic", "version": "3a", "dev": True, "base": "agentic:3"}
+            bl.update(summary="The tests as shipped: no pack changes the prompts, tools or settings.", settings={})
             try:
-                suites.available = lambda: [fake]
+                suites.available = lambda: [dict(fake)]
                 c, j = get("/api/suites")
                 suites.available = lambda: 1 / 0
                 c2, j2 = get("/api/suites")
             finally:
                 suites.available = _av
-            ok(c == 200 and j == {"suites": [bl, fake]}, f"suites: GET /api/suites lists baseline first, then the packs ({j})")
+            got = (j or {}).get("suites") or []
+            ok(c == 200 and len(got) == 2 and got[0] == bl and {k: got[1].get(k) for k in fake} == fake,
+               f"suites: GET /api/suites lists baseline first, then the packs ({j})")
+            pk = got[-1] if got else {}
+            ok(pk.get("summary", "").startswith("Agentic suite v3a: v3 plus the cut-off guard") and "\n" not in pk["summary"] and len(pk["summary"]) <= 600
+               and pk.get("settings") == {"cutoff_guard": True}, f"suites: a pack entry carries its docstring as summary and its own SETTINGS ({pk})")
             ok(c2 == 200 and j2 == {"suites": [bl]}, f"suites: GET /api/suites lists baseline alone when the packs cannot be read ({j2})")
             ok(all(get(p)[0] == 404 for p in ("/api/live/nope/fill", "/api/live/..%2f..%2fdashboard.py/fill", "/api/live/20260101-100000_same_4096/fill/x", "/api/live/20260101-100000_same_4096/other")), "fill: unknown ids and traversal are 404")
         finally:

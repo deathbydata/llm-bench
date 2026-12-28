@@ -655,6 +655,21 @@ def main():
         ev(f"(() => {{ const t = ({TA})(2); t.value += ' edited'; t.dispatchEvent(new Event('input')); }})()")
         ok(ev(f"(({WHY})(2)).hidden") is True and ev("[...document.querySelectorAll('.col-main .sys-editor .btn')].find((b) => b.textContent === 'Fork from turn 2').disabled") is False, "continue+cap: Fork from turn 2 enables after an edit")
 
+        # ---------------- the run's test pack: the green pill and its dialog
+        PACK, PILL = "20260107-100000_mu_4096", "document.querySelector('.hero .suitepill')"
+        write(res, PACK, [{"t": time.time() - 9000, "ev": "run_start", "v": 1, "model": "mu", "ctx": 4096, "stamp": "s10", "tests": ["alpha"], "plans": {"alpha": [1, "turns", False]},
+                           "settings": {"suite": "agentic", "suite_v": "3a", "suite_dev": True}}, {"t": time.time() - 8990, "ev": "run_end", "status": "ok"}])
+        ok(goto(base + f"/#tab=live&lf={PACK}", f"{PILL} && {PILL}.textContent === 'AGENTIC 3A DEV' && {PILL}.title.startsWith('Agentic suite v3a')"), f"pack pill: names the pack, its title the first sentence: {ev(PILL + ' && ' + PILL + '.textContent')}")
+        ev(f"{PILL}.focus(); {PILL}.click()")
+        ok(until("!!document.querySelector('.suitedlg[open]')", 8), "pack pill: clicking opens the dialog")
+        txt = ev("document.querySelector('.suitedlg').textContent")
+        ok("v3 plus the cut-off guard" in txt and "cutoff_guard" in txt and ev("[...document.querySelectorAll('.suite-chain b')].map((b) => b.textContent)") == ["agentic 3", "agentic 2", "agentic 1", "baseline"] and "The tests as shipped" in txt,
+           f"pack dialog: summary, settings and the base chain: {ev(chr(39).join(['[...document.querySelectorAll(', '.suite-chain b', ')].map((b) => b.textContent)']))}")
+        for kind in ("keyDown", "keyUp"):
+            ws.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        ok(until(f"!document.querySelector('.suitedlg') && document.activeElement === {PILL}", 8), "pack dialog: Esc closes it and focus returns to the pill")
+        ok(goto(base + f"/#tab=live&lf={FIN}", f"{PILL} && {PILL}.textContent === 'BASELINE'"), "pack pill: a run without a pack shows BASELINE")
+
         # ---------------- hard stop and RELAUNCH on a live run (the control calls are stubbed in the page)
         write(res, ACT, turn(7, "alpha", "alpha q07", time.time(), dt=0.2), "a")
         STUB = r"""(() => { window.__posts = []; window.__fail = ''; window.__ask = []; window.confirm = (m) => { window.__ask.push(m); return true; };

@@ -846,6 +846,35 @@
       const i = at.filter((k) => want.test(evs[k].label || '')).pop(); if (i === undefined) return;
       const j = at.find((k) => k > i); P = (j === undefined ? evs.length : j) - 1; follow = P >= evs.length - 1;
     }
+    // The run's test pack: a green pill in the hero, and a dialog saying what the pack is.  /api/suites is read once per page visit.
+    let packs = null, packsP = null;      // packs: null until read, [] when it could not be
+    const packList = () => packsP || (packsP = B.ctl.api('/api/suites').then((r) => (r.ok && r.j.suites) || [], () => []).then((l) => (packs = l)));
+    const packOf = (spec) => (packs || []).find((p) => (p.suite === 'baseline' ? 'baseline' : p.suite + ':' + p.version) === spec);
+    const packSpec = (s) => (B.suiteTag(s) ? s.suite + ':' + (s.suite_v || '1') : 'baseline');
+    const packTitle = (spec) => { const t = ((packOf(spec) || {}).summary || ''), m = /^.*?[.!?](?=\s|$)/.exec(t); return m ? m[0] : t; };
+    function packPill(s) {
+      const spec = packSpec(s), pill = h('button', { class: 'badge ok suitepill', type: 'button', title: packTitle(spec), on: { click: () => packList().then(() => packDialog(s)) } }, (B.suiteTag(s) || 'baseline').toUpperCase());
+      if (!packs) packList().then(() => { pill.title = packTitle(spec); });
+      return pill;
+    }
+    function packDialog(s) {
+      if (document.querySelector('.suitedlg')) return;
+      const spec = packSpec(s), own = packOf(spec), base = spec === 'baseline', none = 'The description of this pack is not available on this dashboard.';
+      const chain = [], seen = new Set([spec]);
+      for (let p = own, b; p && !base; p = packOf(b)) { b = p.base || 'baseline'; if (seen.has(b)) break; seen.add(b); chain.push([b, packOf(b)]); }
+      const set = Object.entries((own && own.settings) || {});
+      const dlg = h('dialog', { class: 'aboutdlg suitedlg', 'aria-label': 'Test pack' },
+        h('div', { class: 'label' }, 'test pack'),
+        h('h2', { class: 'aboutname' }, base ? 'baseline' : s.suite + ' ' + (s.suite_v || '1'), s.suite_dev && !base ? h('span', { class: 'badge' }, 'DEV') : null),
+        h('p', { class: 'suite-sum' }, (own && own.summary) || none),
+        ...(own && own.summary ? [h('div', { class: 'label' }, 'Settings this pack sets'),
+          set.length ? h('dl', { class: 'suite-set' }, set.map(([k, v]) => [h('dt', {}, k), h('dd', {}, JSON.stringify(v))])) : h('p', { class: 'dim' }, 'none')] : []),
+        ...(chain.length ? [h('div', { class: 'label' }, 'Built on'), h('ul', { class: 'suite-chain' }, chain.map(([b, p]) => h('li', {}, h('b', {}, b.replace(':', ' ')), ' ', (p && p.summary) || none)))] : []),
+        h('div', { class: 'aboutbtns' }, h('button', { class: 'navitem', type: 'button', on: { click: () => dlg.close() } }, 'Close')));
+      dlg.addEventListener('close', () => { dlg.remove(); const b = hero.querySelector('.suitepill'); if (b) b.focus(); });
+      document.body.appendChild(dlg);
+      if (dlg.showModal) dlg.showModal(); else dlg.open = true;
+    }
     function paint(f) {
       const n = f.events.length;
       if (f.id !== curId) { curId = f.id; extra = 0; follow = true; stopPlay(); mkSig = ''; }
@@ -855,6 +884,7 @@
       const m = derive(follow ? f.events : f.events.slice(0, P + 1)); curM = m; const st = m.start || {}, active = !!f.file.active && follow;   // active: the live tail of a run that is still going
       bar.hidden = false;
       const now = Date.now() / 1000, elapsed = (m.end ? m.t1 : active ? now : m.t1) - (m.t0 || m.t1);
+      const pillFocus = document.activeElement && document.activeElement === hero.querySelector('.suitepill');      // the repaint replaces it
       hero.textContent = '';
       hero.className = 'hero';
       hero.appendChild(h('div', {}, h('div', { class: 'label' }, 'run ' + (st.stamp || f.id) + '  ' + (!follow ? '[<] REPLAY' : active ? (f.file.waiting ? '[>] LIVE (waiting on model)' : '[>] LIVE') : m.end ? '[x] FINISHED (' + (m.end.status || '') + ')' : '[ ] STALE (no events for 2+ min)')),
@@ -863,6 +893,7 @@
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
       hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'badge ok', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'RELAUNCH')));
       if (['hard', 'scan', 'scanplus'].some((t) => { const x = m.mods.get(t); return x && x.state !== 'dropped'; })) hero.lastChild.append(' ', h('button', { class: 'badge ok', type: 'button', title: 'Open the Knowledge base page on this run', on: { click: () => go('kb', { kb: { v: S.kb.v, run: f.id, b: '', mode: 'one', test: '' } }) } }, 'KNOWLEDGE BASE'));
+      hero.lastChild.append(' ', packPill(st.settings || {})); if (pillFocus) hero.querySelector('.suitepill').focus();
       if (st.fork) hero.appendChild(h('div', { class: 'fork-note' }, h('span', { class: 'badge' }, 'FORK'), ' FORK of ' + (st.fork.of || '?') + ' at request ' + (st.fork.request_n ?? '?') + ' (' + (st.fork.mode || '?') + ') ',
         h('button', { class: 'link', type: 'button', on: { click: () => go('live', { lf: st.fork.of }) } }, 'open the parent run')));
       hero.appendChild(h('div', { class: 'nums' }, h('div', {}, h('span', { class: 'label' }, 'elapsed'), h('b', {}, mmss(elapsed))),

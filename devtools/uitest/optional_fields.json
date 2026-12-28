@@ -71,6 +71,7 @@
  "/api/live/<id>: events[].sampling": "only on some recording event kinds; older recordings and sample data lack it",
  "/api/live/<id>: events[].seed": "only on some recording event kinds; older recordings and sample data lack it",
  "/api/live/<id>: events[].server_args": "only on some recording event kinds; older recordings and sample data lack it",
+ "/api/live/<id>: events[].settings.suite_dev": "run_start names a suite only for a run with a test pack; a baseline run has none",
  "/api/live/<id>: events[].system_prefix": "only on some recording event kinds; older recordings and sample data lack it",
  "/api/live/<id>: events[].temperature": "only on some recording event kinds; older recordings and sample data lack it",
  "/api/live/<id>: events[].tg_tps": "only on some recording event kinds; older recordings and sample data lack it",
