@@ -763,8 +763,10 @@ def main():
         # ---------------- run start and end times
         TIME = r"^\d\d:\d\d:\d\d$"
         DATED = r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$"
+        # cont_rec starts its run 3000 s ago: in the first 50 minutes after local midnight that is yesterday, and the page rightly shows the date
+        SAME = TIME if time.localtime(time.time() - 3000)[:3] == time.localtime()[:3] else DATED
         ok(goto(base2 + f"/#tab=live&lf={EMP}", EMPTY_PAGE) and re.match(DATED, hnum("started") or "") and re.match(DATED, hnum("ended") or ""), f"times: a run from another day shows the date: {hnum('started')!r} {hnum('ended')!r}")
-        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(TIME, hnum("started") or "") and re.match(TIME, hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
+        ok(goto(base2 + f"/#tab=live&lf={CONT}", "document.querySelectorAll('.col-main .card').length === 3") and re.match(SAME, hnum("started") or "") and re.match(SAME, hnum("ended") or ""), f"times: a run from today shows the time only: {hnum('started')!r} {hnum('ended')!r}")
         ok(goto(base2 + f"/#tab=live&lf={ACT}", "document.querySelectorAll('.col-main .card').length >= 3") and re.match(TIME, hnum("started") or "") and hnum("ended") is None, f"times: a running run shows start only: {hnum('started')!r} {hnum('ended')!r}")
 
         # ---------------- run file picker: previous and next
