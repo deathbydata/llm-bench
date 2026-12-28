@@ -113,7 +113,8 @@
   const itemTitle = (it, s) => it.id + ' ' + it.label + (s.seen ? ', seen turn ' + it.seen_turn : '') + (s.rec ? ', recorded turn ' + it.recorded_turn : '') + (s.withdrawn ? ', withdrawn turn ' + s.since : '') +
     (['ok', 'wrong', 'missed', 'neutral'].includes(s.st) ? ', ' + WORD[s.st] + (s.prov ? ' (provisional)' : '') : '');
   const packOf = (run) => (run.pack ? run.pack + (run.pack_version ? ':' + run.pack_version : '') : 'no pack');
-  B.kb = { view: (id, v) => views.set(id, v), cursor, undo, lamp, lampClass, itemTitle, css, mmss, plural, packOf, WORD };
+  const pill = (c) => B.suitePill({ suite: c.run.pack, suite_v: c.run.pack_version });      // the run's pack (the server sends no dev flag here)
+  B.kb = { view: (id, v) => views.set(id, v), cursor, undo, lamp, lampClass, itemTitle, css, mmss, plural, packOf, pill, WORD };
 
   // ------------------------------------------------------------------ the page
   const startOf = (f) => (f && f.run_start) || {};
@@ -224,7 +225,7 @@
       const where = !c.now ? 'before the first turn' : atEnd && !st.live ? 'finished' : c.now.test + (c.now.group === c.now.test ? '' : ' ' + c.now.group) + ', turn ' + c.now.turn;
       strip.replaceChildren(h('div', { class: 'kb-id' }, h('div', { class: 'k-line' }, h('span', { class: 'kb-badge' + (st.live && atEnd ? ' kb-live' : '') }, st.live && atEnd ? 'LIVE' : 'REPLAY'), h('span', { class: 'kb-mono' }, mmss(c.time)),
         T.provisional ? h('span', { class: 'kb-badge kb-provisional' }, 'provisional') : null),
-        h('div', { class: 'kb-model' }, run.model || ''), h('div', { class: 'kb-mono' }, packOf(run) + (run.context ? '  context ' + run.context : '')), h('div', { class: 'kb-mono' }, where)),
+        h('div', { class: 'kb-model' }, run.model || ''), h('div', { class: 'kb-mono' }, pill(c), run.context ? '  context ' + run.context : ''), h('div', { class: 'kb-mono' }, where)),
       num(T.seen, T.seen_of, 'seen'), num(T.recorded, T.recorded_of, 'recorded', 'kb-g'), num(T.verified, T.verified_of, 'verified', 'kb-g'), num(T.false_positive, null, 'false positives', T.false_positive ? 'kb-w' : 'kb-z'));
     }
     function recent() {
@@ -233,7 +234,11 @@
         h('button', { class: 'k-act k-pri', type: 'button', on: { click: () => { K.run = f.id; K.mode = 'one'; pos = null; B.saveHash(); tick(); } } }, f.active ? 'Watch' : 'Replay'))));
     }
     function empty(title, text) { return h('div', { class: 'kb-empty' }, h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text), h('button', { class: 'btn', type: 'button', on: { click: () => B.go('launch') } }, 'Open Launch')), recent()); }
-    function draw() {
+    function draw() {      // a repaint replaces the pack pills: keep the focus on the same one
+      const pills = () => [...root.querySelectorAll('.suitepill')], nth = pills().indexOf(document.activeElement);
+      paint(); if (nth >= 0 && pills()[nth]) pills()[nth].focus();
+    }
+    function paint() {
       if (dead) return;
       const cmp = compare(), v = viewId(), A = got.a, Bb = got.b, fa = fileOf(A.id);
       press(modes.one, !cmp); press(modes.compare, cmp); for (const [id, b] of toggles) press(b, id === v);
