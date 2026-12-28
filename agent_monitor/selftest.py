@@ -106,17 +106,23 @@ def test_store(ok):
     ok(s.calls["b1"].info["status"] == "ok", "a second end line (a retry) replaces the first")
 
     # the 30-minute rule
-    s.feed(line(rec("d1", "c3", "started")))
+    s.feed(line(rec("d1", "c3", "started")), "day1")
+    clock.now += 1799
+    s.feed(line(rec("d2", "c3", new=["x"])), "day1")
     clock.now += 1799
     s.sweep()
     before = s.calls["d1"].info["status"]
     clock.now += 2
+    s.feed(line(rec("d3", "c6", new=["x"])), "day2")
     seq = s.seq
     s.sweep()
-    ok(before == "started" and s.calls["d1"].info["status"] == "unfinished", "no end line after 30 minutes: unfinished, not before")
+    ok(before == "started" and s.calls["d1"].info["status"] == "unfinished", "unfinished once its own log had no new line for 30 minutes, not before")
     ok([x["span_id"] for x in s.state(seq)["calls"]] == ["d1"], "the unfinished mark is a change")
     s.feed(line(rec("d1", "c3", new=["late"])))
     ok(s.calls["d1"].info["status"] == "ok", "a late end line replaces the mark")
+    s.feed(line(rec("d4", "c3", "started")), "day3", clock.now - 1801)
+    s.sweep()
+    ok(s.calls["d4"].info["status"] == "unfinished", "a log that was already quiet when it was read: unfinished at once")
 
     # records nobody expected
     n = s.bad
@@ -236,7 +242,10 @@ def test_tail(ok, tmp):
     ok(spans(t.poll()) == ["a3", "b1"], "a new day: the old file is finished, then the new one read")
     append(p1, rec("a4"))
     append(p2, rec("b2"))
-    ok(spans(t.poll()) == ["a4", "b2"], "a late line in the old file is still read")
+    os.utime(p1, (T0, T0))
+    got = [(json.loads(x)["span_id"], *t.at) for x in t.poll()]
+    ok([x[0] for x in got] == ["a4", "b2"], "a late line in the old file is still read")
+    ok(got[0][1:] == ("2026-01-02.jsonl", T0) and got[1][1] == "2026-01-03.jsonl", "a line comes with its log's name and time")
     with open(p2, "wb") as f:
         f.write(line(rec("c1")))
     ok(spans(t.poll()) == ["c1"], "a truncated file is read from its start")

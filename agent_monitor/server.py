@@ -230,7 +230,7 @@ class App:
         while not self.stopping.is_set():
             try:
                 for line in self.tail.poll() if self.tail else ():
-                    self.store.feed(line)
+                    self.store.feed(line, *self.tail.at)
                     if self.stopping.is_set():
                         return
                 self.store.sweep()

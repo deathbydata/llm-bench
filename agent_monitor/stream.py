@@ -4,7 +4,6 @@ Tail follows the day files of one folder and yields complete lines; Store turns 
 Everything stays in memory: nothing is written to disk, and no text from the stream is printed."""
 import bisect
 import collections
-import datetime
 import itertools
 import json
 import math
@@ -44,6 +43,7 @@ class Tail:
         self.first = None           # the oldest file followed; None until the first load
         self.unplaced = {}          # files of the first load not opened yet: name -> is it the newest
         self.ok = False             # the folder could be listed at the last poll
+        self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
     def poll(self):
         """Yields every complete line added since the last poll, oldest file first."""
@@ -102,6 +102,7 @@ class Tail:
             if f.id is not None and (fid != f.id or st.st_size < f.offset or self._anchor(h, f.offset) != f.anchor):
                 f.offset, f.anchor, f.skipping = 0, b"", False      # replaced or truncated: start this file again
             f.id = fid
+            self.at = (os.path.basename(path), st.st_mtime)
             h.seek(f.offset)
             while True:
                 line = h.readline(MAX_LINE)
@@ -191,18 +192,10 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1 << 53 else None
 
 
-def _epoch(v):
-    try:
-        t = datetime.datetime.fromisoformat(v)
-        return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
-
-
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
-    __slots__ = ("info", "input", "output", "base", "order", "open", "began", "seq")
+    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq")
 
 
 class _Conversation:
@@ -234,6 +227,7 @@ class Store:
         self.open = {}              # the calls that still run
         self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
         self.gc_at = 2 * self.max_conversations
+        self.heard = {}             # log -> when it got its last line
         self.evicted = collections.OrderedDict()            # span ids of dropped calls: a late line must not bring one back
         self.order = 0
         self.bad = 0
@@ -256,8 +250,10 @@ class Store:
         call.seq = self.conversations[cid].seq = self.seq
         self.conversations.move_to_end(cid)
 
-    def feed(self, line):
-        """Takes one line of a log.  True if it changed something; a line that is not a record is counted and skipped."""
+    def feed(self, line, log="", at=None):
+        """Takes one line of the log named `log`, last written at `at` (default: now).  True if it changed something; a line
+        that is not a record is counted and skipped."""
+        self.heard[log] = min(self.clock(), math.inf if at is None else at)
         try:
             e = clean(json.loads(line))
         except (ValueError, RecursionError):
@@ -276,13 +272,11 @@ class Store:
             if span in self.evicted or (old and is_open and not old.open):
                 return False        # dropped, or a start line read again after its end line
             c = _Call()
-            now = self.clock()
             if old:
-                c.order, c.began = old.order, old.began
+                c.order, c.log = old.order, old.log
             else:
                 self.order += 1
-                c.order = self.order
-                c.began = min(now, _epoch(e.get("start_time")) or now)
+                c.order, c.log = self.order, log
             c.open = is_open
             c.seq = 0
             c.base = max(0, int(_num(a.get("lab.messages.base")) or 0))
@@ -363,10 +357,10 @@ class Store:
             self.gc_at = 2 * max(self.max_conversations, sum(map(len, self.defs.values())))
 
     def sweep(self):
-        """Marks the calls that started over 30 minutes ago and never ended.  A later end line still replaces the mark."""
+        """Marks the running calls whose log has had no new line for over 30 minutes.  A later end line still replaces the mark."""
         with self.changed:
             now = self.clock()
-            for call in [c for c in self.open.values() if now - c.began > UNFINISHED_S]:
+            for call in [c for c in self.open.values() if now - self.heard[c.log] > UNFINISHED_S]:
                 call.open = False
                 call.info["status"] = "unfinished"
                 del self.open[call.info["span_id"]]

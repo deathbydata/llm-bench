@@ -42,7 +42,7 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
   `Last-Event-ID` the events begin at the connection, so load `/api/state` once it is open.
 - `earlier_missing`: earlier turns not loaded (the log holds fewer than `lab.messages.base` messages). It clears at the next
   call that sends the full list. `messages_missing` says how many.
-- Status is the record's own, plus `unfinished`: started over 30 minutes ago with no end line. A late end line replaces it.
+- Status is the record's own, plus `unfinished`: no end line, and the day file it started in has had no new line for over 30 minutes (the contract's rule). A late end line replaces it.
 
 ## Limits
 - The stream is polled once a second. The last 2,000 changes are held for resuming.
