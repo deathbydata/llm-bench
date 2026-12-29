@@ -398,6 +398,26 @@ def main():
         MPI = "document.querySelector('input[aria-label=\"runs at once (one per lane)\"]')"
         setv(MPI, "2"); click(BTN("Save", "document.querySelector('details.qset')")); time.sleep(0.8)
         ok(get("/api/queue")["settings"]["max_parallel"] == 2, f"queue: Settings save changes max_parallel: {get('/api/queue')['settings']}")
+        # ---------------- the stage 2 settings, lanes, port block and wait texts
+        SI = lambda label: f"document.querySelector('input[aria-label=\"{label}\"]')"
+        setv(SI("scan runs at once"), "3"); setv(SI("min free RAM for a second scan (GB)"), "4"); click(BTN("Save", "document.querySelector('details.qset')")); time.sleep(0.8)
+        s = get("/api/queue")["settings"]
+        ok(s["scan_max"] == 3 and s["scan_min_free_ram_gb"] == 4, f"queue: Settings save changes scan_max and scan_min_free_ram_gb: {s}")
+        setv(MPI, ""); click(BTN("Save", "document.querySelector('details.qset')")); time.sleep(0.8)
+        ok(get("/api/queue")["settings"]["max_parallel"] == 0 and until(f"{MPI}.value === '' && {MPI}.placeholder === 'automatic'"), f"queue: max_parallel 0 reads automatic: {ev(MPI + '.value')!r}")
+        ev("""(() => { const Q = { paused: false, current: 'a1', settings: { precheck_wait_s: 600 }, lanes: [{ lane: '127.0.0.1:8091', up: true }, { lane: '127.0.0.1:8092', up: false }],
+            items: [{ id: 'a1', state: 'running', args: ['--models', 'okm', '--tests', 'scan'], started_t: Date.now() / 1000, attempts: 1 }, ...['w1', 'w2', 'w3'].map((id) => ({ id, state: 'waiting', args: ['--models', id], attempts: 0 }))],
+            running: [{ id: 'a1', scan: true, scan_block: 2 }], waits: [{ id: 'w1', reasons: ['lane x is busy with another client'] }, { id: 'w2', reasons: ['free RAM 1.0 GB is below 2.5 GB, the least for one more scan beside a running one'] }, { id: 'w3', reasons: ['lane y is not answering'] }] };
+          const of = window.fetch; window.fetch = (u, o) => /\\/api\\/queue$/.test(String(u)) ? Promise.resolve(new Response(JSON.stringify(Q), { status: 200 })) : of(u, o); })()""")
+        ok(until("document.querySelector('.qlanes') && document.querySelectorAll('.qrun').length === 1"), "queue: lanes line shown")
+        ok(ev("document.querySelector('.qlanes').textContent") == "lanes: 127.0.0.1:8091 up · 127.0.0.1:8092 down", f"queue: each lane up or down: {ev('document.querySelector(\".qlanes\").textContent')!r}")
+        ok("port block 2" in ev("document.querySelector('.qrun').innerText"), "queue: a running scan item shows its port block")
+        held = [l for l in text().splitlines() if "is held" in l]
+        ok(len(held) == 3 and ["skipped after" in l for l in held] == [False, False, True], f"queue: only the lane-down wait names a skip: {held}")
+        ok(goto(base + "/#tab=launch", launch_ready), "relaunch: Launch page")
+        ev("""(() => { const of = window.fetch; window.fetch = (u, o) => /\\/api\\/calls$/.test(String(u)) ? Promise.resolve(new Response(JSON.stringify({ calls: [{ id: 'sb', status: 'ok', start: { t: 1, argv: ['--models', 'okm', '--scan-block', '2', '--tests', 'scan'] } }] }), { status: 200 })) : of(u, o); })()""")
+        CODE = "[...document.querySelectorAll('.histrow code')].map((c) => c.textContent).join()"
+        ok(until(CODE + ".includes('--tests scan')") and "--scan-block" not in ev(CODE) and " 2 " not in ev(CODE), f"relaunch: --scan-block 2 is dropped from a stored command: {ev(CODE)!r}")
         goto(base + "/#tab=launch&rerun=nope-1", launch_ready)
         ok(until("/run nope-1 not found/.test(document.querySelector('#main').innerText)"), "launch: rerun= with an unknown run says so")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]

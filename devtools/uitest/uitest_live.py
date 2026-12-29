@@ -1019,6 +1019,30 @@ def main():
         ok(sorted(mkt) == ["context compacted: 2 tool results, 12,000 -> 3,400 chars", "forced final (End test)", "forced final (turn cap)", "test ended by user (end test): agent"], f"events: scrub strip marks compact and forced_final: {mkt}")
         ok(ev("document.querySelectorAll('.col-main .feed-row.prob').length") >= 1 and "no_answer" in ev("document.querySelector('.col-main').textContent"), "events: the no_answer problem shows in the feed")
 
+        # ---------------- the running strip (#241): a results folder of its own, one active run, then two, then a newer third
+        res3 = os.path.join(tmp, "res3"); os.makedirs(os.path.join(res3, "live"))
+        def running(name, model, ago):
+            t = time.time() - ago
+            write(res3, name, [{"t": t, "ev": "run_start", "v": 1, "model": model, "ctx": 4096, "stamp": model, "tests": ["alpha"]},
+                               {"t": t + 0.1, "ev": "module_start", "module": "alpha", "total": 3, "unit": "turns", "bounded": False}, *turn(1, "alpha", "alpha q01", t + 0.2)])
+        running("s-one", "one", 90)
+        srv3 = dashboard.make_server(res3, 0, ctl=ro); threading.Thread(target=srv3.serve_forever, daemon=True).start()
+        BTNS = "[...document.querySelectorAll('.run-strip button')]"
+        shown = lambda: ev("document.querySelector('select[aria-label=\"run file\"]').value")
+        ok(goto(f"http://127.0.0.1:{srv3.server_address[1]}/#tab=live", "!!document.querySelector('.hero h1')"), "strip: page loads")
+        time.sleep(2.5)
+        ok(ev("document.querySelector('.run-strip').childElementCount") == 0 and shown() == "s-one", "strip: one active run gives no strip")
+        running("s-two", "two", 60)
+        ok(until(f"{BTNS}.length === 2", 15), "strip: two active runs give two buttons")
+        txt = ev(f"{BTNS}.map((b) => b.textContent)")
+        ok(txt[0].startswith("one") and "alpha" in txt[0] and re.search(r"\d:\d\d$", txt[0]) and txt[1].startswith("two"), f"strip: model, test and elapsed time: {txt}")
+        ev(f"{BTNS}[0].click()")
+        ok(until("document.querySelector('.hero h1').textContent.startsWith('one')", 10) and shown() == "s-one" and ev(f"{BTNS}.map((b) => b.getAttribute('aria-pressed')).join()") == "true,false", "strip: a click switches and marks the shown run")
+        running("s-zed", "zed", 1)
+        ok(until(f"{BTNS}.length === 3", 15) and (time.sleep(2.5) or shown() == "s-one"), "strip: the pick holds when a newer run starts")
+        srv3.shutdown(); srv3.server_close()
+        ws.call("Page.navigate", url="about:blank")
+
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     except OSError as e:      # the debug socket dropped: say whether the browser process itself had gone

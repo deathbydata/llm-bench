@@ -25,6 +25,8 @@ The Live monitor follows the newest active run. For an active run the right-hand
 
 The header shows the run's start time, and its end time once it has ended (local time; the date is added when it is not today). The Run file picker has previous and next buttons that step through the list like choosing from it, which stops following the newest run. A reply that was cut off and continued, a re-asked final answer and an empty reply sent again are pieces of one turn: they show as extra cards, are not counted as turns and are not fork points. An empty retry shows a quiet note, and a fork from a later turn needs the `fork_after_empty_retry` capability.
 
+While two or more runs are active, a strip above the picker has one button per run: model, lane port (for runs the queue started), current test and elapsed time. The shown run is marked and a click switches to it; a picked run stays shown when a newer one starts.
+
 Beta controls, not yet independently checked:
 - A playback bar: pause the view, step, scrub, and replay at 1x to 8x. It shows LIVE, REPLAY or ENDED.
 - A system-prompt strip per turn, with a fork editor ("Fork from turn N"). A fork of a run on a public hosted endpoint sends prompts to that host: the editor shows a tick box to confirm it for each fork, and the confirmation is tied to the endpoint host named in the notice, so a tick given for one host is not accepted for another (see [From the dashboard](models-and-profiles.md#from-the-dashboard)).
@@ -164,6 +166,7 @@ Off by default: without `--control` the page is read-only ("restart with --contr
 
 - Suite: a required drop-down, blank until chosen. Options come from `GET /api/suites` (baseline, then each pack, dev marked). With a pack chosen, one Guard switch replaces the hard and scanplus guard switches. "Several suites (add to queue only)" adds one queue entry per suite, in order, and reports which suites were added and which failed.
 - The Queue page shows each entry's suite tag ("baseline" when there is no `--suite`).
+- The Queue page lists each llama-server lane as up or down, shows the port block of a running scan item, and has the settings for runs at once and scan runs at once (empty or 0 = automatic) and the free RAM a second scan needs. A held item's text names a skip time only when it can be skipped.
 - The Parameters panel has a number field for temperature, top-p, top-k, min-p and repeat penalty and a "run without model profile" box: a field writes or removes its flag in the command, and the fields follow a hand-edited command; when the command names exactly one model with a profile, its values are the placeholders and its system prefix is shown read-only.
 - Launch controls also cover quick, repeat, seed offset, hard guard, scanplus guard and levels, send reasoning and no record, plus `--force-json` and `--hard-no-canary` (the second only with the hard test selected), and a tick box for `--no-continue` (do not continue cut-off replies for this run only; the global default is on the Settings page). Runs with continued replies show a "continued N" tag, and runs with continuation off a NO CONTINUE badge.
 - A launch or queued run can take `--target <url>` and `--juice-turns` (1..200) for the `juiceshop` test; the target is checked on submit and must be loopback or private (`--target-allow-public` stays command-line only).
