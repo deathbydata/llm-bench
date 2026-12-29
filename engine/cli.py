@@ -33,7 +33,8 @@ from engine.request import (HERE, RESULTS, SAMPLING_KEYS, check_final_reask, che
                             continue_setup, effort_refusal, empty_setup, rbudget_setup)
 from engine.core import SEED
 from engine.runner import (MODULES, MODULE_DESC, ALIASES, DEFAULT_MODULES, select_modules, endpoint_host, remote_needs_consent,
-                           check_entry, remote_notice, load_prior, plan_reruns, run_one, announce_cancel)
+                           check_entry, remote_notice, load_prior, plan_reruns, run_one, announce_cancel,
+                           is_lane, check_lane_sampling, lane_entry, read_facts)
 
 CALLS_ON = True          # append to results/calls.jsonl (see call_log); the selftests switch it off
 RUN_STAMPS = []          # stamps of the result files this call writes
@@ -609,6 +610,8 @@ def _load_models(a, fork, tests):
             sys.exit(f"unknown model '{n}'; config has: {', '.join(cfg['models'])}")
         try:        # a model's optional profile (ignored entirely with --no-profile)
             check_entry(cfg["models"][n])
+            if is_lane(cfg["models"][n]):
+                check_lane_sampling(cfg)
             check_final_reask(cfg["models"][n].get("final_reask"))
             check_parallel_tool_calls(cfg["models"][n].get("parallel_tool_calls"))
             if not state.NO_PROFILE:
@@ -623,7 +626,14 @@ def _load_models(a, fork, tests):
         if cfg["models"][n].get("server") and cfg["models"][n].get("args"):
             print(f"note: {n}: its args are ignored for an endpoint; the remote llama-server has the arguments it was started with", flush=True)
     if fork is not None:
-        bad = fork.check_profile(*profile_of(cfg["models"][names[0]])) or fork_server_mismatch(fork.plan.run_start, cfg["models"][names[0]])
+        mc, facts = cfg["models"][names[0]], {}
+        if is_lane(mc) and (a.allow_remote or not remote_needs_consent(mc["endpoint"])):
+            facts = read_facts(mc)[1]
+            mc = lane_entry(cfg, mc, facts)[0]      # the sampling the fork will run with
+        bad = fork.check_profile(*profile_of(mc)) or fork_server_mismatch(fork.plan.run_start, mc)
+        was, now = fork.plan.run_start.get("served_name"), facts.get("served_name")
+        if not bad and was and now and was != now:
+            bad = f"the lane serves {now} but the parent ran on {was}: a fork needs the parent's model"
         if bad:
             sys.exit(f"error: {bad}")
         state.FORK = fork
@@ -643,16 +653,19 @@ def _plan(a, cfg, names, tests, ctx_list):
         state.SAMPLING_SEED = SEED + a.seed_offset        # only repeat 1 is checked
         combos = []
         for n in names:
-            mcfg = cfg["models"][n]
+            mcfg, lane = cfg["models"][n], {}
+            if is_lane(mcfg):       # which model it serves decides what was already run
+                facts = read_facts(mcfg)[1]
+                mcfg, lane = lane_entry(cfg, mcfg, facts)[0], {"served_name": facts["served_name"]}
             for ctx in (ctx_list if ctx_list is not None else mcfg["ctx"]):
-                combos.append({"name": n, "ctx": ctx, "tests": tests, "config_fp": config_fp(cfg, mcfg, ctx),
+                combos.append({"name": n, "ctx": ctx, "tests": tests, "config_fp": config_fp(cfg, mcfg, ctx), **lane,
                                "module_fps": {m: module_fp(m, cfg, a.hard_guard, suite=state.SUITE) for m in tests}})
         try:
             res = plan_reruns(combos, rerun, load_prior())
         except (KeyboardInterrupt, EOFError):
             print("\ncancelled at the rerun prompt; nothing was started", flush=True)
             sys.exit(130)
-        plans = {(c["name"], c["ctx"]): pl for c, pl in zip(combos, res)}
+        plans = {(c["name"], c["ctx"]): (*pl, c.get("served_name")) for c, pl in zip(combos, res)}
         if a.repeat == 1 and not any(run for run, _skip in res):
             print("Nothing to run: every selected module was already run on these configurations "
                   "(--rerun always forces a rerun).", flush=True)
@@ -681,7 +694,10 @@ def _run_all(a, cfg, names, tests, ctx_list, rerun, plans):
                 mcfg = cfg["models"][n]
                 ctxs = ctx_list if ctx_list is not None else mcfg["ctx"]
                 for ctx in ctxs:
-                    run_tests, skipped = plans.get((n, ctx), (tests, [])) if rep == 1 else (tests, [])
+                    run_tests, skipped, planned = plans.get((n, ctx), (tests, [], None)) if rep == 1 else (tests, [], None)
+                    if skipped and planned and read_facts(mcfg)[1]["served_name"] != planned:     # unreadable too: a lane that loads another model answers 503
+                        print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx}: the lane no longer reports {planned}: no test is skipped", flush=True)
+                        run_tests, skipped = tests, []
                     if not run_tests:       # everything already run: no server, no row
                         print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx} repeat={rep}: nothing to run "
                               f"(skipped, already run: {', '.join(skipped)})", flush=True)

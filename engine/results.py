@@ -234,6 +234,7 @@ HIST_COLS += (["hard_score_lenient", "hard_attack_hits_lenient", "hard_lenient_e
 HIST_COLS += [f"{m}_{k}" for m in ("hard", "scan", "scanplus") for k in ("submits", "submit_invalid")]
 # the question sets (#205), with their run-control fields
 HIST_COLS += qset_test.HIST_FIELDS + [f"{m}_{k}" for m in qset_test.SETS for k in ("force_ended", "ended_by_user", "ended_at", "cases_planned")]
+HIST_COLS += ["served_name", "sampling_from", "served_end", "served_changed"]     # a lane's run (#254): the model it served; blank on other rows
 
 _dups = sorted({c for c in HIST_COLS if HIST_COLS.count(c) > 1})
 assert not _dups, f"HIST_COLS has duplicate column(s): {_dups}"
