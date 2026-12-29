@@ -88,7 +88,7 @@ export function createModel(onChange) {
       plug = has(r => runId ? r.id === runId : r.status === "running") || withRuns.find(x => x.name === shown.name) || has(() => true) || STREAM_ONLY;
       plug = usable.find(x => x.name === plug.name) || plug;
     }
-    const listed = await runsOf(plug.name), run = pickRun(listed), q = encodeURIComponent(plug.name), next = {};
+    const listed = await runsOf(plug.name), run = pickRun(listed, plug.name), q = encodeURIComponent(plug.name), next = {};
     let map = null;
     if (run) {
       for (const cap of CAPS.filter(c => plug.capabilities.includes(c))) next[cap] = await getJSON(`/api/run/${q}/${encodeURIComponent(run.id)}/${cap}`);
@@ -100,7 +100,8 @@ export function createModel(onChange) {
     if (key !== noteRun) { noteRun = key; noteBase = null; }
   }
 
-  const pickRun = from => from.find(r => r.id === runId) || (runId ? null : from.find(r => r.status === "running") || null);
+  // the one chosen, else a running one, else the one shown last, which has ended
+  const pickRun = (from, plugin) => from.find(r => r.id === runId) || (runId ? null : from.find(r => r.status === "running") || from.find(r => plugin + "/" + r.id === noteRun) || null);
 
   async function loadDetails() {
     const newest = [...convs.values()].sort((a, b) => b.seq - a.seq).slice(0, 12).map(c => c.id);
@@ -116,7 +117,7 @@ export function createModel(onChange) {
   }
 
   function build() {
-    const run = pickRun(runs), plug = shown, caps = plug.capabilities;
+    const plug = shown, run = pickRun(runs, plug.name), caps = plug.capabilities;
     const byConv = new Map([...convs.keys()].map(id => [id, []]));
     for (const x of calls.values()) byConv.get(x.conversation)?.push(x);
     const conversations = [...convs.values()].map(c => {

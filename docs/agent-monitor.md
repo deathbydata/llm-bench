@@ -91,7 +91,8 @@ chosen; one that does not load shows a notice and the others still work. The mod
 - **Panels:** lanes (from the stream), the Grafana frame, agent tree, feed, wiki, findings and plan.
 - **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
 - A click on an agent, an endpoint or a finding opens the drawer beside the view.
-- The page opens on the newest running run of a plugin that has one. A finished run is picked from the run list.
+- The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
+  the run list.
 - The hash holds the view, run, plugin and selection. Preferences are in localStorage per view and run.
 - It follows `/api/events`, and also asks for the stream every 4 seconds and for the plugin's data every 2. The two do not wait
   for each other. On a 503 it keeps the last data, shows "plugin busy" in the header and asks again.

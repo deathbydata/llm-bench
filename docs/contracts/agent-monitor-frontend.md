@@ -78,7 +78,8 @@ segments in front, for an app that is mounted below the root.
 
 ## 4. Which run is shown
 The run and plugin chosen on the page or in the hash. With none chosen: the plugin with a running run and its newest running
-run, else the plugin shown last, else one with any run, else the stream alone.
+run, else the plugin shown last, else one with any run, else the stream alone. A run that ends while it is shown stays, until
+another one runs. Choosing another run or plugin clears the selection.
 
 ## 5. Tokens (`base.css`, on `:root`, overridable per plugin under `[data-plugin]`)
 `--am-bg --am-panel --am-line --am-text --am-muted --am-accent --am-accent-dim`

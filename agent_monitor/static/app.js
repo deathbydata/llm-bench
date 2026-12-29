@@ -226,6 +226,8 @@ if (start.get("sel")?.includes(":")) {
 }
 window.addEventListener("hashchange", () => {
   const p = new URLSearchParams(location.hash.slice(1)), s = p.get("sel");
+  if (p.get("plugin")) start.set("plugin", p.get("plugin")); else start.delete("plugin");
+  store.setPlugin(p.get("plugin"));
   store.setRun(p.get("run"));
   store.select(s?.includes(":") ? { kind: s.slice(0, s.indexOf(":")), id: s.slice(s.indexOf(":") + 1) } : null);
   if (Object.hasOwn(VIEWS, p.get("view")) && p.get("view") !== view) show(p.get("view"));
