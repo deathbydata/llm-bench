@@ -332,10 +332,16 @@ def checks(ws, url, shots):
     act("reset"); time.sleep(1.8)
     d = dbg()
     ok(d["size"] == 100 and abs(d["camera"]["zoom"] - 1) < 0.01 and d["auto"], "reset view: size, zoom and idle spin")
-    x0 = d["camera"]["az"]; mouse("mouseMoved", 5, 5); time.sleep(0.5)
+    x0 = d["camera"]["az"]; mouse("mouseMoved", 5, 5)
+    until = time.time() + 30  # a software-rendered frame can take long: wait for the turn, not for a fixed time
+    while dbg()["camera"]["az"] == x0 and time.time() < until:
+        time.sleep(0.1)
     ok(dbg()["camera"]["az"] != x0, "idle spin turns the view")
     ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
-    time.sleep(0.2); x0 = dbg()["camera"]["az"]; time.sleep(0.4)
+    until = time.time() + 30  # the frame loop ends once reduced motion has taken hold; a spin would keep it running
+    while dbg()["running"] and time.time() < until:
+        time.sleep(0.1)
+    x0 = dbg()["camera"]["az"]; time.sleep(0.4)
     ok(dbg()["camera"]["az"] == x0, "reduced motion: no idle spin")
     ws.call("Emulation.setEmulatedMedia", features=[])
     js("view.destroy(); prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}"); js("open3d(%s)" % json.dumps(m)); js("settle()")
