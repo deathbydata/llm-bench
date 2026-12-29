@@ -1,5 +1,6 @@
 // The LIVE line and the event ticker over the Graph and the Target view.
-import { stylesheet, branchVar, GLYPH } from "../model.js";
+import { stylesheet, branchVar } from "../model.js";
+import { drawLine } from "./transcript.js";
 
 const CSS = new URL("live.css", import.meta.url).href;
 const SHOWN = 8;
@@ -22,14 +23,9 @@ export function liveBar(parent, hidden, counts = () => []) {
     ticker.textContent = ""; ticker.hidden = !top.length;
     const prompt = make("span", "al-prompt", ticker, "$ tail -f events"); make("i", "al-cursor", prompt);
     for (const e of top) {
-      const item = make("span", "al-event " + (e.level || "") + (fresh && e.time > fresh ? " fresh" : ""), ticker), at = String(e.time || "").replace(/^.*T/, "").slice(0, 8);
-      make("span", "al-time", item, at + " ");
-      if (e.who == null) { make("span", "", item, e.text); continue; }
-      const found = e.state === "finding";
-      make("span", "al-glyph s-" + e.state, item, (found ? "◆" : GLYPH[e.state] || "[--]") + " ");
-      const who = make("span", "al-who", item, e.who + " ");
-      if (!found) who.style.color = e.agent != null && m.branch && e.agent in m.branch ? branchVar(m.branch[e.agent]) : "";
-      make("span", "al-what", item, e.what + (e.state === "running" && e.lane ? " · lane " + e.lane : ""));
+      const item = make("span", "al-event " + (e.level || "") + (fresh && e.time > fresh ? " fresh" : ""), ticker);
+      drawLine(item)({ time: e.time, state: e.state, who: e.who, text: e.who == null ? e.text : e.what + (e.state === "running" && e.lane ? " · lane " + e.lane : ""),
+        hue: e.state !== "finding" && e.agent != null && m.branch && e.agent in m.branch ? branchVar(m.branch[e.agent]) : "" });
     }
   }
 
