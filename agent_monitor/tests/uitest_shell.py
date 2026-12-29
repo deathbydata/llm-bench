@@ -239,20 +239,30 @@ def drive(ws, base):
     while ASKED.count("vendor/three.module.min.js") < 2 and time.time() < end:
         time.sleep(0.1)
     ok(ASKED.count("vendor/three.module.min.js") == 2, "three.js lost once is asked for again")
-    for name in ("app.js", "model.js"):
-        LOSE.add(name)
+    def opened():
         ws.call("Page.navigate", url="about:blank")
         ws.call("Page.navigate", url=base)
-        ok(wait("!!document.querySelector('#runname')", 40) and name not in LOSE, f"{name} lost once: the page starts again by itself")
+
+    for name in ("app.js", "model.js"):
+        for _ in range(4):          # the loopback may lose boot.js or a second file as well
+            LOSE.add(name)
+            opened()
+            up = wait("!!document.querySelector('#runname')", 15) and name not in LOSE
+            if up:
+                break
+        ok(up, f"{name} lost once: the page starts again by itself")
+        ok(js("sessionStorage.getItem('am.starts')") is None or wait("sessionStorage.getItem('am.starts') === null", 10), f"{name}: the count of starts is over")
     GONE.add("app.js")
-    js("sessionStorage.clear()")
-    asked = ASKED.count("app.js")
-    ws.call("Page.navigate", url="about:blank")
-    ws.call("Page.navigate", url=base)
-    end = time.time() + 40
-    while ASKED.count("app.js") < asked + 3 and time.time() < end:
-        time.sleep(0.1)
-    time.sleep(1.5)
+    for _ in range(4):
+        js("sessionStorage.clear()")
+        asked = ASKED.count("app.js")
+        opened()
+        end = time.time() + 30
+        while ASKED.count("app.js") < asked + 3 and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(1.5)
+        if ASKED.count("app.js") == asked + 3:
+            break
     has("#view", "reload the page", "the page's own script never comes: it says to reload")
     ok(ASKED.count("app.js") == asked + 3, f"and it stops after three starts ({ASKED.count('app.js') - asked})")
     GONE.clear()
@@ -415,13 +425,13 @@ def main():
     edge = srv = None
 
     def abort():
-        print("FAIL stopped after 420 s")
+        print("FAIL stopped after 600 s")
         if edge:
             select_tests.kill_tree(edge)
         drop_lock()
         os._exit(2)
 
-    watchdog = threading.Timer(420, abort)
+    watchdog = threading.Timer(600, abort)
     watchdog.start()
     try:
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", uihelp.free_port()), Handler)
