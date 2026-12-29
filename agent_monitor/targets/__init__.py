@@ -192,18 +192,20 @@ def _split(text):
 
 
 def _paths(text):
-    """([(segments, whole)], the other words). whole: a URL or absolute path; None: a bare "a/b" that may be prose.
+    """([(segments, whole, route)], the other words). whole: a URL, absolute path or "#/route"; None: a bare "a/b" that
+    may be prose. route: the segments after "#/" (a page of a single-page app).
     No segments means a bare site address: a URL without a path, or a "/" that is all the text (beside a method)."""
     words = _split(text)
     alone = sum(w.upper() not in METHODS for w in words) == 1
     paths, rest = [], []
     for word in words:
         t = _trim(word)
-        whole = t.startswith("/") or "://" in t.split("?")[0]
+        whole = t.startswith(("/", "#/")) or "://" in t.split("?")[0]
         if whole or "/" in t or "." in t:
             segs, head = _segs(t), t.split("?")[0].split("#")[0]
             if segs or "://" in head or (head == "/" and alone):
-                paths.append((segs, whole or (False if "." in t or ":" in t else None)))
+                route = _segs("#/" + t.partition("#/")[2]) if whole else ()
+                paths.append((segs, whole or (False if "." in t or ":" in t else None), route))
         if not whole:
             rest.append(word)
     return paths, " ".join(rest)
@@ -282,7 +284,7 @@ def _find(tree, paths):
     """The id of the path in tree that one of paths names, or None. The app may be mounted under a base path: its root
     is the first segment that starts a path of the tree, or the next one when that leads nowhere and the next starts
     a path too."""
-    for got, whole in paths:
+    for got, whole, _ in paths:
         if not got:             # the site itself: only an endpoint "/" is that
             if None in tree:
                 return tree[None][1]
@@ -313,16 +315,19 @@ class _Endpoints:
                     self.segs.setdefault(_segs(a), []).append(n)
 
     def locate(self, text, alias=True, names=True):
-        """(endpoint id or None, off the map): longest path, then longest alias in the words around it. A URL or path
-        that matches nothing is off the map and has no alias. names=False: an alias that is a vuln's name is not one."""
+        """(endpoint id or None, off the map): longest path, then a "#/route" that is an alias word for word, then the
+        longest alias in the words around it. A URL or path that matches nothing is off the map and has no alias. names=False: an alias that is a vuln's name is not one."""
         key = (str(text or "")[:MAX_TEXT], alias, names)
         if key not in self.memo:
             paths, rest = _paths(key[0])
             eid = _find(self.tree, paths)
-            off = eid is None and any(got and whole for got, whole in paths)
+            pages = [n for *_, route in paths for n in self.said.at.get(_words(" ".join(route)), ())]
+            if eid is None and pages:
+                eid = self.alias[min(pages)][1]
+            off = eid is None and any(got and whole for got, whole, _ in paths)
             if eid is None and alias and not off:
                 found = set(self.said.find(_words(rest)))
-                found.update(n for got, _ in paths for n in self.segs.get(got, ()))
+                found.update(n for got, *_ in paths for n in self.segs.get(got, ()))
                 hits = [self.alias[n] for n in found if names or not self.alias[n][2]]
                 eid = max(hits)[1] if hits else None
             self.memo[key] = eid, off

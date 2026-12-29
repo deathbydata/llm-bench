@@ -86,8 +86,10 @@ folder, the second (by file name) is a load error.
   an id with a digit, a hex id of six or more or an e-mail-like segment.
 - An endpoint `/` matches only a bare site address: a URL without a path, or a `/` that is all the text (beside an HTTP
   method). A `/` in prose or in a query matches nothing.
+- A `#/route` is a page of a single-page app. One that matches no endpoint `path` still matches the endpoint with an
+  alias of exactly its words (`#/login` is `login`, `#/forgot-password` is `forgot password`).
 - Then the longest alias, on whole words of the text around the path; `_` separates words. There is no alias fallback
-  when the text holds a whole URL or absolute path that matches no endpoint: the point or finding is off the map. For a
+  when the text holds a whole URL, absolute path or `#/route` that matches no endpoint: the point or finding is off the map. For a
   finding, a title that names a path on the map still places it.
 - A vuln is found when a finding or vulnerable point on its endpoint matches a text fragment (every vuln it names). Only
   if none does, a rule id or the vuln's `class`, and then it marks one vuln: the first not yet found on that endpoint,

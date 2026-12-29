@@ -111,7 +111,7 @@ def run():
             ("juice-shop", "/rest/products/1/reviews", "product-reviews"),
             ("juice-shop", "/redirect?to=https://example.test/ftp", "redirect"),
             ("juice-shop", "http://host/#/search?q=x", "search-page"),
-            ("juice-shop", "http://host/#/login", None),
+            ("juice-shop", "http://host/#/login", "login"),
             ("juice-shop", "login/profile tabs", "login"),
             ("juice-shop", "/api", None), ("juice-shop", "/rest", None), ("juice-shop", "/api/search-terms", None)):
         got = targets._endpoint_for(maps[name], label)
@@ -206,6 +206,14 @@ def fixes(chk, maps):
                         ("/nope/x csrf", None), ("http://h/nope login page", None)):                    # 4
         at(label, want)
     at("/rest/user/login:12", "login", "juice-shop")
+    for label, want in (("#/login", "login"), ("/#/login?next=/ftp", "login"), ("#/search?q=x", "search-page"),
+                        ("http://h/#/forgot-password", "reset-password"), ("http://h/#/photo-wall", "memories"),
+                        ("http://h/#/nope login", None), ("#/nope login", None), ("http://h/login", None)):
+        at(label, want, "juice-shop")
+    for e in maps["juice-shop"]["endpoints"]:
+        if e["path"].startswith("/#/"):
+            for label in (e["path"], e["path"][1:], "http://h:3000" + e["path"] + "?a=b"):
+                at(label, e["id"], "juice-shop")
     at("/api/rest/user/login", "login", "juice-shop")                                                   # 8
     chk("fix: comma separates paths", [p[0] for p in targets._paths("/login.php,/setup.php")[0]]
         == [("login.php",), ("setup.php",)])
