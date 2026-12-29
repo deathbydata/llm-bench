@@ -317,8 +317,9 @@ def test_agents(ok, tmp):
            "plugin by caller; no agent for another caller, an unknown id, or a beginning that was not read")
         raw = site.req("/api/state")[2]
         calls = {c["span_id"]: c for c in json.loads(raw)["calls"]}
-        ok(calls["a1"]["tool_names"] == ["ls"] and calls["b1"]["tool_names"] == [] and calls["a1"]["lane"] == "demo-lane" and b"secret" not in raw,
+        ok(calls["a1"]["tool_names"] == ["ls"] and calls["b1"]["tool_names"] == [] and calls["a1"]["lane"] == "demo-lane" and "secret" not in json.dumps(calls),
            "a call has its lane and tool names, not the arguments")
+        ok([(x["id"], x["agent"], x["text"]) for x in json.loads(raw)["tool_lines"]] == [("a1/0", B, "a: secret")], "a tool line has them, and the agent once matched")
         seq = site.app.store.seq
         write(os.path.join(d, ".state", "agents.json"), {"statuses": {B: "running", "99999999": "running"}, "metadata": {"99999999": {"task": "wait"}}})
         ok(until(lambda: convs(seq).get("c3", {}).get("agent") == "99999999"), "an agent listed later is matched then, and the conversation sent again")
@@ -335,6 +336,47 @@ def test_agents(ok, tmp):
             away = sweep.called
             site.app.tail.poll = back
             ok(not away and until(lambda: sweep.called), "sweep runs only while the stream folder is readable")
+
+
+def test_tool_lines(ok, tmp):
+    """What the event stream sends is what a fresh page gets; a line gains its agent; a reset replaces the lines."""
+    folder = os.path.join(tmp, "lines")
+    os.mkdir(folder)
+    log = os.path.join(folder, "2026-01-02.jsonl")
+    append(log, rec("p0", "c0", new=["x"]))
+    reply = lambda *names: [{"role": "assistant", "parts": [{"type": "tool_call", "id": n, "name": "sh", "arguments": {"command": n}} for n in names]}]
+    with Site(tmp, settings={"prompt_stream_dir": folder}) as site:
+        store = site.app.store
+        until(lambda: "p0" in store.calls)
+        c, r = site.events()
+        try:
+            append(log, rec("p1", "c1", new=["x"], gen_ai__output__messages=reply("one", "two")),
+                   rec("p2", "c1", gen_ai__input__messages=[{"role": "tool", "parts": [{"type": "tool_call_response", "id": "one", "response": "r"}]}]))
+            until(lambda: "p2" in store.calls)
+            seq = store.seq
+            store.set_agent("c1", "agent-1", ("stream", "none"))
+            sent, last, agents = {}, 0, []
+            while last < store.seq:
+                x = r.readline().decode()
+                if x.startswith("data: "):
+                    e = json.loads(x[6:])
+                    last = e["seq"]
+                    for t in e.get("tool_lines", ()):
+                        sent[t["id"]] = t
+                        agents.append(t["agent"])
+            fresh = site.get("/api/state")
+            ok(fresh["reset"] and [(t["text"], t["status"]) for t in fresh["tool_lines"]] == [("command: one", "ok"), ("command: two", "running")]
+               and sent == {t["id"]: t for t in fresh["tool_lines"]}, "a fresh /api/state carries the lines the event stream sent")
+            ok(agents[-2:] == ["agent-1"] * 2 and [t["agent"] for t in site.get(f"/api/state?after={seq}")["tool_lines"]] == ["agent-1"] * 2,
+               "a line gains its agent when its conversation is matched later")
+        finally:
+            r.close()
+            c.close()
+        with store.changed:
+            store._drop_conversation()          # c0
+            store._drop_conversation()
+        gone = site.get("/api/state?after=1")
+        ok(gone["reset"] and gone["tool_lines"] == [], "a reset clears the lines that are gone")
 
 
 def test_plugin_files(ok, tmp):
@@ -395,7 +437,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_settings, test_routes, test_held, test_map_kept, test_links, test_hang, test_agents, test_plugin_files, test_quiet_client):
+        for test in (test_settings, test_routes, test_held, test_map_kept, test_links, test_hang, test_agents, test_tool_lines, test_plugin_files, test_quiet_client):
             try:
                 test(ok, tmp)
             except Exception as e:
