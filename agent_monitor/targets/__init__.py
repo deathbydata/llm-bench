@@ -47,6 +47,13 @@ def _text_list(v, what):
     _need(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v), f"{what} must be a list of text")
 
 
+def _learn(v, keys, what):
+    """The optional texts to learn from: an object of text; _strings has checked the length."""
+    _need(isinstance(v, dict), f"{what} must be an object")
+    for k in keys:
+        _need(k not in v or isinstance(v[k], str) and v[k].strip(), f"{what}: {k} must be text")
+
+
 def _items(m, key):
     rows = m.get(key)
     _need(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), f"{key} must be a list of objects")
@@ -112,6 +119,12 @@ def validate(m):
         for k in ("rule_any", "text_any"):
             _text_list(rules.get(k, []), f"vuln {v['id']}: match.{k}")
         _need(rules.get("rule_any") or rules.get("text_any"), f"vuln {v['id']}: match has no rule_any or text_any")
+        if "learn" in v:
+            _learn(v["learn"], ("what", "how", "reaches"), f"vuln {v['id']}: learn")
+    classes = m.get("classes", {})
+    _need(isinstance(classes, dict), "classes must be an object")
+    for k, c in classes.items():
+        _learn(c, ("what", "how"), f"classes: {k[:40]}")
 
 
 def _load(path):

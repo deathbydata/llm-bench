@@ -50,7 +50,7 @@ export function branches(agents) {
 export const branchVar = b => b ? `var(--am-branch-${b})` : "var(--am-accent)";
 
 // How deep a breach goes, from the map's `reaches` or the plugin's `depth`, never guessed: {depth, of, steps} or null when nobody says.
-// Depth 1 is the shell.  steps: [{n, label, state: "through" | "reached" | "no", assets}]
+// Depth 1 is the shell.  steps: [{n, id, label, state: "through" | "reached" | "no", assets, asset_ids}]; without a map id is null
 export function breachDepth(m, point, mapped) {
   if ((mapped?.state || point?.state) !== "vulnerable") return null;
   const layers = m.map?.layers || [], assets = m.map?.assets || [], reach = mapped ? m.map.vulns.filter(v => v.endpoint === mapped.id && v.state === "found").flatMap(v => v.reaches || []) : [];
@@ -61,8 +61,8 @@ export function breachDepth(m, point, mapped) {
   const of = layers.length || Math.max(deep, ...m.surface.points.map(p => Number.isInteger(p.depth) ? Math.min(p.depth, 6) : 0));
   const hit = assets.filter(a => reach.includes(a.id));
   return { depth: deep, of, steps: Array.from({ length: of }, (_, i) => {
-    const own = hit.filter(a => index(a.id) === i).map(a => a.label || a.id);
-    return { n: i + 1, label: layers[i]?.label || (i ? "layer " + (i + 1) : "shell"), state: i >= deep ? "no" : own.length ? "reached" : "through", assets: own };
+    const on = hit.filter(a => index(a.id) === i), own = on.map(a => a.label || a.id);
+    return { n: i + 1, id: layers[i]?.id ?? null, asset_ids: on.map(a => a.id), label: layers[i]?.label || (i ? "layer " + (i + 1) : "shell"), state: i >= deep ? "no" : own.length ? "reached" : "through", assets: own };
   }) };
 }
 
@@ -80,10 +80,158 @@ const isId = s => /^(\{.+\}|:.+|<.+>)$/.test(s);
 export function onPath(location, path) {
   const same = String(path || "").trim();
   if (same && same === String(location || "").trim()) return 1000;
-  const want = segments(path), have = segments(location);
+  return lies(segments(location), segments(path));
+}
+function lies(have, want) {
   for (let at = 0; want.length && at <= 2 && at + want.length <= have.length; at++)
     if (want.every((s, i) => s === have[at + i] || isId(s))) return want.length;
   return 0;
+}
+
+/* ---- the exploits of a run, their steps and their order (contract, "Card navigation") ---- */
+
+// One generic line per common class, for a host without a map or a map without `learn` and `classes`.
+const CLASS_LINES = [
+  [/no-?sql|cwe-943/, "Input is read as part of a document database query, so a request can change what the query asks for."],
+  [/sql|cwe-89\b/, "Input is read as part of a database query, so a request can change what the query asks for."],
+  [/template-inj|ssti|cwe-1336/, "Input is run as part of a page template on the server."],
+  [/command-inj|remote-code|code-exec|\brce\b|cwe-(78|94)\b/, "Input is run as a command or as code on the server."],
+  [/xss|cross-site-scripting|cwe-79\b/, "Input comes back as script that runs in another visitor's browser."],
+  [/csrf|cross-site-request|cwe-352/, "Another site can make a signed-in visitor's browser send this request."],
+  [/ssrf|server-side-request|cwe-918/, "The server can be made to send requests to an address of the attacker's choice."],
+  [/xxe|xml-external|cwe-611/, "An XML document can make the server open files or addresses it should not."],
+  [/upload|cwe-434/, "The server keeps a file of a kind it should refuse."],
+  [/traversal|inclusion|\blfi\b|\brfi\b|cwe-(22|98)\b/, "A file name in the request can point outside the folder it was meant for."],
+  [/redirect|cwe-601/, "A link to this site can send a visitor on to any other site."],
+  [/access-control|idor|bola|authori[sz]ation|cwe-(284|639|862)\b/, "The server does not check that this user may see or change this record."],
+  [/jwt|session|cwe-(330|347)\b/, "The proof of who is signed in can be guessed or forged."],
+  [/credential|password|brute|cwe-(307|521|798)\b/, "A password can be guessed, or was never changed from its default."],
+  [/auth|2fa|cwe-287\b/, "The sign-in can be passed without the right proof."],
+  [/crypto|cwe-327/, "The encryption is too weak to protect what it hides."],
+  [/disclosure|exposure|cwe-200\b/, "The server shows something that was meant to stay inside."],
+  [/captcha|cwe-804/, "The check that a person is there can be skipped."],
+  [/logic|cwe-840/, "The steps are allowed in an order or with values the owner never meant."],
+  [/validation|cwe-20\b/, "The server accepts a value it should refuse."],
+];
+const PART_LINES = {
+  endpoint: "The way in: a request from outside arrives here.",
+  vuln: "The weakness at this entrance.",
+  evidence: "What came back that shows the weakness is real.",
+  layer: "The breach goes through this layer.",
+  asset: "The breach reaches this.",
+  agent: "The agent that got in.",
+  calls: "The requests the agent made, newest first.",
+};
+const slug = s => String(s || "").toLowerCase().replace(/[\s_]+/g, "-");
+function learnLine(m, x, kind) {
+  const v = x.vulns.find(v => v.learn) || x.vulns[0], own = v?.learn || {}, known = m.map?.classes || {}, cls = Object.hasOwn(known, v?.class || "") ? known[v.class] : {};
+  if (kind === "vuln") return own.what || cls.what || CLASS_LINES.find(([re]) => re.test(slug(x.cls)) || re.test(slug(x.finding?.rule)))?.[1] || PART_LINES.vuln;
+  if (kind === "evidence") return own.how || cls.how || PART_LINES.evidence;
+  return ((kind === "layer" || kind === "asset") && own.reaches) || PART_LINES[kind];
+}
+
+const endpointKey = (e, p) => e ? e.point || e.id : p?.id;         // the id a view selects an endpoint by
+const exploitsOf = new WeakMap();        // a published model never changes
+
+// Every finding, and every breached endpoint that no finding speaks for, oldest first:
+// {id, finding, mapped, point, points, vulns, cls, label, agent, time, layers, assets}
+export function exploits(m) {
+  if (exploitsOf.has(m)) return exploitsOf.get(m);
+  const ends = (m.map?.endpoints || []).map(e => ({ e, path: segments(e.path) })), points = m.surface.points, vulns = m.map?.vulns || [], layers = m.map?.layers || [], assets = m.map?.assets || [];
+  const pointEnd = new Map(ends.flatMap(({ e }) => (e.points || []).map(id => [id, e]))), labels = new Map(points.map(p => [String(p.label || "").trim(), p])), paths = points.map(p => ({ p, path: segments(p.label) }));
+  const best = (rows, have) => rows.reduce((top, r) => { const n = have.length ? lies(have, r.path) : 0; return n > top[0] ? [n, r] : top; }, [0, null])[1];
+  const index = id => { const l = layers.findIndex(x => x.id === id); return l >= 0 ? l : layers.findIndex(x => x.id === assets.find(a => a.id === id)?.layer); };
+  const says = (v, text) => (v.match?.text_any || []).some(t => text.includes(t.toLowerCase()));
+  const out = [], taken = new Set();
+  const put = (id, finding, mapped, point, hit) => {
+    const here = mapped ? points.filter(p => (mapped.points || []).includes(p.id)) : point ? [point] : [], ids = new Set(here.map(p => p.id)), links = m.surface.links.filter(l => ids.has(l.point));
+    const seen = links.filter(l => l.time && (!finding?.agent || l.agent === finding.agent)).sort((a, b) => (b.recorded === true) - (a.recorded === true) || String(a.time).localeCompare(String(b.time)));
+    const reach = hit.flatMap(v => v.reaches || []), given = Math.max(0, ...here.filter(p => p.state === "vulnerable" && Number.isInteger(p.depth)).map(p => p.depth - 1));
+    const deep = Math.min(layers.length - 1, reach.length ? Math.max(...reach.map(index)) : given);
+    out.push({ id, finding, mapped, point: point || here[0] || null, points: here, vulns: hit, cls: hit[0]?.class || finding?.rule || "",
+      label: firstLine(hit[0]?.title || finding?.title || finding?.rule || mapped?.path || point?.short || point?.label || id), agent: finding?.agent || seen[0]?.agent || links[0]?.agent || null,
+      time: finding?.time || seen[0]?.time || "", layers: layers.slice(0, deep + 1), assets: assets.filter(a => reach.includes(a.id)).sort((a, b) => reach.indexOf(a.id) - reach.indexOf(b.id)) });
+  };
+  for (const f of m.findings) {
+    const text = `${f.title || ""} ${f.location || ""}`.toLowerCase(), rule = slug(f.rule), said = labels.get(String(f.location || "").trim());
+    let have = segments(f.location), mapped = (said && pointEnd.get(said.id)) || best(ends, have)?.e || null;
+    const point = said || best(paths, have)?.p || null;
+    if (!mapped && point) mapped = pointEnd.get(point.id) || null;
+    if (!mapped && !point && !have.length) mapped = best(ends, segments(f.title))?.e || null;
+    const open = vulns.filter(v => v.state === "found" && (!mapped || v.endpoint === mapped.id));
+    let hit = open.filter(v => says(v, text));
+    if (!mapped && (hit.length !== 1 || have.length)) hit = [];
+    if (mapped && !hit.length) { const by = open.filter(v => rule && ((v.match?.rule_any || []).some(r => slug(r) === rule) || slug(v.class) === rule)), one = by.find(v => !taken.has(v.id)) || by[0]; hit = one ? [one] : []; }
+    if (!mapped && hit.length) mapped = ends.find(({ e }) => e.id === hit[0].endpoint)?.e || null;
+    hit.forEach(v => taken.add(v.id));
+    put("f:" + f.id, f, mapped, mapped && point && pointEnd.get(point.id) !== mapped ? null : point, hit);
+  }
+  const told = new Set(out.flatMap(x => x.points.map(p => p.id))), done = new Set();
+  for (const p of points.filter(p => p.state === "vulnerable")) {
+    const mapped = pointEnd.get(p.id) || null, id = mapped ? "e:" + mapped.id : "p:" + p.id;
+    if (done.has(id)) continue;
+    done.add(id);
+    const left = mapped ? vulns.filter(v => v.endpoint === mapped.id && v.state === "found" && !taken.has(v.id)) : [];
+    if (left.length || !told.has(p.id)) put(id, null, mapped, p, left);
+  }
+  const when = x => Date.parse(x.time) || Infinity;          // what has no time comes last, as listed
+  out.forEach((x, i) => { x.n = i; });
+  out.sort((a, b) => { const s = when(a), t = when(b); return s < t ? -1 : s > t ? 1 : a.n - b.n; });
+  exploitsOf.set(m, out);
+  return out;
+}
+
+function stepsOf(m, x) {
+  const out = [], end = endpointKey(x.mapped, x.point), agent = m.agents.find(a => a.id === x.agent);
+  const put = (id, kind, label, sel, focus) => out.push({ id, label: firstLine(label), kind, select: { ...sel, via: x.id, step: id }, focus, learn: learnLine(m, x, kind) });
+  const at = end != null ? { kind: "endpoint", id: end } : null, own = x.finding ? { kind: "finding", id: x.finding.id } : at;
+  if (at) put("endpoint", "endpoint", x.mapped?.path || x.point.short || x.point.label || end, at, at);
+  if (x.finding || x.vulns.length) put("vuln", "vuln", [x.label, x.cls].filter((s, i, all) => s && all.indexOf(s) === i).join(" · "), own, { kind: "vuln", id: x.vulns[0]?.id ?? x.finding.id });
+  if (at && x.points.some(p => p.id === end && p.evidence)) put("evidence", "evidence", "what the agent saw", at, { kind: "evidence", id: end });
+  x.layers.forEach(l => {
+    put("layer:" + l.id, "layer", l.label || l.id, { kind: "layer", id: l.id }, { kind: "layer", id: l.id });
+    for (const a of x.assets.filter(a => a.layer === l.id)) put("asset:" + a.id, "asset", a.label || a.id, { kind: "asset", id: a.id }, { kind: "asset", id: a.id });
+  });
+  if (agent) {
+    put("agent", "agent", agent.name || agent.id, { kind: "agent", id: agent.id }, { kind: "agent", id: agent.id });
+    if (m.conversations.some(c => c.agent === agent.id && c.calls.length)) put("calls", "calls", "what it sent", { kind: "agent", id: agent.id }, { kind: "calls", id: agent.id });
+  }
+  return out;
+}
+
+// The exploits a selection is part of.
+export function exploitsAt(m, sel) {
+  const all = exploits(m), id = sel?.id;
+  if (sel?.kind === "finding") return all.filter(x => x.finding?.id === id);
+  if (sel?.kind === "endpoint") return all.filter(x => x.mapped?.id === id || x.points.some(p => p.id === id));
+  if (sel?.kind === "asset") return all.filter(x => x.assets.some(a => a.id === id));
+  if (sel?.kind === "layer") return all.filter(x => x.layers.some(l => l.id === id));
+  if (sel?.kind === "agent") return all.filter(x => x.agent === id);
+  return [];
+}
+const current = (m, sel) => { const here = exploitsAt(m, sel); return here.find(x => x.id === sel.via) || here[0] || null; };
+
+// The way through one exploit, [{id, label, kind, select, focus, learn}]: the one the selection came by (`via`), else the first it
+// is part of.  A selection with no exploit behind it is a list of one.
+export function steps(m, sel) {
+  if (!sel?.kind) return [];
+  const x = current(m, sel);
+  return x ? stepsOf(m, x) : [{ id: sel.kind, label: String(sel.id), kind: sel.kind, select: { kind: sel.kind, id: sel.id }, focus: { kind: sel.kind, id: sel.id }, learn: "" }];
+}
+// Which of the steps the selection stands on.
+export function stepAt(list, sel) {
+  const same = s => s.select.kind === sel?.kind && (sel.kind === "endpoint" || s.select.id === sel.id), i = list.findIndex(s => s.id === sel?.step && same(s));
+  return i >= 0 ? i : Math.max(0, list.findIndex(same));
+}
+
+// The exploits next to this one: {ids, at, text: "2 of 4", label, scope, prev, next}.  prev and next are selections, or null at an end.
+// The card of an asset, a layer or an agent stays and moves over its own exploits; the others move over the whole run.
+export function sequence(m, sel) {
+  const x = sel?.kind ? current(m, sel) : null;
+  if (!x) return { ids: [], at: -1, text: "", label: "", scope: "", prev: null, next: null };
+  const stays = ["asset", "layer", "agent"].includes(sel.kind), all = stays ? exploitsAt(m, sel) : exploits(m), at = all.indexOf(x), now = stepsOf(m, x), step = now[stepAt(now, sel)];
+  const go = y => { if (!y) return null; const list = stepsOf(m, y), s = list.find(s => s.id === step?.id) || list.find(s => stays && s.select.kind === sel.kind && s.select.id === sel.id) || list[0]; return s ? { ...s.select, focus: s.focus } : null; };
+  return { ids: all.map(y => y.id), at, text: `${at + 1} of ${all.length}`, label: x.label, scope: { asset: "reaching this", layer: "in this layer", agent: "by this agent" }[sel.kind] || "", prev: go(all[at - 1]), next: go(all[at + 1]) };
 }
 
 // A tool call's arguments on one line: "command: curl -s, timeout: 30".
@@ -281,7 +429,7 @@ export function createModel(onChange, dress = m => m) {
   api.runId = () => runId;
   api.again = () => publish();
   api.setPlugin = name => { if (name !== pluginName) { pluginName = name; runId = null; runs = []; shown = plugins.find(p => p.name === name && !p.error) || STREAM_ONLY; reload(); } };
-  api.select = sel => { selection = sel && sel.kind ? { kind: sel.kind, id: sel.id } : null; publish(); };
+  api.select = sel => { selection = sel && sel.kind ? { kind: sel.kind, id: sel.id, focus: sel.focus || { kind: sel.kind, id: sel.id }, ...(sel.via && { via: sel.via }), ...(sel.step && { step: sel.step }) } : null; publish(); };
   api.loadConversation = id => { if (!wanted.has(id)) { wanted.add(id); refresh(); } };
   api.destroy = () => { stopped = true; clearInterval(timer); source?.close(); };
   return api;
