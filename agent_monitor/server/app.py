@@ -178,6 +178,11 @@ def _stat(path):
         return None
 
 
+def _is_link(entry):
+    """A link or junction could lead out of the run folder."""
+    return entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())       # Python 3.12
+
+
 def _files(folder):
     """{relative name: (size, mtime)} of a run folder's files and those one level down.  Logs are left out: they change all the time."""
     out = {}
@@ -185,7 +190,7 @@ def _files(folder):
     def scan(path, prefix):
         try:
             with os.scandir(path) as it:
-                entries = [e for e in itertools.islice(it, MAX_FILES) if not e.is_symlink()]
+                entries = [e for e in itertools.islice(it, MAX_FILES) if not _is_link(e)]
         except OSError:
             return []
         out.update({prefix + e.name: _stat(e.path) for e in entries if e.is_file() and not e.name.endswith(".log")})
@@ -243,7 +248,7 @@ class Runs:
         try:
             with os.scandir(root) as it:
                 for e in it:
-                    if not e.is_symlink():
+                    if not _is_link(e):
                         now[e.name] = _files(e.path) if e.is_dir() else _stat(e.path)
         except OSError:                 # not there: no runs
             now = {}

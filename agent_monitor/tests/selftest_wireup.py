@@ -223,6 +223,17 @@ def test_held(ok, tmp):
         ok(True, "nothing is read again without a change")
 
 
+def test_links(ok, tmp):
+    if os.name != "nt":
+        return
+    import _winapi
+    root, out = os.path.join(tmp, "linked"), os.path.join(tmp, "elsewhere")
+    d = make_run(root, "r1")
+    write(os.path.join(out, "x.json"), {})
+    _winapi.CreateJunction(out, os.path.join(d, "sub"))
+    ok(not [n for n in server._files(d) if n.startswith("sub")], "a junction in a run folder is not followed")
+
+
 ADAPTER = """import os, time
 def runs(root):
     while os.path.exists(os.path.join(root, "hang")):
@@ -354,7 +365,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_settings, test_routes, test_held, test_hang, test_agents, test_plugin_files, test_quiet_client):
+        for test in (test_settings, test_routes, test_held, test_links, test_hang, test_agents, test_plugin_files, test_quiet_client):
             try:
                 test(ok, tmp)
             except Exception as e:

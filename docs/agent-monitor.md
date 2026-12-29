@@ -50,7 +50,8 @@ An unknown plugin, run or capability gives 404. A name in a request is only comp
   `removed_conversations` (with their calls) and `removed_calls` first, then the changed ones.
 - A conversation in `/api/state` has `plugin` (by its caller) and `agent` (from the plugin's `match`, or `null`; it is sent
   again when the agent becomes known). One whose first message was not read gets no agent. A call has `lane` and `tool_names`.
-- Run folders are polled once a second by size and mtime, a run's own files and those one folder down, without `*.log`. A change is
+- Run folders are polled once a second by size and mtime, a run's own files and those one folder down, without `*.log` and
+  without following links or junctions. A change is
   an event of type `run` whose `run` is `<plugin>/<run id>/<capability>`, or `.../runs` when the run itself came, went or changed.
   While a JSON file is half-written, over 20 MB or nested too deep to read, what it would empty keeps its last value. Each plugin is polled on its own thread, so one that hangs
   stops neither the stream nor another plugin.
