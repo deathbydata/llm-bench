@@ -22,6 +22,7 @@ from datetime import datetime
 
 import qset_test
 
+from engine import scan_block
 from engine.server import server_args
 from engine.state import state, FINAL_REASK_DEFAULT
 
@@ -259,7 +260,9 @@ def _fp_objects(module):
 
 def module_fp(module, cfg, guard=False, no_canary=None, suite=None):
     """Fingerprint of one test module's content and scoring; editing a test changes only that module's value.  suite: the run's
-    suites.Suite; baseline (None) adds nothing, any other adds its name and the module's effective texts and settings."""
+    suites.Suite; baseline (None) adds nothing, any other adds its name and the module's effective texts and settings.
+    The ports of --scan-block are not hashed: cfg is read as it was before the block."""
+    cfg = scan_block.base(cfg)
     parts = []
     for o in _fp_objects(module):
         parts.append(inspect.getsource(o) if callable(o) else json.dumps(o, sort_keys=True, default=str))

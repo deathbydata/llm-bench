@@ -425,6 +425,12 @@ def _levels(detail):
     return {k: v for k, v in lv.items() if str(k) in ("1", "2", "3") and isinstance(v, dict)} if isinstance(lv, dict) else {}
 
 
+def _block(start):
+    """run_start's scan_block (--scan-block N > 0: the ports the run's scan targets really use), or {}."""
+    b = start.get("scan_block")
+    return b if isinstance(b, dict) else {}
+
+
 def _test(module, rec, replies, results, row, keep=None):
     """(the test's entry in `tests`, its feed entries, its extra entries), with the replies and tool results of its last run."""
     mod = rec["mods"].get(module)
@@ -434,7 +440,7 @@ def _test(module, rec, replies, results, row, keep=None):
     detail = next((e["detail"] for e in reversed(scores) if isinstance(e.get("detail"), dict)), None) or row or {}
     if module == "scanplus":
         ports = (detail.get("scanplus_detail") or {}).get("ports") if isinstance(detail.get("scanplus_detail"), dict) else None
-        ports = ports if isinstance(ports, (list, tuple)) and len(ports) == 3 else None
+        ports = next((x for x in (ports, _block(st).get("ports")) if isinstance(x, (list, tuple)) and len(x) == 3), None)
         lv = st["settings"].get("scanplus_levels") if isinstance(st.get("settings"), dict) else None
         lv = [n for n in (lv if isinstance(lv, list) else ()) if n in (1, 2, 3)] or [1, 2, 3]
         passes = {n: _Pass(module, n, ports) for n in lv}
@@ -524,7 +530,8 @@ def _test(module, rec, replies, results, row, keep=None):
 def timeline(recording_path, row=None, keep=None):
     """One run's recording as the data of the Knowledge base page (docs/contracts/kb-view.md).  row: the run's result row, only
     read for what the recording lacks (the official score of an older recording, the pack).  Raises OSError when the file
-    cannot be opened, nothing for what is in it.  keep: a dict that gets {test: (passes, score detail)} for kbdetail.py."""
+    cannot be opened, nothing for what is in it.  keep: a dict that gets {test: (passes, score detail)} for kbdetail.py,
+    and "scan_port": the scan target's port when the run had a block of ports of its own."""
     row = row if isinstance(row, dict) else {}
     rec = _read(recording_path)
     reqs, resps = lenient._events(recording_path)
@@ -533,6 +540,8 @@ def timeline(recording_path, row=None, keep=None):
     asked = {q["id"] for q, _r in replies}
     pend = [(q, None) for k, q in sorted(reqs.items()) if k not in asked and k not in resps]     # the turn being generated now
     st, end = rec["start"], rec["end"]
+    if keep is not None:
+        keep["scan_port"] = _block(st).get("target_port")
     settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     planned = rec["plan"] if rec["plan"] is not None else st.get("tests") if isinstance(st.get("tests"), list) else []
     tests, feed, extra = [], [], []
