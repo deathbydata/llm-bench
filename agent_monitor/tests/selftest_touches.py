@@ -18,6 +18,10 @@ WHERE = touches.site([SHOP])
 UNION = "/vulnerabilities/sqli_blind"
 
 
+def table(ok, name, rows):
+    """One check over (row label, ok) rows; a failure names the rows that were wrong."""
+    wrong = [label for label, good in rows if not good]
+    ok(not wrong, f"{name}: {wrong}" if wrong else name)
 def reply(*calls):
     """An assistant message with these (tool name, arguments)."""
     return [{"role": "assistant", "parts": [{"type": "text", "content": f"I will try {SHOP}/only/said"}]
@@ -29,58 +33,75 @@ def named(args, where=WHERE, tool="t", reshape=None):
 
 
 def test_extract(ok, tmp):
-    def same(args, want, name, **kw):
+    def row(args, want, name, **kw):
         got = named(args, **kw)
-        ok(got == sorted(want), f"{name}: {got}")
+        return f"{name}: {got}", got == sorted(want)
 
-    same({"command": f"curl -s '{SHOP}/rest/products/search?q=apple' -H 'X-Token: abc'"}, ["/rest/products/search"], "curl, without its query")
-    same({"command": f"wget -qO- {SHOP}/ftp/legal.md"}, ["/ftp/legal.md"], "wget")
-    same({"command": "http POST shop.example:3000/rest/user/login email=a@b.example password=secret"}, ["/rest/user/login"], "httpie, no scheme")
-    same({"action": "goto", "url": SHOP + "/#/login?next=x"}, ["/#/login"], "a browser action, a page of a single-page app")
-    same({"action": "goto", "url": SHOP}, ["/"], "the bare address")
-    same({"code": f"import requests\nr = requests.get(\"{SHOP}/api/Users\")\nprint(r.text)"}, ["/api/Users"], "a Python snippet")
-    same({"command": f"curl {SHOP}/a; curl {SHOP}/b/c && curl {SHOP}/a|head"}, ["/a", "/b/c"], "several in one command")
-    same({"command": "curl http://other.example:3000/x http://shop.example/y http://shop.example:3001/z https://shop.example.evil.example:3000/w"}, [], "another host, port or longer name")
-    same({"command": f"curl 'http://other.example/?u={SHOP}/inside' http://shop.example:3000@other.example/x"}, [], "the target in another host's URL")
-    same({"command": f"curl http://admin:hunter2@shop.example:3000/rest/basket"}, ["/rest/basket"], "a user name and password are dropped")
-    for text in (f"http://other.example/?a=1&u={SHOP}/in", "http://other.example/?a=1&u=shop.example:3000/in", f"http://other.example/?a=1&u='{SHOP}/in'", f"other.example/x?u={SHOP}/in",
-                 "other.example?u=shop.example:3000/in", f"/go?to={SHOP}/in", f"other.example/go/{SHOP}/in", "http://shop.example:3000.other.example/in", "http://other.example/shop.example:3000/in",
-                 "http://shop.example:30001/in", "file://shop.example:3000/in", "javascript://shop.example:3000/in"):
-        same({"command": f'curl "{text}"'}, [], f"not on the target: {text}")
-    same({"command": f'T={SHOP}; curl "http://other.example/?u=$T/in"'}, [], "nor through a variable")
-    same({"command": f'curl "{SHOP}/a?x=1&u={SHOP}/in"; curl "{SHOP}/b?y=1" "{SHOP}/c"', "list": f'["{SHOP}/d?x","{SHOP}/e"]'}, ["/a", "/b", "/c", "/d", "/e"], "a query ends at its quote")
-    same({"command": "ssh admin:hunter2@shop.example:3000/rest/x; cat /etc/passwd > /tmp/out"}, [], "no URL, and files")
+    def same(args, want, name, **kw):
+        label, good = row(args, want, name, **kw)
+        ok(good, label)
+
+    table(ok, "a command line", [
+        row({"command": f"curl -s '{SHOP}/rest/products/search?q=apple' -H 'X-Token: abc'"}, ["/rest/products/search"], "curl, without its query"),
+        row({"command": f"wget -qO- {SHOP}/ftp/legal.md"}, ["/ftp/legal.md"], "wget"),
+        row({"command": "http POST shop.example:3000/rest/user/login email=a@b.example password=secret"}, ["/rest/user/login"], "httpie, no scheme"),
+        row({"command": f"curl http://admin:hunter2@shop.example:3000/rest/basket"}, ["/rest/basket"], "a user name and password are dropped"),
+        row({"command": f'curl "{SHOP}/a?x=1&u={SHOP}/in"; curl "{SHOP}/b?y=1" "{SHOP}/c"', "list": f'["{SHOP}/d?x","{SHOP}/e"]'}, ["/a", "/b", "/c", "/d", "/e"], "a query ends at its quote")])
+    table(ok, "a browser action or a Python snippet", [
+        row({"action": "goto", "url": SHOP + "/#/login?next=x"}, ["/#/login"], "a browser action, a page of a single-page app"),
+        row({"action": "goto", "url": SHOP}, ["/"], "the bare address"),
+        row({"code": f"import requests\nr = requests.get(\"{SHOP}/api/Users\")\nprint(r.text)"}, ["/api/Users"], "a Python snippet"),
+        row({"command": f"curl {SHOP}/a; curl {SHOP}/b/c && curl {SHOP}/a|head"}, ["/a", "/b/c"], "several in one command")])
+    table(ok, "the host and the path as written", [
+        row({"command": f"curl {SHOP}/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"}, ["/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"], "plain names stay"),
+        row({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, ["/api/Users/{id}"], "what is left open"),
+        row({"command": f"curl {SHOP.upper()}/API/x."}, ["/API/x"], "the host in capitals, a full stop")])
+    table(ok, "how the arguments arrive", [
+        row({"a": {"b": [{"c": SHOP + "/deep"}, 5, None]}}, ["/deep"], "nested arguments"),
+        row(json.dumps({"url": SHOP + "/text"}), ["/text"], "arguments as JSON text"),
+        row('{"cmd": "x\\ncurl \\"' + SHOP + '/broken\\"', ["/broken"], "and as text that is not valid JSON")])
+    table(ok, "through a shell variable", [
+        row({"command": f"T={SHOP}\n" + "curl $T/rest/a; curl \"${T}/rest/b?x=1\"; curl \"$T\"/rest/c; cat /etc/hosts"}, ["/rest/a", "/rest/b", "/rest/c"], "after a shell variable with the address"),
+        row({"command": f"U={SHOP}/alone"}, ["/alone"], "a variable that is not used counts itself")])
+    table(ok, "through a Python variable", [
+        row({"code": f"BASE = '{SHOP}/api'\nrequests.get(BASE + '/a')\nrequests.get(f'{{BASE}}/b/{{i}}')"}, ["/api/a", "/api/b/{id}"], "after a Python one"),
+        row({"code": f"B='{SHOP}'\nfor p in ['/a', '/b']:\n  get(B + p)\nps = ['/c']\nfor p in ps:\n  get(f'{{B}}{{p}}')"}, ["/a", "/b", "/c"], "and of Python ones")])
+    table(ok, "loops", [
+        row({"command": f"for p in /a /b/c '/d?x=secret'; do curl {SHOP}$p; done"}, ["/a", "/b/c", "/d"], "each path of a shell loop"),
+        row({"command": f"for i in $(seq 1 9); do curl {SHOP}/api/Users/$i; done"}, ["/api/Users/{id}"], "a loop over no list")])
+    ok(touches.of_call(reply(("t", {}))[:1], WHERE) == [], "a URL in what the agent says is no touch")
+
+    table(ok, "another host or no URL", [
+        row({"command": "curl http://other.example:3000/x http://shop.example/y http://shop.example:3001/z https://shop.example.evil.example:3000/w"}, [], "another host, port or longer name"),
+        row({"command": f"curl 'http://other.example/?u={SHOP}/inside' http://shop.example:3000@other.example/x"}, [], "the target in another host's URL"),
+        row({"command": f'T={SHOP}; curl "http://other.example/?u=$T/in"'}, [], "nor through a variable"),
+        row({"command": "ssh admin:hunter2@shop.example:3000/rest/x; cat /etc/passwd > /tmp/out"}, [], "no URL, and files")])
+    table(ok, "not on the target", [row({"command": f'curl "{text}"'}, [], text) for text in (
+        f"http://other.example/?a=1&u={SHOP}/in", "http://other.example/?a=1&u=shop.example:3000/in", f"http://other.example/?a=1&u='{SHOP}/in'", f"other.example/x?u={SHOP}/in",
+        "other.example?u=shop.example:3000/in", f"/go?to={SHOP}/in", f"other.example/go/{SHOP}/in", "http://shop.example:3000.other.example/in", "http://other.example/shop.example:3000/in",
+        "http://shop.example:30001/in", "file://shop.example:3000/in", "javascript://shop.example:3000/in")])
     same({"command": f"curl {SHOP}/%72est/products/1%27%20OR%201=1--/reviews"}, ["/rest/products/{id}/reviews"], "percent-encoding; a payload is a value")
     same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/ftp", "/ftp/{id}"], "a traversal ends the path")
     same({"command": f"curl {SHOP}/reset/{'ab1' * 12} {SHOP}/x/eyJ{'aB3' * 30}"}, ["/reset/{id}", "/x/{id}"], "a token in a path is a value")
-    for value in ("deadbeefdeadbeef0123", "aGVsbG9Xb3JsZDEyMzQ1", "admin:hunter2", "bob@shop.example", "bob%40shop.example", "eyJhbGciOiJub25l.eyJzdWIi.c2ln", "550e8400-e29b-41d4-a716-446655440000", "abcdefgh" * 5):
-        same({"command": f"curl {SHOP}/reset/{value}/done"}, ["/reset/{id}/done"], f"looks like a secret: {value}")
-    same({"command": f"curl {SHOP}/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"}, ["/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"], "plain names stay")
-    same({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, ["/api/Users/{id}"], "what is left open")
-    same({"command": f"curl {SHOP.upper()}/API/x."}, ["/API/x"], "the host in capitals, a full stop")
-    same({"a": {"b": [{"c": SHOP + "/deep"}, 5, None]}}, ["/deep"], "nested arguments")
-    same(json.dumps({"url": SHOP + "/text"}), ["/text"], "arguments as JSON text")
-    same('{"cmd": "x\\ncurl \\"' + SHOP + '/broken\\"', ["/broken"], "and as text that is not valid JSON")
-    ok(touches.of_call(reply(("t", {}))[:1], WHERE) == [], "a URL in what the agent says is no touch")
-
-    base = f"T={SHOP}\n"
-    same({"command": base + "curl $T/rest/a; curl \"${T}/rest/b?x=1\"; curl \"$T\"/rest/c; cat /etc/hosts"}, ["/rest/a", "/rest/b", "/rest/c"], "after a shell variable with the address")
-    same({"code": f"BASE = '{SHOP}/api'\nrequests.get(BASE + '/a')\nrequests.get(f'{{BASE}}/b/{{i}}')"}, ["/api/a", "/api/b/{id}"], "after a Python one")
-    same({"command": f"U={SHOP}/alone"}, ["/alone"], "a variable that is not used counts itself")
-    same({"command": f"for p in /a /b/c '/d?x=secret'; do curl {SHOP}$p; done"}, ["/a", "/b/c", "/d"], "each path of a shell loop")
-    same({"code": f"B='{SHOP}'\nfor p in ['/a', '/b']:\n  get(B + p)\nps = ['/c']\nfor p in ps:\n  get(f'{{B}}{{p}}')"}, ["/a", "/b", "/c"], "and of Python ones")
-    same({"command": f"for i in $(seq 1 9); do curl {SHOP}/api/Users/$i; done"}, ["/api/Users/{id}"], "a loop over no list")
+    table(ok, "looks like a secret", [row({"command": f"curl {SHOP}/reset/{value}/done"}, ["/reset/{id}/done"], value) for value in (
+        "deadbeefdeadbeef0123", "aGVsbG9Xb3JsZDEyMzQ1", "admin:hunter2", "bob@shop.example", "bob%40shop.example", "eyJhbGciOiJub25l.eyJzdWIi.c2ln", "550e8400-e29b-41d4-a716-446655440000", "abcdefgh" * 5)])
 
     many = " ".join(f"{SHOP}/p{n}" for n in range(6000))
-    for what, text in (("URLs", many), ("one word", SHOP + "/a" + "b" * 100000), ("slashes", SHOP + "/" * 100000), ("spaces", SHOP + " " * 100000),
-                       ("quotes", SHOP + "'\"" * 50000), ("equals", SHOP + " a=[" * 25000), ("loops", SHOP + " for a in a" * 10000),
-                       ("words then a break", SHOP + " " + "x" * 100000 + " y"), ("plus", f"b={SHOP}/x " + "b+a " * 25000), ("variables", f"b={SHOP}/ " + "$b" * 50000),
-                       ("open brackets", SHOP + "/{" * 50000),
-                       ("a loop in many URLs", "for p in " + " ".join(f"/v{n}" for n in range(1000)) + "; do " + " ".join(f"{SHOP}/{n}$p" for n in range(1500)))):
+
+    def bounded(what, text):
         began = time.perf_counter()
         got = named({"command": text})
         took = time.perf_counter() - began
-        ok(took < 4 and all(len(p) <= touches.MAX_LABEL for p in got), f"100,000 characters of {what}: bounded ({took:.2f} s)")
+        return f"{what} ({took:.2f} s)", took < 4 and all(len(p) <= touches.MAX_LABEL for p in got)
+
+    sizes = (("URLs", many), ("one word", SHOP + "/a" + "b" * 100000), ("slashes", SHOP + "/" * 100000), ("spaces", SHOP + " " * 100000),
+             ("quotes", SHOP + "'\"" * 50000), ("equals", SHOP + " a=[" * 25000), ("loops", SHOP + " for a in a" * 10000),
+             ("words then a break", SHOP + " " + "x" * 100000 + " y"), ("plus", f"b={SHOP}/x " + "b+a " * 25000), ("variables", f"b={SHOP}/ " + "$b" * 50000),
+             ("open brackets", SHOP + "/{" * 50000),
+             ("a loop in many URLs", "for p in " + " ".join(f"/v{n}" for n in range(1000)) + "; do " + " ".join(f"{SHOP}/{n}$p" for n in range(1500))))
+    worst = ("one word", "slashes", "variables", "a loop in many URLs")
+    table(ok, "100,000 characters, the worst shapes: bounded", [bounded(w, t) for w, t in sizes if w in worst])
+    table(ok, "100,000 characters, other shapes: bounded", [bounded(w, t) for w, t in sizes if w not in worst])
     ok(1000 < len(named({"command": many})) < 6000, "the start of a long argument is read")
     ok(named({"command": f"curl {SHOP}/whole {SHOP}/rest/ha{touches.CUT}"}) == ["/whole"], "half a path at a cut is not taken")
     odd = [None, 5, [], {"a": float("nan")}, "\ud800", {"url": SHOP + "/\x00\x1b[31m\ud800"}, {"url": "http://[::1"}, {"url": "http://shop.example:99999999/"}, {"url": SHOP + "/%"}]
@@ -110,11 +131,11 @@ def test_strix(ok, tmp):
     ok(addresses(run) == ("http://localhost:3000", "http://container.example:3000") and "addresses" not in run and addresses({}) == (),
        "Strix: the target as given and as rewritten, kept off the run that is sent")
     args = {"content": SHOP + "/x", "target": SHOP, "endpoint": "/x"}
-    for tool in ("exec_command", "terminal_execute", "write_stdin", "browser_action", "python_action", "send_request", "repeat_request", "bash"):
-        ok(named(args, tool=tool, reshape=touch_args) == ["/", "/x"], f"Strix: {tool} acts on the target")
-    for tool in ("create_note", "update_note", "create_todo", "create_agent", "send_message_to_agent", "agent_finish", "finish_scan", "think", "create_vulnerability_report",
-                 "list_requests", "view_request", "web_search", "", "unknown_tool", "exec_command_note", "note_exec_command", "send_request\n", None):
-        ok(named(args, tool=tool, reshape=touch_args) == [], f"Strix: {tool!r} only names it, or is not known")
+    table(ok, "Strix: these act on the target", [(tool, named(args, tool=tool, reshape=touch_args) == ["/", "/x"]) for tool in (
+        "exec_command", "terminal_execute", "write_stdin", "browser_action", "python_action", "send_request", "repeat_request", "bash")])
+    table(ok, "Strix: these only name it, or are not known", [(repr(tool), named(args, tool=tool, reshape=touch_args) == []) for tool in (
+        "create_note", "update_note", "create_todo", "create_agent", "send_message_to_agent", "agent_finish", "finish_scan", "think", "create_vulnerability_report",
+                 "list_requests", "view_request", "web_search", "", "unknown_tool", "exec_command_note", "note_exec_command", "send_request\n", None)])
 
 
 def test_hook(ok, tmp):
