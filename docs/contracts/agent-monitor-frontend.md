@@ -48,7 +48,8 @@ model = {
   notes:    [{id, title, text, category, tags[], agent, created, updated, changed}],
   plan:     {todos: [{id, agent, title, priority, status, raw, updated}], extras: [{title, rows: [{label, value}]}]},
   findings: [{id, rule, level, title, location, agent, time}],
-  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?}], links: [{agent, point, recorded, time}]},
+  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?, inferred?}],
+             links: [{agent, point, recorded, time, count?, tool?}], touches_dropped},
   map:      null | the annotated map, as agent-monitor-target-map.md, "Annotated map",
   usage:    {requests, input_tokens, output_tokens, cached_tokens},
   events:   [{time, text, level}],        // newest first, at most 50
@@ -64,8 +65,11 @@ model = {
 - `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`).
 - Times are ISO 8601 strings in UTC.
 - Without the `tree` capability there is one agent per conversation, with the conversation's id.
-- A link with `recorded: false` was inferred from a tool call. A running call names no endpoint, so a view shows it at its
-  agent only.
+- A link with `recorded: false` was inferred from tool calls: `count` of them, the latest at `time` with `tool`. An agent can have a
+  recorded link to the same point as well. A point with `inferred: true` is a path that tool calls named and the framework did not
+  record: it is `untested` and has no `kind`. `touches_dropped` is how many such paths went over the bound (0 for none).
+- `map.figures` has `endpoints_recorded` and `endpoints_inferred`, which add up to `endpoints_touched`.
+- A running call names no endpoint, so a view shows it at its agent only.
 - `other_run: true` marks a conversation whose agent is not in the run shown. The figures, the events and the feed leave it out;
   the lane table counts it.
 - `usage` is summed from the stream when the plugin gives none.
@@ -100,3 +104,4 @@ The page loads neither a plugin's `theme.css` nor its `view.js`, and does not re
 ## Changes
 - 2026-12-29: version 1, from the draft the views were built against. New: `busy`, `details`, `other_run`, `tool_args`,
   `plugin` per conversation, `callers`; `last_tool` is `{name, args}`; preferences are kept per run.
+- 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.

@@ -132,6 +132,19 @@ def for_caller(caller, folder=None):
     return FALLBACK
 
 
+def hook(plugin, function, folder=None):
+    """An optional function of the adapter (contract, section 3), or None when it has none.  It gives None when it fails."""
+    r = _registry(folder).get(plugin)
+    found = getattr(r["module"], function, None) if r and not r["error"] else None
+
+    def safe(*args):
+        try:
+            return found(*args)
+        except (Exception, SystemExit) as e:
+            r["errors"][function] = _where(e)
+    return safe if callable(found) else None
+
+
 def call(plugin, capability, run, *args, folder=None):
     """One adapter function.  `run` is an item of the plugin's runs() (for "runs": the run folder;
     "match" also takes the conversation).  Gives the empty value when the plugin cannot."""
