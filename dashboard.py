@@ -3935,11 +3935,21 @@ def make_handler(results, ctl, lan=False, auth=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in list(SEC_HEADERS.items()) + list((extra or {}).items()) + list(zipped.items()):
+            for k, v in list(self._sec_headers().items()) + list((extra or {}).items()) + list(zipped.items()):
                 self.send_header(k, v)
             self.end_headers()
             if not head:
                 self.wfile.write(body)
+
+        def _monitor_url(self):
+            """The agent monitor's address while it runs, for a client on this PC only (not the wider private-address test)."""
+            port = self.server.agent_monitor.port if self._client() in ("127.0.0.1", "::1") else None
+            return f"http://127.0.0.1:{port}" if port else None
+
+        def _sec_headers(self):
+            """SEC_HEADERS; the agent monitor, where the client gets its address, may be shown in a frame."""
+            url, name = self._monitor_url(), "Content-Security-Policy"
+            return {**SEC_HEADERS, name: f"{SEC_HEADERS[name]}; frame-src {url}"} if url else SEC_HEADERS
 
         def _json(self, obj, code=200, head=False, extra=None):
             body = _json_bytes(obj)
@@ -4268,6 +4278,9 @@ def make_handler(results, ctl, lan=False, auth=None):
             if parts == ["api", "lanes"]:       # like /api/queue "lanes": nothing for a locked LAN client
                 locked = not is_loopback_addr(self._client()) and not self._remote_ok()
                 return self._json({"lanes": None if locked else ctl.lane_models()}, 200, head)
+            if parts == ["api", "monitor", "info"]:
+                mon, url = self.server.agent_monitor, self._monitor_url()
+                return self._json({"enabled": mon.enabled, "running": mon.port is not None, "url": url + "/" if url else None}, 200, head)
             if parts == ["api", "alerts"]:      # call events are gated like /api/tap; a locked LAN client gets none on lanes' models and queue items
                 locked = not is_loopback_addr(self._client()) and not self._remote_ok()
                 everything = urllib.parse.parse_qs(parsed.query).get("dismissed", [""])[0] == "1"
@@ -4499,6 +4512,54 @@ def alert_monitor(results, ctl):
         "settings": lambda: (ctl._settings_load()["obj"] or {}).get("alerts")})
 
 
+class AgentMonitor:
+    """The agent live monitor's own server beside the dashboard's (docs/contracts/agent-monitor-embed.md).  Whatever goes wrong with
+    it is one log line.  It starts on a thread of its own: its folders can be network paths, and the dashboard must not wait on them."""
+
+    def __init__(self):
+        self.enabled, self._handle, self._closed, self._lock = False, None, False, threading.Lock()
+
+    @property
+    def port(self):
+        """The port while it runs, else None."""
+        h = self._handle
+        return h.port if h is not None and h.running else None
+
+    def start(self, block, origins):
+        """`block`: the object "agent_monitor" of settings.json.  Returns the starting thread, None when the block is absent or disabled."""
+        self.enabled = isinstance(block, dict) and block.get("enabled") is True
+        if not self.enabled:
+            return None
+        t = threading.Thread(target=self._start, args=({k: v for k, v in block.items() if k != "enabled"}, origins), name="agent-monitor-start", daemon=True)
+        t.start()
+        return t
+
+    def _start(self, settings, origins):
+        try:
+            from agent_monitor import embed
+            h = embed.start(settings, allow_parent=origins)
+        except Exception as e:
+            print(f"agent monitor: not started ({e if isinstance(e, ValueError) else type(e).__name__})", flush=True)
+            return
+        with self._lock:
+            if not self._closed:
+                self._handle = h
+                return
+        h.close()
+
+    def close(self):
+        with self._lock:
+            self._closed, h, self._handle = True, self._handle, None
+        if h is not None:
+            h.close()
+
+
+def start_agent_monitor(srv):
+    """Start it if settings.json says so; only the dashboard's own loopback address, in both spellings, may show it in a frame."""
+    origins = [f"http://{host}:{srv.server_address[1]}" for host in ("127.0.0.1", "localhost")]
+    return srv.agent_monitor.start((srv.ctl._settings_load()["obj"] or {}).get("agent_monitor"), origins)
+
+
 def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=None, auth=None):
     """lan=True (--lan) serves the private network: binds 0.0.0.0, accepts private client addresses and private-IP /
     own-hostname Host headers, and keeps every control request loopback-only.  _bind is for the self-test only (it
@@ -4511,6 +4572,7 @@ def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=
     results = Results(results_dir)
     srv = QuietServer((host, port), make_handler(results, ctl, lan, auth))
     srv.alerts = alert_monitor(results, ctl)
+    srv.agent_monitor = AgentMonitor()
     srv.auth = auth
     srv.daemon_threads = True
     srv.ctl = ctl
@@ -7727,6 +7789,97 @@ def selftest_settings(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_agent_monitor(ok):
+    """The agent monitor beside the dashboard: its settings block, its info route and the one line in the policy (free ports, temp folders)."""
+    import contextlib, io, shutil, socket, tempfile, urllib.error, urllib.request
+    from unittest import mock
+    tmp = tempfile.mkdtemp(prefix="dash-monitor-")
+    stream = os.path.join(tmp, "stream")
+    os.makedirs(stream)
+    plain, name = "default-src 'self'", "Content-Security-Policy"
+    off = {"enabled": False, "running": False, "url": None}
+
+    def get(url):
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    return r.headers, r.read()
+            except urllib.error.HTTPError:
+                raise
+            except OSError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.3)
+
+    @contextlib.contextmanager
+    def site(settings, lan=False, **patch):
+        """(server, its address, what the start printed) with this settings.json, the monitor's start finished."""
+        ctl = Control(tmp)
+        ctl.settings_path = os.path.join(tmp, "settings.json")
+        with open(ctl.settings_path, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+        srv, out = make_server(tmp, 0, ctl=ctl, lan=lan, _bind="127.0.0.1" if lan else None), io.StringIO()
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with contextlib.redirect_stdout(out), mock.patch.dict(sys.modules, patch):
+                t = start_agent_monitor(srv)
+                if t:
+                    t.join(30)
+            yield srv, f"http://127.0.0.1:{srv.server_address[1]}", out.getvalue()
+        finally:
+            srv.agent_monitor.close()
+            srv.shutdown(); srv.server_close()
+
+    def info(base):
+        return json.loads(get(base + "/api/monitor/info")[1])
+    try:
+        for what, settings in (("absent", {}), ("disabled", {"agent_monitor": {"enabled": False, "prompt_stream_dir": stream}}),
+                               ("not an object", {"agent_monitor": True}), ("enabled with a word", {"agent_monitor": {"enabled": "yes"}})):
+            with mock.patch.object(AgentMonitor, "_start") as started, site(settings) as (srv, base, out):
+                ok(info(base) == off and get(base + "/")[0][name] == plain and not started.called and not out,
+                   f"agent monitor: block {what}: nothing is started, the policy is unchanged")
+        with site({"agent_monitor": {"enabled": True, "prompt_stream_dir": stream}}, lan=True) as (srv, base, out):
+            port = srv.agent_monitor.port
+            url = f"http://127.0.0.1:{port}"
+            ok(port and info(base) == {"enabled": True, "running": True, "url": url + "/"} and not out, "agent monitor: enabled: this PC gets its address")
+            ok(all(get(base + p)[0].get_all(name) == [f"{plain}; frame-src {url}"] for p in ("/", "/api/monitor/info")), "agent monitor: running: the policy gains its frame-src")
+            ok(all(get(base + "/")[0][k] == v for k, v in SEC_HEADERS.items() if k != name), "agent monitor: running: the other security headers are unchanged")
+            h, body = get(url + "/")
+            ok(b"<html" in body and h[name] == f"{plain}; frame-ancestors {base} {base.replace('127.0.0.1', 'localhost')}",
+               "agent monitor: its page answers and only the dashboard, as 127.0.0.1 or localhost, may frame it")
+            got = json.loads(get(url + "/api/info")[1])
+            ok(got["settings_present"]["prompt_stream_dir"] is True and "enabled" not in got["settings"], "agent monitor: its own settings are passed on")
+            for client in ("192.168.0.50", "127.0.0.2", "::ffff:127.0.0.1"):
+                srv._test_client = client
+                h, body = get(base + "/api/monitor/info")
+                ok(json.loads(body) == {"enabled": True, "running": True, "url": None} and str(port) not in str(h[name]) and h[name] == plain,
+                   f"agent monitor: client {client} gets its address neither in the answer nor in the policy")
+            srv._test_client = "::1"
+            ok(info(base)["url"] == url + "/", "agent monitor: client ::1 gets its address")
+            srv._test_client = None
+            srv.agent_monitor.close()
+            with socket.socket() as s:
+                s.settimeout(3)
+                shut = s.connect_ex(("127.0.0.1", port)) != 0
+            ok(shut and not any(t.name == "agent-monitor" for t in threading.enumerate()), "agent monitor: closing ends its thread and frees its port")
+            ok(info(base) == {**off, "enabled": True} and get(base + "/")[0][name] == plain, "agent monitor: closed: not running, the policy is as before")
+        failed = {**off, "enabled": True}
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            for what, block, patch in (("port taken", {"port": busy.getsockname()[1]}, {}), ("folder missing", {"prompt_stream_dir": os.path.join(tmp, "gone")}, {}),
+                                       ("wrong setting", {"max_calls": 0}, {}), ("import error", {}, {"agent_monitor": None})):
+                with site({"agent_monitor": {"enabled": True, **block}}, **patch) as (srv, base, out):
+                    ok(out.startswith("agent monitor: not started (") and out.count("\n") == 1 and tmp not in out and info(base) == failed and get(base + "/")[0][name] == plain,
+                       f"agent monitor: {what}: one log line and the dashboard goes on ({out.strip()})")
+        late = AgentMonitor()
+        late.close()
+        late.start({"enabled": True}, "http://127.0.0.1:1").join(30)
+        ok(late.port is None and not any(t.name == "agent-monitor" for t in threading.enumerate()), "agent monitor: a start that ends after the shutdown is closed again")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_lan(ok, tmp):
     """--lan: address and Host predicates, read-only remote devices.  The test server runs the --lan request checks on a
     loopback socket (nothing is exposed, no firewall prompt); a remote device is simulated through server._test_client."""
@@ -9078,6 +9231,7 @@ def selftest():
     selftest_modules(ok)
     selftest_config_editor(ok)
     selftest_settings(ok)
+    selftest_agent_monitor(ok)
     selftest_lan(ok, tmp)
     selftest_auth(ok, tmp)
     selftest_trash(ok, tmp)
@@ -9154,6 +9308,7 @@ def main(argv=None):
     if a.open:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     srv.alerts.start()
+    start_agent_monitor(srv)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -9161,6 +9316,7 @@ def main(argv=None):
     finally:
         srv.alerts.stop()
         ctl.shutdown()
+        srv.agent_monitor.close()
         srv.server_close()
     return 0
 
