@@ -1531,6 +1531,17 @@ def selftest_lane_runs():
                     serve(bad)
                     _c, _t, r, sent = run()
                     chk("profile.lane.nofile", not sent and "model file" in r["error"] and "could not be read" in r["error"] and r["module_status"]["gen"].startswith("error: not run"), f"{tag}: no model file, no test: {r.get('error')!r}")
+                def at(n, name):        # a run with the thinking budget n, as settings.json would give it
+                    with _engine.patched(bf, effective_budget=lambda c, m: (n, "global")):
+                        return run(name=name, rerun="never")
+                cfg["models"]["plain"] = {k: v for k, v in lane.items() if k != "lane"}
+                with open(cfgp, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh)
+                for name in ("lane-a", "plain"):
+                    serve(props("Budget-Q4.gguf"))
+                    ran = [(r.get("reasoning_budget"), bool(sent)) for _c, _t, r, sent in (at(n, name) for n in (4096, 4096, 1024, 1024, 4096, None, 512))]
+                    chk("profile.lane.budget", ran == [(4096, True), (None, False), (1024, True), (None, False), (None, False), (None, True), (None, False)],
+                        f"{name}: a test is skipped only at the same thinking budget, or when the earlier run records none: {ran}")
                 # a fork runs with the family's sampling, so it is compared with that
                 serve(ONE)
                 _c, _t, r, _s = run(tests="tools")

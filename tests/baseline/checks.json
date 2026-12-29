@@ -353,7 +353,7 @@
     "runs": 1
    },
    "engine_profile.py:selftest_lane_runs": {
-    "checks": 18,
+    "checks": 20,
     "failed": 0,
     "runs": 1
    },
