@@ -145,10 +145,17 @@ def result(span, text):
     return [{"role": "tool", "parts": [{"type": "tool_call_response", "id": "t" + span, "response": text}]}]
 
 
+def opening(agent):
+    """A conversation's first user message as Strix writes it: a sub-agent's has its own id, its parent's and then its task,
+    the root's is its task and nothing else."""
+    aid, parent, name, _, task = agent[:5]
+    return task if parent is None else f"You are {name} ({aid}), a sub-agent.\nYour parent is agent {parent}.\n\n{task}"
+
+
 def fill(s):
     """Every agent but File Upload has a conversation; two calls are in flight."""
     wait = ("wait_for_message", {"timeout": 300})
-    who = lambda i: f"You are {AGENTS[i - 1][2]}, agent {AGENTS[i - 1][0]}. {AGENTS[i - 1][4]}"
+    who = lambda i: opening(AGENTS[i - 1])
     s.call("r1", "conv-root", (1, 0), who(1), ("create_agent", {"name": "SQLi Agent"}), system="You coordinate a test of a made-up application.", lane="C")
     s.call("r2", "conv-root", (38, 0), result("r1", "created"), wait, lane="C")
     s.call("m1", "conv-recon", (3, 0), who(2), ("browser_action", {"action": "goto", "url": "/"}))
@@ -166,6 +173,34 @@ def fill(s):
     s.call("w1", "conv-reflect", (34, 0), who(9), ("browser_action", {"action": "goto"}), lane="C")
     s.call("z1", "conv-lost", (35, 0), "Summary of turns 1 to 18", lane="C")            # Strix's, but no agent is named
     s.call("o1", "conv-other", (36, 0), "A question from elsewhere", caller="other-tool", lane="D", model="demo-model-9b")
+
+
+def make_breakwater(folder, runs, stream):
+    """The made-up second framework: its plugin beside the shipped ones, one run at sea and one that is over, and its calls."""
+    shipped = os.path.join(ROOT, "agent_monitor", "plugins")
+    for name in ("strix", "stream"):
+        shutil.copytree(os.path.join(shipped, name), os.path.join(folder, name), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(os.path.join(HERE, "breakwater"), os.path.join(folder, "breakwater"), ignore=shutil.ignore_patterns("__pycache__"))
+    boats = [("bw-1", None, "Harbour Master", "rowing", "Bring the fleet in and keep the log"), ("bw-2", "bw-1", "Tern", "rowing", "Sound the north wall"), ("bw-3", "bw-1", "Auk", "ashore", "Chart every quay"),
+             ("bw-4", "bw-1", "Petrel", "moored", "Watch the sluice"), ("bw-5", "bw-2", "Tern's Dinghy", "rowing", "Go through the hole and see how far it leads"), ("bw-6", "bw-4", "Coracle", "sunk", "Try the sluice at low tide")]
+    voyage = {"name": "night-tide", "shore": "http://harbour.example/", "at_sea": True, "left": at(20), "legs": {"breach": "now", "chart": "past", "log": "ahead", "sound": "past", "tide": "ahead"},
+              "boats": [dict(zip(("id", "sent_by", "name", "state", "orders"), b)) for b in boats],
+              "walls": [{"at": p, "side": side, "state": state, "boats": who, "when": at(25, i), **({"fathoms": deep} if deep else {})} for i, (p, side, state, who, deep) in enumerate([
+                  ("/harbour/north", "walls", "holed", ["bw-2", "bw-5"], 3), ("/harbour/quay", "quays", "sound", ["bw-3"], 0), ("/harbour/sluice", "gates", "barred", ["bw-4", "bw-6"], 0),
+                  ("/harbour/light", "quays", "unseen", ["bw-3"], 0), ("/harbour/east", "walls", "holed", ["bw-2"], 2), ("/harbour/chain", "gates", "sound", ["bw-4"], 0)])],
+              "leaks": [{"kind": "hole-in-the-wall", "level": "error", "log": "The north wall lets water through", "wall": "/harbour/north", "boat": "bw-2"},
+                        {"kind": "loose-stone", "level": "warning", "log": "A stone can be moved by hand", "wall": "/harbour/east", "boat": "bw-2"}]}
+    write(os.path.join(runs, "night-tide", "voyage.json"), voyage)
+    write(os.path.join(runs, "old-tide", "voyage.json"), {**voyage, "name": "old-tide", "at_sea": False, "left": at(-90), "back": at(-60), "boats": voyage["boats"][:1], "walls": [], "leaks": [],
+                                                          "legs": dict.fromkeys(voyage["legs"], "past")})
+    say = lambda i: f"{boats[i - 1][0]} {boats[i - 1][4]}"
+    boat = dict(caller="breakwater", model="demo-model-9b")
+    stream.call("bw1", "bw-master", (21, 0), say(1), ("hail", {"boat": "Tern"}), lane="A", **boat)
+    stream.call("bw2", "bw-tern", (24, 0), say(2), ("sound", {"wall": "north"}), lane="B", **boat)
+    stream.call("bw3", "bw-tern", (41, 35), status="started", lane="B", **boat)
+    stream.call("bw4", "bw-auk", (22, 0), say(3), ("draw", {"quay": 4}), lane="A", **boat)
+    stream.call("bw5", "bw-dinghy", (30, 0), say(5), ("dive", {"fathoms": 3}), lane="D", **boat)
+    return os.path.join(runs, "night-tide", "voyage.json")
 
 
 def make_evil(runs, maps, s):
@@ -326,7 +361,7 @@ def drive(p, runs, stream, maps, shots):
     ok("earlier turns" not in p.text(".feed"), "feed: nothing is missing from the made-up stream")
     has("[data-conversation=conv-lost]", "unmatched", "feed: a conversation with no agent is marked")
     p.click("[data-span=q1]")
-    for s in ("You are SQLi Agent", "a single quote should break it", "terminal_execute", "You have an error in your SQL syntax"):
+    for s in ("You are SQLi Agent (a0000003)", "a single quote should break it", "terminal_execute", "You have an error in your SQL syntax"):
         has("[data-conversation=conv-sqli] .cbody", s, "feed: an open call has " + s)
     p.shot(os.path.join(shots, "feed.png"))
     p.click("[data-caller=all]")
@@ -336,7 +371,7 @@ def drive(p, runs, stream, maps, shots):
     # ---- a new stream line and a changed run file, without a reload
     stream.call("q4", "conv-sqli", (41, 40), [], ("finish_probe", {"rows": 5}))
     has("[data-span=q4]", "finish_probe", "feed: a new stream line arrives")
-    stream.call("f1", "conv-upload", (41, 50), "You are agent a0000006.", ("upload_probe", {"file": "a.txt"}))
+    stream.call("f1", "conv-upload", (41, 50), opening(AGENTS[5]), ("upload_probe", {"file": "a.txt"}))
     has(".tree [data-agent=a0000006]", "1 call", "feed: a new conversation is matched to its agent")
     state = os.path.join(runs, "demo-dvwa", ".state")
 

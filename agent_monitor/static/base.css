@@ -138,7 +138,7 @@ body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none
 .dim .name { color: var(--soft); font-weight: 400; }
 .task { font-size: 12px; color: var(--soft); }
 .group { position: relative; border-bottom: 1px solid var(--rule); } .group:last-child, .node:last-child { border-bottom: 0; }
-.group .gname { color: var(--hue, var(--bright)); }
+.group .gname { color: var(--hue, var(--bright)); } .group .gname.warn { color: var(--am-lv-warning); font-weight: 400; }
 .ghead { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 10px 14px 8px; }
 .gname { font-size: 13px; font-weight: 600; }
 .call { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; width: 100%; padding: 9px 14px; border-top: 1px solid var(--am-line); font-size: 13px; min-height: 40px; color: var(--am-text); }

@@ -150,7 +150,7 @@ export function feedPanel(box, m, api, state, extra) {
       const agent = m.agents.find(a => a.id === c.agent);
       const title = unmatched(c) ? (c.plugin === m.plugin.name ? "unmatched" : c.caller) : agent?.name || c.caller;
       const n = c.calls.length, running = c.calls.filter(k => k.state === "running").length;
-      const g = add(h("div", "group" + (running ? " busy" : "")), add(h("div", "ghead mono"), h("span", "gname", title),
+      const g = add(h("div", "group" + (running ? " busy" : "")), add(h("div", "ghead mono"), h("span", "gname" + (unmatched(c) && c.plugin === m.plugin.name ? " warn" : ""), title),
         h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, c.plugin !== m.plugin.name && "plugin " + c.plugin, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
           running && `${running} in flight`, c.errors && `${c.errors} ${c.errors === 1 ? "error" : "errors"}`].filter(Boolean).join(" · "))));
       g.dataset.conversation = c.id;
