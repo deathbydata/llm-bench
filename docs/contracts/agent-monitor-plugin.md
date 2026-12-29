@@ -60,8 +60,9 @@ and calls again only on a change.
 `first_record` is `{system, messages}` of the conversation's first call. The Strix adapter takes only a
 conversation that began within the run, and reads up to its first user message:
 - Agent ids there: the agent, when they are one agent and any of its ancestors (a sub-agent's first
-  message names itself and its parent). An id no run lists yet blocks this, unless the agent's own
-  task is there too: it may be the sub-agent's own.
+  message names itself and its parent). Several ids count only with that agent's own task beside them.
+  A word like an id (8 hex digits) that no run lists blocks this, unless it is in that task: it may be
+  the own id of a sub-agent not written yet.
 - No id: the root, when the run has exactly one agent without a parent and the message is that
   agent's whole task text.
 - Another run that was on at the time and could claim it too: no match.

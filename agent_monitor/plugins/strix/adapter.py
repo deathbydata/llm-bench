@@ -194,18 +194,19 @@ def match(run, conversation):
     deepest = [aid for aid in named if named <= _line(agents, aid)]
     if len(deepest) != 1:
         return None
-    known = set(agents)
+    # A sub-agent's own task is in its first message, beside its line's ids.  An id that is not in that task and that no run has may be the
+    # own id of a sub-agent not written so far, and `deepest` its parent.
+    task = agents[deepest[0]].get("task", "").strip()
+    if len(named) > 1 and json.dumps(task, ensure_ascii=False)[1:-1] not in json.dumps(opening[1], ensure_ascii=False):
+        return None
+    known = agents.keys() | _words(task)
     for other in run.listed:
         if other.folder != run.folder:
             theirs = {a["id"]: a for a in tree(other)["agents"]}
             if _holds(other, first) and _named(theirs, opening):       # as likely an agent of that run
                 return None
             known |= theirs.keys()
-    # An id no run has yet may be the agent's own, not written so far, and `deepest` its parent.  Its own task there settles it.
-    task = agents[deepest[0]].get("task", "").strip()
-    if not (task and task in opening[2]) and _words(opening[1]) - known:
-        return None
-    return deepest[0]
+    return None if _words(opening[1]) - known else deepest[0]
 
 
 def tree(run):
