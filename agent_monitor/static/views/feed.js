@@ -17,7 +17,7 @@ export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("sp
 
 export function treePanel(box, m, api) {
   const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.plugin === m.plugin.name) : [];
-  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch], () => {
+  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch, m.run?.status], () => {
     const out = [khead("agents", `${m.agents.length} agents · ${m.agents.filter(a => a.status === "running").length} running`)];
     const seen = new Set(), ids = new Set(m.agents.map(a => a.id));
     const walk = (a, depth) => {
@@ -33,7 +33,7 @@ export function treePanel(box, m, api) {
           a.pending ? h("span", "tag", a.pending + " pending") : null, a.error ? h("span", "fail small", "error") : null),
         a.task ? h("span", "one task", firstLine(a.task)) : null,
         add(h("span", "one sub mono"), h("span", "", `${a.id} · ${a.raw || a.status} · `),
-          h("span", f.calls ? "" : "warn", f.calls ? `${f.calls} ${f.calls === 1 ? "call" : "calls"}` : "no calls seen")),
+          h("span", f.calls || (m.run && m.run.status !== "running") ? "" : "warn", f.calls ? `${f.calls} ${f.calls === 1 ? "call" : "calls"}` : "no calls seen")),
         a.error ? h("span", "sub fail mono", a.error) : null);
       b.onclick = () => api.select(sel ? { kind: null } : { kind: "agent", id: a.id });
       out.push(b);

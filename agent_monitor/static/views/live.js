@@ -37,9 +37,9 @@ export function liveBar(parent, hidden, counts = () => []) {
     head, tools, ticker,
     update(m) {
       const live = m.live !== false, over = live && m.run && m.run.status !== "running", agents = m.agents || [], n = m.event_count ?? (m.events || []).length;
-      const say = !live ? "STALE" : over ? String(m.run.status).toUpperCase() : "LIVE";
+      const say = !live ? "STALE" : over ? String(m.run.status).toUpperCase() : m.run || agents.length || n ? "LIVE" : "STANDBY";
       if (word.textContent !== say) word.textContent = say;
-      head.classList.toggle("off", !live || !!over);
+      head.classList.toggle("off", say !== "LIVE");
       events.textContent = plural(n, "event");
       const flying = agents.filter((a) => ((m.figures || {})[a.id] || {}).in_flight).length, running = agents.filter((a) => a.status === "running").length;
       note.textContent = [plural(agents.length, "agent"), running + " running", flying + " in flight", ...counts(m)].join(" · ");

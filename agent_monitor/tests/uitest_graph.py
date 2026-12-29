@@ -140,6 +140,16 @@ def main():
             check(f"{label}: no overlapping boxes, minimal", ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
             ev("document.querySelector('.gv-mini').click()")
 
+        ws.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+        ev("store = {}; remount()")
+        m = nine()
+        show(m)
+        check("a narrow window shows every depth", ev("(() => { const s = document.querySelector('.gv-stage').getBoundingClientRect(); return [...document.querySelectorAll('.gv-node .hit')].every(e => { const r = e.getBoundingClientRect(); return r.left >= s.left - 1 && r.right <= s.right + 1; }); })()") and ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
+        m["run"]["status"] = "ended"
+        show(m)
+        check("ended run: missing calls are no warning", "no calls seen" in ev("document.querySelector('[data-node=a2]').textContent") and not ev("document.querySelectorAll('[data-node=a2] .warn').length"))
+        ws.call("Emulation.clearDeviceMetricsOverride")
+
         ev("store = {}; picks = []; remount()")
         m = nine()
         show(m)

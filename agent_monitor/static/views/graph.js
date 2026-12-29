@@ -6,7 +6,7 @@ export const id = "graph";
 export const title = "Graph";
 
 const NS = "http://www.w3.org/2000/svg";
-const R = 9, ROOT_X = 440, D1_GAP = 230, COL = 320, COL_MAX = 430, GAP = 6, H_FULL = 88, ROOT_W = 312, H_MINI = 36, H_FIND = 44;
+const R = 9, WIDE = { root: 440, first: 230 }, TIGHT = { root: 352, first: 176 }, COL = 320, COL_MAX = 430, GAP = 6, H_FULL = 88, ROOT_W = 312, H_MINI = 36, H_FIND = 44;
 const LEVELS = { error: 1, warning: 0.3, note: 0 };
 
 const cut = (s, n) => { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s; };
@@ -113,15 +113,15 @@ function layout(t, findings, mini, colX) {
 export function mount(root, api) {
   let dragged = {}, mini = false, prefRun;
   function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
-  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map(), free = false, glide = null;       /* free: the user has moved the view; glide: a change of places on its way */
+  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, gaps = WIDE, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map(), free = false, glide = null;       /* free: the user has moved the view; glide: a change of places on its way */
   const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const nodes = new Map(), edges = new Map(), sigs = {};
 
   const box = html("div", "am-gv", root);
   stylesheet(new URL("graph.css", import.meta.url).href, box).then(() => { if (model && box.isConnected && !Object.keys(dragged).length) { placedRun = undefined; render(); } });      /* the first picture needs its real size */
   const bar = liveBar(box, null, (m) => { const n = (m.findings || []).length; return n ? [n + (n === 1 ? " finding" : " findings")] : []; }), tools = bar.tools;
-  const colX = (d) => (d === 0 ? ROOT_X : ROOT_X + D1_GAP + (d - 1) * col), port = () => col - 40, chars = () => Math.floor((col - 62) / 7);
-  const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; api.pref("minimal", mini); render(); });
+  const colX = (d) => gaps.root + (d === 0 ? 0 : gaps.first + (d - 1) * col), port = () => col - 40, chars = () => Math.floor((col - 62) / 7);
+  const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; resized = true; api.pref("minimal", mini); render(); });
   button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); free = false; render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
@@ -141,6 +141,7 @@ export function mount(root, api) {
   button("gv-zb gv-fit", zoomBox, "fit", "Fit graph", fit);
   const zoomText = html("span", "gv-note gv-zoomtext", corner);
 
+  const ended = () => !!model.run && model.run.status !== "running";
   const size = () => { const r = canvas.getBoundingClientRect(); return { w: r.width || 1000, h: r.height || 600 }; };
   const goal = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
   const where = (key) => { const to = goal(key), from = glide && !dragged[key] && glide.nodes.get(key); return from ? { x: from.x + (to.x - from.x) * glide.k, y: from.y + (to.y - from.y) * glide.k } : to; };
@@ -193,7 +194,7 @@ export function mount(root, api) {
   function todos(agent) { return ((model.plan && model.plan.todos) || []).filter((x) => x.agent === agent); }
 
   function drawAgent(g, a, d) {
-    const fig = (model.figures || {})[a.id] || {}, calls = fig.calls || 0, flight = !!fig.in_flight, isRoot = d === 0;
+    const fig = (model.figures || {})[a.id] || {}, calls = fig.calls || 0, flight = !!fig.in_flight, isRoot = d === 0, over = ended();       /* in a run that has ended, calls are missing because the stream no longer holds them */
     const status = a.status || "waiting", tx = isRoot ? -12 : 18, anchor = isRoot ? "end" : "start";
     const name = cut(a.name || a.id, 25), nameW = name.length * 7.9, lane = !mini && fig.last_lane ? String(fig.last_lane).slice(0, 1) : "";
     const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -ROOT_W, y: -102, width: ROOT_W + 14, height: 82 })
@@ -217,7 +218,7 @@ export function mount(root, api) {
     else if (status === "running") svg("path", { class: "gv-core", d: outline(shape, 3.6) }, g);
     else svg("path", { class: "gv-mark", d: status === "done" ? "M-4 0 L-1.2 3 L4 -3" : status === "failed" ? "M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4" : status === "stopped" ? "M-4 0 H4" : "M-4 0h.1 M0 0h.1 M4 0h.1" }, g);
     const top = isRoot ? (mini ? -26 : -84) : 0;
-    const nx = isRoot && !mini ? tx - 10 - (lane ? 14 : 0) : isRoot ? 0 : tx;
+    const nx = isRoot && !mini ? tx - (lane ? 24 : 0) : isRoot ? 0 : tx;
     svg("text", { class: "gv-name", x: nx, y: top + 4, "text-anchor": anchor }, g, name);
     if (lane) {
       const lx = isRoot ? tx - 15 : tx + nameW + 6, lg = svg("g", { class: "gv-lane" }, g);
@@ -228,7 +229,7 @@ export function mount(root, api) {
     if (mini) return;
     const max = isRoot ? 42 : chars();
     svg("text", { class: "gv-task", x: tx, y: top + 21, "text-anchor": anchor }, g, cut(a.task, max));
-    const list = todos(a.id), chips = [["CALLS ", calls, calls ? "" : "warn"]], total = (fig.tokens_in || 0) + (fig.tokens_out || 0);
+    const list = todos(a.id), chips = [["CALLS ", calls, calls || over ? "" : "warn"]], total = (fig.tokens_in || 0) + (fig.tokens_out || 0);
     if (total) chips.push(["TOK ", kf(total), ""]);
     if (a.pending) chips.push(["PEND ", a.pending, "warn"]);
     if (list.length) chips.push(["TODO ", list.filter((x) => x.status === "done").length + "/" + list.length, ""]);
@@ -252,7 +253,7 @@ export function mount(root, api) {
       svg("tspan", { class: (lead ? "args " : "") + a.line.tone }, line, cut(a.line.text, Math.max(4, max - 5 - lead.length)));
       if (flight) svg("tspan", { class: "gv-blink" }, line, " ▌");
     }
-    else if (!calls && !flight) svg("tspan", { class: "warn" }, line, "no calls seen");
+    else if (!calls && !flight) svg("tspan", { class: over ? "args" : "warn" }, line, "no calls seen");
     else {
       svg("tspan", { class: "pre" }, line, "> ");
       svg("tspan", { class: "tool" }, line, cut(tool || "call started", max - 4));
@@ -458,11 +459,12 @@ export function mount(root, api) {
     shape = get("--am-node-shape") || "circle"; edgeStyle = get("--am-edge-style") || "curve";
     for (const n of nodes.values()) n.sig = "";
   }
-  /* on a wide window the depths move apart and the texts get longer */
+  /* on a wide window the depths move apart and the texts get longer; on a narrow one the target, the root and depth 1 move closer (minimal cards sit on the line, so they need the room) */
   function spread() {
     const deep = Math.max(0, ...t.depth.values(), ...(model.findings || []).filter((f) => t.depth.has(f.agent)).map((f) => t.depth.get(f.agent) + 1));
-    const want = mini || !deep ? COL : Math.max(COL, Math.min(COL_MAX, Math.floor((size().w - 40 - ROOT_X - D1_GAP) / deep)));
-    if (want !== col) { col = want; for (const n of nodes.values()) n.sig = ""; }
+    const room = size().w - 40, apart = !mini && room < WIDE.root + WIDE.first + deep * COL ? TIGHT : WIDE;
+    const want = mini || !deep ? COL : Math.max(COL, Math.min(COL_MAX, Math.floor((room - apart.root - apart.first) / deep)));
+    if (want !== col || apart !== gaps) { col = want; gaps = apart; for (const n of nodes.values()) n.sig = ""; }
   }
 
   function render() {
@@ -485,7 +487,7 @@ export function mount(root, api) {
     if (model.run) want.set("target", { kind: "target", ref: "target", sig: JSON.stringify([model.run.target, model.run.mode]), tone: "target", draw: drawTarget });
     for (const a of t.agents.values()) {
       const d = t.depth.get(a.id), ports = (t.kids.get(a.id) || []).length || findings.some((f) => f.agent === a.id) ? "1" : "";
-      const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini, a.chips, a.line, d ? 0 : model.emblem]);
+      const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini, a.chips, a.line, ended(), d ? 0 : model.emblem]);
       want.set(a.id, { kind: "agent", ref: a.id, sig, tone: a.status || "waiting", draw: (g) => { g.dataset.ports = ports; drawAgent(g, a, d); }, label: (a.name || a.id) + ", " + a.status, status: a.status, root: d === 0 });
     }
     for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
@@ -510,7 +512,7 @@ export function mount(root, api) {
 
     const headers = [];
     if (model.run) headers.push([-14, "start", "TARGET"]);
-    if (t.roots.length) headers.push([ROOT_X + 12, "end", "ROOT"]);
+    if (t.roots.length) headers.push([gaps.root + 12, "end", "ROOT"]);
     const count = [];
     const tally = (d) => (count[d] ||= { agents: 0, findings: 0 });
     for (const d of t.depth.values()) if (d) tally(d).agents++;
