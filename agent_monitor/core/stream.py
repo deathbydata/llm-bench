@@ -17,6 +17,7 @@ MAX_LINE = 32 * 1024 * 1024         # a longer line is skipped
 TOO_LONG = b"\n"                    # yielded for a skipped line: not a record, so Store counts it
 ANCHOR = 4096                       # bytes kept from before the offset, to notice a rewritten file
 MAX_BODY = 64 * 1024                # bytes of text kept of one message
+MAX_TAIL = 32 * 1024                # bytes kept of the end of a conversation's first user message, when it is cut
 MAX_DEPTH = 60
 CUT = " [cut by the monitor]"
 UNFINISHED_S = 30 * 60
@@ -205,6 +206,20 @@ def cut_message(m):
     return out
 
 
+def _first_user(messages, kept):
+    """The first user message's (text, or "" when it holds more than text) if its copy in `kept` was cut, else None."""
+    for m, k in zip(messages, kept):
+        if isinstance(m, dict) and m.get("role") == "user":
+            if k == m:
+                return None
+            said = m.get("parts", m.get("content"))
+            if isinstance(said, list):
+                said = [p.get("content") if isinstance(p, dict) and p.get("type") == "text" else None for p in said]
+                said = "".join(said) if all(isinstance(t, str) for t in said) else None
+            return said if isinstance(said, str) else ""
+    return None
+
+
 def _weight(messages):
     """About the bytes these messages take in memory: their text, and 1 KB each for the objects around it."""
     return sum(1024 + _size(m) for m in messages or ())
@@ -221,7 +236,7 @@ def _num(v):
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
-    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq", "size", "weight", "moved")
+    __slots__ = ("info", "input", "output", "tail", "base", "order", "open", "log", "seq", "size", "weight", "moved")
 
 
 class _Conversation:
@@ -328,6 +343,13 @@ class Store:
             c.size = 2048 + c.weight + _weight(c.output)
             reasons = a.get("gen_ai.response.finish_reasons")
             cid = _text(a.get("gen_ai.conversation.id"), 256) or (old.info["conversation"] if old else NO_CONVERSATION)
+            # The end of a cut first user message: "" when there is none to give.  In `size` alone: a prefix does not take it over.
+            c.tail = _first_user(a["gen_ai.input.messages"], c.input) if c.input and not c.base else None
+            if c.tail is not None:
+                conv = self.conversations.get(cid)
+                first = not conv or not conv.dropped and (not conv.calls or c.order <= conv.calls[0].order)
+                c.tail = c.tail[-MAX_TAIL:].encode("utf-8")[-MAX_TAIL:].decode("utf-8", "ignore") if first else ""
+                c.size += _size(c.tail)
             c.moved = bool(old) and (old.moved or old.info["conversation"] != cid)     # a reader may hold it under another one
             c.info = {
                 "span_id": span, "conversation": cid, "status": status,

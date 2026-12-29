@@ -90,7 +90,8 @@ def until(f, seconds=5):
 
 def held(s):
     """What s.bytes must be: the calls, the prefixes and the defs the store holds."""
-    return (sum(c.size for c in s.calls.values()) + sum(stream._weight(c.prefix[1]) for c in s.conversations.values())
+    size = lambda c: 2048 + stream._weight(c.input) + stream._weight(c.output) + (0 if c.tail is None else stream._size(c.tail))
+    return (sum(map(size, s.calls.values())) + sum(stream._weight(c.prefix[1]) for c in s.conversations.values())
             + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
 
 
@@ -327,6 +328,28 @@ def test_limits(ok):
        "a moved call whose new conversation is dropped between two polls is reported removed")
     s.feed(line(rec("m1", "c9", new=["x"])))
     ok("m1" in s.calls and "m1" not in s.state(seq)["removed_calls"], "a call that came back is not reported removed")
+
+    # the end of a cut first user message
+    s = stream.Store(max_calls=2)
+    tail = lambda span: s.calls[span].tail
+    s.feed(line(rec("t1", status="started")))
+    s.feed(line(rec("t1", new=["x" * 100000 + "é" * 20000 + " the end"])))
+    ok(tail("t1").endswith("é the end") and stream.MAX_TAIL - 2 < len(tail("t1").encode()) <= stream.MAX_TAIL and s.bytes == held(s), "a cut first user message keeps its last 32 KB, counted")
+    s.feed(line(rec("t2", new=["y" * 100000])))
+    s.feed(line(rec("t3", base=1, new=["y" * 100000])))
+    ok(tail("t2") == "" and tail("t3") is None and s.bytes == held(s), "only the conversation's first call keeps it")
+    ok("t1" not in s.calls and s.conversations["c1"].prefix_size == stream._weight(s.conversations["c1"].prefix[1]), "a dropped call gives its bytes back, the prefix has no end")
+    s.feed(line(rec("t4", "c2", new=["z" * 100000])))
+    s.feed(line(rec("t4", "c3", new=["short"])))
+    ok(tail("t4") is None and s.bytes == held(s), "a replaced call's end is given back")
+    s.feed(line({**rec("t5", "c4"), "attributes": {"gen_ai.conversation.id": "c4", "gen_ai.input.messages": [
+        msg("s" * 100000, "system"), {"role": "user", "parts": [{"type": "text", "content": "x" * 100000}, {"type": "blob"}]}]}}))
+    s.feed(line({**rec("t6", "c5"), "attributes": {"gen_ai.conversation.id": "c5", "gen_ai.input.messages": [
+        msg("s" * 100000, "system"), {"role": "user", "content": "short"}, msg("u" * 100000)]}}))
+    ok(tail("t5") == "" and tail("t6") is None and s.bytes == held(s), "no end when it holds more than text, or was not cut itself")
+    s.max_bytes = 1
+    s.feed(line(rec("t7", "c6", new=["w" * 100000])))
+    ok(list(s.calls) == ["t7"] and len(tail("t7")) == stream.MAX_TAIL and s.bytes == held(s), "max_bytes drops the calls with their ends")
 
     big = stream.cut_message(msg("é" * 200000))
     ok(big["parts"][0]["content"].endswith(stream.CUT) and stream._size(big) < stream.MAX_BODY + 200, "a message over 64 KB is cut with a marker")

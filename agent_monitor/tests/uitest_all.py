@@ -183,7 +183,7 @@ def make_evil(runs, maps, s):
         "assets": [{"id": "db", "layer": "core", "label": e("asset"), "kind": e("asset-kind")}],
         "endpoints": [{"id": "page", "path": "/evil-page/", "methods": ["GET"], "region": "r", "label": e("endpoint"), "aliases": []}],
         "vulns": [{"id": "v", "endpoint": "page", "class": "x", "severity": "high", "title": e("vuln-title"), "reaches": ["core", "db"], "match": {"rule_any": ["never"], "text_any": ["finding-title"]}}]})
-    s.call("e1", e("conv-id"), (5, 0), "You are e0000001. " + e("message"), (e("tool-name"), {e("arg-name"): e("arg-value")}), reasoning=e("reasoning"), system=e("system"), lane=e("lane"), model=e("model"))
+    s.call("e1", e("conv-id"), (5, 0), "You are e0000001. " + e("message") + " " + e("agent-task"), (e("tool-name"), {e("arg-name"): e("arg-value")}), reasoning=e("reasoning"), system=e("system"), lane=e("lane"), model=e("model"))
     s.call("e2", e("conv-id"), (6, 0), result("e1", e("tool-result")), status="error", error=(e("error-type"), e("error-message")), lane=e("lane"), model=e("model"))
     s.call("e3", "evil-caller", (7, 0), e("other-message"), caller=e("caller"))
 
@@ -336,7 +336,7 @@ def drive(p, runs, stream, maps, shots):
     # ---- a new stream line and a changed run file, without a reload
     stream.call("q4", "conv-sqli", (41, 40), [], ("finish_probe", {"rows": 5}))
     has("[data-span=q4]", "finish_probe", "feed: a new stream line arrives")
-    stream.call("f1", "conv-upload", (41, 50), "You are agent a0000006.", ("upload_probe", {"file": "a.txt"}))
+    stream.call("f1", "conv-upload", (41, 50), "You are agent a0000006. Test /vulnerabilities/upload/ for unrestricted upload", ("upload_probe", {"file": "a.txt"}))
     has(".tree [data-agent=a0000006]", "1 call", "feed: a new conversation is matched to its agent")
     state = os.path.join(runs, "demo-dvwa", ".state")
 
