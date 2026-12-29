@@ -10,6 +10,7 @@ call writes the results.
 """
 import argparse, gzip, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import alerts                    # the bell's alerts and updates (GET /api/alerts, POST /api/alerts/dismiss); stdlib only
 import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
 import modules_store             # uploaded test modules (GET /api/modules, POST /api/control/modules/<op>); stdlib only, not imported into the harness
 import repo_paths                # modules/ and scripts/ on sys.path, for the flat imports below (docs/contracts/repo-layout.md)
@@ -2101,6 +2102,7 @@ FORK_FLAGS = ("--fork-from", "--fork-rid", "--fork-system-file")   # together or
 FORK_MAX_SYSTEM = 20000          # characters of an edited system prompt (the harness refuses a longer file); also a saved prompt's limit
 PROMPTS_POST = "/api/control/prompts/"      # + save / rename / duplicate / delete (prompts_store.OPS), gated like /api/control/fork
 PROMPTS_BODY_MAX = 256 * 1024
+ALERTS_DISMISS = "/api/alerts/dismiss"      # gated like the control routes (docs/contracts/alerts.md)
 MODULES_POST = "/api/control/modules/"      # + save / delete (modules_store.OPS), gated like the prompts routes
 MODULES_BODY_MAX = 600 * 1024               # two 256 KiB sources plus JSON quoting
 MODULES_DISK_READ = "could not read the uploaded modules (a disk error on the machine running the dashboard)"
@@ -4266,6 +4268,10 @@ def make_handler(results, ctl, lan=False, auth=None):
             if parts == ["api", "lanes"]:       # like /api/queue "lanes": nothing for a locked LAN client
                 locked = not is_loopback_addr(self._client()) and not self._remote_ok()
                 return self._json({"lanes": None if locked else ctl.lane_models()}, 200, head)
+            if parts == ["api", "alerts"]:      # call events are gated like /api/tap; a locked LAN client gets none on lanes' models and queue items
+                locked = not is_loopback_addr(self._client()) and not self._remote_ok()
+                everything = urllib.parse.parse_qs(parsed.query).get("dismissed", [""])[0] == "1"
+                return self._json(self.server.alerts.store.view(everything, alerts.LAN_HIDDEN if locked else ()), 200, head)
             if parts == ["api", "queue"]:
                 if ctl.queue is None:
                     return self._json({"error": "queue not available"}, 404, head)
@@ -4339,7 +4345,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                             "/api/control/delete-runs", "/api/control/restore-runs", "/api/control/hold", "/api/control/release",
                             "/api/control/end-test", "/api/control/force-end", "/api/control/test-cmd", "/api/control/fork", *("/api/control/queue/" + op for op in QUEUE_OPS),
                             *("/api/control/config/" + op for op in CFG_OPS), SETTINGS_SAVE, *(PROMPTS_POST + op for op in prompts_store.OPS),
-                            *(MODULES_POST + op for op in modules_store.OPS)):
+                            *(MODULES_POST + op for op in modules_store.OPS), ALERTS_DISMISS):
                 self.close_connection = True
                 return self._deny()
             # state-changing requests: loopback Host, JSON content type, the startup token, and (if sent) our own Origin
@@ -4368,6 +4374,9 @@ def make_handler(results, ctl, lan=False, auth=None):
             if not isinstance(body, dict):
                 self.close_connection = True
                 return self._json({"error": f"body must be a JSON object (max {lim // 1024} KB)"}, 400)
+            if path == ALERTS_DISMISS:
+                code, out = alerts.dismiss_reply(self.server.alerts.store, body)
+                return self._json(out, code)
             if path.endswith("/translate"):
                 return self._json(ctl.translate(body.get("text", "")))
             if path.endswith("/stop"):
@@ -4479,6 +4488,17 @@ def check_bind(host):
     return "127.0.0.1"
 
 
+def alert_monitor(results, ctl):
+    """The bell's monitor over what the dashboard already reads; it runs only once started (main does).  Its thread is its own:
+    the queue's runner must not wait on the log folder, which can be a network path."""
+    def logs():
+        d = results._tap_gateway()
+        return results._tap_dir(d, True)[0] if d else {}
+    return alerts.Monitor(alerts.Store(os.path.join(results.folder, "alerts", "events.json")), {
+        "logs": logs, "queue": lambda: ctl.queue.state()["items"] if ctl.queue is not None else None, "lanes": ctl.lane_models,
+        "settings": lambda: (ctl._settings_load()["obj"] or {}).get("alerts")})
+
+
 def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=None, auth=None):
     """lan=True (--lan) serves the private network: binds 0.0.0.0, accepts private client addresses and private-IP /
     own-hostname Host headers, and keeps every control request loopback-only.  _bind is for the self-test only (it
@@ -4488,7 +4508,9 @@ def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=
     if port in FORBIDDEN_PORTS:
         raise ValueError(f"port {port} is reserved for the benchmark servers")
     ctl = ctl or Control(results_dir)
-    srv = QuietServer((host, port), make_handler(Results(results_dir), ctl, lan, auth))
+    results = Results(results_dir)
+    srv = QuietServer((host, port), make_handler(results, ctl, lan, auth))
+    srv.alerts = alert_monitor(results, ctl)
     srv.auth = auth
     srv.daemon_threads = True
     srv.ctl = ctl
@@ -9131,11 +9153,13 @@ def main(argv=None):
         print("note: results folder does not exist yet; run run-bench.cmd to create data")
     if a.open:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    srv.alerts.start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        srv.alerts.stop()
         ctl.shutdown()
         srv.server_close()
     return 0
