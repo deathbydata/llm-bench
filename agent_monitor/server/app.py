@@ -1,6 +1,9 @@
 """The monitor's web server: loopback only, read only (docs/agent-monitor.md)."""
 import argparse
+import collections
+import contextlib
 import http.server
+import itertools
 import json
 import os
 import re
@@ -12,13 +15,15 @@ import threading
 import time
 import urllib.parse
 
-from .. import __version__
-from ..core.stream import Store, Tail, clean
+from .. import __version__, plugins, targets
+from ..core.stream import NO_CONVERSATION, Store, Tail, clean
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # agent_monitor/
 STATIC = os.path.join(HERE, "static")
+SHIPPED_MAPS = os.path.dirname(os.path.abspath(targets.__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
-DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300, "max_mb": 256}
+DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300, "max_mb": 256,
+            "strix_runs_dir": "", "target_maps_dir": "", "grafana_panel_urls": []}
 FORBIDDEN_PORTS = {3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2"}
@@ -26,6 +31,13 @@ MAX_CLIENTS = 8
 PING_S = 15
 STALL_S = 300
 POLL_S = 1
+# A ping is also filler: small ones would sit in the socket buffers for hours, and a client that stopped reading never show.
+PING = b": ping\n" + (b":" + b"." * 1022 + b"\n") * 64 + b"\n"
+HELD_RUNS = 8                           # runs whose data is kept parsed
+MAX_FILES, MAX_DIRS = 500, 50           # looked at per folder of a run
+MAX_CHECK = 20 * 1024 * 1024            # a larger file counts as one that cannot be read
+MAX_RETRY_S = 30
+BUSY_S = 5                              # a request waits this long for a plugin that is being read
 
 
 def load_settings(path=None):
@@ -49,11 +61,40 @@ def load_settings(path=None):
     for k, top in (("tail_mb", 1024), ("max_mb", 65536)):
         if type(s[k]) not in (int, float) or not 0 < s[k] <= top:
             raise ValueError(f"{k} must be a number above 0, at most {top}")
-    d = s["prompt_stream_dir"]
-    if not isinstance(d, str) or (d and not os.path.isabs(os.path.expanduser(d))):
-        raise ValueError("prompt_stream_dir must be an absolute path")
-    s["prompt_stream_dir"] = os.path.expanduser(d)
+    for k in ["prompt_stream_dir", "target_maps_dir", *sorted(runs_settings())]:
+        d = s.get(k, "")
+        if not isinstance(d, str) or (d and not os.path.isabs(os.path.expanduser(d))):
+            raise ValueError(f"{k} must be an absolute path")
+        s[k] = os.path.expanduser(d)
     return s, sorted(raw)
+
+
+def runs_settings(folder=None):
+    """The settings keys that name a plugin's run folder."""
+    return {p["runs_setting"] for p in plugins.plugins(folder) if not p["error"] and p.get("runs_setting")}
+
+
+def panel_urls(value):
+    """(the usable Grafana addresses, their origins, what was dropped and why, without its value)."""
+    if not isinstance(value, list):
+        return [], [], ["not a list"] if value else []
+    urls, origins, dropped = [], [], []
+    for n, url in enumerate(value, 1):
+        try:
+            if not isinstance(url, str) or re.search(r"[^!-~]", url):
+                raise ValueError
+            u = urllib.parse.urlsplit(url)
+            # the origin goes into a header: only a plain host name or IPv4 address, and no user name or password
+            if u.scheme not in ("http", "https") or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(:[0-9]{1,5})?", u.netloc):
+                raise ValueError
+            origin = f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port is not None else "")
+        except ValueError:
+            dropped.append(f"entry {n}: not an http or https address with a plain host")
+            continue
+        urls.append(url)
+        if origin not in origins:
+            origins.append(origin)
+    return urls, origins, dropped
 
 
 def check_port(port):
@@ -76,6 +117,285 @@ def static_path(name, root=STATIC):
     return path if path.startswith(root + os.sep) and os.path.isfile(path) else None
 
 
+# ---------------------------------------------------------------- the runs of the plugins
+
+class LiveStore(Store):
+    """The stream's store, which also knows each conversation's plugin and agent, and carries the run-state events."""
+
+    def __init__(self, *a, plugins_dir=None, **kw):
+        super().__init__(*a, **kw)
+        self.plugins_dir = plugins_dir
+        self.agents = {}                # conversation id -> agent id
+        self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
+
+    def run_event(self, name):
+        with self.changed:
+            self._event("run", None)
+            self.events[-1]["run"] = name
+
+    def state(self, after=0):
+        with self.changed:
+            out = super().state(after)
+            for c in out["conversations"]:
+                c["plugin"], c["agent"] = plugins.for_caller(c["caller"], self.plugins_dir), self.agents.get(c["id"])
+            for k in out["calls"]:
+                k["tool_names"] = tool_names(self.calls[k["span_id"]].output)
+            return out
+
+    def unmatched(self):
+        """[(id, caller, first span, first record, first time)] of the conversations with no agent yet.  One whose beginning
+        was not read is left out: a later message may name other agents."""
+        with self.changed:
+            for d in (self.agents, self.tried):
+                for cid in [x for x in d if x not in self.conversations]:
+                    del d[cid]
+            out = []
+            for cid, conv in self.conversations.items():
+                first = conv.calls[0] if conv.calls else None
+                if cid in self.agents or cid == NO_CONVERSATION or not first or conv.dropped or first.base or first.input is None:
+                    continue
+                caller = next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), None)
+                record = {"system": self.defs["system"].get(first.info["system_hash"]), "messages": first.input}
+                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"]))
+            return out
+
+    def set_agent(self, cid, agent):
+        with self.changed:
+            if cid in self.conversations:
+                self.agents[cid] = agent
+                self._event("conversation", cid)        # so that /api/state?after= sends it again
+                self.conversations[cid].seq = self.seq
+
+
+def tool_names(output):
+    parts = [p for m in output or () if isinstance(m, dict) and isinstance(m.get("parts"), list) for p in m["parts"]]
+    return [p["name"][:300] for p in parts if isinstance(p, dict) and p.get("type") == "tool_call" and isinstance(p.get("name"), str)]
+
+
+def _stat(path):
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _is_link(entry):
+    """A link or junction could lead out of the run folder."""
+    return entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())       # Python 3.12
+
+
+def _files(folder):
+    """{relative name: (size, mtime)} of a run folder's files and those one level down.  Logs are left out: they change all the time."""
+    out = {}
+
+    def scan(path, prefix):
+        try:
+            with os.scandir(path) as it:
+                entries = [e for e in itertools.islice(it, MAX_FILES) if not _is_link(e)]
+        except OSError:
+            return []
+        out.update({prefix + e.name: _stat(e.path) for e in entries if e.is_file() and not e.name.endswith(".log")})
+        return sorted((e.name, e.path) for e in entries if e.is_dir())[:MAX_DIRS]
+
+    for name, path in scan(folder, ""):
+        scan(path, name + "/")
+    return out
+
+
+def _parses(path):
+    """Not so: half-written, or larger or deeper than an adapter reads."""
+    try:
+        if os.path.getsize(path) > MAX_CHECK:
+            return False
+        with open(path, "rb") as f:
+            json.loads(f.read().decode("utf-8-sig"))
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _keep_good(old, new):
+    """The new value while a file is half-written: what is empty in it stays as it was."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return {k: new.get(k) or old.get(k) for k in {**old, **new}}
+    return new or old
+
+
+class Busy(Exception):
+    """The plugin is still being read: its folder is slow or its adapter hangs."""
+
+
+class Runs:
+    """The run state of one plugin, read through its adapter and polled by size and mtime.  Thread-safe.
+    The lock is held while files are read, so each plugin has its own.  Lock order: this lock, then the store's."""
+
+    def __init__(self, store, settings, plugins_dir, only):
+        self.store, self.folder = store, plugins_dir
+        self.lock = threading.RLock()
+        self.plugins = {p["name"]: p for p in plugins.plugins(plugins_dir) if p["name"] == only}
+        self.roots = {n: settings.get(p.get("runs_setting") or "") or "" for n, p in self.plugins.items()}
+        self.runs = {n: [] for n in self.plugins}
+        self.seen = {}                  # plugin -> {name in the run folder: its files}, as of before they were read
+        self.held = collections.OrderedDict()       # (plugin, run id) -> {capability: (value, its JSON)}
+        self.checked = {}               # path -> (size and mtime, does it parse)
+        self.version = 0
+
+    @contextlib.contextmanager
+    def _asked(self):
+        """The lock for a request.  It gives up in time, so that a hanging adapter does not collect request threads."""
+        if not self.lock.acquire(timeout=BUSY_S):
+            raise Busy
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    def poll(self):
+        with self.lock:
+            for name in self.plugins:
+                self._poll(name)
+
+    def _poll(self, name):
+        root = self.roots[name]
+        if not root:
+            return
+        old, now = self.seen.get(name), {}
+        try:
+            with os.scandir(root) as it:
+                for e in it:
+                    if not _is_link(e):
+                        now[e.name] = _files(e.path) if e.is_dir() else _stat(e.path)
+        except OSError:                 # not there: no runs
+            now = {}
+        if now == old:
+            return
+        self.version += 1
+        before, listed = self.runs[name], {}
+        for r in plugins.call(name, "runs", root, folder=self.folder) or ():
+            if isinstance(r, dict) and isinstance(r.get("id"), str):
+                listed.setdefault(r["id"], r)
+        runs = list(listed.values())
+        for at, r in enumerate(before):         # a run whose file is half-written is still a run
+            d = self._entry(r)
+            if r["id"] not in listed and isinstance(now.get(d), dict) and self._unsteady(os.path.join(root, d), now[d]):
+                runs.insert(at, r)
+        self.runs[name], self.seen[name] = runs, now
+        was = {r["id"]: json_bytes(r) for r in before}
+        for r in runs:
+            key, d = (name, r["id"]), self._entry(r)
+            if old is not None and was.get(r["id"]) != json_bytes(r):
+                self.store.run_event(f"{name}/{r['id']}/runs")
+            if d in now and old is not None and old.get(d) == now[d]:
+                continue
+            if key in self.held:
+                self._load(name, r)
+            elif r["id"] in was:                # not held, so not compared: any of it may have changed
+                for cap in self.plugins[name]["capabilities"]:
+                    self.store.run_event(f"{name}/{r['id']}/{cap}")
+        for gone in was.keys() - {r["id"] for r in runs}:
+            self.held.pop((name, gone), None)
+            self.store.run_event(f"{name}/{gone}/runs")
+
+    @staticmethod
+    def _entry(run):
+        """The run's name in the run folder.  An adapter may keep the path as an attribute; else it is the id."""
+        folder = getattr(run, "folder", None)
+        return os.path.basename(folder) if isinstance(folder, str) else run["id"]
+
+    def _unsteady(self, folder, files):
+        """One of these files is half-written, or changed since `files` was taken."""
+        bad = False
+        for rel, sig in files.items():
+            if rel.endswith((".json", ".sarif")):
+                path = os.path.join(folder, *rel.split("/"))
+                if self.checked.get(path, (None,))[0] != sig:
+                    if len(self.checked) > 10000:
+                        self.checked.clear()
+                    self.checked[path] = (sig, _parses(path))
+                bad = bad or not self.checked[path][1]
+        return bad or _files(folder) != files
+
+    def _load(self, name, run):
+        """Reads every capability of a run; an event for each that changed."""
+        key, d = (name, run["id"]), self._entry(run)
+        files = self.seen[name].get(d)
+        had = self.held.get(key, {})
+        caps = {c: plugins.call(name, c, run, folder=self.folder) for c in self.plugins[name]["capabilities"]}
+        if had and isinstance(files, dict) and self._unsteady(os.path.join(self.roots[name], d), files):
+            caps = {c: _keep_good(had[c][0], v) for c, v in caps.items()}
+        self.held[key] = {c: (v, json_bytes(v)) for c, v in caps.items()}
+        for c, (_, text) in self.held[key].items():
+            if had and had[c][1] != text:
+                self.store.run_event(f"{name}/{run['id']}/{c}")
+
+    def list(self, name):
+        """The runs of a plugin, newest first; None for no such plugin."""
+        with self._asked():
+            if name not in self.plugins:
+                return None
+            if name not in self.seen:
+                self._poll(name)
+            return self.runs[name]
+
+    def get(self, name, rid):
+        """(run, {capability: (value, JSON)}) or None.  The id is only compared with those the adapter listed."""
+        with self._asked():
+            run = next((r for r in self.list(name) or () if r["id"] == rid), None)
+            if run is None:
+                return None
+            key = (name, rid)
+            if key not in self.held:
+                self._load(name, run)
+            self.held.move_to_end(key)
+            while len(self.held) > HELD_RUNS:
+                self.held.popitem(last=False)
+            return run, self.held[key]
+
+    def match(self):
+        """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often."""
+        now = time.monotonic()
+        for cid, caller, span, record, first_time in self.store.unmatched():
+            name = plugins.for_caller(caller, self.folder)
+            what, tries, at = self.store.tried.get(cid, (None, 0, 0))
+            if what and what[:2] != (span, name):
+                what, tries, at = None, 0, 0
+            with self.lock:
+                if not self.runs.get(name) or what == (span, name, self.version) or now < at:
+                    continue
+                with self.store.changed:        # the other plugins' threads go through it
+                    self.store.tried[cid] = ((span, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
+                conversation = {"id": cid, "caller": caller, "first_record": record, "first_time": first_time}
+                agent = next((a for a in (plugins.call(name, "match", r, conversation, folder=self.folder) for r in self.runs[name])
+                              if isinstance(a, str)), None)
+            if agent is not None:
+                self.store.set_agent(cid, agent)
+
+
+class Maps:
+    """The shipped and local target maps, loaded again when a file changes."""
+
+    def __init__(self, local, shipped=SHIPPED_MAPS):
+        self.folders, self.lock, self.sig, self.loaded = (shipped, local or None), threading.Lock(), None, ({}, [])
+
+    def load(self):
+        with self.lock:
+            sig = []
+            for folder in filter(None, self.folders):
+                try:
+                    sig.append([(n, _stat(os.path.join(folder, n))) for n in sorted(os.listdir(folder)) if n.lower().endswith(".json")])
+                except OSError:
+                    sig.append(None)
+            if sig != self.sig:
+                maps, errors = targets.load_all(*self.folders)
+                if self.folders[1] and sig[1] is None:          # its error names the folder, a settings value
+                    errors[-1] = {**errors[-1], "file": "target_maps_dir"}
+                self.sig, self.loaded = sig, (maps, errors)
+            return self.loaded
+
+
+# ---------------------------------------------------------------- the server
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "agent-monitor"
     sys_version = ""
@@ -96,7 +416,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         if code == 405:
             self.send_header("Allow", "GET, HEAD")
-        self.send_header("Content-Security-Policy", "default-src 'self'")
+        self.send_header("Content-Security-Policy", self.server.app.csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -133,21 +453,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command not in ("GET", "HEAD"):
                 return self._refuse(405, "GET and HEAD only")
             self._route()
+        except Busy:
+            self._send(503, {"error": "the plugin is busy"})
         except OSError:                 # the client went away
             self.close_connection = True
 
     def _route(self):
         path, _, query = self.path.partition("?")
         app = self.server.app
+        args = {k: v[-1] for k, v in urllib.parse.parse_qs(query).items()}
         if path == "/" or path.startswith("/static/"):
             f = static_path("index.html" if path == "/" else urllib.parse.unquote(path[len("/static/"):]), app.static)
             if f:
                 with open(f, "rb") as h:
                     return self._send(200, h.read(), TYPES[os.path.splitext(f)[1]])
         elif path == "/api/info":
-            return self._send(200, {"version": __version__, "settings": app.keys, "stream": app.stream_state(), "bad_lines": app.store.bad})
+            return self._send(200, app.info())
         elif path == "/api/state":
-            after = urllib.parse.parse_qs(query).get("after", ["0"])[-1]
+            after = args.get("after", "0")
             if not re.fullmatch(r"[0-9]{1,16}", after):
                 return self._send(400, {"error": "after must be a sequence number"})
             return self._send(200, app.store.state(int(after)))
@@ -157,6 +480,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, c)
         elif path == "/api/events":
             return self._events(app)
+        elif path == "/api/plugins":
+            return self._send(200, {"plugins": plugins.plugins(app.store.plugins_dir)})
+        elif path == "/api/runs":
+            name = args.get("plugin")
+            if name in app.runs:
+                return self._send(200, {"runs": app.runs[name].list(name)})
+        elif path.startswith("/api/run/"):
+            parts = [urllib.parse.unquote(p) for p in path[len("/api/run/"):].split("/")]
+            found = app.run(*parts[:2]) if len(parts) == 3 else None
+            if found and parts[2] in found[1]:
+                return self._send(200, found[1][parts[2]][1])
+        elif path == "/api/map":
+            found = app.run(args.get("plugin"), args.get("run"))
+            if found:
+                return self._send(200, app.map(args["plugin"], *found, args.get("map")))
+        elif path.startswith("/api/plugin/"):
+            name, _, file = path[len("/api/plugin/"):].partition("/")
+            if name in app.runs and file in ("theme.css", "view.js"):
+                f = static_path(file, os.path.join(app.store.plugins_dir or os.path.dirname(plugins.__file__), name))
+                if f:
+                    with open(f, "rb") as h:
+                        return self._send(200, h.read(), TYPES[os.path.splitext(f)[1]])
         self._send(404, {"error": "not found"})
 
     def _events(self, app):
@@ -171,20 +516,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(app.stall_s)     # a write that waits this long: the client is not reading
             self._head(200, "text/event-stream; charset=utf-8")
             self.close_connection = True
-            wrote = time.monotonic()
+            pinged = time.monotonic()
             while not app.stopping.is_set() and not self._gone():
                 events, reset, seq = app.store.wait(after, min(1, app.ping_s))
+                out = b""
                 if reset:               # the changes since `after` are no longer all held: load /api/state again
                     out, after = f"event: reset\nid: {seq}\ndata: {{\"seq\":{seq}}}\n\n".encode(), seq
                 elif events:
                     out = b"".join(b"id: %d\ndata: %s\n\n" % (e["seq"], json_bytes(e)) for e in events)
                     after = events[-1]["seq"]
-                elif time.monotonic() - wrote >= app.ping_s:
-                    out = b": ping\n\n"
-                else:
-                    continue
-                self.wfile.write(out)
-                wrote = time.monotonic()
+                if time.monotonic() - pinged >= app.ping_s:         # also between events: a few of them fill no buffer
+                    out += PING
+                    pinged = time.monotonic()
+                if out:
+                    self.wfile.write(out)
         finally:
             app.clients.release()
 
@@ -215,10 +560,19 @@ class Server(http.server.ThreadingHTTPServer):
 class App:
     """One store, its watcher thread and its server on 127.0.0.1."""
 
-    def __init__(self, settings, keys=(), static=STATIC, ping_s=PING_S, stall_s=STALL_S, poll_s=POLL_S):
+    def __init__(self, settings, keys=(), static=STATIC, ping_s=PING_S, stall_s=STALL_S, poll_s=POLL_S,
+                 plugins_dir=None):
         check_port(settings["port"])
         self.keys, self.static, self.ping_s, self.stall_s, self.poll_s = list(keys), static, ping_s, stall_s, poll_s
-        self.store = Store(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024))
+        self.store = LiveStore(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024),
+                               plugins_dir=plugins_dir)
+        self.runs = {p["name"]: Runs(self.store, settings, plugins_dir, p["name"]) for p in plugins.plugins(plugins_dir) if not p["error"]}
+        self.maps = Maps(settings.get("target_maps_dir"))
+        self.mapped, self.map_lock = {}, threading.Lock()       # (plugin, run id, pinned map) -> (what it was made from, its JSON)
+        self.present = {k: k in self.keys and settings.get(k) not in ("", [], None)
+                        for k in sorted({*DEFAULTS, *runs_settings(plugins_dir), *self.keys})}
+        self.panels, origins, self.panels_dropped = panel_urls(settings.get("grafana_panel_urls"))
+        self.csp = "default-src 'self'" + ("; frame-src " + " ".join(origins) if origins else "")
         d = settings["prompt_stream_dir"]
         self.tail = Tail(d, settings["tail_mb"]) if d else None
         self.clients = threading.BoundedSemaphore(MAX_CLIENTS)
@@ -229,23 +583,61 @@ class App:
     def stream_state(self):
         return "not set" if self.tail is None else "ok" if self.tail.ok else "folder not found"
 
-    def watch(self):
-        failed = None
+    def info(self):
+        return {"version": __version__, "settings": self.keys, "settings_present": self.present, "stream": self.stream_state(),
+                "bad_lines": self.store.bad, "grafana_panel_urls": self.panels, "grafana_panel_urls_dropped": self.panels_dropped,
+                "target_map_errors": self.maps.load()[1]}
+
+    def run(self, plugin, rid):
+        return self.runs[plugin].get(plugin, rid) if plugin in self.runs else None
+
+    def map(self, plugin, run, caps, pinned=None):
+        """The annotated target map of a run as JSON, null when no map fits.  Made again only when the run or a map changed."""
+        loaded, key = self.maps.load(), (plugin, run["id"], pinned)
+        if pinned and pinned not in loaded[0]:
+            return b"null"
+        with self.map_lock:
+            had = self.mapped.pop(key, None)
+            if not (had and had[0] is caps and had[1] is loaded and had[2] == run):
+                had = caps, loaded, run, json_bytes(self._map(loaded[0], run, caps, pinned))
+            self.mapped[key] = had
+            while len(self.mapped) > HELD_RUNS:
+                del self.mapped[next(iter(self.mapped))]
+            return had[3]
+
+    @staticmethod
+    def _map(maps, run, caps, pinned):
+        surface, findings = (caps[c][0] if c in caps else plugins.EMPTY[c] for c in ("surface", "findings"))
+        found = targets.pick(maps, run, surface["points"], pinned)
+        return found and targets.apply(found, surface["points"], surface["links"], findings, run.get("status") != "running")
+
+    def watch(self, *steps):
+        failed = {}
         while not self.stopping.is_set():
-            try:
-                for line in self.tail.poll() if self.tail else ():
-                    self.store.feed(line, *self.tail.at)
-                    if self.stopping.is_set():
-                        return
-                self.store.sweep()
-            except Exception as e:      # the watcher must outlive any one line; its text is not printed
-                if failed != type(e):
-                    failed = type(e)
-                    print(f"agent_monitor: reading the stream failed ({failed.__name__})", file=sys.stderr)
+            for what, step in steps:
+                try:
+                    step()
+                except Exception as e:      # the watcher must outlive any one line or file; its text is not printed
+                    if failed.get(what) != type(e):
+                        failed[what] = type(e)
+                        print(f"agent_monitor: reading {what} failed ({type(e).__name__})", file=sys.stderr)
+                if self.stopping.is_set():
+                    return
             self.stopping.wait(self.poll_s)
 
+    def _read_stream(self):
+        for line in self.tail.poll() if self.tail else ():
+            self.store.feed(line, *self.tail.at)
+            if self.stopping.is_set():
+                return
+        if self.tail and self.tail.ok:      # with the folder away nobody knows whether a call still runs
+            self.store.sweep()
+
     def start_watch(self):
-        threading.Thread(target=self.watch, daemon=True, name="watcher").start()
+        """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself."""
+        jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match)] for n, r in self.runs.items()]
+        for steps in jobs:
+            threading.Thread(target=self.watch, args=steps, daemon=True, name="watcher").start()
 
     def close(self):
         self.stopping.set()

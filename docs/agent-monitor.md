@@ -22,6 +22,9 @@ Standard library only.
 | `max_conversations` | 400 | Conversations kept; the one unchanged for longest is dropped |
 | `max_calls` | 300 | Calls kept per conversation; the oldest is dropped, its messages stay in the rebuilt list |
 | `max_mb` | 256 | About how much memory all conversations take together, before the oldest are dropped |
+| `strix_runs_dir` | none | Absolute path of the folder with the Strix run folders (the key a plugin names in `runs_setting`) |
+| `target_maps_dir` | none | Absolute path of a folder with your own target maps |
+| `grafana_panel_urls` | none | List of `http` or `https` panel addresses with a plain host name or IPv4 address and no user name. Any other entry is dropped and reported in `/api/info` |
 
 Other keys are kept and ignored.
 
@@ -30,15 +33,31 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 
 | Route | Gives |
 |---|---|
-| `/api/info` | Version, the names of the settings in the file (never values), whether the stream folder was found, lines skipped |
+| `/api/info` | Version, the names of the settings in the file and whether each known one is set (`settings_present`), never values; whether the stream folder was found, lines skipped, `grafana_panel_urls` (the one setting whose value is sent) and `grafana_panel_urls_dropped`, `target_map_errors` |
 | `/api/state?after=<seq>` | Conversations and calls changed since `seq`, without message text; `seq` to ask from next |
 | `/api/conversation/<id>` | `messages` as rebuilt after the last call; per call its new messages (`input`), `messages_base` and reply (`output`); system prompts and tool definitions by hash |
 | `/api/events` | Server-sent events, one per change, with `id` = `seq`; resumes from `Last-Event-ID` |
+| `/api/plugins` | `{"plugins": [...]}`: each manifest, with its load `error` and its adapter's `errors` |
+| `/api/runs?plugin=<name>` | `{"runs": [...]}`, newest first; empty when the plugin has no run folder set |
+| `/api/run/<plugin>/<run id>/<capability>` | What the adapter gives for that capability ([contracts/agent-monitor-plugin.md](contracts/agent-monitor-plugin.md), section 3) |
+| `/api/map?plugin=<name>&run=<id>` | The annotated target map of the run ([contracts/agent-monitor-target-map.md](contracts/agent-monitor-target-map.md)), or `null` when none fits. `&map=<name>` pins one |
+| `/api/plugin/<name>/theme.css`, `/api/plugin/<name>/view.js` | The plugin's own file, if it has one |
 | `/`, `/static/<file>` | The page |
+
+An unknown plugin, run or capability gives 404. A name in a request is only compared with the names the server knows.
 
 - In `/api/state`, `reset: true` means the reply is everything: replace what you hold. Otherwise apply
   `removed_conversations` (with their calls) and `removed_calls` first, then the changed ones.
-- An event holds `seq`, `type` (`call`, `call_removed`, `conversation`, `removed`), `conversation`, `span_id` and `status`, no
+- A conversation in `/api/state` has `plugin` (by its caller) and `agent` (from the plugin's `match`, or `null`; it is sent
+  again when the agent becomes known). One whose first message was not read gets no agent. A call has `lane` and `tool_names`.
+- Run folders are polled once a second by size and mtime, a run's own files and those one folder down, without `*.log` and
+  without following links or junctions. A change is
+  an event of type `run` whose `run` is `<plugin>/<run id>/<capability>`, or `.../runs` when the run itself came, went or changed.
+  While a JSON file is half-written, over 20 MB or nested too deep to read, what it would empty keeps its last value. Each plugin is polled on its own thread, so one that hangs
+  stops neither the stream nor another plugin.
+- A ping is about 64 KB of comment every 15 seconds, so that a client that stopped reading fills its buffers and is closed.
+- With `grafana_panel_urls` the `Content-Security-Policy` also has `frame-src` with exactly their origins.
+- An event holds `seq`, `type` (`call`, `call_removed`, `conversation`, `removed`, `run`), `conversation`, `span_id` and `status`, no
   text: fetch `/api/state` after it. An event named `reset` means the missed changes are no longer held. Without
   `Last-Event-ID` the events begin at the connection, so load `/api/state` once it is open.
 - `earlier_missing`: earlier turns not loaded (the log holds fewer than `lab.messages.base` messages). It clears at the next
