@@ -332,6 +332,8 @@ def checks(ws, url, shots):
     act("reset"); time.sleep(1.8)
     d = dbg()
     ok(d["size"] == 100 and abs(d["camera"]["zoom"] - 1) < 0.01 and d["auto"], "reset view: size, zoom and idle spin")
+    # CI's Windows runner has OS animations off, so the page would otherwise ask for reduced motion
+    ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "no-preference"}])
     x0 = d["camera"]["az"]; mouse("mouseMoved", 5, 5)
     until = time.time() + 30  # a software-rendered frame can take long: wait for the turn, not for a fixed time
     while dbg()["camera"]["az"] == x0 and time.time() < until:
