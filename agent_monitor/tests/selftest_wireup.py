@@ -77,6 +77,18 @@ class Site:
         finally:
             c.close()
 
+    def events(self):
+        """(connection, reply) of an event stream, asked for again like req()."""
+        for left in (2, 1, 0):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                c.request("GET", "/api/events")
+                return c, c.getresponse()
+            except TimeoutError:
+                c.close()
+                if not left:
+                    raise
+
     def get(self, path):
         code, _, body = self.req(path)
         return json.loads(body) if code == 200 else code
@@ -156,9 +168,7 @@ def test_routes(ok, tmp):
 
         # ---- changes
         ok(until(lambda: site.app.runs["strix"].version), "the watcher reads the runs")
-        c = http.client.HTTPConnection("127.0.0.1", site.port, timeout=10)
-        c.request("GET", "/api/events")
-        r = c.getresponse()
+        c, r = site.events()
 
         def change(rel, data, folder=d):
             """(seconds, event names) up to the first event after a write; None when none came."""
@@ -343,9 +353,7 @@ def test_quiet_client(ok, tmp):
     with Site(tmp, watch=False, ping_s=0.1, stall_s=2) as site:
         app = site.app
         c = socket.create_connection(("127.0.0.1", site.port))
-        reader = http.client.HTTPConnection("127.0.0.1", site.port, timeout=10)
-        reader.request("GET", "/api/events")
-        r = reader.getresponse()
+        reader, r = site.events()
         done = threading.Event()
 
         def read():
