@@ -1502,6 +1502,18 @@ def selftest_lane_runs():
                 _c, text, sw, _s = run()
                 chk("profile.lane.changed", sw.get("served_changed") is True and (sw["served_name"], sw["served_end"]) == ("Fam-One-Q4", "Other-Q5") and not sw["error"] and "changed during the run" in text
                     and not scores.rankable(sw) and sw["module_status"] == {"gen": "ok"}, f"a swap during the run is flagged and is no error: {sw}")
+                real = runner.note
+                def badnote(msg):
+                    if "changed during the run" in msg:
+                        raise UnicodeEncodeError("charmap", msg, 0, 1, "stub")
+                    real(msg)
+                serve(ONE, TWO)
+                try:
+                    with _engine.patched(runner, note=badnote):
+                        _c, _t, r, _s = run()
+                except UnicodeEncodeError as e:
+                    r = {"raised": str(e)}
+                chk("profile.lane.changed.print", r.get("served_changed") is True and r.get("error") == "", f"a warning that cannot be printed does not lose the run: {r}")
                 want = {("Fam-One-Q4", "lane-a"), ("Other-Q5", "lane-a"), ("Fam-One-Q4", "lane-b")}
                 prior = {(k[3], r["model"]) for k, r in bf.load_prior(bf.RESULTS).items() if k[1] == "gen"}
                 chk("profile.lane.prior", prior == want and not any(r.get("served_changed") for r in bf.load_prior(bf.RESULTS).values()), f"the lookup leaves the changed run out: {prior}")

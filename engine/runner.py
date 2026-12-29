@@ -917,12 +917,12 @@ def lane_end(name, mcfg, row, cancelled):
     row["served_end"] = None
     try:
         _p, facts, _e = read_facts(mcfg, *((3, 1) if cancelled else ()))
-    except (Exception, SkipModule):
+        row["served_end"] = facts["served_name"]
+        if row["served_end"] and row["served_end"] != row["served_name"]:
+            row["served_changed"] = True
+            note(f"{name}: warning: the lane's model changed during the run, from {row['served_name']} to {row['served_end']}; the run is left out of the rankings")
+    except (Exception, SkipModule):     # also a name the console cannot print: called from a finally, it must not lose the run
         return
-    row["served_end"] = facts["served_name"]
-    if row["served_end"] and row["served_end"] != row["served_name"]:
-        row["served_changed"] = True
-        note(f"{name}: warning: the lane's model changed during the run, from {row['served_name']} to {row['served_end']}; the run is left out of the rankings")
 
 def remote_gen():
     """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
