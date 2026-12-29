@@ -13,6 +13,7 @@ Never read a file over 800 lines whole. Use its section table.
 | `bench_fit.py` | 114 | engine | entry script; re-exports every engine name |
 | `dashboard.py` | 7,069 | web (Control inside) | results views, Control, Auth, HTTP handler, self-tests; see table |
 | `runqueue.py` | 1,840 | control | persistent run queue and its runner; see table |
+| `alerts.py` | 498 | web | the bell's alerts and updates: triggers, `Store`, `Monitor` ([contracts/alerts.md](contracts/alerts.md)); wired by `alert_monitor` in `dashboard.py`, tested by `tests/alerts_selftest.py` |
 | `scores.py` | 899 | scoring | score formulas, ranks, per-case outcomes; see table |
 | `scoring.json` | 33 | scoring | score weights (hard core) |
 | `lenient.py` | 287 | scoring | lenient second score from a recording |

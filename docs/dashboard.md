@@ -143,6 +143,13 @@ Off by default: the dashboard serves this machine only (127.0.0.1). With `--lan`
 - Settings can be saved only on the PC that runs the dashboard; other devices see the values read-only. If the file changed meanwhile, the page reloads the values and keeps your edits as pending.
 - A second section, Run queue, shows the queue settings (the same ones as on the Queue page) and saves them through the queue.
 
+## What the bell reports
+Every 15 seconds the dashboard looks at the gateway's call log (`prompt_stream_dir`, see Prompt stream), the run queue and the lanes' models, and keeps the last 500 events in `results/alerts/events.json`. The routes, thresholds and what is not detected yet are in [contracts/alerts.md](contracts/alerts.md).
+
+- **Alerts:** a call generating for over 3 minutes or cut at 8,192 tokens or more; 3 disconnects on one route within 5 minutes; an error after 590 s or more; an answer with no text and no tool call. **Updates:** a new agent, a benchmark queue item that starts, resumes or ends, a lane that serves another model.
+- Dismissing needs `--control` (and the login on another device), like every action that saves something. Queue updates need `--control` too.
+- To change a threshold, add an `alerts` object to `settings.json` by hand, for example `{"alerts": {"runaway": {"running_s": 240}}}`.
+
 ## Saved prompts (store and API)
 - Edited system prompts can be kept under a name with numbered versions: saving under an existing name adds version 2, 3, ...; nothing is overwritten and a version number is never reused. Each version keeps its text (up to 20,000 characters, the fork editor's limit), a one-line note, the time, who saved it and, optionally, where it came from (recording, request, test, attempt, model).
 - Stored in `prompts/` next to the dashboard (git-ignored), one file per name. Limits: 200 prompts, 200 versions each, 20 MB in all. A delete moves the data to `prompts/.trash/`; recover it by hand. The trash is never emptied automatically: past 50 MB deletes are refused until you empty it by hand.
