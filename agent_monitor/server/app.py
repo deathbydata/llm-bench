@@ -1,6 +1,7 @@
 """The monitor's web server: loopback only, read only (docs/agent-monitor.md)."""
 import argparse
 import collections
+import contextlib
 import http.server
 import itertools
 import json
@@ -36,6 +37,7 @@ HELD_RUNS = 8                           # runs whose data is kept parsed
 MAX_FILES, MAX_DIRS = 500, 50           # looked at per folder of a run
 MAX_CHECK = 20 * 1024 * 1024            # a larger file counts as one that cannot be read
 MAX_RETRY_S = 30
+BUSY_S = 5                              # a request waits this long for a plugin that is being read
 
 
 def load_settings(path=None):
@@ -220,6 +222,10 @@ def _keep_good(old, new):
     return new or old
 
 
+class Busy(Exception):
+    """The plugin is still being read: its folder is slow or its adapter hangs."""
+
+
 class Runs:
     """The run state of one plugin, read through its adapter and polled by size and mtime.  Thread-safe.
     The lock is held while files are read, so each plugin has its own.  Lock order: this lock, then the store's."""
@@ -234,6 +240,16 @@ class Runs:
         self.held = collections.OrderedDict()       # (plugin, run id) -> {capability: (value, its JSON)}
         self.checked = {}               # path -> (size and mtime, does it parse)
         self.version = 0
+
+    @contextlib.contextmanager
+    def _asked(self):
+        """The lock for a request.  It gives up in time, so that a hanging adapter does not collect request threads."""
+        if not self.lock.acquire(timeout=BUSY_S):
+            raise Busy
+        try:
+            yield
+        finally:
+            self.lock.release()
 
     def poll(self):
         with self.lock:
@@ -315,7 +331,7 @@ class Runs:
 
     def list(self, name):
         """The runs of a plugin, newest first; None for no such plugin."""
-        with self.lock:
+        with self._asked():
             if name not in self.plugins:
                 return None
             if name not in self.seen:
@@ -324,7 +340,7 @@ class Runs:
 
     def get(self, name, rid):
         """(run, {capability: (value, JSON)}) or None.  The id is only compared with those the adapter listed."""
-        with self.lock:
+        with self._asked():
             run = next((r for r in self.list(name) or () if r["id"] == rid), None)
             if run is None:
                 return None
@@ -437,6 +453,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command not in ("GET", "HEAD"):
                 return self._refuse(405, "GET and HEAD only")
             self._route()
+        except Busy:
+            self._send(503, {"error": "the plugin is busy"})
         except OSError:                 # the client went away
             self.close_connection = True
 

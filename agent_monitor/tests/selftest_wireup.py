@@ -289,6 +289,9 @@ def test_hang(ok, tmp):
             ok(until(lambda: "h1" in site.app.store.calls), "an adapter that hangs does not stop the stream")
             ok(until(lambda: [e.get("run") for e in list(site.app.store.events)].count("quick/r2/runs") == 1), "nor another plugin")
             ok(site.get("/api/runs?plugin=quick") == {"runs": [{"id": "r1"}, {"id": "r2"}]}, "whose routes answer")
+            with mock.patch.object(server, "BUSY_S", 0.2, create=True):
+                codes = [site.req(p)[0] for p in ("/api/runs?plugin=slow", "/api/run/slow/r1/notes", "/api/map?plugin=slow&run=r1")]
+            ok(codes == [503] * 3, "a request to the hanging plugin gives up with a 503")
         finally:
             os.remove(hang)
 
