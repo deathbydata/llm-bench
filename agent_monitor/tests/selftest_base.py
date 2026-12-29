@@ -417,6 +417,13 @@ def test_tool_lines(ok):
     hidden = "\u202e\u2066\u200b\u200d\u2060\u00ad\u061c\u180e\u3164\ufeff\U000e0041"
     ok(stream.arg_text({"command": "a" + "b".join(hidden) + "z"}) == "command: a" + " b" * (len(hidden) - 1) + " z", "nor do bidi and zero-width characters")
 
+    big = "x" * (4 << 20)
+    began = time.perf_counter()
+    got = [stream.arg_text(v) for v in ({str(i): i for i in range(300_000)}, {"a": list(range(500_000))}, json.dumps(list(range(500_000))),
+                                        " " * 5000 + "a " * (2 << 20), {"a": [big, {big: 1.0}]}, {"a": {"b": [1.0, True, None, "é\""]}})]
+    took = time.perf_counter() - began
+    ok(took < 0.2 and all(len(t) == 200 for t in got[:5]) and got[5] == 'a: {"b":[1,true,null,"é\\""]}', f"only the start of huge arguments is read ({took:.2f} s)")
+
     s = stream.Store()
     s.feed(line(rec("m1", **tools(*((str(i), "n", str(i)) for i in range(stream.MAX_LINES + 50))))))
     ok(len(s.lines) == 400 and lines()[0]["text"] == "50" and s.bytes == held(s), "the ring holds the newest 400, also of one reply")

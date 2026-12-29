@@ -23,6 +23,7 @@ CUT = " [cut by the monitor]"
 UNFINISHED_S = 30 * 60
 MAX_EVENTS = 2000
 MAX_LINES, MAX_LINE_TEXT = 400, 200     # tool lines kept, and the characters of one
+MAX_RAW = 16 * 1024                 # characters of a tool call's arguments read for its line
 NO_CONVERSATION = "(no conversation)"
 
 
@@ -245,7 +246,7 @@ def _one_line(s):
     """The start of a text on one line: each run of BLANK characters is one space."""
     out = BLANK.sub(" ", s[:4096])
     if len(out) < MAX_LINE_TEXT and len(s) > 4096:
-        out = BLANK.sub(" ", s)
+        out = BLANK.sub(" ", s[:MAX_RAW])
     return out[:MAX_LINE_TEXT]
 
 
@@ -253,21 +254,47 @@ def _not_json(word):
     raise ValueError(word)
 
 
+def _start(pieces):
+    """The pieces joined, up to the one that passes MAX_RAW: the rest is not even made."""
+    out, n = [], 0
+    for p in pieces:
+        out.append(p)
+        n += len(p)
+        if n > MAX_RAW:
+            break
+    return "".join(out)
+
+
+def _json_pieces(v):
+    """JSON.stringify(v), piece by piece."""
+    if isinstance(v, (dict, list)):
+        yield "{" if isinstance(v, dict) else "["
+        for i, x in enumerate(v):
+            yield "," if i else ""
+            if isinstance(v, dict):
+                yield json.dumps(x[:MAX_RAW], ensure_ascii=False) + ":"
+                x = v[x]
+            yield from _json_pieces(x)
+        yield "}" if isinstance(v, dict) else "]"
+    elif isinstance(v, float) and v.is_integer() and abs(v) < 1e21:
+        yield str(int(v))
+    else:
+        yield json.dumps(v[:MAX_RAW] if isinstance(v, str) else v, ensure_ascii=False)
+
+
 def arg_text(v):
     """A tool call's arguments on one line, as argText in static/model.js: "command: curl -s, timeout: 30"."""
     def flat(x):
         if isinstance(x, str):
-            return x
-        if isinstance(x, float) and x.is_integer() and abs(x) < 1e21:
-            x = int(x)
-        return "" if x is None else json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+            return x[:MAX_RAW]
+        return "" if x is None else _start(_json_pieces(x))
 
-    if isinstance(v, str):
+    if isinstance(v, str) and len(v) <= MAX_BODY:       # the page has a longer one cut, so not as JSON either
         try:
             v = clean(json.loads(v, parse_constant=_not_json))
         except (ValueError, RecursionError):
             pass                        # plain text
-    return _one_line(", ".join(f"{k}: {flat(x)}" for k, x in v.items()) if isinstance(v, dict) else flat(v))
+    return _one_line(_start(f"{', ' if i else ''}{k[:MAX_RAW]}: {flat(x)}" for i, (k, x) in enumerate(v.items())) if isinstance(v, dict) else flat(v))
 
 
 def _parts(messages, kind):
