@@ -1,17 +1,17 @@
 /* Graph view of the agent live monitor: target, root agent, agents by depth, finding diamonds. See the view module contract. */
+import { stylesheet, branches, branchVar } from "../model.js";
+import { liveBar } from "./live.js";
+import { drawEmblem } from "../look.js";
 export const id = "graph";
 export const title = "Graph";
 
 const NS = "http://www.w3.org/2000/svg";
-const R = 9, ROOT_X = 460, D1_X = 700, COL = 320, PORT = 280, GAP = 8, H_FULL = 90, H_MINI = 36, H_FIND = 44, BRANCHES = 6;
-const BRANCH_FALLBACK = ["#6C9CFF", "#F27CB8", "#5CD4F2", "#A78BFA", "#C6E05C", "#7FB8B0"];
-const LANE_FALLBACK = { A: "#338ced", B: "#e76624", C: "#00a888", D: "#d28e05" };
+const R = 9, ROOT_X = 440, D1_GAP = 230, COL = 320, COL_MAX = 430, GAP = 8, H_FULL = 90, H_MINI = 36, H_FIND = 44;
 const LEVELS = { error: 1, warning: 0.3, note: 0 };
 
 const cut = (s, n) => { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s; };
 const r1 = (v) => Math.round(v * 10) / 10;
 const kf = (n) => (n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n));
-const tok = (name, fallback) => "var(" + name + ", " + fallback + ")";
 
 function attr(el, k, v) { v = String(v); if (el.getAttribute(k) !== v) el.setAttribute(k, v); }
 function svg(tag, attrs, parent, text) {
@@ -35,6 +35,21 @@ function button(cls, parent, text, label, onClick) {
   if (onClick) b.addEventListener("click", onClick);
   return b;
 }
+/* an edge in the plugin's style: --am-edge-style */
+function route(style, x1, y1, x2, y2) {
+  if (style === "straight" || Math.abs(y2 - y1) < 0.6) return "M" + r1(x1) + " " + r1(y1) + " L" + r1(x2) + " " + r1(y2);
+  if (style === "elbow" && x2 - x1 > 24) {
+    const m = r1(x1 + Math.min(40, (x2 - x1) / 2)), s = y2 > y1 ? 1 : -1, c = Math.min(7, Math.abs(y2 - y1) / 2);
+    return "M" + r1(x1) + " " + r1(y1) + " H" + r1(m - c) + " Q" + m + " " + r1(y1) + " " + m + " " + r1(y1 + s * c) + " V" + r1(y2 - s * c) + " Q" + m + " " + r1(y2) + " " + r1(m + c) + " " + r1(y2) + " H" + r1(x2);
+  }
+  return bez(x1, y1, x2, y2);
+}
+/* a node's outline in the plugin's shape: --am-node-shape */
+function outline(shape, r) {
+  if (shape === "square") { const s = r1(r * 0.92); return "M" + -s + " " + -s + "H" + s + "V" + s + "H" + -s + "Z"; }
+  if (shape === "hex") { const s = r * 1.1; return "M" + [0, 1, 2, 3, 4, 5].map((i) => r1(s * Math.cos(i * Math.PI / 3)) + " " + r1(s * Math.sin(i * Math.PI / 3))).join("L") + "Z"; }
+  return "M" + -r + " 0A" + r + " " + r + " 0 1 1 " + r + " 0A" + r + " " + r + " 0 1 1 " + -r + " 0Z";
+}
 function bez(x1, y1, x2, y2) {
   const g = x2 - x1, h = g < 39 ? 19.5 + Math.min(90, Math.max(0, -g / 4)) : g / 2;
   return "M" + r1(x1) + " " + r1(y1) + " C" + r1(x1 + h) + " " + r1(y1) + " " + r1(x2 - h) + " " + r1(y2) + " " + r1(x2) + " " + r1(y2);
@@ -48,23 +63,21 @@ function tree(model) {
     if (a.parent != null && a.parent !== a.id && agents.has(a.parent)) { if (!kids.has(a.parent)) kids.set(a.parent, []); kids.get(a.parent).push(a.id); }
     else roots.push(a.id);
   }
-  let hues = 0;
-  const walk = (key, d, b, p) => {
+  const own = model.branch || branches([...agents.values()]);
+  const walk = (key, d, p) => {
     if (depth.has(key)) return;
     depth.set(key, d); if (p != null) parent.set(key, p);
-    if (d === 1) b = 1 + (hues++ % BRANCHES);
-    branch.set(key, b);
-    for (const k of kids.get(key) || []) walk(k, d + 1, b, key);
+    branch.set(key, own[key] || 0);
+    for (const k of kids.get(key) || []) walk(k, d + 1, key);
   };
-  roots.forEach((k) => walk(k, 0, 0, null));
-  for (const k of agents.keys()) if (!depth.has(k)) { roots.push(k); walk(k, 0, 0, null); }   /* a parent cycle: cut it */
+  roots.forEach((k) => walk(k, 0, null));
+  for (const k of agents.keys()) if (!depth.has(k)) { roots.push(k); walk(k, 0, null); }   /* a parent cycle: cut it */
   return { agents, kids, roots, depth, branch, parent };
 }
 
-const colX = (d) => (d === 0 ? ROOT_X : D1_X + (d - 1) * COL);
 
 /* Each subtree gets its own horizontal band, so no two boxes can overlap whatever the shape of the tree. */
-function layout(t, findings, mini) {
+function layout(t, findings, mini, colX) {
   const pos = {}, own = new Map(), height = new Map(), seen = new Set(), loose = [];
   for (const f of findings) {
     if (t.depth.has(f.agent)) { if (!own.has(f.agent)) own.set(f.agent, []); own.get(f.agent).push(f); } else loose.push(f);
@@ -98,29 +111,24 @@ function layout(t, findings, mini) {
 }
 
 export function mount(root, api) {
-  if (!document.querySelector("link[data-am-graph]")) {
-    const link = html("link", "", document.head);
-    link.rel = "stylesheet"; link.href = new URL("graph.css", import.meta.url).href; link.setAttribute("data-am-graph", "");
-  }
   let dragged = {}, mini = false, prefRun;
   function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
-  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false;
+  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map();
   const nodes = new Map(), edges = new Map(), sigs = {};
 
   const box = html("div", "am-gv", root);
-  const head = html("div", "gv-head", box);
-  const liveDot = html("span", "gv-dot", head), liveText = html("span", "gv-live", head);
-  const events = html("span", "gv-note gv-events", head), note = html("span", "gv-note gv-counts", head);
-  const tools = html("span", "gv-tools", head);
+  stylesheet(new URL("graph.css", import.meta.url).href, box).then(() => { if (model && box.isConnected && !Object.keys(dragged).length) { placedRun = undefined; render(); } });      /* the first picture needs its real size */
+  const bar = liveBar(box, null, (m) => { const n = (m.findings || []).length; return n ? [n + (n === 1 ? " finding" : " findings")] : []; }), tools = bar.tools;
+  const colX = (d) => (d === 0 ? ROOT_X : ROOT_X + D1_GAP + (d - 1) * col), port = () => col - 40, chars = () => Math.floor((col - 62) / 7);
   const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; api.pref("minimal", mini); render(); });
   button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
-  for (const [cls, text] of [["running", "[o] running"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[x] failed"], ["stopped", "[-] stopped"],
-    ["flight", "- - in flight"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["lane", "A B C D lane"]]) html("span", "gv-key " + cls, panel, text);
-  const ticker = html("div", "gv-ticker", box);
-  const stage = html("div", "gv-stage", box);
+  for (const [cls, text] of [["running", "[>] running, in its branch's colour"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[!!] failed"], ["stopped", "[--] stopped"],
+    ["flight", "- - call in flight"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
+  const stage = html("div", "gv-stage am-ground", box), empty = html("div", "gv-empty", stage);
+  empty.hidden = true;
   const canvas = svg("svg", { class: "gv-canvas", role: "group", "aria-label": "Agent graph" }, stage);
   const world = svg("g", { class: "gv-world" }, canvas);
   const colLayer = svg("g", {}, world), edgeLayer = svg("g", {}, world), flowLayer = svg("g", {}, world), nodeLayer = svg("g", {}, world);
@@ -136,7 +144,7 @@ export function mount(root, api) {
   const where = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
   function bounds() {
     let x0 = 0, y0 = 0, x1 = 400, y1 = 200;
-    for (const key of nodes.keys()) { const p = where(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : 240)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + 280); y1 = Math.max(y1, p.y + 80); }
+    for (const key of nodes.keys()) { const p = where(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : 240)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + (nodes.get(key).kind === "finding" ? 210 : key === "target" || t.depth.get(key) === 0 ? 20 : col - 38)); y1 = Math.max(y1, p.y + 80); }
     if (nodes.size) { x0 = Math.max(x0, Math.min(...[...nodes.keys()].map((k) => where(k).x)) - 20); }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
@@ -163,35 +171,43 @@ export function mount(root, api) {
     const status = a.status || "waiting", tx = isRoot ? -12 : 18, anchor = isRoot ? "end" : "start";
     const name = cut(a.name || a.id, 25), nameW = name.length * 7.9, lane = !mini && fig.last_lane ? String(fig.last_lane).slice(0, 1) : "";
     const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -232, y: -102, width: 246, height: 118 })
-      : mini ? { x: -16, y: -17, width: nameW + 44, height: 34 } : { x: -16, y: -17, width: 282, height: 86 };
+      : mini ? { x: -16, y: -17, width: nameW + 44, height: 34 } : { x: -16, y: -17, width: col - 38, height: 86 };
     svg("rect", Object.assign({ class: "hit", rx: 3 }, hit), g);
     const x1 = hit.x, y1 = hit.y, x2 = x1 + hit.width, y2 = y1 + hit.height;
     svg("path", { class: "gv-sel", d: [[x1, y1, 1, 1], [x2, y1, -1, 1], [x2, y2, -1, -1], [x1, y2, 1, -1]].map((p) => "M" + (p[0] + p[2] * 9) + " " + p[1] + "H" + p[0] + "V" + (p[1] + p[3] * 9)).join(" ") }, g);
     if (!isRoot && !mini && g.dataset.ports === "1") {
       const from = tx + nameW + (lane ? 24 : 8);
-      if (from < PORT - 8) svg("line", { class: "gv-rail", x1: from, y1: 0, x2: PORT, y2: 0 }, g);
-      svg("circle", { class: "gv-port", cx: PORT, cy: 0, r: 2 }, g);
+      if (from < port() - 8) svg("line", { class: "gv-rail", x1: from, y1: 0, x2: port(), y2: 0 }, g);
+      svg("circle", { class: "gv-port", cx: port(), cy: 0, r: 2 }, g);
     }
-    if (status === "running") svg("circle", { class: "gv-pulse", r: R }, g);
-    svg("circle", { class: "gv-ring", r: R }, g);
-    if (status === "running") svg("circle", { class: "gv-core", r: 3.6 }, g);
+    const was = flights.get(a.id); flights.set(a.id, flight);
+    if (status === "running") { svg("path", { class: "gv-halo", d: outline(shape, 14) }, g); svg("path", { class: "gv-aura", d: outline(shape, 18) }, g); }
+    if (flight) svg("path", { class: "gv-pulse", d: outline(shape, R) }, g);
+    else if (was) svg("path", { class: "gv-ping", d: outline(shape, R) }, g);        /* its call has just come back */
+    const face = isRoot && model.emblem;
+    if (face) { svg("circle", { class: "gv-ring gv-plate", r: 15 }, g); const e = drawEmblem(face, 24); e.setAttribute("x", -12); e.setAttribute("y", -12); e.setAttribute("class", "gv-emblem"); g.appendChild(e); }
+    else svg("path", { class: "gv-ring", d: outline(shape, R) }, g);
+    if (face) { /* the emblem stands for the state; its colour says which */ }
+    else if (status === "running") svg("path", { class: "gv-core", d: outline(shape, 3.6) }, g);
     else svg("path", { class: "gv-mark", d: status === "done" ? "M-4 0 L-1.2 3 L4 -3" : status === "failed" ? "M-3.4 -3.4 L3.4 3.4 M3.4 -3.4 L-3.4 3.4" : status === "stopped" ? "M-4 0 H4" : "M-4 0h.1 M0 0h.1 M4 0h.1" }, g);
     const top = isRoot ? (mini ? -26 : -84) : 0;
     const nx = isRoot && !mini ? tx - 10 - (lane ? 14 : 0) : isRoot ? 0 : tx;
     svg("text", { class: "gv-name", x: nx, y: top + 4, "text-anchor": anchor }, g, name);
     if (lane) {
       const lx = isRoot ? tx - 15 : tx + nameW + 6, lg = svg("g", { class: "gv-lane" }, g);
-      lg.style.setProperty("--lane", tok("--am-lane-" + lane.toLowerCase(), LANE_FALLBACK[lane] || "#7E9189"));
+      lg.style.setProperty("--lane", /[A-D]/i.test(lane) ? "var(--am-lane-" + lane.toLowerCase() + ")" : "var(--am-muted)");
       svg("rect", { x: lx, y: top - 8, width: 15, height: 15, rx: 2 }, lg);
       svg("text", { x: lx + 7.5, y: top + 3.5, "text-anchor": "middle" }, lg, lane);
     }
     if (mini) return;
-    const max = isRoot ? 30 : 36;
+    const max = isRoot ? 30 : chars();
     svg("text", { class: "gv-task", x: tx, y: top + 21, "text-anchor": anchor }, g, cut(a.task, max));
     const list = todos(a.id), chips = [["CALLS ", calls, calls ? "" : "warn"]], total = (fig.tokens_in || 0) + (fig.tokens_out || 0);
     if (total) chips.push(["TOK ", kf(total), ""]);
     if (a.pending) chips.push(["PEND ", a.pending, "warn"]);
     if (list.length) chips.push(["TODO ", list.filter((x) => x.status === "done").length + "/" + list.length, ""]);
+    if (a.chips) { chips.length = 0; for (const c of a.chips) chips.push([c.label ? c.label.toUpperCase() + " " : "", c.value, c.tone]); }       /* the plugin's own */
+    for (let room = (isRoot ? 215 : col - 60) / 5.9 - 2; chips.length > 1 && chips.reduce((s, c) => s + c[0].length + String(c[1]).length + 2.6, 0) > room;) chips.pop();
     const widths = chips.map((c) => Math.round((c[0].length + String(c[1]).length) * 5.8 + c[0].length * 0.8 + 10));
     let cx = isRoot ? tx - widths.reduce((s, w) => s + w + 5, -5) : tx;
     chips.forEach((c, i) => {
@@ -204,6 +220,12 @@ export function mount(root, api) {
     const line = svg("text", { class: "gv-last", x: tx, y: top + 60, "text-anchor": anchor }, g);
     const tool = fig.last_tool ? fig.last_tool.name : "", args = fig.last_tool && fig.last_tool.args ? " " + fig.last_tool.args : "";
     if (status === "failed" && a.error) svg("tspan", { class: "err" }, line, cut("[!!] " + a.error, max));
+    else if (a.line) {
+      const lead = cut(a.line.lead, max - 4);
+      svg("tspan", { class: "pre" }, line, "> "); if (lead) svg("tspan", { class: "tool" }, line, lead + " ");
+      svg("tspan", { class: (lead ? "args " : "") + a.line.tone }, line, cut(a.line.text, Math.max(4, max - 5 - lead.length)));
+      if (flight) svg("tspan", { class: "gv-blink" }, line, " ▌");
+    }
     else if (!calls && !flight) svg("tspan", { class: "warn" }, line, "no calls seen");
     else {
       svg("tspan", { class: "pre" }, line, "> ");
@@ -217,6 +239,8 @@ export function mount(root, api) {
     const level = f.level in LEVELS ? f.level : "note", loc = String(f.location || "").replace(/^https?:\/\/[^/]+/, "");
     const rule = cut(f.rule || f.title || f.id, 26), where_ = cut(loc, 30 - level.length);
     svg("rect", { class: "hit", x: -14, y: -14, width: Math.max(rule.length * 7.3, (level.length + where_.length + 3) * 6.4) + 34, height: 40, rx: 3 }, g);
+    if (g.dataset.born) { svg("path", { class: "gv-burst", d: "M0 -7 L7 0 L0 7 L-7 0 Z" }, g); svg("path", { class: "gv-burst late", d: "M0 -7 L7 0 L0 7 L-7 0 Z" }, g); delete g.dataset.born; }
+    if (level === "error") svg("path", { class: "gv-lvhalo", d: "M0 -11 L11 0 L0 11 L-11 0 Z" }, g);
     svg("path", { class: "gv-diamond", d: "M0 -7 L7 0 L0 7 L-7 0 Z", "fill-opacity": LEVELS[level] }, g);
     svg("text", { class: "gv-rule", x: 16, y: 4 }, g, rule);
     const text = svg("text", { class: "gv-loc", x: 16, y: 19 }, g);
@@ -260,6 +284,7 @@ export function mount(root, api) {
     g.addEventListener("pointerenter", () => { if (!drag && kind !== "target") { hover = key; light(); } });
     g.addEventListener("pointerleave", () => { if (!drag && hover === key) { hover = null; light(); } });
     nodes.set(key, n);
+    if (placedRun === (model.run ? model.run.id : null) && placedRun !== undefined) { g.classList.add("born"); g.dataset.born = "1"; }       /* it came while this run was watched */
     return n;
   }
 
@@ -292,7 +317,10 @@ export function mount(root, api) {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()), s = size();
     view.x = s.w / 2 - p.x * view.z; view.y = s.h / 2 - p.y * view.z; applyView();
   });
-  const resize = new ResizeObserver(() => drawMapView());
+  let resized = false;
+  const onResize = () => { resized = true; clearTimeout(onResize.t); onResize.t = setTimeout(() => { if (model && box.isConnected) render(); }, 120); };
+  window.addEventListener("resize", onResize);
+  const resize = new ResizeObserver(() => { if (model) drawMapView(); });
   resize.observe(canvas);
 
   /* ---- edges, positions, highlight, minimap ---- */
@@ -301,30 +329,31 @@ export function mount(root, api) {
     for (const k of t.roots) if (model.run && k === t.roots[0]) want.set("t", { kind: "target", from: "target", to: k });
     for (const [c, p] of t.parent) want.set(c, { kind: "agent", from: p, to: c });
     for (const f of model.findings || []) if (t.depth.has(f.agent)) want.set("f:" + f.id, { kind: "finding", from: f.agent, to: "f:" + f.id, level: f.level in LEVELS ? f.level : "note" });
-    for (const [key, e] of edges) if (!want.has(key)) { e.path.remove(); if (e.flow) e.flow.remove(); edges.delete(key); }
+    for (const [key, e] of edges) if (!want.has(key)) { e.path.remove(); if (e.flow) { e.flow.remove(); e.comet.remove(); } edges.delete(key); }
     for (const [key, w] of want) {
       let e = edges.get(key);
-      if (!e) { e = { path: svg("path", {}, edgeLayer), flow: null }; edges.set(key, e); }
+      if (!e) { e = { path: svg("path", {}, edgeLayer), flow: null, comet: null }; edges.set(key, e); }
       Object.assign(e, w);
       const flight = w.kind === "agent" && !!((model.figures || {})[w.to] || {}).in_flight;
       const a = t.agents.get(w.to), running = a && a.status === "running";
       attr(e.path, "class", "gv-edge " + w.kind + (w.level ? " " + w.level : "") + (running ? " running" : "") + (flight ? " inflight" : ""));
       attr(e.path, "data-edge", w.kind); attr(e.path, "data-from", w.from); attr(e.path, "data-to", w.to);
-      if (flight && !e.flow) e.flow = svg("path", { class: "gv-flow", "data-edge": "flow", "data-to": w.to }, flowLayer);
-      if (!flight && e.flow) { e.flow.remove(); e.flow = null; }
-      if (w.kind === "agent") for (const el of [e.path, e.flow]) if (el) el.style.setProperty("--hue", hue(w.to));
+      if (flight && !e.flow) { e.flow = svg("path", { class: "gv-flow", "data-edge": "flow", "data-to": w.to }, flowLayer); e.comet = svg("path", { class: "gv-comet", pathLength: 100 }, flowLayer); }
+      if (!flight && e.flow) { e.flow.remove(); e.comet.remove(); e.flow = e.comet = null; }
+      if (w.kind === "agent") for (const el of [e.path, e.flow, e.comet]) if (el) el.style.setProperty("--hue", hue(w.to));
     }
   }
-  function hue(key) { const b = t.branch.get(key); return b ? tok("--am-branch-" + b, BRANCH_FALLBACK[b - 1]) : tok("--am-accent", "#5CF2A5"); }
+  function hue(key) { return branchVar(t.branch.get(key)); }
 
   function place() {
     for (const [key, n] of nodes) { const p = where(key); attr(n.g, "transform", "translate(" + r1(p.x) + " " + r1(p.y) + ")"); }
     for (const e of edges.values()) {
       const a = where(e.from), b = where(e.to);
       let x = a.x + R + 3;
-      if (e.from === "target") x = a.x + 18; else if (t.depth.get(e.from) > 0) x = a.x + (mini ? Math.min(PORT, 60 + cut(t.agents.get(e.from).name || e.from, 25).length * 7.9) : PORT + 3);
-      const d = bez(x, a.y, b.x - (e.kind === "finding" ? 11 : R + 3), b.y);
-      attr(e.path, "d", d); if (e.flow) attr(e.flow, "d", d);
+      if (e.from === "target") x = a.x + 18; else if (t.depth.get(e.from) > 0) x = a.x + (mini ? Math.min(port(), 60 + cut(t.agents.get(e.from).name || e.from, 25).length * 7.9) : port() + 3);
+      else if (model.emblem) x = a.x + 18;
+      const d = route(edgeStyle, x, a.y, b.x - (e.kind === "finding" ? 11 : e.kind === "target" && model.emblem ? 18 : R + 3), b.y);
+      attr(e.path, "d", d); if (e.flow) { attr(e.flow, "d", d); attr(e.comet, "d", d); }
     }
     drawMap();
   }
@@ -346,7 +375,7 @@ export function mount(root, api) {
     }
     for (const e of edges.values()) {
       const on = !!lit && lit.has(e.to);
-      for (const el of [e.path, e.flow]) if (el) { el.classList.toggle("lit", on); el.classList.toggle("dim", !!lit && !on && e.kind !== "target"); }
+      for (const el of [e.path, e.flow, e.comet]) if (el) { el.classList.toggle("lit", on); el.classList.toggle("dim", !!lit && !on && e.kind !== "target"); }
     }
   }
 
@@ -371,39 +400,55 @@ export function mount(root, api) {
   }
   function drawMapView() {
     if (!mapView) return;
-    const s = size();
-    attr(mapView, "x", r1(-view.x / view.z)); attr(mapView, "y", r1(-view.y / view.z)); attr(mapView, "width", r1(s.w / view.z)); attr(mapView, "height", r1(s.h / view.z));
+    const s = size(), b = bounds(), x0 = Math.max(b.x, -view.x / view.z), y0 = Math.max(b.y, -view.y / view.z), x1 = Math.min(b.x + b.w, (s.w - view.x) / view.z), y1 = Math.min(b.y + b.h, (s.h - view.y) / view.z);
+    attr(mapView, "x", r1(x0)); attr(mapView, "y", r1(y0)); attr(mapView, "width", r1(Math.max(1, x1 - x0))); attr(mapView, "height", r1(Math.max(1, y1 - y0)));
   }
 
   /* ---- render ---- */
-  function renderHead() {
-    const ev = model.events || [], agents = [...t.agents.values()];
-    const live = model.live !== false;
-    liveDot.classList.toggle("off", !live);
-    liveText.textContent = live ? "LIVE" : "STALE";
-    liveText.classList.toggle("off", !live);
-    events.textContent = ev.length + (ev.length >= 50 ? "+" : "") + " events";
-    const flying = agents.filter((a) => ((model.figures || {})[a.id] || {}).in_flight).length;
-    const found = (model.findings || []).length;
-    note.textContent = agents.length + " agents · " + agents.filter((a) => a.status === "running").length + " running · " + flying + " in flight" + (found ? " · " + found + " findings" : "");
-    const top = ev.slice(0, 6), sig = JSON.stringify(top);
-    if (sig !== sigs.ticker) {
-      sigs.ticker = sig; ticker.textContent = ""; ticker.hidden = !top.length;
-      html("span", "gv-prompt", ticker, "$ tail -f events");
-      for (const e of top) {
-        const item = html("span", "gv-event " + (e.level || ""), ticker);
-        const time = String(e.time || "").replace(/^.*T/, "").slice(0, 8);
-        html("span", "gv-time", item, time + " "); html("span", "", item, e.text);
-      }
-    }
+  /* no agent to draw: the stage says so and keeps watch */
+  function standby() {
+    const none = !t.agents.size;
+    empty.hidden = !none; corner.hidden = none;
+    const say = !none ? "" : model.run ? "waiting for the first agent" : "no run on the wire", s = say + JSON.stringify(model.emblem || 0);
+    if (sigs.empty === s) return;
+    sigs.empty = s; empty.textContent = "";
+    if (!none) return;
+    const dish = svg("svg", { class: "gv-dish", viewBox: "-130 -130 260 260", "aria-hidden": "true" }, empty);
+    for (const r of [120, 84, 48]) svg("circle", { class: "gv-orbit", r }, dish);
+    svg("path", { class: "gv-orbit", d: "M-128 0H-52 M52 0H128 M0 -128V-52 M0 52V128" }, dish);
+    const arm = svg("g", { class: "gv-sweep" }, dish);
+    for (let i = 0; i < 14; i++) { const a = -i * 0.05, b = a - 0.052; svg("path", { d: "M0 0L" + r1(120 * Math.cos(a)) + " " + r1(120 * Math.sin(a)) + "A120 120 0 0 0 " + r1(120 * Math.cos(b)) + " " + r1(120 * Math.sin(b)) + "Z", "fill-opacity": r1((14 - i) * 1.5) / 100 }, arm); }
+    svg("path", { class: "gv-arm", d: "M0 0H120" }, arm);
+    svg("circle", { class: "gv-hub", r: 30 }, dish);
+    if (model.emblem) { const e = drawEmblem(model.emblem, 40); e.setAttribute("x", -20); e.setAttribute("y", -20); dish.appendChild(e); } else svg("circle", { class: "gv-core", r: 4 }, dish);
+    html("div", "gv-say", empty, say);
+    html("div", "gv-hint", empty, model.run ? "the graph grows as agents start" : "the next run opens here by itself");
+  }
+  /* the shapes come from the plugin's tokens; read again only when the look changed */
+  function readLook() {
+    if (look === (model.look ?? 0)) return;
+    look = model.look ?? 0;
+    const cs = getComputedStyle(box), get = (k) => cs.getPropertyValue(k).trim();
+    shape = get("--am-node-shape") || "circle"; edgeStyle = get("--am-edge-style") || "curve";
+    for (const n of nodes.values()) n.sig = "";
+  }
+  /* on a wide window the depths move apart and the texts get longer */
+  function spread() {
+    const deep = Math.max(0, ...t.depth.values(), ...(model.findings || []).filter((f) => t.depth.has(f.agent)).map((f) => t.depth.get(f.agent) + 1));
+    const want = mini || !deep ? COL : Math.max(COL, Math.min(COL_MAX, Math.floor((size().w - 40 - ROOT_X - D1_GAP) / deep)));
+    if (want !== col) { col = want; for (const n of nodes.values()) n.sig = ""; }
   }
 
   function render() {
     if (!model) return;
     t = tree(model);
     const findings = model.findings || [];
-    auto = layout(t, findings, mini);
-    renderHead();
+    const run = model.run ? model.run.id : null;
+    readLook();
+    if (placedRun !== run || resized) { resized = false; flights = new Map([...flights].filter(() => placedRun === run)); spread(); }
+    auto = layout(t, findings, mini, colX);
+    bar.update(model);
+    standby();
     miniBtn.textContent = (mini ? "[x]" : "[ ]") + " minimal";
     attr(miniBtn, "aria-pressed", mini);
     box.classList.toggle("minimal", mini);
@@ -412,7 +457,7 @@ export function mount(root, api) {
     if (model.run) want.set("target", { kind: "target", ref: "target", sig: JSON.stringify([model.run.target, model.run.mode]), tone: "target", draw: drawTarget });
     for (const a of t.agents.values()) {
       const d = t.depth.get(a.id), ports = (t.kids.get(a.id) || []).length || findings.some((f) => f.agent === a.id) ? "1" : "";
-      const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini]);
+      const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini, a.chips, a.line, d ? 0 : model.emblem]);
       want.set(a.id, { kind: "agent", ref: a.id, sig, tone: a.status || "waiting", draw: (g) => { g.dataset.ports = ports; drawAgent(g, a, d); }, label: (a.name || a.id) + ", " + a.status, status: a.status, root: d === 0 });
     }
     for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
@@ -439,8 +484,11 @@ export function mount(root, api) {
     if (model.run) headers.push([-14, "start", "TARGET"]);
     if (t.roots.length) headers.push([ROOT_X + 12, "end", "ROOT"]);
     const count = [];
-    for (const d of t.depth.values()) if (d) count[d] = (count[d] || 0) + 1;
-    count.forEach((c, d) => headers.push([colX(d) - 10, "start", "DEPTH " + d + " · " + c + (c === 1 ? " AGENT" : " AGENTS")]));
+    const tally = (d) => (count[d] ||= { agents: 0, findings: 0 });
+    for (const d of t.depth.values()) if (d) tally(d).agents++;
+    for (const f of findings) if (t.depth.has(f.agent)) tally(t.depth.get(f.agent) + 1).findings++;
+    const say = (n, word) => (n ? " · " + n + " " + word + (n === 1 ? "" : "S") : "");
+    count.forEach((c, d) => headers.push([colX(d) - 10, "start", "DEPTH " + d + say(c.agents, "AGENT") + say(c.findings, "FINDING")]));
     const hsig = JSON.stringify(headers);
     if (hsig !== sigs.cols) {
       sigs.cols = hsig; colLayer.textContent = "";
@@ -451,11 +499,10 @@ export function mount(root, api) {
     if (changed || psig !== sigs.place) { sigs.place = psig; place(); }
     light();
 
-    const run = model.run ? model.run.id : null;
     if (nodes.size > 1 && placedRun !== run) {      /* first picture of a run: 100 %, centred if it fits (the last 24 px are margin), else from the root */
       placedRun = run;
       const s = size(), b = bounds(), rootY = t.roots.length ? where(t.roots[0]).y : 0;
-      view = { x: 24 - b.x, y: b.h <= s.h ? (s.h - b.h) / 2 - b.y : b.h <= s.h + 24 ? -b.y : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - b.h - b.y), z: 1 };
+      view = { x: b.w + 48 < s.w ? (s.w - b.w) / 2 - b.x : 24 - b.x, y: b.h <= s.h ? (s.h - b.h) / 2 - b.y : b.h <= s.h + 24 ? -b.y : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - b.h - b.y), z: 1 };
       applyView();
     } else drawMapView();
   }
@@ -470,6 +517,7 @@ export function mount(root, api) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("resize", onResize); clearTimeout(onResize.t);
       resize.disconnect();
       box.remove();
     },

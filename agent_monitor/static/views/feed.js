@@ -1,5 +1,5 @@
 // The Feed view, and the agent tree and call feed that the Panels view shares.
-import { h, add, kf, clock, GLYPH, firstLine } from "../model.js";
+import { h, add, kf, clock, GLYPH, firstLine, branchVar } from "../model.js";
 
 export const id = "feed";
 export const title = "Feed";
@@ -17,16 +17,17 @@ export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("sp
 
 export function treePanel(box, m, api) {
   const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.plugin === m.plugin.name) : [];
-  paint(box, [m.agents, m.figures, m.selection, unmatched.length], () => {
+  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch], () => {
     const out = [khead("agents", `${m.agents.length} agents · ${m.agents.filter(a => a.status === "running").length} running`)];
     const seen = new Set(), ids = new Set(m.agents.map(a => a.id));
     const walk = (a, depth) => {
       if (seen.has(a.id)) return;
       seen.add(a.id);
       const f = m.figures[a.id] || {}, sel = m.selection?.kind === "agent" && m.selection.id === a.id;
-      const b = h("button", "node" + (["done", "failed", "stopped"].includes(a.status) ? " dim" : ""));
+      const b = h("button", "node" + (["done", "failed", "stopped"].includes(a.status) ? " dim" : "") + (f.in_flight ? " busy" : ""));
+      if (m.branch) b.style.setProperty("--hue", branchVar(m.branch[a.id]));
       b.dataset.agent = b.dataset.key = a.id;
-      b.style.paddingLeft = 14 + depth * 20 + "px";
+      b.style.setProperty("--in", depth);
       b.setAttribute("aria-pressed", String(sel));
       add(b, add(h("span", "line mono"), h("span", "st-" + a.status, GLYPH[a.status] || "[--]"), h("span", "one name grow", a.name),
           a.pending ? h("span", "tag", a.pending + " pending") : null, a.error ? h("span", "fail small", "error") : null),
@@ -134,7 +135,7 @@ export function feedPanel(box, m, api, state, extra) {
   const newest = c => String(c.calls.at(-1)?.start || "");
   shown.sort((a, b) => newest(b).localeCompare(newest(a)));
   const det = shown.map(c => m.details[c.id] ? m.details[c.id].seq : 0);
-  paint(box, [shown, det, sel, chosen, callers, [...state.open], [...state.once], m.agents.map(a => a.name)], () => {
+  paint(box, [shown, det, sel, chosen, callers, [...state.open], [...state.once], m.agents.map(a => a.name), m.branch], () => {
     const chips = add(h("span", "chips"), h("span", "lab", "caller"), ...[...callers, "all"].map(name => {
       const b = h("button", "chip", name);
       b.dataset.caller = b.dataset.key = name;
@@ -149,10 +150,11 @@ export function feedPanel(box, m, api, state, extra) {
       const agent = m.agents.find(a => a.id === c.agent);
       const title = unmatched(c) ? (c.plugin === m.plugin.name ? "unmatched" : c.caller) : agent?.name || c.caller;
       const n = c.calls.length, running = c.calls.filter(k => k.state === "running").length;
-      const g = add(h("div", "group"), add(h("div", "ghead mono"), h("span", "gname", title),
+      const g = add(h("div", "group" + (running ? " busy" : "")), add(h("div", "ghead mono"), h("span", "gname", title),
         h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, c.plugin !== m.plugin.name && "plugin " + c.plugin, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
           running && `${running} in flight`, c.errors && `${c.errors} ${c.errors === 1 ? "error" : "errors"}`].filter(Boolean).join(" · "))));
       g.dataset.conversation = c.id;
+      if (agent && m.branch) g.style.setProperty("--hue", branchVar(m.branch[agent.id]));
       add(g, ...once(m, c, "system", state, redraw, api), ...once(m, c, "tools", state, redraw, api));
       for (const k of [...c.calls].reverse()) add(g, ...callRow(m, c, k, state, redraw, api));
       if (c.earlier_missing) g.append(add(h("div", "earlier mono"), h("span", "warn", "[--] earlier turns not loaded")));

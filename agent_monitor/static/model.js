@@ -14,9 +14,60 @@ export const clock = t => { const d = new Date(t || NaN); return isNaN(d) ? "" :
 export const GLYPH = { running: "[>]", waiting: "[..]", done: "[ok]", failed: "[!!]", stopped: "[--]", ok: "[ok]", error: "[!!]",
   unfinished: "[--]", todo: "[..]", active: "[>]", ended: "[ok]", interrupted: "[!!]" };
 export const firstLine = s => String(s || "").split("\n")[0];
+// "3 s ago", for a time in ms or ISO; "" for no time
+export function ago(t, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - (typeof t === "number" ? t : Date.parse(t || ""))) / 1000));
+  return !(s >= 0) ? "" : s < 1 ? "just now" : s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
+}
 
-const CAPS = ["tree", "notes", "plan", "findings", "surface", "usage"];
-const STREAM_ONLY = { name: "stream", title: "stream", callers: [], capabilities: [], error: null };
+// A view's stylesheet.  `el` stays invisible until it is there, so a view never flashes unstyled; a lost reply is asked for again.
+export function stylesheet(url, el) {
+  const known = document.querySelector(`link[data-view-css="${url}"]`);
+  if (known?.sheet) return Promise.resolve();
+  if (el) el.style.visibility = "hidden";
+  return new Promise(done => {
+    const ask = n => {
+      const link = h("link");
+      link.rel = "stylesheet"; link.dataset.viewCss = url; link.href = url + (n ? "?try=" + n : "");
+      link.onload = done;
+      link.onerror = () => { link.remove(); n < 2 ? ask(n + 1) : done(); };
+      document.head.append(link);
+    };
+    if (known) { known.addEventListener("load", done); known.addEventListener("error", done); } else ask(0);
+  }).then(() => { if (el) el.style.visibility = ""; });
+}
+
+// The colour of each agent's branch: 0 for a root (the accent), 1 to 6 for the agents under it, handed down to their children.
+export function branches(agents) {
+  const by = new Map(agents.map(a => [a.id, a])), out = Object.create(null), kids = new Map();
+  const roots = agents.filter(a => { if (a.parent == null || a.parent === a.id || !by.has(a.parent)) return true; kids.set(a.parent, [...kids.get(a.parent) || [], a.id]); return false; });
+  let n = 0;
+  const walk = (id, b, top) => { if (id in out) return; out[id] = b; for (const k of kids.get(id) || []) walk(k, top ? 1 + n++ % 6 : b, false); };
+  roots.forEach(a => walk(a.id, 0, true));
+  agents.forEach(a => walk(a.id, 0, true));       // a ring of parents
+  return out;
+}
+export const branchVar = b => b ? `var(--am-branch-${b})` : "var(--am-accent)";
+
+// How deep a breach goes, from the map's `reaches` or the plugin's `depth`, never guessed: {depth, of, steps} or null when nobody says.
+// Depth 1 is the shell.  steps: [{n, label, state: "through" | "reached" | "no", assets}]
+export function breachDepth(m, point, mapped) {
+  if ((mapped?.state || point?.state) !== "vulnerable") return null;
+  const layers = m.map?.layers || [], assets = m.map?.assets || [], reach = mapped ? m.map.vulns.filter(v => v.endpoint === mapped.id && v.state === "found").flatMap(v => v.reaches || []) : [];
+  const index = id => { const l = layers.findIndex(x => x.id === id); return l >= 0 ? l : layers.findIndex(x => x.id === assets.find(a => a.id === id)?.layer); };
+  const given = Number.isInteger(point?.depth) && point.depth > 0 ? Math.min(point.depth, 6) : 0;
+  const deep = reach.length ? Math.max(...reach.map(index)) + 1 : given;
+  if (deep < 1) return null;
+  const of = layers.length || Math.max(deep, ...m.surface.points.map(p => Number.isInteger(p.depth) ? Math.min(p.depth, 6) : 0));
+  const hit = assets.filter(a => reach.includes(a.id));
+  return { depth: deep, of, steps: Array.from({ length: of }, (_, i) => {
+    const own = hit.filter(a => index(a.id) === i).map(a => a.label || a.id);
+    return { n: i + 1, label: layers[i]?.label || (i ? "layer " + (i + 1) : "shell"), state: i >= deep ? "no" : own.length ? "reached" : "through", assets: own };
+  }) };
+}
+
+const CAPS = ["tree", "notes", "plan", "findings", "surface", "usage", "sequence"];
+const STREAM_ONLY = { name: "stream", title: "stream", callers: [], capabilities: [], views: null, default_view: null, looks: [], error: null };
 const WAIT_MS = 7000;      // a lost reply is asked for again; the server itself says "busy" after 5 s
 
 // The path in a text as its whole segments: no origin, query, anchor or :line.  A #/route keeps its "#".
@@ -53,10 +104,11 @@ async function getJSON(url) {
   return r.json();
 }
 
-export function createModel(onChange) {
+// `dress` gives the plugin's hooks their turn on each new model, before anyone sees it.
+export function createModel(onChange, dress = m => m) {
   const convs = new Map(), calls = new Map(), details = Object.create(null), wanted = new Set();
   let seq = 0, contact = 0, plugins = [], pluginName = null, shown = STREAM_ONLY, runs = [], runId = null, data = {}, mapData = null, info = null, selection = null;
-  let noteBase = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0;
+  let noteBase = null, seen = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0, settled = false;
   const api = { model: null, plugins: () => plugins, runs: () => runs };
 
   async function loadStream() {
@@ -97,7 +149,7 @@ export function createModel(onChange) {
     if (mine !== turn) return;          // another run or plugin was chosen meanwhile
     plugins = p.plugins; shown = plug; runs = listed; data = next; mapData = map;
     const key = run && plug.name + "/" + run.id;
-    if (key !== noteRun) { noteRun = key; noteBase = null; }
+    if (key !== noteRun) { noteRun = key; noteBase = seen = null; }
   }
 
   // the one chosen, else a running one, else the one shown last, which has ended
@@ -138,6 +190,7 @@ export function createModel(onChange) {
     for (const c of conversations) c.other_run = !!run && caps.includes("tree") && !!c.agent && !here.has(c.agent);
     for (const a of agents) figures[a.id] = { calls: 0, tokens_in: 0, tokens_out: 0, in_flight: 0, last_tool: null, last_lane: null, last_time: null };
     const events = [];
+    let lastEvent = "";
     const summed = { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
     for (const c of conversations) {
       const f = figures[c.agent];
@@ -147,8 +200,9 @@ export function createModel(onChange) {
       for (const k of c.calls) {
         summed.input_tokens += k.tokens_in || 0; summed.output_tokens += k.tokens_out || 0; summed.cached_tokens += k.cached || 0;
         const time = k.end || k.start || "", who = agents.find(a => a.id === c.agent)?.name || c.caller || c.id;
-        events.push({ time, level: k.state === "error" ? "error" : "note",
-          text: who + ": " + (k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished")) });
+        const what = k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished");
+        events.push({ time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
+        if (time > lastEvent) lastEvent = time;
         if (!f) continue;
         f.calls++; f.tokens_in += k.tokens_in || 0; f.tokens_out += k.tokens_out || 0;
         if (k.state === "running") f.in_flight++;
@@ -156,18 +210,21 @@ export function createModel(onChange) {
       }
     }
     const findings = data.findings || [];
-    for (const x of findings) events.push({ time: x.time || "", level: x.level, text: "finding " + (x.rule || x.title || x.id) + " " + (x.location || "") });
+    // a framework that keeps no time of a finding: the moment this page first saw it, for those that came while it watched
+    if (data.findings) { const at = seen ? new Date().toISOString() : ""; seen ||= new Map(); for (const x of findings) if (!seen.has(x.id)) seen.set(x.id, at); }
+    for (const x of findings.map(f => ({ ...f, time: f.time || seen?.get(f.id) }))) if (x.time) events.push({ time: x.time, level: x.level, state: "finding", agent: x.agent, who: x.rule || x.title || x.id, what: x.location || "", text: "finding " + (x.rule || x.title || x.id) + " " + (x.location || "") });
     events.sort((a, b) => b.time.localeCompare(a.time));
     const rawNotes = data.notes || [];
     if (data.notes && !noteBase) noteBase = new Map(rawNotes.map(n => [n.id, JSON.stringify([n.title, n.text])]));
     const notes = rawNotes.map(n => ({ ...n, changed: !!noteBase && noteBase.get(n.id) !== JSON.stringify([n.title, n.text]) }));
-    return { run, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers },
+    return dress({ run, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
+      branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, last_event: lastEvent || null, contacted: contact > 0, settled,
       agents, figures, flags: data.tree?.flags || [], conversations, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
       surface: { points: data.surface?.points || [], links: data.surface?.links || [] },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
       live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.assign(Object.create(null), Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data]))),
-      runs, plugins };
+      runs, plugins });
   }
 
   function publish(force) {
@@ -212,14 +269,17 @@ export function createModel(onChange) {
 
   api.start = async () => {
     connect();
-    await Promise.all([refresh(), refreshPlugin()]);
+    const first = Promise.all([refresh(), refreshPlugin()]).then(() => { settled = true; });
+    await Promise.race([first, new Promise(r => setTimeout(r, 2500))]);         // the page is not shown half-loaded, nor held up long
+    settled = true;
     publish(true);
     // plugin data every 2 s; the stream too when events are down, and every 4 s as a sign of life
     timer = setInterval(() => { ticks++; if (hasPluginRoutes) refreshPlugin(); if (!sse || ticks % 2 === 0) refresh(); else publish(); }, 2000);
   };
-  const reload = () => { turn++; data = {}; mapData = selection = null; noteBase = noteRun = null; publish(true); refreshPlugin(); };
+  const reload = () => { turn++; data = {}; mapData = selection = null; noteBase = noteRun = seen = null; publish(true); refreshPlugin(); };
   api.setRun = id => { if (id !== runId) { runId = id; reload(); } };
   api.runId = () => runId;
+  api.again = () => publish();
   api.setPlugin = name => { if (name !== pluginName) { pluginName = name; runId = null; runs = []; shown = plugins.find(p => p.name === name && !p.error) || STREAM_ONLY; reload(); } };
   api.select = sel => { selection = sel && sel.kind ? { kind: sel.kind, id: sel.id } : null; publish(); };
   api.loadConversation = id => { if (!wanted.has(id)) { wanted.add(id); refresh(); } };

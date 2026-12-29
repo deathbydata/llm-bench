@@ -26,6 +26,7 @@ const grafanaUrl = m => m.info?.grafana_panel_urls?.[0] || null;     // checked 
 // The frame cannot say that it failed: a refusal by the page's policy, or no load in 8 s, shows the fallback.
 function grafana(box, url, timers) {
   box.replaceChildren(khead("grafana", ""));
+  box.classList.toggle("unset", !url);
   if (!url) { box.append(h("div", "empty mono", "no Grafana panel set (grafana_panel_urls)")); return; }
   const link = h("a", "note", "open in Grafana");
   link.href = url; link.target = "_blank"; link.rel = "noreferrer noopener";
@@ -99,7 +100,20 @@ export function mount(root, api) {
   const lanes = h("div", "panel lanes"), graf = h("div", "panel grafana"), tree = h("div", "panel tree"), feed = h("div", "panel feed");
   const notes = h("div", "panel wiki"), found = h("div", "panel found"), state = feedState(), timers = {};
   let url;
-  root.append(add(h("div", "cols"), lanes, graf), add(h("div", "cols"), tree, feed, notes, found));
+  const own = h("div", "cols own"), boxes = new Map();        // the plugin's own panels
+  root.append(add(h("div", "cols"), lanes, graf), own, add(h("div", "cols"), tree, feed, notes, found));
+  function extra(m) {
+    const want = m.panels || [];
+    for (const [pid, b] of boxes) if (!want.some(p => p.id === pid)) { b.box.remove(); boxes.delete(pid); }
+    for (const p of want) {
+      const body = api.panel(p.id);
+      let b = boxes.get(p.id);
+      if (!body) { b?.box.remove(); boxes.delete(p.id); continue; }
+      if (!b) { b = { box: h("div", "panel plugin"), body: null }; b.box.dataset.panel = p.id; boxes.set(p.id, b); own.append(b.box); }
+      if (b.body !== body) { b.body = body; b.box.replaceChildren(khead(p.title, m.plugin.name), body); }
+    }
+    own.hidden = !boxes.size;
+  }
   const focus = () => {
     const b = h("button", "chip", "focus feed");
     b.dataset.key = "focus";
@@ -111,10 +125,11 @@ export function mount(root, api) {
       const rows = laneRows(m);
       paint(lanes, rows, () => {
         const table = h("table", "t"), head = h("tr"), body = h("tbody");
-        for (const x of ["lane", "model", "in flight", "tokens/min", "last latency", "errors"]) head.append(h("th", "", x));
+        for (const x of ["lane", "model", "in flight", "tokens/min", "last latency", "errors"]) head.append(h("th", /^(lane|model)$/.test(x) ? "" : "num", x));
         for (const l of rows) {
-          const tr = add(h("tr"), h("th", "", l.lane), h("td", "", l.model), h("td", "", l.inFlight), h("td", "", kf(l.tpm)),
-            h("td", "", l.latency == null ? "–" : (l.latency / 1000).toFixed(1) + " s"), h("td", l.errors ? "fail" : "", l.errors));
+          const tr = add(h("tr", l.inFlight ? "busy" : ""), h("th", "", l.lane), h("td", "", l.model), h("td", "num" + (l.inFlight ? " accent" : ""), l.inFlight), h("td", "num", kf(l.tpm)),
+            h("td", "num", l.latency == null ? "–" : (l.latency / 1000).toFixed(1) + " s"), h("td", "num" + (l.errors ? " fail" : ""), l.errors));
+          if (/^[a-d]$/i.test(l.lane)) tr.firstChild.style.color = `var(--am-lane-${l.lane.toLowerCase()})`;
           tr.dataset.lane = l.lane;
           body.append(tr);
         }
@@ -122,6 +137,7 @@ export function mount(root, api) {
         return [khead("lanes", "from the stream · last 60 s"), rows.length ? add(h("div", "scroll"), table) : h("div", "empty mono", "no calls seen")];
       });
       if (url !== grafanaUrl(m) || !graf.firstChild) { url = grafanaUrl(m); grafana(graf, url, timers); }
+      extra(m);
       treePanel(tree, m, api);
       feedPanel(feed, m, api, state, focus);
       notes.hidden = !m.plugin.capabilities.includes("notes");

@@ -10,7 +10,9 @@ import traceback
 CONTRACT = 1
 FALLBACK = "stream"
 KEYS = {"contract", "name", "title", "callers", "runs_setting", "capabilities", "views", "default_view"}
-VIEWS = ("graph", "orbit", "panels", "feed")
+VIEWS = ("graph", "target", "panels", "feed")
+RENAMED = {"orbit": "target"}       # a view's old name, still read
+LOOKS = ("theme.css", "view.js")
 # capability -> what a missing source or a failing adapter gives
 EMPTY = {
     "tree": {"agents": [], "flags": []},
@@ -49,9 +51,10 @@ def validate(m, folder):
             return f"{key} must be a list of strings"
     if set(m["capabilities"]) - set(EMPTY):
         return "unknown capability"
-    if set(m["views"]) - set(VIEWS):
+    views = [RENAMED.get(v, v) for v in m["views"]]
+    if set(views) - set(VIEWS):
         return "unknown view"
-    if "default_view" in m and m["default_view"] not in m["views"]:
+    if "default_view" in m and m["default_view"] not in (*m["views"], *views):
         return "default_view is not one of views"
     setting = m.get("runs_setting")
     if (setting is not None or m["capabilities"]) and not (isinstance(setting, str) and re.fullmatch(r"[a-z0-9_]+", setting)):
@@ -80,14 +83,18 @@ def _import(path, name):
 
 
 def _load(folder, name):
-    record = {"name": name, "manifest": None, "module": None, "error": None, "errors": {}}
+    record = {"name": name, "manifest": None, "module": None, "error": None, "errors": {}, "looks": []}
     try:
         with open(os.path.join(folder, name, "plugin.json"), encoding="utf-8") as f:
             m = json.load(f)
         record["error"] = validate(m, name)
         if record["error"]:
             return record
+        m["views"] = list(dict.fromkeys(RENAMED.get(v, v) for v in m["views"]))
+        if "default_view" in m:
+            m["default_view"] = RENAMED.get(m["default_view"], m["default_view"])
         record["manifest"] = m
+        record["looks"] = [f for f in LOOKS if os.path.isfile(os.path.join(folder, name, f))]
         if m["capabilities"]:
             module = _import(os.path.join(folder, name, "adapter.py"), name)
             lacking = [f for f in [*_ALWAYS, *m["capabilities"]] if not callable(getattr(module, f, None))]
@@ -119,8 +126,8 @@ def _registry(folder=None):
 
 
 def plugins(folder=None):
-    """Every plugin folder: its manifest, its load error (then it is skipped) and its adapter's errors so far."""
-    return [{**(r["manifest"] or {}), "name": r["name"], "error": r["error"], "errors": dict(r["errors"])}
+    """Every plugin folder: its manifest, which look files it has, its load error (then it is skipped) and its adapter's errors so far."""
+    return [{**(r["manifest"] or {}), "name": r["name"], "looks": list(r["looks"]), "error": r["error"], "errors": dict(r["errors"])}
             for r in _registry(folder).values()]
 
 
