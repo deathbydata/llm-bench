@@ -336,9 +336,10 @@ def main():
         ev("document.getElementById('root').style.width = '1400px'")
         m = busy()
         show(m)
+        ON_MAP = f"ON THE MAP 6 OF {len(m['map']['endpoints'])}"
         count = lambda sel: ev(f"document.querySelectorAll({json.dumps(sel)}).length")
         bands = ev("[...document.querySelectorAll('.gv-band .gv-bt')].map(e=>e.textContent)")
-        check("paths: a group on the map and one off it, with their counts", bands == ["ON THE MAP 6 OF 26", "OFF THE MAP 20"], bands)
+        check("paths: a group on the map and one off it, with their counts", bands == [ON_MAP, "OFF THE MAP 20"], bands)
         check("paths: the LIVE line counts both", "6 on map, 20 off map" in ev("document.querySelector('.al-counts').textContent"))
         check("paths: inferred ones have their own mark and count", count(".gv-endpoint.inferred:not(.offmap)") == 5 and "×5" in ev("document.querySelector('[data-endpoint=t0]').textContent"), ev("document.querySelector('[data-endpoint=t0]').textContent"))
         check("paths: a recorded verdict hides the inferred mark", ev("(() => { const c = document.querySelector('[data-endpoint=up]').classList; return c.contains('vulnerable') && c.contains('recorded') && !c.contains('inferred') && !document.querySelector('[data-endpoint=up] .gv-pip'); })()"))
@@ -362,7 +363,7 @@ def main():
         pick({"kind": "finding", "id": "f1", "focus": {"kind": "evidence", "id": "up"}})
         check("a step's focus wins over its card", lit("[data-endpoint=up]") == [True, False] and lit("[data-finding=f1]") == [False, False])
         pick({"kind": "endpoint", "id": "csrf", "focus": {"kind": "endpoint", "id": "csrf"}})
-        check("an endpoint nobody touched is shown while it is selected", lit("[data-endpoint=csrf]") == [True, False] and "ON THE MAP 6 OF 26" in ev("document.querySelector('.gv-band').textContent"))
+        check("an endpoint nobody touched is shown while it is selected", lit("[data-endpoint=csrf]") == [True, False] and ON_MAP in ev("document.querySelector('.gv-band').textContent"))
         pick(None)
         check("nothing selected: the endpoint goes, nothing is dimmed", count("[data-endpoint=csrf]") == 0 and count(".away") == 0)
 
