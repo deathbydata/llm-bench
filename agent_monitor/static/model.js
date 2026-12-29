@@ -68,6 +68,7 @@ export function breachDepth(m, point, mapped) {
 
 const CAPS = ["tree", "notes", "plan", "findings", "surface", "usage", "sequence"];
 const STREAM_ONLY = { name: "stream", title: "stream", callers: [], capabilities: [], views: null, default_view: null, looks: [], error: null };
+const KEEP_LINES = 400;    // tool lines held, as many as the server holds
 const WAIT_MS = 7000;      // a lost reply is asked for again; the server itself says "busy" after 5 s
 
 // The path in a text as its whole segments: no origin, query, anchor or :line.  A #/route keeps its "#".
@@ -254,7 +255,7 @@ async function getJSON(url) {
 
 // `dress` gives the plugin's hooks their turn on each new model, before anyone sees it.
 export function createModel(onChange, dress = m => m) {
-  const convs = new Map(), calls = new Map(), details = Object.create(null), wanted = new Set();
+  const convs = new Map(), calls = new Map(), lines = new Map(), details = Object.create(null), wanted = new Set();
   let seq = 0, contact = 0, plugins = [], pluginName = null, shown = STREAM_ONLY, runs = [], runId = null, data = {}, mapData = null, info = null, selection = null;
   let noteBase = null, seen = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0, settled = false;
   const api = { model: null, plugins: () => plugins, runs: () => runs };
@@ -262,7 +263,9 @@ export function createModel(onChange, dress = m => m) {
   async function loadStream() {
     const s = await getJSON("/api/state?after=" + seq);
     if (!s) return;
-    if (s.reset) { convs.clear(); calls.clear(); }
+    if (s.reset) { convs.clear(); calls.clear(); lines.clear(); }
+    const gone = new Set(s.removed_conversations), again = new Set((s.calls || []).map(c => c.span_id));
+    for (const [id, l] of lines) if (gone.has(l.conversation) || again.has(l.span_id)) lines.delete(id);       // contract, "Tool lines"
     for (const id of s.removed_conversations || []) {
       convs.delete(id); delete details[id]; wanted.delete(id);
       for (const [span, c] of calls) if (c.conversation === id) calls.delete(span);
@@ -270,6 +273,8 @@ export function createModel(onChange, dress = m => m) {
     for (const span of s.removed_calls || []) calls.delete(span);
     for (const c of s.conversations || []) convs.set(c.id, c);
     for (const c of s.calls || []) calls.set(c.span_id, c);
+    for (const l of s.tool_lines || []) lines.set(l.id, l);
+    for (const id of lines.keys()) { if (lines.size <= KEEP_LINES) break; lines.delete(id); }
     seq = s.seq;
     contact = Date.now();
   }
@@ -337,6 +342,10 @@ export function createModel(onChange, dress = m => m) {
     const here = new Set(agents.map(a => a.id)), figures = Object.create(null);     // an id may be "constructor"
     for (const c of conversations) c.other_run = !!run && caps.includes("tree") && !!c.agent && !here.has(c.agent);
     for (const a of agents) figures[a.id] = { calls: 0, tokens_in: 0, tokens_out: 0, in_flight: 0, last_tool: null, last_lane: null, last_time: null };
+    // the lines of the plugin and run shown.  A run is given out only once its agents and the stream's lines are here, so that no view takes its history for news
+    const own = new Map(conversations.filter(c => !c.other_run && (!caps.includes("tree") || c.plugin === plug.name)).map(c => [c.id, c]));
+    const ready = !!run && contact > 0 && (!hasPluginRoutes || noteRun === plug.name + "/" + run.id);
+    const tool_lines = run && !ready ? [] : [...lines.values()].filter(l => own.has(l.conversation)).map(l => ({ ...l, agent: own.get(l.conversation).agent }));
     const events = [];
     let lastEvent = "";
     const summed = { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
@@ -365,9 +374,9 @@ export function createModel(onChange, dress = m => m) {
     const rawNotes = data.notes || [];
     if (data.notes && !noteBase) noteBase = new Map(rawNotes.map(n => [n.id, JSON.stringify([n.title, n.text])]));
     const notes = rawNotes.map(n => ({ ...n, changed: !!noteBase && noteBase.get(n.id) !== JSON.stringify([n.title, n.text]) }));
-    return dress({ run, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
+    return dress({ run: ready ? run : null, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
       branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, last_event: lastEvent || null, contacted: contact > 0, settled,
-      agents, figures, flags: data.tree?.flags || [], conversations, notes,
+      agents, figures, flags: data.tree?.flags || [], conversations, tool_lines, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
       surface: { points: data.surface?.points || [], links: data.surface?.links || [], touches_dropped: data.surface?.touches_dropped || 0 },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
