@@ -1,7 +1,7 @@
 {
   "port": 8791,
   "prompt_stream_dir": "/path/to/stream",
-  "tail_mb": 8,
+  "tail_mb": 32,
   "max_conversations": 400,
   "max_calls": 300,
   "max_mb": 256,

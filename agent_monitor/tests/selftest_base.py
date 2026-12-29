@@ -393,6 +393,47 @@ def test_tail(ok, tmp):
     ok(got and got[-1] == "n099" and len(got) * len(line(rec("n000"))) <= 1049, "the first load reads whole lines of the newest file's last tail_mb only")
     append(os.path.join(d, "2026-01-01.jsonl"), rec("old2"))
     ok(spans(t.poll()) == ["old2"], "the file before the newest is followed from its end")
+    test_first_load(ok, fresh)
+
+
+def test_first_load(ok, fresh):
+    days = [f"2026-01-0{n}.jsonl" for n in (1, 2, 3)]
+
+    d, t = fresh("m1")
+    append(os.path.join(d, days[0]), rec("a1", new=["first"]))
+    append(os.path.join(d, days[1]), rec("a2", base=1, new=["second"]))
+    s = stream.Store()
+    for x in t.poll():
+        s.feed(x)
+    got = s.conversation("c1")
+    ok(texts(got["messages"]) == ["first", "second"] and not got["conversation"]["earlier_missing"],
+       "a conversation that began in the file before is complete and carries its first message")
+
+    size = len(line(rec("a00")))
+    d, t = fresh("m3", tail_mb=(25 * size + size // 2) / 1048576)     # two whole files, five lines and half a line
+    for day, name in zip("abc", days):
+        append(os.path.join(d, name), *[rec(f"{day}{i:02}") for i in range(10)])
+    got = spans(t.poll())                                             # also fails if a cut line is delivered
+    ok(got[:5] == [f"a{i:02}" for i in range(5, 10)] and len(got) == 25,
+       "the budget goes over three files and a cut inside a line drops that line")
+    ok(got == [f"a{i:02}" for i in range(5, 10)] + [f"{d_}{i:02}" for d_ in "bc" for i in range(10)],
+       "the first load delivers the oldest file first")
+    append(os.path.join(d, days[0]), rec("a10"))
+    append(os.path.join(d, days[2]), rec("c10"))
+    append(os.path.join(d, "2026-01-04.jsonl"), rec("d00"))
+    ok(spans(t.poll()) == ["a10", "c10", "d00"], "after a first load of three files, new lines and a new day file are followed")
+
+    d, t = fresh("m0")
+    append(os.path.join(d, days[0]), rec("x1"))
+    append(os.path.join(d, days[1]), rec("y1"))
+    append(os.path.join(d, days[2]))
+    ok(spans(t.poll()) == ["x1", "y1"], "an empty newest file leaves the budget to the files before it")
+
+    s = stream.Store()
+    s.feed(line(rec("r1", status="started", base=4)))
+    got = s.conversation("c1")
+    ok(got["conversation"]["earlier_missing"] and got["calls"][0]["earlier_missing"],
+       "a start line without input, after messages never read, says they are missing")
 
 
 def test_settings(ok, tmp):

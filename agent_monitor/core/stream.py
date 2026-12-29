@@ -37,12 +37,12 @@ class _File:
 class Tail:
     """Follows the YYYY-MM-DD.jsonl files of `folder` by (file id, offset)."""
 
-    def __init__(self, folder, tail_mb=8):
+    def __init__(self, folder, tail_mb=32):
         self.folder = folder
-        self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))
+        self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))     # the first load's budget over all the day files
         self.files = {}             # name -> _File
         self.first = None           # the oldest file followed; None until the first load
-        self.unplaced = {}          # files of the first load not opened yet: name -> is it the newest
+        self.unplaced = {}          # files of the first load not opened yet: name -> the bytes of its end to read
         self.ok = False             # the folder could be listed at the last poll
         self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
@@ -56,9 +56,9 @@ class Tail:
         self.ok = True
         if not names:
             return
-        if self.first is None:      # first load: the newest file's tail, and the one before it only from its end on
-            self.first = names[-2:][0]
-            self.unplaced = {n: n == names[-1] for n in names[-2:]}
+        if self.first is None:
+            self.unplaced = self._allot(names)
+            self.first = min(self.unplaced)
         for name in names:
             if name < self.first:
                 continue
@@ -74,12 +74,26 @@ class Tail:
             except OSError:
                 continue            # tried again at the next poll
 
-    def _place(self, f, path, newest):
-        """Where the first load of a file starts."""
+    def _allot(self, names):
+        """The first load's budget, newest file first: what one file does not use goes to the one before it.  Always
+        includes the file before the newest: with nothing left it is followed from its end, for late lines."""
+        left, take = self.tail_bytes, {}
+        for i, name in enumerate(reversed(names)):
+            if not left and i >= 2:
+                break
+            take[name] = left
+            try:
+                left = max(0, left - os.path.getsize(os.path.join(self.folder, name)))
+            except OSError:
+                left = 0            # size unknown: it may need all of it
+        return take
+
+    def _place(self, f, path, take):
+        """Where the first load of a file starts: `take` bytes before its end."""
         with open(path, "rb") as h:
             st = os.fstat(h.fileno())
             f.id = (st.st_dev, st.st_ino)
-            start = max(0, st.st_size - (self.tail_bytes if newest else 0))
+            start = max(0, st.st_size - take)
             if start:
                 h.seek(start - 1)
                 f.skipping = h.read(1) != b"\n"     # mid-line: drop the rest of it
@@ -214,6 +228,12 @@ class _Conversation:
         self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
         self.prefix_size = 0
         self.seq = 0
+
+
+def _earlier_missing(missing, messages, calls):
+    """Whether messages from before these were never read.  Also when nothing is loaded and a call says some came before:
+    a start line that holds no input leaves `missing` at 0."""
+    return missing > 0 or not messages and any(c.base for c in calls)
 
 
 def _fold(missing, messages, call):
@@ -444,7 +464,7 @@ class Store:
                 "errors": sum(i["status"] == "error" for i in infos), "unfinished": sum(i["status"] == "unfinished" for i in infos),
                 "input_tokens": sum(i["input_tokens"] or 0 for i in infos), "output_tokens": sum(i["output_tokens"] or 0 for i in infos),
                 "first_time": infos[0]["start_time"] if infos else None, "last_time": last("end_time") or last("start_time"),
-                "messages": missing + len(messages), "earlier_missing": missing > 0}
+                "messages": missing + len(messages), "earlier_missing": _earlier_missing(missing, messages, conv.calls)}
 
     def _is_reset(self, after):
         return after < self.floor or after > self.seq
@@ -471,7 +491,7 @@ class Store:
             calls = []
             for c in conv.calls:
                 missing, messages = _fold(missing, messages, c)
-                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": missing > 0})
+                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": _earlier_missing(missing, messages, (c,))})
             return {"seq": self.seq, "conversation": self._summary(conv), "messages_missing": missing, "messages": messages, "calls": calls,
                     **{kind: {h: d.get(h) for h in {c.info[kind + "_hash"] for c in conv.calls} if h} for kind, d in self.defs.items()}}
 
