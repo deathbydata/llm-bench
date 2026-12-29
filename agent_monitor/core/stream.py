@@ -236,11 +236,13 @@ def _num(v):
 
 # ---------------------------------------------------------------- tool calls, one line each
 
-BLANK = re.compile(r"[\s\x00-\x1f\x7f-\x9f\ufeff]+")
+# white space, control characters, and those that show as nothing or turn the text around: bidi marks, zero width, fillers, tags
+BLANK = re.compile("[\\s\\x00-\\x1f\\x7f-\\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e"
+                   "\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e0fff]+")
 
 
 def _one_line(s):
-    """The start of a text on one line: each run of white space and control characters is one space."""
+    """The start of a text on one line: each run of BLANK characters is one space."""
     out = BLANK.sub(" ", s[:4096])
     if len(out) < MAX_LINE_TEXT and len(s) > 4096:
         out = BLANK.sub(" ", s)

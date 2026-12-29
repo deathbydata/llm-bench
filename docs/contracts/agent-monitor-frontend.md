@@ -129,7 +129,7 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      
 - The server sends them, in `/api/state` and on `/api/events`, without a conversation's messages being loaded. `model.js` does not
   put them in the model yet; a view that needs them gets them there under this name.
 - One entry for each tool call in a finished call's reply (none for a call that ended in an error). `text` is the arguments
-  flattened like `tool_args`, with control characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
+  flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
 - `time` is when the reply ended (or `null`), `agent` is `null` until the conversation is matched.
 - `status`: `running` until a later call of the conversation brings the tool's result, then `ok`, or `error` when the result part has
   `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** With no result seen, or no id

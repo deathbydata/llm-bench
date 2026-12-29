@@ -414,6 +414,9 @@ def test_tool_lines(ok):
     s.feed(line({"span_id": "l2", "status": "ok", "attributes": {"gen_ai.output.messages": {"parts": 5}, "gen_ai.input.messages": [{"parts": [5, {"type": "tool_call_response", "id": []}]}, 7]}}))
     ok("l2" in s.calls and len(lines()) == 7, "messages of a wrong shape give no lines")
 
+    hidden = "\u202e\u2066\u200b\u200d\u2060\u00ad\u061c\u180e\u3164\ufeff\U000e0041"
+    ok(stream.arg_text({"command": "a" + "b".join(hidden) + "z"}) == "command: a" + " b" * (len(hidden) - 1) + " z", "nor do bidi and zero-width characters")
+
     s = stream.Store()
     s.feed(line(rec("m1", **tools(*((str(i), "n", str(i)) for i in range(stream.MAX_LINES + 50))))))
     ok(len(s.lines) == 400 and lines()[0]["text"] == "50" and s.bytes == held(s), "the ring holds the newest 400, also of one reply")
