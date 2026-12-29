@@ -1,15 +1,26 @@
-/* Graph view of the agent live monitor: target, root agent, agents by depth, finding diamonds. See the view module contract. */
-import { stylesheet, branches, branchVar } from "../model.js";
+/* Graph view of the agent live monitor: target, root agent, agents by depth, finding diamonds, the paths touched. See the view module contract. */
+import { stylesheet, branches, branchVar, exploitsAt } from "../model.js";
 import { liveBar } from "./live.js";
+import { transcript } from "./transcript.js";
 import { drawEmblem } from "../look.js";
 export const id = "graph";
 export const title = "Graph";
 
 const NS = "http://www.w3.org/2000/svg";
 const R = 9, WIDE = { root: 440, first: 230 }, TIGHT = { root: 352, first: 176 }, COL = 320, COL_MAX = 430, GAP = 6, H_FULL = 88, ROOT_W = 312, H_MINI = 36, H_FIND = 44;
+const PROBE_W = 244, PROBE_H = 20, PROBE_COL = PROBE_W + 16, SHOWN = 9, SHOWN_ALL = 60;      /* the paths under the target: a row, a column, rows of a group at rest and opened */
+const FX_MAX = 32, FIT_MS = 2000, WAIT_MS = 6000;       /* effects alive at once; how far a touch may lie from its line; how long a line waits for its touch */
 const LEVELS = { error: 1, warning: 0.3, note: 0 };
 
 const cut = (s, n) => { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s; };
+const tail = (s, n) => (s.length > n ? "…" + s.slice(1 - n) : s);          /* paths differ at their end */
+/* a long name on two lines, broken after a separator where there is one */
+function twoLines(s, n) {
+  s = cut(s, 400);
+  if (s.length <= n) return [s];
+  const at = Math.max(...["/", ".", ":", "-"].map((c) => s.lastIndexOf(c, n - 1))) + 1, k = at > n / 2 ? at : n;
+  return [s.slice(0, k), cut(s.slice(k), n)];
+}
 const r1 = (v) => Math.round(v * 10) / 10;
 const kf = (n) => (n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n));
 
@@ -110,29 +121,126 @@ function layout(t, findings, mini, colX) {
   return pos;
 }
 
+/* The paths of the target that an agent touched or the framework judged, a row each, in the map's order and then the points'.
+   A recorded state wins over what was only inferred from tool calls.  `wanted`: the endpoint to show even if nobody touched it. */
+function probes(model, wanted) {
+  const { points, links } = model.surface, byPoint = new Map(), rows = [], rowOf = new Map(), known = new Map(points.map((p) => [p.id, p])), mapped = new Set();
+  for (const l of links) { if (!byPoint.has(l.point)) byPoint.set(l.point, []); byPoint.get(l.point).push(l); }
+  const put = (ref, name, own, state, on, ids) => {
+    const links = own.flatMap((p) => byPoint.get(p.id) || []), by = new Map(), key = "e:" + ref;
+    for (const l of links) {
+      const a = by.get(l.agent) || { agent: l.agent, time: "", recorded: false }; by.set(l.agent, a);
+      a.recorded ||= l.recorded !== false; if ((l.time || "") > a.time) a.time = l.time;
+    }
+    const agents = [...by.values()], focus = ids.includes(wanted);
+    ids.forEach((id) => rowOf.set(id, key));
+    if (!agents.length && state === "untested" && !focus) return;
+    rows.push({ key, ref, name: String(name || ref), state, on, focus, agents, recorded: state !== "untested" || agents.some((a) => a.recorded), touched: agents.length > 0 || state !== "untested",
+      count: links.reduce((n, l) => n + (l.count || 1), 0), time: agents.reduce((t, a) => (a.time > t ? a.time : t), "") });
+  };
+  for (const e of model.map?.endpoints || []) {
+    const own = (e.points || []).map((id) => known.get(id)).filter(Boolean); own.forEach((p) => mapped.add(p.id));
+    put(e.point || e.id, e.path, own, e.state || "untested", true, [e.id, ...own.map((p) => p.id)]);
+  }
+  for (const p of points) if (!mapped.has(p.id)) put(p.id, p.short || p.label, [p], p.state || "untested", !model.map, [p.id]);
+  return { rows, rowOf };
+}
+/* the groups under the target, each with the rows it shows: what is selected, the breaches, then what was touched last */
+function bandsOf(model, rows, all) {
+  const total = (model.map?.endpoints || []).length, dropped = model.surface.touches_dropped || 0, out = [];
+  for (const on of [true, false]) {
+    const own = rows.filter((r) => r.on === on), touched = own.filter((r) => r.touched).length;
+    if (own.length) out.push({ key: on ? "s:on" : "s:off", on, own, title: !model.map ? "TOUCHED " + touched : on ? "ON THE MAP " + touched + " OF " + total : "OFF THE MAP " + touched, note: dropped && (!on || !model.map) ? "+" + dropped + " not kept" : "" });
+  }
+  for (const b of out) {
+    b.cols = out.length === 1 && b.own.length > SHOWN ? 2 : 1;
+    const rank = (r) => (r.focus ? 2 : r.state === "vulnerable" ? 1 : 0), keep = new Set([...b.own].sort((x, y) => rank(y) - rank(x) || y.time.localeCompare(x.time)).slice(0, all ? SHOWN_ALL : SHOWN * b.cols));
+    b.rows = b.own.filter((r) => keep.has(r)); b.per = Math.ceil(b.rows.length / b.cols); b.left = b.own.length - b.rows.length;
+    b.more = b.left && !all ? "+ " + b.left + " more" : all && b.own.length > SHOWN * b.cols ? "show fewer" + (b.left ? " · " + b.left + " not drawn" : "") : "";
+    b.w = b.cols * PROBE_COL - 16; b.h = 26 + b.per * PROBE_H + (b.more ? 20 : 4);
+  }
+  return out;
+}
+
+/* The rules of the paths, the effects and the transcript's place; the rest is in graph.css. */
+const CSS = `
+.am-gv .gv-log{flex:none;height:clamp(150px,30vh,250px);padding:8px 14px;border-bottom:1px solid var(--am-line)}
+.am-gv .gv-logbtn[aria-pressed=true]{color:var(--am-accent);border-color:var(--am-accent)}
+.am-gv .al-ticker{cursor:pointer}.am-gv.log .al-ticker{display:none}
+.am-gv.surf .gv-corner{left:auto;right:14px;flex-direction:row-reverse}
+.am-gv .gv-node.away{opacity:.34}.am-gv .gv-edge.away{stroke-opacity:.08}
+.am-gv :is(.gv-flow,.gv-comet).away{opacity:.2}
+.am-gv .gv-edge.near{stroke-opacity:.95;stroke-width:1.7}
+.am-gv .gv-target .gv-tag rect{fill:var(--am-accent-dim);stroke:var(--am-accent)}
+.am-gv .gv-target .gv-tag text{font-size:11px;font-weight:600;fill:var(--am-accent)}
+.am-gv .gv-target.selected .gv-ring{stroke-width:2.4}
+.am-gv .gv-band>rect{fill:color-mix(in srgb,var(--am-panel) 62%,transparent);stroke:color-mix(in srgb,var(--am-line) 80%,var(--am-muted))}
+.am-gv .gv-band.off>rect{fill:color-mix(in srgb,var(--am-accent) 4%,transparent);stroke:color-mix(in srgb,var(--am-accent) 45%,var(--am-line));stroke-dasharray:3 5}
+.am-gv .gv-band text{font-size:10px;letter-spacing:.12em;fill:var(--am-muted)}
+.am-gv .gv-band.off .gv-bt{fill:var(--am-accent)}
+.am-gv .gv-more{cursor:pointer;outline:none}.am-gv .gv-more text{letter-spacing:0;font-size:11px;fill:color-mix(in srgb,var(--am-text) 70%,var(--am-muted))}
+.am-gv .gv-more:is(:hover,:focus-visible) text{fill:var(--am-accent)}
+.am-gv .gv-endpoint{--pt:var(--am-pt-untested);cursor:pointer}
+.am-gv .gv-endpoint.clean{--pt:var(--am-pt-clean)}.am-gv .gv-endpoint.blocked{--pt:var(--am-pt-blocked)}.am-gv .gv-endpoint.vulnerable{--pt:var(--am-pt-vulnerable)}
+.am-gv .gv-dot{fill:var(--pt);stroke:var(--pt);stroke-width:1.3}
+.am-gv .gv-endpoint.untested .gv-dot{fill:none}
+.am-gv .gv-endpoint.inferred .gv-dot{fill:none;stroke:var(--am-accent);stroke-dasharray:2 1.7}
+.am-gv .gv-pip{fill:var(--am-accent)}
+.am-gv .gv-ptglow{fill:var(--pt);fill-opacity:.2}
+.am-gv .gv-path{font-size:11px;fill:color-mix(in srgb,var(--am-text) 72%,var(--am-muted))}
+.am-gv .gv-endpoint.recorded .gv-path{fill:var(--am-text)}.am-gv .gv-endpoint.vulnerable .gv-path{fill:var(--pt);font-weight:600}
+.am-gv .gv-endpoint.selected .gv-path{fill:var(--am-accent)}
+.am-gv .gv-n{font-size:10.5px;fill:var(--am-muted)}
+.am-gv .gv-edge.probe{stroke-width:1;stroke-opacity:.2}
+.am-gv .gv-edge.probe.inferred{stroke-dasharray:1.5 5;stroke-linecap:round;stroke-opacity:.26}
+.am-gv .gv-edge.probe.near,.am-gv .gv-edge.probe.lit{stroke-opacity:.9;stroke-width:1.5}
+.am-gv .gv-edge.probe.dim,.am-gv .gv-edge.probe.away{stroke-opacity:.05}
+.am-gv .gv-fxl{pointer-events:none}.am-gv .gv-fx{fill:none;stroke:var(--hue,var(--am-accent));stroke-width:2;stroke-linecap:round;transform-box:fill-box;transform-origin:center}
+.am-gv .gv-fx.error{stroke:var(--am-st-failed);fill:var(--am-st-failed);fill-opacity:.3}
+.am-gv .gv-fx.beam{stroke-width:2.4;filter:drop-shadow(0 0 4px var(--hue))}
+.am-gv .gv-fx.land{fill:var(--hue);fill-opacity:.22;stroke-width:1}
+.am-gv .gv-key.touched{color:var(--am-pt-clean)}.am-gv .gv-key.inferred,.am-gv .gv-key.offmap{color:var(--am-accent)}
+@media (prefers-reduced-motion:reduce){.am-gv .gv-edge.near{transition:none}}`;
+
 export function mount(root, api) {
   let dragged = {}, mini = false, prefRun;
   function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
   let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, gaps = WIDE, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map(), free = false, glide = null;       /* free: the user has moved the view; glide: a change of places on its way */
+  let surface = { rows: [], rowOf: new Map() }, bands = [], all = false, aim = null, following = false, turned = "";       /* aim: where a selection took the view; following: until the user moves it */
   const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const nodes = new Map(), edges = new Map(), sigs = {};
 
   const box = html("div", "am-gv", root);
   stylesheet(new URL("graph.css", import.meta.url).href, box).then(() => { if (model && box.isConnected && !Object.keys(dragged).length) { placedRun = undefined; render(); } });      /* the first picture needs its real size */
-  const bar = liveBar(box, null, (m) => { const n = (m.findings || []).length; return n ? [n + (n === 1 ? " finding" : " findings")] : []; }), tools = bar.tools;
+  const sheet = new CSSStyleSheet(); sheet.replaceSync(CSS); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  const bar = liveBar(box, null, (m) => {
+    const n = (m.findings || []).length, on = surface.rows.filter((r) => r.touched && r.on).length, off = surface.rows.filter((r) => r.touched && !r.on).length;
+    return [...(n ? [n + (n === 1 ? " finding" : " findings")] : []), ...(on + off ? [m.map ? on + " on map, " + off + " off map" : on + (on === 1 ? " path" : " paths") + " touched"] : [])];
+  }), tools = bar.tools;
+  /* the transcript opens where the ticker is; its own fold button and preference say which of the two is there */
+  const logBox = html("div", "gv-log", box), logBtn = button("gv-chip gv-logbtn", tools, "", "Transcript of the agents' commands", () => fold());
+  const log = transcript(logBox, { select: api.select, openFeed: api.openFeed, pref: (k, v) => {
+    if (k !== "transcript") return api.pref(k, v);
+    if (v !== undefined) { api.pref(k, v); showLog(v === "open"); }
+    return api.pref(k) ?? "closed";
+  } });
+  const fold = () => logBox.querySelector(".tr-fold").click();
+  function showLog(on) { logBox.hidden = !on; box.classList.toggle("log", on); logBtn.textContent = (on ? "[x]" : "[ ]") + " transcript"; attr(logBtn, "aria-pressed", on); }
+  showLog(false);
+  bar.ticker.title = "Open the transcript"; bar.ticker.addEventListener("click", fold);
   const colX = (d) => gaps.root + (d === 0 ? 0 : gaps.first + (d - 1) * col), port = () => col - 40, chars = () => Math.floor((col - 62) / 7);
   const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; resized = true; api.pref("minimal", mini); render(); });
-  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); free = false; render(); });
+  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); free = false; aim = null; render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
   for (const [cls, text] of [["running", "[>] running, in its branch's colour"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[!!] failed"], ["stopped", "[--] stopped"],
-    ["flight", "- - call in flight"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
+    ["flight", "- - call in flight"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
   const stage = html("div", "gv-stage am-ground", box), empty = html("div", "gv-empty", stage);
   empty.hidden = true;
   const canvas = svg("svg", { class: "gv-canvas", role: "group", "aria-label": "Agent graph" }, stage);
   const world = svg("g", { class: "gv-world" }, canvas);
-  const colLayer = svg("g", {}, world), edgeLayer = svg("g", {}, world), flowLayer = svg("g", {}, world), nodeLayer = svg("g", {}, world);
+  const colLayer = svg("g", {}, world), edgeLayer = svg("g", {}, world), flowLayer = svg("g", {}, world), bandLayer = svg("g", {}, world), nodeLayer = svg("g", {}, world), fxLayer = svg("g", { class: "gv-fxl", "aria-hidden": "true" }, world);
   const corner = html("div", "gv-corner", stage);
   const map = svg("svg", { class: "gv-map", role: "img", "aria-label": "Minimap" }, corner);
   const zoomBox = html("span", "gv-zoom", corner);
@@ -145,9 +253,19 @@ export function mount(root, api) {
   const size = () => { const r = canvas.getBoundingClientRect(); return { w: r.width || 1000, h: r.height || 600 }; };
   const goal = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
   const where = (key) => { const to = goal(key), from = glide && !dragged[key] && glide.nodes.get(key); return from ? { x: from.x + (to.x - from.x) * glide.k, y: from.y + (to.y - from.y) * glide.k } : to; };
+  /* what a node covers, from its place */
+  function extent(key) {
+    const kind = nodes.get(key).kind;
+    if (kind === "endpoint") return [0, -9, PROBE_W, 9];
+    if (kind === "finding") return [-14, -14, 210, 26];
+    if (kind === "target") return [-18, -18, 250, 78];
+    return t.depth.get(key) === 0 ? [-ROOT_W, mini ? -40 : -102, 14, 18] : [-16, -17, col - 54, mini ? 17 : 69];
+  }
+  const headY = () => Math.min(20, ...[...nodes.keys()].map((k) => where(k).y + extent(k)[1] - 12));        /* the column names stay above every node, moved ones too */
   function bounds() {
-    let x0 = 0, y0 = 0, x1 = 400, y1 = 200;
-    for (const key of nodes.keys()) { const p = goal(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : ROOT_W + 8)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + (nodes.get(key).kind === "finding" ? 210 : key === "target" || t.depth.get(key) === 0 ? 20 : col - 38)); y1 = Math.max(y1, p.y + 80); }
+    let x0 = 0, y0 = Math.min(0, headY() - 20), x1 = 400, y1 = 200;
+    for (const b of bands) { const p = goal(b.key); x1 = Math.max(x1, p.x + b.w); y1 = Math.max(y1, p.y + b.h + 8); }
+    for (const key of nodes.keys()) { if (nodes.get(key).kind === "endpoint") continue; const p = goal(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : ROOT_W + 8)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + (nodes.get(key).kind === "finding" ? 210 : key === "target" || t.depth.get(key) === 0 ? 20 : col - 38)); y1 = Math.max(y1, p.y + 80); }
     if (nodes.size) { x0 = Math.max(x0, Math.min(...[...nodes.keys()].map((k) => goal(k).x)) - 20); }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
@@ -157,13 +275,13 @@ export function mount(root, api) {
     drawMapView();
   }
   function zoom(z) {
-    free = true; stopGlide();
+    ownView();
     const s = size(), cx = (s.w / 2 - view.x) / view.z, cy = (s.h / 2 - view.y) / view.z;
     z = Math.round(z * 100) / 100;
     view = { x: s.w / 2 - cx * z, y: s.h / 2 - cy * z, z }; applyView();
   }
   function fit() {
-    free = false; stopGlide();
+    ownView(); free = false;
     const s = size(), b = bounds(), z = Math.min(1, (s.w - 24) / b.w, (s.h - 24) / b.h);
     view = { x: (s.w - b.w * z) / 2 - b.x * z, y: (s.h - b.h * z) / 2 - b.y * z, z }; applyView();
   }
@@ -173,13 +291,33 @@ export function mount(root, api) {
     const s = size(), b = bounds(), full = Math.min(1, (s.w - 24) / b.w, (s.h - 16) / b.h), z = full >= 0.84 ? Math.floor(full * 100) / 100 : 1, w = b.w * z, h = b.h * z, rootY = t.roots.length ? goal(t.roots[0]).y : 0;
     return { x: w <= s.w ? (s.w - w) / 2 - b.x * z : 24 - b.x, y: h <= s.h ? (s.h - h) / 2 - b.y * z : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - h - b.y), z };
   }
+  /* the user takes the view: whatever was easing ends here */
+  function ownView() { free = true; aim = null; following = false; stopGlide(); }
+  /* the node a selection is about: the part of the exploit its step looks at, else the selected thing itself */
+  function keyOf(sel) {
+    if (!sel || !sel.kind) return null;
+    const of = (kind, id) => (kind === "agent" || kind === "calls" ? id : kind === "finding" ? "f:" + id : kind === "endpoint" || kind === "evidence" ? surface.rowOf.get(id) : kind === "asset" || kind === "layer" ? "target" : null);
+    return [sel.focus && of(sel.focus.kind, sel.focus.id), of(sel.kind, sel.id)].find((k) => k != null && nodes.has(k)) ?? null;
+  }
+  /* `from`, moved just far enough to show the node clear of the edges and of the minimap */
+  function showing(key, from) {
+    const s = size(), p = goal(key), e = extent(key), z = from.z, pad = 28, map = corner.getBoundingClientRect(), at = canvas.getBoundingClientRect();
+    const x0 = p.x * z + e[0] * z, x1 = p.x * z + e[2] * z, y0 = p.y * z + e[1] * z, y1 = p.y * z + e[3] * z;
+    let { x, y } = from;
+    if (x1 + x > s.w - pad) x = s.w - pad - x1;
+    if (x0 + x < pad) x = pad - x0;
+    if (y1 + y > s.h - pad) y = s.h - pad - y1;
+    if (map.width && x1 + x > map.left - at.left - 8 && x0 + x < map.right - at.left + 8 && y1 + y > map.top - at.top - 8) y = map.top - at.top - 12 - y1;
+    if (y0 + y < pad) y = pad - y0;
+    return x === from.x && y === from.y ? from : { x, y, z };
+  }
   /* places and view move to a new layout in a quarter of a second */
   function stopGlide() { if (!glide) return; cancelAnimationFrame(glide.raf); glide = null; place(); }
   function glideFrom(before, from, to) {
     if (glide) cancelAnimationFrame(glide.raf);
     glide = null;
     if (still.matches || !before.size) { view = to; place(); applyView(); return; }
-    const g = glide = { nodes: before, k: 0, raf: 0 }, t0 = performance.now();
+    const g = glide = { nodes: before, k: 0, raf: 0, to }, t0 = performance.now();
     const step = (now) => {
       if (glide !== g) return;
       const p = Math.min(1, Math.max(0, now - t0) / 260); g.k = 1 - Math.pow(1 - p, 3);
@@ -275,13 +413,119 @@ export function mount(root, api) {
   }
 
   function drawTarget(g) {
-    const run = model.run || {}, url = cut(run.target || "target", 28);
-    svg("rect", { class: "hit", x: -18, y: -18, width: Math.max(url.length * 7.3, 150) + 14, height: 80, rx: 3 }, g);
+    const run = model.run || {}, lines = twoLines(run.target || "target", 32), low = lines.length * 15, tag = within();
+    svg("title", {}, g, run.target || "target");
+    svg("rect", { class: "hit", x: -18, y: -18, width: Math.max(...lines.map((s) => s.length * 7.9), 150) + 14, height: 65 + low, rx: 3 }, g);
     svg("circle", { class: "gv-ring", r: 11 }, g);
     svg("circle", { class: "gv-inner", r: 5 }, g);
     svg("path", { class: "gv-mark", d: "M-16 0H-7 M7 0H16 M0 -16V-7 M0 7V16" }, g);
-    svg("text", { class: "gv-name", x: -12, y: 38 }, g, url);
-    svg("text", { class: "gv-task", x: -12, y: 54 }, g, run.mode ? "scan_mode " + cut(run.mode, 14) : "");
+    lines.forEach((s, i) => svg("text", { class: "gv-name", x: -12, y: 38 + i * 15 }, g, s));
+    if (tag) {
+      const say = cut(tag[1], 26), tg = svg("g", { class: "gv-tag" }, g);
+      svg("rect", { x: -12, y: 27 + low, width: (tag[0].length + say.length + 1) * 6.7 + 12, height: 17, rx: 2 }, tg);
+      svg("text", { x: -6, y: 39 + low }, tg, tag[0] + " " + say);
+    } else svg("text", { class: "gv-task", x: -12, y: 39 + low }, g, run.mode ? "scan_mode " + cut(run.mode, 14) : "");
+  }
+  /* what is selected inside the target: this view has no node for it, so the target says it */
+  function within() {
+    const s = model.selection; if (!s || (s.kind !== "asset" && s.kind !== "layer")) return null;
+    const x = ((model.map && model.map[s.kind + "s"]) || []).find((v) => v.id === s.id);
+    return [s.kind, (x && x.label) || s.id];
+  }
+
+  /* a path: a ring for one on the map, a square for one off it; dashed when only tool calls name it, solid when the run recorded it */
+  function drawProbe(g, row) {
+    const shape_ = row.on ? "M-4.5 0A4.5 4.5 0 1 1 4.5 0A4.5 4.5 0 1 1 -4.5 0Z" : "M-4 -4H4V4H-4Z", count = row.count ? "×" + kf(row.count) : "", right = PROBE_W - 8;
+    svg("title", {}, g, row.name + "\n" + (row.recorded ? row.state + ", recorded" : row.touched ? "inferred from tool calls, not judged" : "untested") + (row.on ? "" : ", not on the map"));
+    svg("rect", { class: "hit", x: 0, y: -9, width: PROBE_W, height: 18, rx: 2 }, g);
+    svg("path", { class: "gv-sel", d: "M6 -9H0V9H6 M" + (PROBE_W - 6) + " -9H" + PROBE_W + "V9H" + (PROBE_W - 6) }, g);
+    const mark = svg("g", { transform: "translate(13 0)" }, g);
+    if (row.state === "vulnerable") svg("circle", { class: "gv-ptglow", r: 8.5 }, mark);
+    svg("path", { class: "gv-dot", d: shape_ }, mark);
+    if (!row.recorded && row.touched) svg("circle", { class: "gv-pip", r: 1.4 }, mark);
+    const who = row.agents.slice(0, 4), room = Math.floor((right - 26 - count.length * 6.4 - who.length * 5 - 10) / 6.7);
+    svg("text", { class: "gv-path", x: 26, y: 4 }, g, tail(row.name, room));
+    const n = svg("text", { class: "gv-n", x: right, y: 4, "text-anchor": "end" }, g, count);
+    who.forEach((a, i) => { const tick = svg("rect", { x: right - count.length * 6.4 - 6 - (who.length - i) * 5, y: -4, width: 2.5, height: 9 }, g); tick.style.fill = hue(a.agent); });
+    if (g.dataset.n && +g.dataset.n < row.count) tick(n);
+    g.dataset.n = row.count;
+  }
+  /* a figure that went up lights for a moment */
+  function tick(el) { if (!still.matches && !document.hidden) el.animate([{ fill: "#fff", offset: 0 }], { duration: 700, easing: "ease-out" }); }
+
+  function drawBands() {
+    const s = JSON.stringify(bands.map((b) => [b.key, b.title, b.note, b.more, b.w, b.h]));
+    if (s === sigs.bands) return;
+    sigs.bands = s; bandLayer.textContent = "";
+    for (const b of bands) {
+      b.g = svg("g", { class: "gv-band" + (b.on ? "" : " off"), "data-band": b.on ? "on" : "off" }, bandLayer);
+      svg("rect", { x: -4, y: -4, width: b.w + 8, height: b.h + 4, rx: 4 }, b.g);
+      const title = svg("text", { x: 6, y: 12 }, b.g); svg("tspan", { class: "gv-bt" }, title, b.title); if (b.note) svg("tspan", {}, title, "  " + b.note);
+      if (!b.more) continue;
+      const more = svg("g", { class: "gv-more", role: "button", tabindex: "0" }, b.g), turn = () => { all = !all; render(); };
+      svg("rect", { x: 0, y: b.h - 20, width: b.w, height: 18, class: "hit" }, more);
+      svg("text", { x: 26, y: b.h - 7 }, more, b.more);
+      more.addEventListener("click", turn);
+      more.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); turn(); bandLayer.querySelector(".gv-more")?.focus(); } });
+    }
+  }
+  /* under the target, left of the first depth; below every root when there are several */
+  function seat() {
+    const loose = (model.findings || []).filter((f) => !t.depth.has(f.agent)).length, from = auto.target || { x: 0, y: 200 };
+    let y = from.y + 76 + twoLines(model.run?.target || "", 32).length * 15 + (loose ? 34 + loose * (H_FIND + GAP) : 0), x = 0;
+    if (t.roots.length > 1) y = Math.max(y, ...[...t.agents.keys()].map((k) => auto[k].y + 90));
+    for (const b of bands) {
+      auto[b.key] = { x, y };
+      b.rows.forEach((r, i) => { auto[r.key] = { x: x + Math.floor(i / b.per) * PROBE_COL, y: y + 32 + (i % b.per) * PROBE_H }; });
+      x += b.w + 16;
+    }
+  }
+
+  /* ---- what a new tool line does: its agent pulses once, the path it names lights, an error flickers.  A burst is one frame's work. */
+  const alive = new Set(), told = new Set();
+  let news = [], waiting = [], frame = 0;
+  function effect(make_, frames, time) {
+    if (alive.size >= FX_MAX) return;
+    const el = make_(), run = el.animate(frames, { duration: time, easing: "ease-out", fill: "both" }), end = () => { alive.delete(run); el.remove(); };
+    alive.add(run); run.onfinish = run.oncancel = end;
+  }
+  const fxAt = (key, cls, d, hue_) => () => { const p = where(key), el = svg("path", { class: "gv-fx " + cls, "data-fx": key, d }, svg("g", { transform: "translate(" + r1(p.x) + " " + r1(p.y) + ")" }, fxLayer)); el.style.setProperty("--hue", hue_); const g = el.parentNode; el.remove = () => g.remove(); return el; };
+  const offLine = log.onLine((line) => {
+    const id = line.id ?? line.span_id, first = !told.has(id);
+    if (told.size > 2000) told.clear();
+    told.add(id);
+    if (still.matches || document.hidden || (!first && line.status !== "error")) return;
+    news.push({ agent: line.agent ?? line.conversation, time: Date.parse(line.time), error: line.status === "error", first, at: performance.now(), done: new Set() });
+    if (news.length > 400) news.shift();
+    frame ||= requestAnimationFrame(react);
+  });
+  function react() {
+    frame = 0;
+    const by = new Map(), batch = news; news = [];
+    for (const n of batch) if (nodes.has(n.agent)) { const b = by.get(n.agent) || { error: false }; by.set(n.agent, b); b.error ||= n.error; }
+    for (const [key, b] of by) {
+      const size_ = t.depth.get(key) === 0 && model.emblem ? 15 : R;
+      if (b.error) effect(fxAt(key, "error", outline(shape, size_ + 5), hue(key)), [{ opacity: 1 }, { opacity: .1 }, { opacity: 1 }, { opacity: .2 }, { opacity: .9 }, { opacity: 0 }], 900);
+      else effect(fxAt(key, "pulse", outline(shape, size_), hue(key)), [{ transform: "scale(1)", opacity: 1 }, { transform: "scale(3)", opacity: 0 }], 850);
+    }
+    waiting = waiting.concat(batch.filter((n) => n.first && n.time)).slice(-60);
+    beams();
+  }
+  /* the touch of a line comes with the plugin's next answer, so a line waits a little for it */
+  function beams() {
+    if (!waiting.length) return;
+    const now = performance.now(); waiting = waiting.filter((n) => now - n.at < WAIT_MS);
+    const lit = new Set();
+    for (const n of waiting) for (const b of bands) for (const row of b.rows) {
+      const link = row.agents.find((a) => a.agent === n.agent), key = JSON.stringify([n.agent, row.key]);
+      if (!link || n.done.has(key) || !(Math.abs(Date.parse(link.time) - n.time) <= FIT_MS)) continue;
+      n.done.add(key);
+      const e = edges.get("p:" + key); if (!e || lit.has(key)) continue;
+      lit.add(key);
+      effect(() => { const el = svg("path", { class: "gv-fx beam", "data-fx": "beam", d: e.path.getAttribute("d"), pathLength: 100, "stroke-dasharray": "34 200" }, fxLayer); el.style.setProperty("--hue", hue(n.agent)); return el; },
+        [{ strokeDashoffset: 34, opacity: 1 }, { strokeDashoffset: -66, opacity: 1, offset: .6 }, { strokeDashoffset: -100, opacity: 0 }], 1100);
+      effect(fxAt(row.key, "land", "M0 -9H" + PROBE_W + "V9H0Z", hue(n.agent)), [{ opacity: 0 }, { opacity: 0, offset: .4 }, { opacity: 1, offset: .5 }, { opacity: 0 }], 1500);
+    }
   }
 
   function select(kind, key) {
@@ -293,18 +537,18 @@ export function mount(root, api) {
   function makeNode(key, kind, ref) {
     const g = svg("g", { class: "gv-node gv-" + kind }, nodeLayer);
     const n = { g, kind, ref, sig: "" };
-    if (kind === "agent") g.dataset.node = ref; else if (kind === "finding") g.dataset.finding = ref; else g.dataset.target = "1";
+    if (kind === "agent") g.dataset.node = ref; else if (kind === "finding") g.dataset.finding = ref; else if (kind === "endpoint") g.dataset.endpoint = ref; else g.dataset.target = "1";
     g.setAttribute("tabindex", "0");
     if (kind !== "target") g.setAttribute("role", "button");
     const pick = () => { if (kind !== "target") select(kind, ref); };
     g.addEventListener("click", () => { if (!moved) pick(); });
     g.addEventListener("keydown", (e) => {
       const v = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
-      if (v) { e.preventDefault(); const p = where(key); move(key, p.x + v[0], p.y + v[1]); api.pref("positions", dragged); }
+      if (v && kind !== "endpoint") { e.preventDefault(); const p = where(key); move(key, p.x + v[0], p.y + v[1]); api.pref("positions", dragged); }
       else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); }
     });
     g.addEventListener("pointerdown", (e) => {
-      if (e.button || drag) return;
+      if (e.button || drag || kind === "endpoint") return;        /* the paths keep their list */
       moved = false; const p = where(key);
       drag = { key, x: e.clientX, y: e.clientY, px: p.x, py: p.y, pid: e.pointerId };
     });
@@ -321,7 +565,7 @@ export function mount(root, api) {
     if (!drag || e.pointerId !== drag.pid) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!moved && Math.hypot(dx, dy) < 4) return;
-    moved = true; free = true; stopGlide();
+    moved = true; ownView();
     if (drag.key) move(drag.key, drag.px + dx / view.z, drag.py + dy / view.z);
     else { view.x = drag.px + dx; view.y = drag.py + dy; applyView(); }
   };
@@ -342,12 +586,13 @@ export function mount(root, api) {
   map.addEventListener("click", (e) => {
     const m = map.getScreenCTM(); if (!m) return;
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()), s = size();
-    free = true; stopGlide(); view.x = s.w / 2 - p.x * view.z; view.y = s.h / 2 - p.y * view.z; applyView();
+    ownView(); view.x = s.w / 2 - p.x * view.z; view.y = s.h / 2 - p.y * view.z; applyView();
   });
   let resized = false;
   const onResize = () => { resized = true; clearTimeout(onResize.t); onResize.t = setTimeout(() => { if (model && box.isConnected) render(); }, 120); };
   window.addEventListener("resize", onResize);
-  const resize = new ResizeObserver(() => { if (model) drawMapView(); });
+  let sized = "";
+  const resize = new ResizeObserver(() => { const s = size(), now = s.w + "x" + s.h; if (sized && sized !== now) onResize(); sized = now; if (model) drawMapView(); });       /* the card and the transcript take room too */
   resize.observe(canvas);
 
   /* ---- edges, positions, highlight, minimap ---- */
@@ -356,6 +601,7 @@ export function mount(root, api) {
     for (const k of t.roots) if (model.run && k === t.roots[0]) want.set("t", { kind: "target", from: "target", to: k });
     for (const [c, p] of t.parent) want.set(c, { kind: "agent", from: p, to: c });
     for (const f of model.findings || []) if (t.depth.has(f.agent)) want.set("f:" + f.id, { kind: "finding", from: f.agent, to: "f:" + f.id, level: f.level in LEVELS ? f.level : "note" });
+    for (const b of bands) for (const row of b.rows) for (const a of row.agents) if (t.depth.has(a.agent)) want.set("p:" + JSON.stringify([a.agent, row.key]), { kind: "probe", from: a.agent, to: row.key, level: a.recorded ? "recorded" : "inferred" });
     for (const [key, e] of edges) if (!want.has(key)) { e.path.remove(); if (e.flow) { e.flow.remove(); e.comet.remove(); } edges.delete(key); }
     for (const [key, w] of want) {
       let e = edges.get(key);
@@ -368,14 +614,23 @@ export function mount(root, api) {
       if (flight && !e.flow) { e.flow = svg("path", { class: "gv-flow", "data-edge": "flow", "data-to": w.to }, flowLayer); e.comet = svg("path", { class: "gv-comet", pathLength: 100 }, flowLayer); }
       if (!flight && e.flow) { e.flow.remove(); e.comet.remove(); e.flow = e.comet = null; }
       if (w.kind === "agent") for (const el of [e.path, e.flow, e.comet]) if (el) el.style.setProperty("--hue", hue(w.to));
+      if (w.kind === "probe") e.path.style.setProperty("--hue", hue(w.from));
     }
   }
   function hue(key) { return branchVar(t.branch.get(key)); }
 
   function place() {
     for (const [key, n] of nodes) { const p = where(key); attr(n.g, "transform", "translate(" + r1(p.x) + " " + r1(p.y) + ")"); }
+    for (const b of bands) if (b.g) { const p = where(b.key); attr(b.g, "transform", "translate(" + r1(p.x) + " " + r1(p.y) + ")"); }
+    attr(colLayer, "transform", "translate(0 " + r1(headY() - 20) + ")");
     for (const e of edges.values()) {
       const a = where(e.from), b = where(e.to);
+      if (e.kind === "probe") {         /* from under the root, from the left of any other agent, to the end of the path's row */
+        const x = b.x + PROBE_W, under = t.depth.get(e.from) === 0;
+        attr(e.path, "d", under ? "M" + r1(a.x) + " " + r1(a.y + 20) + " C" + r1(a.x) + " " + r1(a.y + 84) + " " + r1(x + 60) + " " + r1(b.y) + " " + r1(x) + " " + r1(b.y)
+          : "M" + r1(a.x - 14) + " " + r1(a.y) + " C" + r1(a.x - 84) + " " + r1(a.y) + " " + r1(x + 70) + " " + r1(b.y) + " " + r1(x) + " " + r1(b.y));
+        continue;
+      }
       let x = a.x + R + 3;
       if (e.from === "target") x = a.x + 18; else if (t.depth.get(e.from) > 0) x = a.x + (mini ? Math.min(port(), 60 + cut(t.agents.get(e.from).name || e.from, 25).length * 7.9) : port() + 3);
       else if (model.emblem) x = a.x + 18;
@@ -386,24 +641,46 @@ export function mount(root, api) {
   }
 
   function light() {
-    const sel = model.selection, selKey = !sel || !sel.kind ? null : sel.kind === "finding" ? "f:" + sel.id : sel.kind === "agent" ? sel.id : null;
+    const sel = model.selection, selKey = keyOf(sel), near = !hover && selKey != null ? around(sel, selKey) : null, rest = !!near && sel.kind !== "agent";       /* an agent's card leaves the others lit: they go on working */
     if (hover && !nodes.has(hover)) hover = null;
     let lit = null;
     if (hover) {
       lit = new Set([hover]);
-      let k = hover.startsWith("f:") ? nodes.get(hover).agent : hover;
-      while (k != null && t.depth.has(k)) { lit.add(k); k = t.parent.get(k); }
+      const n = nodes.get(hover), up = (k) => { while (k != null && t.depth.has(k)) { lit.add(k); k = t.parent.get(k); } };
+      if (n.kind === "endpoint") n.agents.forEach((a) => lit.add(a)); else up(n.kind === "finding" ? n.agent : hover);
+      if (n.kind === "agent") for (const [k, m] of nodes) if (m.kind === "endpoint" && m.agents.includes(hover)) lit.add(k);
     }
     for (const [key, n] of nodes) {
       n.g.classList.toggle("dim", !!lit && !lit.has(key) && key !== "target");
       n.g.classList.toggle("lit", hover === key);
       n.g.classList.toggle("selected", selKey === key);
+      n.g.classList.toggle("away", rest && !near.has(key));
       if (n.kind !== "target") attr(n.g, "aria-pressed", selKey === key);
     }
     for (const e of edges.values()) {
-      const on = !!lit && lit.has(e.to);
+      const on = !!lit && lit.has(e.to) && (e.kind !== "probe" || hover === e.to || hover === e.from), by = !!near && near.has(e.from) && near.has(e.to) && (e.kind !== "probe" || sel.kind !== "agent" || e.from === selKey);
+      e.path.classList.toggle("near", by); for (const el of [e.path, e.flow, e.comet]) if (el) el.classList.toggle("away", rest && !by);
       for (const el of [e.path, e.flow, e.comet]) if (el) { el.classList.toggle("lit", on); el.classList.toggle("dim", !!lit && !on && e.kind !== "target"); }
     }
+  }
+
+  /* what belongs to a selection: the way from the root to the agents behind it, the findings and the paths */
+  function around(sel, key) {
+    const out = new Set([key]), up = (k) => { while (k != null && t.depth.has(k) && !out.has("up " + k)) { out.add(k); out.add("up " + k); k = t.parent.get(k); } }, n = nodes.get(key);
+    if (sel.kind === "agent") {
+      up(sel.id);
+      for (const [k, m] of nodes) if (m.kind === "finding" ? m.agent === sel.id : m.kind === "endpoint" && m.agents.includes(sel.id)) out.add(k);
+      return out;
+    }
+    out.add("target");
+    if (n.kind === "endpoint") n.agents.forEach(up);
+    if (n.kind === "finding") up(n.agent);
+    for (const x of exploitsAt(model, sel)) {
+      if (x.finding) out.add("f:" + x.finding.id);
+      const row = surface.rowOf.get(x.mapped ? x.mapped.id : x.point?.id); if (row) out.add(row);
+      up(x.agent);
+    }
+    return out;
   }
 
   let mapView = null;
@@ -411,13 +688,15 @@ export function mount(root, api) {
     const b = bounds();
     attr(map, "viewBox", [b.x, b.y, b.w, b.h].map(r1).join(" "));
     map.textContent = "";
+    for (const b of bands) { const p = where(b.key); svg("rect", { x: p.x, y: p.y, width: b.w, height: b.h, class: "gv-mm-band", fill: "none", stroke: "var(--am-line)" }, map); }
     for (const e of edges.values()) {
+      if (e.kind === "probe") continue;
       const a = where(e.from), c = where(e.to);
       const line = svg("line", { x1: a.x, y1: a.y, x2: c.x, y2: c.y, class: "gv-mm-edge" }, map);
       if (e.kind === "agent") line.style.setProperty("--hue", hue(e.to));
     }
     for (const [key, n] of nodes) {
-      const p = where(key), s = n.kind === "finding" ? 12 : 18;
+      const p = where(key), s = n.kind === "finding" ? 12 : n.kind === "endpoint" ? 7 : 18;
       const rect = svg("rect", { x: p.x - s / 2, y: p.y - s / 2, width: s, height: s, class: "gv-mm-dot " + n.tone }, map);
       rect.dataset.key = key;
       if (n.kind === "agent") rect.style.setProperty("--hue", hue(key));
@@ -473,10 +752,16 @@ export function mount(root, api) {
     const findings = model.findings || [];
     const run = model.run ? model.run.id : null;
     readLook();
-    if (placedRun !== run) free = false;
-    const before = new Map(placedRun === run ? [...nodes.keys()].map((k) => [k, where(k)]) : []);
+    if (placedRun !== run) { free = all = false; aim = null; }
+    const sel = model.selection, turn = sel && sel.kind ? JSON.stringify([run, sel]) : "";
+    if (turn !== turned) { turned = turn; following = !!turn; if (!turn) aim = null; }
+    const before = new Map(placedRun === run ? [...nodes.keys(), ...bands.map((b) => b.key)].map((k) => [k, where(k)]) : []);
+    const want_ = sel && (sel.focus && ["endpoint", "evidence"].includes(sel.focus.kind) ? sel.focus.id : sel.kind === "endpoint" ? sel.id : null);
+    surface = probes(model, want_); bands = model.run ? bandsOf(model, surface.rows, all) : [];
+    const had = new Map([...bandLayer.children].map((g) => [g.dataset.band, g])); for (const b of bands) b.g = had.get(b.on ? "on" : "off");
+    drawBands(); box.classList.toggle("surf", bands.length > 0);
     if (placedRun !== run || resized) { resized = false; flights = new Map([...flights].filter(() => placedRun === run)); spread(); }
-    auto = layout(t, findings, mini, colX);
+    auto = layout(t, findings, mini, colX); seat();
     bar.update(model);
     standby();
     miniBtn.textContent = (mini ? "[x]" : "[ ]") + " minimal";
@@ -484,7 +769,7 @@ export function mount(root, api) {
     box.classList.toggle("minimal", mini);
 
     const want = new Map();
-    if (model.run) want.set("target", { kind: "target", ref: "target", sig: JSON.stringify([model.run.target, model.run.mode]), tone: "target", draw: drawTarget });
+    if (model.run) want.set("target", { kind: "target", ref: "target", sig: JSON.stringify([model.run.target, model.run.mode, within()]), tone: "target", draw: drawTarget });
     for (const a of t.agents.values()) {
       const d = t.depth.get(a.id), ports = (t.kids.get(a.id) || []).length || findings.some((f) => f.agent === a.id) ? "1" : "";
       const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini, a.chips, a.line, ended(), d ? 0 : model.emblem]);
@@ -492,12 +777,14 @@ export function mount(root, api) {
     }
     for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
       draw: (g) => drawFinding(g, f), label: f.level + " finding " + (f.rule || f.id), agent: f.agent });
+    for (const b of bands) for (const r of b.rows) want.set(r.key, { kind: "endpoint", ref: r.ref, sig: JSON.stringify([r, r.agents.map((a) => t.branch.get(a.agent))]), tone: r.state === "vulnerable" ? "failed" : "", agents: r.agents.map((a) => a.agent), row: r,
+      draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? r.state : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
 
     let changed = false;
     for (const [key, n] of nodes) if (!want.has(key)) { n.g.remove(); nodes.delete(key); changed = true; }
     for (const [key, w] of want) {
       const n = nodes.get(key) || makeNode(key, w.kind, w.ref);
-      n.agent = w.agent;
+      n.agent = w.agent; n.agents = w.agents;
       if (n.sig === w.sig) continue;
       n.sig = w.sig; n.tone = w.tone; changed = true;
       n.g.textContent = ""; w.draw(n.g);
@@ -506,6 +793,7 @@ export function mount(root, api) {
         for (const s of ["running", "waiting", "done", "failed", "stopped"]) n.g.classList.toggle("st-" + s, w.status === s);
         n.g.style.setProperty("--hue", hue(key));
       }
+      if (w.kind === "endpoint") for (const [s, on] of [["untested"], ["clean"], ["blocked"], ["vulnerable"]].map(([s]) => [s, s === w.row.state]).concat([["recorded", w.row.recorded], ["inferred", !w.row.recorded && w.row.touched], ["offmap", !w.row.on]])) n.g.classList.toggle(s, on);
       if (w.kind === "finding") for (const l in LEVELS) n.g.classList.toggle(l, w.tone === l);
     }
     syncEdges();
@@ -530,17 +818,23 @@ export function mount(root, api) {
     light();
 
     if (nodes.size < 2) { place(); return; }
-    const to = free ? view : homeView(), first = placedRun !== run;
-    if (first || shift || (!free && !glide && (Math.abs(to.x - view.x) > 1 || Math.abs(to.y - view.y) > 1 || to.z !== view.z))) { placedRun = run; glideFrom(first ? new Map() : before, view, to); } else drawMapView();
+    const base = aim || (free ? view : homeView()), key = following ? keyOf(sel) : null, to = key == null ? base : showing(key, base), first = placedRun !== run, at = glide ? glide.to : view;
+    if (to !== base) aim = to;
+    if (first || shift || ((!free || aim) && (Math.abs(to.x - at.x) > 1 || Math.abs(to.y - at.y) > 1 || to.z !== at.z))) { placedRun = run; glideFrom(first ? new Map() : before, view, to); } else drawMapView();
   }
 
   return {
     update(m) {
       const run = m.run ? m.run.id : null;
       if (run !== prefRun) { prefRun = run; loadPrefs(); }
-      model = m; render();
+      model = m.surface && m.findings ? m : { ...m, findings: m.findings || [], surface: m.surface || { points: [], links: [] } };
+      render();
+      log.update(m.contacted === false ? { ...m, settled: false } : m); showLog(api.pref("transcript") === "open");       /* what comes with the stream's first answer is history */
+      beams();
     },
     destroy() {
+      offLine(); log.destroy(); cancelAnimationFrame(frame); for (const a of [...alive]) a.cancel();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);

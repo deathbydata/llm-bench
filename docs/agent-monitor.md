@@ -182,3 +182,18 @@ the agent, its calls. Layers and assets of the target map have cards of their ow
   line that pales with time. It means touched, not judged. What the framework recorded on the same endpoint replaces it.
 - **Off the map.** Such paths, and recorded ones without a breach, are on a band beside the shell, with names when zoomed in. A breach there is on the
   shell. The LIVE line counts the endpoints probed as "N on map, M off map".
+
+## The live Graph
+- **Paths touched.** Under the target are the paths that the agents touched, in two groups: on the target map and off it, with the counts also in the
+  LIVE line. A ring is a path on the map, a square one off it; dashed means that only tool calls name it, solid that the run recorded it, in the colour
+  of its verdict. `×12` is how often tool calls named it, the small bars are the agents. A group shows nine rows (what is selected, the
+  breaches, then the latest); "more" opens it, to 60 rows. Without a map there is one group.
+- **Following the card.** The selected agent, finding or path is marked with its links and brought into view; dragging or zooming ends that until the
+  next selection. For an asset or a layer the target names it, and the breaches that reach it stay lit while the rest is dimmed. Panels and Feed
+  mark the agents and findings behind such a breach.
+- **Transcript.** "transcript", or a click on the ticker, opens the live transcript in the ticker's place; it is remembered per run.
+- **New lines.** When an agent sends a command it pulses once. When the plugin then reports the path that command named, the link to it lights and
+  the path flashes. A tool marked as failed flickers red, but the recorder writes no such mark today, so a failed tool looks like any other.
+  At most 32 effects run at once, and none with reduced motion or in a hidden tab.
+- **Which lines.** `model.tool_lines` has the lines of the plugin and run shown. `model.run` stays `null` until the run's agents and the stream's
+  first answer are there, so the history of a run is never taken for new lines.

@@ -7,6 +7,7 @@ ROOT = os.path.dirname(APP)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
 import select_tests, uihelp
 from uitest import WS
+from agent_monitor import targets
 from agent_monitor.tests import drop_lock, take_lock
 
 VIEWS = os.path.join(APP, "static", "views")
@@ -27,8 +28,12 @@ window.store = {}; window.stores = {}; window.picks = [];
 const api = { select: (s) => { picks.push(s); model.selection = s.kind ? s : null; inst.update(model); }, openFeed() {},
   pref: (k, v) => { if (v === undefined) return store[k] === undefined ? undefined : JSON.parse(store[k]); store[k] = JSON.stringify(v); } };
 let inst, model;
+Object.defineProperty(window, "model", { get: () => model, set: (m) => { model = m; } });
 window.remount = () => { if (inst) inst.destroy(); inst = view.mount(document.getElementById("root"), api); };
 window.show = (m) => { model = m; inst.update(m); };
+window.line = (n, agent, more) => ({ id: "l" + n, span_id: "s" + n, time: new Date(Date.UTC(2026, 0, 2, 3, 0, n)).toISOString(), conversation: "c-" + agent, agent, tool: "shell", text: "probe number " + n, status: "ok", ...more });
+window.push = (...lines) => { model = { ...model, tool_lines: [...(model.tool_lines || []), ...lines] }; inst.update(model); };
+window.frames2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 window.id = view.id; remount(); window.ready = 1;
 </script>"""
 
@@ -65,9 +70,71 @@ def sixty():
     return make(parents, "sixty")
 
 
+def busy(run="busy"):
+    """Made-up traffic in the shape of a busy run against the shipped DVWA map: 6 agents, 25 paths known only from tool calls and
+    20 of them off the map, 3 findings, one breach that reaches 2 assets."""
+    m = make({"a0": None, "a1": "a0", "a2": "a0", "a3": "a0", "a4": "a0", "a5": "a0"}, run)
+    for a, name in zip(m["agents"], ("Coordinator", "Recon", "SQL Injection", "File Upload", "Session Tokens", "Cross-Site Scripting")):
+        a.update(name=name, status="running", error=None, task="made-up task of " + name)
+    m["run"]["target"] = "http://target.example:4280/"
+    m["plugin"]["capabilities"] = ["tree", "surface", "findings"]
+    m["branch"] = {f"a{i}": i for i in range(6)}
+    with open(os.path.join(APP, "targets", "dvwa.json"), encoding="utf-8") as f:
+        dvwa = json.load(f)
+    paths = ["/vulnerabilities/sqli/", "/vulnerabilities/brute/", "/vulnerabilities/exec/", "/login.php", "/security.php"] + [f"/made/up/folder/page{i}.php" for i in range(20)]
+    points = [{"id": f"t{i}", "label": p, "state": "untested", "inferred": True} for i, p in enumerate(paths)]
+    links = [{"agent": f"a{1 + i % 5}", "point": f"t{i}", "recorded": False, "time": f"2026-01-02T02:00:{i:02d}.000Z", "count": 1 + i * 3 % 14, "tool": "shell"} for i in range(25)]
+    links.append({"agent": "a1", "point": "t0", "recorded": False, "time": "2026-01-02T02:01:00.000Z", "count": 4, "tool": "shell"})
+    points.append({"id": "up", "label": "/vulnerabilities/upload/", "state": "vulnerable", "evidence": "made up"})
+    links.append({"agent": "a3", "point": "up", "recorded": True, "time": "2026-01-02T02:02:00.000Z"})
+    links.append({"agent": "a3", "point": "up", "recorded": False, "count": 7, "time": "2026-01-02T02:02:00.000Z", "tool": "shell"})
+    m["findings"] = [{"id": "f1", "rule": "unrestricted-upload", "level": "error", "title": "Upload of a script", "location": "/vulnerabilities/upload/", "agent": "a3", "time": "2026-01-02T02:02:00.000Z"},
+                     {"id": "f2", "rule": "weak-session-id", "level": "warning", "title": "Predictable", "location": "/elsewhere", "agent": "a4", "time": "2026-01-02T02:03:00.000Z"},
+                     {"id": "f3", "rule": "missing-header", "level": "note", "title": "Header", "location": "/", "agent": "a1", "time": "2026-01-02T02:04:00.000Z"}]
+    m["surface"] = {"points": points, "links": links, "touches_dropped": 0}
+    m["map"] = targets.apply(dvwa, points, links, m["findings"], False)
+    m["conversations"] = [{"id": f"c-a{i}", "agent": f"a{i}", "calls": [], "caller": "x"} for i in range(6)]
+    m["tool_lines"] = []
+    m.update(settled=True, contacted=True)
+    return m
+
+
 OVERLAPS = """(() => { const b = [...document.querySelectorAll('.gv-node')].map(g => [g.dataset.node || g.dataset.finding || 'target', g.querySelector('.hit').getBoundingClientRect()]);
   const out = []; for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) { const p = b[i][1], q = b[j][1];
     if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) out.push(b[i][0] + '/' + b[j][0]); } return out; })()"""
+
+
+# model.js on made-up replies: plugin p with the runs A and B, plugin q beside it; the agents of a run come 300 ms late
+MODEL = """(async () => {
+  const { createModel } = await import('/static/model.js'), { transcript } = await import('/static/views/transcript.js');
+  const conv = (id, agent, plugin) => ({ id, agent, plugin, caller: plugin, seq: 1 }), l = (id, conversation, span) => ({ id, span_id: span || 's' + id, conversation, agent: null, time: '2026-01-02T03:04:0' + id.slice(1) + '.000Z', tool: 'shell', text: id, status: 'ok' });
+  let state = { seq: 5, reset: true, conversations: [conv('ca', 'A1', 'p'), conv('cb', 'B1', 'p'), conv('cq', 'B1', 'q')], calls: [], tool_lines: [l('a1', 'ca'), l('b1', 'cb'), l('b2', 'cb'), l('q1', 'cq')] };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms)), was = [window.fetch, window.EventSource];
+  let say = () => {};
+  window.EventSource = class { constructor() { say = () => this.onmessage({ data: '{"type":"call"}' }); } addEventListener() {} close() {} };
+  window.fetch = async (url) => {
+    let body = null;
+    if (url.startsWith('/api/state')) { body = state; state = { seq: state.seq }; }
+    else if (url === '/api/plugins') body = { plugins: [{ name: 'p', title: 'p', callers: [], capabilities: ['tree'], error: null }] };
+    else if (url.startsWith('/api/runs')) body = { runs: ['A', 'B'].map((id) => ({ id, status: id === 'A' ? 'running' : 'ended' })) };
+    else if (url.includes('/tree')) { await wait(300); body = { agents: [{ id: url.includes('/B/') ? 'B1' : 'A1', parent: null, status: 'running' }] }; }
+    return new Response(JSON.stringify(body), { status: body ? 200 : 404 });
+  };
+  const host = document.createElement('div'); document.body.append(host);
+  const log = transcript(host, { select() {}, openFeed() {}, pref() {} }), news = [], first = [], out = {};
+  log.onLine((x) => news.push(x.id));
+  let run = '';
+  const store = createModel((m) => { const id = m.run ? m.run.id : ''; if (id !== run && id === 'B') first.push([id, m.tool_lines.map((x) => x.id)]); run = id; log.update(m); });
+  const ids = () => store.model.tool_lines.map((x) => x.id).sort();
+  await store.start(); store.setRun('B'); await wait(900);
+  out.first = first; out.all = ids();
+  state = { seq: 6, conversations: [], calls: [{ span_id: 'sb1', conversation: 'cb', status: 'ok', tool_names: [] }], tool_lines: [l('b3', 'cb', 'sb1')] }; say(); await wait(600);
+  out.changed = ids(); out.news = news.slice();
+  state = { seq: 1, reset: true, conversations: [conv('cb', 'B1', 'p')], calls: [], tool_lines: [l('b9', 'cb')] }; say(); await wait(600);
+  out.reset = ids();
+  store.destroy(); log.destroy(); host.remove(); [window.fetch, window.EventSource] = was;
+  return out;
+})()"""
 
 
 def main():
@@ -121,7 +188,7 @@ def main():
 
         ws.call("Page.navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/index.html")
         until("window.ready === 1")
-        until("[...document.querySelectorAll('link[data-view-css]')].length===2 && [...document.querySelectorAll('link[data-view-css]')].every(e=>e.sheet)")
+        until("[...document.querySelectorAll('link[data-view-css]')].length===3 && [...document.querySelectorAll('link[data-view-css]')].every(e=>e.sheet)")
         motion = lambda how: ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": how}])
         motion("reduce")            # places change at once
 
@@ -263,6 +330,116 @@ def main():
         check("node shape and edge style come from the tokens", "A" not in ev("document.querySelector('[data-node=a1] .gv-ring').getAttribute('d')") and " V" in ev("document.querySelector('path[data-to=a1]').getAttribute('d')"))
         text = ev("document.querySelector('[data-node=a1]').textContent")
         check("the plugin's chips and line replace the base's", "DEPTH <img" in text and "> own <img" in text and "CALLS" not in text and ev("!window.pwned"), text)
+
+        # ---- the paths touched: inferred, off the map, recorded
+        ev("for (const k of ['--am-node-shape', '--am-edge-style', '--am-accent', '--am-branch-1', '--am-branch-2']) document.documentElement.style.removeProperty(k); store = {}; remount()")
+        ev("document.getElementById('root').style.width = '1400px'")
+        m = busy()
+        show(m)
+        ON_MAP = f"ON THE MAP 6 OF {len(m['map']['endpoints'])}"
+        count = lambda sel: ev(f"document.querySelectorAll({json.dumps(sel)}).length")
+        bands = ev("[...document.querySelectorAll('.gv-band .gv-bt')].map(e=>e.textContent)")
+        check("paths: a group on the map and one off it, with their counts", bands == [ON_MAP, "OFF THE MAP 20"], bands)
+        check("paths: the LIVE line counts both", "6 on map, 20 off map" in ev("document.querySelector('.al-counts').textContent"))
+        check("paths: inferred ones have their own mark and count", count(".gv-endpoint.inferred:not(.offmap)") == 5 and "×5" in ev("document.querySelector('[data-endpoint=t0]').textContent"), ev("document.querySelector('[data-endpoint=t0]').textContent"))
+        check("paths: a recorded verdict hides the inferred mark", ev("(() => { const c = document.querySelector('[data-endpoint=up]').classList; return c.contains('vulnerable') && c.contains('recorded') && !c.contains('inferred') && !document.querySelector('[data-endpoint=up] .gv-pip'); })()"))
+        check("paths: a long group is cut and opens", count(".gv-endpoint.offmap") == 9 and "11 more" in ev("document.querySelector('.gv-more').textContent"))
+        check("paths: nothing overlaps", ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
+        ev("document.querySelector('.gv-more').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        check("paths: all of them", count(".gv-endpoint.offmap") == 20 and ev(OVERLAPS) == [])
+        ev("document.querySelector('.gv-more').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        ev("picks = []; document.querySelector('.gv-endpoint.offmap').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        check("paths: a click selects one", ev("picks[0].kind") == "endpoint" and ev("document.querySelector('.gv-endpoint.offmap').classList.contains('selected')"), ev("picks"))
+
+        # ---- the selection of every kind, by its focus
+        mouse("mouseMoved", 1450, 900)          # a node under the pointer is lit instead
+        pick = lambda sel: show({**m, "selection": sel})
+        lit = lambda key: ev(f"(() => {{ const c = document.querySelector({json.dumps(key)}).classList; return [c.contains('selected'), c.contains('away')]; }})()")
+        for kind, key, label in (("asset", "fs", "asset filesystem"), ("layer", "core", "layer core")):
+            pick({"kind": kind, "id": key, "focus": {"kind": kind, "id": key}})
+            check(f"{kind}: the target says it, the breach that reaches it is lit, the rest is not", label in ev("document.querySelector('[data-target]').textContent") and lit("[data-target]") == [True, False]
+                  and all(lit(k) == [False, False] for k in ("[data-node=a3]", "[data-node=a0]", "[data-finding=f1]", "[data-endpoint=up]")) and lit("[data-node=a2]") == [False, True] and lit("[data-finding=f2]") == [False, True])
+        check("asset: the links of the breach are lit", ev("['a3', 'f:f1', 'e:up'].every(k => document.querySelector(`path[data-to=\"${k}\"]`).classList.contains('near')) && document.querySelector('path[data-to=a2]').classList.contains('away')"))
+        pick({"kind": "finding", "id": "f1", "focus": {"kind": "evidence", "id": "up"}})
+        check("a step's focus wins over its card", lit("[data-endpoint=up]") == [True, False] and lit("[data-finding=f1]") == [False, False])
+        pick({"kind": "endpoint", "id": "csrf", "focus": {"kind": "endpoint", "id": "csrf"}})
+        check("an endpoint nobody touched is shown while it is selected", lit("[data-endpoint=csrf]") == [True, False] and ON_MAP in ev("document.querySelector('.gv-band').textContent"))
+        pick(None)
+        check("nothing selected: the endpoint goes, nothing is dimmed", count("[data-endpoint=csrf]") == 0 and count(".away") == 0)
+
+        # ---- the selected node is brought into view, and the user's drag ends that
+        seen = """(k => { const s = document.querySelector('.gv-canvas').getBoundingClientRect(), r = document.querySelector(k + ' .hit').getBoundingClientRect(); return r.left >= s.left && r.right <= s.right && r.top >= s.top && r.bottom <= s.bottom; })"""
+        big = sixty()
+        ev("store = {}; remount()")
+        show(big)
+        far = ev("(() => { const f = " + seen + "; return [...document.querySelectorAll('[data-node]')].map(e => e.dataset.node).filter(k => !f(`[data-node=${k}]`)); })()")
+        home = at(".gv-world")
+        show({**big, "selection": {"kind": "agent", "id": far[-1]}})
+        check("a selection out of view is brought in", len(far) > 5 and ev(seen + f"('[data-node={far[-1]}]')"), len(far))
+        show({**big, "selection": None})
+        check("the card closed: the view goes back", at(".gv-world") == home, (home, at(".gv-world")))
+        motion("no-preference")
+        show({**big, "selection": {"kind": "agent", "id": far[-1]}})
+        r = ev("(() => { const r = document.querySelector('.gv-canvas').getBoundingClientRect(); for (let y = r.top + 30; y < r.bottom - 30; y += 9) if (document.elementFromPoint(r.left + 700, y)?.classList.contains('gv-canvas')) return [r.left + 700, y]; return [r.left + 700, r.top + 6]; })()")
+        ev(f"""(() => {{ const c = document.querySelector('.gv-canvas'), go = (t, el, x) => el.dispatchEvent(new PointerEvent(t, {{bubbles: true, pointerId: 7, button: 0, clientX: x, clientY: {r[1]}}}));
+          go('pointerdown', c, {r[0]}); go('pointermove', window, {r[0]} + 30); go('pointerup', window, {r[0]} + 30); }})()""")
+        held = at(".gv-world")
+        time.sleep(0.6)
+        show({**big, "live": True, "selection": {"kind": "agent", "id": far[-1]}})
+        time.sleep(0.4)
+        check("a drag ends the easing at once", at(".gv-world") == held, (held, at(".gv-world")))
+
+        # ---- the transcript, and what a new line does
+        ev("store = {}; remount()")
+        m = busy("lines")
+        show(m)
+        check("transcript: the ticker first", ev("document.querySelector('.gv-log').hidden") is True and ev("getComputedStyle(document.querySelector('.al-ticker')).display") != "none")
+        ev("document.querySelector('.al-ticker').click()")
+        check("transcript: it opens in the ticker's place and is kept", ev("!document.querySelector('.gv-log').hidden && getComputedStyle(document.querySelector('.al-ticker')).display === 'none' && store.transcript === '\"open\"' && document.querySelector('.gv-log').getBoundingClientRect().bottom <= document.querySelector('.gv-stage').getBoundingClientRect().top + 1"))
+        fx = lambda sel="": count(".gv-fx" + sel)
+        ev("push(line(1, 'a2')); frames2()")
+        check("a line: one pulse at its agent", fx() == 1 and fx(".pulse[data-fx=a2]") == 1, fx())
+        check("a line: it is in the transcript", "probe number 1" in ev("document.querySelector('.tr-rows').textContent"))
+        ev("model.surface.links.push({agent: 'a2', point: 't5', recorded: false, count: 1, time: line(1, 'a2').time}); model = {...model, surface: {...model.surface}}; show(model); frames2()")
+        check("a line: the path it named lights when the touch comes", fx(".beam") == 1 and fx('.land[data-fx="e:t5"]') == 1, (fx(".beam"), fx(".land")))
+        until("document.querySelectorAll('.gv-fx').length === 0")
+        ev("push(line(2, 'a3', {status: 'running'})); frames2()")
+        ev("model.tool_lines = model.tool_lines.map((l) => (l.id === 'l2' ? {...l, status: 'ok'} : l)); show({...model}); frames2()")
+        check("a line that ends well does not pulse again", fx() == 1, fx())
+        ev("push(line(3, 'a4', {status: 'error'})); frames2()")
+        check("an error flickers", fx(".error[data-fx=a4]") == 1)
+        ev("push(...Array.from({length: 200}, (_, i) => line(10 + i, 'a' + i % 6))); frames2()")
+        check("a burst of 200 lines is a few effects", 0 < fx() <= 32 and fx(".pulse") <= 8, fx())
+        until("document.querySelectorAll('.gv-fx').length === 0")
+        motion("reduce")
+        ev("push(line(300, 'a1')); frames2()")
+        check("reduced motion: the line without an effect", fx() == 0 and "probe number 300" in ev("document.querySelector('.tr-rows').textContent"))
+        motion("no-preference")
+        ev("show({...model, run: {...model.run, id: 'next'}, tool_lines: [line(400, 'a1')]}); frames2()")
+        check("another run's lines are history", fx() == 0)
+        ev("remount()"); show({**busy("late"), "contacted": False})
+        ev("show({...model, contacted: true, tool_lines: [line(500, 'a1')]}); frames2()")
+        check("the lines of the stream's first answer are history", fx() == 0)
+        motion("reduce")
+
+        # ---- a long target name, a narrow window, a node moved to the top
+        ev("document.getElementById('root').style.width = '900px'; store = {}; remount()")
+        m = busy("long")
+        m["run"]["target"] = ("http://a-long-host-name.of-the-target.example:4280/" + "x" * 60)[:60]
+        show(m)
+        name = ev("[...document.querySelectorAll('[data-target] .gv-name')].map(e=>e.textContent)")
+        check("a 60-character target name is whole, inside the window", "".join(name) == m["run"]["target"] and ev("(() => { const s = document.querySelector('.gv-stage').getBoundingClientRect(); return [...document.querySelectorAll('[data-target] text')].every(e => { const r = e.getBoundingClientRect(); return r.left >= s.left && r.right <= s.right; }); })()"), name)
+        check("narrow: nothing overlaps", ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
+        ev("store.positions = JSON.stringify({a1: {x: 520, y: 24}}); remount(); show(model)")
+        check("the column names stay above a node moved to the top", ev("(() => { const n = document.querySelector('[data-node=a1] .hit').getBoundingClientRect(); return [...document.querySelectorAll('.gv-col')].every(e => e.getBoundingClientRect().bottom <= n.top + 1); })()"))
+
+        # ---- the model: whose lines, and when a run is given out
+        got = ev(MODEL)
+        check("model: a run is given out with its lines", got["first"] == [["B", ["b2", "b1"]]] or got["first"] == [["B", ["b1", "b2"]]], got)
+        check("model: no lines of another plugin or run", got["all"] == ["b1", "b2"], got)
+        check("model: a changed call's lines are replaced", got["changed"] == ["b2", "b3"], got)
+        check("model: a run chosen again is silent, a new line is not", got["news"] == ["b3"], got)
+        check("model: a reset replaces all", got["reset"] == ["b9"], got)
 
         with open(os.path.join(VIEWS, "graph.js"), encoding="utf-8") as f:
             src = f.read()
