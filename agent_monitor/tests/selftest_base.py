@@ -2,6 +2,7 @@
 import contextlib
 import http.client
 import io
+import itertools
 import json
 import os
 import socket
@@ -472,15 +473,14 @@ def test_server(ok, tmp):
 
     def events_once(last):
         c = http.client.HTTPConnection("127.0.0.1", port)
-        c.sock = sock = dial(port)
-        sock.settimeout(4)
+        c.sock = dial(port)
+        c.sock.settimeout(4)            # also for the events: a ping comes every 0.3 s, so a longer silence is a lost connection
         try:
             c.request("GET", "/api/events", headers={} if last is None else {"Last-Event-ID": str(last)})
             r = c.getresponse()
         except (OSError, http.client.HTTPException):
             c.close()
             raise
-        sock.settimeout(30)     # an event cannot be asked for again: wait for a lost one to be sent again
         clients.append((c, r))
         return r
 
@@ -492,9 +492,12 @@ def test_server(ok, tmp):
 
     def event(r):
         """The next event as {field: value}, pings left out."""
-        out = {}
+        out, end = {}, time.monotonic() + 10
         while True:
-            x = r.readline().decode().rstrip("\n")
+            x = r.readline()
+            if not x or time.monotonic() > end:
+                raise TimeoutError("no event")
+            x = x.decode().rstrip("\n")
             if not x and out:
                 return out
             if x and not x.startswith(":"):
@@ -564,28 +567,42 @@ def test_server(ok, tmp):
             link = False
         ok(server.static_path("a.js", root) and not server.static_path("a.py", root) and not (link and server.static_path("l.js", root)), "only listed extensions, no link out")
 
-        r = events()
-        for n in range(4):              # the best of four: a busy machine can hold one up
-            t = time.monotonic()
-            append(log, rec(f"s1{n}", "c3", new=["x"]))
-            e = event(r)
-            took = time.monotonic() - t
-            if took < 2:
-                break
+        names = (f"s1{n}" for n in itertools.count())
+
+        def live():
+            r = events()
+            try:
+                for _ in range(4):      # the best of four: a busy machine can hold one up
+                    t, name = time.monotonic(), next(names)
+                    append(log, rec(name, "c3", new=["x"]))
+                    e = event(r)
+                    while json.loads(e["data"])["span_id"] != name:     # of a try before this one
+                        e = event(r)
+                    took = time.monotonic() - t
+                    if took < 2:
+                        break
+                return e, took, r.readline()
+            finally:
+                close(r)
+
+        e, took, quiet = again(live)
         data = json.loads(e["data"])
-        ok(took < 2 and data["span_id"] == f"s1{n}" and data["conversation"] == "c3" and str(data["seq"]) == e["id"], f"an appended line is an event within 2 s ({took:.2f} s)")
-        ok(r.readline() == b": ping\n", "a quiet stream sends pings")
-        close(r)
+        ok(took < 2 and data["conversation"] == "c3" and str(data["seq"]) == e["id"], f"an appended line is an event within 2 s ({took:.2f} s)")
+        ok(quiet == b": ping\n", "a quiet stream sends pings")
+
+        def read(last, n):
+            r = events(last)
+            try:
+                return [event(r) for _ in range(n)]
+            finally:
+                close(r)
+
         append(log, rec("s2", "c3", new=["x"]), rec("s3", "c3", new=["x"]))
         until(lambda: "s3" in app.store.calls)
-        r = events(e["id"])
-        got = [json.loads(event(r)["data"]) for _ in range(2)]
+        got = [json.loads(x["data"]) for x in again(lambda: read(e["id"], 2))]
         ok([x["span_id"] for x in got] == ["s2", "s3"] and got[0]["seq"] == int(e["id"]) + 1, "Last-Event-ID resumes with nothing lost")
-        close(r)
-        r = events(5)
-        x = event(r)
+        x = again(lambda: read(5, 1))[0]
         ok(x["event"] == "reset" and int(x["id"]) == app.store.seq, "a Last-Event-ID that is too old gives a reset")
-        close(r)
 
         ok(until(lambda: app.clients._value == server.MAX_CLIENTS), "a client that leaves frees its place")
         rs = [events() for _ in range(server.MAX_CLIENTS)]
@@ -600,20 +617,29 @@ def test_server(ok, tmp):
         until(lambda: app.clients._value == server.MAX_CLIENTS)
 
         app.stall_s = 5
-        c = dial(port, rcvbuf=2048)
-        after = app.store.seq
-        with app.store.changed:
-            for _ in range(stream.MAX_EVENTS - 10):
-                app.store._event("conversation", "x" * 250)
-        c.sendall(f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nLast-Event-ID: {after}\r\n\r\n".encode())
-        took_slot = until(lambda: app.clients._value == server.MAX_CLIENTS - 1)
-        r = events()
-        append(log, rec("s9", "c3", new=["x"]))
-        x = json.loads(event(r)["data"])
-        ok(x["span_id"] == "s9" and app.clients._value == server.MAX_CLIENTS - 2, "a client that does not read holds up neither the watcher nor another client")
-        close(r)
-        ok(took_slot and until(lambda: app.clients._value == server.MAX_CLIENTS, 20), "a client that does not read is closed")
-        c.close()
+
+        def stalled():
+            until(lambda: app.clients._value == server.MAX_CLIENTS, 20)     # after a try before this one
+            with dial(port, rcvbuf=2048) as c:
+                after = app.store.seq
+                with app.store.changed:
+                    for _ in range(stream.MAX_EVENTS - 10):
+                        app.store._event("conversation", "x" * 250)
+                c.sendall(f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nLast-Event-ID: {after}\r\n\r\n".encode())
+                if not until(lambda: app.clients._value == server.MAX_CLIENTS - 1):
+                    raise TimeoutError("the client got no place")
+                r = events_once(None)
+                try:
+                    name = next(names)
+                    append(log, rec(name, "c3", new=["x"]))
+                    other = json.loads(event(r)["data"])["span_id"] == name and app.clients._value == server.MAX_CLIENTS - 2
+                finally:
+                    close(r)
+                return other, until(lambda: app.clients._value == server.MAX_CLIENTS, 20)
+
+        other, closed = again(stalled)
+        ok(other, "a client that does not read holds up neither the watcher nor another client")
+        ok(closed, "a client that does not read is closed")
     finally:
         for c, x in clients:
             x.close()
