@@ -176,6 +176,7 @@ def remote_notice(models, tests):
 def load_prior(results_dir=None):
     """{(config_fp, module, module_fp): newest row in results/*.json where that module finished 'ok'}.  A lane's row has its
     served_name as a fourth part (two models on one lane share a config_fp); one whose model changed during the run is left out.
+    A remote or lane row that records a thinking budget has it as the last part (config_fp has none for an endpoint).
     Rows without fingerprints (older runs) never match; unreadable or foreign json files are ignored."""
     prior = {}
     for path in sorted(glob.glob(os.path.join(results_dir or RESULTS, "*.json"))):
@@ -189,8 +190,10 @@ def load_prior(results_dir=None):
                 if r.get("served_changed"):
                     continue
                 served = (r["served_name"],) if r.get("served_name") else ()
+                rb = r.get("reasoning_budget") if served or r.get("remote") else None
+                budget = (rb,) if isinstance(rb, int) and not isinstance(rb, bool) else ()
                 for m, s in st.items():
-                    key = (cf, m, fps.get(m), *served)
+                    key = (cf, m, fps.get(m), *served, *budget)
                     if s == "ok" and isinstance(fps.get(m), str) and \
                             (key not in prior or str(r.get("time", "")) >= str(prior[key].get("time", ""))):
                         prior[key] = r
@@ -235,7 +238,8 @@ def headline(module, r):
 
 def plan_reruns(combos, mode, prior, ask=input, out=print):
     """Decide, before any server starts, which modules to run.  combos: list of dicts with name, ctx, tests,
-    config_fp, module_fps, and for a lane served_name (None = not known: nothing matches).  mode: 'always' (run everything), 'never' (skip every match) or 'ask'.
+    config_fp, module_fps, for a lane served_name (None = not known: nothing matches), and for an endpoint
+    reasoning_budget (None = none sent): a prior row at another budget does not match, one that records none does.  mode: 'always' (run everything), 'never' (skip every match) or 'ask'.
     Returns one (run_list, skip_list) per combo.  KeyboardInterrupt/EOFError from ask() propagate."""
     plans, sticky, any_match = [], None, False
     for c in combos:
@@ -243,9 +247,11 @@ def plan_reruns(combos, mode, prior, ask=input, out=print):
         match = {}
         if mode != "always":
             for m in c["tests"]:
-                r = prior.get((c["config_fp"], m, c["module_fps"].get(m), *((c["served_name"],) if "served_name" in c else ())))
-                if r is not None:
-                    match[m] = r
+                key = (c["config_fp"], m, c["module_fps"].get(m), *((c["served_name"],) if "served_name" in c else ()))
+                keys = [key] if c.get("reasoning_budget") is None else [key, (*key, c["reasoning_budget"])]
+                found = [prior[k] for k in keys if k in prior]
+                if found:
+                    match[m] = max(found, key=lambda r: str(r.get("time", "")))
         skip = []
         if match:
             any_match = True

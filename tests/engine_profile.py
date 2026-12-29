@@ -1490,7 +1490,7 @@ def selftest_lane_runs():
                 chk("profile.lane.fallback", b.get("sampling_from") == "entry" and {(x.get("temperature"), x.get("top_k")) for x in sent} == {(0.6, 20)}, f"no match: the entry's own sampling: {sent[:1]}")
                 serve(ONE)
                 _c, _t, a2, _s = run(name="lane-b")
-                chk("profile.lane.group", a2["config_fp"] != a["config_fp"] and scores.config_key(a) == scores.config_key(a2) == "Fam-One-Q4|4096|temperature 0.3, top_k 7"
+                chk("profile.lane.group", a2["config_fp"] != a["config_fp"] and scores.config_key(a) == scores.config_key(a2) == "Fam-One-Q4|4096|temperature 0.3, top_k 7, thinking budget 8192"
                     and scores.config_key(b) != scores.config_key(a), f"one model on two lanes is one configuration: {scores.config_key(a2)}")
                 serve(ONE, TWO)         # planned while ONE is served (gen is skipped), another model by the time it starts
                 _c, text, r, _s = run(rerun="never", tests="gen,tools")
@@ -1531,6 +1531,17 @@ def selftest_lane_runs():
                     serve(bad)
                     _c, _t, r, sent = run()
                     chk("profile.lane.nofile", not sent and "model file" in r["error"] and "could not be read" in r["error"] and r["module_status"]["gen"].startswith("error: not run"), f"{tag}: no model file, no test: {r.get('error')!r}")
+                def at(n, name):        # a run with the thinking budget n, as settings.json would give it
+                    with _engine.patched(bf, effective_budget=lambda c, m: (n, "global")):
+                        return run(name=name, rerun="never")
+                cfg["models"]["plain"] = {k: v for k, v in lane.items() if k != "lane"}
+                with open(cfgp, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh)
+                for name in ("lane-a", "plain"):
+                    serve(props("Budget-Q4.gguf"))
+                    ran = [(r.get("reasoning_budget"), bool(sent)) for _c, _t, r, sent in (at(n, name) for n in (4096, 4096, 1024, 1024, 4096, None, 512))]
+                    chk("profile.lane.budget", ran == [(4096, True), (None, False), (1024, True), (None, False), (None, False), (None, True), (None, False)],
+                        f"{name}: a test is skipped only at the same thinking budget, or when the earlier run records none: {ran}")
                 # a fork runs with the family's sampling, so it is compared with that
                 serve(ONE)
                 _c, _t, r, _s = run(tests="tools")
