@@ -104,9 +104,11 @@ export function createModel(onChange) {
 
   async function loadDetails() {
     const newest = [...convs.values()].sort((a, b) => b.seq - a.seq).slice(0, 12).map(c => c.id);
-    for (const id of new Set([...wanted, ...newest])) {
+    const keep = new Set([...wanted, ...newest]);
+    for (const id of Object.keys(details)) if (!convs.has(id)) delete details[id]; else if (!keep.has(id)) details[id].data = null;     // its args stay
+    for (const id of keep) {
       const c = convs.get(id);
-      if (!c || details[id]?.seq === c.seq) continue;
+      if (!c || (details[id]?.data && details[id].seq === c.seq)) continue;
       const d = await getJSON("/api/conversation/" + encodeURIComponent(id));
       if (d) details[id] = { seq: c.seq, data: d, args: new Map(d.calls.map(x => [x.span_id,
         argText((x.output || []).flatMap(o => o.parts || []).find(p => p.type === "tool_call")?.arguments)])) };
@@ -115,8 +117,10 @@ export function createModel(onChange) {
 
   function build() {
     const run = pickRun(runs), plug = shown, caps = plug.capabilities;
+    const byConv = new Map([...convs.keys()].map(id => [id, []]));
+    for (const x of calls.values()) byConv.get(x.conversation)?.push(x);
     const conversations = [...convs.values()].map(c => {
-      const own = [...calls.values()].filter(x => x.conversation === c.id).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
+      const own = byConv.get(c.id).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
       return { id: c.id, agent: caps.includes("tree") ? c.agent || null : c.id, plugin: c.plugin, caller: c.caller || "", lane: c.lane || "", model: c.model || "",
         state: c.running ? "running" : "idle", earlier_missing: !!c.earlier_missing, messages: c.messages, dropped: c.calls_dropped || 0, errors: c.errors || 0,
         calls: own.map(x => ({ span: x.span_id, state: x.status === "started" ? "running" : x.status, start: x.start_time, end: x.end_time,
@@ -161,7 +165,7 @@ export function createModel(onChange) {
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
       surface: { points: data.surface?.points || [], links: data.surface?.links || [] },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
-      live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, v.data])),
+      live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data])),
       runs, plugins };
   }
 
