@@ -4,9 +4,11 @@ Takes the shared test lock; give --locked when the caller (select_tests.py --run
 import base64, functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+APP = os.path.dirname(HERE)
+ROOT = os.path.dirname(APP)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
-import select_tests, uihelp
+import uihelp
+from agent_monitor.tests import drop_lock, take_lock
 from uitest_columns import WS
 
 passed, fails = [], []
@@ -106,7 +108,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 def run(tmp, shots):
     site = os.path.join(tmp, "site")
-    shutil.copytree(os.path.join(HERE, "static"), os.path.join(site, "static"))
+    shutil.copytree(os.path.join(APP, "static"), os.path.join(site, "static"))
     for name, text in (("index.html", PAGE), ("page.css", PAGE_CSS), ("page.js", PAGE_JS)):
         with open(os.path.join(site, name), "w", encoding="utf-8") as f:
             f.write(text)
@@ -305,7 +307,7 @@ def checks(ws, url, shots):
 
 def main():
     locked = "--locked" in sys.argv
-    if not locked and not select_tests.acquire_lock(select_tests.LOCK_PATH, 1800):
+    if not locked and not take_lock(1800):
         print("could not get the test lock; nothing was run")
         return 2
     tmp, shots = tempfile.mkdtemp(prefix="am-target-"), tempfile.mkdtemp(prefix="am-target-shots-")
@@ -313,7 +315,7 @@ def main():
         run(tmp, shots)
     finally:
         if not locked:
-            select_tests.release_lock(select_tests.LOCK_PATH)
+            drop_lock()
         shutil.rmtree(tmp, ignore_errors=True)
     print("%d passed, %d failed" % (len(passed), len(fails)))
     return 1 if fails else 0
