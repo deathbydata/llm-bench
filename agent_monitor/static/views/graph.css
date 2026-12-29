@@ -90,7 +90,7 @@
 .am-gv .gv-mm-dot.note,.am-gv .gv-mm-dot.done,.am-gv .gv-mm-dot.waiting,.am-gv .gv-mm-dot.stopped{fill:var(--am-muted,#7E9189)}
 .am-gv .gv-mm-view{fill:var(--am-accent,#5CF2A5);fill-opacity:.05;stroke:var(--am-accent,#5CF2A5);vector-effect:non-scaling-stroke}
 .am-gv .gv-zoom{display:flex;flex-direction:column;gap:4px}
-.am-gv .gv-zb{width:34px;height:34px;border-radius:0;padding:0}
+.am-gv .gv-zb{text-align:center;width:34px;height:34px;border-radius:0;padding:0}
 @keyframes gv-dash{to{stroke-dashoffset:-36}}
 @keyframes gv-pulse{from{transform:scale(1);opacity:.75}to{transform:scale(2.5);opacity:0}}
 @keyframes gv-blink{to{visibility:hidden}}

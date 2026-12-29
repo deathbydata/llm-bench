@@ -1,5 +1,5 @@
 // The shell: header, view switch, drawer and URL hash.  Views are loaded on demand; one that fails leaves the others working.
-import { createModel, h, add, kf, clock, GLYPH, firstLine } from "./model.js";
+import { createModel, h, add, kf, clock, GLYPH, firstLine, onPath } from "./model.js";
 
 const VIEWS = { graph: "Graph", target: "Target", panels: "Panels", feed: "Feed" };
 const $ = id => document.getElementById(id);
@@ -22,7 +22,7 @@ const api = id => ({
   openFeed: agent => { store.select({ kind: "agent", id: agent }); show("feed"); },
   loadConversation: cid => store.loadConversation(cid),
   pref: (key, value) => {
-    const run = store.runId(), k = run ? `am.${id}.${run}.${key}` : `am.${id}.${key}`;
+    const run = store.model?.run?.id ?? store.runId(), k = run ? `am.${id}.${run}.${key}` : `am.${id}.${key}`;
     try {
       if (value !== undefined) localStorage.setItem(k, JSON.stringify(value));
       return JSON.parse(localStorage.getItem(k) ?? "null");
@@ -46,9 +46,6 @@ async function show(id) {
   try {
     const mod = await import(`./views/${id}.js`);
     if (turn !== mounting) return;
-    if ((id === "graph" || id === "target") && !$("css-" + id)) {
-      const l = h("link"); l.id = "css-" + id; l.rel = "stylesheet"; l.href = `/static/views/${id}.css`; document.head.append(l);
-    }
     mounted = { id, root, handle: mod.mount(root, api(id)) };
     if (store.model) mounted.handle.update(store.model);
   } catch (e) {
@@ -78,11 +75,17 @@ function runList(m) {
   return box;
 }
 
+function busyNote() {
+  const b = h("span", "note", "[..] plugin busy, showing the last data");
+  b.id = "busy";
+  return b;
+}
+
 function header(force) {
   const m = store.model;
   if (!m) return;
   document.documentElement.dataset.plugin = m.plugin.name;
-  const sig = JSON.stringify([view, menu, m.run, m.runs, m.plugin, m.plugins, m.usage, m.flags, m.live, m.seq, idle(m)]);
+  const sig = JSON.stringify([view, menu, m.run, m.runs, m.plugin, m.plugins, m.usage, m.flags, m.live, m.busy, m.seq, idle(m)]);
   const el = $("elapsed");
   if (el && m.run) el.textContent = elapsed(m.run);
   if (!force && sig === headSig) return;
@@ -94,7 +97,8 @@ function header(force) {
   if (menu === "plugin" && m.plugins.length) {
     const box = add(h("div", "panel drop"), add(h("div", "khead"), h("span", "lab", "monitor plugins")));
     for (const p of m.plugins) {
-      const b = h("button", "runrow", (p.name === m.plugin.name ? "[ok] " : "") + p.name + "  " + (p.title || ""));
+      const b = h("button", "runrow", p.error ? `[!!] ${p.name}  not loaded: ${p.error}` : (p.name === m.plugin.name ? "[ok] " : "") + p.name + "  " + p.title);
+      b.disabled = !!p.error;
       b.onclick = () => { menu = null; start.set("plugin", p.name); store.setPlugin(p.name); writeHash(); };
       box.append(b);
     }
@@ -111,7 +115,7 @@ function header(force) {
   }
   const live = add(h("span", "note live " + (m.live ? "on" : "off")), h("span", "dot"), h("span", "", `stream ${m.live ? "live" : "not answering"} · seq ${m.seq}`));
   live.id = "live";
-  add(top, h("span", "lab", "agent live monitor"), plug, nav, h("span", "grow"), live);
+  add(top, h("span", "lab", "agent live monitor"), plug, nav, h("span", "grow"), m.busy ? busyNote() : null, live);
   if (m.runs.length) {
     const pick = add(h("div", "menu right"), h("button", "chip", `run: ${m.run ? m.run.name || m.run.id : "none"} ▾`));
     pick.firstChild.id = "runpick";
@@ -143,16 +147,19 @@ function header(force) {
 function drawer() {
   const m = store.model, sel = m.selection, box = $("drawer");
   const agent = sel?.kind === "agent" && m.agents.find(a => a.id === sel.id);
-  const point = sel?.kind === "endpoint" && m.surface.points.find(p => p.id === sel.id);
+  const mapped = sel?.kind === "endpoint" && m.map?.endpoints.find(e => e.id === sel.id || e.points.includes(sel.id));
+  const point = sel?.kind === "endpoint" && (m.surface.points.find(p => p.id === sel.id)
+    || m.surface.points.find(p => p.id === mapped?.point) || (mapped && { id: mapped.point || mapped.id, label: mapped.path, kind: mapped.region, state: mapped.state }));       // on the map, not seen yet
   const finding = sel?.kind === "finding" && m.findings.find(f => f.id === sel.id);
   const item = agent || point || finding;
   box.hidden = !item;
   if (!item) { box.replaceChildren(); drawerSig = ""; return; }
   const convs = agent ? m.conversations.filter(c => c.agent === agent.id) : [];
   const todos = agent ? m.plan.todos.filter(t => t.agent === agent.id) : [];
-  const links = m.surface.links.filter(l => agent ? l.agent === agent.id : point && l.point === point.id);
-  const related = point ? m.findings.filter(f => String(f.location || "").includes(point.label)) : [];
-  const sig = JSON.stringify([sel, item, convs, todos, links, related, m.surface.points]);
+  const links = m.surface.links.filter(l => agent ? l.agent === agent.id : point && (l.point === point.id || mapped?.points.includes(l.point)));
+  const related = point ? m.findings.filter(f => onPath(f.location, point.label) || (mapped && onPath(f.location, mapped.path))) : [];
+  const vulns = mapped ? m.map.vulns.filter(v => v.endpoint === mapped.id) : [];
+  const sig = JSON.stringify([sel, item, convs, todos, links, related, vulns, m.surface.points]);
   if (sig === drawerSig) return;
   drawerSig = sig;
   const close = h("button", "chip", "x");
@@ -186,7 +193,10 @@ function drawer() {
     out.push(add(h("div", "facts"), go));
   } else if (point) {
     out.push(head(point.label, `${point.kind || "endpoint"} · ${point.state}`));
-    out.push(sec("STATE", h("div", "body pt-" + point.state, point.state)));
+    out.push(sec("STATE", h("div", "body pt-" + point.state, point.raw && point.raw !== point.state ? `${point.state} · ${point.raw}` : point.state)));
+    const inside = id => [...m.map.layers, ...m.map.assets].find(x => x.id === id)?.label || id;
+    if (vulns.length) out.push(sec("KNOWN VULNERABILITIES", ...vulns.map(v => row({ found: "found", missed: "missed" }[v.state] || "not yet",
+      `${v.title}${v.state === "found" && v.reaches?.length ? " · reaches " + v.reaches.map(inside).join(", ") : ""}`, v.state === "found" ? "pt-vulnerable" : ""))));
     if (point.evidence) out.push(sec("EVIDENCE", h("div", "body", typeof point.evidence === "string" ? point.evidence : JSON.stringify(point.evidence, null, 1))));
     out.push(sec("AGENTS", ...(links.length ? links.map(l => row(m.agents.find(a => a.id === l.agent)?.name || l.agent, l.recorded ? "recorded" : "inferred from a tool call"))
       : [h("div", "note", "none yet")])));

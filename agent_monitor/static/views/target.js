@@ -1,5 +1,6 @@
 // Target view: the target as a wireframe sphere whose shell is its attack surface, agents outside it, breaches going in.
 // layoutScene() turns the model into plain positions, Batch objects hold what the GPU draws, and labels are DOM elements.
+import { onPath } from "../model.js";
 export const id = "target";
 export const title = "Target";
 
@@ -26,6 +27,9 @@ const EXTRA = "not on the map";
 const stateOf = (o) => (Object.hasOwn(WORST, str(o.state)) ? o.state : "untested");
 const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of the shell radius
 
+/* the endpoint a finding's location lies on, the longest path first; whole path segments, so /login2 is not on /login */
+const endpointAt = (endpoints, loc) => endpoints.map((e) => [onPath(loc, e.label), e]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).map((x) => x[1])[0] || null;
+
 function readSurface(model) {
   const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
   const make = (o) => { const e = Object.assign({ point: null, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
@@ -47,7 +51,7 @@ function readSurface(model) {
     const stray = new Map();
     list(model.findings).forEach((f) => {
       if (!offFindings.has(f.id)) return;
-      const loc = str(f.location), at = endpoints.filter((e) => e.label.length > 1 && loc.includes(e.label)).sort((a, b) => b.label.length - a.label.length)[0] || null;
+      const loc = str(f.location), at = endpointAt(endpoints, loc);
       const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false, finding: f.id });
       if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
     });
@@ -128,6 +132,7 @@ function layoutScene(model, size) {
     a.dir = d; a.r = OUT + (a.links.length ? (quiet(a) ? 124 : 92) : 122); placed.push(a);
   });
   for (let it = 0; it < 50; it++) placed.forEach((a, i) => placed.forEach((b, j) => { if (i >= j) return; const pa = mul(a.dir, a.r), pb = mul(b.dir, b.r), g = len(sub(pa, pb)); if (g >= 74) return; let p = sub(a.dir, b.dir); p = len(p) < 1e-3 ? basis(a.dir)[0] : unit(p); const k = (74 - g) * 0.28 / a.r; a.dir = unit(add(a.dir, mul(p, k))); b.dir = unit(sub(b.dir, mul(p, k))); }));
+  placed.forEach((a) => { for (let it = 0; it < 50 && len(sub(mul(a.dir, a.r), root.pos)) < 110; it++) { const flat = [a.dir[0], 0, a.dir[2]]; a.dir = unit(add(a.dir, mul(len(flat) < 1e-3 ? [1, 0, 0] : unit(flat), 0.06))); } });       // not over the root's own mark
   placed.forEach((a) => { a.pos = mul(a.dir, a.r); });
   const down = (p) => p.kids.forEach((a, j) => { const d = unit(p.pos), b = basis(d); a.level = p.level + 1; a.hue = p.hue; a.pos = add(p.pos, add(mul(d, 52), add(mul(b[0], (j % 2 ? -1 : 1) * (46 + 12 * Math.floor(j / 4))), mul(b[1], -16 + 36 * (Math.floor(j / 2) % 3))))); down(a); });
   placed.forEach(down);
@@ -285,14 +290,19 @@ export function mount(root, api) {
   stage.append(layer, frame, hud, hint, info, ctl, notice); top.append(legend, stage); root.append(top);
 
   /* state */
-  const saved = pref("camera") || {}, mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, 0, 0] }), cam = Object.assign(home(), { az: num(saved.az, 0), pitch: clamp(num(saved.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(saved.zoom, 1), 0.6, 3.2) }), goal = Object.assign({}, cam, { t: [0, 0, 0] });
-  let auto = saved.auto !== false, size = clamp(num(Number(pref("size") || 100), 100), 60, 160), cut = pref("cut") === true, showLegend = pref("legend") !== false, reduced = mq.matches;
+  const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, 0, 0] }), cam = home(), goal = home();
+  let auto = true, size = 100, cut = false, showLegend = true, prefRun, reduced = mq.matches;
+  function loadPrefs() {        // the shell keeps them per run
+    const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; born.clear(); now.clear();
+    Object.assign(cam, home(), { az: num(c.az, 0), pitch: clamp(num(c.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(c.zoom, 1), 0.6, 3.2) }); Object.assign(goal, cam, { t: [0, 0, 0] });
+    auto = c.auto !== false; size = clamp(num(pref("size"), 100), 60, 160); cut = pref("cut") === true; showLegend = pref("legend") !== false;
+  }
   let T = null, gl = null, scene = null, camera = null, wires = null, lines = null, glyphs = null, pre = null, limb = null, balls = [], backdrop = null, atlas = null, U = null, shade = null;
   let model = null, sc = null, sel = null, seen = "", hover = null, drag = null, raf = 0, last = 0, lastDraw = 0, time = 0, dead = false, lost = false, failed = false, dirty = true, wireDirty = true, saveTimer = 0, frames = 0, first = true, colours = {}, theme = null;
   let W = 0, H = 0, dpr = 1, obstacles = [], spots = [];
   const now = new Map(), born = new Map(), labels = new Map(), widths = new Map();
-  const live = () => !!model && model.live !== false && !!model.run && !model.run.ended;
+  const live = () => !!model && model.live !== false && !!model.run && model.run.status === "running";
 
   /* colours come from the tokens; a canvas turns any CSS colour into numbers */
   function readColours() {
@@ -329,7 +339,7 @@ export function mount(root, api) {
     if (!s || !s.kind || !sc) return null;
     if (s.kind === "agent") return sc.agentOf.has(s.id) ? { kind: "agent", id: s.id } : null;
     if (s.kind === "endpoint") { const e = sc.byPoint.get(s.id) || sc.epOf.get(s.id); return e ? { kind: "endpoint", id: e.id } : null; }
-    const f = list(model.findings).find((x) => x.id === s.id), e = f && (sc.epOf.get("finding:" + f.id) || sc.endpoints.filter((x) => x.label.length > 1 && str(f.location).includes(x.label)).sort((a, b) => b.label.length - a.label.length)[0]); return e ? { kind: "endpoint", id: e.id } : null;
+    const f = list(model.findings).find((x) => x.id === s.id), e = f && (sc.epOf.get("finding:" + f.id) || endpointAt(sc.endpoints, str(f.location))); return e ? { kind: "endpoint", id: e.id } : null;
   }
   function aim() {
     if (!sel) { goal.t = [0, 0, 0]; return; }
@@ -419,13 +429,12 @@ export function mount(root, api) {
 
   /* the selected agent's last calls, as particles on an arc on its outer side */
   let calls = [];
-  const isRun = (s) => /start|run|flight|open|pend|stream/i.test(str(s)), isErr = (s) => /err|fail|unfinished|abort|cancel/i.test(str(s));
-  const clock = (t) => { if (t === null || t === undefined || t === "") return ""; const m = /(\d\d:\d\d:\d\d)/.exec(str(t)); if (m) return m[1]; const n = Number(t), d = new Date(n < 1e11 ? n * 1000 : n); return isNaN(d) ? "" : d.toISOString().slice(11, 19); };
+  const clock = (t) => { const m = /(\d\d:\d\d:\d\d)/.exec(str(t)); return m ? m[1] : ""; };
   function buildCalls(a, p) { const all = []; list(model.conversations).forEach((c) => { if (c.agent === a.id) list(c.calls).forEach((k) => all.push(k)); });
-    const val = (k) => { const n = Number(k.start); return isFinite(n) ? n : Date.parse(k.start) || 0; }, ks = all.map((k, i) => [k, i]).sort((x, y) => val(y[0]) - val(x[0]) || str(y[0].start).localeCompare(str(x[0].start)) || y[1] - x[1]).slice(0, 5).map((x) => x[0]); if (!ks.length) return;
+    const ks = all.map((k, i) => [k, i]).sort((x, y) => str(y[0].start).localeCompare(str(x[0].start)) || y[1] - x[1]).slice(0, 5).map((x) => x[0]); if (!ks.length) return;
     const q = project(p), o = project([0, 0, 0]), out = Math.atan2(-(q.y - o.y), q.x - o.x), m = camera.matrixWorld.elements, right = [m[0], m[1], m[2]], up = [m[4], m[5], m[6]], R = 40 / Math.max(0.5, q.s) * clamp(q.s, 1, 1.5) + 8;
     ks.forEach((k, i) => {
-      const th = out - (ks.length === 1 ? 0 : (i / (ks.length - 1) - 0.5) * 2.1), dir = add(mul(right, Math.cos(th)), mul(up, Math.sin(th))), pos = add(p, mul(dir, R)), run = isRun(k.state), err = isErr(k.state), col = err ? colours.failed : run ? colours.accent : colours.hue[a.hue || 0];
+      const th = out - (ks.length === 1 ? 0 : (i / (ks.length - 1) - 0.5) * 2.1), dir = add(mul(right, Math.cos(th)), mul(up, Math.sin(th))), pos = add(p, mul(dir, R)), run = k.state === "running", err = k.state === "error" || k.state === "unfinished", col = err ? colours.failed : run ? colours.accent : colours.hue[a.hue || 0];
       put(lines, add(p, mul(dir, 11)), add(p, mul(dir, R - 4)), col, { w: 1, op: 0.55, mode: 3 }); glyph(pos, run ? "callrun" : err ? "callerr" : "callok", 0.8, col, { glow: run ? 1.2 : 0, keep: 1, lift: 2 });
       calls.push({ key: "call:" + (k.span || i), pos, th, text: run ? "call in flight" : str(list(k.tool_names)[0]) || (err ? "error" : "reply"), sub: clock(k.start), cls: "call" + (run ? " run" : err ? " err" : "") });
     });
@@ -596,7 +605,7 @@ export function mount(root, api) {
   return {
     ready,
     update(m) {
-      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; return; } sig = s; model = m; apply();
+      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; apply();
     },
     debug() {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
