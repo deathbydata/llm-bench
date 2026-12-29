@@ -252,7 +252,12 @@ class Batch {
 }
 
 /* ---------------------------------------------------------------- the legend (static marks, no run text) */
-const mark = (cls, body, w = 14) => `<svg class="${cls}" width="${w}" height="14" viewBox="0 0 ${w} 14" aria-hidden="true">${body}</svg>`;
+const svgNode = (tag, attrs) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v)); return n; };
+const mark = (cls, body, w = 14) => { // body: a list of self-closed tags from LEGEND below
+  const svg = svgNode("svg", { class: cls, width: w, height: 14, viewBox: `0 0 ${w} 14`, "aria-hidden": "true" });
+  for (const [, tag, attrs] of body.matchAll(/<(\w+)([^>]*)\/>/g)) svg.append(svgNode(tag, Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]))));
+  return svg;
+};
 const LEGEND = [
   ["agent", [["c-accent", '<circle cx="7" cy="7" r="5.5"/><circle class="fill" cx="7" cy="7" r="1.8"/>', "running"], ["c-mute", '<circle cx="7" cy="7" r="5.5" stroke-dasharray="2 2.4"/>', "waiting"], ["c-mute", '<circle cx="7" cy="7" r="5.5"/><path d="M4.4 7l2 2 3.4-4"/>', "done"], ["c-fail", '<circle cx="7" cy="7" r="5.5"/><path d="M4.8 4.8l4.4 4.4M9.2 4.8l-4.4 4.4"/>', "failed"], ["c-mute", '<circle cx="7" cy="7" r="5.5"/><path d="M5.2 5.2h3.6v3.6h-3.6z"/>', "stopped"]]],
   ["endpoint", [["c-mute", '<circle cx="7" cy="7" r="4" stroke-dasharray="1.6 1.8"/>', "untested"], ["c-clean", '<circle cx="7" cy="7" r="4"/><circle class="fill" cx="7" cy="7" r="1"/>', "clean"], ["c-vuln", '<path class="fill" d="M7 2l5 5-5 5-5-5z"/>', "vulnerable"], ["c-block", '<path d="M3 3h8v8H3zM3 3l8 8M11 3l-8 8"/>', "blocked"]]],
@@ -269,7 +274,7 @@ export function mount(root, api) {
   const top = el("div", "am-target"), legend = el("div", "tv-legend"), stage = el("div", "tv-stage"), layer = el("div", "tv-labels"), frame = el("div", "tv-frame"), notice = el("div", "tv-notice");
   stage.setAttribute("role", "group"); stage.setAttribute("aria-label", "Target in 3D: its attack surface is the outer shell, agents are around it"); stage.tabIndex = 0;
   for (let i = 0; i < 4; i++) frame.append(el("i")); notice.hidden = true;
-  LEGEND.forEach(([name, items]) => { const map = name === "known vuln", h = el("b", "", name); if (map) h.dataset.map = "1"; legend.append(h); items.forEach(([cls, body, text, w]) => { const s = el("span"); s.innerHTML = mark(cls, body, w); s.append(text); if (map) s.dataset.map = "1"; legend.append(s); }); });
+  LEGEND.forEach(([name, items]) => { const map = name === "known vuln", h = el("b", "", name); if (map) h.dataset.map = "1"; legend.append(h); items.forEach(([cls, body, text, w]) => { const s = el("span"); s.append(mark(cls, body, w), text); if (map) s.dataset.map = "1"; legend.append(s); }); });
   const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud tr", "drag to turn · wheel to zoom · click an agent, an endpoint or a breach"), info = el("div", "tv-hud br"), rows = {};
   [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
   const lod = el("div"), camText = el("div"); info.append(lod, camText);
