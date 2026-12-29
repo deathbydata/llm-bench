@@ -164,7 +164,7 @@ export function createModel(onChange) {
     return { run, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers },
       agents, figures, flags: data.tree?.flags || [], conversations, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
-      surface: { points: data.surface?.points || [], links: data.surface?.links || [] },
+      surface: { points: data.surface?.points || [], links: data.surface?.links || [], touches_dropped: data.surface?.touches_dropped || 0 },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
       live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.assign(Object.create(null), Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data]))),
       runs, plugins };
