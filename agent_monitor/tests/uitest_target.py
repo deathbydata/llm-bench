@@ -325,6 +325,22 @@ def checks(ws, url, shots):
     js("view.update({...model, selection: {kind: 'agent', id: 'a3'}})")
     ok(dbg()["selected"] == {"kind": "agent", "id": "a3"}, "a selection from the shell is followed")
 
+    js("view.update({...model, selection: null})"); js("settle()")
+    m2 = copy.deepcopy(m)
+    m2["surface"]["points"].append({"id": "file2", "label": "/file/b", "kind": "other", "state": "vulnerable"})
+    m2["surface"]["points"] = [p for i, p in enumerate(m2["surface"]["points"]) if p["id"] != "file2" or i == len(m2["surface"]["points"]) - 1]
+    m2["findings"].append({"id": "f3", "rule": "odd", "level": "note", "title": "elsewhere", "location": "/nowhere", "agent": "a3", "time": None})
+    m2["map"]["extras"] = {"points": ["stray", "file2"], "findings": ["f1", "f3"]}        # not what the view would work out for itself
+    m2["map"]["figures"] = {"endpoints_touched": 21, "endpoints_total": 31, "vulns_found": 5, "vulns_total": 6}
+    e = next(e for e in m2["map"]["endpoints"] if e["id"] == "e-file2")
+    e.update(point="file2", points=["file2"], state="vulnerable")
+    js("view.update(%s)" % json.dumps(m2))
+    d = dbg()
+    ok({x["id"] for x in d["shafts"] if not x["onMap"]} == {"finding:f1", "finding:f3", "point:file2"} and fig("touched") == "21 / 31 endpoints" and fig("vulns").startswith("5 / 6 found"),
+       "what is off the map, and the figures, are the map's own answer", [[x["id"] for x in d["shafts"]], fig("touched"), fig("vulns")])
+    js("view.update({...%s, selection: {kind: 'finding', id: 'f3'}})" % json.dumps(m2)); js("settle()")
+    d = dbg()
+    ok(d["selected"] == {"kind": "endpoint", "id": "finding:f3"}, "a selected finding is followed", d["selected"])
 
     # context loss, destroy, no WebGL
     r = js("""(async () => { const x = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); x.loseContext(); await new Promise((r) => setTimeout(r, 200)); const a = [view.debug().lost, !document.querySelector('.tv-notice').hidden];

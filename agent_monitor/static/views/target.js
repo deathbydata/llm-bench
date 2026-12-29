@@ -23,38 +23,35 @@ const seeded = (s) => { let h = hash(s) || 1; return () => { h = Math.imul(h ^ (
 /* ---------------------------------------------------------------- the model as endpoints, vulnerabilities and assets */
 const WORST = { untested: 0, clean: 1, blocked: 2, vulnerable: 3 };
 const EXTRA = "not on the map";
+const stateOf = (o) => (Object.hasOwn(WORST, str(o.state)) ? o.state : "untested");
 const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of the shell radius
 
 function readSurface(model) {
   const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
   const make = (o) => { const e = Object.assign({ point: null, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
   if (!map) {
-    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: str(p.kind) || "surface", state: p.state in WORST ? p.state : "untested" })));
+    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: str(p.kind) || "surface", state: stateOf(p) })));
   } else {
-    const pts = new Map(points.map((p) => [p.id, p])), byId = new Map();
+    const byId = new Map(), extras = map.extras || {}, offPoints = new Set(list(extras.points)), offFindings = new Set(list(extras.findings));
     list(map.endpoints).forEach((e) => {
-      const mine = list(e.points || e.point).map((k) => pts.get(k && k.id ? k.id : k)).filter(Boolean);
-      const state = mine.reduce((s, p) => ((WORST[p.state] || 0) > WORST[s] ? p.state : s), "untested");
-      const o = make({ id: e.id, point: mine.length ? mine[0].id : null, label: str(e.path || e.label || e.id), region: str(e.region) || "surface", state });
-      byId.set(e.id, o); mine.forEach((p) => byPoint.set(p.id, o));
+      const o = make({ id: e.id, point: e.point || null, label: str(e.path || e.label || e.id), region: str(e.region) || "surface", state: stateOf(e) });
+      byId.set(e.id, o); list(e.points).forEach((k) => byPoint.set(k, o));
     });
-    points.forEach((p) => { if (!byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: EXTRA, state: p.state in WORST ? p.state : "untested", onMap: false })); });
+    points.forEach((p) => { if (offPoints.has(p.id) && !byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: EXTRA, state: stateOf(p), onMap: false })); });
     list(map.vulns).forEach((v) => {
       const e = byId.get(v.endpoint); if (!e) return;
       const state = v.state === "found" || v.state === "missed" ? v.state : "unfound";
       if (state === "found") { e.found = true; e.state = "vulnerable"; }
-      vulns.push({ id: v.id, endpoint: e, state, title: str(v.title || v.id), reaches: list(v.reaches), onMap: true, src: v });
+      vulns.push({ id: v.id, endpoint: e, state, title: str(v.title || v.id), reaches: list(v.reaches), onMap: true });
     });
-    const has = (words, text) => list(words).some((w) => w && text.toLowerCase().includes(str(w).toLowerCase()));
-    const known = (f, v) => v.src.finding === f.id || list((v.src.match || {}).rule_any).some((r) => str(r).toLowerCase() === str(f.rule).toLowerCase()) || has((v.src.match || {}).text_any, str(f.title));
-    const stray = new Map(), found = vulns.filter((v) => v.state === "found");
+    const stray = new Map();
     list(model.findings).forEach((f) => {
+      if (!offFindings.has(f.id)) return;
       const loc = str(f.location), at = endpoints.filter((e) => e.label.length > 1 && loc.includes(e.label)).sort((a, b) => b.label.length - a.label.length)[0] || null;
-      if (found.some((v) => (!at || v.endpoint === at) && known(f, v))) return;
       const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false });
       if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
     });
-    endpoints.forEach((e) => { if (e.state === "vulnerable" && !e.found && !stray.has(e)) stray.set(e, { id: "point:" + (e.point || e.id), title: "" }); });
+    points.forEach((p) => { const e = p.state === "vulnerable" && offPoints.has(p.id) && byPoint.get(p.id); if (e && !stray.has(e)) stray.set(e, { id: "point:" + p.id, title: "" }); });
     stray.forEach((s, e) => { e.state = "vulnerable"; vulns.push({ id: s.id, endpoint: e, state: "found", title: s.title, reaches: [], onMap: false }); });
   }
   const links = [];
@@ -482,8 +479,8 @@ export function mount(root, api) {
     const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = sc.endpoints, count = (s) => E.filter((e) => e.state === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.filter((l) => l.recorded).length;
     set("target", str((model.run || {}).target)); set("map", map ? str(map.title || map.name) + (map.version ? " · " + map.version : "") : "");
     set("shell", E.length ? plural(E.length, "endpoint") + ["vulnerable", "blocked", "clean", "untested"].map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded · " + (sc.links.length - rec) + " in flight" : "");
-    const known = E.filter((e) => e.onMap), v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
-    set("touched", map ? known.filter((e) => e.state !== "untested" || e.links.some((l) => l.recorded)).length + " / " + known.length + " endpoints" : ""); set("vulns", map ? v.filter((x) => x.state === "found").length + " / " + v.length + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
+    const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
+    set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
     legend.hidden = !showLegend; legBtn.setAttribute("aria-pressed", String(showLegend)); legend.querySelectorAll("[data-map]").forEach((n) => { n.hidden = !map; });
     cutBtn.hidden = !map; cutBtn.setAttribute("aria-pressed", String(cut)); slider.value = String(size); sizeOut.textContent = (size / 100).toFixed(2) + "x"; slider.setAttribute("aria-valuetext", sizeOut.textContent);
