@@ -44,11 +44,11 @@
     if (r.effort) parts.push('effort ' + r.effort);
     return parts.join(', ');
   }
-  const cfgKey = (r) => r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
+  const cfgKey = (r) => r.lane_key || r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
   function groupConfigs(runs) {
     const m = new Map();
-    for (const r of runs) { const k = cfgKey(r); if (!m.has(k)) m.set(k, { key: k, model: r.model, ctx: r.ctx, fp: r.config_fp || '', runs: [] }); m.get(k).runs.push(r); }
-    for (const c of m.values()) { c.runs.sort((a, b) => (a.ts < b.ts ? 1 : -1)); c.label = c.model + ' @ ' + c.ctx + (B.suiteTag(c.runs[0]) ? ' \u00b7 ' + B.suiteTag(c.runs[0]) : ''); c.sub = (settingText(c.runs[0]) || 'settings not recorded') + (c.fp ? '  [' + c.fp.slice(0, 7) + ']' : '  [no fingerprint: older runs, grouped by model and ctx]'); }
+    for (const r of runs) { const k = cfgKey(r); if (!m.has(k)) m.set(k, { key: k, model: B.shown(r), lane: !!r.lane_key, ctx: r.ctx, fp: r.lane_key ? '' : r.config_fp || '', runs: [] }); m.get(k).runs.push(r); }
+    for (const c of m.values()) { c.runs.sort((a, b) => (a.ts < b.ts ? 1 : -1)); c.label = c.model + ' @ ' + c.ctx + (B.suiteTag(c.runs[0]) ? ' \u00b7 ' + B.suiteTag(c.runs[0]) : ''); c.sub = (settingText(c.runs[0]) || 'settings not recorded') + (c.fp ? '  [' + c.fp.slice(0, 7) + ']' : c.lane ? '  [lane: ' + [...new Set(c.runs.map((r) => r.model))].join(', ') + ']' : '  [no fingerprint: older runs, grouped by model and ctx]'); }
     return [...m.values()];
   }
   function bar(v, cls) {      // a percentage as a bar with the number printed
@@ -58,9 +58,10 @@
   // ------------------------------------------------------------------ filters -> runs
   function filtered() {
     const sel = st.useSel && S.sel.length ? new Set(S.sel) : null;
-    const pass = S.rows.filter((r) => (!sel || sel.has(r.id)) && (!st.models.length || st.models.includes(r.model)) && (!st.ctx || String(r.ctx) === st.ctx)
+    const pass = S.rows.filter((r) => (!sel || sel.has(r.id)) && (!st.models.length || st.models.includes(B.shown(r))) && (!st.ctx || String(r.ctx) === st.ctx)
       && (!st.from || (r.ts || '').slice(0, 10) >= st.from) && (!st.to || (r.ts || '').slice(0, 10) <= st.to) && st.tests.every((t) => modsOf(r).includes(t)));
-    return { ok: pass.filter((r) => r.status === 'ok'), bad: pass.filter((r) => r.status !== 'ok'), sel };
+    const done = pass.filter((r) => r.status === 'ok');
+    return { ok: done.filter((r) => !r.served_changed), changed: done.filter((r) => r.served_changed), bad: pass.filter((r) => r.status !== 'ok'), sel };
   }
   // scores per run: the server's default ones, or (common modules only) a recomputation fetched once per run set
   const cache = new Map();
@@ -96,7 +97,7 @@
 
   // ------------------------------------------------------------------ filter bar
   function filterBar(f) {
-    const models = [...new Set(S.rows.map((r) => r.model))].sort(), ctxs = [...new Set(S.rows.map((r) => String(r.ctx)))].sort((a, b) => a - b);
+    const models = [...new Set(S.rows.map(B.shown))].sort(), ctxs = [...new Set(S.rows.map((r) => String(r.ctx)))].sort((a, b) => a - b);
     const tests = [...new Set(S.rows.flatMap((r) => modsOf(r)))].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
     const tog = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : arr.concat([v]));
     const chip = (on, text, title, fn) => h('button', { class: 'chipbtn' + (on ? ' on' : ''), type: 'button', 'aria-pressed': on ? 'true' : 'false', title, on: { click: fn } }, text);
@@ -115,7 +116,8 @@
     const line = (cls, text) => out.push(h('div', { class: cls }, text));
     line('note', f.ok.length + ' run' + (f.ok.length === 1 ? '' : 's') + ' compared' + (f.sel ? ' (limited to the ' + S.sel.length + ' selected on the Runs page)' : '') + '. ' +
       (f.bad.length ? f.bad.length + ' error / cancelled run' + (f.bad.length === 1 ? '' : 's') + ' match the filters and ' + (f.bad.length === 1 ? 'is' : 'are') + ' excluded from every score: ' +
-        trunc(f.bad.map((r) => r.model + ' @ ' + r.ctx + ' ' + fmtTime(r.ts) + ' (' + r.status + ')').join('; '), 400) : 'No error or cancelled run matches the filters.'));
+        trunc(f.bad.map((r) => B.shown(r) + ' @ ' + r.ctx + ' ' + fmtTime(r.ts) + ' (' + r.status + ')').join('; '), 400) : 'No error or cancelled run matches the filters.'));
+    if (f.changed.length) line('near', 'Left out of every score because the lane\'s model changed during the run: ' + trunc(f.changed.map((r) => r.served_name + ' \u2192 ' + r.served_end + ' (lane ' + r.model + ', ' + fmtTime(r.ts) + ')').join('; '), 400));
     const mm = fpMismatch(f.ok);
     if (mm.length) line('near', 'Not strictly comparable: ' + mm.map((x) => x.module + ' was run with ' + x.n + ' different test versions').join('; ') + ' (the test content or scoring changed between these runs; see the module fingerprints on the Details tab).');
     if (st.common && sc && sc.common) line(sc.common.length ? 'note' : 'near', sc.common.length ? 'Common modules only: every score below uses only ' + sc.common.join(', ') + ' (the modules all ' + f.ok.filter((r) => Object.keys((r.scores || {}).modules || {}).length).length + ' scored runs share).'
@@ -139,7 +141,7 @@
   function cfgDiffRows(runs) {
     const defs = [
       ['Run time', (r) => fmtTime(r.ts)], ['Status', (r) => r.status === 'ok' ? 'ok' : r.status + (r.error && r.status === 'error' ? ': ' + trunc(r.error, 80) : '')],
-      ['Model', (r) => r.model], ['Context', (r) => r.ctx],
+      ['Model', (r) => B.shown(r)], ['Context', (r) => r.ctx],
       ['Modules run', (r) => modsOf(r).join(', ')], ['Tests (declared)', (r) => r.tests || ''],
       ['Temperature', (r) => r.temperature], ['Other sampling', (r) => B.samplingText(r, true)],
       ['Model profile', (r) => r.profile === undefined ? '' : r.profile ? 'applied' : 'none'],
@@ -167,7 +169,7 @@
     if (runs.length < 2) return emptyState('The Details tab compares 2 to 6 individual runs side by side: tick them on the Runs page (checkboxes), then press "Compare selected". Selected so far: ' + runs.length + '.');
     const cols = runs.length;
     const thead = h('tr', {}, h('th', {}, 'Metric'), runs.map((r, i) => h('th', { class: 'num wrap' }, (i === 0 ? 'A (base) ' : String.fromCharCode(65 + i) + ' '),
-      h('span', { class: 'sub' }, r.model + ' @ ' + r.ctx), h('span', { class: 'sub' }, fmtTime(r.ts)))));
+      h('span', { class: 'sub' }, B.shown(r) + ' @ ' + r.ctx, ...B.rowBadges(r)), h('span', { class: 'sub' }, fmtTime(r.ts)))));
     const body = [];
     // summary scores first (error / cancelled runs have none)
     const okRuns = runs.filter((r) => r.status === 'ok'), sc = scoresFor(okRuns), of = (r) => (sc.map && r.status === 'ok' ? sc.map.get(r.id) : null);

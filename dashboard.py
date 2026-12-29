@@ -357,7 +357,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
               "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
               "remote_server", "server_n_ctx", "server_model", "server_build", "server_slots",     # a llama-server on another machine (#195)
-              "served_name", "served_end", "served_changed", "sampling_from", "shown_model",     # a lane's run (#254)
+              "served_name", "served_end", "served_changed", "sampling_from", "shown_model", "lane_key",     # a lane's run (#254)
               "effort", "server_effort_levels",     # the thinking effort sent and the levels the server names (#197)
               *(f"{m}_{k}" for m in QSET_LABELS for k in ("full", "partial", "partial_error", "scoring_v", "topics")),     # question sets (#205)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
@@ -372,8 +372,25 @@ NON_METRIC_MODULE_SUFFIXES = ("_ended_by_user", "_ended_at", "_cases_planned", "
 ATTEMPT_FIELD_RE = re.compile(r"[a-z0-9]+_attempts(_log)?")
 
 
+LANE_SERVED_S = 30       # how long the answer to "which model does this lane serve" counts
+
+
+def served_now(entry):
+    """The model the entry's llama-server names in GET /props, or None.  The entry's key goes to its own endpoint only: no
+    redirect, no proxy; it is read here and kept nowhere."""
+    import runqueue, urllib.request
+    from engine.runner import served_name
+    req = urllib.request.Request(runqueue._server_url(entry, "/props"))
+    key = os.environ.get(entry.get("api_key_env") or "") or ""
+    if key:
+        req.add_unredirected_header("Authorization", "Bearer " + key)
+    with urllib.request.build_opener(runqueue._NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=runqueue.LANE_READ_S) as r:
+        props = json.loads(r.read(2 ** 20))
+    return served_name(props) if isinstance(props, dict) else None
+
+
 # the /api/live list is polled every 2 s: only the run_start fields its readers use (kb.js; plus suite / suite_v out of settings) (#216)
-LIVE_LIST_START_KEYS = ("model", "ctx", "tests", "pid", "pid_created")     # pid, pid_created: queue.js (#223)
+LIVE_LIST_START_KEYS = ("model", "served_name", "ctx", "tests", "pid", "pid_created")     # pid, pid_created: queue.js (#223)
 
 
 def _non_metric(k):
@@ -503,6 +520,9 @@ def flatten_row(row, stamp, idx, fname):
     r["config"] = f"{r.get('model','?')}|{r.get('ctx','?')}"
     r["ts"] = r.get("time") or ""
     r["shown_model"] = r.get("served_name") or r.get("model")     # scores.shown_model; computed here, never stored
+    if r.get("served_name"):        # a lane's run: the pages group it by the server's own configuration key (#254)
+        import scores
+        r["lane_key"] = scores.config_key(r)
     return r
 
 
@@ -2202,6 +2222,7 @@ class Control:
     _settings_lock = threading.Lock()
 
     def __init__(self, results_dir, enabled=False, bench_config=None, queue_path=None):
+        self._served = {}       # lane entry -> (mono time, (endpoint, key variable), served model or None)
         import secrets
         self.results, self.enabled = os.path.abspath(results_dir), enabled
         self.bench_config = bench_config
@@ -2563,7 +2584,8 @@ class Control:
         ep = m.get("endpoint")
         ke = m.get("api_key_env") if isinstance(m.get("api_key_env"), str) else ""
         d = {"endpoint_host": "", "needs_consent": True, "api_model": str(m.get("api_model") or ""), "key_env": ke,
-             "key_set": bool(ke and os.environ.get(ke)), **({"server": "llama"} if m.get("server") == "llama" else {})}
+             "key_set": bool(ke and os.environ.get(ke)), **({"server": "llama"} if m.get("server") == "llama" else {}),
+             **({"lane": True} if m.get("lane") is True else {})}
         try:
             d["endpoint_host"], d["needs_consent"] = bench_fit.endpoint_host(ep), bench_fit.remote_needs_consent(ep)
         except ValueError:      # urlsplit's message quotes the netloc, userinfo included: never pass it on
@@ -2578,6 +2600,38 @@ class Control:
                     msg = msg.replace(s, "(the endpoint URL)")
             d["remote_error"] = msg
         return d
+
+    def lane_models(self):
+        """{lane entry: the model its server names now, or None when it cannot be read}; each answer counts LANE_SERVED_S (#254)."""
+        import bench_fit, runqueue
+        now, out, jobs = time.monotonic(), {}, []
+
+        def read(name, m, key):
+            try:
+                out[name] = served_now(m)
+            except Exception:
+                out[name] = None
+            self._served[name] = (time.monotonic(), key, out[name])
+
+        for n, m in self.entries().items():
+            if m.get("lane") is not True:
+                continue
+            try:
+                bench_fit.check_entry(m)
+                key = (m["endpoint"], m.get("api_key_env"))
+            except (ValueError, KeyError, TypeError):
+                out[n] = None
+                continue
+            seen = self._served.get(n)
+            if seen and seen[1] == key and now - seen[0] < LANE_SERVED_S:
+                out[n] = seen[2]
+            else:
+                jobs.append(threading.Thread(target=read, args=(n, m, key), daemon=True))
+        for j in jobs:
+            j.start()
+        for j in jobs:
+            j.join(runqueue.LANE_READ_S * 2)
+        return {n: out.get(n) for n, m in self.entries().items() if m.get("lane") is True}
 
     def models(self):
         out = []
@@ -4209,6 +4263,9 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json(info, 200, head)
             if parts == ["api", "calls"]:
                 return self._json({"calls": ctl.calls()}, 200, head)
+            if parts == ["api", "lanes"]:       # like /api/queue "lanes": nothing for a locked LAN client
+                locked = not is_loopback_addr(self._client()) and not self._remote_ok()
+                return self._json({"lanes": None if locked else ctl.lane_models()}, 200, head)
             if parts == ["api", "queue"]:
                 if ctl.queue is None:
                     return self._json({"error": "queue not available"}, 404, head)
@@ -8880,7 +8937,7 @@ def selftest():
         ok(lj2["events"] == [] and lj2["next"] == 99, "live from past the end")
         # the list is light (#216) and large JSON replies are gzipped
         import gzip, http.client
-        heavy_start = {"t": time.time() - 5, "ev": "run_start", "v": 1, "pid": 4321, "pid_created": 133000000000000000, "model": "m-heavy", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "pad": "s" * 9000},
+        heavy_start = {"t": time.time() - 5, "ev": "run_start", "v": 1, "pid": 4321, "pid_created": 133000000000000000, "model": "m-heavy", "served_name": "Heavy-Q4", "ctx": 4096, "tests": ["hard"], "settings": {"suite": "agentic", "suite_v": "9", "pad": "s" * 9000},
                        "server_args": ["a" * 9000], "sampling": {"pad": "p" * 9000}, "plans": {"hard": [1, "turns", True]}}
         heavy = "20260101-000000_m-heavy_4096"
         put(f"live/{heavy}.jsonl", json.dumps(heavy_start) + "\n")

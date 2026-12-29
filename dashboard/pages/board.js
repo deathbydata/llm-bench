@@ -52,7 +52,7 @@
       const rowFor = (e) => { const s = e.stats || {}; const f = h('div', { class: 'pm-fill' }); f.style.width = Math.max(0, Math.min(100, e.score / top * 100)).toFixed(1) + '%';
         return h('tr', { class: e.rank === 1 ? 'first' : '' }, h('td', { class: 'rank' }, String(e.rank), e.tied ? h('span', { class: 'tie' }, 'tie') : null),
           h('td', { class: 'wrap' }, h('button', { class: 'link', type: 'button', title: st.unit === 'run' ? 'open this run' : 'open its scorecard on the Model performance page',
-            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
+            on: { click: () => { if (st.unit === 'run') go('detail', { run: e.key }); else { B.perfFocus = e.config; go('perf'); } } } }, B.shown(e) + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), ...B.laneBadges(B.laneNames(e)), e.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null, e.approx_runs > 0 ? h('span', { class: 'badge', title: 'hard scores in ' + e.approx_runs + ' run(s) are approximate' }, 'APPROX ' + e.approx_runs) : null,
             h('span', { class: 'sub' }, (e.settings || 'settings not recorded') + (e.config_fp ? '  [' + e.config_fp.slice(0, 7) + ']' : '') + (st.unit === 'run' ? '  ' + String(e.time || '').replace('T', ' ') : '')),
             e.mixed ? h('span', { class: 'badge warn', title: 'its runs used different versions of this test' }, 'MIXED VERSIONS') : null,
             e.comparable === false ? h('span', { class: 'badge warn', title: e.note || 'not strictly comparable' }, 'NOTE') : null, e.comparable === false ? h('span', { class: 'sub note-text' }, e.note || '') : null),
@@ -83,7 +83,7 @@
         kids.push(h('h2', {}, 'Leaders by individual test'));
         kids.push(h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Module', '1st', '2nd', '3rd', 'Configurations ranked', ''].map((x) => h('th', {}, x)))),
           h('tbody', {}, ml.map((m) => h('tr', {}, h('td', {}, labels[m.module] || m.module), [0, 1, 2].map((k) => { const e = m.top[k];
-            return h('td', { class: 'wrap' }, e ? [h('button', { class: 'link', type: 'button', on: { click: () => { B.perfFocus = e.config; go('perf'); } } }, e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), ' ' + p1(e.score) + ' ',
+            return h('td', { class: 'wrap' }, e ? [h('button', { class: 'link', type: 'button', on: { click: () => { B.perfFocus = e.config; go('perf'); } } }, B.shown(e) + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')), ...B.laneBadges(B.laneNames(e)), ' ' + p1(e.score) + ' ',
               h('span', { class: 'sub' }, 'rank ' + e.rank + ', n=' + e.n + (e.settings ? ', ' + trunc(e.settings, 40) : ''))] : ''); }),
             h('td', { class: 'num' }, String(m.entries), m.other_groups ? h('span', { class: 'sub' }, '+' + m.other_groups + ' other version group' + (m.other_groups === 1 ? '' : 's')) : null),
             h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('m:' + m.module) } }, 'rank by this'))))))));
@@ -92,7 +92,7 @@
       if (module()) {
         kids.push(h('h3', {}, 'Each case of ' + (labels[module()] || module()) + ': best pass rate'));
         const clBody = h('tbody', {}), clLz = B.lazyRows(clBody, cl, (c) => h('tr', {}, h('td', { class: 'wrap', title: c.id }, trunc(c.label, 70)), h('td', { class: 'num' }, p1(c.best)),
-            h('td', { class: 'wrap' }, c.leaders === c.configs && c.configs > 1 ? 'all ' + c.configs : c.top.map((e) => e.model + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')).join(', ') + (c.leaders > c.top.length ? ' and ' + (c.leaders - c.top.length) + ' more' : '')),
+            h('td', { class: 'wrap' }, c.leaders === c.configs && c.configs > 1 ? 'all ' + c.configs : c.top.map((e) => B.shown(e) + ' @ ' + e.ctx + (B.suiteTag(e) ? ' \u00b7 ' + B.suiteTag(e) : '')).join(', ') + (c.leaders > c.top.length ? ' and ' + (c.leaders - c.top.length) + ' more' : '')),
             h('td', { class: 'num' }, p1(c.mean)), h('td', { class: 'num' }, String(c.configs)),
             h('td', {}, h('button', { class: 'btn', type: 'button', on: { click: () => rankBy('c:' + module() + ':' + c.id) } }, 'rank by this'))), { batch: 60 });
         kids.push(cl.length ? h('div', {}, h('div', { class: 'tablewrap' }, h('table', { class: 'leaders' }, h('thead', {}, h('tr', {}, ['Case', 'Best pass rate %', 'Held by', 'Mean over configurations %', 'Configurations', ''].map((x) => h('th', {}, x)))), clBody)), clLz.foot)
@@ -105,5 +105,5 @@
     onLeave(() => { clearInterval(t); token++; });
     return root;
   }
-  B.register({ id: 'board', order: 3.7, group: 'EVALUATE', code: 'LB', label: 'Leaderboard', view });
+  B.register({ id: 'board', order: 3.7, group: 'EVALUATE', code: 'LB', label: 'Leaderboard', view, needsRuns: true });
 })(window.Bench);

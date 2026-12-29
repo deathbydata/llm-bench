@@ -1,7 +1,7 @@
 'use strict';
 /* page module: registers itself with the router in app.js (see Bench.register) */
 (function (B) {
-  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, rowBadges, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
+  const { h, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, fmtTime, trunc, cmp, emptyState, HINT, hintFor, statusBadge, rowBadges, shown, baseKey, modsOf, configs, go, update, getJSON, lazy, pre, kvList, valText } = B;
 
   const { glyph, rowActions, filterChips, scoreTone } = B;
   const DASH = '–';
@@ -83,8 +83,8 @@
     cell: (r) => h('span', { title: r.status === 'ok' ? 'ok' : r.status === 'cancelled' ? 'cancelled' : 'error' + (r.error ? ': ' + r.error : '') }, glyph(r.status === 'ok' ? 'ok' : r.status === 'cancelled' ? 'cancelled' : 'failed')) };
   const C_TS = { id: 'ts', key: 'time', label: 'Started', tip: 'When the run started.', sort: (r) => r.ts,
     cell: (r) => h('button', { class: 'k-act st', type: 'button', title: 'open this run', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)) };
-  const C_MODEL = { id: 'model', key: 'model', label: 'Model', tip: 'The model that was tested.', fixed: 1, sort: (r) => r.model, cls: 'm',
-    cell: (r) => [h('b', { class: 'k-bright', title: r.model }, r.model), ' ', h('span', { class: 'k-tags' }, ...rowBadges(r),
+  const C_MODEL = { id: 'model', key: 'model', label: 'Model', tip: 'The model that was tested.', fixed: 1, sort: (r) => shown(r), cls: 'm',
+    cell: (r) => [h('b', { class: 'k-bright', title: shown(r) }, shown(r)), ' ', h('span', { class: 'k-tags' }, ...rowBadges(r),
       r.status === 'cancelled' ? h('span', { class: 'k-tag k-warn' }, 'stopped') : null,
       r.status === 'error' ? h('span', { class: 'k-fail rsn', title: r.error || false }, trunc(r.error || 'error', 40)) : null)] };
   const C_CTX = { id: 'ctx', key: 'ctx', label: 'Ctx', tip: 'The context window, in tokens, the model was loaded with.', num: 1, sort: (r) => r.ctx, cell: (r) => h('span', { class: 'k-dim' }, String(r.ctx)) };
@@ -109,13 +109,13 @@
   // suites: tag filter (module-local, not in the URL) and a signed delta against the same model and ctx's most recent baseline run
   let suiteF = '';
   const isBase = (r) => !B.suiteTag(r);
-  const baseBy = (() => { let rows = null, m = null; return () => { if (rows !== S.rows) { rows = S.rows; m = new Map(); for (const r of S.rows) if (isBase(r) && r.status === 'ok') { const k = r.model + '|' + r.ctx, a = m.get(k); if (!a) m.set(k, [r]); else a.push(r); } for (const a of m.values()) a.sort((x, y) => String(y.ts || '').localeCompare(String(x.ts || ''))); } return m; }; })();
+  const baseBy = (() => { let rows = null, m = null; return () => { if (rows !== S.rows) { rows = S.rows; m = new Map(); for (const r of S.rows) if (isBase(r) && r.status === 'ok' && !r.served_changed) { const k = baseKey(r), a = m.get(k); if (!a) m.set(k, [r]); else a.push(r); } for (const a of m.values()) a.sort((x, y) => String(y.ts || '').localeCompare(String(x.ts || ''))); } return m; }; })();
   const suiteEff = () => (suiteF === '-' || S.rows.some((r) => B.suiteTag(r) === suiteF) ? suiteF : '');   // a tag no row has any more counts as all
   function suiteDelta(r, col) {
     const val = col.rat || col.sort;   // rat: the ratio behind an x/y or percent cell, undefined when the total is 0 or missing; its delta is in pp
     if (isBase(r) || !val) return null;
     const v = val(r); if (typeof v !== 'number' || !isFinite(v)) return null;
-    const a = baseBy().get(r.model + '|' + r.ctx); if (!a) return null;
+    const a = baseBy().get(baseKey(r)); if (!a) return null;
     let b; for (const x of a) { const bv = val(x); if (typeof bv === 'number' && isFinite(bv)) { b = bv; break; } }
     if (b === undefined) return null;
     if (col.rat) {
@@ -168,7 +168,7 @@
   function filterRows(noStatus) {
     const f = S.f;
     return S.rows.filter((r) => {
-      if (f.model && r.model !== f.model) return false;
+      if (f.model && shown(r) !== f.model) return false;
       if (f.ctx && String(r.ctx) !== f.ctx) return false;
       if (f.mod && !modsOf(r).includes(f.mod)) return false;
       const sf = suiteEff(); if (sf === '-' ? !isBase(r) : sf && B.suiteTag(r) !== sf) return false;
@@ -235,7 +235,7 @@
     refreshInfo();
     if (!S.rows.length) return h('div', {}, emptyState('No benchmark results found in ' + S.dir + '. Run', 'run-bench.cmd'), S.note ? h('div', { class: 'note' }, S.note) : null,
       h('div', { class: 'toolbar2' }, h('button', { class: 'btn', type: 'button', on: { click: () => { trashOpen = !trashOpen; update(); } } }, trashOpen ? 'Hide trash' : 'Show trash')), trashOpen ? trashPanel() : null);
-    const models = [...new Set(S.rows.map((r) => r.model))].sort();
+    const models = [...new Set(S.rows.map(shown))].sort();
     const ctxs = [...new Set(S.rows.map((r) => r.ctx))].sort((a, b) => a - b);
     const mods = [...new Set(S.rows.flatMap(modsOf))].sort((a, b) => modOrder(a) - modOrder(b) || a.localeCompare(b));
     const base = filterRows(true), nFailed = base.filter((r) => r.status !== 'ok').length, nOk = base.length - nFailed;
