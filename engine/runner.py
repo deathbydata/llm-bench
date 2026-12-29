@@ -160,7 +160,8 @@ def lane_entry(cfg, mcfg, facts):
     """(a copy of a lane's entry with the sampling this run uses, "family" or "entry"): the first "lane_sampling" item whose
     "match" is in the served file's name, case ignored, replaces the entry's own "sampling"."""
     if facts.get("served_name"):
-        names = f"{facts.get('server_model')}\n{facts['served_name']}".lower()     # with and without .gguf and the shard number
+        name, full = facts["served_name"], facts.get("server_model") or ""     # without and with .gguf and the shard number
+        names = f"{full if full.startswith(name) else ''}\n{name}".lower()     # a path over 200 characters leaves a folder in server_model
         for r in cfg.get("lane_sampling") or []:
             if r["match"].strip().lower() in names:
                 return dict(mcfg, sampling=dict(r["sampling"])), "family"

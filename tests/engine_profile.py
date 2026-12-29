@@ -1431,6 +1431,11 @@ def selftest_lane_rules():
     names = [runner.served_name({"model_path": p}) for p in ("D:\\m\\Test-Q4.gguf", "/m/Big-Q4-00001-of-00003.gguf", "/m/" + "d" * 250 + "/New.GGUF", "plain", "", None, 7)]
     chk("profile.lane.name", names == ["Test-Q4", "Big-Q4", "New", "plain", None, None, None] and runner.served_name({"model_alias": "x"}) is None,
         f"served name: no folder, .gguf or shard number; an alias is no model file: {names}")
+    from engine.server import props_facts
+    fam = {"lane_sampling": [{"match": "fam-", "sampling": {"top_k": 7}}]}
+    pick = lambda p: runner.lane_entry(fam, {}, {**props_facts({"model_path": p}), "served_name": runner.served_name({"model_path": p})})[1]
+    got = [pick("/m/fam-" + "d" * 250 + "/New.gguf"), pick("/m/fam-x/New.gguf"), pick("/m/Fam-New-00001-of-00002.gguf")]
+    chk("profile.lane.family.file", got == ["entry", "entry", "family"], f"a match in the file name only, also when a long path cuts server_model to its folder: {got}")
     fp = lambda m: bf.config_fp({"models": {}}, m, 4096)
     chk("profile.lane.fp", fp(dict(ep, server="llama", lane=True)) == fp(dict(ep, server="llama")), "the flag is not in config_fp")
     return fails
