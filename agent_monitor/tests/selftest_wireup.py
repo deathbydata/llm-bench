@@ -317,8 +317,8 @@ def test_agents(ok, tmp):
            "plugin by caller; no agent for another caller, an unknown id, or a beginning that was not read")
         raw = site.req("/api/state")[2]
         calls = {c["span_id"]: c for c in json.loads(raw)["calls"]}
-        ok(calls["a1"]["tool_names"] == ["ls"] and calls["b1"]["tool_names"] == [] and calls["a1"]["lane"] == "demo-lane" and "secret" not in json.dumps(calls),
-           "a call has its lane and tool names, not the arguments")
+        ok(calls["a1"]["tool_names"] == ["ls"] and calls["b1"]["tool_names"] == [] and calls["a1"]["lane"] == "demo-lane" and "secret" not in json.dumps({k: v for k, v in json.loads(raw).items() if k != "tool_lines"}),
+           "a call has its lane and tool names; the arguments are nowhere but in tool_lines")
         ok([(x["id"], x["agent"], x["text"]) for x in json.loads(raw)["tool_lines"]] == [("a1/0", B, "a: secret")], "a tool line has them, and the agent once matched")
         seq = site.app.store.seq
         write(os.path.join(d, ".state", "agents.json"), {"statuses": {B: "running", "99999999": "running"}, "metadata": {"99999999": {"task": "wait"}}})
