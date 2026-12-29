@@ -80,7 +80,7 @@ seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps 
 ## The page
 `static/index.html` with `app.js` (header, view switch, drawer, URL hash), `model.js` (the model of every view) and `base.css`
 (the `--am-*` tokens a plugin may override under `[data-plugin="<name>"]`). Views are `static/views/<id>.js`, loaded when
-chosen; one that does not load shows a notice and the others still work. The model and the view modules are described in
+chosen; one that does not load is asked for twice more, then a notice says to reload and the others still work. The model and the view modules are described in
 [contracts/agent-monitor-frontend.md](contracts/agent-monitor-frontend.md).
 
 - **Graph:** the target, the root agent and its children by depth, with each agent's calls, tokens, todos and last tool call,

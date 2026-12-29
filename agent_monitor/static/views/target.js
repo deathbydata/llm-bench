@@ -597,7 +597,8 @@ export function mount(root, api) {
   listen(mq, "change", (e) => { reduced = e.matches; if (reduced) born.forEach((t, k) => born.set(k, -1e3)); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) wake(); });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
 
-  const ready = import(THREE_URL).then((m) => { if (dead) return; T = m; try { start(); } catch (e) { giveUp(); return; } apply(); }, () => { if (!dead) giveUp(); });
+  const three = (n = 0) => import(THREE_URL + (n ? "?try=" + n : "")).catch((e) => (n < 2 && !dead ? three(n + 1) : Promise.reject(e)));     // a reply can be lost
+  const ready = three().then((m) => { if (dead) return; T = m; try { start(); } catch (e) { giveUp(); return; } apply(); }, () => { if (!dead) giveUp(); });
   // the view's stylesheet may arrive after the first frame: read the colours and sizes again then
   const sheet = document.querySelector("link[data-tv-css]"); if (sheet && !sheet.sheet) listen(sheet, "load", () => { if (gl && !dead) { readColours(); U.uBg.value.set(...colours.bg); U.uAcc.value.set(...colours.accent); wireDirty = true; resize(); } });
 

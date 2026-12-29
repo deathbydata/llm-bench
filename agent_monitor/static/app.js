@@ -31,8 +31,17 @@ const api = id => ({
 });
 
 function notice(root, id, e) {
-  root.replaceChildren(h("div", "panel empty warn", `[!!] the ${VIEWS[id]} view did not load. The other views still work.`));
+  root.replaceChildren(h("div", "panel empty warn", `[!!] the ${VIEWS[id]} view did not load: reload the page to try again. The other views still work.`));
   console.warn(id, e);
+}
+
+// A reply can be lost or hang on the loopback: the file is asked for again under another address, three times in all.
+async function load(id, turn) {
+  for (let n = 0; ; n++) {
+    try {
+      return await Promise.race([import(`./views/${id}.js${n ? "?try=" + n : ""}`), new Promise((_, no) => setTimeout(no, 6000, new Error("no reply")))]);
+    } catch (e) { if (n === 2 || turn !== mounting) throw e; }
+  }
 }
 
 async function show(id) {
@@ -44,7 +53,7 @@ async function show(id) {
   root.id = "view-" + id;
   $("view").replaceChildren(root);
   try {
-    const mod = await import(`./views/${id}.js`);
+    const mod = await load(id, turn);
     if (turn !== mounting) return;
     mounted = { id, root, handle: mod.mount(root, api(id)) };
     if (store.model) mounted.handle.update(store.model);
