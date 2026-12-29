@@ -34,6 +34,7 @@ import urllib.request
 
 import scan_test
 import scanplus_test
+from engine import scan_block
 
 TAKEN_PORTS = {8080, 8090, 8765, 18080}     # AGENTS.md rule 7.2: never bound by the ZAP daemon
 READY_TIMEOUT_S = 120       # the first zap_scan waits this long for the daemon
@@ -104,14 +105,15 @@ def _kill_tree(proc):
 
 def _avoid_ports(cfg):
     """Ports the daemon must never take (it binds before the targets do, and this machine's dynamic range starts at 1024):
-    rule 7.2's, the scan target's port, scanplus's in-scope ports and its nmap range, as configured."""
+    rule 7.2's, the scan target's port, scanplus's in-scope ports and its nmap range, as configured,
+    in every port block (--scan-block): another run may scan in any of them."""
     avoid = set(TAKEN_PORTS)
-    try:
-        avoid.add(int(((cfg or {}).get("scan") or {}).get("target_port", 18080)))
-        _h, ports, lo, hi = scanplus_test.scope(cfg)
-        avoid.update(ports, range(lo, hi + 1))
-    except (TypeError, ValueError):
-        avoid.update(range(18080, 18190))
+    for n in range(scan_block.MAX_BLOCK + 1):
+        try:
+            b = scan_block.ports_of(cfg, n)
+            avoid.update([b["target_port"]], b["ports"], range(b["range"][0], b["range"][1] + 1))
+        except (TypeError, ValueError):
+            avoid.update(range(18080 + scan_block.STEP * n, 18190 + scan_block.STEP * n))
     return avoid
 
 

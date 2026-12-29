@@ -39,4 +39,6 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 
 ## Seam for stage 2
 
-Rule b is the `SCAN_PORTS` resource in `runqueue.py`, held beside an item's lanes. Stage 2 (not built) gives each run its own port block, which replaces that resource.
+Rule b is the `SCAN_PORTS` resource in `runqueue.py`, held beside an item's lanes. Stage 2 gives each run its own port block, which replaces that resource (the queue side is not built).
+
+The engine side is `bench_fit.py --scan-block N` (0 to 15, default 0; `engine/scan_block.py`). Block 0 is the configured ports. Block N adds 1000*N to `scan.target_port` (18080), `scanplus.ports` (18181-18183) and `scanplus.range` (18180-18189), so two runs may scan at the same time only in different blocks. The block changes no fingerprint: `module_fps` hashes the config as it was before the block. For N > 0 the row and `run_start` carry `scan_block`: `{block, target_port, ports, range}`. If a port of the block is already in use, the run ends with exit code 1 and an error naming the port, before a server starts or a model is asked. ZAP's own port avoids the ports of every block.
