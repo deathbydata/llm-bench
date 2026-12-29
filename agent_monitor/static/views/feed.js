@@ -16,7 +16,7 @@ export function paint(box, sig, build) {
 export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("span", "hl"), h("span", "lab", label), h("span", "note", note)), ...extra);
 
 export function treePanel(box, m, api) {
-  const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.caller === m.plugin.caller) : [];
+  const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.plugin === m.plugin.name) : [];
   paint(box, [m.agents, m.figures, m.selection, unmatched.length], () => {
     const out = [khead("agents", `${m.agents.length} agents · ${m.agents.filter(a => a.status === "running").length} running`)];
     const seen = new Set(), ids = new Set(m.agents.map(a => a.id));
@@ -42,7 +42,7 @@ export function treePanel(box, m, api) {
     if (!m.agents.length) out.push(h("div", "empty mono", "none yet"));
     if (unmatched.length) {
       const sel = m.selection?.id === "unmatched";
-      const b = add(h("button", "node mono"), h("span", "warn", "unmatched "), h("span", "note", `${unmatched.length} conversations`));
+      const b = add(h("button", "node mono"), h("span", "warn", "unmatched "), h("span", "note", `${unmatched.length} ${unmatched.length === 1 ? "conversation" : "conversations"}`));
       b.dataset.agent = b.dataset.key = "unmatched";
       b.setAttribute("aria-pressed", String(sel));
       b.onclick = () => api.select(sel ? { kind: null } : { kind: "agent", id: "unmatched" });
@@ -82,9 +82,9 @@ function callBody(m, c, k) {
 function callRow(m, c, k, state, redraw, api) {
   const open = state.open.has(k.span);
   const full = m.details[c.id]?.calls.find(x => x.span_id === k.span);
-  const parts = (full?.output || []).flatMap(x => x.parts || []), tool = parts.find(p => p.type === "tool_call");
+  const parts = (full?.output || []).flatMap(x => x.parts || []);
   const summary = k.state === "running" ? "in flight, no output yet" : k.state === "error" ? k.error_type || "error"
-    : tool ? `${tool.name}  ${firstLine(show(tool.arguments))}` : firstLine(parts.find(p => p.type === "text")?.content) || k.state;
+    : k.tool_names[0] ? `${k.tool_names[0]}  ${k.tool_args}` : firstLine(parts.find(p => p.type === "text")?.content) || k.state;
   const right = [k.tokens_in != null && `in ${kf(k.tokens_in)} · out ${kf(k.tokens_out)}`, k.duration_ms != null && `${(k.duration_ms / 1000).toFixed(1)} s`,
     k.lane && "lane " + k.lane].filter(Boolean).join(" · ");
   const b = add(h("button", "call mono st-" + k.state), h("span", "caret", open ? "▾" : "▸"), h("span", "note", clock(k.start)),
@@ -122,11 +122,13 @@ function once(m, c, kind, state, redraw, api) {
 export function feedPanel(box, m, api, state, extra) {
   const redraw = () => feedPanel(box, m, api, state, extra);
   state.redraw = redraw;
-  const callers = [...new Set(m.conversations.map(c => c.caller).filter(Boolean))];
-  const caller = state.caller ?? api.pref("caller") ?? (callers.includes(m.plugin.caller) ? m.plugin.caller : "all");
+  if (state.run !== m.run?.id) { state.run = m.run?.id; state.caller = null; }        // the preference is per run
+  const all = m.conversations.filter(c => !c.other_run);
+  const callers = [...new Set(all.map(c => c.caller).filter(Boolean))];
+  const caller = state.caller ?? api.pref("caller") ?? (m.plugin.callers.find(c => callers.includes(c)) || "all");
   const chosen = caller === "all" || callers.includes(caller) ? caller : "all";
   const sel = m.selection?.kind === "agent" ? m.selection.id : null;
-  let shown = m.conversations.filter(c => chosen === "all" || c.caller === chosen);
+  let shown = all.filter(c => chosen === "all" || c.caller === chosen);
   const unmatched = c => m.plugin.capabilities.includes("tree") && !c.agent;
   if (sel) shown = shown.filter(c => sel === "unmatched" ? unmatched(c) : c.agent === sel);
   const newest = c => String(c.calls.at(-1)?.start || "");
@@ -142,14 +144,14 @@ export function feedPanel(box, m, api, state, extra) {
     }), extra ? extra() : null);
     const who = sel === "unmatched" ? "unmatched" : sel ? m.agents.find(a => a.id === sel)?.name || sel : "all agents";
     const out = [khead("feed", who + " · newest first", chips)];
-    if (!shown.length) out.push(h("div", "empty mono", chosen === "all" || !m.conversations.length ? "no calls seen" : "no calls from this caller"));
+    if (!shown.length) out.push(h("div", "empty mono", chosen === "all" || !all.length ? "no calls seen" : "no calls from this caller"));
     for (const c of shown) {
       const agent = m.agents.find(a => a.id === c.agent);
-      const title = unmatched(c) ? (c.caller === m.plugin.caller ? "unmatched" : c.caller) : agent?.name || c.caller;
+      const title = unmatched(c) ? (c.plugin === m.plugin.name ? "unmatched" : c.caller) : agent?.name || c.caller;
       const n = c.calls.length, running = c.calls.filter(k => k.state === "running").length;
       const g = add(h("div", "group"), add(h("div", "ghead mono"), h("span", "gname", title),
-        h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
-          running && `${running} in flight`, c.errors && `${c.errors} errors`].filter(Boolean).join(" · "))));
+        h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, c.plugin !== m.plugin.name && "plugin " + c.plugin, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
+          running && `${running} in flight`, c.errors && `${c.errors} ${c.errors === 1 ? "error" : "errors"}`].filter(Boolean).join(" · "))));
       g.dataset.conversation = c.id;
       add(g, ...once(m, c, "system", state, redraw, api), ...once(m, c, "tools", state, redraw, api));
       for (const k of [...c.calls].reverse()) add(g, ...callRow(m, c, k, state, redraw, api));

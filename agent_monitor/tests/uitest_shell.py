@@ -23,7 +23,8 @@ from agent_monitor.server import TYPES, static_path
 from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
-MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False}
+MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False}
+LOSE, ASKED = set(), []         # files whose next request fails, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
 
@@ -32,7 +33,7 @@ def call(span, conv, sec, status="ok", **kw):
     c = {"span_id": span, "conversation": conv, "status": status, "start_time": T % sec, "end_time": None if status == "started" else T % (sec + 2),
          "caller": "tool-x" if conv != "c3" else "other", "lane": "A", "model": "demo-model", "input_tokens": 1000, "output_tokens": 20,
          "cache_read_tokens": 500, "duration_ms": 2000, "ttft_ms": 300, "error_type": None, "error_message": None, "messages_base": 3,
-         "system_hash": "syshash1", "tools_hash": "toolhash1", "seq": 5}
+         "system_hash": "syshash1", "tools_hash": "toolhash1", "tool_names": ["demo_tool"] if span == "s1" else [], "seq": 5}
     c.update(kw)
     return c
 
@@ -42,7 +43,7 @@ CALLS = [call("s1", "c1", 5), call("s2", "c1", 10, "started", input_tokens=None,
 
 
 def conv(cid, agent, caller, running=0, errors=0, earlier=False):
-    return {"id": cid, "seq": 5, "agent": agent, "caller": caller, "lane": "A", "model": "demo-model", "calls": 1, "calls_dropped": 0,
+    return {"id": cid, "seq": 5, "agent": agent, "plugin": "demo" if caller == "tool-x" else "stream", "caller": caller, "lane": "A", "model": "demo-model", "calls": 1, "calls_dropped": 0,
             "running": running, "errors": errors, "earlier_missing": earlier, "messages": 4}
 
 
@@ -65,7 +66,7 @@ def capability(cap):
                                 {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"}],
                      "flags": [{"key": "budget_paused", "label": "budget_paused", "level": "warn"}]},
             "notes": [{"id": "n1", "title": "demo note", "text": MODE["note"], "category": "methodology", "agent": "a1", "updated": T % 1}],
-            "plan": {"todos": [{"id": "t1", "agent": "a1", "title": "demo todo", "priority": "high", "status": "pending"}],
+            "plan": {"todos": [{"id": "t1", "agent": "a1", "title": "demo todo", "priority": "high", "status": "todo"}],
                      "extras": [{"title": "coverage", "rows": [{"label": "demo surface", "value": "tested_clean"}]}]},
             "findings": [{"id": "f1", "rule": "demo-rule", "level": "error", "title": "demo finding", "location": "/demo/path", "agent": "a1", "time": T % 9}],
             "surface": {"points": [{"id": "p1", "label": "/demo/path", "kind": "endpoint", "state": "vulnerable", "evidence": "demo evidence"}],
@@ -86,9 +87,11 @@ def answer(path, query, grafana):
     if not MODE["plugin"]:
         return None
     if path == "/api/plugins":
-        return [{"name": "demo", "title": "Demo", "caller": "tool-x", "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"]}]
+        return {"plugins": [{"name": "broken", "error": "title is missing", "errors": {}},
+                            {"name": "demo", "title": "Demo", "callers": ["tool-x"], "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"], "error": None, "errors": {}},
+                            {"name": "stream", "title": "Prompt stream", "callers": [], "capabilities": [], "error": None, "errors": {}}]}
     if path == "/api/runs":
-        return runs()
+        return {"runs": runs() if "plugin=demo" in query else []}
     if path.startswith("/api/run/"):
         return capability(path.rsplit("/", 1)[1])
     return None
@@ -111,12 +114,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/" or path.startswith("/static/"):
             name = "index.html" if path == "/" else path[len("/static/"):]
-            f = None if name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
+            ASKED.append(name)
+            lost = name in LOSE
+            LOSE.discard(name)
+            f = None if lost or name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
             if f:
                 with open(f, "rb") as h:
                     return self.send(200, h.read(), TYPES[os.path.splitext(f)[1]])
         elif path == "/api/events":
             return self.send(200, b"retry: 1000\nid: 5\ndata: {}\n\n", "text/event-stream")
+        elif MODE["busy"] and path.startswith(("/api/runs", "/api/run/", "/api/map")):
+            return self.send(503, b'{"error":"the plugin is busy"}', "application/json")
         else:
             v = answer(path, query, self.server.grafana)
             if v is not None:
@@ -140,7 +148,7 @@ def drive(ws, base):
         r = r.get("result", r)
         return r.get("result", r).get("value")
 
-    def wait(expr, secs=8):
+    def wait(expr, secs=20):        # one lost reply alone takes the page 7 s
         end = time.time() + secs
         while time.time() < end:
             if js(expr):
@@ -165,10 +173,14 @@ def drive(ws, base):
         ok(wait(f"((document.querySelector({json.dumps(sel)})||{{}}).textContent||'').includes({json.dumps(s)})"), what)
 
     def go(frag):
-        ws.call("Page.navigate", url="about:blank")
-        wait("location.href==='about:blank'")
-        ws.call("Page.navigate", url=base + frag)
-        wait("!!document.querySelector('#runname')")
+        for left in (3, 2, 1, 0):       # Windows loopback now and then loses a request, and a page without its script never starts
+            ws.call("Page.navigate", url="about:blank")
+            wait("location.href==='about:blank'")
+            ws.call("Page.navigate", url=base + frag)
+            if wait("!!document.querySelector('#runname')") or not left:
+                return
+            print("the page did not start and is loaded again; loaded so far: "
+                  + str(js("document.readyState+' '+performance.getEntriesByType('resource').map(e=>e.name.replace(/.*\\//,'')).join()")))
 
     ws.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs=[];addEventListener('error',e=>__errs.push(String(e.message)));"
             "addEventListener('unhandledrejection',e=>__errs.push(String(e.reason)))")
@@ -207,9 +219,23 @@ def drive(ws, base):
     # ---- a view module that is missing
     click("[data-view=graph]")
     has("#view-graph", "did not load", "missing view module: notice")
+    ok("reload the page" in text("#view-graph") and ASKED.count("views/graph.js") == 3, f"missing view module: asked for three times, then says to reload ({ASKED.count('views/graph.js')})")
     click("[data-view=panels]")
     ok(wait("!!document.querySelector('#view-panels .node')"), "the other views still work")
     ok(js("location.hash").startswith("#view=panels"), "hash holds the view")
+
+    # ---- a file lost once
+    LOSE.update({"views/target.js", "vendor/three.module.min.js"})
+    click("[data-view=target]")
+    ok(wait("!!document.querySelector('#view-target .tv-stage')") and not LOSE & {"views/target.js"}, "a view module lost once is asked for again")
+    end = time.time() + 8
+    while ASKED.count("vendor/three.module.min.js") < 2 and time.time() < end:
+        time.sleep(0.1)
+    ok(ASKED.count("vendor/three.module.min.js") == 2, "three.js lost once is asked for again")
+    LOSE.add("app.js")
+    ws.call("Page.navigate", url="about:blank")
+    ws.call("Page.navigate", url=base)
+    has("#view", "reload the page", "the page's own script lost: it says to reload")
 
     # ---- with a plugin
     MODE.update(plugin=True, grafana=True)
@@ -233,6 +259,17 @@ def drive(ws, base):
     MODE["note"] = "second text"
     has(".wiki", "second text", "wiki updates within the poll")
     has("[data-note=n1]", "changed", "wiki changed mark")
+    ok(not js("!!document.querySelector('#busy')"), "no busy note while the plugin answers")
+    MODE.update(busy=True, note="third text")
+    has("#busy", "plugin busy", "a 503: the page says the plugin is busy")
+    time.sleep(2.5)
+    ok("demo-run" in text("#runname") and "second text" in text(".wiki") and "Root Agent" in text(".tree") and "stream live" in text("#live"), "a 503: the last data stays, and the stream goes on")
+    MODE["busy"] = False
+    has(".wiki", "third text", "after a 503 the page asks again")
+    ok(wait("!document.querySelector('#busy')"), "the busy note goes")
+    click("#plugin")
+    has(".drop", "broken  not loaded: title is missing", "plugin menu: one that did not load, with its error")
+    click("#plugin")
     for s in ("demo-rule", "/demo/path", "demo finding", "demo todo", "demo surface", "tested_clean"):
         has(".found", s, "findings and plan: " + s)
     has(".grafana", "panel did not load", "a refused frame shows the fallback")
@@ -273,8 +310,16 @@ def drive(ws, base):
     time.sleep(0.3)
     ok(js("!!document.querySelector('#view-panels')"), "a hash change to an inherited name keeps the view")
 
-    # ---- nothing running
+    # ---- a hash with another plugin, a watched run that ends, and nothing running
+    go("#view=panels")
+    has("#runname", "demo-run", "a running run is picked")
+    js("location.hash='view=panels&plugin=stream'")
+    has("#plugin", "plugin: stream", "a hash change to another plugin")
+    js("location.hash='view=panels'")
+    has("#status", "running", "a hash change back")
     MODE["status"] = "ended"
+    has("#status", "[ok] ended", "a watched run that ends stays")
+    ok("demo-run" in text("#runname") and "Root Agent" in text(".tree"), "a watched run that ends keeps its data")
     CONVS[0]["running"] = 0
     go("#view=panels")
     has("#runname", "Nothing running", "idle: title")
