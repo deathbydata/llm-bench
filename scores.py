@@ -266,10 +266,45 @@ def public_config(cfg, error=""):
 STAT_KEYS = ("seconds", "turns", "gen_tokens", "prompt_tokens")
 
 
+KEY_SAMPLING = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty")
+
+
+def shown_model(row):
+    """The name to show for a row: the model its lane served (served_name, #254), else the models.json entry's name."""
+    return row.get("served_name") or row.get("model")
+
+
+def rankable(row):
+    """False for a failed or cancelled run, and for a lane's run whose model changed while it ran (not an error: it stays listed)."""
+    return not row.get("error") and not row.get("served_changed")
+
+
+def lane_settings(row):
+    """The request settings, sampling aside, that config_fp keeps apart and a row records, as short texts; [] when all are at
+    their defaults.  Seeds of the repeats of one run are no setting: only --seed-offset is, and only above temperature 0."""
+    out = [f"{name} {row[k]}" for k, name in (("effort", "effort"), ("system_prefix_fp", "system prefix")) if row.get(k)]
+    out += [text for k, text in (("send_reasoning", "reasoning sent back"), ("force_json", "force json")) if row.get(k)]
+    if row.get("final_reask") not in (None, 1):             # engine.state.FINAL_REASK_DEFAULT
+        out.append(f"final reask {row['final_reask']}")
+    if isinstance(row.get("parallel_tool_calls"), bool):    # absent = not sent
+        out.append("parallel tool calls " + ("on" if row["parallel_tool_calls"] else "off"))
+    if row.get("continue") is False:
+        out.append("no continuation")
+    if (_num(row.get("temperature")) or 0) > 0 and _num(row.get("seed")) is not None:
+        offset = row["seed"] - 42 - ((row.get("repeat") or 1) - 1)      # 42 = engine.core.SEED
+        if offset:
+            out.append(f"seed offset {offset}")
+    return out
+
+
 def config_key(row):
     """The "same configuration" identity used everywhere: model + context + config fingerprint (runs older than the
-    fingerprint fall back to model + context)."""
+    fingerprint fall back to model + context).  A lane's run: served model + context + sampling values + the other request
+    settings that are set (lane_settings), without the lane's address, so one model on two lanes is one configuration."""
     k = f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
+    if row.get("served_name"):
+        k = f"{row['served_name']}|{row.get('ctx')}|" + (", ".join(f"{s} {row[s]:.10g}" for s in KEY_SAMPLING if _num(row.get(s)) is not None) or "server sampling")
+        k = ", ".join([k] + lane_settings(row))
     # a non-baseline suite is its own configuration (never averaged with another suite or suite version); baseline keys are unchanged
     return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") and row["suite"] != "baseline" else "")
 
@@ -315,7 +350,7 @@ def aggregate(rows, cfg, stats=None):
         groups.setdefault(config_key(r), []).append(r)
     out = []
     for key, rs in groups.items():
-        good = [r for r in rs if not r.get("error")]
+        good = [r for r in rs if rankable(r)]
         good.sort(key=lambda r: str(r.get("time", "")), reverse=True)
         sc = [(r, score_row(r, cfg)) for r in good]
         first = good[0] if good else rs[0]
@@ -341,8 +376,8 @@ def aggregate(rows, cfg, stats=None):
             for m, v in x["injection"].items():
                 inj.setdefault(m, {"followed": 0, "of": 0})
                 inj[m]["followed"] += v["followed"]; inj[m]["of"] += v["of"]
-        out.append({"key": key, "model": first.get("model"), "ctx": first.get("ctx"), "config_fp": first.get("config_fp") or "", "settings": setting_label(first), **suite_fields(first),
-                    "runs": [r.get("id") for r in good], "times": [r.get("time") for r in good], "n_ok": len(good), "n_failed": len(rs) - len(good),
+        out.append({"key": key, "model": first.get("model"), "shown_model": shown_model(first), "ctx": first.get("ctx"), "config_fp": first.get("config_fp") or "", "settings": setting_label(first), **suite_fields(first),
+                    "runs": [r.get("id") for r in good], "times": [r.get("time") for r in good], "n_ok": len(good), "n_failed": sum(1 for r in rs if r.get("error")),
                     "failed": [{"id": r.get("id"), "time": r.get("time"), "error": str(r.get("error"))[:120]} for r in rs if r.get("error")],
                     "total": agg([x["total"] for _r, x in sc]),
                     "coverage": {"have": list(cov), "of": len([d for d in cfg["domains"].values() if d["weight"]]), "varies": len(set(covs)) > 1},
@@ -392,10 +427,10 @@ def run_ranks(rows, cfg, strict=False):
     Default: a run is ranked among ALL results for that module, domain or total ("of" counts them all); "comparable_n" is how
     many of them share the run's own test version (module fingerprints; for a domain or total the same modules in the same
     versions) and "group" names that version.  strict=True ranks only inside the run's own version ("of" == "comparable_n").
-    Failed and cancelled runs are unranked."""
+    Failed and cancelled runs, and those whose lane changed its model, are unranked (rankable)."""
     pools = {}
     for r in rows:
-        if r.get("error") or r.get("id") is None:
+        if not rankable(r) or r.get("id") is None:
             continue
         sc = score_row(r, cfg)
         for m, v in sc["modules"].items():
@@ -439,7 +474,7 @@ def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=Non
     "not_comparable" and "strict".  strict=True: the groups described above."""
     kind, _, rest = by.partition(":")
     module = rest.split(":")[0] if kind in ("m", "c") else None
-    good = [r for r in rows if not r.get("error")]
+    good = [r for r in rows if rankable(r)]
     entries = []
     if unit == "run":
         items = [(r.get("id"), [r]) for r in good]
@@ -490,7 +525,7 @@ def leaderboard(rows, cfg, by="total", unit="config", stats=None, case_rates=Non
             st[k] = agg(vv)
         if kind in ("total", "s"):
             st["seconds"] = agg([r.get("run_s") for r in rs]) if kind == "total" else None
-        entries.append({"key": key, "config": config_key(rs[0]), "model": rs[0].get("model"), "ctx": rs[0].get("ctx"), "settings": setting_label(rs[0]),
+        entries.append({"key": key, "config": config_key(rs[0]), "model": rs[0].get("model"), "shown_model": shown_model(rs[0]), "ctx": rs[0].get("ctx"), "settings": setting_label(rs[0]),
                         "config_fp": rs[0].get("config_fp") or "", **suite_fields(rs[0]), "score": a["mean"], "min": a["min"], "max": a["max"], "n": a["n"], "single": a["n"] == 1,
                         "mixed": len(vers) > 1, "runs": [r.get("id") for r in rs], "time": rs[0].get("time"), "stats": st, "_ver": ver,
                         "remote": any(r.get("remote") for r in rs), "approx_runs": sum(1 for r in rs if r.get("hard_approx") or r.get("scanplus_approx"))})
@@ -838,6 +873,35 @@ def selftest():
         "settings label: the thinking effort, only when one was sent (#197)")
     chk(A["settings"] == "temp 0, no profile" and A["key"] == "A|4096|fa" and next(c for c in cs if c["model"] == "D")["key"] == "D|4096|no-fingerprint" and next(c for c in cs if c["model"] == "X")["total"] is None
         and A["speed"]["gen_tps"] == {"mean": 20.0, "min": 20.0, "max": 20.0, "n": 1} and A["run_s"]["mean"] == 150.0, "aggregate: key, settings label, speed and run time")
+    # ---- a lane's runs (#254): older rows keep their keys, ranks and board (values pinned from before); one model on two lanes is one entry
+    old = lambda rs: ([config_key(r) for r in rs if not r.get("served_name")], {i: v for i, v in run_ranks(rs, cfg).items() if i[0] != "l"},
+                      [(e["key"], e["rank"], e["score"], e["n"]) for e in leaderboard(rs, cfg, "m:tools")["groups"][0]["entries"]])
+    k0, r0, b0 = old(rows + [mk("s1", "S", "fs", 8, suite="agentic", suite_v="3")])
+    chk(k0 == ["A|4096|fa"] * 3 + ["B|4096|fb", "C|4096|fc", "D|4096|no-fingerprint", "E|4096|fe", "X|4096|fx", "S|4096|fs|s:agentic 3"]
+        and b0 == [("B|4096|fb", 1, 100.0, 1), ("D|4096|no-fingerprint", 1, 100.0, 1), ("E|4096|fe", 1, 100.0, 1), ("A|4096|fa", 4, 90.0, 2), ("C|4096|fc", 5, 80.0, 1), ("S|4096|fs|s:agentic 3", 5, 80.0, 1)]
+        and {i: v["modules"]["tools"]["rank"] for i, v in r0.items()} == {"a2": 1, "b1": 1, "d1": 1, "e1": 1, "a1": 5, "c1": 5, "s1": 5}, f"rows without a served name: keys, ranks and leaderboard as before: {k0} {b0}")
+    ln = [mk("l1", "lane-a", "f1", 10, served_name="Srv-Q4", top_k=20), mk("l2", "lane-b", "f2", 8, served_name="Srv-Q4", top_k=20, t="2026-01-03T10:00:00"),
+          mk("l3", "lane-a", "f1", 9, served_name="Srv-Q4", top_k=20, served_end="New-Q4", served_changed=True), mk("l4", "lane-a", "f1", 7, served_name="New-Q4", top_k=20),
+          mk("l5", "lane-a", "f1", 7, served_name="Srv-Q4", top_k=40), mk("l6", "lane-a", "f1", 7, served_name="Srv-Q4", top_k=20, suite="agentic", suite_v="3")]
+    lk = [config_key(r) for r in ln]
+    chk(lk[0] == lk[1] == lk[2] == "Srv-Q4|4096|temperature 0, top_k 20" and len(set(lk)) == 4 and lk[5] == lk[0] + "|s:agentic 3", f"a lane's key: served model, context, sampling values, suite: {lk}")
+    base = {"served_name": "Srv-Q4", "top_k": 20, "effort": "", "system_prefix_fp": "", "send_reasoning": False, "force_json": False, "final_reask": 1, "continue": True, "seed": 42, "repeat": 1}
+    lkey = lambda lane="lane-a", **kw: config_key(mk("l7", lane, "f-" + lane, 7, **dict(base, **kw)))
+    sets = [{"effort": "low"}, {"effort": "off"}, {"system_prefix_fp": "aaa"}, {"system_prefix_fp": "bbb"}, {"send_reasoning": True}, {"force_json": True}, {"final_reask": 0}, {"final_reask": 2},
+            {"parallel_tool_calls": True}, {"parallel_tool_calls": False}, {"continue": False}]
+    sk = [lkey(**s) for s in sets]
+    chk(lkey() == lk[0] and len(set(sk + [lk[0]])) == len(sets) + 1 and sk == [lkey("lane-b", **s) for s in sets] and sk[0] == lk[0] + ", effort low"
+        and lkey(suite="agentic", suite_v="3", **sets[0]) == sk[0] + "|s:agentic 3", f"a lane's key: each request setting that is set keeps runs apart, on any lane; none set: the key as it was: {sk}")
+    chk(lkey(empty_retries=2, server_build="b2", server_slots=4, api_model="x", endpoint_host="h2") == lk[0], "a lane's key: a count of retries and facts about the lane are not in it")
+    warm = lambda **kw: lkey(temperature=0.5, **kw)
+    chk(warm() == warm(seed=43, repeat=2) == "Srv-Q4|4096|temperature 0.5, top_k 20" and warm(seed=52) == warm(seed=53, repeat=2) == warm() + ", seed offset 10" and lkey(seed=52) == lk[0],
+        "a lane's key: a seed offset above temperature 0 keeps runs apart, the repeats of one run stay together")
+    la = {c["key"]: c for c in aggregate(rows + ln, cfg)}
+    lb = leaderboard(rows + ln, cfg, "m:tools")["groups"][0]["entries"]
+    lr = run_ranks(rows + ln, cfg)
+    chk(la[lk[0]]["n_ok"] == 2 and la[lk[0]]["n_failed"] == 0 and la[lk[0]]["shown_model"] == "Srv-Q4" and la[lk[0]]["model"] == "lane-b" and la["A|4096|fa"]["shown_model"] == "A"
+        and [(e["n"], e["shown_model"], e["runs"]) for e in lb if e["key"] == lk[0]] == [(2, "Srv-Q4", ["l2", "l1"])] and "l1" in lr and "l3" not in lr
+        and "l3" not in [i for e in leaderboard(rows + ln, cfg, "m:tools", "run")["groups"][0]["entries"] for i in e["runs"]], "a run whose lane changed its model is unranked, not failed")
     mixed = aggregate([mk("m1", "M", "fm", 8), mk("m2", "M", "fm", 9, mfp={"tools": "t2"})], cfg)[0]
     chk(mixed["modules"]["tools"]["mixed"] is True and mixed["modules"]["tools"]["versions"] == ["t1", "t2"] and A["modules"]["tools"]["mixed"] is False, "aggregate: a module whose runs used different test versions is flagged")
     chk(competition_ranks([("a", 5), ("b", 9), ("c", 9), ("d", 1)]) == {"b": 1, "c": 1, "a": 3, "d": 4} and competition_ranks([]) == {}, "ranks: ties share a rank and the next one skips (1, 1, 3)")
