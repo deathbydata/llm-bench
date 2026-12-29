@@ -1294,6 +1294,9 @@ class RunQueue:
             down = self._lanes_down(up)
             if down:
                 return self._unmet(iid, [], [f"lane {k} is not answering" for k in down], s, now)
+            if w is not None and all(x.endswith(" is not answering") for x in w["reasons"]):
+                with self._lock:              # it answers again: the wait is over, a later outage is timed afresh
+                    self._waits.pop(iid, None)
         if c["job"] is None:
             if now < c["due"]:
                 return "checking"
@@ -2806,6 +2809,21 @@ def selftest():
             for _ in range(22):
                 e.adv(15)
             chk(e.st(b2)["state"] == "skipped" and "lane rig:8092 is not answering" in e.st(b2)["reason"], "health: still down after precheck_wait_s: skipped")
+            # a lane that answers now and then: each outage is timed on its own
+            f = rig("health-flap")
+            f.q.set_settings({"precheck_wait_s": 60})
+            f.down.add("rig:8091")
+            a = rem(f, "s1")
+            for _ in range(4):
+                f.adv(15)
+            f.down.discard("rig:8091")
+            f.adv(15)
+            up = f.q.state()["waits"]
+            f.down.add("rig:8091")
+            for _ in range(2):
+                f.adv(15)
+            chk(up == [] and f.st(a)["state"] == "waiting" and [w["id"] for w in f.q.state()["waits"]] == [a],
+                f"health: an outage is timed afresh once the lane has answered {up} {f.st(a)['state']}")
             # the lane goes down while the item's last check is under way: it does not start
             f, go = rig("health-late", threads=True), threading.Event()
             f.q._pre = lambda item: go.wait(20) and []
