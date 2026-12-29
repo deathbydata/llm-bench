@@ -202,6 +202,7 @@ def drive(ws, base):
     has("[data-conversation=c1]", "demo system prompt", "system prompt, shown once")
     click("[data-caller=other]")
     ok(wait("!document.querySelector('[data-conversation=c1]')&&!!document.querySelector('[data-conversation=c3]')"), "caller filter")
+    ok(js("localStorage.getItem('am.feed.caller')") == '"other"', "pref key with no run selected")
 
     # ---- a view module that is missing
     click("[data-view=graph]")
@@ -261,6 +262,16 @@ def drive(ws, base):
     click("#close")
     click("[data-finding=f1]")
     has("#drawer", "demo finding", "finding drawer")
+
+    # ---- pref keys per run, and a view name that is not one
+    go("#view=feed&run=r1")
+    click("[data-caller=other]")
+    ok(js("localStorage.getItem('am.feed.r1.caller')") == '"other"', "pref key holds the selected run")
+    go("#view=constructor")
+    ok(wait("!!document.querySelector('#view-panels .node')"), "an inherited name opens the default view")
+    js("location.hash='view=toString'")
+    time.sleep(0.3)
+    ok(js("!!document.querySelector('#view-panels')"), "a hash change to an inherited name keeps the view")
 
     # ---- nothing running
     MODE["status"] = "ended"
