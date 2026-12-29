@@ -155,7 +155,7 @@ def test_routes(ok, tmp):
         ok([e["file"] for e in info["target_map_errors"]] == ["bad.json"], "a map that fails is listed with its error")
 
         # ---- changes
-        ok(until(lambda: site.app.runs.version), "the watcher reads the runs")
+        ok(until(lambda: site.app.runs["strix"].version), "the watcher reads the runs")
         c = http.client.HTTPConnection("127.0.0.1", site.port, timeout=10)
         c.request("GET", "/api/events")
         r = c.getresponse()
@@ -174,24 +174,24 @@ def test_routes(ok, tmp):
         ok(took < 2 and e.get("run") == f"strix/{RID}/notes" and e["type"] == "run", f"a run-state change is an event within 2 s ({took:.2f} s, {e})")
         ok(get(base + "notes") == [{"id": "n1", "title": "new", "tags": []}], "and the route gives the new value")
         state = os.path.join(d, ".state", "notes.json")
-        version = site.app.runs.version
+        version = site.app.runs["strix"].version
         write(state, '{"n1": {"title": "ha')
-        ok(until(lambda: site.app.runs.version > version) and get(base + "notes")[0]["title"] == "new", "a half-written file keeps the last good value")
+        ok(until(lambda: site.app.runs["strix"].version > version) and get(base + "notes")[0]["title"] == "new", "a half-written file keeps the last good value")
         took, e = change(".state/todos.json", {B: {"t1": {"title": "other"}}})
         ok(e.get("run") == f"strix/{RID}/plan", "another file still gets through meanwhile, and the half-written one gave no event")
         took, e = change(".state/notes.json", {})
         ok(e.get("run") == f"strix/{RID}/notes" and get(base + "notes") == [], "a file that became empty is taken as empty")
-        version = site.app.runs.version
+        version = site.app.runs["strix"].version
         write(os.path.join(d, "run.json"), '{"status": "run')
-        ok(until(lambda: site.app.runs.version > version) and [x["id"] for x in get("/api/runs?plugin=strix")["runs"]] == [RID, "old_1"]
+        ok(until(lambda: site.app.runs["strix"].version > version) and [x["id"] for x in get("/api/runs?plugin=strix")["runs"]] == [RID, "old_1"]
            and get(base + "usage")["requests"] == 3, "a half-written run.json does not lose the run")
         took, e = change("run.json", {"status": "completed", "start_time": "2026-01-02T03:00:00+00:00"})
         ok(e.get("run") == f"strix/{RID}/runs" and get("/api/runs?plugin=strix")["runs"][0]["status"] == "ended", "a run that changes its status is an event")
         c.close()
         r.close()
-        version = site.app.runs.version
+        version = site.app.runs["strix"].version
         shutil.rmtree(d)
-        ok(until(lambda: site.app.runs.version > version and get(base + "tree") == 404), "a run that is gone: 404")
+        ok(until(lambda: site.app.runs["strix"].version > version and get(base + "tree") == 404), "a run that is gone: 404")
     with Site(tmp, watch=False) as site:
         ok(site.req("/api/info")[1]["Content-Security-Policy"] == "default-src 'self'", "no Grafana address: no frame-src")
         ok(site.get("/api/runs?plugin=strix") == {"runs": []}, "no run folder set: no runs")
@@ -202,7 +202,7 @@ def test_held(ok, tmp):
     for n in range(server.HELD_RUNS + 2):
         make_run(root, f"r{n}")
     with Site(tmp, settings={"strix_runs_dir": root}, watch=False) as site:
-        runs, store = site.app.runs, site.app.store
+        runs, store = site.app.runs["strix"], site.app.store
         for n in range(server.HELD_RUNS + 2):
             site.get(f"/api/run/strix/r{n}/tree")
         ok(len(runs.held) == server.HELD_RUNS and ("strix", "r0") not in runs.held, "only the runs asked for last are held")
@@ -216,6 +216,39 @@ def test_held(ok, tmp):
             runs.poll()
             site.get("/api/run/strix/r9/tree")
         ok(True, "nothing is read again without a change")
+
+
+ADAPTER = """import os, time
+def runs(root):
+    while os.path.exists(os.path.join(root, "hang")):
+        time.sleep(0.05)
+    return [{"id": n} for n in sorted(os.listdir(root))]
+def match(run, conversation): return None
+def notes(run): return []
+"""
+
+
+def test_hang(ok, tmp):
+    folder, stream, settings = os.path.join(tmp, "two"), os.path.join(tmp, "stream2"), {}
+    os.mkdir(stream)
+    for n in ("quick", "slow"):
+        settings[n + "_dir"] = os.path.join(tmp, "runs_" + n)
+        write(os.path.join(folder, n, "plugin.json"), {"contract": 1, "name": n, "title": n, "callers": [n], "runs_setting": n + "_dir",
+                                                       "capabilities": ["notes"], "views": ["feed"]})
+        write(os.path.join(folder, n, "adapter.py"), ADAPTER)
+        write(os.path.join(settings[n + "_dir"], "r1", "a.json"), {})
+    hang = os.path.join(settings["slow_dir"], "hang")
+    write(hang, "")
+    with Site(tmp, settings={**settings, "prompt_stream_dir": stream}, plugins_dir=folder) as site:
+        try:
+            time.sleep(0.5)
+            append(os.path.join(stream, "2026-01-02.jsonl"), rec("h1", "c1", new=["x"]))
+            write(os.path.join(settings["quick_dir"], "r2", "a.json"), {})
+            ok(until(lambda: "h1" in site.app.store.calls), "an adapter that hangs does not stop the stream")
+            ok(until(lambda: [e.get("run") for e in list(site.app.store.events)].count("quick/r2/runs") == 1), "nor another plugin")
+            ok(site.get("/api/runs?plugin=quick") == {"runs": [{"id": "r1"}, {"id": "r2"}]}, "whose routes answer")
+        finally:
+            os.remove(hang)
 
 
 def test_agents(ok, tmp):
@@ -316,7 +349,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_settings, test_routes, test_held, test_agents, test_plugin_files, test_quiet_client):
+        for test in (test_settings, test_routes, test_held, test_hang, test_agents, test_plugin_files, test_quiet_client):
             try:
                 test(ok, tmp)
             except Exception as e:

@@ -217,13 +217,13 @@ def _keep_good(old, new):
 
 
 class Runs:
-    """The run state of every plugin, read through its adapter and polled by size and mtime.  Thread-safe.
-    Lock order: this lock, then the store's."""
+    """The run state of one plugin, read through its adapter and polled by size and mtime.  Thread-safe.
+    The lock is held while files are read, so each plugin has its own.  Lock order: this lock, then the store's."""
 
-    def __init__(self, store, settings, plugins_dir=None):
+    def __init__(self, store, settings, plugins_dir, only):
         self.store, self.folder = store, plugins_dir
         self.lock = threading.RLock()
-        self.plugins = {p["name"]: p for p in plugins.plugins(plugins_dir) if not p["error"]}
+        self.plugins = {p["name"]: p for p in plugins.plugins(plugins_dir) if p["name"] == only}
         self.roots = {n: settings.get(p.get("runs_setting") or "") or "" for n, p in self.plugins.items()}
         self.runs = {n: [] for n in self.plugins}
         self.seen = {}                  # plugin -> {name in the run folder: its files}, as of before they were read
@@ -343,7 +343,8 @@ class Runs:
             with self.lock:
                 if not self.runs.get(name) or what == (span, name, self.version) or now < at:
                     continue
-                self.store.tried[cid] = ((span, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
+                with self.store.changed:        # the other plugins' threads go through it
+                    self.store.tried[cid] = ((span, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
                 conversation = {"id": cid, "caller": caller, "first_record": record, "first_time": first_time}
                 agent = next((a for a in (plugins.call(name, "match", r, conversation, folder=self.folder) for r in self.runs[name])
                               if isinstance(a, str)), None)
@@ -458,24 +459,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/events":
             return self._events(app)
         elif path == "/api/plugins":
-            return self._send(200, {"plugins": plugins.plugins(app.runs.folder)})
+            return self._send(200, {"plugins": plugins.plugins(app.store.plugins_dir)})
         elif path == "/api/runs":
-            runs = app.runs.list(args.get("plugin"))
-            if runs is not None:
-                return self._send(200, {"runs": runs})
+            name = args.get("plugin")
+            if name in app.runs:
+                return self._send(200, {"runs": app.runs[name].list(name)})
         elif path.startswith("/api/run/"):
             parts = [urllib.parse.unquote(p) for p in path[len("/api/run/"):].split("/")]
-            found = app.runs.get(*parts[:2]) if len(parts) == 3 else None
+            found = app.run(*parts[:2]) if len(parts) == 3 else None
             if found and parts[2] in found[1]:
                 return self._send(200, found[1][parts[2]][1])
         elif path == "/api/map":
-            found = app.runs.get(args.get("plugin"), args.get("run"))
+            found = app.run(args.get("plugin"), args.get("run"))
             if found:
                 return self._send(200, app.map(*found, args.get("map")))
         elif path.startswith("/api/plugin/"):
             name, _, file = path[len("/api/plugin/"):].partition("/")
-            if name in app.runs.plugins and file in ("theme.css", "view.js"):
-                f = static_path(file, os.path.join(app.runs.folder or os.path.dirname(plugins.__file__), name))
+            if name in app.runs and file in ("theme.css", "view.js"):
+                f = static_path(file, os.path.join(app.store.plugins_dir or os.path.dirname(plugins.__file__), name))
                 if f:
                     with open(f, "rb") as h:
                         return self._send(200, h.read(), TYPES[os.path.splitext(f)[1]])
@@ -543,7 +544,7 @@ class App:
         self.keys, self.static, self.ping_s, self.stall_s, self.poll_s = list(keys), static, ping_s, stall_s, poll_s
         self.store = LiveStore(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024),
                                plugins_dir=plugins_dir)
-        self.runs = Runs(self.store, settings, plugins_dir)
+        self.runs = {p["name"]: Runs(self.store, settings, plugins_dir, p["name"]) for p in plugins.plugins(plugins_dir) if not p["error"]}
         self.maps = Maps(settings.get("target_maps_dir"))
         self.present = {k: k in self.keys and settings.get(k) not in ("", [], None)
                         for k in sorted({*DEFAULTS, *runs_settings(plugins_dir), *self.keys})}
@@ -564,16 +565,19 @@ class App:
                 "bad_lines": self.store.bad, "grafana_panel_urls": self.panels, "grafana_panel_urls_dropped": self.panels_dropped,
                 "target_map_errors": self.maps.load()[1]}
 
+    def run(self, plugin, rid):
+        return self.runs[plugin].get(plugin, rid) if plugin in self.runs else None
+
     def map(self, run, caps, pinned=None):
         """The annotated target map of a run, or None when no map fits."""
         surface, findings = (caps[c][0] if c in caps else plugins.EMPTY[c] for c in ("surface", "findings"))
         found = targets.pick(self.maps.load()[0], run, surface["points"], pinned)
         return found and targets.apply(found, surface["points"], surface["links"], findings, run.get("status") != "running")
 
-    def watch(self):
+    def watch(self, *steps):
         failed = {}
         while not self.stopping.is_set():
-            for what, step in (("the stream", self._read_stream), ("the runs", self.runs.poll), ("the agents", self.runs.match)):
+            for what, step in steps:
                 try:
                     step()
                 except Exception as e:      # the watcher must outlive any one line or file; its text is not printed
@@ -593,7 +597,10 @@ class App:
             self.store.sweep()
 
     def start_watch(self):
-        threading.Thread(target=self.watch, daemon=True, name="watcher").start()
+        """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself."""
+        jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match)] for n, r in self.runs.items()]
+        for steps in jobs:
+            threading.Thread(target=self.watch, args=steps, daemon=True, name="watcher").start()
 
     def close(self):
         self.stopping.set()

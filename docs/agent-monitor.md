@@ -52,7 +52,8 @@ An unknown plugin, run or capability gives 404. A name in a request is only comp
   again when the agent becomes known). One whose first message was not read gets no agent. A call has `lane` and `tool_names`.
 - Run folders are polled once a second by size and mtime, a run's own files and those one folder down, without `*.log`. A change is
   an event of type `run` whose `run` is `<plugin>/<run id>/<capability>`, or `.../runs` when the run itself came, went or changed.
-  While a JSON file is half-written, what it would empty keeps its last value.
+  While a JSON file is half-written, what it would empty keeps its last value. Each plugin is polled on its own thread, so one that hangs
+  stops neither the stream nor another plugin.
 - A ping is about 64 KB of comment every 15 seconds, so that a client that stopped reading fills its buffers and is closed.
 - With `grafana_panel_urls` the `Content-Security-Policy` also has `frame-src` with exactly their origins.
 - An event holds `seq`, `type` (`call`, `call_removed`, `conversation`, `removed`, `run`), `conversation`, `span_id` and `status`, no
