@@ -103,7 +103,7 @@ export function mount(root, api) {
     link.rel = "stylesheet"; link.href = new URL("graph.css", import.meta.url).href; link.setAttribute("data-am-graph", "");
   }
   let dragged = {}, mini = false, prefRun;
-  function loadPrefs() { dragged = Object.assign({}, api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
+  function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
   let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false;
   const nodes = new Map(), edges = new Map(), sigs = {};
 
@@ -113,7 +113,7 @@ export function mount(root, api) {
   const events = html("span", "gv-note gv-events", head), note = html("span", "gv-note gv-counts", head);
   const tools = html("span", "gv-tools", head);
   const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; api.pref("minimal", mini); render(); });
-  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = {}; api.pref("positions", {}); render(); });
+  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";

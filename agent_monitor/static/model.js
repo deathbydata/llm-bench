@@ -54,7 +54,7 @@ async function getJSON(url) {
 }
 
 export function createModel(onChange) {
-  const convs = new Map(), calls = new Map(), details = {}, wanted = new Set();
+  const convs = new Map(), calls = new Map(), details = Object.create(null), wanted = new Set();
   let seq = 0, contact = 0, plugins = [], pluginName = null, shown = STREAM_ONLY, runs = [], runId = null, data = {}, mapData = null, info = null, selection = null;
   let noteBase = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0;
   const api = { model: null, plugins: () => plugins, runs: () => runs };
@@ -134,7 +134,7 @@ export function createModel(onChange) {
     // without the tree capability: one node per conversation, flat
     const agents = caps.includes("tree") ? data.tree?.agents || [] : conversations.map(c => ({ id: c.id, parent: null,
       name: c.caller || c.id, status: c.state === "running" ? "running" : "waiting", task: "", skills: [], pending: 0, error: null }));
-    const here = new Set(agents.map(a => a.id)), figures = {};
+    const here = new Set(agents.map(a => a.id)), figures = Object.create(null);     // an id may be "constructor"
     for (const c of conversations) c.other_run = !!run && caps.includes("tree") && !!c.agent && !here.has(c.agent);
     for (const a of agents) figures[a.id] = { calls: 0, tokens_in: 0, tokens_out: 0, in_flight: 0, last_tool: null, last_lane: null, last_time: null };
     const events = [];
@@ -166,7 +166,7 @@ export function createModel(onChange) {
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
       surface: { points: data.surface?.points || [], links: data.surface?.links || [] },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
-      live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data])),
+      live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.assign(Object.create(null), Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data]))),
       runs, plugins };
   }
 
@@ -186,7 +186,7 @@ export function createModel(onChange) {
       for (const step of steps) {
         try { await step(); } catch (e) { /* the last data stays; `live` shows a server that stays away */ }
         if (stopped) return;
-        publish();
+        try { publish(); } catch (e) { console.warn(e); }       // the loop must outlive it
       }
       busy = false;
       if (again) { again = false; setTimeout(run, 200); }
