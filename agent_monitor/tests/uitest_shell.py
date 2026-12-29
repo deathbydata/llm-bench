@@ -1,6 +1,7 @@
 """The page shell, model, Panels and Feed views in ONE headless Edge, against a stdlib server that serves static/ and
 invented JSON for every route, on a free port.  Takes the shared test lock and stops itself after 420 s.
-Run: uv run --no-project python agent_monitor/tests/uitest_shell.py"""
+Run: uv run --no-project python agent_monitor/tests/uitest_shell.py [--shots <folder>]"""
+import base64
 import http.server
 import json
 import os
@@ -19,12 +20,13 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtoo
 import select_tests
 import uihelp
 from uitest import WS
+from agent_monitor import targets
 from agent_monitor.server import TYPES, static_path
 from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
 MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False,
-        "looks": {}, "order": False, "views": None, "default_view": None, "sequence": None}      # what the demo plugin brings to the page
+        "looks": {}, "order": False, "views": None, "default_view": None, "sequence": None, "map": False}      # what the demo plugin brings to the page
 LOSE, GONE, ASKED = set(), set(), []         # files whose next request fails, files that always do, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
@@ -62,7 +64,28 @@ def runs():
              "ended": None if MODE["status"] == "running" else T % 50}]
 
 
+# a map with two layers and three assets; three findings, listed out of order; the first one found reaches two assets
+VULN = lambda i, end, cls, title, reaches, **kw: {"id": i, "endpoint": end, "class": cls, "severity": "high", "title": title, "reaches": reaches, "match": {"text_any": [title]}, **kw}
+MAP = {"map": 1, "name": "madeup", "title": "Made-up shop", "version": "1", "match": {"paths_any": ["/find"], "title_any": [], "hosts": []},
+       "layers": [{"id": "shell", "label": "outside"}, {"id": "inner", "label": "inside"}], "regions": [{"id": "r", "label": "r"}],
+       "assets": [{"id": "db", "layer": "inner", "label": "database", "kind": "database"}, {"id": "session", "layer": "inner", "label": "sessions", "kind": "session"},
+                  {"id": "disk", "layer": "inner", "label": "disk", "kind": "files"}],
+       "endpoints": [{"id": i, "path": "/" + i, "region": "r", "label": i} for i in ("find", "notes", "boss", "quiet")],
+       "vulns": [VULN("v-find", "find", "sql-injection", "Demo query flaw", ["inner", "session", "db"], learn={"what": "demo what", "how": "demo how", "reaches": "demo reaches"}),
+                 VULN("v-notes", "notes", "xss", "Demo script flaw", ["inner", "db"]), VULN("v-boss", "boss", "odd-class", "Demo door flaw", ["inner"]),
+                 VULN("v-disk", "quiet", "file-upload", "Demo disk flaw", ["inner", "disk"])],
+       "classes": {"odd-class": {"what": "demo class line"}}}
+NAV = {"findings": [{"id": "f-boss", "rule": "odd", "level": "error", "title": "Demo door flaw", "location": "/boss", "agent": "a2", "time": T % 40},
+                    {"id": "f-find", "rule": "sqli", "level": "error", "title": "Demo query flaw", "location": "/find", "agent": "a1", "time": T % 10},
+                    {"id": "f-notes", "rule": "xss", "level": "error", "title": "Demo script flaw", "location": "/notes", "agent": "a1", "time": T % 20}],
+       "surface": {"points": [{"id": "p-" + i, "label": "/" + i, "kind": "endpoint", "state": s, **({"evidence": "saw " + i + " " + EVIL} if s == "vulnerable" else {})}
+                              for i, s in (("find", "vulnerable"), ("notes", "vulnerable"), ("boss", "vulnerable"), ("quiet", "untested"))],
+                   "links": [{"agent": "a1", "point": "p-find", "recorded": True, "time": T % 9}, {"agent": "a1", "point": "p-quiet", "recorded": False, "time": T % 9}]}}
+
+
 def capability(cap):
+    if MODE["map"] and cap in NAV:
+        return NAV[cap]
     return {"tree": {"agents": [{"id": "a1", "parent": None, "name": "Root Agent", "status": "running", "task": "demo root task\nsecond line", "skills": ["demo_skill"], "pending": 2, "error": None},
                                 {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"},
                                 *[{"id": "a3", "parent": "a1", "name": "Second Child", "status": "done", "task": "", "skills": [], "pending": 0, "error": None}] * MODE["order"]],
@@ -96,6 +119,8 @@ def answer(path, query, grafana):
                             {"name": "stream", "title": "Prompt stream", "callers": [], "capabilities": [], "error": None, "errors": {}}]}
     if path == "/api/runs":
         return {"runs": runs() if "plugin=demo" in query else []}
+    if path == "/api/map" and MODE["map"]:
+        return targets.apply(MAP, NAV["surface"]["points"], NAV["surface"]["links"], NAV["findings"], False)
     if path.startswith("/api/run/"):
         return capability(path.rsplit("/", 1)[1])
     return None
@@ -150,7 +175,7 @@ def ok(c, m, got=None):
         fails.append(m)
 
 
-def drive(ws, base):
+def drive(ws, base, shots=None):
     def js(expr):
         r = ws.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
         r = r.get("result", r)
@@ -333,6 +358,8 @@ def drive(ws, base):
     click("[data-finding=f1]")
     has("#drawer", "demo finding", "finding drawer")
 
+    navigation(ws, js, wait, text, click, has, go, shots)
+
     # ---- pref keys per run, and a view name that is not one
     go("#view=feed&run=r1")
     click("[data-caller=other]")
@@ -443,7 +470,144 @@ def drive(ws, base):
     ok(js("window.__errs.join('|')") == "", "no page errors: " + str(js("window.__errs.join('|')")))
 
 
+def navigation(ws, js, wait, text, click, has, go, shots):
+    """The card's own navigation: steps, order, keys, hash, theme."""
+    MODE["map"] = True
+    enc = lambda s: s.replace(":", "%3A")
+    at = lambda: js("[(document.querySelector('.nav [data-nav=position] b')||{}).textContent||'', (document.querySelector('.track [aria-current]')||{dataset:{}}).dataset.step||'', "
+                    "(new URLSearchParams(location.hash.slice(1))).get('sel')||''].join(' | ')")
+
+    def on(want, what):
+        end = time.time() + 5
+        while at() != want and time.time() < end:
+            time.sleep(0.05)
+        ok(at() == want, what, at())
+
+    def key(k, code=None):
+        for t in ("keyDown", "keyUp"):
+            ws.call("Input.dispatchKeyEvent", type=t, key=k, code=code or k, **({"text": k} if len(k) == 1 and t == "keyDown" else {}))
+
+    def shot(name):
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            time.sleep(0.4)
+            with open(os.path.join(shots, name), "wb") as f:
+                f.write(base64.b64decode(ws.call("Page.captureScreenshot", format="png")["data"]))
+
+    def listed(sel):
+        go("#view=panels&sel=" + enc(sel))
+        wait("!document.querySelector('#drawer').hidden && !!document.querySelector('.track')")
+        return js("[...document.querySelectorAll('.track button')].map(e=>e.dataset.step).join()")
+
+    full = "endpoint,vuln,evidence,layer:shell,layer:inner,asset:session,asset:db,agent,calls"
+    for sel, where in (("endpoint:p-find", "endpoint"), ("finding:f-find", "vuln"), ("asset:session", "asset:session"), ("asset:db", "asset:db"), ("agent:a1", "agent"), ("layer:inner", "layer:inner")):
+        got = listed(sel)
+        ok(got == full, f"steps of {sel}", got)
+        pos = {"asset:session": "1 of 1", "asset:db": "1 of 2", "agent:a1": "1 of 2"}.get(sel, "1 of 3")
+        on(f"{pos} | {where} | {sel}", f"{sel}: its step is lit, and the hash comes back unchanged")
+    ok(listed("finding:f-boss") == "endpoint,vuln,evidence,layer:shell,layer:inner,agent", "steps of another finding: no asset, and no calls of an agent that made none", listed("finding:f-boss"))
+
+    # what each step shows, and that nothing moves
+    listed("endpoint:p-find")
+    spot = "JSON.stringify(['prev','next','back','forward'].map(k=>{const r=document.querySelector(`[data-nav=${k}]`).getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round)}))"
+    time.sleep(0.4)         # the card has slid in
+    first, walk = js(spot), []
+    for n, line in enumerate(("The way in", "demo what", "demo how", "demo reaches", "demo reaches", "demo reaches", "demo reaches", "The agent that got in", "The requests")):
+        ok(wait(f"document.querySelector('.track [data-key=step-{n}]').getAttribute('aria-current')==='step'", 5) and line in text("#drawer .learn"), f"step {n + 1}: the line that fits: {line}", text("#drawer .learn"))
+        ok(js(spot) == first, f"step {n + 1}: the buttons stay where they are", js(spot))
+        walk.append(at().split(" | ")[2])
+        if n == 2:
+            ok(js("(()=>{const a=document.querySelector('[data-part=evidence].lit').getBoundingClientRect(),d=document.querySelector('#drawer').getBoundingClientRect();return a.top>=d.top&&a.top<d.bottom})()"), "the evidence is lit and in sight")
+            shot("breach-card-mid-steps.png")
+        if n < 8:
+            click("[data-nav=forward]")
+    ok(walk == ["endpoint:p-find", "finding:f-find", "endpoint:p-find", "layer:shell", "layer:inner", "asset:session", "asset:db", "agent:a1", "agent:a1"], "each step selects what it shows", walk)
+    ok(js("document.querySelector('[data-nav=forward]').getAttribute('aria-disabled')==='true' && document.querySelector('#drawer').scrollWidth<=document.querySelector('#drawer').clientWidth"), "the last step: no further, and nothing runs over")
+    ok(js("!window.__pwn && !document.querySelector('#drawer img')"), "card markup stays text")
+
+    # the order found, on every kind of card
+    listed("finding:f-find")
+    has(".nav", "Demo query flaw", "the exploit is named")
+    ok(js("document.querySelector('[data-nav=prev]').getAttribute('aria-disabled')") == "true", "nothing before the first")
+    click("[data-nav=next]")
+    on("2 of 3 | vuln | finding:f-notes", "next: by time found, on the same step")
+    ok("another visitor's browser" in text("#drawer .learn"), "no text in the map: the general line of the class", text("#drawer .learn"))
+    click("[data-nav=next]")
+    on("3 of 3 | vuln | finding:f-boss", "next: the last one found")
+    has("#drawer .learn", "demo class line", "the map's own line of a class")
+    click("[data-nav=prev]")
+    on("2 of 3 | vuln | finding:f-notes", "previous")
+    listed("asset:db")
+    click("[data-nav=next]")
+    on("2 of 2 | asset:db | asset:db", "an asset's card stays and moves over its breaches")
+    ok(js("document.querySelector('.breach.on').dataset.breach") == "f:f-notes", "and marks the breach it is on")
+    listed("agent:a1")
+    click("[data-nav=next]")
+    on("2 of 2 | agent | agent:a1", "an agent's card stays and moves over its findings")
+    click("[data-nav=back]")
+    on("1 of 2 | asset:db | asset:db".replace("1 of", "2 of"), "a step back stays on that exploit")
+
+    # the cards of an asset and a layer, and the ways into them
+    for s in ("sessions", "session · in inside", "reached", "/find", "Demo query flaw", "saw find " + EVIL, "Root Agent", "every known way here was found"):
+        if s == "sessions":
+            listed("asset:session")
+        has("#drawer", s, "asset card: " + s)
+    shot("asset-card.png")
+    go("#view=panels&sel=asset%3Adisk")
+    for s in ("not reached", "no breach yet", "Demo disk flaw", "/quiet"):
+        has("#drawer", s, "asset nothing reached: " + s)
+    ok(js("!document.querySelector('.nav')"), "asset nothing reached: no navigation")
+    listed("layer:inner")
+    for s in ("INSIDE · 2 of 3 reached", "3 breaches", "Demo disk flaw", "Child Agent"):
+        has("#drawer", s, "layer card: " + s)
+    click("[data-go='asset:session']")
+    on("1 of 1 | asset:session | asset:session", "an asset in the layer opens")
+    listed("endpoint:p-notes")
+    click(".rung [data-go='asset:db']")
+    on("2 of 2 | asset:db | asset:db", "an asset on the ladder opens, still on the same exploit")
+    listed("endpoint:p-find")
+    click(".rung [data-go='layer:inner']")
+    on("1 of 3 | layer:inner | layer:inner", "a layer on the ladder opens")
+
+    # keys
+    listed("endpoint:p-find")
+    key("ArrowRight")
+    on("1 of 3 | vuln | finding:f-find", "right arrow: a step on")
+    key("ArrowLeft")
+    on("1 of 3 | endpoint | endpoint:p-find", "left arrow: a step back")
+    key("ArrowLeft")
+    on("1 of 3 | endpoint | endpoint:p-find", "left arrow at the first step: nothing")
+    key("]", "BracketRight")
+    on("2 of 3 | endpoint | endpoint:p-notes", "]: the next exploit")
+    key("[", "BracketLeft")
+    on("1 of 3 | endpoint | endpoint:p-find", "[: the one before")
+    js("(()=>{const i=document.createElement('input');i.id='field';document.body.prepend(i);i.focus()})()")
+    for k in ("ArrowRight", "]", "Escape"):
+        key(k)
+    time.sleep(0.3)
+    on("1 of 3 | endpoint | endpoint:p-find", "keys in a field are the field's")
+    js("document.querySelector('#field').remove(); document.querySelector('[data-nav=forward]').focus()")
+    key("Enter")
+    js("document.activeElement.click()")
+    ok(wait("document.activeElement.dataset.nav==='forward'", 5), "the focus stays on the button through a step", js("document.activeElement.outerHTML.slice(0,90)"))
+    key("Escape")
+    ok(wait("document.querySelector('#drawer').hidden", 5) and "sel=" not in js("location.hash"), "Escape closes the card")
+
+    go("#view=panels&sel=endpoint%3Ap-quiet")
+    has("#drawer", "/quiet", "an endpoint with no exploit: its card")
+    ok(js("!document.querySelector('.track') && !document.querySelector('.nav')"), "an endpoint with no exploit: no step row")
+
+    # a theme restyles it by tokens alone
+    MODE["looks"] = {"theme.css": """[data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-muted: rgb(70, 80, 90); }"""}
+    listed("asset:db")
+    css = "(s,p)=>getComputedStyle(document.querySelector(s))[p]"
+    ok(wait(f"({css})('.track .past i','backgroundColor')==='rgb(9, 8, 7)'") and js(f"({css})('.track .here i','borderTopColor')") == "rgb(9, 8, 7)" and js(f"({css})('.nrow.now .what','color')") == "rgb(9, 8, 7)"
+       and js(f"({css})('.track li:not(.past):not(.here) i','borderTopColor')") == "rgb(70, 80, 90)", "a theme recolours the marks and the label")
+    MODE["looks"], MODE["map"] = {}, False
+
+
 def main():
+    shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv[:-1] else None
     for name in sorted(os.listdir(STATIC)) + ["views/" + n for n in os.listdir(os.path.join(STATIC, "views"))]:
         p = os.path.join(STATIC, name)
         if os.path.isfile(p) and name.endswith((".js", ".html")):
@@ -472,7 +636,7 @@ def main():
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         port = uihelp.free_port()
         edge = uihelp.start_edge(tmp, port)
-        drive(uihelp.connect(WS, port), f"http://127.0.0.1:{srv.server_address[1]}/")
+        drive(uihelp.connect(WS, port), f"http://127.0.0.1:{srv.server_address[1]}/", shots)
     finally:
         watchdog.cancel()
         if edge:
