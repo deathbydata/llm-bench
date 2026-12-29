@@ -1,5 +1,5 @@
 // The Feed view, and the agent tree and call feed that the Panels view shares.
-import { h, add, kf, clock, GLYPH, firstLine, branchVar } from "../model.js";
+import { h, add, kf, clock, GLYPH, firstLine, branchVar, exploitsAt } from "../model.js";
 
 export const id = "feed";
 export const title = "Feed";
@@ -18,9 +18,14 @@ export function paint(box, sig, build) {
 }
 export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("span", "hl"), h("span", "lab", label), h("span", "note", note)), ...extra);
 
+// With an asset or a layer selected: the exploits that reach it.  Their rows are marked.  Nothing scrolls to them: a panel has no scroll box of its own, so the page would move, and the card's buttons with it.
+export const reaching = m => ["asset", "layer"].includes(m.selection?.kind) ? exploitsAt(m, m.selection) : [];
+export function mark(row) { row.dataset.reaches = "1"; row.setAttribute("aria-current", "true"); row.style.boxShadow = "inset 3px 0 0 var(--am-pt-vulnerable)"; }
+
 export function treePanel(box, m, api) {
+  const via = new Set(reaching(m).map(x => x.agent));
   const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.plugin === m.plugin.name) : [];
-  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch, m.run?.status], () => {
+  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch, m.run?.status, [...via]], () => {
     const out = [khead("agents", `${m.agents.length} agents · ${m.agents.filter(a => a.status === "running").length} running`)];
     const seen = new Set(), ids = new Set(m.agents.map(a => a.id));
     const walk = (a, depth) => {
@@ -32,6 +37,7 @@ export function treePanel(box, m, api) {
       b.dataset.agent = b.dataset.key = a.id;
       b.style.setProperty("--in", depth);
       b.setAttribute("aria-pressed", String(sel));
+      if (via.has(a.id)) mark(b);
       add(b, add(h("span", "line mono"), h("span", "st-" + a.status, GLYPH[a.status] || "[--]"), h("span", "one name grow", a.name),
           a.pending ? h("span", "tag", a.pending + " pending") : null, a.error ? h("span", "fail small", "error") : null),
         a.task ? h("span", "one task", firstLine(a.task)) : null,
