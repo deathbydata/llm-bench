@@ -148,15 +148,16 @@ path, the time of the call and the tool's name.
   such a URL in the same text (`$T/rest/x`, `BASE + "/rest/x"`), and each value of a `for` loop over a list written in the text when
   the loop variable stands in one of these. Any other relative path is not taken.
 - **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
-  payload, a value, a variable left open, 32 or more characters with a digit) is `{id}`; a path of nothing else is none; a path ends
-  at `..`. So a touch holds no parameter value, credential or payload.
+  payload, a value, a variable left open) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
+  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
+  at `..`. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their
   states, links and findings are never changed.
 - **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
   them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536
-  characters of a tool call's arguments are read, at most 5,000 paths of a text.
+  characters of a tool call's arguments are read, at most 2,000 paths of a text.
 - **When.** Within about two seconds of the call's end line, with a `run` event for `surface`. Each call is read once; when the target gets
   another address (a map with `hosts` is found), the calls still held are read for that one. A restart reads what the stream's
   store holds again, so touches of calls it no longer holds are gone.

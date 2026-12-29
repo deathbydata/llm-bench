@@ -53,6 +53,9 @@ def test_extract(ok, tmp):
     same({"command": f"curl {SHOP}/%72est/products/1%27%20OR%201=1--/reviews"}, ["/rest/products/{id}/reviews"], "percent-encoding; a payload is a value")
     same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/ftp", "/ftp/{id}"], "a traversal ends the path")
     same({"command": f"curl {SHOP}/reset/{'ab1' * 12} {SHOP}/x/eyJ{'aB3' * 30}"}, ["/reset/{id}", "/x/{id}"], "a token in a path is a value")
+    for value in ("deadbeefdeadbeef0123", "aGVsbG9Xb3JsZDEyMzQ1", "admin:hunter2", "bob@shop.example", "bob%40shop.example", "eyJhbGciOiJub25l.eyJzdWIi.c2ln", "550e8400-e29b-41d4-a716-446655440000", "abcdefgh" * 5):
+        same({"command": f"curl {SHOP}/reset/{value}/done"}, ["/reset/{id}/done"], f"looks like a secret: {value}")
+    same({"command": f"curl {SHOP}/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"}, ["/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"], "plain names stay")
     same({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, ["/api/Users/{id}"], "what is left open")
     same({"command": f"curl {SHOP.upper()}/API/x."}, ["/API/x"], "the host in capitals, a full stop")
     same({"a": {"b": [{"c": SHOP + "/deep"}, 5, None]}}, ["/deep"], "nested arguments")

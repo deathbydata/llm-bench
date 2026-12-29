@@ -11,7 +11,7 @@ from .stream import CUT
 
 MAX_TEXT = 1 << 16          # characters read of one tool call
 MAX_DEPTH = 20
-MAX_FOUND = 5000            # paths worked out of one text, repeats included
+MAX_FOUND = 2000            # paths worked out of one text, repeats included
 MAX_LOOPS, MAX_LIST = 50, 8000
 MAX_PATHS = 2000            # distinct paths kept of one run
 MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 2000
@@ -21,7 +21,9 @@ PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
 HOST = re.compile(r"[\w.-]{1,253}|\[[0-9a-f:.]{2,45}\]")
 WORD = re.compile(r"""[^\s"'`<>(),;|\\&\x00-\x1f\x7f]+""")
 INSIDE = re.compile(r"""[&;,|()<>\\]{1,4}|["'`]""")          # between two words of one query
-PLAIN = re.compile(r"(?!:)[\w.~+:!-]{1,64}")
+PLAIN = re.compile(r"[\w.~+!-]{1,64}")
+# a JWT, hex, mixed base64, a long run of anything: only asked of a PLAIN segment, so of 64 characters at most
+SECRET = re.compile(r"eyJ.*|[0-9a-fA-F]{16,}|(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w+-]{20,}|(?=.*\d).{32,}|[^\W_]{32,}")
 NAME = r"([A-Za-z_]\w{0,31})"
 VAR = re.compile(r"\$?\{(\w{1,32})\}|\$(\w{1,32})")
 ASSIGNED = re.compile(r"(?<![\w-])" + NAME + r"\s{0,3}=\s{0,3}[rbfu]{0,2}[\"'`]?\Z")
@@ -79,7 +81,7 @@ def _segments(text):
         if s == "..":
             return out, True
         if s and s != ".":
-            plain = PLAIN.fullmatch(s) and "FUZZ" not in s and not (len(s) >= 32 and re.search(r"\d", s))
+            plain = PLAIN.fullmatch(s) and "FUZZ" not in s and not SECRET.fullmatch(s)
             out.append(s if plain else "{id}")
         if len(out) == MAX_SEGMENTS:
             break
