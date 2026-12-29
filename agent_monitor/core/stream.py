@@ -413,6 +413,7 @@ class Store:
             else:
                 break
             self._drop_defs()
+        self._trim(conv)        # max_bytes may have dropped the running call that held the others
 
     def sweep(self):
         """Marks the running calls whose log has had no new line for over 30 minutes.  A later end line still replaces the mark."""

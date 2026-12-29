@@ -295,6 +295,13 @@ def test_limits(ok):
         s.feed(line(rec(f"d{i}", new=["n"])))
     s.feed(line(rec("r3", "c2", new=["x"])))
     ok(len(s.conversations["c1"].calls) == 2 and s.bytes == held(s), "max_calls applies when the running call leaves the conversation")
+    s = stream.Store(max_calls=2)
+    s.feed(line(rec("r1", status="started")))
+    for i in range(4):
+        s.feed(line(rec(f"a{i}", new=["n"])))
+    s.max_bytes = s.bytes + 1200        # the next call is over it by less than r1 holds
+    s.feed(line(rec("a4", new=["n"])))
+    ok("r1" not in s.calls and len(s.calls) == 2 and s.bytes == held(s), "max_calls applies when max_bytes drops the running call")
 
     # a call that moved, in a conversation dropped before the next poll
     s = stream.Store(max_conversations=2)
