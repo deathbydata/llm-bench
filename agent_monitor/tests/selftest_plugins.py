@@ -134,16 +134,16 @@ def test_shapes(ok, tmp):
     def conv(text, caller="strix", when="2026-01-02T03:05:00Z"):
         return plugins.call("strix", "match", run, {"id": "c", "caller": caller, "first_record": text, "first_time": when})
 
-    ok(conv(f"you are agent {B}, look.") == B, "match hit")
-    ok(conv({"messages": [{"role": "user", "content": f"id {C}"}]}) == C, "match hit in a record object")
-    ok(conv({"messages": [{"role": "user", "content": f"your id:\n{C}\tgo"}]}) == C, "match hit after a line break in a record object")
-    ok(all(conv(t) is None for t in (f"{B}{C}", f"ab{B}", f"{B}-1111-4222-8333-444455556666", B.upper())), "match only a whole id")
-    ok(conv("no id here") is None and conv(f"x{B}0") is None, "match miss")
-    ok(conv(f"{B} and {C}") is None, "match ambiguous")
-    ok(conv(B, when="2026-01-01T00:00:00Z") is None, "match before the window")
-    ok(plugins.call("strix", "match", runs[1], {"caller": "strix", "first_record": B, "first_time": "2026-01-01T02:00:00Z"}) is None,
+    ok(conv(f"you are agent {B}, look") == B, "match hit")
+    ok(conv({"messages": [{"role": "user", "content": f"id {B}: look"}]}) == B, "match hit in a record object")
+    ok(conv({"messages": [{"role": "user", "content": f"your id:\n{B}\tlook"}]}) == B, "match hit after a line break in a record object")
+    ok(all(conv(t) is None for t in (f"{B}{C} look", f"ab{B} look", f"{B}-1111-4222-8333-444455556666 look", f"{B.upper()} look")), "match only a whole id")
+    ok(conv("no id here") is None and conv(f"x{B}0 look") is None, "match miss")
+    ok(conv(f"{B} and {C} look") is None, "match ambiguous")
+    ok(conv(f"{B} look", when="2026-01-01T00:00:00Z") is None, "match before the window")
+    ok(plugins.call("strix", "match", runs[1], {"caller": "strix", "first_record": f"{B} look", "first_time": "2026-01-01T02:00:00Z"}) is None,
        "match after the window")
-    ok(conv(B, caller="web") is None, "match only for a claimed caller")
+    ok(conv(f"{B} look", caller="web") is None, "match only for a claimed caller")
 
     empties = {c: plugins.EMPTY[c] for c in ("tree", "notes", "plan", "findings", "surface", "usage")}
     for forged in ("new_2", "../new_2", {"id": "new_2"}, {"id": "../new_2", "folder": run.folder}):
@@ -168,7 +168,7 @@ def test_shapes(ok, tmp):
     for depth in (10_000, 200_000):         # loads but cannot be written back; does not load
         write(os.path.join(nested, "run.json"), '{"run_name": ' + "[" * depth + "]" * depth + "}")
         ok("old_1" in [r["id"] for r in plugins.call("strix", "runs", root)], f"one run nested {depth} deep does not hide the others")
-    ok(conv(B, when=10 ** 400) is None and not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "a time out of range")
+    ok(conv(f"{B} look", when=10 ** 400) is None and not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "a time out of range")
     with open(os.path.join(nested, ".state", "notes.json"), "a", encoding="utf-8") as f:
         f.write(" " * (20 * 1024 * 1024))
     write(os.path.join(nested, "run.json"), {"status": "running"})
@@ -183,7 +183,7 @@ def test_shapes(ok, tmp):
 
 
 def test_match(ok, tmp):
-    """The shape of a real run: a sub-agent's first message names itself and its parent, the root's is its task alone."""
+    """The shape of a real run: a sub-agent's first message ends in its id, its parent's and its task; the root's is its task alone."""
     root, task = os.path.join(tmp, "match"), "Test the shop.\n\nReport what you find."
 
     def tree(rid, parents, tasks, **kw):
@@ -194,10 +194,12 @@ def test_match(ok, tmp):
     def said(*texts, role="user"):
         return [{"role": role, "parts": [{"type": "text", "content": t}]} for t in texts]
 
-    def conv(messages, rid="now", when="2026-01-02T03:00:02Z", system="You are an agent."):
+    def conv(messages, rid="now", when="2026-01-02T03:00:02Z", system="You are an agent.", tail=None):
         """What the monitor gets: the first run that takes the conversation (`rid`: that run alone)."""
         c = {"id": "c", "caller": "strix", "first_time": when,
              "first_record": {"system": [{"type": "text", "content": system}], "messages": said(system, role="system") + messages}}
+        if tail is not None:
+            c["first_user_tail"] = tail
         return next((a for r in plugins.call("strix", "runs", root) if rid in (None, r["id"])
                      for a in [plugins.call("strix", "match", r, c)] if a), None)
 
@@ -205,10 +207,12 @@ def test_match(ok, tmp):
         return said(f"You are agent six ({own}).\n" + "".join(f"Above you: {i}\n" for i in line) + f"Your task:\n{task}")
 
     family = {A: None, B: A, C: B, D: A}
-    tree("now", family, {A: task, B: "look at the login", C: "try the form"})
-    ok(conv(sub(B, A)) == B and conv(sub(D, A)) == D, "own id and parent id: the sub-agent")
-    ok(conv(sub(C, B, A, task="try the form")) == C and conv(sub(C, A, task="try the form")) == C, "a grandchild with its line's ids")
-    ok(conv(sub(B, D)) is None and conv(sub(C, B, D)) is None and conv(sub(B, D, A)) is None, "ids that are not one line")
+    tasks = {A: task, B: "look at the login", C: "try the form", D: "look at the login"}
+    tree("now", family, tasks)
+    ok(conv(sub(B, A)) == B and conv(sub(D, A)) == D, "own id, parent id and task: the sub-agent, also with a sibling's task")
+    ok(conv(sub(C, B, A, task="try the form")) == C and conv(sub(C, B, task="try the form")) == C, "a grandchild with its line's ids")
+    ok(conv(sub(C, A, task="try the form")) is None and conv(sub(C, A, B, task="try the form")) is None, "a grandchild without its parent's id, or its line out of order")
+    ok(conv(sub(B, D)) is None and conv(sub(C, B, D)) is None and conv(sub(C, D, A, task="try the form")) is None, "ids that are not one line")
     ok(conv(sub(B, A) + said(f"started {C}", role="assistant")) == B, "an id after the first user message does not count")
     ok(conv(said("hello") + said(f"started {B}", role="assistant")) is None, "an id in a later message only")
     ok(conv(said(task)) == A and conv(said(f"\n{task} \n")) == A, "the root by its task")
@@ -222,25 +226,57 @@ def test_match(ok, tmp):
     ok(conv(sub("99999999", A)) is None and conv(sub("99999999", B, A, task="other")) is None, "an own id not listed yet: not its parent")
     ok(conv(said(f"You are 99999999, above you {A}, whose task is:\n{task}\nYour task: other")) is None, "an own id not listed yet, beside the parent's task")
     ok(conv(said(f"Rate the last report of {B} for {A}")) is None, "an agent's ids without its task")
+    ok(conv(said(f"Rate the report of {B}")) is None and conv(said(f"Rate the report of {B}: look at the login, then the form")) is None, "a helper naming one agent")
+    ok(conv(said(f"You are {B}. look at the login")) == B and conv(said(f"You are {B}, not deadbeef. look at the login")) is None, "without the parent's id: only when no other id is there")
+    ok(conv(sub(C, B, A)) is None, "a child given its parent's task")
+    ok(all(conv(said(f"You are {x}, above you {B}. look at the login")) is None for x in ("0123456789abcdef", "DEADBEEF", "deadbeef-1111-4222-8333-444455556666")),
+       "without the parent's id: not beside a longer or upper-case hex word")
+
+    # the measured shape: a short message, and one that inherits its siblings' context (only its last 32 KB reach the adapter)
+    def block(own, parent, do):
+        return f"You are agent six ({own}), a sub-agent.  Your parent is {parent}." + " Report to it when you are done.".ljust(85) + do
+
+    short = f"The scan's task:\n{task}\n".ljust(270, ".")
+    ok(conv(said(short + block(B, A, tasks[B]))) == B, "a short sub-agent message that quotes the root's task")
+    tree("now", {**family, E: A}, {**tasks, E: "check the session cookie. " * 14})
+    siblings = "".join(f"\n[{i}] {'page text ' * 40}{block(*x)} deadbeef {'more ' * 80}" for i, x in enumerate([(B, A, tasks[B]), (D, A, tasks[D])] * 100))
+    whole = (siblings + block(E, A, "check the session cookie. " * 14)).rjust(200000, "-")
+    head = said(whole[:65536] + " [cut by the monitor]")
+    ok(conv(head, tail=whole[-32768:]) == E and conv(said(whole)) == E, "inherited context: the block at the end decides")
+    ok(conv(head) is None and conv(head, tail="") is None and conv(head, tail=whole[-32768:-30]) is None, "inherited context, the end cut off")
+    ok(conv(said(siblings + block(D, A, tasks[D]))) == D and conv(said(siblings + block("99999999", A, tasks[D]))) is None, "inherited context, the task of a sibling")
+    ok(conv(said(siblings + block(C, B, tasks[C]))) == C and conv(said(siblings + block(C, A, tasks[C]))) is None, "inherited context, a grandchild")
+    ok(conv(said(siblings + f"Rate the report of {B}")) is None and conv(said(siblings + tasks[B])) is None, "inherited context, a helper")
+    ok(conv(head, tail=block(E, A, "check the session cookie. " * 14)) is None, "an end that starts at the own id")
+    ok(conv(said(siblings + block(E, A, "." * 200 + "check the session cookie. " * 14))) is None, "a block that is not close together")
+    tree("now", {**family, "99999999": None}, tasks)
+    ok(conv(sub("99999999", B, A)) is None, "an own id listed without its parent so far, given the task of its parent")
     tree("now", family, {A: task, B: "diff deadbeef, build 20260102"})
     ok(conv(sub(B, A, task="diff deadbeef, build 20260102")) == B, "words like an id in the agent's own task")
     ok(conv(sub("99999999", B, A, task="diff deadbeef, build 20260102")) is None, "its task given again to an agent not listed yet")
 
-    tree("now", {**family, E: None}, {A: task, E: "other"})
+    dated = "Test the shop, build 20260102"
+    tree("now", family, {**tasks, A: dated})
+    ok(conv(said(f"The scan's task:\n{dated}\n" + block(B, A, tasks[B]))) == B, "a word like an id in the root's task, quoted just before the own id")
+    ok(conv(said(f"The scan's task:\n{dated}\n" + block("99999999", A, tasks[B]))) is None
+       and conv(said(f"The scan's task:\n{dated}\n99999999 " + block(B, A, tasks[B]))) is None, "an own id not listed yet still blocks beside it")
+
+    tree("now", {**family, E: None}, {**tasks, E: "other"})
     ok(conv(said(task)) is None and conv(sub(B, A)) == B, "two parentless agents: no root, the others as before")
-    tree("now", {A: B, B: A}, {})
+    tree("now", {A: B, B: A}, {A: "look at the login"})
     ok(conv(sub(A, B)) is None, "parents in a ring")
     tree("now", {A: None}, {})
     ok(conv(said("")) is None and conv(said("hi")) is None, "a root without a task")
 
-    tree("now", family, {A: task})
-    tree("then", {F: None, E: F}, {F: task}, status="completed", start="2026-01-01T03:00:00+00:00", end="2026-01-01T04:00:00+00:00")
-    both = said(f"{B} {A}, before that {E} {F}")
-    ok(conv(both, None) == B and conv(both, None, "2026-01-01T03:00:02Z") == E, "ids of two runs: the run that was on")
+    tree("now", family, tasks)
+    tree("then", {F: None, E: F}, {F: task, E: tasks[B]}, status="completed", start="2026-01-01T03:00:00+00:00", end="2026-01-01T04:00:00+00:00")
+    both = said(f"{E} {F}, after that {B} {A}: look at the login")
+    ok(conv(both, None) == B and conv(both, None, "2026-01-01T03:00:02Z") is None, "ids of two runs: those at the end")
     ok(conv(both, None, "2026-01-01T12:00:00Z") is None, "ids of two runs, neither on")
     ok(conv(said(task), None) == A and conv(said(task), None, "2026-01-01T03:00:02Z") == F, "one task in two runs: the run that was on")
-    tree("then", {F: None, E: F}, {F: task}, start="2026-01-02T02:00:00+00:00")
-    ok(conv(both, None) is None and conv(said(task), None) is None, "two runs on at once: no match")
+    tree("then", {A: None, B: A}, {A: task}, start="2026-01-02T02:00:00+00:00")
+    ok(conv(sub(B, A), None) is None and conv(said(task), None) is None, "two runs on at once, with the same ids or task: no match")
+    tree("then", {F: None, E: F}, {F: task, E: tasks[B]}, start="2026-01-02T02:00:00+00:00")
     ok(conv(sub(B, A), None) == B and conv(sub(E, F), None) == E, "two runs on at once, the ids of one")
 
     # the root of a run that is only starting has the task of another one that is on

@@ -47,7 +47,7 @@ and calls again only on a change.
 | Function | Capability | Returns |
 |---|---|---|
 | `runs(root)` | always | `[run]`, newest first |
-| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}` |
+| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, and `first_user_tail` when it was cut |
 | `tree(run)` | `tree` | `{agents: [agent], flags: [flag]}` |
 | `notes(run)` | `notes` | `[note]` |
 | `plan(run)` | `plan` | `{todos: [todo], extras: [section]}` |
@@ -57,15 +57,26 @@ and calls again only on a change.
 | `sequence(run)` | `sequence` | `{steps: [step], current}` |
 
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
-`first_record` is `{system, messages}` of the conversation's first call. The Strix adapter takes only a
-conversation that began within the run, and reads up to its first user message:
-- Agent ids there: the agent, when they are one agent and any of its ancestors (a sub-agent's first
-  message names itself and its parent). Several ids count only with that agent's own task beside them.
-  A word like an id (8 hex digits) that no run lists blocks this, unless it is in that task: it may be
-  the own id of a sub-agent not written yet.
+`first_record` is `{system, messages}` of the conversation's first call. The monitor keeps the first 64 KB
+of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
+32 KB as text (`""` when that is not known: the message holds more than text, say). The text between
+the two is not given.
+
+The Strix adapter takes only a conversation that began within the run, and reads its first user message:
+- A sub-agent: the message ends in its identity block, which is its own id, its parent's id, perhaps
+  further ancestors' ids in order, then its own task up to the end, each at most 200 characters after the
+  one before. Ids and tasks before the block are inherited context and decide nothing. An agent whose
+  task is not listed is not matched.
+- No match when a word like an id (8 hex digits) that no run lists stands in the block or at most 200
+  characters before it (it may be the own id of a sub-agent not written yet; a word of an ancestor's
+  task, often quoted there, does not count when it stands before the block), when a listed child of that
+  agent, or an agent listed without a parent so far, stands there, when the kept end starts too close to
+  the own id to tell, or when two agents fit.
+- Without the parent's id: only in a message that was not cut, names that one agent and holds no other
+  hex word of 8 or more digits, and still ends in its task. A helper call that only names an agent matches nobody.
 - No id: the root, when the run has exactly one agent without a parent and the message is that
   agent's whole task text.
-- Another run that was on at the time and could claim it too: no match. By the task alone, that is also
+- Another run that was on at the time and could claim it too (it lists the same agent id): no match. By the task alone, that is also
   a run whose root's task is not known, or one started in the last 10 minutes that lists no agent yet.
   A killed run whose file still says running counts as on.
 

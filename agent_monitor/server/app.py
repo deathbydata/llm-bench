@@ -143,8 +143,8 @@ class LiveStore(Store):
             return out
 
     def unmatched(self):
-        """[(id, caller, first span, first record, first time)] of the conversations with no agent yet.  One whose beginning
-        was not read is left out: a later message may name other agents."""
+        """[(id, caller, first span, first record, first time, the end of its first user message if that was cut)] of the
+        conversations with no agent yet.  One whose beginning was not read is left out: a later message may name other agents."""
         with self.changed:
             for d in (self.agents, self.tried):
                 for cid in [x for x in d if x not in self.conversations]:
@@ -156,7 +156,7 @@ class LiveStore(Store):
                     continue
                 caller = next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), None)
                 record = {"system": self.defs["system"].get(first.info["system_hash"]), "messages": first.input}
-                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"]))
+                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail))
             return out
 
     def set_agent(self, cid, agent):
@@ -355,7 +355,7 @@ class Runs:
     def match(self):
         """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often."""
         now = time.monotonic()
-        for cid, caller, span, record, first_time in self.store.unmatched():
+        for cid, caller, span, record, first_time, tail in self.store.unmatched():
             name = plugins.for_caller(caller, self.folder)
             what, tries, at = self.store.tried.get(cid, (None, 0, 0))
             if what and what[:2] != (span, name):
@@ -366,6 +366,8 @@ class Runs:
                 with self.store.changed:        # the other plugins' threads go through it
                     self.store.tried[cid] = ((span, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
                 conversation = {"id": cid, "caller": caller, "first_record": record, "first_time": first_time}
+                if tail is not None:
+                    conversation["first_user_tail"] = tail
                 agent = next((a for a in (plugins.call(name, "match", r, conversation, folder=self.folder) for r in self.runs[name])
                               if isinstance(a, str)), None)
             if agent is not None:

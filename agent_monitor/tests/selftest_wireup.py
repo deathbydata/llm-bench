@@ -29,7 +29,7 @@ def write(path, data):
 def make_run(root, rid, status="running", start="2026-01-02T03:00:00+00:00", end=None):
     """A Strix-shaped run folder against an invented DVWA."""
     d = os.path.join(root, rid)
-    write(os.path.join(d, ".state", "agents.json"), {"statuses": {A: "running", B: "running"}, "names": {A: "root", B: "two"}, "parent_of": {B: A}})
+    write(os.path.join(d, ".state", "agents.json"), {"statuses": {A: "running", B: "running"}, "names": {A: "root", B: "two"}, "parent_of": {B: A}, "metadata": {B: {"task": "look"}}})
     write(os.path.join(d, ".state", "notes.json"), {"n1": {"title": "t", "content": "body", "agent_id": B}})
     write(os.path.join(d, ".state", "todos.json"), {B: {"t1": {"title": "do", "status": "pending"}}})
     write(os.path.join(d, ".state", "coverage.json"), {
@@ -301,14 +301,17 @@ def test_agents(ok, tmp):
     os.mkdir(stream)
     d = make_run(root, "r1")
     log = os.path.join(stream, "2026-01-02.jsonl")
+    long = f"started 99999999 under {B}, to look. " * 5000 + "." * 300 + f"You are {B}, above you {A}. Your task: look"      # its own block is after the cut
     call = {"role": "assistant", "parts": [{"type": "text", "content": "x"}, {"type": "tool_call", "id": "1", "name": "ls", "arguments": {"a": "secret"}}]}
-    append(log, rec("a1", "c1", new=[f"you are agent {B}"], lab__caller="strix", gen_ai__output__messages=[call]),
-           rec("b1", "c2", new=[f"you are agent {B}"]),
-           rec("d1", "c3", new=["you are agent 99999999"], lab__caller="strix"),
-           rec("e1", "c4", base=4, new=[f"started agent {B}"], lab__caller="strix"))
+    append(log, rec("a1", "c1", new=[f"you are agent {B}: look"], lab__caller="strix", gen_ai__output__messages=[call]),
+           rec("b1", "c2", new=[f"you are agent {B}: look"]),
+           rec("d1", "c3", new=["you are agent 99999999: wait"], lab__caller="strix"),
+           rec("e1", "c4", base=4, new=[f"started agent {B}: look"], lab__caller="strix"),
+           rec("f1", "c6", new=[long + " "], lab__caller="strix"), rec("g1", "c7", new=[long + "ing" * 20000], lab__caller="strix"))
     with Site(tmp, settings={"strix_runs_dir": root, "prompt_stream_dir": stream}) as site:
         convs = lambda after=0: {c["id"]: c for c in site.get(f"/api/state?after={after}")["conversations"]}
         ok(until(lambda: convs().get("c1", {}).get("agent") == B), "match gives a conversation its agent")
+        ok(until(lambda: convs().get("c6", {}).get("agent") == B) and convs()["c7"]["agent"] is None, "a first user message over 64 KB is matched by its end")
         got = convs()
         ok([(got[c]["plugin"], got[c]["agent"]) for c in ("c1", "c2", "c3", "c4")] == [("strix", B), ("stream", None), ("strix", None), ("strix", None)],
            "plugin by caller; no agent for another caller, an unknown id, or a beginning that was not read")
@@ -317,7 +320,7 @@ def test_agents(ok, tmp):
         ok(calls["a1"]["tool_names"] == ["ls"] and calls["b1"]["tool_names"] == [] and calls["a1"]["lane"] == "demo-lane" and b"secret" not in raw,
            "a call has its lane and tool names, not the arguments")
         seq = site.app.store.seq
-        write(os.path.join(d, ".state", "agents.json"), {"statuses": {B: "running", "99999999": "running"}})
+        write(os.path.join(d, ".state", "agents.json"), {"statuses": {B: "running", "99999999": "running"}, "metadata": {"99999999": {"task": "wait"}}})
         ok(until(lambda: convs(seq).get("c3", {}).get("agent") == "99999999"), "an agent listed later is matched then, and the conversation sent again")
 
         # ---- a call's clock stands still while the folder is away
