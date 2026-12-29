@@ -57,6 +57,11 @@ Limits: 2 MB a file, 2,000 endpoints, 5,000 vulns, strings 300 characters, nesti
 20 levels. Ids are lower case letters, digits, `_`, `.` and `-`, at most 64, unique in their list. A map that fails
 validation is listed with its error and not used; it never stops the monitor.
 
+Validation also requires `match`, and in every vuln at least one `rule_any` or `text_any` entry. It rejects a repeated
+entry in `reaches`, two endpoints with the same path (case, trailing `/` and placeholder names aside), an empty path
+segment (`//`), a `hosts` entry with a scheme, `NaN` and lone surrogates. Of two maps with the same `name` in one
+folder, the second (by file name) is a load error.
+
 ## 2. How the monitor uses it
 - With a map, the Target view draws all layers, assets and endpoints before any agent acts.
 - State per endpoint comes from the active plugin's `surface` points, matched to map endpoints
@@ -72,13 +77,31 @@ validation is listed with its error and not used; it never stops the monitor.
   is ever sent to a run, a model or the gateway.
 
 ### How run text is matched
-- Paths are taken out of free text; scheme, host, port, query and method are dropped. The app may be mounted under one or
-  two base segments (`/DVWA/login.php`). The longest endpoint path wins; `/` matches only an endpoint `/`.
-- Then the longest alias, on whole words of the text around the path.
-- A vuln is found when a finding or vulnerable point on its endpoint matches a text fragment; only if none does, a rule
-  id or the vuln's `class`. A finding that names no endpoint counts only if it matches exactly one vuln. A vulnerable
-  point that says nothing more counts for the endpoint's only vuln.
-- Choosing a map: most hits (`title_any` counts once); on equal hits a host, then a path, beats a title; still equal is no map. A pinned name
+- Paths are taken out of the first 4,000 characters of free text. Scheme, host, port, query and method are dropped; a
+  `#/route` is kept, also after a query. Punctuation, unpaired brackets and simple HTML tags around a path are dropped,
+  as are a `;` or `(` suffix on a segment and a `:line` or `:line:col` suffix on the path. A comma before a path or URL
+  separates two, as does the `](` of a markdown link. Percent escapes are decoded once (`%2F` then separates segments).
+- The app may be mounted under one or two base segments (`/DVWA/login.php`); a base segment that also begins a map path
+  is tried as a base when the next segment begins one too. The longest endpoint path wins. `{id}` stands for a number,
+  an id with a digit, a hex id of six or more or an e-mail-like segment.
+- An endpoint `/` matches only a bare site address: a URL without a path, or a `/` that is all the text (beside an HTTP
+  method). A `/` in prose or in a query matches nothing.
+- A `#/route` is a page of a single-page app. One that matches no endpoint `path` still matches the endpoint with an
+  alias of exactly its words (`#/login` is `login`, `#/forgot-password` is `forgot password`).
+- Then the longest alias, on whole words of the text around the path; `_` separates words. There is no alias fallback
+  when the text holds a whole URL, absolute path or `#/route` that matches no endpoint: the point or finding is off the map. For a
+  finding, a title that names a path on the map still places it.
+- A vuln is found when a finding or vulnerable point on its endpoint matches a text fragment (every vuln it names). Only
+  if none does, a rule id or the vuln's `class`, and then it marks one vuln: the first not yet found on that endpoint,
+  in map order. A vulnerable point that says nothing more counts for the endpoint's only vuln.
+- A finding with no location counts only if exactly one vuln in the whole map matches it by text; an alias in its title
+  that equals a vuln's `title` or a `text_any` entry is not a location.
+- Run records of the wrong type never fail the call: a point, link or finding that is not an object is skipped (as is
+  a whole argument that is not a list), a
+  non-string `id`, `state` or `point` counts as missing, a state outside the four is `untested`, and `extras` holds each
+  id once.
+- Choosing a map: most hits (`title_any` counts once); on equal hits a host, then a path, beats a title; still equal is
+  no map. A host is read from the run's target and from URLs in labels, never from another URL's query. A pinned name
   decides alone: if no such map is loaded, there is no map.
 
 ### Annotated map

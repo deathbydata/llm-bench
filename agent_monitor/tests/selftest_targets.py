@@ -186,7 +186,136 @@ def run():
     chk("the map itself is not changed", m == demo())
     empty = targets.apply(copy.deepcopy(m), [], [], [], False)
     chk("an empty run", empty["figures"]["vulns_found"] == 0 and empty["endpoints"][0]["point"] is None)
+    fixes(chk, maps)
     return len(passed), len(failed)
+
+
+def fixes(chk, maps):
+    """The matcher and validator faults of the fresh check on PR #277 (target maps), one check a case."""
+    def at(label, want, name="dvwa", m=None):
+        got = targets._endpoint_for(m or maps[name], label)
+        chk(f"fix: {label[:60]!r} is {want}, got {got}", got == want)
+
+    for label, want in (("/login.php:3", "login"), ("/login.php:3:14", "login"),                        # 1
+                        ("(see /login.php).", "login"), ("**/login.php**", "login"), ("/login.php!", "login"),   # 2
+                        ("/login.php(username)", "login"), ("/login.php;jsessionid=1", "login"),
+                        ("/login.php...", "login"), ("/login.php\u2026", "login"), ("<b>/login.php</b>", "login"),
+                        ("/login.php</b>", "login"),
+                        ("/vulnerabilities/xss%5Fr/", "xss_r"), ("/vulnerabilities%2Fexec", "exec"),    # 3
+                        ("http://h/?a=b#/login.php", "login"),
+                        ("/nope/x csrf", None), ("http://h/nope login page", None)):                    # 4
+        at(label, want)
+    at("/rest/user/login:12", "login", "juice-shop")
+    for label, want in (("#/login", "login"), ("/#/login?next=/ftp", "login"), ("#/search?q=x", "search-page"),
+                        ("http://h/#/forgot-password", "reset-password"), ("http://h/#/photo-wall", "memories"),
+                        ("http://h/#/nope login", None), ("#/nope login", None), ("http://h/login", None)):
+        at(label, want, "juice-shop")
+    for e in maps["juice-shop"]["endpoints"]:
+        if e["path"].startswith("/#/"):
+            for label in (e["path"], e["path"][1:], "http://h:3000" + e["path"] + "?a=b"):
+                at(label, e["id"], "juice-shop")
+    at("[the login](http://h/DVWA/login.php)", "login")
+    at("/api/rest/user/login", "login", "juice-shop")                                                   # 8
+    chk("fix: comma separates paths", [p[0] for p in targets._paths("/login.php,/setup.php")[0]]
+        == [("login.php",), ("setup.php",)])
+    at("sql_injection", "sqli")                                                                         # 5
+    for text in ("dvwa_scan_01", "juice_shop run"):
+        chk(f"fix: {text} picks by title", targets.pick(maps, {"name": text}, []) is not None)
+    home = {"vulns": [], "endpoints": [{"id": "home", "path": "/"}, {"id": "user", "path": "/u/{id}"}]}
+    for label, want in (("/", "home"), ("GET /", "home"), ("http://h:81", "home"), ("http://h/?x=1", "home"),
+                        ("yes / no", None), ("?next=/", None), ("/u/a7", "user"), ("/u/deadbeef", "user"),
+                        ("/u/bob@example.test", "user"), ("/u/about", None)):
+        at(label, want, m=home)
+
+    def apply(points=(), findings=(), m="dvwa", links=()):
+        out = targets.apply(maps[m] if isinstance(m, str) else m, list(points), list(links), list(findings), False)
+        return [v["id"] for v in out["vulns"] if v["state"] == "found"], out
+
+    f = lambda i="f", **k: dict(id=i, **k)
+    got, out = apply(findings=[f(rule="x", title="csrf", location="/nope")])                            # 4
+    chk("fix: a finding off the map has no alias", got == [] and out["extras"]["findings"] == ["f"])
+    two = demo()
+    two["vulns"] += [{"id": "sqli2", "endpoint": "search", "reaches": ["db"],                           # 7
+                      "match": {"rule_any": ["sql-injection"], "text_any": ["blind"]}}]
+    by_rule = lambda i: f(i, rule="sql-injection", title="odd", location="/items/search")
+    chk("fix: a rule match marks one vuln", apply(findings=[by_rule("a")], m=two)[0] == ["sqli"])
+    chk("fix: the next one marks the next", apply(findings=[by_rule("a"), by_rule("b")], m=two)[0] == ["sqli", "sqli2"])
+    got, out = apply(findings=[by_rule("a"), by_rule("b"), by_rule("c")], m=two)
+    chk("fix: with all found it is no extra", len(got) == 2 and out["extras"]["findings"] == [])
+    chk("fix: a vulnerable point by kind marks one", apply(
+        [point("p", "/items/search", "vulnerable", kind="sql-injection")], m=two)[0] == ["sqli"])
+    chk("fix: a text match marks all it names", apply(
+        findings=[f(title="blind SQL injection", location="/items/search")], m=two)[0] == ["sqli", "sqli2"])
+    chk("fix: an alias that is a vuln name is no location", apply(findings=[f(title="SQL injection")])[0] == [])
+    chk("fix: no location and only a rule is no match", apply(findings=[f(rule="csrf", title="odd")])[0] == [])
+    chk("fix: no location, one text match", apply(findings=[f(title="open redirect")])[0] == ["open-redirect"])
+
+    try:                                                                                                # 9
+        got, out = apply([None, 7, point(["x"], "/nope", ["vulnerable"]), point("p", "/login.php", "odd"),
+                          point("q", "/nope"), point("q", "/nope")],
+                         [None, f(["y"]), f("g", title="zz"), f("g", title="zz")], links=[None, {"point": ["p"]}])
+        ep = {e["id"]: e for e in out["endpoints"]}
+        chk("fix: wrong types are skipped or missing", out["extras"] == {"points": ["q"], "findings": ["g"]}
+            and ep["login"]["state"] == "untested" and out["figures"]["endpoints_touched"] == 0)
+        chk("fix: pick skips wrong types", targets.pick(maps, "x", [None, 3]) is None)
+        for odd in (None, 7, 1.5, True, "x", {"id": 1}):
+            chk(f"fix: {odd!r} is no list of records", apply()[1] == targets.apply(maps["dvwa"], odd, odd, odd, False)
+                and targets.pick(maps, {}, odd) is None)
+    except (TypeError, AttributeError, KeyError) as e:
+        chk(f"fix: wrong types never raise ({e!r})", False)
+
+    hosted = {"d": dict(demo(), match={"hosts": ["app.test"]})}                                         # 10
+    chk("fix: pick a host before ?", targets.pick(hosted, {"target": "http://app.test?x=1"}, []) is not None)
+    chk("fix: pick: a host before ? in a label",
+        targets.pick(hosted, {}, [point("p", "(http://app.test?x=1)")]) is not None)
+    for text in ("/r?to=http://app.test", "http://other/r?to=http://app.test"):
+        chk(f"fix: pick: not the host in {text}", targets.pick(hosted, {"target": text}, [point("p", text)]) is None)
+
+    with tempfile.TemporaryDirectory() as tmp:                                                          # 11
+        def load(*ms):
+            for n, m in enumerate(ms):
+                with open(os.path.join(tmp, f"{n}.json"), "w", encoding="utf-8") as out:
+                    json.dump(m, out)
+            got = targets.load_all(tmp)
+            for n in range(len(ms)):
+                os.remove(os.path.join(tmp, f"{n}.json"))
+            return got
+
+        for label, edit, want in (
+                ("no match", lambda m: m.pop("match"), "match must be"),
+                ("vuln with no rule or text", lambda m: m["vulns"][0].update(match={}), "no rule_any or text_any"),
+                ("repeated reaches", lambda m: m["vulns"][0].update(reaches=["db", "db"]), "repeats"),
+                ("duplicate path", lambda m: m["endpoints"][1].update(path="/Items/"), "duplicate path"),
+                ("empty segment", lambda m: m["endpoints"][0].update(path="/a//b"), "empty segment"),
+                ("host with a scheme", lambda m: m["match"].update(hosts=["http://a.test"]), "scheme"),
+                ("NaN", lambda m: m.update(pad=[float("nan")]), "NaN"),
+                ("lone surrogate", lambda m: m.update(title="a\ud800"), "surrogate")):
+            m = demo()
+            edit(m)
+            got, errors = load(m)
+            chk(f"fix: rejects {label}", not got and len(errors) == 1 and want in errors[0]["error"])
+        got, errors = load(demo(), dict(demo(), title="Second"))
+        chk("fix: a second map of one name is an error",
+            got["demo"]["title"] == "Demo" and [e["file"] for e in errors] == ["1.json"])
+
+    big = demo()                                                                                        # 6
+    big["endpoints"] = [{"id": f"e{i}", "path": f"/api/thing{i}/{{id}}", "region": "r", "aliases": [f"thing {i}", f"item {i}", f"object {i}"]}
+                        for i in range(2000)]
+    big["vulns"] = [{"id": f"v{i}", "endpoint": f"e{i % 2000}", "reaches": ["db"], "class": "xss",
+                     "match": {"rule_any": ["xss", f"r{i}"], "text_any": ["XSS", f"bug {i}"]}} for i in range(5000)]
+    points = [point(f"p{i}", f"/api/thing{i}/7 XSS" if i % 2 else f"the thing {i} page", "vulnerable", kind="xss")
+              for i in range(2000)]
+    start = time.monotonic()
+    findings = [{"id": f"f{i}", "rule": "xss", "title": f"XSS bug {i}"} for i in range(2000)]
+    out = targets.apply(big, points, [], findings, True)
+    took = time.monotonic() - start
+    start = time.monotonic()
+    targets.apply(big, [point("p", ("/api/x " * 600)[:4000], "vulnerable")], [], [], True)
+    long_took = time.monotonic() - start
+    print(f"targets timings: big apply {took:.2f} s, long label {long_took:.3f} s")
+    chk("fix: a big map is matched", out["figures"]["endpoints_touched"] == 2000)
+    chk(f"fix: a big apply is fast ({took:.1f} s)", took < 10)
+    chk(f"fix: a long label is fast ({long_took:.2f} s)", long_took < 1)
 
 
 if __name__ == "__main__":
