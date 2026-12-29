@@ -26,6 +26,7 @@ import suites
 import viz
 
 from engine.state import state
+from engine.server import effective_budget
 from engine.fingerprints import KEYS, check_effort, console_key, config_fp, effort_of, module_fp
 from engine.locks import append_line, reserve_stamp
 from engine.results import append_history, report_md, save
@@ -657,6 +658,8 @@ def _plan(a, cfg, names, tests, ctx_list):
             if is_lane(mcfg):       # which model it serves decides what was already run
                 facts = read_facts(mcfg)[1]
                 mcfg, lane = lane_entry(cfg, mcfg, facts)[0], {"served_name": facts["served_name"]}
+            if mcfg.get("endpoint"):    # sent per request, so not in config_fp
+                lane["reasoning_budget"] = effective_budget(cfg, mcfg)[0]
             for ctx in (ctx_list if ctx_list is not None else mcfg["ctx"]):
                 combos.append({"name": n, "ctx": ctx, "tests": tests, "config_fp": config_fp(cfg, mcfg, ctx), **lane,
                                "module_fps": {m: module_fp(m, cfg, a.hard_guard, suite=state.SUITE) for m in tests}})

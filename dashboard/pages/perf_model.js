@@ -13,7 +13,7 @@
 
   function models(configs) {
     const by = new Map();
-    for (const c of configs) { if (!by.has(c.model)) by.set(c.model, []); by.get(c.model).push(c); }
+    for (const c of configs) { const n = B.shown(c); if (!by.has(n)) by.set(n, []); by.get(n).push(c); }
     return [...by.entries()].map(([name, cs]) => {
       cs.sort((a, b) => total(b) - total(a));
       return { name: String(name), cs, best: cs[0], runs: cs.reduce((a, c) => a + c.n_ok, 0), last: cs.flatMap((c) => c.times.map(String)).sort().pop() || '' };

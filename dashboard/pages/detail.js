@@ -60,7 +60,7 @@
   }
   function buildDetail(r, details) {
     const out = h('div', {});
-    out.appendChild(h('h2', {}, r.model + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r), ' ', ...rowBadges(r)));
+    out.appendChild(h('h2', {}, B.shown(r) + ' @ ctx ' + r.ctx + ' - ' + fmtTime(r.ts) + ' ', statusBadge(r), ' ', ...rowBadges(r)));
     const del = h('button', { class: 'btn', type: 'button', disabled: true, title: 'loading...' }, 'Delete run'), delBox = h('span', {});
     B.ctl.info().then((i) => { const w = !i.ok ? 'control state unknown' : !i.j.control ? (i.j.reason || 'read-only: restart the dashboard with --control to delete runs') : ''; del.disabled = !!w; del.title = w || 'move this run to the trash (it can be restored from Runs > Show trash)'; }).catch(() => { /* stays disabled */ });
     del.addEventListener('click', () => delBox.replaceChildren(' Move this run to the trash? It can be restored from Runs > Show trash. ',
@@ -81,6 +81,8 @@
     out.appendChild(kvList([['Modules run', modsOf(r).join(', ') || '(none)'], ['Tests declared', r.tests || '(not recorded)'], ['Sampling', B.samplingText(r) || '(not recorded)'], ['Seed', r.seed ?? ''],
       ['Model profile', r.profile === undefined ? '(not recorded: run predates profiles)' : r.profile ? 'applied' : 'none (or --no-profile)'],
       ['System prefix', B.prefixText(r) || '(not recorded)'], ['Earlier reasoning sent back', r.send_reasoning === undefined ? '(not recorded)' : r.send_reasoning ? 'yes (--send-reasoning)' : 'no'], ['Thinking effort', r.effort || 'not sent'], ['Repeat', r.repeat ?? ''], ['Config fingerprint', r.config_fp || '(not recorded)']].concat(Object.entries(r.module_status || {}).map(([k, v]) => ['Module status: ' + k, String(v)]))
+      .concat(r.lane_key ? [['Lane', String(r.model)], ['Model served', String(r.served_name)], ['Served at the end', r.served_end || 'could not be read'],
+        ['Sampling from', r.sampling_from === 'family' ? 'the model family (lane_sampling)' : r.sampling_from === 'entry' ? 'the lane entry' : 'not recorded (--no-profile)']] : [])
       .concat(Object.entries(r.module_fps || {}).map(([k, v]) => ['Module fingerprint: ' + k, String(v)]))));
     if (Array.isArray(r.run_edits) && r.run_edits.length) {      // retry, go to and add commands accepted during the run
       out.appendChild(h('h3', {}, 'Run edits'));
