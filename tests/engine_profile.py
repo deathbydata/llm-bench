@@ -1021,7 +1021,8 @@ def selftest_remote_run():
     fails = []
     for fn in (selftest_remote_run_consent, selftest_remote_run_entry, selftest_remote_run_localfp,
                selftest_remote_run_fingerprint, selftest_remote_run_flow, selftest_remote_run_llama_entry, selftest_remote_run_llama,
-               selftest_remote_run_llama_fork, selftest_remote_run_llama_budget, selftest_remote_run_llama_budget_added):
+               selftest_remote_run_llama_fork, selftest_remote_run_llama_budget, selftest_remote_run_llama_budget_added,
+               selftest_lane_rules, selftest_lane_runs):
         fails.extend(fn())
     return fails
 
@@ -1404,6 +1405,125 @@ def selftest_remote_run_llama_fork():
             chk("profile.llama.forklost", isinstance(code, str) and "server" in code and not seen, f"the entry lost its server key: refused before any request: {code!r}")
     except Exception as e:
         _caught(fails, key, e, "run flow raised")
+    return _scrubbed(fails, key)
+
+
+def selftest_lane_rules():
+    """#254: the "lane" flag, "lane_sampling", and the served name taken from /props."""
+    from engine import runner
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    def ok(fn, *a):
+        try:
+            fn(*a)
+            return True
+        except ValueError:
+            return False
+    ep = {"endpoint": "http://127.0.0.1:1/v1", "api_model": "m", "ctx": [1]}
+    got = [ok(bf.check_entry, m) for m in (dict(ep, server="llama", lane=True), dict(ep, lane=False), {"path": "x", "lane": False}, dict(ep, lane=True), {"path": "x", "lane": True},
+                                           dict(ep, server="llama", lane="yes"), dict(ep, server="llama", lane=None))]
+    chk("profile.lane.entry", got == [True] * 3 + [False] * 4, f"lane: true or false, true only with server llama: {got}")
+    good = {"match": "a", "sampling": {"top_k": 20}}
+    got = [ok(runner.check_lane_sampling, c) for c in ({}, {"lane_sampling": [good]}, {"lane_sampling": good}, {"lane_sampling": [dict(good, match=" ")]},
+                                                       {"lane_sampling": [{"match": "a"}]}, {"lane_sampling": [dict(good, sampling={"nope": 1})]})]
+    chk("profile.lane.family.rules", got == [True] * 2 + [False] * 4, f"lane_sampling is checked: {got}")
+    names = [runner.served_name({"model_path": p}) for p in ("D:\\m\\Test-Q4.gguf", "/m/Big-Q4-00001-of-00003.gguf", "/m/" + "d" * 250 + "/New.GGUF", "plain", "", None, 7)]
+    chk("profile.lane.name", names == ["Test-Q4", "Big-Q4", "New", "plain", None, None, None] and runner.served_name({"model_alias": "x"}) is None,
+        f"served name: no folder, .gguf or shard number; an alias is no model file: {names}")
+    fp = lambda m: bf.config_fp({"models": {}}, m, 4096)
+    chk("profile.lane.fp", fp(dict(ep, server="llama", lane=True)) == fp(dict(ep, server="llama")), "the flag is not in config_fp")
+    return fails
+
+
+def selftest_lane_runs():
+    """#254: runs of a "lane" entry against the stub: named by the served file, sampling by family, the rerun lookup, two lanes,
+    a model changed during the run, an unreadable second read, a cancelled run, no model file, and a fork."""
+    import scores
+    from engine import cli, runner
+    fails = []
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    key = _RUN_KEY
+    try:
+        with remote_run_fixture() as fx:
+            seen, hist = fx["seen"], os.path.join(bf.RESULTS, "history.csv")
+            _l, _lm, rm, cfg, cfgp, _c = _remote_world(fx["d"], fx["port"], fx["env"])
+            lane = dict({k: v for k, v in _ll_entry(rm).items() if k != "args"}, lane=True)
+            cfg["models"] = {"lane-a": lane, "lane-b": dict(lane, endpoint=lane["endpoint"].replace("/v1", "/b/v1"))}
+            cfg["lane_sampling"] = [{"match": "FAM-", "sampling": {"temperature": 0.3, "top_k": 7}}, {"match": "fam-one", "sampling": {"temperature": 0.9}}]
+            with open(cfgp, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+            props = lambda f: (200, dict(_LL_PROPS, model_path="/models/" + f))
+            ONE, TWO = props("Fam-One-Q4-00001-of-00002.gguf"), props("Other-Q5.gguf")
+            def serve(*answers):        # the /props answers in order; the last one stays
+                left = list(answers)
+                fx["route"][:] = [lambda m, p: (left.pop(0) if len(left) > 1 else left[0]) if p.endswith("/props")
+                                  else (200, {"tokens": [0] * 10}) if p.endswith("/tokenize") else (200, _LL_REPLY)]
+            def run(*argv, name="lane-a", rerun="always", tests="gen"):
+                del seen[:]
+                had = set(glob.glob(os.path.join(bf.RESULTS, "2*.json")))
+                code, text = _run_main(["--config", cfgp, "--viz", "off", "--no-keys", "--models", name, *(argv or ("--tests", tests, "--rerun", rerun))])
+                new = [p for p in glob.glob(os.path.join(bf.RESULTS, "2*.json")) if p not in had]
+                rows = [r for p in new for r in json.load(open(p, encoding="utf-8"))["rows"]]
+                return code, text, rows[0] if rows else {}, [json.loads(b) for _m, p, b in seen if p.endswith("/chat/completions")]
+            quick = types.SimpleNamespace(time=time.time, sleep=lambda s: None, strftime=time.strftime)
+            with _engine.patched(cli, time=quick), _engine.patched(bf, REMOTE_SLEEP=lambda s: None):
+                serve(ONE)
+                code, text, a, sent = run(rerun="never")
+                chk("profile.lane.row", code is None and a.get("model") == "lane-a" and a.get("served_name") == "Fam-One-Q4" == a.get("served_end") and "served_changed" not in a
+                    and a["module_status"] == {"gen": "ok"} and not a["error"], f"the row keeps the entry name and is named by the served file: {code!r} {a}")
+                chk("profile.lane.family", a.get("sampling_from") == "family" and {(b.get("temperature"), b.get("top_k"), b.get("min_p")) for b in sent} == {(0.3, 7, None)},
+                    f"the first family match reaches the request: {a.get('sampling_from')} {sent[:1]}")
+                h = list(csv.DictReader(open(hist, newline="", encoding="utf-8")))[-1]
+                chk("profile.lane.history", h.get("served_name") == "Fam-One-Q4" and h.get("sampling_from") == "family" and "not in HIST_COLS" not in text, f"history.csv: {h.get('served_name')!r}")
+                code, text, r, sent = run(rerun="never")
+                chk("profile.lane.skip", not r and not sent and "Nothing to run" in text, f"the same model on the same lane is skipped: {text[-200:]!r}")
+                serve(TWO)
+                code, text, b, sent = run(rerun="never")
+                chk("profile.lane.noskip", b.get("served_name") == "Other-Q5" and b["module_status"] == {"gen": "ok"} and sent, f"a second model on the lane is not skipped: {text[-200:]!r}")
+                chk("profile.lane.fallback", b.get("sampling_from") == "entry" and {(x.get("temperature"), x.get("top_k")) for x in sent} == {(0.6, 20)}, f"no match: the entry's own sampling: {sent[:1]}")
+                serve(ONE)
+                _c, _t, a2, _s = run(name="lane-b")
+                chk("profile.lane.group", a2["config_fp"] != a["config_fp"] and scores.config_key(a) == scores.config_key(a2) == "Fam-One-Q4|4096|temperature 0.3, top_k 7"
+                    and scores.config_key(b) != scores.config_key(a), f"one model on two lanes is one configuration: {scores.config_key(a2)}")
+                serve(ONE, TWO)         # planned while ONE is served (gen is skipped), another model by the time it starts
+                _c, text, r, _s = run(rerun="never", tests="gen,tools")
+                chk("profile.lane.planned", r.get("served_name") == "Other-Q5" and set(r["module_status"].values()) == {"ok"}, f"a plan made for another model skips nothing: {r.get('module_status')}")
+                serve(ONE, TWO)
+                _c, text, sw, _s = run()
+                chk("profile.lane.changed", sw.get("served_changed") is True and (sw["served_name"], sw["served_end"]) == ("Fam-One-Q4", "Other-Q5") and not sw["error"] and "changed during the run" in text
+                    and not scores.rankable(sw) and sw["module_status"] == {"gen": "ok"}, f"a swap during the run is flagged and is no error: {sw}")
+                want = {("Fam-One-Q4", "lane-a"), ("Other-Q5", "lane-a"), ("Fam-One-Q4", "lane-b")}
+                prior = {(k[3], r["model"]) for k, r in bf.load_prior(bf.RESULTS).items() if k[1] == "gen"}
+                chk("profile.lane.prior", prior == want and not any(r.get("served_changed") for r in bf.load_prior(bf.RESULTS).values()), f"the lookup leaves the changed run out: {prior}")
+                serve(ONE, (404, {"error": "x"}))
+                _c, _t, r, _s = run()
+                chk("profile.lane.unread", "served_end" in r and r["served_end"] is None and "served_changed" not in r and not r["error"] and scores.rankable(r), f"an unreadable second read changes nothing else: {r}")
+                serve(ONE, (404, {"error": "x"}))
+                def stop(*a, **k):
+                    raise KeyboardInterrupt()
+                with _engine.patched(runner, run_modules=stop):
+                    code, _t, r, _s = run()
+                chk("profile.lane.cancel", code == 130 and r.get("error") == "cancelled" and r.get("served_name") == "Fam-One-Q4" and r["served_end"] is None and [p for _m, p, _b in seen] == ["/props"] * 2
+                    and state.REMOTE is None, f"a cancelled run is saved, after one short second read: {code!r} {[p for _m, p, _b in seen]}")
+                for tag, bad in (("alias", (200, {k: v for k, v in _LL_PROPS.items() if k != "model_path"})), ("down", (503, {"error": "x"}))):
+                    serve(bad)
+                    _c, _t, r, sent = run()
+                    chk("profile.lane.nofile", not sent and "model file" in r["error"] and r["module_status"]["gen"].startswith("error: not run"), f"{tag}: no model file, no test: {r.get('error')!r}")
+                # a fork runs with the family's sampling, so it is compared with that
+                serve(ONE)
+                _c, _t, r, _s = run(tests="tools")
+                rec = os.path.join(bf.RESULTS, r["live_file"])
+                rid = [e["id"] for e in map(json.loads, open(rec, encoding="utf-8")) if e["ev"] == "request"][4]
+                os.makedirs(os.path.join(bf.RESULTS, "forks"), exist_ok=True)
+                sysf = os.path.join(bf.RESULTS, "forks", "s.txt")
+                with open(sysf, "w", encoding="utf-8") as f:
+                    f.write("EDITED")
+                code, text, _r, sent = run("--fork-from", os.path.basename(rec)[:-6], "--fork-rid", str(rid), "--fork-system-file", sysf)
+                chk("profile.lane.fork", code is None and len(sent) == 1 and sent[0].get("top_k") == 7, f"a fork of a lane's run: {code!r} {len(sent)}")
+    except Exception as e:
+        _caught(fails, key, e, "lane runs raised")
     return _scrubbed(fails, key)
 
 
