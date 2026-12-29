@@ -571,9 +571,11 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     told["surface"]["links"].append({"agent": "w1", "point": "/vulnerabilities/fi/", "recorded": True, "time": None})
     told["surface"]["points"][5]["state"] = "vulnerable"
     told["map"] = annotate(told)
+    told["surface"]["links"].append({"agent": "w1", "point": "/vulnerabilities/fi/", "recorded": True, "time": None})
     js("view.update(%s)" % json.dumps(told))
     d2 = dbg()
     ok(not by(d2["endpoints"], "fi")["inferred"] and [p["kind"] for p in d2["probes"] if p["endpoint"] == "fi"] == ["tested"], "a recorded verdict hides the inferred mark and line on the same endpoint", [p for p in d2["probes"] if p["endpoint"] == "fi"])
+    ok(js("document.querySelector('[data-fig=probes]').textContent") == "2 recorded · 25 inferred", "the readout counts every link, also those drawn as one line", js("document.querySelector('[data-fig=probes]').textContent"))
     ok(abs(by(d2["endpoints"], "/made-up/admin")["radius"] - 200) < 1 and any(s["endpoint"] == "/made-up/admin" for s in d2["shafts"]), "a breach off the map is on the shell, not in the band")
     js("view.update(model)"); js("settle()")
     p = by(dbg()["endpoints"], "/made-up/backup")

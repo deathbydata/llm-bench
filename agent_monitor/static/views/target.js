@@ -68,11 +68,11 @@ function readSurface(model) {
   const links = [], drawn = new Map(), when = (k) => Date.parse(k.time) || 0;
   list(surface.links).forEach((l) => {
     const e = byPoint.get(l.point); if (!e) return; const recorded = l.recorded !== false, times = recorded ? 0 : Math.max(1, num(l.count, 1)), key = JSON.stringify([l.agent, e.id]), had = drawn.get(key); e.touches = (e.touches || 0) + times;
-    const k = { agent: l.agent, point: l.point, endpoint: e, recorded, time: l.time, touched: recorded ? null : l.time, count: times };
+    const k = { agent: l.agent, point: l.point, endpoint: e, recorded, time: l.time, touched: recorded ? null : l.time, count: times, said: recorded ? 1 : 0, guessed: recorded ? 0 : 1 };
     if (!had) { drawn.set(key, k); e.links.push(k); links.push(k); return; }
-    const touched = [had, k].filter((x) => x.touched).sort((a, b) => Date.parse(b.touched) - Date.parse(a.touched))[0], count = had.count + k.count;
+    const touched = [had, k].filter((x) => x.touched).sort((a, b) => Date.parse(b.touched) - Date.parse(a.touched))[0], count = had.count + k.count, said = had.said + k.said, inferred = had.guessed + k.guessed;
     if (recorded && !had.recorded || recorded === had.recorded && when(k) > when(had)) Object.assign(had, k);
-    had.touched = touched ? touched.touched : null; had.count = count;
+    had.touched = touched ? touched.touched : null; had.count = count; had.said = said; had.guessed = inferred;
   });
   // touched and not judged: only tool calls speak for it. Anything the framework recorded wins over this mark
   const guessed = new Set(points.filter((p) => p.inferred === true).map((p) => byPoint.get(p.id)));
@@ -627,9 +627,9 @@ export function mount(root, api) {
 
   /* text over the stage */
   function drawHud() {
-    const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = sc.endpoints, count = (s) => E.filter((e) => (e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.filter((l) => l.recorded).length;
+    const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = sc.endpoints, count = (s) => E.filter((e) => (e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
     set("target", str((model.run || {}).target)); set("map", map ? str(map.title || map.name) + (map.version ? " · " + map.version : "") : "");
-    set("shell", E.length ? plural(E.length, "endpoint") + ["vulnerable", "blocked", "clean", "touched", "untested"].map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (rec < sc.links.length ? " · " + (sc.links.length - rec) + " inferred" : "") : ""); drawTold();
+    set("shell", E.length ? plural(E.length, "endpoint") + ["vulnerable", "blocked", "clean", "touched", "untested"].map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (guess ? " · " + guess + " inferred" : "") : ""); drawTold();
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
