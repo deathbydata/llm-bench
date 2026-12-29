@@ -24,6 +24,7 @@ from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
 MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False}
+LOSE, ASKED = set(), []         # files whose next request fails, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
 
@@ -113,7 +114,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/" or path.startswith("/static/"):
             name = "index.html" if path == "/" else path[len("/static/"):]
-            f = None if name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
+            ASKED.append(name)
+            lost = name in LOSE
+            LOSE.discard(name)
+            f = None if lost or name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
             if f:
                 with open(f, "rb") as h:
                     return self.send(200, h.read(), TYPES[os.path.splitext(f)[1]])
@@ -215,9 +219,23 @@ def drive(ws, base):
     # ---- a view module that is missing
     click("[data-view=graph]")
     has("#view-graph", "did not load", "missing view module: notice")
+    ok("reload the page" in text("#view-graph") and ASKED.count("views/graph.js") == 3, f"missing view module: asked for three times, then says to reload ({ASKED.count('views/graph.js')})")
     click("[data-view=panels]")
     ok(wait("!!document.querySelector('#view-panels .node')"), "the other views still work")
     ok(js("location.hash").startswith("#view=panels"), "hash holds the view")
+
+    # ---- a file lost once
+    LOSE.update({"views/target.js", "vendor/three.module.min.js"})
+    click("[data-view=target]")
+    ok(wait("!!document.querySelector('#view-target .tv-stage')") and not LOSE & {"views/target.js"}, "a view module lost once is asked for again")
+    end = time.time() + 8
+    while ASKED.count("vendor/three.module.min.js") < 2 and time.time() < end:
+        time.sleep(0.1)
+    ok(ASKED.count("vendor/three.module.min.js") == 2, "three.js lost once is asked for again")
+    LOSE.add("app.js")
+    ws.call("Page.navigate", url="about:blank")
+    ws.call("Page.navigate", url=base)
+    has("#view", "reload the page", "the page's own script lost: it says to reload")
 
     # ---- with a plugin
     MODE.update(plugin=True, grafana=True)
@@ -292,8 +310,16 @@ def drive(ws, base):
     time.sleep(0.3)
     ok(js("!!document.querySelector('#view-panels')"), "a hash change to an inherited name keeps the view")
 
-    # ---- nothing running
+    # ---- a hash with another plugin, a watched run that ends, and nothing running
+    go("#view=panels")
+    has("#runname", "demo-run", "a running run is picked")
+    js("location.hash='view=panels&plugin=stream'")
+    has("#plugin", "plugin: stream", "a hash change to another plugin")
+    js("location.hash='view=panels'")
+    has("#status", "running", "a hash change back")
     MODE["status"] = "ended"
+    has("#status", "[ok] ended", "a watched run that ends stays")
+    ok("demo-run" in text("#runname") and "Root Agent" in text(".tree"), "a watched run that ends keeps its data")
     CONVS[0]["running"] = 0
     go("#view=panels")
     has("#runname", "Nothing running", "idle: title")

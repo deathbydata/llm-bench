@@ -297,6 +297,7 @@ def drive(p, runs, stream, maps, shots):
     has("[data-fig=map]", "Damn Vulnerable Web Application", "target: the shipped map is drawn")
     has("[data-fig=vulns]", "2 / ", "target: two known vulnerabilities found")
     has("[data-fig=breach]", "database", "target: a breach reaches the database")
+    ok(p.text("[data-fig=probes]") == "10 recorded", "target: the probes figure claims nothing about calls in flight", p.text("[data-fig=probes]"))
     has(".tv-label", SQLI, "target: the breached endpoint is named")
     ok(p.wait("colours()>12"), "target: the scene is drawn", js("colours()"))
     p.wait("document.querySelector('#view-target').getAnimations({subtree:true}).length===0", 3)
@@ -352,7 +353,9 @@ def drive(p, runs, stream, maps, shots):
     ok(p.wait(f"document.querySelector('[data-fig=touched]').textContent!=={json.dumps(count)}"), "target: a newly touched endpoint")
     ok(js("window.__same===1"), "no reload in between")
 
-    # ---- a target no map knows, picked from the run list
+    # ---- a target no map knows, picked from the run list, with an agent of the other run selected
+    js("document.querySelector('.tv-label[data-id=\"a0000003\"]').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:0}))")
+    has("#drawer", "SQLi Agent", "an agent is selected before the switch")
     p.click("#runpick")
     p.click("[data-run=demo-unknown]")
     has("#runname", "demo-unknown", "another run is picked")
@@ -363,6 +366,8 @@ def drive(p, runs, stream, maps, shots):
     for view in ("graph", "panels", "feed"):
         p.view(view)
         ok(p.wait(same(view, {"b0000001", "b0000002"})), f"unknown target: {view} draws the same run")
+    has(".feed .khead", "all agents", "another run: the feed is not filtered to an agent of the last one")
+    ok("sel=" not in js("location.hash"), "another run: the selection is gone", js("location.hash"))
     p.click("[data-caller=all]")
     ok(p.wait("!!document.querySelector('[data-conversation=conv-other]') && !document.querySelector('[data-conversation=conv-sqli]')"), "feed: the other run's conversations are kept out")
 
@@ -373,6 +378,7 @@ def drive(p, runs, stream, maps, shots):
     clean = "!window.__pwn && !document.querySelector('.evil, #view img, #head img, #drawer img, #main script')"
     lit = lambda what: f"<b class=evil>{what}</b>"
     has("#head", lit("run-name"), "hostile run: name")
+    ok(p.wait("!!document.querySelector('[data-caller=strix][aria-pressed=true]')"), "another run: the caller filter is that run's own")
     for s in ("target", "mode"):
         has("#head", lit(s), "hostile run: " + s)
     evil_id = EVIL % "agent-id"
@@ -411,6 +417,21 @@ def drive(p, runs, stream, maps, shots):
         for s in names:
             has("#drawer", lit(s), f"drawer of {sel}: {s}")
         ok(js(clean), f"drawer of {sel}: hostile text stays text")
+
+    # ---- a long session: only the newest conversations keep their messages; and ids that every object inherits
+    p.view("feed")
+    js("import('/static/model.js').then(m=>{window.__m=m.createModel(()=>{});return __m.start()})")
+    held = "Object.keys(__m.model.details)"
+    ok(p.wait(f"{held}.length===12"), "the 12 newest conversations have their messages", js(held))
+    for i in range(6):
+        stream.call(f"n{i}", f"conv-new{i}", (41, 55), "Hello", ("late_tool", {"n": i}))
+    ok(p.wait(f"{held}.includes('conv-new5') && {held}.length===12"), "an older conversation's messages are let go", js(held))
+    stream.call("n6", "conv-new6", (41, 56), "Hello", ("late_tool", {"n": 6}))
+    ok(p.wait(f"{held}.includes('conv-new6')") and js("__m.model.conversations.filter(c=>/^conv-new/.test(c.id)).every(c=>c.calls[0].tool_args.startsWith('n: '))"), "a call keeps its tool's arguments")
+    js("__m.destroy()")
+    for i, cid in enumerate(("constructor", "__proto__")):
+        stream.call(f"k{i}", cid, (41, 57), "Hello", ("inherited_tool", {"k": i}))
+        has(f"[data-span=k{i}]", f"inherited_tool  k: {i}", f"feed: a conversation named {cid}")
     ok(js("__errs.join(' | ')") == "", "no page or policy errors", js("__errs.join(' | ')"))
 
 
