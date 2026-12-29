@@ -1,11 +1,11 @@
-"""Offline self-test of the target maps: python -m agent_monitor.selftest_targets.  Invented data, temp folders."""
+"""Offline self-test of the target maps: python -m agent_monitor.tests.selftest_targets.  Invented data, temp folders."""
 import copy
 import json
 import os
 import tempfile
 import time
 
-from . import targets
+from .. import targets
 
 SHIPPED = os.path.dirname(os.path.abspath(targets.__file__))
 

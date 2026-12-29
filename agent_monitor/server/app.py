@@ -12,10 +12,10 @@ import threading
 import time
 import urllib.parse
 
-from . import __version__
-from .stream import Store, Tail, clean
+from .. import __version__
+from ..core.stream import Store, Tail, clean
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # agent_monitor/
 STATIC = os.path.join(HERE, "static")
 SETTINGS = os.path.join(HERE, "settings.json")
 DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300, "max_mb": 256}
@@ -259,8 +259,8 @@ def main(argv=None):
     p.add_argument("--selftest", action="store_true", help="run the offline self-test")
     args = p.parse_args(argv)
     if args.selftest:
-        from .selftest import run
-        return run()
+        from ..tests.run import run_selftests
+        return 1 if run_selftests()[1] else 0
     try:
         settings, keys = load_settings(args.settings)
         app = App(settings, keys)

@@ -130,6 +130,13 @@ jobs:
       fail-fast: false
       matrix:
         test: [uitest_live, uitest_queue, uitest_columns, uitest_config, uitest_settings, uitest_prompts, uitest_docs, uitest_perf, uitest_runs_test]
+        include:
+          - test: uitest_shell
+            path: agent_monitor/tests/uitest_shell.py
+          - test: uitest_graph
+            path: agent_monitor/tests/uitest_graph.py
+          - test: uitest_target
+            path: agent_monitor/tests/uitest_target.py
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
@@ -139,12 +146,13 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
       - name: ${{ matrix.test }} (retry once)
+        if: matrix.test != 'uitest_target' || hashFiles('agent_monitor/tests/uitest_target.py') != ''
         shell: pwsh
         run: |
-          uv run --no-project python devtools/uitest/${{ matrix.test }}.py
+          uv run --no-project python ${{ matrix.path || format('devtools/uitest/{0}.py', matrix.test) }}
           if ($LASTEXITCODE -eq 0) { exit 0 }
           Write-Host "${{ matrix.test }} exit $LASTEXITCODE; retrying once"
-          uv run --no-project python devtools/uitest/${{ matrix.test }}.py
+          uv run --no-project python ${{ matrix.path || format('devtools/uitest/{0}.py', matrix.test) }}
           exit $LASTEXITCODE
 
   docsizes:

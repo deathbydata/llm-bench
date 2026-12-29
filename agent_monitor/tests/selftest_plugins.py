@@ -1,4 +1,4 @@
-"""Self-test of the plugin loader and adapters on synthetic run folders: python -m agent_monitor.selftest_plugins"""
+"""Self-test of the plugin loader and adapters on synthetic run folders: python -m agent_monitor.tests.selftest_plugins"""
 import json
 import os
 import sys
@@ -6,7 +6,7 @@ import tempfile
 import traceback
 from unittest import mock
 
-from . import plugins
+from .. import plugins
 
 A, B, C, D, E, F = "0a1b2c3d", "1b2c3d4e", "2c3d4e5f", "3d4e5f60", "4e5f6071", "5f607182"
 

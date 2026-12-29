@@ -1,6 +1,6 @@
 """The page shell, model, Panels and Feed views in ONE headless Edge, against a stdlib server that serves static/ and
 invented JSON for every route, on a free port.  Takes the shared test lock and stops itself after 240 s.
-Run: uv run --no-project python agent_monitor/uitest_shell.py"""
+Run: uv run --no-project python agent_monitor/tests/uitest_shell.py"""
 import http.server
 import json
 import os
@@ -13,14 +13,16 @@ import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+APP = os.path.dirname(HERE)
+ROOT = os.path.dirname(APP)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
 import select_tests
 import uihelp
 from uitest import WS
 from agent_monitor.server import TYPES, static_path
+from agent_monitor.tests import drop_lock, take_lock
 
-STATIC = os.path.join(HERE, "static")
+STATIC = os.path.join(APP, "static")
 MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False}
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
@@ -278,7 +280,7 @@ def main():
         if os.path.isfile(p) and name.endswith((".js", ".html")):
             with open(p, encoding="utf-8") as f:
                 ok(not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", f.read()), "no HTML from text in " + name)
-    if not select_tests.acquire_lock(select_tests.LOCK_PATH, 420):
+    if not take_lock(420):
         print("could not get the test lock; no browser run")
         return 2
     tmp = tempfile.mkdtemp()
@@ -288,7 +290,7 @@ def main():
         print("FAIL stopped after 240 s")
         if edge:
             select_tests.kill_tree(edge)
-        select_tests.release_lock(select_tests.LOCK_PATH)
+        drop_lock()
         os._exit(2)
 
     watchdog = threading.Timer(240, abort)
@@ -308,7 +310,7 @@ def main():
             select_tests.kill_tree(edge)
         if srv:
             srv.shutdown()
-        select_tests.release_lock(select_tests.LOCK_PATH)
+        drop_lock()
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"passed {passes[0]}, failed {len(fails)}")
     return 1 if fails else 0
