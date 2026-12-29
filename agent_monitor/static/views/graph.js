@@ -169,7 +169,7 @@ export function mount(root, api) {
 
   /* The view of a run nobody has moved yet: 100 %, or a little less when that shows all of it, centred; a larger graph starts at its root. */
   function homeView() {
-    const s = size(), b = bounds(), full = Math.min(1, (s.w - 24) / b.w, (s.h - 16) / b.h), z = full >= 0.78 ? Math.floor(full * 100) / 100 : 1, w = b.w * z, h = b.h * z, rootY = t.roots.length ? goal(t.roots[0]).y : 0;
+    const s = size(), b = bounds(), full = Math.min(1, (s.w - 24) / b.w, (s.h - 16) / b.h), z = full >= 0.84 ? Math.floor(full * 100) / 100 : 1, w = b.w * z, h = b.h * z, rootY = t.roots.length ? goal(t.roots[0]).y : 0;
     return { x: w <= s.w ? (s.w - w) / 2 - b.x * z : 24 - b.x, y: h <= s.h ? (s.h - h) / 2 - b.y * z : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - h - b.y), z };
   }
   /* places and view move to a new layout in a quarter of a second */
@@ -196,10 +196,10 @@ export function mount(root, api) {
     const fig = (model.figures || {})[a.id] || {}, calls = fig.calls || 0, flight = !!fig.in_flight, isRoot = d === 0;
     const status = a.status || "waiting", tx = isRoot ? -12 : 18, anchor = isRoot ? "end" : "start";
     const name = cut(a.name || a.id, 25), nameW = name.length * 7.9, lane = !mini && fig.last_lane ? String(fig.last_lane).slice(0, 1) : "";
-    const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -ROOT_W, y: -102, width: ROOT_W + 14, height: 118 })
+    const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -ROOT_W, y: -102, width: ROOT_W + 14, height: 82 })
       : mini ? { x: -16, y: -17, width: nameW + 44, height: 34 } : { x: -16, y: -17, width: col - 38, height: 86 };
     svg("rect", Object.assign({ class: "hit", rx: 3 }, hit), g);
-    const x1 = hit.x, y1 = hit.y, x2 = x1 + hit.width, y2 = y1 + hit.height;
+    const x1 = hit.x, y1 = hit.y, x2 = x1 + hit.width, y2 = isRoot && !mini ? 18 : y1 + hit.height;
     svg("path", { class: "gv-sel", d: [[x1, y1, 1, 1], [x2, y1, -1, 1], [x2, y2, -1, -1], [x1, y2, 1, -1]].map((p) => "M" + (p[0] + p[2] * 9) + " " + p[1] + "H" + p[0] + "V" + (p[1] + p[3] * 9)).join(" ") }, g);
     if (!isRoot && !mini && g.dataset.ports === "1") {
       const from = tx + nameW + (lane ? 24 : 8);

@@ -233,7 +233,7 @@ function drawer() {
   close.id = "close";
   close.setAttribute("aria-label", "Close drawer");
   close.onclick = () => { store.select(null); writeHash(); };
-  const sec = (label, ...kids) => add(h("section"), h("div", "lab", label), ...kids);
+  const sec = (label, ...kids) => { const [head, ...rest] = label.split(" · "); return add(h("section"), h("div", "lab", [head.toUpperCase(), ...rest].join(" · ")), ...kids); };
   const count = (label, n, one) => `${label} · ${n} ${one}${n === 1 ? "" : "s"}`;
   const row = (a, b, cls, right, rcls) => add(h("div", "row mono"), h("span", "k " + (cls || ""), a), h("span", "v", b), right ? h("span", "r " + (rcls || "sub"), right) : null);
   const out = [];
