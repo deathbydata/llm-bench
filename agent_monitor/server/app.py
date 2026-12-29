@@ -127,7 +127,6 @@ class LiveStore(Store):
     def __init__(self, *a, plugins_dir=None, **kw):
         super().__init__(*a, **kw)
         self.plugins_dir = plugins_dir
-        self.agents = {}                # conversation id -> agent id
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
         self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all)] not read for touches yet
@@ -207,6 +206,9 @@ class LiveStore(Store):
                     self._to_read(c)
                 self._event("conversation", cid)        # so that /api/state?after= sends it again
                 self.conversations[cid].seq = self.seq
+                for x in self.lines.values():
+                    if x.conversation == cid:
+                        x.seq = self.seq
 
 
 def tool_names(output):
