@@ -445,7 +445,7 @@ def test_settings(ok, tmp):
         return server.load_settings(p)
 
     s, keys = load({"port": 9000, "later": {"a": 1}})
-    ok(s["later"] == {"a": 1} and s["tail_mb"] == 8 and keys == ["later", "port"], "unknown keys are kept, absent ones get the default")
+    ok(s["later"] == {"a": 1} and s["tail_mb"] == 32 and keys == ["later", "port"], "unknown keys are kept, absent ones get the default")
     ports = (3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183)
     ok(all("another service" in refused(load, {"port": n}) for n in ports), "forbidden ports are refused")
     err = io.StringIO()
