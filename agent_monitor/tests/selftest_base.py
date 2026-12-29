@@ -786,13 +786,23 @@ def test_server(ok, tmp):
         x = again(lambda: read(5, 1))[0]
         ok(x["event"] == "reset" and int(x["id"]) == app.store.seq, "a Last-Event-ID that is too old gives a reset")
 
-        ok(until(lambda: app.clients._value == server.MAX_CLIENTS), "a client that leaves frees its place")
-        rs = [events() for _ in range(server.MAX_CLIENTS)]
+        def free(n):
+            """Wait for n free places: the server sees a client leave only when loopback delivers the close, at times many seconds late."""
+            return until(lambda: app.clients._value == n, 60)
+
+        def take(n):
+            """An event client that takes one of n free places. A try whose reply was lost holds a place until the server sees it closed."""
+            def once():
+                free(n)
+                return events_once(None)
+            return again(once)
+
+        ok(free(server.MAX_CLIENTS), "a client that leaves frees its place")
+        rs = [take(server.MAX_CLIENTS - n) for n in range(server.MAX_CLIENTS)]
         over = req("/api/events")[0]
         ok([r.status for r in rs] == [200] * 8 and over == 503, "the 9th event client gets 503")
         close(rs[0])
-        until(lambda: app.clients._value == 1)
-        r = events()
+        r = take(1)
         ok(r.status == 200, "and gets in when one leaves")
         for x in rs[1:] + [r]:
             close(x)
