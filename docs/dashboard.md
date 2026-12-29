@@ -50,6 +50,13 @@ Shows what the model found in the tests hard, scan and scanplus and when it wrot
 - **Provisional verdicts** are outlined, final ones are filled, and the strip says "provisional" while any is shown. A verdict is provisional until the official score of its test (scanplus: of its level) exists. In a replay every verdict before the end of its test or level is drawn as provisional; it is the item's latest verdict, so an entry that was wrong first and corrected later does not show as wrong in between.
 - **Limits.** A recording keeps 4,000 characters of each tool result, so evidence after that is not counted as seen, and a scanplus item can read "not confirmed" until the official score. Scan and scanplus recordings from before 2026-12-01 have no tool results, so nothing is marked seen. In packs without the knowledge-base tools everything counts as recorded in the final answer. Items without a scored answer are grey and never "missed". A run without these three tests shows no data.
 
+## Notifications (the bell)
+The first item in the header on every page. A red badge counts the alerts nobody has dismissed yet (red or amber: something is failing or slowing a run); a mint dot with no number means only routine updates are waiting. Events come from `GET /api/alerts`, read every 15 seconds ([contracts/alerts.md](contracts/alerts.md)).
+
+- The popover lists the newest first, with the chips All, Alerts and Updates. A click on a title shows its evidence lines; a repeat of the same problem is one row with a count.
+- **Focus** opens the page that holds the evidence (Prompt stream, Run queue or Live monitor). **Dismiss** takes one row away; **Dismiss all** takes what the chosen chip shows; **Include dismissed** lists the dismissed ones too.
+- Escape or a click outside closes it. There are no sounds, desktop notifications or automatic actions.
+
 ## Prompt stream (prompttap) (OBSERVE > Prompt stream)
 Shows what a harness and a model endpoint said to each other, from the logs of `prompttap.py` ([prompttap.md](prompttap.md)) in `taps/` and, when set, of the lab's model gateway: one card per call with only the messages new in it, the reply, tool calls, lane, caller, tokens (cached too) and times, grouped by agent. The record format is `docs/contracts/prompt-stream.md`; the routes are in `docs/contracts/prompttap-log.md`, read-only and gated like the Knowledge base page.
 

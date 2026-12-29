@@ -129,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [uitest_live, uitest_queue, uitest_columns, uitest_config, uitest_settings, uitest_prompts, uitest_docs, uitest_perf, uitest_runs_test]
+        test: [uitest_live, uitest_queue, uitest_columns, uitest_config, uitest_settings, uitest_prompts, uitest_docs, uitest_perf, uitest_runs_test, uitest_bell]
         include:
           - test: uitest_shell
             path: agent_monitor/tests/uitest_shell.py
