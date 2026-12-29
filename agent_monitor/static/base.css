@@ -55,7 +55,7 @@ nav.views button { padding: 6px 15px; color: var(--soft); transition: color .12s
 nav.views button:hover:not([aria-current]), .plug:hover, .chip:hover { color: var(--bright); } .plug:hover, .chip:hover { border-color: var(--am-muted); }
 nav.views button[aria-current] { background: var(--am-accent); color: var(--am-bg); font-weight: 600; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; background: var(--am-muted); }
-.live { white-space: pre; color: var(--am-muted); } .live b { font-weight: 600; color: var(--soft); } .live.on b { color: var(--am-accent); } #lastevent { display: inline-block; min-width: 21ch; }
+.live { white-space: pre; color: var(--am-muted); } .live b { font-weight: 600; color: var(--soft); } .live.on b { color: var(--am-accent); } #lastevent { display: inline-block; min-width: 21ch; } .live:last-child #lastevent { min-width: 0; }
 #looknote { max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live.on .dot { background: var(--am-accent); box-shadow: var(--am-glow); }
 .menu { position: relative; }
@@ -114,7 +114,7 @@ body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none
 
 /* the way in: one rung a layer, the breach runs down as far as it went */
 .ladder { margin: 6px 0 0; padding: 0; list-style: none; }
-.rung { position: relative; display: grid; grid-template-columns: 14px minmax(92px, auto) 1fr; gap: 0 10px; padding: 0 0 16px 26px; font-size: 12px; color: var(--am-muted); }
+.rung { position: relative; display: grid; grid-template-columns: 14px 104px 1fr; overflow-wrap: anywhere; gap: 0 10px; padding: 0 0 16px 26px; font-size: 12px; color: var(--am-muted); }
 .rung:last-child { padding-bottom: 4px; }
 .rung::before { content: ""; position: absolute; left: 6px; top: 10px; bottom: -8px; width: 0; border-left: 1px dashed var(--rule); }
 .rung:last-child::before { display: none; }
@@ -129,6 +129,7 @@ body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none
 .cols { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
 .tree { flex: 1 1 260px; } .feed { flex: 2.2 1 480px; } .wiki { flex: 1 1 250px; } .found { flex: 1 1 270px; }
 .lanes { flex: 1.25 1 520px; } .grafana { flex: 1 1 420px; } .grafana.unset { flex: 0 1 330px; color: var(--am-muted); } .own .plugin { flex: 1 1 300px; } .own:not([hidden]) { display: flex; }
+.rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); column-gap: 1px; margin-top: -1px; }
 .node { position: relative; display: block; width: 100%; padding: 9px 14px 9px calc(16px + var(--in, 0) * 20px); border-bottom: 1px solid var(--am-line); } .node:hover, .call:hover, button.item:hover { background: color-mix(in srgb, var(--am-accent-dim) 60%, transparent); }
 .node.busy::before, .group.busy::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--hue, var(--am-accent)); }
 .node[aria-pressed="true"] { background: var(--am-accent-dim); box-shadow: inset 0 0 0 1px var(--am-accent); }
@@ -152,6 +153,7 @@ body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none
 .content { font-size: 13px; color: var(--am-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .earlier { padding: 10px 14px 10px 38px; border-top: 1px dashed var(--rule); font-size: 13px; }
 .sec { padding: 10px 14px 6px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; border-top: 1px solid var(--rule); }
+.sec .note { flex: none; }
 .item { display: block; width: 100%; padding: 9px 14px 11px; border-top: 1px solid var(--am-line); }
 button.item > span { display: block; } button.item > .line { display: flex; }
 .kv { display: flex; gap: 8px; align-items: baseline; }
@@ -162,6 +164,7 @@ button.item > span { display: block; } button.item > .line { display: flex; }
 .t tbody th { font-weight: 600; } .t tbody tr:last-child > * { border-bottom: 0; } .t .num { text-align: right; font-variant-numeric: tabular-nums; } .t .num.accent { color: var(--am-accent); }
 .t thead th { font-size: 11px; letter-spacing: .12em; color: var(--am-muted); }
 .frame { display: block; width: calc(100% - 28px); height: 180px; margin: 12px 14px 14px; border: 1px dashed var(--rule); border-radius: 6px; }
+@media (max-width: 1180px) { .topbar > .lab { display: none; } .topbar { gap: 8px 12px; } #lastevent { min-width: 0; } }
 @media (max-width: 900px) { #main { flex-wrap: wrap; } #drawer { flex: 1 1 100%; width: auto; } }
 @media (max-height: 880px) { body { padding-top: 14px; } .topbar, .titlebar { margin-bottom: 8px; } .totals { padding: 8px 16px; margin-bottom: 12px; } body:has(#view-graph), body:has(#view-target) { padding-bottom: 14px; } #rail { margin-bottom: 12px; padding: 8px 16px 6px; } }
 @media (prefers-reduced-motion: reduce) { #drawer.in > *, .step.active.here::after { animation: none; } }

@@ -6,7 +6,7 @@ export const id = "graph";
 export const title = "Graph";
 
 const NS = "http://www.w3.org/2000/svg";
-const R = 9, ROOT_X = 440, D1_GAP = 230, COL = 320, COL_MAX = 430, GAP = 8, H_FULL = 90, H_MINI = 36, H_FIND = 44;
+const R = 9, ROOT_X = 440, D1_GAP = 230, COL = 320, COL_MAX = 430, GAP = 6, H_FULL = 88, ROOT_W = 312, H_MINI = 36, H_FIND = 44;
 const LEVELS = { error: 1, warning: 0.3, note: 0 };
 
 const cut = (s, n) => { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s; };
@@ -113,7 +113,8 @@ function layout(t, findings, mini, colX) {
 export function mount(root, api) {
   let dragged = {}, mini = false, prefRun;
   function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
-  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map();
+  let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false, col = COL, shape = "circle", edgeStyle = "curve", look = null, flights = new Map(), free = false, glide = null;       /* free: the user has moved the view; glide: a change of places on its way */
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const nodes = new Map(), edges = new Map(), sigs = {};
 
   const box = html("div", "am-gv", root);
@@ -121,7 +122,7 @@ export function mount(root, api) {
   const bar = liveBar(box, null, (m) => { const n = (m.findings || []).length; return n ? [n + (n === 1 ? " finding" : " findings")] : []; }), tools = bar.tools;
   const colX = (d) => (d === 0 ? ROOT_X : ROOT_X + D1_GAP + (d - 1) * col), port = () => col - 40, chars = () => Math.floor((col - 62) / 7);
   const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; api.pref("minimal", mini); render(); });
-  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); render(); });
+  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); free = false; render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
@@ -141,26 +142,51 @@ export function mount(root, api) {
   const zoomText = html("span", "gv-note gv-zoomtext", corner);
 
   const size = () => { const r = canvas.getBoundingClientRect(); return { w: r.width || 1000, h: r.height || 600 }; };
-  const where = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
+  const goal = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
+  const where = (key) => { const to = goal(key), from = glide && !dragged[key] && glide.nodes.get(key); return from ? { x: from.x + (to.x - from.x) * glide.k, y: from.y + (to.y - from.y) * glide.k } : to; };
   function bounds() {
     let x0 = 0, y0 = 0, x1 = 400, y1 = 200;
-    for (const key of nodes.keys()) { const p = where(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : 240)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + (nodes.get(key).kind === "finding" ? 210 : key === "target" || t.depth.get(key) === 0 ? 20 : col - 38)); y1 = Math.max(y1, p.y + 80); }
-    if (nodes.size) { x0 = Math.max(x0, Math.min(...[...nodes.keys()].map((k) => where(k).x)) - 20); }
+    for (const key of nodes.keys()) { const p = goal(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : ROOT_W + 8)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + (nodes.get(key).kind === "finding" ? 210 : key === "target" || t.depth.get(key) === 0 ? 20 : col - 38)); y1 = Math.max(y1, p.y + 80); }
+    if (nodes.size) { x0 = Math.max(x0, Math.min(...[...nodes.keys()].map((k) => goal(k).x)) - 20); }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
   function applyView() {
-    attr(world, "transform", "translate(" + r1(view.x) + " " + r1(view.y) + ") scale(" + r1(view.z * 100) / 100 + ")");
+    attr(world, "transform", "translate(" + r1(view.x) + " " + r1(view.y) + ") scale(" + Math.round(view.z * 1000) / 1000 + ")");
     zoomText.textContent = Math.round(view.z * 100) + "%";
     drawMapView();
   }
   function zoom(z) {
+    free = true; stopGlide();
     const s = size(), cx = (s.w / 2 - view.x) / view.z, cy = (s.h / 2 - view.y) / view.z;
     z = Math.round(z * 100) / 100;
     view = { x: s.w / 2 - cx * z, y: s.h / 2 - cy * z, z }; applyView();
   }
   function fit() {
+    free = false; stopGlide();
     const s = size(), b = bounds(), z = Math.min(1, (s.w - 24) / b.w, (s.h - 24) / b.h);
     view = { x: (s.w - b.w * z) / 2 - b.x * z, y: (s.h - b.h * z) / 2 - b.y * z, z }; applyView();
+  }
+
+  /* The view of a run nobody has moved yet: 100 %, or a little less when that shows all of it, centred; a larger graph starts at its root. */
+  function homeView() {
+    const s = size(), b = bounds(), full = Math.min(1, (s.w - 24) / b.w, (s.h - 16) / b.h), z = full >= 0.78 ? Math.floor(full * 100) / 100 : 1, w = b.w * z, h = b.h * z, rootY = t.roots.length ? goal(t.roots[0]).y : 0;
+    return { x: w <= s.w ? (s.w - w) / 2 - b.x * z : 24 - b.x, y: h <= s.h ? (s.h - h) / 2 - b.y * z : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - h - b.y), z };
+  }
+  /* places and view move to a new layout in a quarter of a second */
+  function stopGlide() { if (!glide) return; cancelAnimationFrame(glide.raf); glide = null; place(); }
+  function glideFrom(before, from, to) {
+    if (glide) cancelAnimationFrame(glide.raf);
+    glide = null;
+    if (still.matches || !before.size) { view = to; place(); applyView(); return; }
+    const g = glide = { nodes: before, k: 0, raf: 0 }, t0 = performance.now();
+    const step = (now) => {
+      if (glide !== g) return;
+      const p = Math.min(1, Math.max(0, now - t0) / 260); g.k = 1 - Math.pow(1 - p, 3);
+      if (p >= 1) glide = null; else g.raf = requestAnimationFrame(step);
+      view = { x: from.x + (to.x - from.x) * g.k, y: from.y + (to.y - from.y) * g.k, z: from.z + (to.z - from.z) * g.k };
+      place(); applyView();
+    };
+    place(); g.raf = requestAnimationFrame(step);
   }
 
   /* ---- nodes ---- */
@@ -170,7 +196,7 @@ export function mount(root, api) {
     const fig = (model.figures || {})[a.id] || {}, calls = fig.calls || 0, flight = !!fig.in_flight, isRoot = d === 0;
     const status = a.status || "waiting", tx = isRoot ? -12 : 18, anchor = isRoot ? "end" : "start";
     const name = cut(a.name || a.id, 25), nameW = name.length * 7.9, lane = !mini && fig.last_lane ? String(fig.last_lane).slice(0, 1) : "";
-    const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -232, y: -102, width: 246, height: 118 })
+    const hit = isRoot ? (mini ? { x: -Math.max(nameW + 30, 60), y: -40, width: Math.max(nameW + 30, 60) + 14, height: 56 } : { x: -ROOT_W, y: -102, width: ROOT_W + 14, height: 118 })
       : mini ? { x: -16, y: -17, width: nameW + 44, height: 34 } : { x: -16, y: -17, width: col - 38, height: 86 };
     svg("rect", Object.assign({ class: "hit", rx: 3 }, hit), g);
     const x1 = hit.x, y1 = hit.y, x2 = x1 + hit.width, y2 = y1 + hit.height;
@@ -200,14 +226,14 @@ export function mount(root, api) {
       svg("text", { x: lx + 7.5, y: top + 3.5, "text-anchor": "middle" }, lg, lane);
     }
     if (mini) return;
-    const max = isRoot ? 30 : chars();
+    const max = isRoot ? 42 : chars();
     svg("text", { class: "gv-task", x: tx, y: top + 21, "text-anchor": anchor }, g, cut(a.task, max));
     const list = todos(a.id), chips = [["CALLS ", calls, calls ? "" : "warn"]], total = (fig.tokens_in || 0) + (fig.tokens_out || 0);
     if (total) chips.push(["TOK ", kf(total), ""]);
     if (a.pending) chips.push(["PEND ", a.pending, "warn"]);
     if (list.length) chips.push(["TODO ", list.filter((x) => x.status === "done").length + "/" + list.length, ""]);
     if (a.chips) { chips.length = 0; for (const c of a.chips) chips.push([c.label ? c.label.toUpperCase() + " " : "", c.value, c.tone]); }       /* the plugin's own */
-    for (let room = (isRoot ? 215 : col - 60) / 5.9 - 2; chips.length > 1 && chips.reduce((s, c) => s + c[0].length + String(c[1]).length + 2.6, 0) > room;) chips.pop();
+    for (let room = (isRoot ? ROOT_W - 17 : col - 60) / 5.9 - 2; chips.length > 1 && chips.reduce((s, c) => s + c[0].length + String(c[1]).length + 2.6, 0) > room;) chips.pop();
     const widths = chips.map((c) => Math.round((c[0].length + String(c[1]).length) * 5.8 + c[0].length * 0.8 + 10));
     let cx = isRoot ? tx - widths.reduce((s, w) => s + w + 5, -5) : tx;
     chips.forEach((c, i) => {
@@ -294,7 +320,7 @@ export function mount(root, api) {
     if (!drag || e.pointerId !== drag.pid) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!moved && Math.hypot(dx, dy) < 4) return;
-    moved = true;
+    moved = true; free = true; stopGlide();
     if (drag.key) move(drag.key, drag.px + dx / view.z, drag.py + dy / view.z);
     else { view.x = drag.px + dx; view.y = drag.py + dy; applyView(); }
   };
@@ -315,7 +341,7 @@ export function mount(root, api) {
   map.addEventListener("click", (e) => {
     const m = map.getScreenCTM(); if (!m) return;
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()), s = size();
-    view.x = s.w / 2 - p.x * view.z; view.y = s.h / 2 - p.y * view.z; applyView();
+    free = true; stopGlide(); view.x = s.w / 2 - p.x * view.z; view.y = s.h / 2 - p.y * view.z; applyView();
   });
   let resized = false;
   const onResize = () => { resized = true; clearTimeout(onResize.t); onResize.t = setTimeout(() => { if (model && box.isConnected) render(); }, 120); };
@@ -445,6 +471,8 @@ export function mount(root, api) {
     const findings = model.findings || [];
     const run = model.run ? model.run.id : null;
     readLook();
+    if (placedRun !== run) free = false;
+    const before = new Map(placedRun === run ? [...nodes.keys()].map((k) => [k, where(k)]) : []);
     if (placedRun !== run || resized) { resized = false; flights = new Map([...flights].filter(() => placedRun === run)); spread(); }
     auto = layout(t, findings, mini, colX);
     bar.update(model);
@@ -495,16 +523,13 @@ export function mount(root, api) {
       for (const [x, anchor, label] of headers) svg("text", { class: "gv-col", x, y: 20, "text-anchor": anchor }, colLayer, label);
     }
 
-    const psig = JSON.stringify([mini, [...edges.keys()], [...nodes].map(([k, n]) => [k, where(k), n.tone])]);
-    if (changed || psig !== sigs.place) { sigs.place = psig; place(); }
+    const psig = JSON.stringify([mini, [...edges.keys()], [...nodes].map(([k, n]) => [k, goal(k), n.tone])]);
+    const shift = changed || psig !== sigs.place; sigs.place = psig;
     light();
 
-    if (nodes.size > 1 && placedRun !== run) {      /* first picture of a run: 100 %, centred if it fits (the last 24 px are margin), else from the root */
-      placedRun = run;
-      const s = size(), b = bounds(), rootY = t.roots.length ? where(t.roots[0]).y : 0;
-      view = { x: b.w + 48 < s.w ? (s.w - b.w) / 2 - b.x : 24 - b.x, y: b.h <= s.h ? (s.h - b.h) / 2 - b.y : b.h <= s.h + 24 ? -b.y : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - b.h - b.y), z: 1 };
-      applyView();
-    } else drawMapView();
+    if (nodes.size < 2) { place(); return; }
+    const to = free ? view : homeView(), first = placedRun !== run;
+    if (first || shift || (!free && !glide && (Math.abs(to.x - view.x) > 1 || Math.abs(to.y - view.y) > 1 || to.z !== view.z))) { placedRun = run; glideFrom(first ? new Map() : before, view, to); } else drawMapView();
   }
 
   return {
@@ -517,7 +542,7 @@ export function mount(root, api) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
-      window.removeEventListener("resize", onResize); clearTimeout(onResize.t);
+      window.removeEventListener("resize", onResize); clearTimeout(onResize.t); if (glide) cancelAnimationFrame(glide.raf); glide = null;
       resize.disconnect();
       box.remove();
     },

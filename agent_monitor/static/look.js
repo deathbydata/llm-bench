@@ -61,7 +61,7 @@ function panelBody(v) {
     }
     return v;
   }
-  return add(h("div"), ...array(thing(v).rows, 200).map(r => add(h("div", "item kv mono"), h("span", "grow", text(thing(r).label ?? "", 120)), h("span", "tone-" + (tone(r.tone) || "plain"), text(r.value ?? "", 200)))));
+  return add(h("div", "rows"), ...array(thing(v).rows, 200).map(r => add(h("div", "item kv mono"), h("span", "grow", text(thing(r).label ?? "", 120)), h("span", "tone-" + (tone(r.tone) || "plain"), text(r.value ?? "", 200)))));
 }
 
 const KINDS = { nodeChips: "function", nodeLine: "function", agentOrder: "function", surfaceLabel: "function", panels: "function", sequence: "object", emblem: "object" };

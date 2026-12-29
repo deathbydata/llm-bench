@@ -88,6 +88,7 @@
 .am-gv .gv-chipg.muted{--tone:var(--am-muted)}
 .am-gv .gv-chipg:is(.warn,.error,.accent) rect{stroke:color-mix(in srgb,var(--tone) 42%,var(--am-bg))}
 .am-gv .gv-chipg .v{fill:var(--tone)}
+.am-gv .gv-last .warn{fill:var(--am-lv-warning)}
 .am-gv .gv-last .error{fill:var(--am-lv-error)}
 .am-gv .gv-last .accent{fill:var(--am-accent)}
 .am-gv .gv-last .muted{fill:var(--am-muted)}

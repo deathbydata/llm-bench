@@ -22,7 +22,7 @@
   --am-branch-1: #6FD3C7;
   --am-branch-2: #B79CFF;
   --am-branch-3: #7FB2FF;
-  --am-font-data: 'Lucida Console', Consolas, monospace;
+  --am-font-data: Consolas, monospace;
   --am-glow: 0 0 0 3px #FFA94D33;
   --am-radius: 0px;
   --am-node-shape: square;

@@ -154,7 +154,8 @@ export function feedPanel(box, m, api, state, extra) {
         h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, c.plugin !== m.plugin.name && "plugin " + c.plugin, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
           running && `${running} in flight`, c.errors && `${c.errors} ${c.errors === 1 ? "error" : "errors"}`].filter(Boolean).join(" · "))));
       g.dataset.conversation = c.id;
-      if (agent && m.branch) g.style.setProperty("--hue", branchVar(m.branch[agent.id]));
+      if (unmatched(c)) g.style.setProperty("--hue", "var(--am-lv-warning)");
+      else if (agent && m.branch) g.style.setProperty("--hue", branchVar(m.branch[agent.id]));
       add(g, ...once(m, c, "system", state, redraw, api), ...once(m, c, "tools", state, redraw, api));
       for (const k of [...c.calls].reverse()) add(g, ...callRow(m, c, k, state, redraw, api));
       if (c.earlier_missing) g.append(add(h("div", "earlier mono"), h("span", "warn", "[--] earlier turns not loaded")));

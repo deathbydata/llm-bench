@@ -199,7 +199,7 @@ function rail() {
   const at = steps.findIndex(s => s.id === m.sequence.current), here = at >= 0 ? at : steps.findIndex(s => s.state === "active"), done = steps.filter(s => s.state === "done").length;
   const list = h("ol", "steps");
   steps.forEach((s, i) => {
-    const state = ["todo", "active", "done"].includes(s.state) ? s.state : "todo", li = add(h("li", "step " + state + (i === here ? " here" : "")), h("i", "mark"), h("span", "name", s.label || s.id));
+    const state = ["todo", "active", "done"].includes(s.state) ? s.state : "todo", li = add(h("li", "step " + (state === "todo" ? "ahead" : state) + (i === here ? " here" : "")), h("i", "mark"), h("span", "name", s.label || s.id));
     li.dataset.step = s.id;
     if (i === here) li.setAttribute("aria-current", "step");
     list.append(li);
@@ -258,7 +258,7 @@ function drawer() {
       todos.map(t => row(GLYPH[t.status] || "[..]", t.title, t.status === "active" ? "accent" : "dimmed", t.priority || "", /high|critical/i.test(t.priority) ? "warn" : "sub")) : [h("div", "note", "none yet")])));
     if (m.plugin.capabilities.includes("surface")) out.push(sec(links.length ? count("surface", links.length, "endpoint") : "surface", ...(links.length ? links.map(l => {
       const p = m.surface.points.find(x => x.id === l.point);
-      return add(row(p?.state || "", p?.short || p?.label || l.point, "wide pt-" + p?.state), h("div", "sub under", l.recorded ? `recorded ${clock(l.time)}` : "inferred from a tool call"));
+      return add(h("div"), row(p?.state || "", p?.short || p?.label || l.point, "wide pt-" + p?.state), h("div", "sub under", l.recorded ? `recorded ${clock(l.time)}` : "inferred from a tool call"));
     }) : [h("div", "note", "no endpoint touched")])));
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
     const all = convs.flatMap(c => c.calls).sort((a, b) => String(b.start).localeCompare(String(a.start))), last = all.slice(0, 5);
