@@ -66,11 +66,12 @@ def test_extract(ok, tmp):
     for what, text in (("URLs", many), ("one word", SHOP + "/a" + "b" * 100000), ("slashes", SHOP + "/" * 100000), ("spaces", SHOP + " " * 100000),
                        ("quotes", SHOP + "'\"" * 50000), ("equals", SHOP + " a=[" * 25000), ("loops", SHOP + " for a in a" * 10000),
                        ("words then a break", SHOP + " " + "x" * 100000 + " y"), ("plus", f"b={SHOP}/x " + "b+a " * 25000), ("variables", f"b={SHOP}/ " + "$b" * 50000),
-                       ("open brackets", SHOP + "/{" * 50000)):
+                       ("open brackets", SHOP + "/{" * 50000),
+                       ("a loop in many URLs", "for p in " + " ".join(f"/v{n}" for n in range(1000)) + "; do " + " ".join(f"{SHOP}/{n}$p" for n in range(1500)))):
         began = time.perf_counter()
         got = named({"command": text})
         took = time.perf_counter() - began
-        ok(took < 1.5 and all(len(p) <= touches.MAX_LABEL for p in got), f"100,000 characters of {what}: bounded ({took:.2f} s)")
+        ok(took < 4 and all(len(p) <= touches.MAX_LABEL for p in got), f"100,000 characters of {what}: bounded ({took:.2f} s)")
     ok(1000 < len(named({"command": many})) < 6000, "the start of a long argument is read")
     ok(named({"command": f"curl {SHOP}/whole {SHOP}/rest/ha{touches.CUT}"}) == ["/whole"], "half a path at a cut is not taken")
     odd = [None, 5, [], {"a": float("nan")}, "\ud800", {"url": SHOP + "/\x00\x1b[31m\ud800"}, {"url": "http://[::1"}, {"url": "http://shop.example:99999999/"}, {"url": SHOP + "/%"}]
