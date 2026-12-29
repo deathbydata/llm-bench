@@ -208,6 +208,7 @@ def fixes(chk, maps):
     at("/rest/user/login:12", "login", "juice-shop")
     for label, want in (("#/login", "login"), ("/#/login?next=/ftp", "login"), ("#/search?q=x", "search-page"),
                         ("http://h/#/forgot-password", "reset-password"), ("http://h/#/photo-wall", "memories"),
+                        ("http://h/#/register", "register"), ("#/contact", "feedback"), ("/#/complain?id=1", "complaints"),
                         ("http://h/#/nope login", None), ("#/nope login", None), ("http://h/login", None)):
         at(label, want, "juice-shop")
     for e in maps["juice-shop"]["endpoints"]:

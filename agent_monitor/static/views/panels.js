@@ -1,5 +1,5 @@
 // The Panels view: lanes and Grafana on top, then tree, feed, wiki, findings and plan.
-import { h, add, kf, GLYPH } from "../model.js";
+import { h, add, kf, clock, GLYPH } from "../model.js";
 import { paint, khead, treePanel, feedPanel, feedState } from "./feed.js";
 
 export const id = "panels";
@@ -21,11 +21,7 @@ export function laneRows(m, now = Date.now()) {
   return [...lanes.values()].sort((a, b) => a.lane.localeCompare(b.lane));
 }
 
-const grafanaUrl = m => {
-  const v = m.info?.grafana_panel_urls ?? m.info?.settings?.grafana_panel_urls;
-  const url = v && typeof v === "object" ? Object.values(v)[0] : v;
-  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
-};
+const grafanaUrl = m => m.info?.grafana_panel_urls?.[0] || null;     // checked by the server: http or https with a host
 
 // The frame cannot say that it failed: a refusal by the page's policy, or no load in 8 s, shows the fallback.
 function grafana(box, url, timers) {
@@ -56,7 +52,7 @@ function wiki(box, m) {
       out.push(add(h("div", "sec"), h("span", "lab", cat), h("span", "note", notes.length)));
       for (const n of notes) {
         const item = add(h("div", "item"), add(h("div", "hl"), h("span", "name grow", n.title), n.changed ? h("span", "tag accent", "changed") : null),
-          h("div", "content", n.text), h("div", "sub mono", [n.id, m.agents.find(a => a.id === n.agent)?.name || n.agent, n.updated && "updated " + n.updated].filter(Boolean).join(" · ")));
+          h("div", "content", n.text), h("div", "sub mono", [n.id, m.agents.find(a => a.id === n.agent)?.name || n.agent, n.updated && "updated " + (clock(n.updated) || n.updated)].filter(Boolean).join(" · ")));
         item.dataset.note = n.id;
         out.push(item);
       }

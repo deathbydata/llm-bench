@@ -63,7 +63,7 @@ button.tv-label:focus-visible { outline: 1px solid var(--tv-accent); outline-off
 .tv-ctl input { width: 100px; margin: 0; accent-color: var(--tv-accent); cursor: pointer; }
 .tv-ctl output { min-width: 38px; color: var(--tv-text); text-align: right; }
 .tv-ctl button { cursor: pointer; }
-.tv-ctl button.sq { width: 34px; padding: 0; font-size: 15px; }
+.tv-ctl button.sq { width: 34px; padding: 0; font-size: 15px; text-align: center; }
 .tv-ctl button:hover, .tv-ctl button:focus-visible { border-color: var(--tv-accent); color: var(--tv-accent); outline: none; }
 .tv-ctl button[aria-pressed="true"] { background: var(--tv-accent); border-color: var(--tv-accent); color: var(--tv-bg); }
 .tv-ctl button[data-act="legend"][aria-pressed="true"] { background: var(--tv-panel); border-color: var(--tv-accent-dim); color: var(--tv-accent); }

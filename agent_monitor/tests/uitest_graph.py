@@ -23,7 +23,7 @@ def check(name, cond, detail=""):
 HARNESS = """<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#000}#root{width:1400px;height:800px}</style><div id="root"></div>
 <script type="module">
 import * as view from "./graph.js";
-window.store = {}; window.picks = [];
+window.store = {}; window.stores = {}; window.picks = [];
 const api = { select: (s) => { picks.push(s); model.selection = s.kind ? s : null; inst.update(model); }, openFeed() {},
   pref: (k, v) => { if (v === undefined) return store[k] === undefined ? undefined : JSON.parse(store[k]); store[k] = JSON.stringify(v); } };
 let inst, model;
@@ -40,12 +40,12 @@ def make(parents, run="r"):
         status = ["running", "waiting", "done", "failed", "stopped"][i % 5]
         agents.append({"id": key, "parent": parent, "name": f"Agent {key} with a fairly long name", "status": status, "raw": status, "task": f"task of {key} " + "x" * 80, "skills": [], "pending": i % 2, "error": "SomeError" if status == "failed" else None})
         if i != 2:
-            figures[key] = {"calls": 3, "tokens_in": 123456, "tokens_out": 789, "in_flight": status == "running", "last_tool": f"tool_{key}", "last_lane": "ABCD"[i % 4], "last_time": 0}
+            figures[key] = {"calls": 3, "tokens_in": 123456, "tokens_out": 789, "in_flight": status == "running", "last_tool": {"name": f"tool_{key}", "args": f"arg: {key}"}, "last_lane": "ABCD"[i % 4], "last_time": 0}
     return {"run": {"id": run, "name": "synthetic", "target": "http://target.example/", "mode": "deep", "status": "running"}, "plugin": {"name": "x", "title": "x", "capabilities": []},
             "agents": agents, "figures": figures, "plan": {"todos": [{"id": "1", "agent": "a0", "status": "done"}, {"id": "2", "agent": "a0", "status": "pending"}], "extras": []},
             "findings": [{"id": "f1", "rule": "rule-one", "level": "error", "title": "t", "location": "http://target.example/path", "agent": "a1", "time": 0},
                          {"id": "f2", "rule": "rule-two", "level": "note", "title": "t", "location": "/other", "agent": None, "time": 0}],
-            "events": [{"time": 0, "text": "call started", "level": "note"}], "selection": None, "live": True}
+            "events": [{"time": "2026-01-02T03:04:05.000Z", "text": "call started", "level": "note"}], "selection": None, "live": True}
 
 
 def small():
@@ -143,7 +143,7 @@ def main():
         m = nine()
         show(m)
         text = ev("document.querySelector('[data-node=a0]').textContent")
-        check("node text", all(s in text for s in ("Agent a0 with", "task of a0", "CALLS 3", "TOK 124.2k", "TODO 1/2", "> tool_a0", "A")), text)
+        check("node text", all(s in text for s in ("Agent a0 with", "task of a0", "CALLS 3", "TOK 124.2k", "TODO 1/2", "> tool_a0 arg: a0", "A")), text)
         check("no calls seen", "no calls seen" in ev("document.querySelector('[data-node=a2]').textContent"))
         check("head", ev("document.querySelector('.gv-live').textContent") == "LIVE" and "1 events" in ev("document.querySelector('.gv-head').textContent") and "call started" in ev("document.querySelector('.gv-ticker').textContent"))
         check("finding edge only when it names an agent", ev("[...document.querySelectorAll('path[data-edge=finding]')].map(p=>p.dataset.to)") == ["f:f1"] and ev("document.querySelectorAll('[data-finding]').length") == 2)
@@ -181,6 +181,14 @@ def main():
         check("model text is text", ev("!document.querySelector('#root img') && !window.pwned") and "<img" in ev("document.querySelector('[data-node=new]').textContent"))
         ev("remount()"); show(m)
         check("positions survive remount", at("[data-node=a3]") == nudged)
+        other = make({"a0": None, "a1": "a0", "a2": "a0", "a3": "a0"}, "other")
+        ev("stores.nine = store; store = stores.other = {positions: JSON.stringify({a1: {x: 77, y: 88}})}")     # the shell keeps them per run
+        show(other)
+        check("another run: its own positions, not the last run's", at("[data-node=a1]") == "translate(77 88)" and at("[data-node=a3]") != nudged, (at("[data-node=a1]"), at("[data-node=a3]")))
+        ev("document.querySelector('[data-node=a2]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))")
+        check("another run: only its own positions are saved", ev("Object.keys(JSON.parse(stores.other.positions)).sort()") == ["a1", "a2"] and ev("JSON.parse(stores.nine.positions).a3.x") == stored["x"] + 10)
+        ev("store = stores.nine"); show(m)
+        check("back to the first run: its positions again", at("[data-node=a3]") == nudged)
         ev("document.querySelector('.gv-reset').click()")
         check("reset layout", at("[data-node=a3]") != nudged and ev("store.positions") == "{}")
 
