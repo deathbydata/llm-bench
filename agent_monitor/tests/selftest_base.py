@@ -112,6 +112,17 @@ def dial(port, rcvbuf=None):
             time.sleep(0.1)
 
 
+def again(f):
+    """f(), tried up to six times: Windows loopback at times loses a reply for over 10 s, also between plain sockets.
+    A server that never answers still fails."""
+    for n in range(6):
+        try:
+            return f()
+        except (OSError, http.client.HTTPException):
+            if n == 5:
+                raise
+
+
 def test_store(ok):
     clock = Clock()
     s = stream.Store(clock=clock)
@@ -436,10 +447,14 @@ def test_server(ok, tmp):
     app.start_watch()
     clients = []
 
-    def req(path, method="GET", host=None, body=None):
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    def req(*a, **k):
+        return again(lambda: req_once(*a, **k))
+
+    def req_once(path, method="GET", host=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port)
         try:
             c.sock = dial(port)
+            c.sock.settimeout(4)
             c.putrequest(method, path, skip_host=True)
             for h in [f"127.0.0.1:{port}"] if host is None else host:
                 c.putheader("Host", h)
@@ -453,10 +468,19 @@ def test_server(ok, tmp):
             c.close()
 
     def events(last=None):
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        c.sock = dial(port)
-        c.request("GET", "/api/events", headers={} if last is None else {"Last-Event-ID": str(last)})
-        r = c.getresponse()
+        return again(lambda: events_once(last))
+
+    def events_once(last):
+        c = http.client.HTTPConnection("127.0.0.1", port)
+        c.sock = sock = dial(port)
+        sock.settimeout(4)
+        try:
+            c.request("GET", "/api/events", headers={} if last is None else {"Last-Event-ID": str(last)})
+            r = c.getresponse()
+        except (OSError, http.client.HTTPException):
+            c.close()
+            raise
+        sock.settimeout(30)     # an event cannot be asked for again: wait for a lost one to be sent again
         clients.append((c, r))
         return r
 
@@ -496,12 +520,15 @@ def test_server(ok, tmp):
                and not any(k.lower().startswith("access-control") for k in x) for x in heads), "every reply has the safety headers and none for CORS")
         raw = []
         for start in ("GET /api/info", "GET /api/info HTTP/x", "GET /" + "a" * 70000 + " HTTP/1.1"):
-            with dial(port) as c, c.makefile("rb") as f:
-                c.sendall(f"{start}\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
-                try:
-                    raw.append(f.readline() + f.read(400))
-                except OSError:         # reset after the refusal: what was read of it is lost
-                    raw.append(b"reset")
+            def send():
+                with dial(port) as c, c.makefile("rb") as f:
+                    c.settimeout(4)
+                    c.sendall(f"{start}\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+                    return f.readline() + f.read(400)
+            try:
+                raw.append(again(send))
+            except ConnectionError:     # reset after the refusal: what was read of it is lost
+                raw.append(b"reset")
         ok(all(x == b"reset" or x.startswith(b"HTTP/1.0 4") and b"default-src 'self'" in x and b"nosniff" in x and b"no-store" in x for x in raw)
            and raw[0] != b"reset", "a malformed or HTTP/0.9 request is refused, with the safety headers")
         info = json.loads(g[2])
