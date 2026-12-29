@@ -12,6 +12,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 
 import scan_extra
@@ -477,6 +478,15 @@ def selftest_block_taken_port():
         if n is None:
             return fails
         cli._run_all = lambda a, cfg, *rest: ran.append(cfg)
+        real_probe, gate = scan_block._listening, threading.Barrier(11)
+        try:                    # every probe waits for the other ten: only probes that run together get past
+            scan_block._listening = lambda host, port: gate.wait(10) < 0
+            free = scan_block.taken_port(scan_block.apply(cfg, n))
+        except threading.BrokenBarrierError:
+            free = "one port after the other"
+        finally:
+            scan_block._listening = real_probe
+        chk("block.taken.together", free is None, f"the ports are looked at together, not one after the other: {free}")
 
         def go():
             try:

@@ -6,6 +6,7 @@ kept under KEY: module_fp hashes those (base), so a run's fingerprints are the s
 docs/contracts/parallel-queue.md, "Seam for stage 2"."""
 import os
 import socket
+from concurrent.futures import ThreadPoolExecutor
 
 import scanplus_test
 
@@ -79,11 +80,14 @@ def _bindable(host, port):
 def taken_port(cfg):
     """The first port of this run's block that is in use, or None (always None for block 0).  The whole nmap range counts, not
     only the targets' own ports: the model would see a service there that is not the lab's.  Both probes are needed: a bind to
-    127.0.0.1 can succeed beside a listener on 0.0.0.0, and a listener with a full backlog refuses a connection."""
+    127.0.0.1 can succeed beside a listener on 0.0.0.0, and a listener with a full backlog refuses a connection.
+    The ports are looked at together: a free one takes the whole 0.3 s."""
     b = fields(cfg).get("scan_block")
     if not b:
         return None
     plus_host = scanplus_test.scope(cfg)[0]
     todo = [((cfg.get("scan") or {}).get("target_host", "127.0.0.1"), b["target_port"])]
     todo += [(plus_host, p) for p in range(b["range"][0], b["range"][1] + 1)]        # scope(): the range holds the ports
-    return next((port for host, port in todo if not _bindable(host, port) or _listening(host, port)), None)
+    with ThreadPoolExecutor(min(64, len(todo))) as pool:
+        used = list(pool.map(lambda hp: not _bindable(*hp) or _listening(*hp), todo))
+    return next((port for (_host, port), u in zip(todo, used) if u), None)
