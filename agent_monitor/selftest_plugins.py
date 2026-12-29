@@ -1,0 +1,204 @@
+"""Self-test of the plugin loader and adapters on synthetic run folders: python -m agent_monitor.selftest_plugins"""
+import json
+import os
+import sys
+import tempfile
+import traceback
+from unittest import mock
+
+from . import plugins
+
+A, B, C, D, E, F = "0a1b2c3d", "1b2c3d4e", "2c3d4e5f", "3d4e5f60", "4e5f6071", "5f607182"
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(data if isinstance(data, str) else json.dumps(data))
+
+
+def make_run(root, rid, status="running", start="2026-01-02T03:00:00+00:00", end=None):
+    d = os.path.join(root, rid)
+    write(os.path.join(d, "run.json"), {
+        "run_name": rid, "status": status, "start_time": start, "end_time": end, "scan_mode": "quick",
+        "targets_info": [{"type": "web_application", "details": {"target_url": "http://target.example"}, "original": "target.example"}],
+        "llm_usage": {"requests": 3, "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+                      "input_tokens_details": [{"cache_write_tokens": 0, "cached_tokens": 40}], "output_tokens_details": [{"reasoning_tokens": 5}],
+                      "agents": [{"requests": 3, "input_tokens": 100}]}})
+    write(os.path.join(d, ".state", "agents.json"), {
+        "statuses": {A: "running", B: "completed", C: "crashed", D: "running", E: "stopped", F: "failed"},
+        "names": {A: "root", B: "two", C: "three", D: "four", E: "five", F: "six"}, "wait_kinds": {D: "message"},
+        "parent_of": {A: None, B: A, C: A}, "metadata": {B: {"task": "look", "skills": ["x"]}},
+        "pending_counts": {A: 2}, "errors": {C: "boom"}, "budget_stopped": False, "operator_paused": True})
+    write(os.path.join(d, ".state", "notes.json"), {"n1": {
+        "title": "t", "content": "body", "category": "wiki", "tags": ["a"], "agent_id": B, "agent_name": "two",
+        "created_at": "c", "updated_at": "u"}})
+    write(os.path.join(d, ".state", "todos.json"), {B: {"t1": {
+        "title": "do", "description": "how", "priority": "high", "status": "in_progress", "created_at": "c", "updated_at": "u", "completed_at": None}}})
+    write(os.path.join(d, ".state", "threat_models.json"), {"target": {"summary": "s", "assets": ["a"]}})
+    write(os.path.join(d, ".state", "coverage.json"), {
+        "1": {"surface": "/login", "risk_area": "auth", "outcome": "no_issue_found", "evidence": "e1", "agent_id": B, "agent_name": "two", "created_at": "c1"},
+        "2": {"surface": "/login", "risk_area": "sqli", "outcome": "reported", "evidence": "e2", "agent_id": C, "agent_name": "three", "created_at": "c2"},
+        "3": {"surface": "/search", "risk_area": "xss", "outcome": "needs_follow_up", "agent_id": B, "agent_name": "two", "created_at": "c3"},
+        "4": {"surface": "/help", "risk_area": "xss", "outcome": "ruled_out", "agent_id": B, "agent_name": "two", "created_at": "c4"},
+        "5": {"surface": "/about", "risk_area": "xss", "outcome": "no_issue_found", "agent_id": B, "agent_name": "two", "created_at": "c5"}})
+
+    def result(rule, level, surface, by, outcome):
+        return {"ruleId": rule, "ruleIndex": 0, "kind": "fail" if level != "none" else "pass", "level": level, "message": {"text": f"about {rule}"},
+                "locations": [{"logicalLocations": [{"fullyQualifiedName": "logical"}]}],
+                "properties": {"strix": {"coverage_outcome": outcome, "risk_area": "x", "surface": surface, "recorded_by": by, "source": "coverage"}}}
+
+    write(os.path.join(d, "findings.sarif"), {"version": "2.1.0", "runs": [{"results": [
+        result("R0", "none", "/about", B, "no_issue_found"), result("R1", "error", "/login", C, "reported"),
+        result("R2", "note", "/search", "two", "reported"), {"ruleId": "R3", "kind": "pass", "message": {"text": "no level"}},
+        {"ruleId": "R4", "level": "warning", "message": {"text": "plain"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app.py"}, "region": {"startLine": 4}}}]}]}]})
+    return d
+
+
+def manifest(name, **changes):
+    return {"contract": 1, "name": name, "title": name, "callers": [name], "capabilities": [], "views": ["feed"], **changes}
+
+
+def test_manifests(ok, tmp):
+    listed = {p["name"]: p for p in plugins.plugins()}
+    ok(set(listed) >= {"stream", "strix"} and not listed["stream"]["error"] and not listed["strix"]["error"], "built-in plugins load")
+    good = manifest("good")
+    ok(plugins.validate(good, "good") is None, "good manifest")
+    for bad, label in (({**good, "extra": 1}, "bad key"), ({**good, "contract": 2}, "higher contract"),
+                       ({**good, "name": "Bad_Name"}, "bad name"), ({**good, "capabilities": ["nope"]}, "bad capability"),
+                       ({**good, "views": ["nope"]}, "bad view"),
+                       ({**good, "capabilities": ["tree"], "runs_setting": "/a/path"}, "path as runs_setting")):
+        ok(plugins.validate(bad, bad["name"]), label)
+
+    folder = os.path.join(tmp, "plugins")
+    withcaps = {"capabilities": ["tree"], "runs_setting": "x_dir"}
+    write(os.path.join(folder, "broken", "plugin.json"), manifest("broken", **withcaps))
+    write(os.path.join(folder, "broken", "adapter.py"), "def (:\n")
+    write(os.path.join(folder, "junk", "plugin.json"), "{not json")
+    write(os.path.join(folder, "raises", "plugin.json"), manifest("raises", **withcaps))
+    write(os.path.join(folder, "raises", "adapter.py"),
+          "def runs(root): return []\ndef match(run, c): return None\ndef tree(run): raise KeyError('secret')\n")
+    listed = {p["name"]: p for p in plugins.plugins(folder)}
+    ok(listed["broken"]["error"] and listed["junk"]["error"] and not listed["raises"]["error"], "broken plugin listed and skipped")
+    ok(plugins.for_caller("broken", folder) == "stream" and plugins.for_caller("raises", folder) == "raises", "broken plugin claims nothing")
+    ok(plugins.call("raises", "tree", None, folder=folder) == {"agents": [], "flags": []}, "raising adapter gives empty")
+    err = {p["name"]: p for p in plugins.plugins(folder)}["raises"]["errors"].get("tree", "")
+    ok("KeyError" in err and "secret" not in err, "error recorded without content")
+    ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
+    ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
+
+
+def test_shapes(ok, tmp):
+    root = os.path.join(tmp, "runs")
+    make_run(root, "old_1", status="completed", start="2026-01-01T00:00:00+00:00", end="2026-01-01T01:00:00+00:00")
+    make_run(root, "new_2")
+    os.makedirs(os.path.join(root, "not-a-run"))
+    runs = plugins.call("strix", "runs", root)
+    ok([r["id"] for r in runs] == ["new_2", "old_1"], "runs newest first")
+    ok([r["status"] for r in runs] == ["running", "ended"] and runs[1]["raw"] == "completed", "run status mapping")
+    ok(runs[1]["target"] == "target.example", "run target")
+    ok(set(runs[1]) == {"id", "name", "target", "mode", "status", "raw", "started", "ended"}, "run shape, no folder in it")
+    run = runs[0]
+    get = lambda cap: plugins.call("strix", cap, run)
+
+    t = get("tree")
+    by = {a["id"]: a for a in t["agents"]}
+    ok([by[i]["status"] for i in (A, B, C, E, F)] == ["running", "done", "failed", "stopped", "failed"] and by[C]["raw"] == "crashed", "agent status mapping")
+    ok(by[D]["status"] == "waiting" and by[D]["raw"] == "running", "a running agent with a wait kind is waiting")
+    ok(by[B] == {"id": B, "parent": A, "name": "two", "status": "done", "raw": "completed", "task": "look", "skills": ["x"]}, "agent shape")
+    ok("parent" not in by[A] and by[A]["pending"] == 2 and by[C]["error"] == "boom", "optional agent fields")
+    ok(t["flags"] == [{"key": "operator_paused", "label": "Paused by operator", "level": "warn"}], "flags")
+    ok(get("notes") == [{"id": "n1", "title": "t", "text": "body", "category": "wiki", "tags": ["a"], "agent": B,
+                         "created": "c", "updated": "u"}], "notes shape")
+    p = get("plan")
+    ok(p["todos"] == [{"id": "t1", "agent": B, "title": "do", "priority": "high", "status": "active", "raw": "in_progress",
+                      "updated": "u"}], "todo shape")
+    ok(p["extras"] == [{"title": "Threat model: target", "rows": [{"label": "summary", "value": "s"},
+                                                                   {"label": "assets", "value": '["a"]'}]}], "plan extras")
+    f = get("findings")
+    ok([x["rule"] for x in f] == ["R1", "R2", "R4"], "a result without a real level is not a finding")
+    ok(f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "about R1", "location": "/login", "agent": C}, "findings shape")
+    ok(len(f) > 1 and f[1].get("agent") == B, "a finding recorded under an agent's name gets its id")
+    ok(f[-1]["location"] == "app.py:4" and "agent" not in f[-1], "a finding without Strix properties")
+    s = get("surface")
+    ok([(x["label"], x["state"]) for x in s["points"]] == [
+        ("/login", "vulnerable"), ("/search", "untested"), ("/help", "clean"), ("/about", "clean")], "one point a surface, outcomes mapped")
+    ok(s["points"][1]["raw"] == "needs_follow_up", "the outcome word is kept")
+    ok(s["points"][0]["evidence"] == "e2" and "depth" not in s["points"][0], "point shape")
+    ok(len(s["links"]) == 5 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True, "time": "c1"}, "a link a row")
+    ok(get("usage") == {"requests": 3, "input_tokens": 100, "output_tokens": 20, "cached_tokens": 40}, "usage shape")
+
+    def conv(text, caller="strix", when="2026-01-02T03:05:00Z"):
+        return plugins.call("strix", "match", run, {"id": "c", "caller": caller, "first_record": text, "first_time": when})
+
+    ok(conv(f"you are agent {B}.") == B, "match hit")
+    ok(conv({"messages": [{"content": f"id {C}"}]}) == C, "match hit in a record object")
+    ok(conv({"messages": [{"content": f"your id:\n{C}\tgo"}]}) == C, "match hit after a line break in a record object")
+    ok(all(conv(t) is None for t in (f"{B}{C}", f"ab{B}", f"{B}-1111-4222-8333-444455556666", B.upper())), "match only a whole id")
+    ok(conv("no id here") is None and conv(f"x{B}0") is None, "match miss")
+    ok(conv(f"{B} and {C}") is None, "match ambiguous")
+    ok(conv(B, when="2026-01-01T00:00:00Z") is None, "match before the window")
+    ok(plugins.call("strix", "match", runs[1], {"caller": "strix", "first_record": B, "first_time": "2026-01-01T02:00:00Z"}) is None,
+       "match after the window")
+    ok(conv(B, caller="web") is None, "match only for a claimed caller")
+
+    empties = {c: plugins.EMPTY[c] for c in ("tree", "notes", "plan", "findings", "surface", "usage")}
+    for forged in ("new_2", "../new_2", {"id": "new_2"}, {"id": "../new_2", "folder": run.folder}):
+        ok(all(plugins.call("strix", c, forged) == v for c, v in empties.items()), f"run not from runs() reads nothing: {forged!r:.30}")
+
+    files = [os.path.join(run.folder, ".state", n) for n in
+             ("agents.json", "notes.json", "todos.json", "threat_models.json", "coverage.json")]
+    files += [os.path.join(run.folder, "findings.sarif")]
+    for label, content in (("empty", ""), ("truncated", '{"a": {"b": '), ("wrong type", "[1, 2]"), ("wrong inside", '{"runs": 1, "statuses": 2}'), ("missing", None)):
+        for path in files:
+            if content is None:
+                os.remove(path)
+            else:
+                write(path, content)
+        got = {c: get(c) for c in empties if c != "usage"}
+        ok(all(got[c] == empties[c] for c in got), f"{label} files give empty")
+    ok(not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "no adapter errors")
+    for content in ("", '{"status": "run'):
+        write(os.path.join(run.folder, "run.json"), content)
+        ok(get("usage") == {} and [r["id"] for r in plugins.call("strix", "runs", root)] == ["old_1"], "bad run.json")
+    nested = make_run(root, "nested_3")
+    for depth in (10_000, 200_000):         # loads but cannot be written back; does not load
+        write(os.path.join(nested, "run.json"), '{"run_name": ' + "[" * depth + "]" * depth + "}")
+        ok("old_1" in [r["id"] for r in plugins.call("strix", "runs", root)], f"one run nested {depth} deep does not hide the others")
+    ok(conv(B, when=10 ** 400) is None and not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "a time out of range")
+    with open(os.path.join(nested, ".state", "notes.json"), "a", encoding="utf-8") as f:
+        f.write(" " * (20 * 1024 * 1024))
+    write(os.path.join(nested, "run.json"), {"status": "running"})
+    big = next(r for r in plugins.call("strix", "runs", root) if r["id"] == "nested_3")
+    ok(plugins.call("strix", "notes", big) == [] and plugins.call("strix", "tree", big)["agents"], "a file over the limit is skipped")
+    real = os.path.islink
+    for part, cap in (("nested_3", "runs"), (".state", "tree"), ("agents.json", "tree")):       # links need a privilege on Windows
+        with mock.patch("os.path.islink", lambda path: os.path.basename(path) == part or real(path)):
+            got = plugins.call("strix", cap, root if cap == "runs" else big)
+        ok("nested_3" not in [r["id"] for r in got] if cap == "runs" else not got["agents"], f"a link is not followed: {part}")
+    ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
+
+
+def run():
+    counts = [0, 0]
+
+    def ok(cond, name):
+        counts[0 if cond else 1] += 1
+        if not cond:
+            print("FAIL", name)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        for test in (test_manifests, test_shapes):
+            try:
+                test(ok, tmp)
+            except Exception as e:
+                traceback.print_exc()
+                ok(False, f"{test.__name__} stopped: {type(e).__name__}")
+    return tuple(counts)
+
+
+if __name__ == "__main__":
+    passed, failed = run()
+    print(f"passed {passed}, failed {failed}")
+    sys.exit(1 if failed else 0)
