@@ -43,6 +43,12 @@ def test_extract(ok, tmp):
     same({"command": "curl http://other.example:3000/x http://shop.example/y http://shop.example:3001/z https://shop.example.evil.example:3000/w"}, [], "another host, port or longer name")
     same({"command": f"curl 'http://other.example/?u={SHOP}/inside' http://shop.example:3000@other.example/x"}, [], "the target in another host's URL")
     same({"command": f"curl http://admin:hunter2@shop.example:3000/rest/basket"}, ["/rest/basket"], "a user name and password are dropped")
+    for text in (f"http://other.example/?a=1&u={SHOP}/in", "http://other.example/?a=1&u=shop.example:3000/in", f"http://other.example/?a=1&u='{SHOP}/in'", f"other.example/x?u={SHOP}/in",
+                 "other.example?u=shop.example:3000/in", f"/go?to={SHOP}/in", f"other.example/go/{SHOP}/in", "http://shop.example:3000.other.example/in", "http://other.example/shop.example:3000/in",
+                 "http://shop.example:30001/in", "file://shop.example:3000/in", "javascript://shop.example:3000/in"):
+        same({"command": f'curl "{text}"'}, [], f"not on the target: {text}")
+    same({"command": f'T={SHOP}; curl "http://other.example/?u=$T/in"'}, [], "nor through a variable")
+    same({"command": f'curl "{SHOP}/a?x=1&u={SHOP}/in"; curl "{SHOP}/b?y=1" "{SHOP}/c"', "list": f'["{SHOP}/d?x","{SHOP}/e"]'}, ["/a", "/b", "/c", "/d", "/e"], "a query ends at its quote")
     same({"command": "ssh admin:hunter2@shop.example:3000/rest/x; cat /etc/passwd > /tmp/out"}, [], "no URL, and files")
     same({"command": f"curl {SHOP}/%72est/products/1%27%20OR%201=1--/reviews"}, ["/rest/products/{id}/reviews"], "percent-encoding; a payload is a value")
     same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/ftp", "/ftp/{id}"], "a traversal ends the path")

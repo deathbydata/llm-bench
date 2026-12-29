@@ -143,6 +143,7 @@ path, the time of the call and the tool's name.
   known: one it only prints or sends as a header counts.
 - **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
   of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
+  A URL in the path or query of another one is a value and never counts.
 - **Which paths.** Those of such URLs in any argument, of `host:port/path` without a scheme, of what follows a variable that was given
   such a URL in the same text (`$T/rest/x`, `BASE + "/rest/x"`), and each value of a `for` loop over a list written in the text when
   the loop variable stands in one of these. Any other relative path is not taken.

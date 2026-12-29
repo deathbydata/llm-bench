@@ -20,6 +20,7 @@ MAX_VARS = 5                # variables looked at in one path
 PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
 HOST = re.compile(r"[\w.-]{1,253}|\[[0-9a-f:.]{2,45}\]")
 WORD = re.compile(r"""[^\s"'`<>(),;|\\&\x00-\x1f\x7f]+""")
+INSIDE = re.compile(r"""[&;,|()<>\\]{1,4}|["'`]""")          # between two words of one query
 PLAIN = re.compile(r"(?!:)[\w.~+:!-]{1,64}")
 NAME = r"([A-Za-z_]\w{0,31})"
 VAR = re.compile(r"\$?\{(\w{1,32})\}|\$(\w{1,32})")
@@ -159,9 +160,16 @@ def paths(text, where):
             if "://" not in v:
                 found.add(path_of(tail[:m.start()] + v + tail[m.end():] if m else tail))
 
+    inside, last = False, 0
     for m in WORD.finditer(text):
         word, start = _bare(m.group()), m.start()
+        inside, last = inside and bool(INSIDE.fullmatch(text, last, start)), m.end()
+        if inside:                      # still the query of the URL before it: what it names is a value
+            continue
+        inside = "?" in word or "#" in word
         at = word.find("://")
+        if re.search(r"[/?#]", word[:at] if at >= 0 else word.lstrip("/").partition("/")[0]):
+            continue                    # in another address's path or query
         if at >= 0:
             scheme = next((s for s in PORTS if word[:at].lower().endswith(s)), None)
             rest = word[at + 3:]
@@ -188,6 +196,9 @@ def paths(text, where):
         if name not in bases or left <= 0:
             continue
         used.add(name)
+        left -= 1
+        if re.search(r"[?#]|://", re.split(r"[\s\"'`]", text[max(0, m.start() - 200):m.start()])[-1]):
+            continue
         end = m.end()
         if text[end:end + 2] in ('"/', "'/"):           # "$BASE"/path
             end += 1
