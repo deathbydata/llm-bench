@@ -65,7 +65,9 @@ conversation that began within the run, and reads up to its first user message:
   the own id of a sub-agent not written yet.
 - No id: the root, when the run has exactly one agent without a parent and the message is that
   agent's whole task text.
-- Another run that was on at the time and could claim it too: no match.
+- Another run that was on at the time and could claim it too: no match. By the task alone, that is also
+  a run whose root's task is not known, or one started in the last 10 minutes that lists no agent yet.
+  A killed run whose file still says running counts as on.
 
 Shapes (a field a framework lacks is left out; the base shows nothing for it):
 ```

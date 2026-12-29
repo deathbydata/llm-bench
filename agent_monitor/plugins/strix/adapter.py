@@ -6,6 +6,7 @@ import re
 import time
 
 MAX_BYTES = 20 * 1024 * 1024
+STARTING = 600          # seconds a run without agents may still be about to write its root
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as _f:
     CALLERS = frozenset(json.load(_f)["callers"])
 
@@ -23,7 +24,6 @@ class Run(dict):
     """A run as runs() lists it.  The folder is kept off the dict, so it is never sent, and a run
     made from anything else (a request, say) has none and reads nothing."""
     folder = None
-    listed = ()         # every run of the same listing, this one too
 
 
 def _dict(v):
@@ -117,10 +117,7 @@ def runs(root):
             except OSError:
                 began = 0
         found.append((began, entry.name, run))
-    out = [run for *_, run in sorted(found, key=lambda t: t[:2], reverse=True)]
-    for run in out:
-        run.listed = out
-    return out
+    return [run for *_, run in sorted(found, key=lambda t: t[:2], reverse=True)]
 
 
 def _window(run):
@@ -182,6 +179,19 @@ def _line(agents, aid):
     return line
 
 
+def _rival(other, theirs, first, opening, by_id):
+    """This opening is as likely an agent's of that other run (its agents: `theirs`), or, by its task, may be its root's."""
+    began, end = _window(other)
+    if began is not None and first < began or end is not None and first > end:
+        return False
+    named = _named(theirs, opening)
+    if by_id or named:
+        return bool(named)
+    if not theirs:
+        return began is None or time.time() - began < STARTING
+    return any(a.get("task", "").strip() in ("", opening[2].strip()) for a in theirs.values() if "parent" not in a)
+
+
 def match(run, conversation):
     """A sub-agent's first message names itself and its parent; the root's is its task and names nobody.  No guess: else None."""
     if not getattr(run, "folder", None) or _dict(conversation).get("caller") not in CALLERS:
@@ -200,10 +210,10 @@ def match(run, conversation):
     if len(named) > 1 and json.dumps(task, ensure_ascii=False)[1:-1] not in json.dumps(opening[1], ensure_ascii=False):
         return None
     known = agents.keys() | _words(task)
-    for other in run.listed:
+    for other in runs(os.path.dirname(run.folder)):         # as they are now: one may have started since `run` was listed
         if other.folder != run.folder:
             theirs = {a["id"]: a for a in tree(other)["agents"]}
-            if _holds(other, first) and _named(theirs, opening):       # as likely an agent of that run
+            if _rival(other, theirs, first, opening, bool(_words(opening[0]) & agents.keys())):
                 return None
             known |= theirs.keys()
     return None if _words(opening[1]) - known else deepest[0]

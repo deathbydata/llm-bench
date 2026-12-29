@@ -1,5 +1,7 @@
 """Self-test of the plugin loader and adapters on synthetic run folders: python -m agent_monitor.tests.selftest_plugins"""
+import datetime
 import json
+import shutil
 import os
 import sys
 import tempfile
@@ -240,6 +242,24 @@ def test_match(ok, tmp):
     tree("then", {F: None, E: F}, {F: task}, start="2026-01-02T02:00:00+00:00")
     ok(conv(both, None) is None and conv(said(task), None) is None, "two runs on at once: no match")
     ok(conv(sub(B, A), None) == B and conv(sub(E, F), None) == E, "two runs on at once, the ids of one")
+
+    # the root of a run that is only starting has the task of another one that is on
+    tree("then", {F: None}, {F: "another task"}, start="2026-01-02T02:00:00+00:00")
+    ok(conv(said(task), None) == A, "another run on at once, with another task")
+    tree("then", {F: None}, {}, start="2026-01-02T02:00:00+00:00")
+    ok(conv(said(task), None) is None, "another run on at once, its root's task not known")
+    tree("then", {F: None}, {F: task}, start=None)
+    ok(conv(said(task), None) is None, "the same task in a run that does not say when it started")
+    tree("then", {}, {}, start="2026-01-02T02:00:00+00:00")
+    ok(conv(said(task), None) == A, "an old run that never had an agent is no rival")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    tree("then", {}, {}, start=(now - datetime.timedelta(seconds=5)).isoformat())
+    ok(conv(said(task), None, now.isoformat()) is None and conv(sub(B, A), None, now.isoformat()) == B, "a run that has no agents yet may own the task, not the ids")
+    shutil.rmtree(os.path.join(root, "then"))
+    listed = plugins.call("strix", "runs", root)
+    tree("then", {F: None}, {F: task}, start=(now - datetime.timedelta(seconds=5)).isoformat())
+    ok(plugins.call("strix", "match", listed[0], {"caller": "strix", "first_time": now.isoformat(), "first_record": {"messages": said(task)}}) is None,
+       "a run that started since the listing counts")
 
 
 def test_surface(ok, tmp):
