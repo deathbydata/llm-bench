@@ -96,13 +96,26 @@ def test_strix(ok, tmp):
     data = {"run_name": "r1", "status": "running", "targets_info": [{"original": "http://localhost:3000", "details": {"target_url": "http://container.example:3000", "folder": "x"}},
                                                                   {"original": "http://second.example"}]}
     write(os.path.join(d, "run.json"), data)
-    adapter = plugins._registry()["strix"]["module"]
-    run = adapter.runs(root)[0]
-    ok(adapter.addresses(run) == ("http://localhost:3000", "http://container.example:3000") and "addresses" not in run and adapter.addresses({}) == (),
+    addresses, touch_args = plugins.hook("strix", "addresses"), plugins.hook("strix", "touch_args")
+    run = plugins.call("strix", "runs", root)[0]
+    ok(addresses(run) == ("http://localhost:3000", "http://container.example:3000") and "addresses" not in run and addresses({}) == (),
        "Strix: the target as given and as rewritten, kept off the run that is sent")
-    args = {"target": SHOP + "/?x=1", "endpoint": "/rest/user/login", "title": "t"}
-    ok(named(args, reshape=adapter.touch_args) == ["/rest/user/login"] == named(json.dumps(args), reshape=adapter.touch_args), "Strix: a report's target and endpoint are one address")
-    ok([adapter.touch_args("x", v) for v in (None, 5, "{", {"target": 5}, {"endpoint": "/x"})] == [None, 5, "{", {"target": 5}, {"endpoint": "/x"}], "Strix: other arguments stay")
+    args = {"content": SHOP + "/x", "target": SHOP, "endpoint": "/x"}
+    for tool in ("exec_command", "terminal_execute", "write_stdin", "browser_action", "python_action", "send_request", "repeat_request", "bash"):
+        ok(named(args, tool=tool, reshape=touch_args) == ["/", "/x"], f"Strix: {tool} acts on the target")
+    for tool in ("create_note", "update_note", "create_todo", "create_agent", "send_message_to_agent", "agent_finish", "finish_scan", "think", "create_vulnerability_report",
+                 "list_requests", "view_request", "web_search", "", "unknown_tool", "exec_command_note", "note_exec_command", "send_request\n", None):
+        ok(named(args, tool=tool, reshape=touch_args) == [], f"Strix: {tool!r} only names it, or is not known")
+
+
+def test_hook(ok, tmp):
+    folder = os.path.join(tmp, "hooks")
+    write(os.path.join(folder, "odd", "plugin.json"), {"contract": 1, "name": "odd", "title": "Odd", "callers": ["odd"], "runs_setting": "odd_dir", "capabilities": ["notes"], "views": ["feed"]})
+    with open(os.path.join(folder, "odd", "adapter.py"), "w", encoding="utf-8") as f:
+        f.write("def runs(root): return []\ndef match(run, c): return None\ndef notes(run): return []\ndef touch_args(name, args): raise ValueError(args)\naddresses = 5\n")
+    fails = plugins.hook("odd", "touch_args", folder)
+    ok(fails("exec_command", "secret") is None and plugins.plugins(folder)[0]["errors"] == {"touch_args": "ValueError at adapter.py:4"}, "a hook that fails gives None, noted without its text")
+    ok(plugins.hook("odd", "addresses", folder) is None is plugins.hook("odd", "none", folder) and plugins.hook("nobody", "addresses", folder) is None, "no such hook, no such plugin")
 
 
 def test_touched(ok, tmp):
@@ -200,6 +213,12 @@ def test_live(ok, tmp):
         ok([p["state"] for p in s["points"] if UNION in p["label"]] == ["vulnerable"] and [x["agent"] for x in s["links"] if x["recorded"]] == [B], "its verdict wins")
         ok({e["id"]: e for e in site.get("/api/map?plugin=strix&run=r1")["endpoints"]}[hit[0]["id"]]["state"] == "vulnerable", "also on the map")
 
+        note = rec("n1", "c1", new=[f"You are {B}, above you {A}. Your task: look"], lab__caller="strix", gen_ai__output__messages=reply(("create_note", {"content": f"{T}/noted"})))
+        append(log, note)
+        until(lambda: "n1" in site.app.store.calls)
+        time.sleep(0.5)
+        ok("/noted" not in str(surface()), "a URL in a note is no touch")
+
         append(log, call("a5", "c1", B, "curl http://alias.example/vulnerabilities/csrf/"))
         until(lambda: "a5" in site.app.store.calls)
         time.sleep(0.5)
@@ -271,7 +290,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_extract, test_site, test_strix, test_touched, test_merge, test_live, test_params):
+        for test in (test_extract, test_site, test_strix, test_hook, test_touched, test_merge, test_live, test_params):
             try:
                 test(ok, tmp)
             except Exception as e:

@@ -61,7 +61,8 @@ Two more functions are optional and belong to no capability; the base uses them 
 | Function | Returns |
 |---|---|
 | `addresses(run)` | Every spelling of the address of the run's target, when the framework rewrites it (Strix does for a loopback target). Without it: `target` alone |
-| `touch_args(name, arguments)` | The arguments of a tool call, changed where a shape is the framework's own (Strix's report tool names target and endpoint apart), else as they came |
+| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts |
+A hook that fails gives None: no touch, and its error is in `/api/plugins`. The server reaches both through `plugins.hook(name, function)`.
 
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
 `first_record` is `{system, messages}` of the conversation's first call. The monitor keeps the first 64 KB
@@ -133,8 +134,13 @@ With the `surface` capability the base adds to it what the agents' own tool call
 path, the time of the call and the tool's name.
 - **Which calls.** Finished calls of a conversation matched to an agent of the run. A running call has no arguments yet, so
   nothing is drawn for it. A reply that ended in an error gives nothing: its tool calls were not made. What an agent says outside
-  a tool call is not read. A touch says that a tool call named the path, not that a request was sent: a URL in a note or in a
-  sub-agent's task counts too.
+  a tool call is not read.
+- **Which tools.** A touch means that the agent acted on the target, not that it named a URL. For Strix `touch_args` lets through
+  only whole tool names on an allow-list, `ACTS` in `plugins/strix/adapter.py`: terminal, shell and command execution
+  (`exec_command`, `terminal_execute`, `write_stdin`), Python execution (`python_action`), browser actions (`browser_action`,
+  `browser_navigate`) and requests (`send_request`, `repeat_request`). Notes, to-dos, creating and messaging agents, reports,
+  finishing, thinking, reading the proxy's history and any tool not known make none. What a command does with a URL is not
+  known: one it only prints or sends as a header counts.
 - **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
   of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
 - **Which paths.** Those of such URLs in any argument, of `host:port/path` without a scheme, of what follows a variable that was given

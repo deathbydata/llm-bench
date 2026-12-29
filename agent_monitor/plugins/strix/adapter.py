@@ -18,6 +18,9 @@ AGENT_STATUS = {"running": "running", "completed": "done", "stopped": "stopped",
 TODO_STATE = {"pending": "todo", "in_progress": "active", "done": "done"}
 OUTCOMES = {"reported": "vulnerable", "no_issue_found": "clean", "ruled_out": "clean", "needs_follow_up": "untested"}
 WORST_FIRST = ("vulnerable", "follow_up", "clean", "untested")      # a surface tried several times shows the first of these
+# the tools that execute or browse, by their whole name: any other makes no touch (docs/contracts/agent-monitor-plugin.md, "Touches")
+ACTS = re.compile(r"(?:terminal|shell|bash|python|browser)(?:_(?:execute|exec|run|action|command))?|(?:execute|exec|run)_(?:terminal|shell|bash|python|code|command)"
+                  r"|write_stdin|browser_(?:navigate|goto|open|click|type|fill|press|evaluate|new_tab)|(?:send|repeat|http|proxy)_request")
 FLAGS = (("budget_stopped", "Budget used up", "stop"), ("reserve_stopped", "Reserve reached", "stop"),
          ("budget_paused", "Paused on budget", "warn"), ("operator_paused", "Paused by operator", "warn"))
 
@@ -112,16 +115,8 @@ def addresses(run):
 
 
 def touch_args(name, args):
-    """Strix's report tool names the target and the endpoint in two arguments: one address."""
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except (ValueError, RecursionError):
-            return args
-    target, endpoint = (_dict(args).get(k) for k in ("target", "endpoint"))
-    if isinstance(target, str) and "://" in target and isinstance(endpoint, str) and endpoint.startswith("/"):
-        return {**args, "target": re.split(r"[?#]", target, maxsplit=1)[0].rstrip("/") + endpoint}
-    return args
+    """The arguments of a tool that acts on the target; None for one that only names it (a note, a report) or is not known."""
+    return args if isinstance(name, str) and ACTS.fullmatch(name) else None
 
 
 def runs(root):

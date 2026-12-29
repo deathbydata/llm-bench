@@ -68,7 +68,8 @@ seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps 
   an event of type `run` whose `run` is `<plugin>/<run id>/<capability>`, or `.../runs` when the run itself came, went or changed.
   While a JSON file is half-written, over 20 MB or nested too deep to read, what it would empty keeps its last value. Each plugin is polled on its own thread, so one that hangs
   stops neither the stream nor another plugin.
-- The `surface` of a run and its map also hold touches: the paths on the target that the agents' own tool calls name, drawn as soon as a
+- The `surface` of a run and its map also hold touches: the paths on the target that the agents' own tool calls act on (commands,
+  browser, requests; not notes, messages or reports), drawn as soon as a
   call finishes, `untested` and marked `inferred`. A touch keeps the path alone, no query, body, password or value, and nothing in a
   tool call is run, fetched or logged. The rules and bounds are in
   [contracts/agent-monitor-plugin.md](contracts/agent-monitor-plugin.md), "Touches". When the target has a second name, put both in `hosts`
