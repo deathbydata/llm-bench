@@ -19,6 +19,7 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 
 - Each running item with a scan-type module holds one block, 0 to 15. Block N is ports 18080 and 18180-18189 plus 1000*N; block 0 is the usual ports.
 - An item takes the lowest block that no running item holds and on whose ports nothing listens. If none is free it is held with "no block of scan ports is free". A local-model item, and every item with `max_parallel` 1, always takes block 0.
+- A fork of a scan-type request runs on its parent's block (`run_start.scan_block.block`, else 0), queued or launched by hand: the messages it replays name those ports. While a running item holds that block it is passed over.
 - The block is stored on the item as `scan_block` (null = no scan-type module) and kept when the item is adopted after a restart. A running item stored without one, from before blocks existed, counts as block 0.
 - The run gets `--scan-block N` only for N > 0. The option is refused in an item's own arguments and in a manual launch.
 - Before the start, ports 8090 and 18080 + 1000*N are checked again.
@@ -26,7 +27,7 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 ## Lane health
 
 - Every 15 s the runner asks each distinct lane of the `"server": "llama"` entries `GET <endpoint without /v1>/health`, without a key, redirect or proxy, 2 s at most, on a thread of its own. A lane is up on HTTP 200, so not while its server loads a model. Nothing holds a fixed number of lanes.
-- An item with a lane that is down is held with "lane <host:port> is not answering", also when the scan cap would hold it. Like any unmet precondition it is skipped after `precheck_wait_s`.
+- An item with a lane that is down is held with "lane <host:port> is not answering", also when the scan cap would hold it. Like any unmet precondition it is skipped after `precheck_wait_s`, counted afresh once the lane has answered.
 - With `max_parallel` 1 the answers are listed but hold nothing.
 
 ## Lane-idle check

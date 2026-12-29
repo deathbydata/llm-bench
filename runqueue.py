@@ -7,7 +7,7 @@ Public interface
 RunQueue(path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None, poll=None,
          outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None, kill_pid=None, tick_s=1.0,
          mono=time.monotonic, models=None, scan=None, lane_busy=None, threads=True, lane_up=None, port_busy=None,
-         free_ram=None)
+         free_ram=None, fixed_block=None)
 
 Which items run together
 ------------------------
@@ -42,6 +42,8 @@ Which items run together
   lane_up(entry)     -> True when the entry's llama-server answers (GET /health, no key).  Asked for every lane of the "server":
                      "llama" entries every 15 s, on a thread per lane.  With max_parallel other than 1 an item whose lane does
                      not answer is held, as by an unmet precondition.
+  fixed_block(args)  -> the only block of scan ports the item may run on (a fork replays messages that name its parent's
+                     ports), or None = any.  While a running item holds that block the item is passed over.
   port_busy(port)    -> bool, for choosing a free block of scan ports; free_ram() -> GB, for scan_min_free_ram_gb.
   threads            the checks before a start run on their own thread, so a slow one never delays watching other runs.
   preconditions(item)-> list of reasons not to start (empty = go).  The item copy carries the effective
@@ -540,7 +542,7 @@ class RunQueue:
     def __init__(self, path, spawn, *, validate=None, busy=None, slot_lock=None, preconditions=None, kill=None,
                  poll=None, outcome=None, clock=time.time, sleep=time.sleep, pid_alive=None, proc_created=None,
                  kill_pid=None, tick_s=1.0, mono=time.monotonic, models=None, scan=None, lane_busy=None, threads=True,
-                 lane_up=None, port_busy=None, free_ram=None):
+                 lane_up=None, port_busy=None, free_ram=None, fixed_block=None):
         self.path = os.path.abspath(path)
         self._mono = mono
         self._models = models or (lambda: _load_models())
@@ -549,6 +551,7 @@ class RunQueue:
         self._lane_up = lane_up or globals()["lane_up"]
         self._port_busy = port_busy or port_listening
         self._free_ram = free_ram or free_ram_gb
+        self._fixed_block = fixed_block or (lambda args: None)
         self._health, self._health_next = {}, 0.0     # lane -> {up, checked_t, job, t}; mono time of the next look at every lane
         self._threads = threads
         self._spawn = spawn
@@ -1187,6 +1190,8 @@ class RunQueue:
             down = scan and self._lanes_down(_llama_lanes(it["args"], models))     # named also when the cap would hold the item
             if scan and not down and (low_ram or beside + turns >= scan_most):
                 continue
+            if scan and self._fixed(it["args"]) in self._blocks():
+                continue
             key = frozenset((EXCLUSIVE,)) if res is None else res
             if key & held or res is None and checking:
                 continue
@@ -1219,6 +1224,12 @@ class RunQueue:
         if not scan:
             return frozenset()
         return NOT_LANES if scan is True or "juiceshop" in scan else frozenset((SCAN_ITEM,))
+
+    def _fixed(self, args):
+        try:
+            return self._fixed_block(list(args))
+        except Exception:                             # arguments no longer valid: _try skips the item with the reason
+            return None
 
     def _lanes_down(self, lanes):
         """Those of `lanes` whose last health check got no answer."""
@@ -1303,8 +1314,8 @@ class RunQueue:
             probe = dict(it, min_free_ram_gb=_ram_need(it, s["min_free_ram_gb"], models))
             blocks = []                               # the port blocks it may take, the lowest free one first
             if self._scan_res(it["args"]):            # alone or one at a time: always the usual ports
-                taken = self._blocks()
-                blocks = [0] if res is None or s["max_parallel"] == 1 else [b for b in range(SCAN_BLOCKS) if b not in taken]
+                taken, fixed = self._blocks(), self._fixed(it["args"])
+                blocks = [fixed or 0] if fixed is not None or res is None or s["max_parallel"] == 1 else [b for b in range(SCAN_BLOCKS) if b not in taken]
             c["job"] = _Job(lambda: self._check(c["lanes"], probe if c["phase"] == 2 else None, blocks), self._threads)
         if not c["job"].done.is_set():
             return "checking"
@@ -2865,6 +2876,23 @@ def selftest():
             chk(set(up) == {False} and g.q.state()["waiting_on"]["id"] == a, f"health: a check that hangs counts as no answer {up}")
             gate.set()
 
+        def t_fixed_block():
+            e = rig("fixed")                             # a fork of a scan request: the messages it replays name its parent's ports
+            e.q._fixed_block = lambda args: int(args[-1]) if args[-1].isdigit() else None
+            a, b, c = rem(e, "s1", "scan"), rem(e, "s2", "scan", "0"), rem(e, "s3", "scan", "5")
+            for dt in (0, 10, 1):
+                e.adv(dt)
+            chk(blocks(e) == {a: 0, c: 5} and e.st(b)["state"] == "waiting" and not e.q.state()["waits"], f"scan: an item that needs a block waits for it, passed over; another gets its own {blocks(e)}")
+            e.spawned[0].rc = 0
+            for dt in (1, 1, 10):
+                e.adv(dt)
+            chk(blocks(e) == {b: 0, c: 5}, f"scan: it starts once the block is free {blocks(e)}")
+            e.q._fixed_block = lambda args: int("no recording")
+            d = rem(e, "s1", "scan")
+            for dt in (1, 10):
+                e.adv(dt)
+            chk(blocks(e).get(d) == 1, "scan: a block that cannot be told does not stop the queue")
+
         def t_scan_ram():
             e = rig("ram")
             e.ram[0] = 2.0
@@ -2953,7 +2981,7 @@ def selftest():
                 g.update(orig)
             chk(ports == [8090, 18080, 8090, 18080, 8090, 20080], f"scan: the real preconditions look at the item's own block {ports}")
 
-        for fn in (t_scan_lanes, t_lane_health, t_scan_ram, t_juice, t_adopt_block, t_one_unchanged,
+        for fn in (t_scan_lanes, t_lane_health, t_fixed_block, t_scan_ram, t_juice, t_adopt_block, t_one_unchanged,
                    t_lanes_of, t_parallel, t_rule_a, t_rule_b, t_blocked_head, t_held_only_its_lane, t_lane_idle, t_two_runs, t_adopt_two, t_slow_check):
             try:
                 fn()

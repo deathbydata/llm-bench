@@ -2221,7 +2221,8 @@ class Control:
                                            outcome=lambda it, h: self._queue_outcome(it, h), poll=lambda h: self._queue_poll(h),
                                            pid_alive=lambda pid, created: self._queue_alive(pid, created), models=self.entries,
                                            scan=lambda args: PORT_MODULES & set(self.validate(args).modules),
-                                           port_busy=lambda p: self.port_busy(p), free_ram=lambda: self._free_ram())
+                                           port_busy=lambda p: self.port_busy(p), free_ram=lambda: self._free_ram(),
+                                           fixed_block=lambda args: self._fork_block(self.validate(args)))
             self.queue.start()
 
     # -- run queue
@@ -3250,6 +3251,19 @@ class Control:
             raise ValueError(f"request {rid} of recording {fid!r} belongs to module {mod!r}, which cannot be forked")
         return mod
 
+    def _fork_block(self, ns):
+        """The block of scan ports a fork of a scan-type request must run on: its parent's, whose ports the replayed messages
+        name (0 when the recording has none).  None for any other run."""
+        if ns.fork_from is None or not PORT_MODULES & set(ns.modules):
+            return None
+        try:
+            with open(os.path.join(self.results, "live", ns.fork_from + ".jsonl"), encoding="utf-8", errors="replace") as f:
+                e = next((e for e in (json.loads(f.readline()) for _ in range(50)) if e.get("ev") == "run_start"), {})
+            n = (e.get("scan_block") or {}).get("block")
+        except (OSError, ValueError, AttributeError):
+            n = None
+        return n if type(n) is int and 0 <= n <= 15 else 0
+
     @staticmethod
     def _fork_module_read(fid, rid, path):
         """The module field of request rid in the recording at path (any value, None when absent); ValueError when unreadable
@@ -3379,10 +3393,11 @@ class Control:
                 return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
                 return 409, {"error": "a call is already running; stop it first", "active": self.active_cid()}
-            err = self._port_error(ns)
+            block = self._fork_block(ns) or 0
+            err = self._port_error(ns, block)
             if err:
                 return 409, {"error": err}
-            final = self._final_args(args, ns, "on")
+            final = self._final_args(args, ns, "on") + (["--scan-block", str(block)] if block else [])
             return 200, {"id": self._spawn(self.build_cmd(final), text, "bench"), "argv": final}
 
     def _port_error(self, ns, block=0):
@@ -6337,6 +6352,20 @@ def selftest_fork(ok):
         ok(perr and str(SCAN_PORT) in perr and perr_hard is None, f"validate: the scan port rule applies to a hosted scan fork only ({perr} / {perr_hard})")
         ok(c == 409 and str(SCAN_PORT) in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
            f"fork: a hosted scan fork with port {SCAN_PORT} busy -> 409, no prompt file left ({c} {r})")
+        # the replayed messages name the parent's ports: its fork runs on the same block, queued or launched by hand
+        with open(os.path.join(live, "rscan.jsonl"), encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f if x.strip()]
+        lines[0]["scan_block"] = {"block": 2}
+        with open(os.path.join(live, "rscan2.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(x) + "\n" for x in lines)
+        real_spawn, ctl._spawn = ctl._spawn, lambda *x: "no-child"
+        try:
+            finals = [ctl.launch(fa(x, "--allow-remote"))[1].get("argv") or [] for x in ("rscan", "rscan2")]
+        finally:
+            ctl._spawn = real_spawn
+        fb = [ctl.queue._fixed_block(fa(x, "--allow-remote")) for x in ("rscan", "rscan2", "rem")]
+        ok(fb == [0, 2, None] and "--scan-block" not in finals[0] and finals[1][-2:] == ["--scan-block", "2"],
+           f"fork: a scan fork takes its parent's block of ports ({fb} {finals})")
         ctl._real_pre = lambda it: ["real checks"]
         try:
             pre = (ctl._queue_pre({"id": "s", "args": fa("rscan", "--allow-remote")}), ctl._queue_pre({"id": "h", "args": fa("rem", "--allow-remote")}))
