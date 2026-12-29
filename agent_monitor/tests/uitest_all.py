@@ -270,7 +270,7 @@ def make_evil(runs, maps, s):
         "assets": [{"id": "db", "layer": "core", "label": e("asset"), "kind": e("asset-kind")}],
         "endpoints": [{"id": "page", "path": "/evil-page/", "methods": ["GET"], "region": "r", "label": e("endpoint"), "aliases": []}],
         "vulns": [{"id": "v", "endpoint": "page", "class": "x", "severity": "high", "title": e("vuln-title"), "reaches": ["core", "db"], "match": {"rule_any": ["never"], "text_any": ["finding-title"]}}]})
-    s.call("e1", e("conv-id"), (5, 0), "You are e0000001. " + e("message"), (e("tool-name"), {e("arg-name"): e("arg-value")}), reasoning=e("reasoning"), system=e("system"), lane=e("lane"), model=e("model"))
+    s.call("e1", e("conv-id"), (5, 0), "You are e0000001. " + e("message") + " " + e("agent-task"), (e("tool-name"), {e("arg-name"): e("arg-value")}), reasoning=e("reasoning"), system=e("system"), lane=e("lane"), model=e("model"))
     s.call("e2", e("conv-id"), (6, 0), result("e1", e("tool-result")), status="error", error=(e("error-type"), e("error-message")), lane=e("lane"), model=e("model"))
     s.call("e3", "evil-caller", (7, 0), e("other-message"), caller=e("caller"))
 
