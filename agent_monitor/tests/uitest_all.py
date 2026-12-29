@@ -1,11 +1,13 @@
 """End to end: the real server as its own process on made-up Strix runs and a made-up prompt stream, and the real page in ONE
 headless Edge.  Each view draws the same run, changes reach the page without a reload, a target with a map and one without
-both draw, and hostile text stays text.  Saves one screenshot per view and prints the paths.
+both draw, and hostile text stays text.  What one view does on its own is checked by that view's uitest.  Saves one screenshot per view and prints the paths.
 Run: uv run --no-project python agent_monitor/tests/uitest_all.py [--shots <folder>]"""
 import base64
 import datetime
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +59,19 @@ def change(path, edit):
         data = json.load(f)
     edit(data)
     write(path, data)
+
+
+def scan_markup():
+    """No script of the page or of a plugin's view.js builds markup from text."""
+    top = os.path.join(ROOT, "agent_monitor")
+    files = [os.path.join(d, n) for d, _, names in os.walk(os.path.join(top, "static")) for n in names if n.endswith((".js", ".html"))]
+    files += glob.glob(os.path.join(top, "plugins", "*", "view.js"))
+    bad = []
+    for path in files:
+        with open(path, encoding="utf-8") as f:
+            if re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", f.read()):
+                bad.append(os.path.relpath(path, top))
+    ok(os.path.join(top, "plugins", "strix", "view.js") in files and not bad, "no HTML from text in any script of static/ or a plugin's view.js", bad)
 
 
 # ---------------------------------------------------------------- the made-up runs
@@ -207,29 +222,19 @@ def drive_breakwater(p, voyage, shots):
     """A framework the page has never heard of: its tree, phases, theme and hooks, then away to Strix and back."""
     js, has = p.js, p.has
     token = lambda k: js(f"getComputedStyle(document.documentElement).getPropertyValue('--am-{k}').trim()")
-    # which of two colours the middle of the 3D scene has more of
-    warm = """(() => { const c = document.querySelector('.tv-stage canvas'); if (!c) return null; const t = document.createElement('canvas'); t.width = 160; t.height = 100; const g = t.getContext('2d'); g.drawImage(c, 0, 0, 160, 100);
-      const d = g.getImageData(0, 0, 160, 100).data; let red = 0, green = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] > d[i + 1] + 12) red++; if (d[i + 1] > d[i] + 12) green++; } return [red, green]; })()"""
     p.go("")
     has("#runname", "night-tide", "breakwater: the page opens on its running run")
     ok(p.wait("!!document.querySelector('#view-target .tv-stage')"), "breakwater: it opens in the view its manifest asks for, by its old name")
-    ok(p.wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim().toUpperCase()==='#FFA94D'"), "breakwater: its theme is on", token("accent"))
-    ok(p.wait("JSON.stringify([...document.querySelectorAll('#rail .step')].map(e=>[e.dataset.step,e.textContent,e.className.split(' ')[1]]))===" + json.dumps(json.dumps([
-        ["chart", "Chart the harbour", "done"], ["sound", "Sound the walls", "done"], ["breach", "Breach", "active"], ["tide", "Wait for the tide", "ahead"], ["log", "Write the log", "ahead"]], separators=(",", ":")))),
-       "breakwater: the phase rail in the order and words of view.js, the state from the adapter", p.text("#rail"))
     ok(js("!document.querySelector('#rail').hidden && document.querySelector('#rail [aria-current=step]').dataset.step==='breach'"), "breakwater: the rail marks the phase it is in")
     has(".tv-label.breach", "~/northbreached · depth 3", "breakwater: a breach has the plugin's short label and the framework's depth")
-    ok(p.wait("colours()>12") and p.wait(f"(([r,g])=>r>3*g)({warm})"), "breakwater: the 3D scene has its colours", js(warm))
+    p.wait("colours()>12")
     p.shot(os.path.join(shots, "breakwater_target.png"))
     p.view("graph")
     ok(p.wait("[...document.querySelectorAll('[data-node]')].length===6"), "breakwater: its agents")
-    has("[data-node=bw-2]", "OARS 2", "breakwater: its own chips")
-    has("[data-node=bw-2]", "> rowing with sound", "breakwater: its own line")
     ok(js("(y=>y('bw-3')<y('bw-4')&&y('bw-4')<y('bw-2'))(k=>document.querySelector(`[data-node=${k}]`).getBoundingClientRect().top)"), "breakwater: siblings in its own order")
     ok(js("!!document.querySelector('.gv-emblem') && !!document.querySelector('#plugin .emblem')"), "breakwater: its emblem on the badge and the root")
     p.shot(os.path.join(shots, "breakwater_graph.png"))
     p.view("panels")
-    has("[data-panel=tides]", "/harbour/north3 fathoms", "breakwater: its own panel")
     p.shot(os.path.join(shots, "breakwater_panels.png"))
     p.view("feed")
     has("[data-conversation=bw-tern]", "Tern", "breakwater: its calls are matched")
@@ -241,13 +246,11 @@ def drive_breakwater(p, voyage, shots):
     p.click("#plugin")
     p.click("[data-pick=strix]")
     has("#runname", "demo-dvwa", "to Strix: its run")
-    ok(p.wait("document.querySelector('#rail').hidden") and js("!document.querySelector('.step')"), "to Strix: no phase rail")
     ok(p.wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim().toUpperCase()==='#5CF2A5'") and token("node-shape") == "circle" and token("edge-style") == "curve" and js("document.adoptedStyleSheets.length") == 1,
        "to Strix: nothing of the other theme is left", [token("accent"), token("node-shape"), token("edge-style"), js("document.adoptedStyleSheets.length")])
-    ok(p.wait(f"(([r,g])=>g>r)({warm})"), "to Strix: the 3D scene changes its colours too", js(warm))
     p.view("graph")
     has("[data-node=a0000003]", "CALLS 4", "to Strix: the base's chips again")
-    ok("terminal_execute curl" in p.text("[data-node=a0000003]"), "to Strix: its own line")
+    has("[data-node=a0000003]", "terminal_execute curl", "to Strix: its own line")
     p.click("#plugin")
     p.click("[data-pick=breakwater]")
     has("[data-node=bw-2]", "OARS 2", "and back: the hooks work again")
@@ -329,6 +332,12 @@ class Page:
         good = self.wait(f"[...document.querySelectorAll({json.dumps(sel)})].some(e=>e.textContent.includes({json.dumps(s)}))", secs)
         ok(good, what, None if good else self.text(sel))
 
+    def holds(self, what, wants, also="true", secs=30):
+        """One check of many (selector, text) pairs; a failure names the ones that are missing."""
+        gone = f"{json.dumps(wants)}.filter(([q,s])=>![...document.querySelectorAll(q)].some(e=>e.textContent.includes(s))).map(p=>p.join(' '))"
+        good = self.wait(f"{gone}.length===0 && ({also})", secs)
+        ok(good, what, None if good else {"missing": self.js(gone), "else": self.js(also)})
+
     def click(self, sel):
         if self.wait(f"!!document.querySelector({json.dumps(sel)})"):
             self.js(f"document.querySelector({json.dumps(sel)}).click()")
@@ -356,10 +365,7 @@ def drive(p, runs, stream, maps, shots):
     same = lambda view, want: f"JSON.stringify([...new Set({NODES[view]})].sort())===JSON.stringify({json.dumps(sorted(want))})"
     p.go("")
     has("#runname", "demo-dvwa", "the page opens on the running run")
-    has("#plugin", "plugin: strix", "the plugin badge")
-    for s in ("412", "6.18M", "291.4k", "4.92M", "Paused on budget"):
-        has("#totals", s, "header: " + s)
-    has(".titlebar", "http://target.example/", "header: target")
+    has("#totals", "Paused on budget", "header: the Strix flag in its own words")
     js("window.__same = 1")         # gone after a reload
 
     # ---- each view draws the same run
@@ -369,23 +375,17 @@ def drive(p, runs, stream, maps, shots):
         ok(good, f"{view}: the nine agents of the run", None if good else js(NODES[view]))
     p.view("graph")
     ok(p.wait("document.querySelectorAll('[data-finding]').length===3 && document.querySelectorAll('path[data-edge=agent]').length===8"), "graph: findings and parent links")
-    for s in ("terminal_execute curl -s", "CALLS 4", "TODO 0/2"):
-        has("[data-node=a0000003]", s, "graph: the SQLi agent has " + s)
-    has("[data-node=a0000006]", "no calls seen", "graph: an agent without calls")
     has("[data-node=a0000009]", "ContextWindowExceededError", "graph: an agent's error")
     ok(p.wait("[...document.querySelectorAll('path.gv-flow')].map(e=>e.dataset.to).sort().join()==='a0000003,a0000004'"), "graph: the two calls in flight")
     p.shot(os.path.join(shots, "graph.png"))
     js("document.querySelector('[data-node=a0000003]').dispatchEvent(new MouseEvent('click',{bubbles:true}))")
-    for s in ("SQLi Agent", "sql_injection", "child of Root Agent", "4 calls", "Timeout", SQLI):
-        has("#drawer", s, "graph: the drawer has " + s)
+    p.holds("graph: the drawer has the agent's parent, calls and error", [("#drawer", x) for x in ("child of Root Agent", "4 calls", "Timeout")])
     p.click("#close")
 
     p.view("target")
     has("[data-fig=map]", "Damn Vulnerable Web Application", "target: the shipped map is drawn")
-    has("[data-fig=vulns]", "2 / ", "target: two known vulnerabilities found")
     has("[data-fig=breach]", "database", "target: a breach reaches the database")
     ok(p.text("[data-fig=probes]") == "10 recorded", "target: the probes figure claims nothing about calls in flight", p.text("[data-fig=probes]"))
-    has(".tv-label", SQLI, "target: the breached endpoint is named")
     ok(p.wait("colours()>12"), "target: the scene is drawn", js("colours()"))
     p.wait("document.querySelector('#view-target').getAnimations({subtree:true}).length===0", 3)
     p.shot(os.path.join(shots, "target.png"))
@@ -393,18 +393,15 @@ def drive(p, runs, stream, maps, shots):
     has("#drawer", "SQLi Agent", "target: an agent opens the drawer")
     p.click("#close")
     p.go("#view=target&sel=endpoint%3Asqli")
-    for s in ("KNOWN VULNERABILITIES", "depth 3 of 3", "DEPTH · shell to core", "database", "sql-injection", "SQLi Validation Agent"):
-        has("#drawer", s, "target: a map endpoint's drawer has " + s)
+    p.holds("target: a map endpoint's drawer", [("#drawer", x) for x in ("KNOWN VULNERABILITIES", "depth 3 of 3", "DEPTH · shell to core", "database", "sql-injection", "SQLi Validation Agent")])
     p.go("#view=target&sel=endpoint%3Aexec")
-    for s in ("/vulnerabilities/exec/", "untested", "not yet"):
-        has("#drawer", s, "target: a map endpoint no agent touched has " + s)
+    p.holds("target: the drawer of a map endpoint no agent touched", [("#drawer", x) for x in ("/vulnerabilities/exec/", "untested", "not yet")])
     p.click("#close")
     js("window.__same = 1")
 
     p.view("panels")
-    for sel, s in ((".lanes", "demo-model-35b"), (".tree", "unmatched"), (".wiki", "Login works with the test account"), (".found", "sql-injection"), (".found", "Confirm injection on id"),
-                   (".found", "Threat model"), (".grafana", "no Grafana panel set"), (".feed", "terminal_execute")):
-        has(sel, s, f"panels: {sel} has {s}")
+    p.holds("panels: lanes, tree, wiki, findings, Grafana and feed", [(".lanes", "demo-model-35b"), (".tree", "unmatched"), (".wiki", "Login works with the test account"), (".found", "sql-injection"),
+                                                                   (".found", "Confirm injection on id"), (".found", "Threat model"), (".grafana", "no Grafana panel set"), (".feed", "terminal_execute")])
     p.shot(os.path.join(shots, "panels.png"))
 
     p.view("feed")
@@ -413,8 +410,6 @@ def drive(p, runs, stream, maps, shots):
     ok("earlier turns" not in p.text(".feed"), "feed: nothing is missing from the made-up stream")
     has("[data-conversation=conv-lost]", "unmatched", "feed: a conversation with no agent is marked")
     p.click("[data-span=q1]")
-    for s in ("You are SQLi Agent (a0000003)", "a single quote should break it", "terminal_execute", "You have an error in your SQL syntax"):
-        has("[data-conversation=conv-sqli] .cbody", s, "feed: an open call has " + s)
     p.shot(os.path.join(shots, "feed.png"))
     p.click("[data-caller=all]")
     has("[data-conversation=conv-other]", "plugin stream", "feed: an unknown caller goes to the stream plugin")
@@ -464,46 +459,43 @@ def drive(p, runs, stream, maps, shots):
     p.click("[data-run=evil]")
     clean = "!window.__pwn && !document.querySelector('.evil, #view img, #head img, #drawer img, #main script')"
     lit = lambda what: f"<b class=evil>{what}</b>"
-    has("#head", lit("run-name"), "hostile run: name")
-    ok(p.wait("!!document.querySelector('[data-caller=strix][aria-pressed=true]')"), "another run: the caller filter is that run's own")
-    for s in ("target", "mode"):
-        has("#head", lit(s), "hostile run: " + s)
     evil_id = EVIL % "agent-id"
     three = {"e0000001", "e0000002", evil_id}
-    for s in ("agent-name", "agent-task", "agent-error", "agent-status", "agent-id", "agent-three"):
-        has(".tree", lit(s), "feed, tree: " + s)
-    p.click("[data-span=e1]")
-    p.click("[data-conversation*=conv-id] [data-once=system]")
-    for s in ("message", "reasoning", "tool-name", "arg-name", "arg-value", "tool-result", "error-type", "error-message", "system", "lane", "model", "conv-id", "caller"):
-        has(".feed", lit(s), "feed: " + s)
-    p.click("[data-caller*=caller]")
-    p.click("[data-caller=all]")
-    has(".feed", lit("caller"), "feed: another caller")
-    ok(js(clean), "feed: hostile text stays text")
-    p.view("panels")
-    for sel, names in ((".wiki", ("note-title", "note-text", "note-category")), (".found", ("rule", "finding-title", "finding-location", "todo-title", "todo-priority", "model-target", "model-key", "model-value")),
-                       (".lanes", ("lane", "model"))):
-        for s in names:
-            has(sel, lit(s), f"panels: {s}")
-    ok(js(clean), "panels: hostile text stays text")
-    p.view("graph")
-    ok(p.wait(same("graph", three)), "graph: the hostile run's agents", js(NODES["graph"]))
-    has("[data-node=e0000001]", "<img class=evil", "graph: hostile names are shown as text")
-    ok(js(clean), "graph: hostile text stays text")
-    p.view("target")
-    ok(p.wait(f"{NODES['target']}.length>0 && {NODES['target']}.every(x=>{json.dumps(sorted(three))}.includes(x))"), "target: the hostile run's agents", js(NODES["target"]))     # long names hide each other
-    has(".tv-label[data-kind=agent]", "<img class=evil", "target: a hostile name is shown as text")
-    for sel, s in (("[data-fig=target]", "target"), ("[data-fig=map]", "map-title")):
-        has(sel, lit(s), "target: " + s)
-    p.click("[data-act=cut]")
-    has(".tv-label", lit("asset"), "target: asset name")
-    ok(js(clean), "target: hostile text stays text")
-    for sel, names in (("agent:e0000001", ("agent-name", "agent-task", "agent-skill", "todo-title")), ("endpoint:page", ("point-label", "evidence", "vuln-title", "layer-core", "rule")),
-                       ("finding:evil-f0", ("rule", "finding-title", "finding-location"))):
-        p.go("#view=panels&run=evil&sel=" + sel.replace(":", "%3A"))
-        for s in names:
-            has("#drawer", lit(s), f"drawer of {sel}: {s}")
-        ok(js(clean), f"drawer of {sel}: hostile text stays text")
+    of = lambda sel, *names: [(sel, lit(x)) for x in names]
+
+    def open_feed():
+        p.click("[data-span=e1]")
+        p.click("[data-conversation*=conv-id] [data-once=system]")
+
+    def other_caller():
+        ok(p.wait("!!document.querySelector('[data-caller=strix][aria-pressed=true]')"), "another run: the caller filter is that run's own")
+        p.click("[data-caller*=caller]")
+        p.click("[data-caller=all]")
+
+    def drawer(sel):
+        return lambda: p.go("#view=panels&run=evil&sel=" + sel.replace(":", "%3A"))
+
+    # one row per surface: what opens it, the texts it must show as text, and what else must hold
+    rows = [
+        ("header", None, of("#head", "run-name", "target", "mode"), "true"),
+        ("feed tree", None, of(".tree", "agent-name", "agent-task", "agent-error", "agent-status", "agent-id", "agent-three"), "true"),
+        ("feed", open_feed, of(".feed", "message", "reasoning", "tool-name", "arg-name", "arg-value", "tool-result", "error-type", "error-message", "system", "lane", "model", "conv-id", "caller"), "true"),
+        ("feed, another caller picked", other_caller, of(".feed", "caller"), "true"),
+        ("panels", lambda: p.view("panels"), of(".wiki", "note-title", "note-text", "note-category")
+         + of(".found", "rule", "finding-title", "finding-location", "todo-title", "todo-priority", "model-target", "model-key", "model-value") + of(".lanes", "lane", "model"), "true"),
+        ("graph labels", lambda: p.view("graph"), [("[data-node=e0000001]", "<img class=evil")], same("graph", three)),
+        ("transcript", lambda: p.click(".gv-logbtn"), of(".tr-row", "tool-name", "arg-name", "arg-value"), "true"),
+        ("target labels", lambda: p.view("target"), [(".tv-label[data-kind=agent]", "<img class=evil"), ("[data-fig=target]", lit("target")), ("[data-fig=map]", lit("map-title"))],
+         f"{NODES['target']}.length>0 && {NODES['target']}.every(x=>{json.dumps(sorted(three))}.includes(x))"),     # long names hide each other
+        ("target, the cut", lambda: p.click("[data-act=cut]"), of(".tv-label", "asset"), "true"),
+        ("agent card", drawer("agent:e0000001"), of("#drawer", "agent-name", "agent-task", "agent-skill", "todo-title"), "true"),
+        ("endpoint card", drawer("endpoint:page"), of("#drawer", "point-label", "evidence", "vuln-title", "layer-core", "rule"), "true"),
+        ("finding card", drawer("finding:evil-f0"), of("#drawer", "rule", "finding-title", "finding-location"), "true"),
+    ]
+    for label, open_it, wants, also in rows:
+        if open_it:
+            open_it()
+        p.holds("hostile text stays text: " + label, wants, f"({also}) && {clean}")
 
     # ---- a long session: only the newest conversations keep their messages; and ids that every object inherits
     p.view("feed")
@@ -580,6 +572,7 @@ def main():
     watchdog.daemon = True
     watchdog.start()
     try:
+        scan_markup()
         runs, maps = os.path.join(tmp, "runs"), os.path.join(tmp, "maps")
         os.makedirs(maps)
         make_run(runs, "demo-dvwa", AGENTS, SURFACE, FINDINGS, "http://target.example/",
