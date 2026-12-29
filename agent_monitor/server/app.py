@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # agent_m
 STATIC = os.path.join(HERE, "static")
 SHIPPED_MAPS = os.path.dirname(os.path.abspath(targets.__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
-DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 8, "max_conversations": 400, "max_calls": 300, "max_mb": 256,
+DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 32, "max_conversations": 400, "max_calls": 300, "max_mb": 256,
             "strix_runs_dir": "", "target_maps_dir": "", "grafana_panel_urls": []}
 FORBIDDEN_PORTS = {3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",

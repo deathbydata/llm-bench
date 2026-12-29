@@ -28,7 +28,7 @@ other `Host` is refused. The monitor binds to loopback only.
 |---|---|---|
 | `port` | 8791 | Port on 127.0.0.1. Refused: 3000, 3001, 4000, 8080-8083, 8090, 8765, 18080, 18181-18183 |
 | `prompt_stream_dir` | none | Absolute path of the folder with the `YYYY-MM-DD.jsonl` files |
-| `tail_mb` | 8 | How much of the newest file the first load reads |
+| `tail_mb` | 32 | How much the first load reads of the day files, newest first: what the newest does not use goes to the one before it |
 | `max_conversations` | 400 | Conversations kept; the one unchanged for longest is dropped |
 | `max_calls` | 300 | Calls kept per conversation; the oldest is dropped, its messages stay in the rebuilt list |
 | `max_mb` | 256 | About how much memory all conversations take together, before the oldest are dropped |
