@@ -14,7 +14,7 @@ MAX_DEPTH = 20
 MAX_FOUND = 2000            # paths worked out of one text, repeats included
 MAX_LOOPS, MAX_LIST = 50, 8000
 MAX_PATHS = 2000            # distinct paths kept of one run
-MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 2000
+MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 600
 MAX_VARS = 5                # variables looked at in one path
 
 PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
