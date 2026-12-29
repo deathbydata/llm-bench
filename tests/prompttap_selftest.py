@@ -611,6 +611,24 @@ def t_styles():
         check(f"{style}: well-formed text, image and URL image keep their parts", parts == [{"type": "text", "content": "hi"}, {"type": "blob", "modality": "image", "mime_type": "image/png", "lab.omitted_chars": size},
                                                                                            {"type": "uri", "modality": "image", "uri": "http://pic.example/a.png"}], parts)
 
+    def chat(content):
+        return prompttap.Calls("tap", "", 0).begin(0, "POST", "/v1/chat/completions", 1, {"messages": [{"role": "user", "content": content}]}, prompttap.Scrub())[0]
+
+    def image(url):
+        return {"type": "image_url", "image_url": url}
+    note = {"type": "blob", "modality": "image", "mime_type": "", "lab.omitted_chars": len(DATA)}
+    for name, url in (("text", DATA), ("an object", {"url": DATA})):
+        rec = chat([image(url)])
+        parts = rec["attributes"]["gen_ai.input.messages"][0]["parts"]
+        check(f"chat: bare base64 as {name} is noted by its length", DATA not in json.dumps(rec) and parts == [note], rec)
+    for name, content in (("a list in a content list", [[image(DATA)]]), ("one part without its list", image(DATA)),
+                          ("a list as a part's text", [{"type": "text", "text": [image(DATA)]}]), ("an object as a part's text", [{"type": "text", "text": {"data": DATA}}])):
+        text = json.dumps(chat(content))
+        check(f"chat: {name} leaves no data in the log", DATA not in text, text)
+    parts = chat([image({"url": "https://img.invalid/a.png"}), image("data:image/png;base64," + DATA)])["attributes"]["gen_ai.input.messages"][0]["parts"]
+    check("chat: an address and a data: image are recorded as before", parts == [{"type": "uri", "modality": "image", "uri": "https://img.invalid/a.png"},
+          {"type": "blob", "modality": "image", "mime_type": "image/png", "lab.omitted_chars": len("data:image/png;base64," + DATA)}], parts)
+
     calls, got = prompttap.Calls("tap", "", 0), []
     for n in (1, 3):            # a developer item in the middle, as Codex sends them
         items = [{"role": "user", "content": "go"}, {"role": "developer", "content": "new rule"}, {"role": "user", "content": "more"}][:n]

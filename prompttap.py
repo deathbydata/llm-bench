@@ -110,21 +110,24 @@ class Scrub:
 
 def _parts(content, s):
     """A message's content as parts; inline media is noted, not kept."""
+    if isinstance(content, dict) and (content.get("type") or not MEDIA_KEYS.isdisjoint(content)):       # one part without its list
+        content = [content]
     if not isinstance(content, list):
         return [{"type": "text", "content": s.text(content)}] if _text(content) else []
     out = []
     for p in content:
         kind = p.get("type") if isinstance(p, dict) else "text"
         if not isinstance(p, dict) or kind == "text":
-            out.append({"type": "text", "content": s.text(p.get("text") if isinstance(p, dict) else p)})
+            text = p.get("text") if isinstance(p, dict) else p
+            if isinstance(text, (list, dict)):       # parts where a text is expected: never written out as text
+                out += _parts(text, s)
+            else:
+                out.append({"type": "text", "content": s.text(text)})
         elif kind == "thinking":
             out.append({"type": "reasoning", "content": s.text(p.get("thinking"))})
         elif kind == "image_url":
-            url = _text(p["image_url"].get("url") if isinstance(p.get("image_url"), dict) else p.get("image_url"))
-            if url[:5].lower() == "data:":
-                out.append({"type": "blob", "modality": "image", "mime_type": s.text(re.split("[;,]", url[5:205])[0]), "lab.omitted_chars": len(url)})
-            else:
-                out.append({"type": "uri", "modality": "image", "uri": s.text(url)})
+            part = _media("image", "", "", p.get("image_url"))
+            out.append({k: s.text(v) if k in ("mime_type", "uri") else v for k, v in part.items()})
         elif kind == "input_audio":
             audio = _dict(p.get("input_audio"))
             out.append({"type": "blob", "modality": "audio", "mime_type": "audio/" + s.text(audio.get("format")), "lab.omitted_chars": len(_text(audio.get("data")))})
