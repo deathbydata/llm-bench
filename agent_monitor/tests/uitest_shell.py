@@ -1,5 +1,5 @@
 """The page shell, model, Panels and Feed views in ONE headless Edge, against a stdlib server that serves static/ and
-invented JSON for every route, on a free port.  Takes the shared test lock and stops itself after 240 s.
+invented JSON for every route, on a free port.  Takes the shared test lock and stops itself after 420 s.
 Run: uv run --no-project python agent_monitor/tests/uitest_shell.py"""
 import http.server
 import json
@@ -23,8 +23,9 @@ from agent_monitor.server import TYPES, static_path
 from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
-MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False}
-LOSE, ASKED = set(), []         # files whose next request fails, and every file asked for
+MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False,
+        "looks": {}, "views": None, "default_view": None, "sequence": None}      # what the demo plugin brings to the page
+LOSE, GONE, ASKED = set(), set(), []         # files whose next request fails, files that always do, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
 
@@ -71,6 +72,7 @@ def capability(cap):
             "findings": [{"id": "f1", "rule": "demo-rule", "level": "error", "title": "demo finding", "location": "/demo/path", "agent": "a1", "time": T % 9}],
             "surface": {"points": [{"id": "p1", "label": "/demo/path", "kind": "endpoint", "state": "vulnerable", "evidence": "demo evidence"}],
                         "links": [{"agent": "a1", "point": "p1", "recorded": True, "time": T % 8}]},
+            "sequence": MODE["sequence"],
             "usage": {"requests": 412, "input_tokens": 6184300, "output_tokens": 291450, "cached_tokens": 4920100}}.get(cap)
 
 
@@ -88,7 +90,8 @@ def answer(path, query, grafana):
         return None
     if path == "/api/plugins":
         return {"plugins": [{"name": "broken", "error": "title is missing", "errors": {}},
-                            {"name": "demo", "title": "Demo", "callers": ["tool-x"], "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"], "error": None, "errors": {}},
+                            {"name": "demo", "title": "Demo", "callers": ["tool-x"], "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"] + ["sequence"] * bool(MODE["sequence"]), "error": None, "errors": {},
+                             "looks": sorted(MODE["looks"]), **{k: MODE[k] for k in ("views", "default_view") if MODE[k]}},
                             {"name": "stream", "title": "Prompt stream", "callers": [], "capabilities": [], "error": None, "errors": {}}]}
     if path == "/api/runs":
         return {"runs": runs() if "plugin=demo" in query else []}
@@ -115,7 +118,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/" or path.startswith("/static/"):
             name = "index.html" if path == "/" else path[len("/static/"):]
             ASKED.append(name)
-            lost = name in LOSE
+            lost = name in LOSE or name in GONE
             LOSE.discard(name)
             f = None if lost or name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
             if f:
@@ -123,6 +126,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(200, h.read(), TYPES[os.path.splitext(f)[1]])
         elif path == "/api/events":
             return self.send(200, b"retry: 1000\nid: 5\ndata: {}\n\n", "text/event-stream")
+        elif path.startswith("/api/plugin/demo/"):
+            name = path.rsplit("/", 1)[1]
+            if name in MODE["looks"]:
+                return self.send(200, MODE["looks"][name].encode(), TYPES[os.path.splitext(name)[1]])
         elif MODE["busy"] and path.startswith(("/api/runs", "/api/run/", "/api/map")):
             return self.send(503, b'{"error":"the plugin is busy"}', "application/json")
         else:
@@ -135,8 +142,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 fails, passes = [], [0]
 
 
-def ok(c, m):
-    print(("PASS " if c else "FAIL ") + m)
+def ok(c, m, got=None):
+    print(("PASS " if c else "FAIL ") + m + ("" if c or got is None else f"  got: {got}"))
     passes[0] += bool(c)
     if not c:
         fails.append(m)
@@ -232,10 +239,23 @@ def drive(ws, base):
     while ASKED.count("vendor/three.module.min.js") < 2 and time.time() < end:
         time.sleep(0.1)
     ok(ASKED.count("vendor/three.module.min.js") == 2, "three.js lost once is asked for again")
-    LOSE.add("app.js")
+    for name in ("app.js", "model.js"):
+        LOSE.add(name)
+        ws.call("Page.navigate", url="about:blank")
+        ws.call("Page.navigate", url=base)
+        ok(wait("!!document.querySelector('#runname')", 40) and name not in LOSE, f"{name} lost once: the page starts again by itself")
+    GONE.add("app.js")
+    js("sessionStorage.clear()")
+    asked = ASKED.count("app.js")
     ws.call("Page.navigate", url="about:blank")
     ws.call("Page.navigate", url=base)
-    has("#view", "reload the page", "the page's own script lost: it says to reload")
+    end = time.time() + 40
+    while ASKED.count("app.js") < asked + 3 and time.time() < end:
+        time.sleep(0.1)
+    time.sleep(1.5)
+    has("#view", "reload the page", "the page's own script never comes: it says to reload")
+    ok(ASKED.count("app.js") == asked + 3, f"and it stops after three starts ({ASKED.count('app.js') - asked})")
+    GONE.clear()
 
     # ---- with a plugin
     MODE.update(plugin=True, grafana=True)
@@ -310,6 +330,58 @@ def drive(ws, base):
     time.sleep(0.3)
     ok(js("!!document.querySelector('#view-panels')"), "a hash change to an inherited name keeps the view")
 
+    # ---- what a plugin brings: its theme, its hooks, its views
+    token = lambda k: js(f"getComputedStyle(document.documentElement).getPropertyValue('--am-{k}').trim()")
+    base_accent = token("accent")
+    MODE["sequence"] = {"steps": [{"id": "one", "label": "one", "state": "done"}, {"id": "two", "label": "two", "state": "active"}, {"id": "extra", "label": "extra", "state": "todo"}], "current": "two"}
+    go("#view=panels")
+    ok(wait("[...document.querySelectorAll('#rail .step')].map(e=>e.textContent).join()==='one,two,extra'"), "phase rail: the adapter's own steps without a view.js")
+    MODE["looks"] = {
+        "theme.css": """@import url("/evil.css"); [data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-node-shape: hex; --am-bg: url(/evil.png); --am-text: var(--x); --other: 1; color: red; } body { display: none; } [data-plugin="stream"] { --am-accent: red; }""",
+        "view.js": """AM.plugin("demo", { sequence: [{ id: "two", label: "Second <img src=x>" }, { id: "one", label: "First" }], agentOrder: (a, b) => 0, nodeChips: () => ["x"],
+            panels: () => [{ id: "own", title: "own panel", render: d => ({ rows: d.agents.map(a => ({ label: a.name, value: a.status })) }) }] });""", }
+    go("#view=panels")
+    ok(wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim()==='rgb(9, 8, 7)'") and token("node-shape") == "hex", "theme: the documented tokens are set")
+    ok(js("getComputedStyle(document.body).display!=='none' && getComputedStyle(document.documentElement).color!=='rgb(255, 0, 0)'") and "url" not in token("bg") and "var" not in token("text") and token("-other") == "", "theme: nothing else gets through")
+    has("#looknote", "theme.css has", "theme: what was left out is said")
+    ok(not any("evil" in x for x in js("performance.getEntriesByType('resource').map(e=>e.name)")), "theme: it asks for no file")
+    ok(wait("[...document.querySelectorAll('#rail .step')].map(e=>e.textContent+' '+e.dataset.step).join()==='Second <img src=x> two,First one,extra extra'"), "phase rail: the order and words of view.js, unknown steps last", text("#rail"))
+    has("[data-panel=own]", "Child Agent " + EVIL, "the plugin's own panel, run text as text")
+    ok(js("!window.__pwn && !document.querySelector('#rail img, #view img')"), "hook text stays text")
+    click("#plugin")
+    click("[data-pick=stream]")
+    has("#plugin", "plugin: stream", "to a plugin without a look")
+    ok(wait(f"getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim()==={json.dumps(base_accent)}") and js("document.adoptedStyleSheets.length===0 && document.documentElement.dataset.plugin==='stream'") and token("node-shape") == "circle",
+       "the theme is taken away")
+    ok(wait("document.querySelector('#rail').hidden && !document.querySelector('.step') && !document.querySelector('[data-panel]') && !document.querySelector('#looknote')"), "rail, panel and note are taken away")
+
+    MODE["looks"] = {}
+    for body, note, what in (
+            ("AM.plugin('demo', { surfaceLabel() { throw new Error('x'); } });", "surfaceLabel failed", "a hook that throws"),
+            ("AM.plugin('demo', { nodeChips: () => 7 });", "nodeChips gave", "a hook that returns nonsense"),
+            ("AM.plugin('demo', { nodeLine: () => ({ text: { toString() { return 'x'; } } }) });", "nodeLine gave", "a hook that returns an object for text"),
+            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render() { const e = document.createElement('div'); e.append(document.createElement('iframe')); return e; } }] });", "panel p gave", "a panel with an element that may not be used"),
+            ("AM.plugin('demo', { sequence: 4, madeUp: 1 });", "sequence is not", "hooks of the wrong kind"),
+            ("AM.plugin('other', {});", "registered nothing", "a file that registers another name"),
+            ("AM.plugin('demo', {", "view.js did not load", "a file that does not parse"),
+            ("AM.plugin('demo', { nodeChips: () => 7 }); await new Promise(() => {});", "view.js did not finish loading", "a file that hangs")):
+        MODE["looks"] = {"view.js": body}
+        go("#view=panels")
+        has("#looknote", note, what + ": one note")
+        ok(wait("document.querySelectorAll('.tree [data-agent]').length===3 && document.querySelectorAll('#looknote').length===1") and "Root Agent" in text(".tree") and "one" in text("#rail"), what + ": the page works on")
+    MODE["looks"], MODE["sequence"] = {}, None
+
+    MODE.update(views=["feed", "target"], default_view="feed")
+    go("")
+    ok(wait("!!document.querySelector('#view-feed .node')"), "the plugin's default view opens")
+    ok(js("[...document.querySelectorAll('[data-view]')].map(e=>e.dataset.view).join()") == "target,feed", "only the plugin's views are offered")
+    go("#view=panels")
+    ok(wait("!!document.querySelector('#view-feed .node')"), "a view the plugin does not have: its default")
+    MODE.update(views=["panels", "feed"], default_view="feed")
+    go("#view=panels")
+    ok(wait("!!document.querySelector('#view-panels .node')"), "the user's own choice of view wins")
+    MODE.update(views=None, default_view=None)
+
     # ---- a hash with another plugin, a watched run that ends, and nothing running
     go("#view=panels")
     has("#runname", "demo-run", "a running run is picked")
@@ -343,13 +415,13 @@ def main():
     edge = srv = None
 
     def abort():
-        print("FAIL stopped after 240 s")
+        print("FAIL stopped after 420 s")
         if edge:
             select_tests.kill_tree(edge)
         drop_lock()
         os._exit(2)
 
-    watchdog = threading.Timer(240, abort)
+    watchdog = threading.Timer(420, abort)
     watchdog.start()
     try:
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", uihelp.free_port()), Handler)
