@@ -62,9 +62,10 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/engine_lenient.py` | 750 |
 | `suites/__init__.py` | 500 |
 | `kbview.py` | 560 |
-| `prompttap.py` | 1,140 |
+| `prompttap.py` | 1,150 |
 | `devtools/uitest/uitest_render.py` | 620 |
-| `tests/prompttap_selftest.py` | 800 |
+| `tests/prompttap_selftest.py` | 820 |
+| `agent_monitor/selftest.py` | 510 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 

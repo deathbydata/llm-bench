@@ -473,3 +473,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-29,ps2,PM1 prompttap Messages and Responses,build,sonnet,111481,9,ok,PR #269; 233 non-test lines against 150-200 estimated
 2026-12-29,ps2,PM1 check,check,opus,89374,12,ok,"PR #269, diff-checker; fixed 4 faults in the check"
 2026-12-29,ps2,PF1 Prompt stream bare start lines,build,sonnet,94873,9,ok,PR #270; check was the integrator's diff read
+2026-12-29,ps2,wrap-up ps2,docs,sonnet,53324,4,ok,"PR #271: changelog, ledger rows, doc sizes"
+2026-12-29,ps2,"PM2 gateway capture, staged file",build,opus,214074,24,ok,PR #272 contract PR; lab code outside the repo; 366 lines added
+2026-12-29,ps2,PM2 check,check,opus,145836,18,ok,PR #272; full check of the staged file; fixed 5 faults in the check
+2026-12-29,ps2,PM3 prompttap media shapes,build,sonnet,84268,9,ok,PR #275; check was the integrator's diff read
