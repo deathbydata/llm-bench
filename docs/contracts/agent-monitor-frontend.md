@@ -138,5 +138,6 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      
   has `tool_lines` when it changed any and no later event changed them again.
 - To keep a copy: on `reset` empty it; drop the lines of each conversation in `removed_conversations`, and those whose `span_id` is
   in `calls`; then put each line received by `id`, and keep the newest 400. Lines of a call in `removed_calls` stay.
-  From the events alone: `reset` means load `/api/state` again, a `removed` event names the conversation and a `call` event the `span_id` to drop
-  before its lines are put. A copy may hold a few older lines than the server: those it let go for lines of a conversation that is gone by now.
+  Keep the copy with `/api/state?after=`, asked at each event, as `model.js` does: it gives the lines in the server's order. The events' own lines
+  are enough to show a line at once, not for the order: a line changed again comes with the later event. A copy may hold a few older
+  lines than the server: those it let go for newer lines that are gone by now.
