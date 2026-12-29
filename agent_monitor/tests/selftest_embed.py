@@ -67,8 +67,16 @@ def test_no_parent(ok, tmp):
         h.close()
 
 
+def test_two_parents(ok, tmp):
+    h = embed.start({}, allow_parent=(PARENT, "http://localhost:50000"))
+    try:
+        ok(get(h.port)[1] == f"{CSP}; frame-ancestors {PARENT} http://localhost:50000", "two origins: exactly those two may frame it")
+    finally:
+        h.close()
+
+
 def test_refused(ok, tmp):
-    for bad in ("*", "", "http://a.example/x", "http://a.example; script-src *", "http://a.example\n", "'self'", 5):
+    for bad in ("*", "", "http://a.example/x", "http://a.example; script-src *", "http://a.example\n", "'self'", 5, (), (PARENT, "*"), (PARENT, 5)):
         ok(refused(embed.start, {}, bad), f"allow_parent {bad!r} is refused")
     for bad in ({"port": 8765}, {"port": True}, {"port": -1}, {"max_calls": 0}, {"prompt_stream_dir": "relative"}):
         ok(refused(embed.start, bad), f"settings {bad} are refused")
@@ -96,7 +104,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_serves, test_no_parent, test_refused, test_imports):
+        for test in (test_serves, test_no_parent, test_two_parents, test_refused, test_imports):
             try:
                 test(ok, tmp)
             except Exception as e:

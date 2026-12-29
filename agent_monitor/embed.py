@@ -29,12 +29,14 @@ class Handle:
 
 def start(settings, allow_parent=None):
     """Start the monitor with the keys of its settings file; port 0, the default here, takes any free port.
-    `allow_parent` is the one origin that may show the page in a frame; None: no page may.
+    `allow_parent`: the origin, or a list of the origins, that may show the page in a frame; None: no page may.
     ValueError says what is wrong, never a value; OSError: the port cannot be opened."""
-    if allow_parent is not None and not (isinstance(allow_parent, str) and re.fullmatch(ORIGIN, allow_parent)):
+    parents = [allow_parent] if isinstance(allow_parent, str) else allow_parent
+    if parents is not None and not (isinstance(parents, (list, tuple)) and parents
+                                    and all(isinstance(p, str) and re.fullmatch(ORIGIN, p) for p in parents)):
         raise ValueError("allow_parent must be an origin such as http://127.0.0.1:8000")
     s, keys = server.check_settings({"port": 0, **settings}, any_port=True)
     for k in ("prompt_stream_dir", "target_maps_dir", *sorted(server.runs_settings())):
         if s[k] and not os.path.isdir(s[k]):
             raise ValueError(f"the folder of {k} was not found")
-    return Handle(server.App(s, keys, any_port=True, frame_ancestors=allow_parent or "'none'"))
+    return Handle(server.App(s, keys, any_port=True, frame_ancestors=" ".join(parents or ["'none'"])))

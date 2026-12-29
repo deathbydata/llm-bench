@@ -30,13 +30,12 @@ to a client whose connection comes from exactly `127.0.0.1` or `::1`. Every othe
 | Server | `Content-Security-Policy` |
 |---|---|
 | Dashboard | `default-src 'self'; frame-src http://127.0.0.1:<port>` while the monitor runs, for the clients that get the `url`; otherwise `default-src 'self'` as before |
-| Monitor | `; frame-ancestors http://127.0.0.1:<dashboard port>` at the end: only the dashboard, opened at that address, may frame it |
+| Monitor | `; frame-ancestors http://127.0.0.1:<dashboard port> http://localhost:<dashboard port>` at the end: only the dashboard, opened at either address, may frame it |
 
-Opened as `http://localhost:<port>/` the dashboard is another origin and the browser refuses the frame: use `127.0.0.1`, or link to `url`.
 The monitor on its own (`python -m agent_monitor`) sends the header it always sent.
 
 ## `embed.start(settings, allow_parent=None)`
-Returns a handle with `port`, `running` and `close()`. `allow_parent` is one origin (`http://host:port`); without it the header says
+Returns a handle with `port`, `running` and `close()`. `allow_parent` is one origin (`http://host:port`) or a list of them; without it the header says
 `frame-ancestors 'none'`. Raises `ValueError` (what is wrong, never a value) or `OSError` (the port). It binds 127.0.0.1 only.
 
 ## In a container

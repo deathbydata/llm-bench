@@ -163,7 +163,7 @@ The dashboard can start the [agent live monitor](agent-monitor.md) beside itself
 
 - It is reachable from this PC only, also with `--lan`. `GET /api/monitor/info` says whether it runs and, on this PC, its address.
 - If it cannot start, the dashboard's log has one line, `agent monitor: not started (...)`, and everything else works as before.
-- Open the dashboard as `http://127.0.0.1:<port>/`, not `localhost`: only that address may show the monitor in a frame. Details: [contracts/agent-monitor-embed.md](contracts/agent-monitor-embed.md).
+- Only the dashboard, opened as `http://127.0.0.1:<port>/` or `http://localhost:<port>/`, may show the monitor in a frame. Details: [contracts/agent-monitor-embed.md](contracts/agent-monitor-embed.md).
 
 ## Saved prompts (store and API)
 - Edited system prompts can be kept under a name with numbered versions: saving under an existing name adds version 2, 3, ...; nothing is overwritten and a version number is never reused. Each version keeps its text (up to 20,000 characters, the fork editor's limit), a one-line note, the time, who saved it and, optionally, where it came from (recording, request, test, attempt, model).

@@ -4525,19 +4525,19 @@ class AgentMonitor:
         h = self._handle
         return h.port if h is not None and h.running else None
 
-    def start(self, block, origin):
+    def start(self, block, origins):
         """`block`: the object "agent_monitor" of settings.json.  Returns the starting thread, None when the block is absent or disabled."""
         self.enabled = isinstance(block, dict) and block.get("enabled") is True
         if not self.enabled:
             return None
-        t = threading.Thread(target=self._start, args=({k: v for k, v in block.items() if k != "enabled"}, origin), name="agent-monitor-start", daemon=True)
+        t = threading.Thread(target=self._start, args=({k: v for k, v in block.items() if k != "enabled"}, origins), name="agent-monitor-start", daemon=True)
         t.start()
         return t
 
-    def _start(self, settings, origin):
+    def _start(self, settings, origins):
         try:
             from agent_monitor import embed
-            h = embed.start(settings, allow_parent=origin)
+            h = embed.start(settings, allow_parent=origins)
         except Exception as e:
             print(f"agent monitor: not started ({e if isinstance(e, ValueError) else type(e).__name__})", flush=True)
             return
@@ -4555,8 +4555,9 @@ class AgentMonitor:
 
 
 def start_agent_monitor(srv):
-    """Start it if settings.json says so; only the dashboard's own loopback address may show it in a frame."""
-    return srv.agent_monitor.start((srv.ctl._settings_load()["obj"] or {}).get("agent_monitor"), f"http://127.0.0.1:{srv.server_address[1]}")
+    """Start it if settings.json says so; only the dashboard's own loopback address, in both spellings, may show it in a frame."""
+    origins = [f"http://{host}:{srv.server_address[1]}" for host in ("127.0.0.1", "localhost")]
+    return srv.agent_monitor.start((srv.ctl._settings_load()["obj"] or {}).get("agent_monitor"), origins)
 
 
 def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=None, auth=None):
@@ -7844,7 +7845,8 @@ def selftest_agent_monitor(ok):
             ok(all(get(base + p)[0].get_all(name) == [f"{plain}; frame-src {url}"] for p in ("/", "/api/monitor/info")), "agent monitor: running: the policy gains its frame-src")
             ok(all(get(base + "/")[0][k] == v for k, v in SEC_HEADERS.items() if k != name), "agent monitor: running: the other security headers are unchanged")
             h, body = get(url + "/")
-            ok(b"<html" in body and h[name] == f"{plain}; frame-ancestors {base}", "agent monitor: its page answers and only the dashboard may frame it")
+            ok(b"<html" in body and h[name] == f"{plain}; frame-ancestors {base} {base.replace('127.0.0.1', 'localhost')}",
+               "agent monitor: its page answers and only the dashboard, as 127.0.0.1 or localhost, may frame it")
             got = json.loads(get(url + "/api/info")[1])
             ok(got["settings_present"]["prompt_stream_dir"] is True and "enabled" not in got["settings"], "agent monitor: its own settings are passed on")
             for client in ("192.168.0.50", "127.0.0.2", "::ffff:127.0.0.1"):
