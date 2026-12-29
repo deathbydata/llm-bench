@@ -117,7 +117,7 @@
     {"match": "agent_monitor/static/views/target.*", "tests": ["am-ui-target"]},
     {"match": "agent_monitor/static/vendor/**", "tests": ["am-ui-target"]},
     {"match": "agent_monitor/tests/uitest_target.py", "tests": ["am-ui-target"]},
-    {"match": "agent_monitor/tests/__init__.py", "tests": ["am-ui-shell", "am-ui-graph"]},
+    {"match": "agent_monitor/tests/__init__.py", "tests": ["am-ui-shell", "am-ui-graph", "am-ui-target", "am-ui-transcript", "am-ui-all"]},
     {"match": "devtools/rescore.py", "tests": ["engine-lenient"]},
     {"match": "scripts/forkplay.py", "tests": ["engine-forkplay", "bench"]},
     {"match": "scoring.json", "tests": ["scores", "dashboard"]},
