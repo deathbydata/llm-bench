@@ -135,3 +135,20 @@ recorded, and `endpoints_inferred`, those touched by tool calls alone. Together 
 - 2026-12-29: draft 1.
 - 2026-12-29: version 1.
 - 2026-12-29: touches from tool calls: `endpoints_recorded` and `endpoints_inferred`; `hosts` also names the target in a tool call.
+
+## Text to learn from
+Two optional fields, shown on the card as one line per step. Without them the page has a general line for common classes.
+```json
+"classes": {"sql-injection": {"what": "...", "how": "..."}},
+"vulns": [{"id": "sqli-union", "learn": {"what": "...", "how": "...", "reaches": "..."}, "...": "..."}]
+```
+| Field | Shown on |
+|---|---|
+| `what` | The vulnerability: what is wrong |
+| `how` | The evidence: how it is used |
+| `reaches` | Each layer and asset the breach reaches: what that gives. Only in `vulns[].learn` |
+
+Each is one short plain sentence, 300 characters at most, and each may be left out. A vulnerability's own text wins over that of its `class`.
+A value that is not text, or is empty, makes the map fail validation. `apply` passes both fields through.
+
+- 2026-12-29: `vulns[].learn` and `classes`.

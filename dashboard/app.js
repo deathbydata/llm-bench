@@ -135,9 +135,19 @@
   function modLabel(m) { return S.modules[m] || m; }
   function modOrder(m) { const i = S.order.indexOf(m); return i < 0 ? (m === 'system' ? 50 : m === 'run' ? 60 : 70) : i; }
   function suiteTag(r) { return r && r.suite && r.suite !== 'baseline' ? r.suite + (r.suite_v ? ' ' + r.suite_v : '') + (r.suite_dev ? ' dev' : '') : ''; }
-  function cfgKey(r, split) { return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : ''); }
-  function cfgLabel(r, split) { return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : '') + (suiteTag(r) ? ' \u00b7 ' + suiteTag(r) : ''); }
-  function cfgLabelKey(k) { const p = k.split('|'), su = p.slice(2).find((x) => x.indexOf('s:') === 0), fp = p.slice(2).find((x) => x.indexOf('s:') !== 0); return p[0] + ' @ ' + p[1] + (fp ? ' [' + fp.slice(0, 7) + ']' : '') + (su ? ' \u00b7 ' + su.slice(2) : ''); }
+  // a lane's run (#254) is named by the model it served and grouped by the server's own key, whatever lane ran it
+  const shown = (x) => x.shown_model || x.model;
+  const baseKey = (r) => (r.lane_key ? r.lane_key.split('|s:')[0] : r.model + '|' + r.ctx);
+  function laneNames(e) {      // the lane entries behind a configuration or leaderboard entry; [] when it is no lane's
+    if (shown(e) === e.model) return [];
+    const ids = new Set((e.runs || []).concat('failed' in e ? e.failed.map((f) => f.id) : []));
+    const names = [...new Set(S.rows.filter((r) => ids.has(r.id)).map((r) => r.model))];
+    return names.length ? names : [e.model];
+  }
+  const laneBadges = (names) => names.map((n) => h('span', { class: 'badge lane', title: 'lane ' + n + ': the name shown is the model it served' }, n));
+  function cfgKey(r, split) { if (r.lane_key) return r.lane_key; return r.model + '|' + r.ctx + (split && r.config_fp ? '|' + r.config_fp : '') + (suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : ''); }
+  function cfgLabel(r, split) { if (r.lane_key) return cfgLabelKey(r.lane_key); return r.model + ' @ ' + r.ctx + (split && r.config_fp ? ' [' + String(r.config_fp).slice(0, 7) + ']' : '') + (suiteTag(r) ? ' \u00b7 ' + suiteTag(r) : ''); }
+  function cfgLabelKey(k) { const p = k.split('|'), su = p.slice(2).find((x) => x.indexOf('s:') === 0), fp = p.slice(2).find((x) => x.indexOf('s:') !== 0); return p[0] + ' @ ' + p[1] + (fp ? ' [' + (fp.indexOf(' ') < 0 ? fp.slice(0, 7) : fp) + ']' : '') + (su ? ' \u00b7 ' + su.slice(2) : ''); }
   function fmtTime(ts) { return (ts || '').replace('T', ' '); }
   function trunc(s, n) { s = String(s); return s.length > n ? s.slice(0, n) + '...' : s; }
   function cmp(a, b, dir) { // nulls last regardless of direction
@@ -199,6 +209,8 @@
       : { label: 're-asked ' + M + eTxt, title: 'the model missed the final answer ' + M + ' times and gave it when re-asked' + split };
   }
   const BADGE_RULES = [
+    (r) => r.served_name && { label: r.model, cls: 'lane', title: 'lane ' + r.model + ': the name shown is the model it served' },
+    (r) => r.served_changed && { label: 'model changed: ' + r.served_name + ' \u2192 ' + r.served_end, cls: 'warn', title: 'the lane served ' + r.served_name + ' at the start and ' + r.served_end + ' at the end: the run is left out of rankings and averages' },
     (r) => r.remote && { label: 'REMOTE', title: 'hosted endpoint: ' + (r.endpoint_host || '?') + ', model ' + (r.api_model || '?') },
     (r) => r.force_json === true && { label: 'JSON', title: 'sast, sqli and xss answers were constrained to a JSON schema' },
     (r) => r.continue === false && { label: 'NO CONTINUE', title: 'Continuation was off for this run; not comparable with runs where it was on' },
@@ -260,7 +272,7 @@
     for (const r of S.rows) {
       const k = cfgKey(r, split);
       if (!m.has(k)) m.set(k, { key: k, label: cfgLabel(r, split), rows: [], ok: [] });
-      const c = m.get(k); c.rows.push(r); if (r.status === 'ok') c.ok.push(r);
+      const c = m.get(k); c.rows.push(r); if (r.status === 'ok' && !r.served_changed) c.ok.push(r);
     }
     return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
   }
@@ -834,6 +846,6 @@
     return want.length;
   }
   window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, suitePill, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, rowBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
+    statusBadge, rowBadges, shown, baseKey, laneNames, laneBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();

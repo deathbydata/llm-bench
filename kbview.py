@@ -562,6 +562,8 @@ def timeline(recording_path, row=None, keep=None):
     run = {"stamp": st.get("stamp"), "model": st.get("model"), "context": st.get("ctx"), "pack": suite, "pack_version": ver, "started": t0,
            "updated": t1, "elapsed": round(t1 - t0, 1) if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) else None,
            "status": str(end.get("status") or "ok") if end else "live"}
+    if st.get("served_name"):       # a lane's run (#254): named by the model served; "lane" is the models.json entry
+        run["model"], run["lane"] = st["served_name"], st.get("model")
     for k in ("seen", "recorded", "verified"):
         run[k], run[k + "_of"] = sum(t["counts"][k] for t in tests), sum(t["counts"][k + "_of"] for t in tests)
     run["false_positive"] = sum(t["counts"]["false_positive"] for t in tests)

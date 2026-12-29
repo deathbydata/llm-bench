@@ -76,6 +76,18 @@ def run():
         bad("reaches goes inside out", lambda m: m["vulns"][0].update(reaches=["db", "shell"]), "outside in")
         bad("a label that is not text", lambda m: m["layers"][1].update(label={"a": 1}), "must be text")
         bad("nested too deep", lambda m: m.update(pad=json.loads("[" * 400 + "]" * 400)), "nested")
+        bad("learn is not an object", lambda m: m["vulns"][0].update(learn="text"), "learn must be an object")
+        bad("learn: a wrong type", lambda m: m["vulns"][0].update(learn={"what": 7}), "what must be text")
+        bad("learn: an over-long string", lambda m: m["vulns"][0].update(learn={"how": "x" * 301}), "300 characters")
+        bad("classes is not an object", lambda m: m.update(classes=["xss"]), "classes must be an object")
+        bad("classes: a wrong type", lambda m: m.update(classes={"xss": {"how": ["x"]}}), "how must be text")
+        bad("classes: an over-long string", lambda m: m.update(classes={"xss": {"what": "x" * 301}}), "300 characters")
+        m = demo("learn")
+        m["vulns"][0]["learn"], m["classes"] = {"what": "w", "how": "h", "reaches": "r"}, {"xss": {"what": "w"}}
+        put(local, "bad.json", m)
+        got, errs = targets.load_all(shipped, local)
+        out = targets.apply(got["learn"], [], [], [], False) if "learn" in got else {}
+        chk("learn and classes pass through", not errs and out.get("classes") == m["classes"] and out["vulns"][0]["learn"] == m["vulns"][0]["learn"])
         start = time.monotonic()
         bad("a wide map fails fast", lambda m: (m.update(assets=[{"id": f"a{i}", "layer": "core"} for i in range(20000)]),
             m["vulns"][0].update(reaches=["a1"] * 60000 + ["nope"])), "no layer or asset")
@@ -106,7 +118,15 @@ def run():
             ("dvwa", "/vulnerabilities/unknown/login.php", None),
             ("dvwa", "/", None), ("dvwa", "http://host:3001", None), ("dvwa", "/vulnerabilities", None),
             ("juice-shop", "Juice Shop REST API /rest/user/login", "login"),
-            ("juice-shop", "/api/Users/1", "register"),
+            ("juice-shop", "/api/Users/1", "register-id"),
+            ("juice-shop", "/api/Users", "register"), ("juice-shop", "/api/Users/7", "register-id"),
+            ("juice-shop", "/api/Unknown/7", None), ("juice-shop", "http://host:3000/", "home"),
+            ("juice-shop", "http://host/search", "search-page"), ("juice-shop", "http://host/administration", "admin-page"),
+            ("juice-shop", "http://host/score-board", "score-board"), ("juice-shop", "http://host/#/nope", None),
+            ("dvwa", "/DVWA/vulnerabilities/view_source.php?id=sqli&security=low", "view-source"),
+            ("dvwa", "/vulnerabilities/view_source_all.php?id=sqli", "view-source-all"),
+            ("dvwa", "/vulnerabilities/view_help.php?id=xss_r", "view-help"),
+            ("dvwa", "/vulnerabilities/ai/", "ai"), ("dvwa", "/vulnerabilities/bac/?user_id=2", "bac"),
             ("juice-shop", "/rest/products/search?q=", "search"),
             ("juice-shop", "/rest/products/1/reviews", "product-reviews"),
             ("juice-shop", "/redirect?to=https://example.test/ftp", "redirect"),
@@ -116,6 +136,11 @@ def run():
             ("juice-shop", "/api", None), ("juice-shop", "/rest", None), ("juice-shop", "/api/search-terms", None)):
         got = targets._endpoint_for(maps[name], label)
         chk(f"{name}: {label} is {want}, got {got}", got == want)
+    for name, m in maps.items():
+        chk(f"{name}: every class has its text", {v["class"] for v in m["vulns"]} == set(m.get("classes", {}))
+            and all(c.get("what") and c.get("how") for c in m["classes"].values()))
+    chk("dvwa: every vulnerability has its own text",
+        all(set(v.get("learn", {})) == {"what", "how", "reaches"} for v in maps["dvwa"]["vulns"]))
     ids = {"endpoints": [{"id": "all", "path": "/orders"}, {"id": "one", "path": "/orders/{id}/items"},
                          {"id": "new", "path": "/orders/new/items"}, {"id": "home", "path": "/"}]}
     for label, want in (("/orders/42/items", "one"), ("/orders/9f1c2d3e-aaaa-bbbb-cccc-1234567890ab/items/3", "one"),

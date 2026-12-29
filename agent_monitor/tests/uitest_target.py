@@ -447,11 +447,11 @@ def checks(ws, url, shots):
     ok(d == {"finding:p1": "finding:p1", "finding:p2": "e-injection1", "finding:p3": "e-injection2", "finding:p4": "finding:p4"},
        "a finding off the map lies on an endpoint by whole path segments", d)
 
-    # another run: its own camera, and nothing of the last run's saved under it
-    js("prefs = {camera: {az: 1, pitch: .5, zoom: 1.2, auto: false}, cut: true}")
+    # another run: its own camera, and nothing of the last run's saved under it. The preferences and the model change in one
+    # step, as in the shell: between two calls the last run's pending save (250 ms) could land in the new run's preferences
     m3 = map_model()
     m3["run"] = {**m3["run"], "id": "r2"}
-    js("view.update(%s)" % json.dumps(m3))
+    js("prefs = {camera: {az: 1, pitch: .5, zoom: 1.2, auto: false}, cut: true}; view.update(%s)" % json.dumps(m3))
     d = dbg()
     ok(abs(d["camera"]["az"] - 1) < 0.01 and abs(d["camera"]["zoom"] - 1.2) < 0.01 and d["cut"] and d["selected"] is None, "another run: its own camera and cutaway", d["camera"])
     time.sleep(0.4)
