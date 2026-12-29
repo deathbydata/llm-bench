@@ -233,9 +233,25 @@ def test_store():
     s.add(alerts._event("model_change", "mint", "x", None, T0, (1,), "1", [], None))
     s.save()
     check("corrupt file: replaced by the next save", len(alerts.Store(w.state).events) == 1 and os.listdir(os.path.dirname(w.state)) == ["events.json"])
+    real, free = os.fsync, []
+
+    def slow_disk(fd):
+        t = threading.Thread(target=lambda: free.append(s.view()), daemon=True)
+        t.start()
+        t.join(2)
+        free.append(not t.is_alive())
+        real(fd)
+    os.fsync = slow_disk
+    try:
+        s.save()
+        s.dismiss([s.add(alerts._event("run_start", "mint", "x", None, T0, (2,), "2", [], None)) or s.events[-1]["id"]])
+    finally:
+        os.fsync = real
+    check("save: a request can read the store while the file is written", len(free) == 4 and free[1] is True and free[3] is True, free)
     s.path = os.path.join(w.dir, LOG + ".jsonl", "events.json")       # a file where the folder should be
-    code, out = alerts.dismiss_reply(s, {"ids": [s.events[0]["id"]]})
-    check("dismiss: an unsaved dismissal is refused and undone", code == 500 and w.dir not in json.dumps(out) and not s.events[0]["dismissed"], (code, out))
+    row = next(e for e in s.events if not e["dismissed"])
+    code, out = alerts.dismiss_reply(s, {"ids": [row["id"]]})
+    check("dismiss: an unsaved dismissal is refused and undone", code == 500 and w.dir not in json.dumps(out) and not row["dismissed"] and s.dirty, (code, out))
 
 
 def test_reading():

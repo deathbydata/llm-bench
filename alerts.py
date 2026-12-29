@@ -257,6 +257,7 @@ class Store:
 
     def __init__(self, path):
         self.path, self.lock = path, threading.RLock()
+        self.saving = threading.Lock()      # one writer at a time; taken before self.lock, which is never held during file work
         self.seq, self.events, self.seen, self.dirty = 0, [], {}, False
         try:
             with open(path, encoding="utf-8") as f:
@@ -309,26 +310,31 @@ class Store:
         """How many events this dismissed; an OSError (nothing saved) leaves them as they were."""
         with self.lock:
             hit = [e for e in self.events if e["id"] in set(ids) and not e["dismissed"]]
-            if hit:
-                for e in hit:
-                    e["dismissed"] = True
-                self.seq += 1
-                try:
-                    self.save()
-                except OSError:
+            for e in hit:
+                e["dismissed"] = True
+            self.seq += bool(hit)
+        if hit:
+            try:
+                self.save()
+            except OSError:
+                with self.lock:
                     for e in hit:
                         e["dismissed"] = False
-                    raise
-            return len(hit)
+                    self.seq += 1
+                    self.dirty = True
+                raise
+        return len(hit)
 
     def save(self):
-        with self.lock:
-            self.dirty = True
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with self.saving:
+            with self.lock:         # a request never waits for the disk
+                data = json.dumps({"v": 1, "seq": self.seq, "seen": self.seen, "events": self.events})
+                self.dirty = False
             tmp = f"{self.path}.tmp{os.getpid()}"
             try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"v": 1, "seq": self.seq, "seen": self.seen, "events": self.events}, f)
+                    f.write(data)
                     f.flush()
                     os.fsync(f.fileno())
                 for i in range(5):
@@ -340,12 +346,12 @@ class Store:
                             raise
                         time.sleep(0.05)
             except BaseException:
+                self.dirty = True
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
                 raise
-            self.dirty = False
 
 
 def dismiss_reply(store, body):
@@ -416,9 +422,10 @@ class Monitor:
                     self.store.add(ev)
 
     def _seen(self, key, value):
-        if self.store.seen.get(key) != value:
-            self.store.seen[key] = value
-            self.store.dirty = True
+        with self.store.lock:       # a dismissal may be saving
+            if self.store.seen.get(key) != value:
+                self.store.seen[key] = value
+                self.store.dirty = True
 
     def _logs(self, now, limits):
         files = self.sources["logs"]() or {}
