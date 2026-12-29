@@ -1,6 +1,6 @@
 // The Panels view: lanes and Grafana on top, then tree, feed, wiki, findings and plan.
 import { h, add, kf, clock, GLYPH } from "../model.js";
-import { paint, khead, treePanel, feedPanel, feedState, reaching, mark, reveal } from "./feed.js";
+import { paint, khead, treePanel, feedPanel, feedState, reaching, mark } from "./feed.js";
 
 export const id = "panels";
 export const title = "Panels";
@@ -96,7 +96,6 @@ function plan(box, m, api) {
     }
     return out;
   });
-  reveal(box, m);
 }
 
 export function mount(root, api) {

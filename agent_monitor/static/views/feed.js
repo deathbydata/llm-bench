@@ -18,15 +18,9 @@ export function paint(box, sig, build) {
 }
 export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("span", "hl"), h("span", "lab", label), h("span", "note", note)), ...extra);
 
-// With an asset or a layer selected: the exploits that reach it.  Their rows are marked, and the first one is scrolled into view once.
+// With an asset or a layer selected: the exploits that reach it.  Their rows are marked.  Nothing scrolls to them: a panel has no scroll box of its own, so the page would move, and the card's buttons with it.
 export const reaching = m => ["asset", "layer"].includes(m.selection?.kind) ? exploitsAt(m, m.selection) : [];
 export function mark(row) { row.dataset.reaches = "1"; row.setAttribute("aria-current", "true"); row.style.boxShadow = "inset 3px 0 0 var(--am-pt-vulnerable)"; }
-export function reveal(box, m) {
-  const s = m.selection, now = s ? s.kind + ":" + s.id : "";
-  if (box.dataset.shown === now) return;
-  box.dataset.shown = now;
-  box.querySelector("[data-reaches]")?.scrollIntoView({ block: "nearest" });
-}
 
 export function treePanel(box, m, api) {
   const via = new Set(reaching(m).map(x => x.agent));
@@ -66,7 +60,6 @@ export function treePanel(box, m, api) {
     }
     return out;
   });
-  reveal(box, m);
 }
 
 const show = v => typeof v === "string" ? v : JSON.stringify(v, null, 1);
