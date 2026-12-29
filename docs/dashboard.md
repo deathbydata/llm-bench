@@ -57,6 +57,9 @@ The first item in the header on every page. A red badge counts the alerts nobody
 - **Focus** opens the page that holds the evidence (Prompt stream, Run queue or Live monitor). **Dismiss** takes one row away; **Dismiss all** takes what the chosen chip shows; **Include dismissed** lists the dismissed ones too.
 - Escape or a click outside closes it. There are no sounds, desktop notifications or automatic actions.
 
+## Agent monitor (OBSERVE > Agent monitor)
+The agent live monitor in a frame that fills the page, when the `agent_monitor` block in `settings.json` is enabled. It is shown on the dashboard's own PC only. Without it the page says why: "Not set up", "Opens on this PC only" or "Not running" (Retry reloads the page). **Open in its own tab** opens the monitor alone. The dashboard's address keeps the monitor's address part as `m`, so a copied link reopens the same run and view; moving around inside the monitor does not update it.
+
 ## Prompt stream (prompttap) (OBSERVE > Prompt stream)
 Shows what a harness and a model endpoint said to each other, from the logs of `prompttap.py` ([prompttap.md](prompttap.md)) in `taps/` and, when set, of the lab's model gateway: one card per call with only the messages new in it, the reply, tool calls, lane, caller, tokens (cached too) and times, grouped by agent. The record format is `docs/contracts/prompt-stream.md`; the routes are in `docs/contracts/prompttap-log.md`, read-only and gated like the Knowledge base page.
 
