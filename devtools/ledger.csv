@@ -477,3 +477,67 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-29,ps2,"PM2 gateway capture, staged file",build,opus,214074,24,ok,PR #272 contract PR; lab code outside the repo; 366 lines added
 2026-12-29,ps2,PM2 check,check,opus,145836,18,ok,PR #272; full check of the staged file; fixed 5 faults in the check
 2026-12-29,ps2,PM3 prompttap media shapes,build,sonnet,84268,9,ok,PR #275; check was the integrator's diff read
+2026-12-28,am,A1 monitor base,build,opus,,10,ok,PR #274; about 10 tool calls; tokens not recorded
+2026-12-28,am,A1 check,check,opus,,,ok,PR #274; full check; its fixes passed the limit and got a fresh check; figures not recorded
+2026-12-28,am,A2a plugin loader and Strix adapter,build,sonnet,,,ok,PR #276; figures not recorded
+2026-12-28,am,A2a check,check,opus,,,ok,PR #276; diff-checker check planned in the brief index; figures not recorded
+2026-12-28,am,A6 target maps,build,sonnet,,,ok,PR #277; figures not recorded
+2026-12-28,am,A6 check,check,opus,,,ok,PR #277; its fixes passed the limit and got a fresh check (fix unit PR #284); figures not recorded
+2026-12-29,am,A4 Graph view,build,sonnet,,,ok,PR #278; check was the integrator's diff read; figures not recorded
+2026-12-29,am,"A3 page shell, Panels and Feed",build,sonnet,,30,ok,PR #279; about 30 tool calls; tokens not recorded; check was the integrator's diff read
+2026-12-29,ps2,wrap-up prompt stream units,docs,sonnet,,,ok,PR #280; data only; figures not recorded
+2026-12-29,am,A7a monitor layout,build,sonnet,,12,ok,PR #281; about 12 tool calls; tokens not recorded; check was the integrator's diff read
+2026-12-29,am,A5 Target view in 3D,build,opus,,,ok,PR #282; figures not recorded
+2026-12-29,am,A5 check,check,opus,,,ok,PR #282; diff-checker check planned in the brief index; figures not recorded
+2026-12-29,am,playbook copy v1.2.0,docs,sonnet,54509,3,ok,PR #283
+2026-12-29,am,M1 target matcher fixes,fix,sonnet,,10,ok,PR #284; about 10 tool calls; tokens not recorded
+2026-12-29,am,M1 check,check,opus,,,ok,PR #284; diff-checker check planned in the brief index; figures not recorded
+2026-12-29,am,W3 base reader fixes,build,sonnet,,,ok,PR #285; figures not recorded
+2026-12-29,am,W1 server routes,build,opus,,,ok,PR #286; figures not recorded
+2026-12-29,am,W1 check,check,opus,,,ok,PR #286; its fixes passed the limit and got a fresh check; figures not recorded
+2026-12-29,am,W2 small fixes,build,sonnet,,35,ok,PR #287; about 35 tool calls; tokens not recorded; model not stated in the PR
+2026-12-29,m2,M2B scan items side by side,core,opus,196894,26,ok,PR #288
+2026-12-29,m2,M2B check,check,opus,159197,24,ok,"PR #288; full check in fix mode, fixed 2 faults"
+2026-12-29,m2,M2B integration with PR #289,core,opus,105803,23,ok,PR #288
+2026-12-29,m2,M2A scan port block,core,opus,178258,38,ok,PR #289
+2026-12-29,m2,M2A check,check,opus,224338,55,ok,"PR #289; full check in fix mode, fixed 3 faults"
+2026-12-29,am,W4 one model and end-to-end test,build,opus,,45,ok,PR #290; about 45 tool calls; tokens not recorded
+2026-12-29,am,F1 first load past midnight,build,sonnet,,,ok,PR #291; figures not recorded
+2026-12-29,am,F1 check,check,opus,,,ok,PR #291; diff-checker check planned in the brief index; figures not recorded
+2026-12-29,am,F2 Strix agent match,build,opus,,,ok,PR #292; figures not recorded
+2026-12-29,am,F2 check,check,opus,,,ok,PR #292; diff-checker check planned in the brief index; figures not recorded
+2026-12-29,m2,M2C running strip and queue page,page,sonnet,131049,26,ok,PR #293; check was the integrator's diff read
+2026-12-29,am,F3 Strix match for inherited context,build,opus,,,ok,PR #294; figures not recorded
+2026-12-29,am,F3 check,check,opus,,,ok,PR #294; full check check planned in the brief index; figures not recorded
+2026-12-29,am,W5 plugin looks,build,opus,,,ok,PR #295; figures not recorded
+2026-12-29,am,W5 check,check,opus,210000,59,ok,PR #295; fixed 7 faults
+2026-12-29,am,P1 live probes,build,opus,,,ok,PR #296; figures not recorded
+2026-12-29,am,P1 check,check,opus,,,ok,PR #296; full check check planned in the brief index; figures not recorded
+2026-12-29,ln,LN1 lane runs,core,opus,258960,67,ok,PR #297
+2026-12-29,ln,LN1b lane key settings,core,opus,107525,13,ok,PR #297
+2026-12-29,ln,LN1 check,check,opus,179055,33,ok,"PR #297; full check, fixed 5 faults"
+2026-12-29,am,T1 tool call command lines,build,opus,137000,20,ok,PR #298
+2026-12-29,am,T1 check,check,opus,87000,19,ok,"PR #298; full check, fixed 5 faults"
+2026-12-29,am,T2 card navigation,build,opus,219000,50,ok,PR #299; check was the integrator's diff read
+2026-12-29,am,PT1 prompttap chat images,build,sonnet,80759,13,ok,PR #300; check was the integrator's diff read; a follow-up is not in the figures
+2026-12-29,am,T3 live transcript,build,opus,182000,55,ok,PR #301
+2026-12-29,am,T3 check,check,sonnet,53000,11,ok,PR #301; no faults
+2026-12-29,am,X1 Target view test timing,fix,opus,89000,19,ok,PR #302; check was the integrator's diff read
+2026-12-29,am,T4 DVWA and Juice Shop maps,build,sonnet,126000,17,ok,PR #303; check was the integrator's diff read
+2026-12-29,am,B1 flaky server tests,fix,opus,87000,18,ok,PR #305
+2026-12-29,am,B1 follow-up,fix,sonnet,53000,8,ok,PR #305
+2026-12-29,ln,TB1 thinking budget groups,core,opus,158664,30,ok,PR #306
+2026-12-29,ln,TB1 check,check,opus,183931,35,ok,"PR #306; full check, fixed 1 fault"
+2026-12-29,ab,AB2 alert bell page,build,sonnet,126000,16,ok,PR #307; check was the integrator's diff read
+2026-12-29,am,T5a Graph live,build,opus,269000,53,ok,PR #308; the last fault was fixed by the integrator in one mechanical commit
+2026-12-29,am,T5a fix 1,fix,opus,91000,19,ok,PR #308
+2026-12-29,am,T5a fix 2,fix,opus,150000,46,failed,PR #308; found no fix: the integrator gave a wrong hypothesis
+2026-12-29,am,T5a fix 3,fix,opus,81000,8,ok,PR #308
+2026-12-29,ln,LN2 lane pages,page,sonnet,234308,71,ok,PR #309; check was the integrator's diff read
+2026-12-29,am,C1 UI tests in CI,thin,sonnet,69000,10,ok,PR #310; CI is the check
+2026-12-29,ab,AB1 first builder,core,opus,99000,9,redo,PR #311; stopped on the brief's own condition before writing
+2026-12-29,ab,AB1 alert bell backend,core,opus,221000,26,ok,PR #311
+2026-12-29,ab,AB1 check,check,opus,144000,30,ok,"PR #311; full check, fixed 3 faults"
+2026-12-29,am,T5b Target view live,build,opus,301000,102,ok,PR #313
+2026-12-29,am,T5b fix,fix,opus,131000,20,ok,PR #313
+2026-12-29,am,AU1 test audit,research,sonnet,265000,39,ok,no PR; read-only audit

@@ -42,30 +42,40 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 9,000 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 9,170 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
-| `runqueue.py` | 2,610 |
-| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 920 / 740 |
+| `runqueue.py` | 3,020 |
+| `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 1,000 / 780 |
 | `modules/sast_data_general.py`, `modules/sast_data_sqli.py`, `modules/sast_data_xss.py` | 1,570 / 820 / 720 |
 | `modules/scanplus_test.py`, `modules/scanplus_target.py` | 1,310 / 780 |
 | `modules/scenario_hard.py` | 1,170 |
-| `scores.py`, `viz.py` | 1,000 / 800 |
+| `scores.py`, `viz.py` | 1,090 / 800 |
 | `prompts_store.py`, `modules/juiceshop_test.py`, `modules/scan_test.py` | 970 / 650 / 610 |
-| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,110 / 840 / 770 / 710 / 840 / 540 / 530 |
-| `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,050 |
+| `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,270 / 840 / 770 / 710 / 840 / 540 / 530 |
+| `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,070 |
 | `scripts/tune.py`, `scripts/forkplay.py` | 460 / 520 |
-| `dashboard/pages/live.js`, `dashboard/app.js` | 980 / 840 (very long lines) |
+| `dashboard/pages/live.js`, `dashboard/app.js` | 1,020 / 850 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
 | `tests/engine_suites.py` | 1,240 |
 | `tests/engine_final_reask.py` | 610 |
 | `lenient.py` | 950 |
 | `tests/engine_lenient.py` | 750 |
 | `suites/__init__.py` | 500 |
-| `kbview.py` | 560 |
+| `kbview.py` | 570 |
 | `prompttap.py` | 1,150 |
-| `devtools/uitest/uitest_render.py` | 620 |
-| `tests/prompttap_selftest.py` | 820 |
+| `devtools/uitest/uitest_render.py` | 740 |
+| `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
+| `agent_monitor/core/stream.py` | 670 |
+| `agent_monitor/server/app.py` | 820 |
+| `agent_monitor/static/views/graph.js` | 850 |
+| `agent_monitor/static/views/target.js` | 810 |
+| `agent_monitor/tests/selftest_base.py` | 860 |
+| `agent_monitor/tests/uitest_all.py` | 630 |
+| `agent_monitor/tests/uitest_shell.py` | 650 |
+| `agent_monitor/tests/uitest_target.py` | 760 |
+| `alerts.py` | 510 |
+| `tests/engine_scan_extra.py` | 520 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 
