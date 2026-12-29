@@ -75,7 +75,7 @@ nav.views button[aria-current] { background: var(--am-accent); color: var(--am-b
 .steps { flex: 1 1 0; display: flex; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .step { position: relative; flex: 1 1 0; min-width: 0; padding: 20px 8px 0 0; font: 12px/1.4 var(--am-font-data); color: var(--am-muted); }
 .step::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; background: var(--rule); }
-.step:last-child { flex: 0 1 auto; padding-right: 0; } .step:last-child::before { right: auto; width: 6px; }
+.step:last-child { flex: 0 1 auto; max-width: 25%; padding-right: 0; } .step:last-child::before { right: auto; width: 6px; }
 .step .mark { position: absolute; left: 0; top: 2px; width: 12px; height: 12px; background: var(--am-panel); border: 2px solid var(--rule); border-radius: 50%; }
 .step .name { display: block; font: inherit; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .step.done { color: var(--soft); } .step.done::before { background: var(--am-st-done); } .step.done .mark { background: var(--am-st-done); border-color: var(--am-st-done); }

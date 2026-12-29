@@ -99,6 +99,7 @@ def test_manifests(ok, tmp):
     ok(listed["old"].get("views") == ["target", "feed"] and listed["old"].get("default_view") == "target", "the view's old name is read as target")
     ok(listed["old"]["looks"] == ["theme.css"] and listed["bare"]["looks"] == [] and set({p["name"]: p for p in plugins.plugins()}["strix"]["looks"]) == {"theme.css", "view.js"}, "looks lists the files a plugin has")
     ok(listed["lost"]["error"], "a default view that is not among the views")
+    ok({p["name"] for p in plugins.plugins()} == {"strix", "stream"}, "a normal start serves the shipped plugins only")
 
 
 def test_shapes(ok, tmp):

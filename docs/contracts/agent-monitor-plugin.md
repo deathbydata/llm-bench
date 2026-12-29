@@ -141,8 +141,8 @@ Another plugin's page never sees it. Every token is optional.
 | `--am-edge-style` | `curve`, `elbow`, `straight` (Graph) |
 | `--am-texture` | `dots`, `grid`, `scan`, `none`: the ground of the Graph and the Target view |
 
-Left out, with a note on the page: other selectors and properties, `@import`, `@media`, `url()`, `image()`, `var()`, a value that
-does not fit its token.
+Left out, with a note on the page: other selectors and properties, `@import`, `@media`, `url()`, `image()`, `var()`, `env()`, `attr()`,
+words like `inherit`, a value that does not fit its token.
 
 ## 6. view.js: optional behaviour
 A module that calls `AM.plugin("<name>", {...})` once, while it loads. Every hook is optional and must be pure: data in, plain
@@ -160,11 +160,12 @@ data or a DOM node out, no fetches of its own, no storage, no timers. A hook get
 
 `tone` is `accent`, `warn`, `error` or `muted`. `render(data)` gets `{run, agents, figures, plan, notes, findings, surface, usage,
 sequence}` (shapes: agent-monitor-frontend.md, section 3) and gives `{rows: [{label, value, tone?}]}` (at most 200), text, or an
-HTML or SVG element without scripts, styles, frames, forms, images, links or `on...` attributes. The page's policy also blocks
+HTML or SVG element of its own (at most 5,000 elements, none taken from the page) without scripts, styles, frames, forms, images, links or `on...` attributes. The page's policy also blocks
 inline styles, so an element is styled with the page's classes. `render` runs again only when that data changed.
 
 **A hook that throws or gives something else is dropped** until the plugin is loaded again. The page goes on with the base's
-own behaviour and shows one note in the header (hover for the full list); a plugin whose files do not load gets the same.
+own behaviour and shows one note in the header (hover for the full list); a plugin whose files do not load, or do not finish
+loading in 4 seconds (asked for twice), gets the same. Nothing can stop a hook or a file that never returns (`while (true)`): it freezes the page.
 
 The phase rail appears under the header totals when the plugin declares `sequence` and there is at least one step.
 

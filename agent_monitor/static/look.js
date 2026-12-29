@@ -24,7 +24,7 @@ export function readTheme(text, name) {
     ignored += rule.cssRules?.length || 0;
     for (const key of rule.style) {
       const value = rule.style.getPropertyValue(key).trim();
-      if (Object.hasOwn(TOKENS, key) && value.length <= 200 && !/url|image|src\s*\(|var\s*\(|[\\{};]/i.test(value) && TOKENS[key](value)) tokens.set(key, value); else ignored++;
+      if (Object.hasOwn(TOKENS, key) && value.length <= 200 && !/url|image|src\s*\(|(var|env|attr)\s*\(|[\\{};]|^(inherit|initial|unset|revert|revert-layer)$/i.test(value) && TOKENS[key](value)) tokens.set(key, value); else ignored++;
     }
   }
   return { tokens, ignored };
@@ -41,13 +41,17 @@ const none = v => v === null || v === undefined;
 const array = (v, n) => { need(Array.isArray(v) && v.length <= n, "not a short list"); return v; };
 const thing = v => { need(v && typeof v === "object" && !Array.isArray(v), "not an object"); return v; };
 
-const chips = v => none(v) ? null : array(v, 6).map(c => plain(c) ? { label: "", value: text(c, 24), tone: "" } : { label: text(thing(c).label ?? "", 16), value: text(c.value ?? "", 24), tone: tone(c.tone) });
-const line = v => none(v) ? null : plain(v) ? { lead: "", text: text(v, 200), tone: "" } : { lead: text(thing(v).lead ?? "", 60), text: text(v.text ?? "", 200), tone: tone(v.tone) };
+const chips = v => none(v) ? null : array(v, 6).map(c => plain(c) ? { label: "", value: text(c, 24), tone: "" } : { label: text(thing(c).label ?? "", 16), value: text(c.value, 24), tone: tone(c.tone) });
+const line = v => none(v) ? null : plain(v) ? { lead: "", text: text(v, 200), tone: "" } : { lead: text(thing(v).lead ?? "", 60), text: text(v.text, 200), tone: tone(v.tone) };
 const steps = v => array(v, 24).map(s => ({ id: text(thing(s).id, 60), label: text(s.label ?? s.id, 40) }));
 // an emblem on a 24 by 24 grid: stroke paths, and paths that are filled
 const paths = v => array(v ?? [], 8).map(d => { need(typeof d === "string" && d.length <= 600 && /^[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE ,.+-]*$/.test(d), "not a path"); return d; });
 const emblem = v => ({ stroke: paths(thing(v).stroke), fill: paths(v.fill) });
-const panels = v => array(v, 6).map(p => { need(/^[a-z0-9-]{1,30}$/.test(thing(p).id) && typeof p.render === "function", "a panel needs an id and render"); return { id: p.id, title: text(p.title ?? p.id, 40), render: p.render }; });
+const panels = v => array(v, 6).map(p => {
+  const { id, title, render } = thing(p);
+  need(typeof id === "string" && /^[a-z0-9-]{1,30}$/.test(id) && typeof render === "function", "a panel without an id or render");
+  return { id, title: text(title ?? id, 40), render };
+});
 
 const BAD_TAGS = "script,style,link,meta,base,iframe,object,embed,form,template,img,image,video,audio,source,track,use,foreignObject,animate,set";
 function panelBody(v) {
@@ -55,7 +59,10 @@ function panelBody(v) {
   if (plain(v)) return h("div", "item content", String(v).slice(0, 4000));
   if (v instanceof Node) {
     need(v instanceof HTMLElement || v instanceof SVGElement, "not an element");
-    for (const e of [v, ...v.querySelectorAll("*")]) {
+    need(!v.isConnected || v.parentElement?.closest("[data-panel]"), "a part of the page");
+    const all = [v, ...v.querySelectorAll("*")];
+    need(all.length <= 5000, "too many elements");
+    for (const e of all) {
       need(!e.matches(BAD_TAGS), "an element that may not be used");
       for (const a of e.attributes) need(!/^on/i.test(a.name) && !/(^|:)(href|src|srcdoc|action|formaction)$/i.test(a.name) && !/url\s*\(/i.test(a.value), "an attribute that may not be used");
     }
@@ -70,7 +77,7 @@ export function createLook(onChange) {
   let now = { name: null, key: "" }, hooks = {}, notes = new Map(), rev = 0, load = 0, waiting = null, sheet = null;
   const root = document.documentElement, kept = new Map();       // panel id -> {sig, body}
 
-  const note = (what, why) => { if (!notes.has(what)) { notes.set(what, why); console.warn(`plugin ${now.name}: ${what} ${why}`); } };
+  const note = (what, why) => { what = what.slice(0, 40); if (!notes.has(what) && notes.size < 20) { notes.set(what, why); console.warn(`plugin ${now.name}: ${what} ${why}`); } };
   const drop = (hook, e) => { delete hooks[hook]; note(hook, e instanceof Wrong ? `gave ${e.message}, dropped` : "failed, dropped"); };
   const run = (hook, read, ...args) => { try { return read(hooks[hook](...args)); } catch (e) { drop(hook, e); return undefined; } };
   const changed = () => { rev++; kept.clear(); onChange(); };
@@ -140,18 +147,19 @@ export function createLook(onChange) {
 
   // siblings in the plugin's order; the list itself stays parent before child
   function order(agents) {
-    const copy = structuredClone(agents), at = new Map(copy.map((a, i) => [a.id, i])), groups = new Map();
-    for (const a of copy) { const p = at.has(a.parent) ? a.parent : null; groups.set(p, [...groups.get(p) || [], a]); }
-    for (const g of groups.values()) g.sort((a, b) => { const v = hooks.agentOrder(a, b); need(typeof v === "number" && !isNaN(v), "no number"); return v; });
-    const out = [], seen = new Set(), walk = a => { if (seen.has(a.id)) return; seen.add(a.id); out.push(agents[at.get(a.id)]); (groups.get(a.id) || []).forEach(walk); };
+    const copy = new Map(agents.map(a => [a.id, structuredClone(a)])), groups = new Map();       // the hook sees the copies only: one that changes them changes nothing here
+    for (const a of agents) { const p = copy.has(a.parent) ? a.parent : null; groups.set(p, [...groups.get(p) || [], a]); }
+    for (const g of groups.values()) g.sort((a, b) => { const v = hooks.agentOrder(copy.get(a.id), copy.get(b.id)); need(typeof v === "number" && !isNaN(v), "no number"); return v; });
+    const out = [], seen = new Set(), walk = a => { if (seen.has(a.id)) return; seen.add(a.id); out.push(a); (groups.get(a.id) || []).forEach(walk); };
     (groups.get(null) || []).forEach(walk);
-    copy.forEach(walk);
+    agents.forEach(walk);
     return out;
   }
 
   function dress(m) {
     use(m.plugin);
     m.look = rev;
+    m.sequence = { ...m.sequence, steps: (Array.isArray(m.sequence.steps) ? m.sequence.steps : []).filter(s => s && typeof s === "object") };
     if (hooks.agentOrder) try { m.agents = order(m.agents); } catch (e) { drop("agentOrder", e); }
     if (hooks.nodeChips || hooks.nodeLine) m.agents = m.agents.map(a => {
       const fig = m.figures[a.id] || {}, out = { ...a };

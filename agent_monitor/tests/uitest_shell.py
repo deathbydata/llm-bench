@@ -24,7 +24,7 @@ from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
 MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False,
-        "looks": {}, "views": None, "default_view": None, "sequence": None}      # what the demo plugin brings to the page
+        "looks": {}, "order": False, "views": None, "default_view": None, "sequence": None}      # what the demo plugin brings to the page
 LOSE, GONE, ASKED = set(), set(), []         # files whose next request fails, files that always do, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
@@ -64,7 +64,8 @@ def runs():
 
 def capability(cap):
     return {"tree": {"agents": [{"id": "a1", "parent": None, "name": "Root Agent", "status": "running", "task": "demo root task\nsecond line", "skills": ["demo_skill"], "pending": 2, "error": None},
-                                {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"}],
+                                {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"},
+                                *[{"id": "a3", "parent": "a1", "name": "Second Child", "status": "done", "task": "", "skills": [], "pending": 0, "error": None}] * MODE["order"]],
                      "flags": [{"key": "budget_paused", "label": "budget_paused", "level": "warn"}]},
             "notes": [{"id": "n1", "title": "demo note", "text": MODE["note"], "category": "methodology", "agent": "a1", "updated": T % 1}],
             "plan": {"todos": [{"id": "t1", "agent": "a1", "title": "demo todo", "priority": "high", "status": "todo"}],
@@ -342,17 +343,17 @@ def drive(ws, base):
 
     # ---- what a plugin brings: its theme, its hooks, its views
     token = lambda k: js(f"getComputedStyle(document.documentElement).getPropertyValue('--am-{k}').trim()")
-    base_accent = token("accent")
+    base_accent, base_muted, base_line = token("accent"), token("muted"), token("line")
     MODE["sequence"] = {"steps": [{"id": "one", "label": "one", "state": "done"}, {"id": "two", "label": "two", "state": "active"}, {"id": "extra", "label": "extra", "state": "todo"}], "current": "two"}
     go("#view=panels")
     ok(wait("[...document.querySelectorAll('#rail .step')].map(e=>e.textContent).join()==='one,two,extra'"), "phase rail: the adapter's own steps without a view.js")
     MODE["looks"] = {
-        "theme.css": """@import url("/evil.css"); [data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-node-shape: hex; --am-bg: url(/evil.png); --am-text: var(--x); --other: 1; color: red; } body { display: none; } [data-plugin="stream"] { --am-accent: red; }""",
+        "theme.css": """@import url("/evil.css"); [data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-node-shape: hex; --am-bg: url(/evil.png); --am-text: var(--x); --am-muted: inherit; --am-line: attr(title); --other: 1; color: red; } body { display: none; } [data-plugin="stream"] { --am-accent: red; }""",
         "view.js": """AM.plugin("demo", { sequence: [{ id: "two", label: "Second <img src=x>" }, { id: "one", label: "First" }], agentOrder: (a, b) => 0, nodeChips: () => ["x"],
             panels: () => [{ id: "own", title: "own panel", render: d => ({ rows: d.agents.map(a => ({ label: a.name, value: a.status })) }) }] });""", }
     go("#view=panels")
     ok(wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim()==='rgb(9, 8, 7)'") and token("node-shape") == "hex", "theme: the documented tokens are set")
-    ok(js("getComputedStyle(document.body).display!=='none' && getComputedStyle(document.documentElement).color!=='rgb(255, 0, 0)'") and "url" not in token("bg") and "var" not in token("text") and token("-other") == "", "theme: nothing else gets through")
+    ok(js("getComputedStyle(document.body).display!=='none' && getComputedStyle(document.documentElement).color!=='rgb(255, 0, 0)'") and "url" not in token("bg") and "var" not in token("text") and token("-other") == "" and [token("muted"), token("line")] == [base_muted, base_line], "theme: nothing else gets through", [token("muted"), token("line")])
     has("#looknote", "theme.css has", "theme: what was left out is said")
     ok(not any("evil" in x for x in js("performance.getEntriesByType('resource').map(e=>e.name)")), "theme: it asks for no file")
     ok(wait("[...document.querySelectorAll('#rail .step')].map(e=>e.textContent+' '+e.dataset.step).join()==='Second <img src=x> two,First one,extra extra'"), "phase rail: the order and words of view.js, unknown steps last", text("#rail"))
@@ -371,6 +372,12 @@ def drive(ws, base):
             ("AM.plugin('demo', { nodeChips: () => 7 });", "nodeChips gave", "a hook that returns nonsense"),
             ("AM.plugin('demo', { nodeLine: () => ({ text: { toString() { return 'x'; } } }) });", "nodeLine gave", "a hook that returns an object for text"),
             ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render() { const e = document.createElement('div'); e.append(document.createElement('iframe')); return e; } }] });", "panel p gave", "a panel with an element that may not be used"),
+            ("AM.plugin('demo', { nodeLine: () => new Promise(() => {}) });", "nodeLine gave", "a hook that returns a promise"),
+            ("AM.plugin('demo', { nodeChips: () => [{ label: 'x', get value() { throw new Error('x'); } }] });", "nodeChips failed", "a hook result whose getter throws"),
+            ("AM.plugin('demo', { panels: () => [{ id: { toString: () => 'p' }, title: 'p', render: () => 'x' }] });", "panels gave", "a panel whose id is no text"),
+            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render: () => document.getElementById('rail') }] });", "panel p gave a part of the page", "a panel that gives a part of the page"),
+            ("AM.plugin('demo', { get nodeChips() { throw null; } });", "view.js gave no hooks", "hooks that cannot be read"),
+            ("AM.plugin('demo', JSON.parse('{\"__proto__\": {\"nodeChips\": 1}}'));", "__proto__ is not a hook", "a hook called __proto__"),
             ("AM.plugin('demo', { sequence: 4, madeUp: 1 });", "sequence is not", "hooks of the wrong kind"),
             ("AM.plugin('other', {});", "registered nothing", "a file that registers another name"),
             ("AM.plugin('demo', {", "view.js did not load", "a file that does not parse"),
@@ -379,7 +386,21 @@ def drive(ws, base):
         go("#view=panels")
         has("#looknote", note, what + ": one note")
         ok(wait("document.querySelectorAll('.tree [data-agent]').length===3 && document.querySelectorAll('#looknote').length===1") and "Root Agent" in text(".tree") and "one" in text("#rail"), what + ": the page works on")
-    MODE["looks"], MODE["sequence"] = {}, None
+    MODE["looks"] = {"view.js": "AM.plugin('demo', Object.fromEntries(Array.from({ length: 500 }, (_, i) => [i + 'x'.repeat(1e5), 1])));"}
+    go("#view=panels")
+    has("#looknote", "(+19 more)", "500 made-up hooks: 20 notes at most")
+    ok(js("document.querySelector('#looknote').title.length") < 2000, "and each is short")
+    MODE["looks"] = {"view.js": "AM.plugin('demo', { emblem: { stroke: ['M0 0H9'], fill: [] }, agentOrder(a, b) { a.id = b.id = 'gone'; return 0; } });"}
+    MODE["order"] = True
+    go("#view=panels")
+    ok(wait("!!document.querySelector('#plugin .emblem')") and wait("document.querySelectorAll('.tree [data-agent]').length===4", 5) and "Root Agent" in text(".tree"), "an agentOrder that changes what it is given changes nothing on the page", text("#view")[:90])
+    MODE["looks"], MODE["order"] = {}, False
+    MODE["sequence"] = {"steps": [None, 7, *({"id": f"s{i}", "label": f"step {i} " + "long " * 80 * (i in (3, 39)), "state": "odd"} for i in range(40))], "current": "nowhere"}
+    go("#view=panels")
+    ok(wait("document.querySelectorAll('#rail .step').length===40") and "0 / 40" in text("#rail"), "phase rail: 40 steps, junk among them, and a current step that is not there", text("#rail")[:80])
+    ok(js("[...document.querySelectorAll('#rail .step')].every(e=>e.offsetWidth>12) && document.documentElement.scrollWidth<=innerWidth"), "phase rail: a long label leaves room for the others",
+       js("[...document.querySelectorAll('#rail .step')].map(e=>e.offsetWidth).join()"))
+    MODE["sequence"] = None
 
     MODE.update(views=["feed", "target"], default_view="feed")
     go("")
