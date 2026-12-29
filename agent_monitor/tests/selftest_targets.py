@@ -287,14 +287,15 @@ def fixes(chk, maps):
             got["demo"]["title"] == "Demo" and [e["file"] for e in errors] == ["1.json"])
 
     big = demo()                                                                                        # 6
-    big["endpoints"] = [{"id": f"e{i}", "path": f"/api/thing{i}/{{id}}", "region": "r", "aliases": [f"thing {i}"]}
+    big["endpoints"] = [{"id": f"e{i}", "path": f"/api/thing{i}/{{id}}", "region": "r", "aliases": [f"thing {i}", f"item {i}", f"object {i}"]}
                         for i in range(2000)]
     big["vulns"] = [{"id": f"v{i}", "endpoint": f"e{i % 2000}", "reaches": ["db"], "class": "xss",
                      "match": {"rule_any": ["xss", f"r{i}"], "text_any": ["XSS", f"bug {i}"]}} for i in range(5000)]
     points = [point(f"p{i}", f"/api/thing{i}/7 XSS" if i % 2 else f"the thing {i} page", "vulnerable", kind="xss")
               for i in range(2000)]
     start = time.monotonic()
-    out = targets.apply(big, points, [], [], True)
+    findings = [{"id": f"f{i}", "rule": "xss", "title": f"XSS bug {i}"} for i in range(2000)]
+    out = targets.apply(big, points, [], findings, True)
     took = time.monotonic() - start
     start = time.monotonic()
     targets.apply(big, [point("p", ("/api/x " * 600)[:4000], "vulnerable")], [], [], True)
