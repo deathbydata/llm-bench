@@ -306,6 +306,8 @@ def test_limits(ok):
     s.feed(line(rec("z", "c2", new=["x"])))
     ok("c9" not in s.conversations and "m1" in s.state(seq)["removed_calls"] and s.bytes == held(s),
        "a moved call whose new conversation is dropped between two polls is reported removed")
+    s.feed(line(rec("m1", "c9", new=["x"])))
+    ok("m1" in s.calls and "m1" not in s.state(seq)["removed_calls"], "a call that came back is not reported removed")
 
     big = stream.cut_message(msg("é" * 200000))
     ok(big["parts"][0]["content"].endswith(stream.CUT) and stream._size(big) < stream.MAX_BODY + 200, "a message over 64 KB is cut with a marker")

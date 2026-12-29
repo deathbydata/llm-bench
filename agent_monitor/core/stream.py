@@ -456,7 +456,7 @@ class Store:
             gone = [] if reset else list(itertools.islice(self.events, after - self.floor, None))
             return {"seq": self.seq, "reset": reset,
                     "removed_conversations": [e["conversation"] for e in gone if e["type"] == "removed"],
-                    "removed_calls": [e["span_id"] for e in gone if e["type"] == "call_removed"],
+                    "removed_calls": [e["span_id"] for e in gone if e["type"] == "call_removed" and e["span_id"] not in self.calls],
                     "conversations": [self._summary(c) for c in convs],
                     "calls": [{**k.info, "seq": k.seq} for c in convs for k in c.calls if reset or k.seq > after]}
 
