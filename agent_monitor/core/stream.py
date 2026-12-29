@@ -302,6 +302,10 @@ def _parts(messages, kind):
             for p in m["parts"] if isinstance(p, dict) and p.get("type") == kind]
 
 
+def _call_id(p):
+    return p["id"][:MAX_LINE_TEXT] if isinstance(p.get("id"), str) else None
+
+
 class _Line:
     __slots__ = ("id", "span", "conversation", "time", "tool", "text", "status", "call", "order", "seq", "size")
 
@@ -489,10 +493,10 @@ class Store:
         if results:
             asked = {}
             for x in sorted(self.lines.values(), key=lambda x: x.order):
-                if x.call and x.conversation == cid and x.order < c.order:
+                if x.conversation == cid and x.order < c.order:
                     asked.setdefault(x.call, []).append(x)
             for p in reversed(results):         # from the newest on: a framework may use an id again
-                same = asked.get(p["id"]) if isinstance(p.get("id"), str) else None
+                same = asked.get(_call_id(p))       # without ids: by their order
                 x = same.pop() if same else None
                 if x and x.status == "running":
                     x.status, x.seq = "error" if p.get("is_error") is True else "ok", self.seq
@@ -506,7 +510,7 @@ class Store:
             x.time = c.info["end_time"] or c.info["start_time"]
             x.tool = _one_line(p["name"]) if isinstance(p.get("name"), str) else ""
             x.text = arg_text(p.get("arguments"))
-            x.call = p["id"][:MAX_LINE_TEXT] if isinstance(p.get("id"), str) else None
+            x.call = _call_id(p)
             was = had.get(x.id)
             x.status = was.status if was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call) else "running"
             x.size = _line_size(x)

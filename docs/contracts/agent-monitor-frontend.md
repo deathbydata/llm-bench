@@ -132,8 +132,8 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      
   flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
 - `time` is when the reply ended (or `null`), `agent` is `null` until the conversation is matched.
 - `status`: `running` until a later call of the conversation brings the tool's result, then `ok`, or `error` when the result part has
-  `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** With no result seen, or no id
-  on the tool call, it stays `running`.
+  `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** Results without an id go to the
+  newest tool calls without one. With no result seen it stays `running`: so does the last tool call of an agent that stopped.
 - `/api/state` gives those changed after `after`; with `reset: true` all of them, oldest first. An event of `/api/events` (`call` or `conversation`)
   has `tool_lines` when it changed any and no later event changed them again.
 - To keep a copy: on `reset` empty it; drop the lines of each conversation in `removed_conversations`, and those whose `span_id` is

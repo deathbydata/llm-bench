@@ -430,6 +430,11 @@ def test_tool_lines(ok):
     ok([x["id"] for x in lines()] == ["o2/0", "o1/0"] and s.bytes == held(s), "a call sent again has its lines last, as in the copy a page keeps")
 
     s = stream.Store()
+    s.feed(line(rec("n1", **tools((None, "n", "a"), (None, "n", "b"), ("i" * 300, "n", "c"), (None, "n", "d")))))
+    s.feed(line(rec("n2", **results("i" * 300, None))))
+    ok([x["status"] for x in lines()] == ["running", "running", "ok", "ok"], "a long id finds its line; a result without an id is that of the newest call without one")
+
+    s = stream.Store()
     s.feed(line(rec("m1", **tools(*((str(i), "n", str(i)) for i in range(stream.MAX_LINES + 50))))))
     ok(len(s.lines) == 400 and lines()[0]["text"] == "50" and s.bytes == held(s), "the ring holds the newest 400, also of one reply")
     s.feed(line(rec("m2", **tools(("x", "n", "last")))))
