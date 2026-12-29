@@ -44,7 +44,8 @@
     if (r.effort) parts.push('effort ' + r.effort);
     return parts.join(', ');
   }
-  const cfgKey = (r) => r.lane_key || r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
+  // the server's key (scores.config_key), which the scorecard link looks up: a run on an endpoint has its thinking budget in it
+  const cfgKey = (r) => r.lane_key || r.model + '|' + r.ctx + '|' + (r.config_fp || 'no-fingerprint') + (r.remote && Number.isInteger(r.reasoning_budget) ? ', thinking budget ' + r.reasoning_budget : '') + (B.suiteTag(r) ? '|s:' + r.suite + ' ' + (r.suite_v || '1') : '');
   function groupConfigs(runs) {
     const m = new Map();
     for (const r of runs) { const k = cfgKey(r); if (!m.has(k)) m.set(k, { key: k, model: B.shown(r), lane: !!r.lane_key, ctx: r.ctx, fp: r.lane_key ? '' : r.config_fp || '', runs: [] }); m.get(k).runs.push(r); }
