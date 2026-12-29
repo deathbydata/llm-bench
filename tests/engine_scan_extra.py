@@ -410,6 +410,12 @@ def selftest_block_ports_and_fingerprints():
         chk("block.high", False, "a port above 65535 must be refused")
     except ValueError as e:
         chk("block.high", "75000" in str(e), str(e))
+    for tag, c in (("target", {"scan": {"target_port": 19185}}), ("range", {"scanplus": {"range": [18100, 19200]}})):
+        try:
+            scan_block.apply(c, 1)
+            chk(f"block.overlap.{tag}", False, "configured ports that reach into another block must be refused")
+        except ValueError as e:
+            chk(f"block.overlap.{tag}", "overlap" in str(e) and scan_block.apply(c, 0) is c, str(e))
     for bad in ("-1", "16", "x"):
         try:
             with contextlib.redirect_stderr(io.StringIO()):

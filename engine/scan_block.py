@@ -31,14 +31,23 @@ def ports_of(cfg, n):
             "ports": [p + add for p in ports], "range": [lo + add, hi + add]}
 
 
+def _all(b):
+    return {b["target_port"], *b["ports"], *range(b["range"][0], b["range"][1] + 1)}
+
+
 def apply(cfg, n):
-    """cfg with block n's ports; cfg itself for block 0.  ValueError when a port of the block is not a port number."""
+    """cfg with block n's ports; cfg itself for block 0.  ValueError when a port of the block is not a port number, or when the
+    configured ports are so far apart that two blocks share some."""
     if not n:
         return cfg
     b = ports_of(cfg, n)
     top = max(b["target_port"], *b["ports"], *b["range"])
     if top > 65535:
         raise ValueError(f"block {n} needs port {top}, above 65535 (see scan.target_port and scanplus.ports in the config)")
+    own = _all(ports_of(cfg, 0))
+    shared = next((p for k in range(1, MAX_BLOCK + 1) for p in sorted(own & _all(ports_of(cfg, k)))), None)
+    if shared is not None:
+        raise ValueError(f"the configured ports of two blocks overlap at port {shared} (see scan.target_port and scanplus.range in the config)")
     return {**cfg, "scan": {**(cfg.get("scan") or {}), "target_port": b["target_port"]},
             "scanplus": {**(cfg.get("scanplus") or {}), "ports": b["ports"], "range": b["range"]},
             KEY: {"info": b, "base": {k: cfg[k] for k in SECTIONS if k in cfg}}}
