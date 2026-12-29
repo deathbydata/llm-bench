@@ -1542,6 +1542,9 @@ def selftest_lane_runs():
                     f.write("EDITED")
                 code, text, _r, sent = run("--fork-from", os.path.basename(rec)[:-6], "--fork-rid", str(rid), "--fork-system-file", sysf)
                 chk("profile.lane.fork", code is None and len(sent) == 1 and sent[0].get("top_k") == 7, f"a fork of a lane's run: {code!r} {len(sent)}")
+                serve(props("Fam-One-Q5.gguf"))     # the same family, so the same sampling, but another model
+                code, text, _r, sent = run("--fork-from", os.path.basename(rec)[:-6], "--fork-rid", str(rid), "--fork-system-file", sysf)
+                chk("profile.lane.fork.model", isinstance(code, str) and "Fam-One-Q5" in code and not sent, f"a fork on a lane that serves another model is refused: {code!r} {len(sent)}")
     except Exception as e:
         _caught(fails, key, e, "lane runs raised")
     return _scrubbed(fails, key)

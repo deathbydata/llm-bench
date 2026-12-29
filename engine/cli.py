@@ -626,10 +626,14 @@ def _load_models(a, fork, tests):
         if cfg["models"][n].get("server") and cfg["models"][n].get("args"):
             print(f"note: {n}: its args are ignored for an endpoint; the remote llama-server has the arguments it was started with", flush=True)
     if fork is not None:
-        mc = cfg["models"][names[0]]
+        mc, facts = cfg["models"][names[0]], {}
         if is_lane(mc) and (a.allow_remote or not remote_needs_consent(mc["endpoint"])):
-            mc = lane_entry(cfg, mc, read_facts(mc)[1])[0]      # the sampling the fork will run with
+            facts = read_facts(mc)[1]
+            mc = lane_entry(cfg, mc, facts)[0]      # the sampling the fork will run with
         bad = fork.check_profile(*profile_of(mc)) or fork_server_mismatch(fork.plan.run_start, mc)
+        was, now = fork.plan.run_start.get("served_name"), facts.get("served_name")
+        if not bad and was and now and was != now:
+            bad = f"the lane serves {now} but the parent ran on {was}: a fork needs the parent's model"
         if bad:
             sys.exit(f"error: {bad}")
         state.FORK = fork
