@@ -255,7 +255,7 @@ def drive(ws, base):
         ok(js("sessionStorage.getItem('am.starts')") is None or wait("sessionStorage.getItem('am.starts') === null", 10), f"{name}: the count of starts is over")
     GONE.add("app.js")
     for _ in range(4):
-        js("sessionStorage.clear()")
+        js("sessionStorage.setItem('am.starts', '-50')")      # not a count: it begins at one
         asked = ASKED.count("app.js")
         opened()
         end = time.time() + 30
@@ -401,6 +401,14 @@ def drive(ws, base):
     ok(js("[...document.querySelectorAll('#rail .step')].every(e=>e.offsetWidth>12) && document.documentElement.scrollWidth<=innerWidth"), "phase rail: a long label leaves room for the others",
        js("[...document.querySelectorAll('#rail .step')].map(e=>e.offsetWidth).join()"))
     MODE["sequence"] = None
+
+    # ---- boot.js after the fact: a lost file of a plugin starts nothing again
+    wait("performance.now() > 9500")        # the page's own boot.js has looked for the last time
+    js("""(async () => { window.__same = 1; await import('/api/plugin/demo/gone.js').catch(() => {});
+        delete document.documentElement.dataset.started; await import('/static/boot.js?again'); })()""")
+    time.sleep(1.2)
+    ok(js("window.__same") == 1, "boot.js: a plugin's lost file does not start the page again")
+    js("document.documentElement.dataset.started = '1'")
 
     MODE.update(views=["feed", "target"], default_view="feed")
     go("")
