@@ -580,7 +580,7 @@ export function mount(root, api) {
     if (a === "in") zoomBy(1.25); else if (a === "out") zoomBy(0.8); else if (a === "cut") { cut = !cut; pref("cut", cut); drawHud(); touch(); } else if (a === "legend") { showLegend = !showLegend; pref("legend", showLegend); drawHud(); resize(); }
     else { const had = sel; setSize(100); pref("size", 100); if (had) focus(null, true); Object.assign(goal, home()); goal.az = cam.az - (((cam.az % TAU) + TAU + Math.PI) % TAU - Math.PI); auto = true; touch(); save(); }
   });
-  listen(mq, "change", (e) => { reduced = e.matches; touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) wake(); });
+  listen(mq, "change", (e) => { reduced = e.matches; if (reduced) born.forEach((t, k) => born.set(k, -1e3)); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) wake(); });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
 
   const ready = import(THREE_URL).then((m) => { if (dead) return; T = m; try { start(); } catch (e) { giveUp(); return; } apply(); }, () => { if (!dead) giveUp(); });

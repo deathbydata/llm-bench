@@ -398,6 +398,18 @@ def checks(ws, url, shots):
         if name[0] == "2":
             print("%s: %.0f ms an update, %.0f ms the slowest frame, %d labels" % (name, r["apply"], r["frame"], r["labels"]), flush=True)
             ok(r["labels"] <= 320, "bounded: labels with " + name, r["labels"])
+    # reduced motion switched on while a breach is still growing
+    js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}")
+    quiet = base_model()
+    quiet["live"] = False
+    js("open3d(%s)" % json.dumps(quiet)); js("settle()")
+    quiet["surface"]["points"][1]["state"] = "vulnerable"
+    js("view.update(%s)" % json.dumps(quiet))
+    ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    time.sleep(0.5)
+    ok(js("pending()") == 0, "reduced motion during a breach's growth: the frame loop ends")
+    ws.call("Emulation.setEmulatedMedia", features=[])
+    js("view.destroy()")
     r = js("(async () => { HTMLCanvasElement.prototype.getContext = () => null; prefs = {}; await open3d(model); return [prefs.fallback, !document.querySelector('.tv-notice').hidden, document.querySelector('.tv-notice').textContent.includes('WebGL')]; })()")
     ok(r == ["graph", True, True], "no WebGL: a notice and the graph fallback", r)
     js("view.destroy()")
