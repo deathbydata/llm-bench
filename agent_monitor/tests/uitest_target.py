@@ -341,6 +341,9 @@ def checks(ws, url, shots):
     js("view.update({...%s, selection: {kind: 'finding', id: 'f3'}})" % json.dumps(m2)); js("settle()")
     d = dbg()
     ok(d["selected"] == {"kind": "endpoint", "id": "finding:f3"}, "a selected finding is followed", d["selected"])
+    js("view.update({...%s, selection: null})" % json.dumps(m2)); js("settle()")
+    click(by(dbg()["endpoints"], "finding:f3"))
+    ok(js("selected.at(-1)") == {"kind": "finding", "id": "f3"}, "click a finding that has no endpoint: the finding is selected", js("selected.at(-1)"))
 
     # context loss, destroy, no WebGL
     r = js("""(async () => { const x = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); x.loseContext(); await new Promise((r) => setTimeout(r, 200)); const a = [view.debug().lost, !document.querySelector('.tv-notice').hidden];

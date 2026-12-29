@@ -48,7 +48,7 @@ function readSurface(model) {
     list(model.findings).forEach((f) => {
       if (!offFindings.has(f.id)) return;
       const loc = str(f.location), at = endpoints.filter((e) => e.label.length > 1 && loc.includes(e.label)).sort((a, b) => b.label.length - a.label.length)[0] || null;
-      const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false });
+      const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false, finding: f.id });
       if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
     });
     points.forEach((p) => { const e = p.state === "vulnerable" && offPoints.has(p.id) && byPoint.get(p.id); if (e && !stray.has(e)) stray.set(e, { id: "point:" + p.id, title: "" }); });
@@ -338,7 +338,7 @@ export function mount(root, api) {
   function focus(s, tell) {
     const was = sel ? sel.kind + sel.id : ""; sel = s; hover = null; auto = false;
     if (s) aim(); else { goal.t = [0, 0, 0]; if (was) goal.zoom = 1; }
-    if (tell) { const e = s && s.kind === "endpoint" ? sc.epOf.get(s.id) : null, out = s ? { kind: s.kind, id: e ? epKey(e) : s.id } : { kind: null, id: null }; seen = JSON.stringify([out.kind, out.id]); api.select(out); }
+    if (tell) { const e = s && s.kind === "endpoint" ? sc.epOf.get(s.id) : null, out = e && e.id === "finding:" + e.finding ? { kind: "finding", id: e.finding } : s ? { kind: s.kind, id: e ? epKey(e) : s.id } : { kind: null, id: null }; seen = JSON.stringify([out.kind, out.id]); api.select(out); }
     touch(); save();
   }
   function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); }
