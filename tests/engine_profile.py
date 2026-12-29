@@ -1490,7 +1490,7 @@ def selftest_lane_runs():
                 chk("profile.lane.fallback", b.get("sampling_from") == "entry" and {(x.get("temperature"), x.get("top_k")) for x in sent} == {(0.6, 20)}, f"no match: the entry's own sampling: {sent[:1]}")
                 serve(ONE)
                 _c, _t, a2, _s = run(name="lane-b")
-                chk("profile.lane.group", a2["config_fp"] != a["config_fp"] and scores.config_key(a) == scores.config_key(a2) == "Fam-One-Q4|4096|temperature 0.3, top_k 7"
+                chk("profile.lane.group", a2["config_fp"] != a["config_fp"] and scores.config_key(a) == scores.config_key(a2) == "Fam-One-Q4|4096|temperature 0.3, top_k 7, thinking budget 8192"
                     and scores.config_key(b) != scores.config_key(a), f"one model on two lanes is one configuration: {scores.config_key(a2)}")
                 serve(ONE, TWO)         # planned while ONE is served (gen is skipped), another model by the time it starts
                 _c, text, r, _s = run(rerun="never", tests="gen,tools")
