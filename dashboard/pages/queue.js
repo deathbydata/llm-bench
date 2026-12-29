@@ -107,16 +107,17 @@
     const form = h('details', { class: 'qdet qadd' }, h('summary', {}, 'add an item with a time limit'), fArgs, fNote,
       h('div', { class: 'toolbar2' }, h('label', {}, 'time limit (min) ', fTime), h('label', {}, 'RAM override (GB, optional) ', fRam),
         h('label', { class: 'inline', for: 'qfront' }, fFront, ' add to front'), fAdd), fMsg);
-    const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept'], ['max_parallel', 'runs at once (one per lane)']];
-    const sIn = new Map(SET.map(([k, l]) => [k, h('input', { type: 'number', step: 'any', 'aria-label': l })]));
+    const SET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept'], ['max_parallel', 'runs at once (one per lane)'], ['scan_max', 'scan runs at once'], ['scan_min_free_ram_gb', 'min free RAM for a second scan (GB)']];
+    const AUTO = ['max_parallel', 'scan_max'];      // 0 = automatic: shown as an empty field that reads "automatic"
+    const sIn = new Map(SET.map(([k, l]) => [k, h('input', { type: 'number', step: 'any', placeholder: AUTO.includes(k) ? 'automatic' : false, 'aria-label': l })]));
     const sSave = h('button', { class: 'btn', type: 'button', on: { click: async () => {
-      const body = {}; for (const [k] of SET) { const n = num(sIn.get(k).value); if (n !== null) body[k] = n; }
+      const body = {}; for (const [k] of SET) { const n = num(sIn.get(k).value); if (n !== null) body[k] = n; else if (AUTO.includes(k) && q && q.settings && q.settings[k] !== undefined) body[k] = 0; }
       if (await post('settings', body)) fillSettings(true);
     } } }, 'Save');
     const settings = h('details', { class: 'qdet qset' }, h('summary', {}, 'queue settings'), h('div', { class: 'qsetgrid' }, SET.map(([k, l]) => h('label', {}, l, sIn.get(k)))), sSave);
     function fillSettings(force) {
       const s = q && q.settings || {};
-      for (const [k] of SET) { const el = sIn.get(k); if (s[k] !== undefined && (force || document.activeElement !== el)) el.value = s[k]; }
+      for (const [k] of SET) { const el = sIn.get(k); if (s[k] !== undefined && (force || document.activeElement !== el)) el.value = AUTO.includes(k) && s[k] === 0 ? '' : s[k]; }
       if (document.activeElement !== fTime && (!fTime.value || force)) fTime.value = s.default_time_limit_min !== undefined ? s.default_time_limit_min : '';
     }
     const roWrap = () => { sSave.disabled = fAdd.disabled = !!why(); sSave.title = fAdd.title = why(); };
@@ -136,7 +137,7 @@
         const rs = wo.reasons || wo.reason || (typeof w === 'string' ? w : '');
         const rsT = Array.isArray(rs) ? rs.join('; ') : String(rs);
         const who = wo.models ? wo.models + ' at ' + (wo.ctx || '-') : p ? p.models + ' at ' + p.ctx + ', ' + p.suite : 'queue';
-        return (item === ws[0] ? 'Next item (' : 'Item (') + who + ') is held: ' + rsT + (/is busy with another client/.test(rsT) ? '. Rechecked every 15 s until the lane is free.' : '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.');
+        return (item === ws[0] ? 'Next item (' : 'Item (') + who + ') is held: ' + rsT + (/is busy with another client/.test(rsT) ? '. Rechecked every 15 s until the lane is free.' : /one more scan beside a running one/.test(rsT) ? '. Rechecked every 15 s until there is enough free RAM.' : '. Retrying every 15 s; skipped after ' + (q.settings && q.settings.precheck_wait_s !== undefined ? q.settings.precheck_wait_s : '-') + ' s.');
       });
       if (!waitTexts.length && !q.paused && !q.current && nb) waitTexts.push('Next start in about ' + nb + ' s');
       const retry = ws.find((i) => i.attempts > 0), retryWait = !!(nb && retry);
@@ -149,6 +150,7 @@
           h('div', { class: 'k-headr' }, !q.current && retryWait ? btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel', { id: retry.id }); }, '') : null,
             q.broken ? btn('Reset queue', () => { if (window.confirm('Reset the queue? This discards the queue file and starts empty.')) post('reset'); }) : null,
             q.paused ? btn('Resume', () => post('resume'), 'primary') : btn('Pause', () => post('pause')))),
+        (q.lanes || []).length ? h('div', { class: 'note qlanes' }, 'lanes: ' + q.lanes.map((l) => l.lane + ' ' + (l.up === true ? 'up' : l.up === false ? 'down' : 'not asked yet')).join(' · ')) : null,
         why2 ? h('div', { class: 'note' }, why2) : null, waitTexts.map((t) => h('div', { class: 'note' }, t)),
         restart ? h('div', { class: 'note' }, 'The queue was paused by a dashboard restart. Press Resume to continue.') : null,
         q.last_error ? h('div', { class: 'note' }, 'last error: ' + q.last_error) : null);
@@ -187,7 +189,7 @@
         const box = h('div', { class: 'qrun' },
           h('div', { class: 'qrunrow' },
             h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
-              st.modEl, it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, r.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
+              st.modEl, r.scan && typeof r.scan_block === 'number' ? h('span', { class: 'k-dim' }, 'port block ' + r.scan_block) : null, it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, r.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
             h('div', { class: 'k-acts' }, st.aEl,
               linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel', { id: it.id }); }, 'link'))),
           it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl);
