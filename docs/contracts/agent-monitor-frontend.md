@@ -121,3 +121,23 @@ server, and the made-up plugin in `tests/breakwater/` from its files to the page
 - 2026-12-29: plugin looks: `look.js`, `api.panel`, `branch`, `sequence`, `emblem`, `panels`, `look`, `look_notes`, `event_count`, `last_event`,
   `contacted`, `settled`; events say who and what; tokens for branches, lanes, radius and texture.
 - 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.
+
+## Tool lines: one line per tool call
+```
+tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      // at most 400, all conversations together
+```
+- The server sends them, in `/api/state` and on `/api/events`, without a conversation's messages being loaded. `model.js` does not
+  put them in the model yet; a view that needs them gets them there under this name.
+- One entry for each tool call in a finished call's reply (none for a call that ended in an error). `text` is the arguments
+  flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
+- `time` is when the reply ended (or `null`), `agent` is `null` until the conversation is matched.
+- `status`: `running` until a later call of the conversation brings the tool's result, then `ok`, or `error` when the result part has
+  `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** Results without an id go to the
+  newest tool calls without one. With no result seen it stays `running`: so does the last tool call of an agent that stopped.
+- `/api/state` gives those changed after `after`; with `reset: true` all of them, oldest first. An event of `/api/events` (`call` or `conversation`)
+  has `tool_lines` when it changed any and no later event changed them again.
+- To keep a copy: on `reset` empty it; drop the lines of each conversation in `removed_conversations`, and those whose `span_id` is
+  in `calls`; then put each line received by `id`, and keep the newest 400. Lines of a call in `removed_calls` stay.
+  Keep the copy with `/api/state?after=`, asked at each event, as `model.js` does: it gives the lines in the server's order. The events' own lines
+  are enough to show a line at once, not for the order: a line changed again comes with the later event. A copy may hold a few older
+  lines than the server: those it let go for newer lines that are gone by now.
