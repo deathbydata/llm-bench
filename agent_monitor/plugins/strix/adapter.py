@@ -192,7 +192,7 @@ def _signed(agents, text, cut):
         own = next((i for i in reversed(range(len(words))) if words[i].group() == aid and words[i].start() < starts), None)
         if own is None:
             continue
-        if not cut and {w.group() for w in words} == {aid}:
+        if not cut and set(re.findall("[0-9a-fA-F]{8,}", text)) == {aid}:
             found.append((aid, set()))      # it names this agent and nobody else: the parent may be missing
             continue
         block = [w for w in words[own:] if w.start() < starts]

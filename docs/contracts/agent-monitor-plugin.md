@@ -73,7 +73,7 @@ The Strix adapter takes only a conversation that began within the run, and reads
   agent, or an agent listed without a parent so far, stands there, when the kept end starts too close to
   the own id to tell, or when two agents fit.
 - Without the parent's id: only in a message that was not cut, names that one agent and holds no other
-  word like an id, and still ends in its task. A helper call that only names an agent matches nobody.
+  hex word of 8 or more digits, and still ends in its task. A helper call that only names an agent matches nobody.
 - No id: the root, when the run has exactly one agent without a parent and the message is that
   agent's whole task text.
 - Another run that was on at the time and could claim it too (it lists the same agent id): no match. By the task alone, that is also

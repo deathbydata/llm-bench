@@ -229,6 +229,8 @@ def test_match(ok, tmp):
     ok(conv(said(f"Rate the report of {B}")) is None and conv(said(f"Rate the report of {B}: look at the login, then the form")) is None, "a helper naming one agent")
     ok(conv(said(f"You are {B}. look at the login")) == B and conv(said(f"You are {B}, not deadbeef. look at the login")) is None, "without the parent's id: only when no other id is there")
     ok(conv(sub(C, B, A)) is None, "a child given its parent's task")
+    ok(all(conv(said(f"You are {x}, above you {B}. look at the login")) is None for x in ("0123456789abcdef", "DEADBEEF", "deadbeef-1111-4222-8333-444455556666")),
+       "without the parent's id: not beside a longer or upper-case hex word")
 
     # the measured shape: a short message, and one that inherits its siblings' context (only its last 32 KB reach the adapter)
     def block(own, parent, do):
