@@ -47,7 +47,7 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 | `/api/state?after=<seq>` | Conversations and calls changed since `seq`, without message text; `seq` to ask from next |
 | `/api/conversation/<id>` | `messages` as rebuilt after the last call; per call its new messages (`input`), `messages_base` and reply (`output`); system prompts and tool definitions by hash |
 | `/api/events` | Server-sent events, one per change, with `id` = `seq`; resumes from `Last-Event-ID` |
-| `/api/plugins` | `{"plugins": [...]}`: each manifest, with its load `error` and its adapter's `errors` |
+| `/api/plugins` | `{"plugins": [...]}`: each manifest, with its load `error`, its adapter's `errors` and `looks`: which of `theme.css` and `view.js` it has |
 | `/api/runs?plugin=<name>` | `{"runs": [...]}`, newest first; empty when the plugin has no run folder set |
 | `/api/run/<plugin>/<run id>/<capability>` | What the adapter gives for that capability ([contracts/agent-monitor-plugin.md](contracts/agent-monitor-plugin.md), section 3) |
 | `/api/map?plugin=<name>&run=<id>` | The annotated target map of the run ([contracts/agent-monitor-target-map.md](contracts/agent-monitor-target-map.md)), or `null` when none fits. `&map=<name>` pins one |
@@ -79,7 +79,8 @@ seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps 
 
 ## The page
 `static/index.html` with `app.js` (header, view switch, drawer, URL hash), `model.js` (the model of every view) and `base.css`
-(the `--am-*` tokens a plugin may override under `[data-plugin="<name>"]`). Views are `static/views/<id>.js`, loaded when
+(the `--am-*` tokens). `look.js` puts on the shown plugin's `theme.css` and
+`view.js`, if it has them, and takes them off again. `boot.js` starts the page again, at most twice, when a script was lost. Views are `static/views/<id>.js`, loaded when
 chosen; one that does not load is asked for twice more, then a notice says to reload and the others still work. The model and the view modules are described in
 [contracts/agent-monitor-frontend.md](contracts/agent-monitor-frontend.md).
 
@@ -90,9 +91,14 @@ chosen; one that does not load is asked for twice more, then a notice says to re
   one the endpoints appear as they are found and a breach stops just inside the shell.
 - **Panels:** lanes (from the stream), the Grafana frame, agent tree, feed, wiki, findings and plan.
 - **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
+- Over the Graph and the Target view: a LIVE line with the counts, and the newest events. Each branch under the root has its own
+  colour, the same in the Graph, the Target view, the tree and the feed.
+- A framework that works in phases gets a phase rail under the totals.
 - A click on an agent, an endpoint or a finding opens the drawer beside the view.
 - The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
   the run list.
+- The views offered, and the one the page opens with, are the plugin's; a view you chose stays while the plugin has it.
+- A part of a plugin that fails is dropped, and a note in the header says which.
 - The hash holds the view, run, plugin and selection. Preferences are in localStorage per view and run.
 - It follows `/api/events`, and also asks for the stream every 4 seconds and for the plugin's data every 2. The two do not wait
   for each other. On a 503 it keeps the last data, shows "plugin busy" in the header and asks again.
@@ -115,7 +121,8 @@ A section uses another only through its contract (`docs/contracts/agent-monitor-
 uv run --no-project python -m agent_monitor --selftest                  # every selftest_*.py
 uv run --no-project python -m agent_monitor.tests.run --ui [name ...]   # the uitest_*.py, one at a time
 ```
-`uitest_all.py` is the end-to-end test: the real server on made-up runs and a made-up stream, and all four views. It saves a
+`uitest_all.py` is the end-to-end test: the real server on made-up runs and a made-up stream, and all four views. A second server runs
+with the made-up framework in `tests/breakwater/`. It saves a
 screenshot of each and prints the paths (`--shots <folder>` chooses the folder).
 
 A new test file is found by its name. A self-test has `run() -> (passed, failed)`; a browser test takes the shared lock

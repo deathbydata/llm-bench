@@ -7,8 +7,11 @@ step, no framework, served from `agent_monitor/static/`.
 | Path | Holds |
 |---|---|
 | `static/index.html`, `static/app.js`, `static/base.css` | The shell: header, view switch, drawer, URL hash, tokens |
+| `static/boot.js` | Starts the page again, at most twice, when one of its scripts was lost or never answered |
+| `static/look.js` | A plugin's `theme.css` and `view.js`: loads, checks, applies and removes them |
 | `static/model.js` | The model, built from the server's routes; `onPath`; small DOM helpers |
 | `static/views/<id>.js`, `static/views/<id>.css` | One view each: `graph`, `target`, `panels`, `feed` |
+| `static/views/live.js`, `live.css` | The LIVE line and the event ticker, shared by the Graph and the Target view |
 | `static/vendor/` | three.js, used by the Target view |
 
 ## 2. A view module
@@ -29,6 +32,7 @@ export function mount(root, api) {    // root: an empty element the view owns
 - `api.pref(key, value?)` reads or writes a small preference, kept in localStorage as `am.<view>.<run id>.<key>`, or
   `am.<view>.<key>` with no run. It gives `null` when there is none. **A view reads its preferences again when `model.run.id`
   changes**, and drops a save that is still waiting.
+- `api.panel(id)` gives the body (an element) of one of the plugin's own panels in `model.panels`, or `null` when it is gone.
 - A view never fetches and never touches storage itself, sets all run text with `textContent`, and styles only with the
   tokens below. `destroy()` removes its listeners, timers and WebGL context.
 - A view adds its own stylesheet, so that it also stands alone in a test.
@@ -37,8 +41,9 @@ export function mount(root, api) {    // root: an empty element the view owns
 ```
 model = {
   run:      {id, name, target, mode, status, raw, started, ended} | null,
-  plugin:   {name, title, capabilities[], callers[]},
-  agents:   [{id, parent, name, status, raw, task, skills[], pending, error}],
+  plugin:   {name, title, capabilities[], callers[], views[] | null, default_view | null, looks[]},   // looks: which of theme.css, view.js it has
+  agents:   [{id, parent, name, status, raw, task, skills[], pending, error, chips?, line?}],     // chips, line: from the plugin's hooks
+  branch:   {<agent id>: 0 to 6},         // 0 the root's accent, else --am-branch-<n>, handed down
   figures:  {<agent id>: {calls, tokens_in, tokens_out, in_flight, last_tool, last_lane, last_time}},
   flags:    [{key, label, level}],
   conversations: [{id, agent, plugin, caller, lane, model, state, messages, earlier_missing, dropped, errors, other_run,
@@ -48,12 +53,17 @@ model = {
   notes:    [{id, title, text, category, tags[], agent, created, updated, changed}],
   plan:     {todos: [{id, agent, title, priority, status, raw, updated}], extras: [{title, rows: [{label, value}]}]},
   findings: [{id, rule, level, title, location, agent, time}],
-  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?}], links: [{agent, point, recorded, time}]},
+  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?, short?}], links: [{agent, point, recorded, time}]},
   map:      null | the annotated map, as agent-monitor-target-map.md, "Annotated map",
   usage:    {requests, input_tokens, output_tokens, cached_tokens},
-  events:   [{time, text, level}],        // newest first, at most 50
+  sequence: {steps: [{id, label, state}], current},
+  events:   [{time, text, level, state, agent, who, what, lane?}],        // newest first, at most 50; state is the call's, or "finding"
+  event_count, last_event,                // all events held; the time of the newest call event, or null
+  emblem:   {stroke[], fill[]} | null,  panels: [{id, title}],
+  look, look_notes: [text],               // look changes when the theme or the hooks do; notes on what was dropped
   selection:{kind, id} | null,
   live:     true | false,                 // false: the stream has not answered for 10 s
+  contacted, settled: true | false,       // the stream has answered once; the first load is over
   busy:     true | false,                 // true: the plugin was busy (503); what is shown is its last data
   info, runs, plugins, seq                // as the routes give them, for the shell
 }
@@ -83,20 +93,26 @@ The run and plugin chosen on the page or in the hash. With none chosen: the plug
 run, else the plugin shown last, else one with any run, else the stream alone. A run that ends while it is shown stays, until
 another one runs. Choosing another run or plugin clears the selection.
 
+The view: the one chosen, or in the hash, while the plugin offers it; else the plugin's `default_view`; else Panels.
+
 ## 5. Tokens (`base.css`, on `:root`, overridable per plugin under `[data-plugin]`)
 `--am-bg --am-panel --am-line --am-text --am-muted --am-accent --am-accent-dim`
 `--am-st-running --am-st-waiting --am-st-done --am-st-failed --am-st-stopped`
 `--am-lv-error --am-lv-warning --am-lv-note`
 `--am-pt-untested --am-pt-clean --am-pt-vulnerable --am-pt-blocked`
-`--am-font-data --am-font-ui --am-glow --am-node-shape --am-edge-style`
+`--am-branch-1` to `--am-branch-6`, `--am-lane-a` to `--am-lane-d`
+`--am-font-data --am-font-ui --am-glow --am-radius --am-node-shape --am-edge-style --am-texture`
+
+Values a plugin may give them: agent-monitor-plugin.md, section 5. The other custom properties in `base.css` are made from these
+and are not for plugins. A view that draws outside CSS (the 3D scene) reads the tokens again when `model.look` changes.
 
 ## 6. Tests
 Each view has `agent_monitor/tests/uitest_<view>.py`, which mounts it alone on a made-up model in headless Edge;
-`uitest_shell.py` covers the shell, Panels and Feed on made-up replies; `uitest_all.py` covers all four on the real server.
-
-## Not used yet
-The page loads neither a plugin's `theme.css` nor its `view.js`, and does not read a manifest's `views` and `default_view`.
+`uitest_shell.py` covers the shell, Panels and Feed on made-up replies; `uitest_all.py` covers all four on the real
+server, and the made-up plugin in `tests/breakwater/` from its files to the page.
 
 ## Changes
 - 2026-12-29: version 1, from the draft the views were built against. New: `busy`, `details`, `other_run`, `tool_args`,
   `plugin` per conversation, `callers`; `last_tool` is `{name, args}`; preferences are kept per run.
+- 2026-12-29: plugin looks: `look.js`, `api.panel`, `branch`, `sequence`, `emblem`, `panels`, `look`, `look_notes`, `event_count`, `last_event`,
+  `contacted`, `settled`; events say who and what; tokens for branches, lanes, radius and texture.
