@@ -351,7 +351,7 @@ def pick(maps, run, points, pinned=None):
     if pinned:
         return maps.get(pinned) if isinstance(pinned, str) else None
     run = run if isinstance(run, dict) else {}
-    labels = [str(p.get("label") or "") for p in points or [] if isinstance(p, dict)]
+    labels = [str(p.get("label") or "") for p in _rows(points)]
     paths = [_paths(x)[0] for x in labels]
     urls = [t for x in labels for t in map(_trim, _split(x)) if "://" in t.split("?")[0]]
     hosts = {h for x in [run.get("target")] + urls for h in _host(x) if h}
@@ -400,7 +400,7 @@ def _one(hit, by_text, found):
 
 
 def _rows(rows):
-    return [r for r in rows or [] if isinstance(r, dict)]
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, (list, tuple)) else []
 
 
 def _text(v):

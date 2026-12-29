@@ -96,7 +96,8 @@ folder, the second (by file name) is a load error.
   in map order. A vulnerable point that says nothing more counts for the endpoint's only vuln.
 - A finding with no location counts only if exactly one vuln in the whole map matches it by text; an alias in its title
   that equals a vuln's `title` or a `text_any` entry is not a location.
-- Run records of the wrong type never fail the call: a point, link or finding that is not an object is skipped, a
+- Run records of the wrong type never fail the call: a point, link or finding that is not an object is skipped (as is
+  a whole argument that is not a list), a
   non-string `id`, `state` or `point` counts as missing, a state outside the four is `untested`, and `extras` holds each
   id once.
 - Choosing a map: most hits (`title_any` counts once); on equal hits a host, then a path, beats a title; still equal is

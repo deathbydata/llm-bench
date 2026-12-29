@@ -257,6 +257,9 @@ def fixes(chk, maps):
         chk("fix: wrong types are skipped or missing", out["extras"] == {"points": ["q"], "findings": ["g"]}
             and ep["login"]["state"] == "untested" and out["figures"]["endpoints_touched"] == 0)
         chk("fix: pick skips wrong types", targets.pick(maps, "x", [None, 3]) is None)
+        for odd in (None, 7, 1.5, True, "x", {"id": 1}):
+            chk(f"fix: {odd!r} is no list of records", apply()[1] == targets.apply(maps["dvwa"], odd, odd, odd, False)
+                and targets.pick(maps, {}, odd) is None)
     except (TypeError, AttributeError, KeyError) as e:
         chk(f"fix: wrong types never raise ({e!r})", False)
 
