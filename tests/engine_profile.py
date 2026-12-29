@@ -1495,6 +1495,9 @@ def selftest_lane_runs():
                 serve(ONE, TWO)         # planned while ONE is served (gen is skipped), another model by the time it starts
                 _c, text, r, _s = run(rerun="never", tests="gen,tools")
                 chk("profile.lane.planned", r.get("served_name") == "Other-Q5" and set(r["module_status"].values()) == {"ok"}, f"a plan made for another model skips nothing: {r.get('module_status')}")
+                serve(ONE, (503, {"error": "loading"}), (503, {"error": "loading"}), TWO)      # the lane is loading another model when the plan is checked again
+                _c, text, r, _s = run(rerun="never", tests="gen,tools")
+                chk("profile.lane.planned.unread", r.get("served_name") == "Other-Q5" and set(r["module_status"].values()) == {"ok"}, f"a lane that cannot be read before the start: no test is skipped: {r.get('module_status')}")
                 serve(ONE, TWO)
                 _c, text, sw, _s = run()
                 chk("profile.lane.changed", sw.get("served_changed") is True and (sw["served_name"], sw["served_end"]) == ("Fam-One-Q4", "Other-Q5") and not sw["error"] and "changed during the run" in text

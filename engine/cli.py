@@ -691,8 +691,8 @@ def _run_all(a, cfg, names, tests, ctx_list, rerun, plans):
                 ctxs = ctx_list if ctx_list is not None else mcfg["ctx"]
                 for ctx in ctxs:
                     run_tests, skipped, planned = plans.get((n, ctx), (tests, [], None)) if rep == 1 else (tests, [], None)
-                    if skipped and planned and (read_facts(mcfg)[1]["served_name"] or planned) != planned:
-                        print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx}: the lane no longer serves {planned}: no test is skipped", flush=True)
+                    if skipped and planned and read_facts(mcfg)[1]["served_name"] != planned:     # unreadable too: a lane that loads another model answers 503
+                        print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx}: the lane no longer reports {planned}: no test is skipped", flush=True)
                         run_tests, skipped = tests, []
                     if not run_tests:       # everything already run: no server, no row
                         print(f"[{datetime.now():%H:%M:%S}] {n} ctx={ctx} repeat={rep}: nothing to run "
