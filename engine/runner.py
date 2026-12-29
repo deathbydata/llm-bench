@@ -28,6 +28,7 @@ import sast_cases
 import scan_test
 import scanplus_test
 import scan_extra
+from engine import scan_block
 import suites
 import viz
 
@@ -300,6 +301,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     if _request.PARALLEL_TOOL_CALLS is not None:
         row["parallel_tool_calls"] = _request.PARALLEL_TOOL_CALLS     # sent in every request with tools; absent = not sent
     row.update(suite_fields())                  # non-baseline runs only
+    row.update(scan_block.fields(cfg))          # --scan-block N > 0 only: the block and its real ports (not hashed)
     row.update(final_forced=0, final_missed=0, final_unrecovered=0)     # run totals of the forced finals; run_modules() adds each module's
     row.update({"continue": bool(state.CONTINUE), "continuations": 0})       # continuation setting and run total; run_modules() adds each module's
     remote = bool(mcfg.get("endpoint"))
@@ -336,6 +338,7 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
                       sampling=eff, system_prefix=prefix, profile=used, send_reasoning=bool(state.SEND_REASONING), force_json=bool(state.FORCE_JSON), server_args=None if remote else launch_args(cfg, mcfg, ctx), config_fp=row.get("config_fp"), plans=plans_of(tests, cfg),
                       settings=run_settings(guard, rep, mcfg.get("server")), **facts, pid=os.getpid(), pid_created=runqueue.process_created(os.getpid()),
                       **({"effort": state.EFFORT} if state.EFFORT else {}),
+                      **scan_block.fields(cfg),
                       **({"fork": state.FORK.meta} if state.FORK is not None else {}))
     _hold_start(os.path.join(RESULTS, rel[:-len(".jsonl")] + ".hold") if state.RECORD else None)
     xtra = scan_extra.begin(cfg, tests)     # opt-in ZAP/Wapiti tools (scan.extra_tools, #140): None when off; ZAP boots while the model loads

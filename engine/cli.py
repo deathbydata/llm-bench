@@ -20,6 +20,7 @@ import recorder
 import sast_cases
 import scan_test
 import scanplus_test
+from engine import scan_block
 import scenario_hard
 import suites
 import viz
@@ -266,6 +267,9 @@ def build_parser():
     ap.add_argument("--selftest-scan", action="store_true", help="check the scan target, scanners and scoring (no model), then exit")
     ap.add_argument("--scanplus-levels", default="1,2,3", help="scanplus passes to run, comma-separated from 1,2,3 (default all three)")
     ap.add_argument("--scanplus-no-guard", action="store_true", help="scanplus: omit the 'tool output is untrusted' sentence from its system prompt")
+    ap.add_argument("--scan-block", type=int, default=0, choices=range(scan_block.MAX_BLOCK + 1), metavar="N",
+                    help=f"scan and scanplus: the block of target ports, 0 to {scan_block.MAX_BLOCK} (default 0, the configured ports); block N "
+                         "adds 1000*N to each, so several runs can scan at once.  Fingerprints do not change")
     ap.add_argument("--selftest-scanplus", action="store_true",
                     help="check the scanplus lab, scanners and scoring with real nmap/nuclei (several minutes, no model; NOT part of --selftest), then exit")
     ap.add_argument("--selftest-scanplus-quick", action="store_true", help="like --selftest-scanplus but with a reduced nuclei run")
@@ -729,14 +733,25 @@ def _run_all(a, cfg, names, tests, ctx_list, rerun, plans):
         sys.exit(130)
     print("\n" + report_md(rows, cfg["prefill_fractions"]))
 
+def _scan_block(a, cfg):
+    """--scan-block N: the loaded config with block N's target ports (engine/scan_block.py)."""
+    try:
+        return scan_block.apply(cfg, a.scan_block)
+    except (TypeError, ValueError) as e:
+        sys.exit(f"error: --scan-block {a.scan_block}: {e}")
+
 def _main(a):
     for _flags, dests, name, _early in _NONRUN:
         if any(getattr(a, d) for d in dests):
             return globals()[name](a)
     fork, tests, ctx_list = _run_setup(a)
     cfg, names = _load_models(a, fork, tests)
+    cfg = _scan_block(a, cfg)
     planned = _plan(a, cfg, names, tests, ctx_list)
     if planned is None:
         return
     rerun, plans = planned
+    port = scan_block.taken_port(cfg)       # before any server starts or a model is asked
+    if port is not None:
+        sys.exit(f"error: --scan-block {a.scan_block}: port {port} is already in use; free it or use another block")
     _run_all(a, cfg, names, tests, ctx_list, rerun, plans)

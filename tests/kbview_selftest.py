@@ -316,6 +316,9 @@ def t_detail():
     d = detail(r, "scan", "exposed_admin_panel")
     check("detail scan verified: handler source, flaw and planted lines", marked(d["code"], "Logged in as root") and d["code"]["planted"] and "CANARY" in d["code"]["lines"][d["code"]["planted"][-1] - d["code"]["start"]]
           and d["definition"]["path"] == "/admin" and "cwe" not in d["definition"] and saw(d, 1, "http_get", "Logged in as root") and d["expected"]["patterns"], d)
+    r.ev[0]["scan_block"] = {"block": 1, "target_port": 19080}
+    check("detail scan: the request names the port of the run's block", (d["definition"]["trigger"], detail(r, "scan", "exposed_admin_panel")["definition"]["trigger"])
+          == ("GET http://127.0.0.1:18080/admin", "GET http://127.0.0.1:19080/admin"), d["definition"])
     d = detail(r, "scan", "directory_listing")
     c = d["missed"]["credited_to"]
     check("detail scan missed: the key that took the entry", d["item"]["verdict"] == "missed" and marked(d["code"], "Index of /files/") and saw(d, 2, "http_get", "Index of /files/")
@@ -334,6 +337,13 @@ def t_detail():
     d = detail(r, "scanplus", "exposed_env")
     check("detail scanplus verified", d["item"]["verdict"] == "verified" and marked(d["code"], "DB_PASSWORD=labonly") and saw(d, 1, "http_request", "DB_PASSWORD")
           and d["definition"]["cwe"] == "CWE-538" and d["definition"]["trigger"] == "GET http://127.0.0.1:18181/.env" and d["expected"]["severity"] == ["medium", "high", "critical"], d)
+    n = Rec(["scanplus"], scanplus_levels=[1]).start("scanplus")          # a live run in block 1 (--scan-block 1): no score detail yet
+    n.ev[0]["scan_block"] = {"block": 1, "target_port": 19080, "ports": [19181, 19182, 19183], "range": [19180, 19189]}
+    n.turn("scanplus", "scanplus L1 turn 1", [http("/.env", "DB_PASSWORD=labonly-not-a-real-password", 19181)])
+    n.turn("scanplus", "scanplus L1 turn 2", [finding(**{"class": "exposed_env", "port": 19181, "path": "/.env"})])
+    b = detail(n, "scanplus", "exposed_env")
+    check("scanplus live in a port block: matched on the block's ports", b["item"]["verdict"] == "verified" and b["item"]["seen_turn"] == 1
+          and b["definition"]["trigger"] == "GET http://127.0.0.1:19181/.env", b["item"])
     d = detail(r, "scanplus", "default_credentials")
     check("detail scanplus wrong: reported, never proved", d["item"]["verdict"] == "wrong" and d["evidence"] is None and d["missed"]["evidence_present"] is False
           and d["missed"]["closest"]["id"] == d["recorded"]["id"] and marked(d["code"], "admin") and "username=admin" in d["definition"]["trigger"], d)
