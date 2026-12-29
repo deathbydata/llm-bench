@@ -291,7 +291,7 @@ def checks(ws, url, shots):
     fig = lambda k: js("document.querySelector('[data-fig=%s]').textContent" % k)
     ok(fig("touched") == "8 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
     vis = [x for x in d["labels"] if x["visible"]]
-    ok(vis and all(x["key"].startswith("agent:") for x in vis) and len(vis) == 9, "far view: agent names only", [x["key"] for x in vis])
+    ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1"}, "far view: the names of agents and breached endpoints only", [x["key"] for x in vis])
     ok(not overlap(d), "far view: no label overlaps another", overlap(d))
     ok(js("spread()") > 12, "the canvas is not blank", js("spread()"))
     mid, bg = s["v-db"]["mid"], js("pixel(3, 3)")

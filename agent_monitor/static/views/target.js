@@ -439,8 +439,8 @@ export function mount(root, api) {
     });
     const drawn = new Set();
     sc.shafts.forEach((s) => {
-      const e = s.endpoint, mine = F.E.has(e); if (drawn.has(e) || !(detail || mine) || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e);
-      const to = all.map((x) => (x.asset ? "reached " + x.asset.label : x.depth ? "into " + x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.label, sub: ["breached"].concat([...new Set(to)].slice(0, 2), s.onMap ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : 70 + p.b, op: mine || !F.any ? 1 : 0.5 });
+      const e = s.endpoint, mine = F.E.has(e); if (drawn.has(e) || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e);
+      const to = all.map((x) => (x.asset ? "reached " + x.asset.label : x.depth ? "into " + x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.label, sub: !detail && !mine ? "" : ["breached"].concat([...new Set(to)].slice(0, 2), s.onMap ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine || !F.any ? 1 : 0.5 });
     });
     sc.endpoints.forEach((e) => { if (drawn.has(e)) return; const mine = F.E.has(e), p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.label, sub: mine || miss || !e.onMap ? [e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
     if (detail) {
