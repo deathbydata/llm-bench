@@ -234,12 +234,6 @@ class _Conversation:
         self.seq = 0
 
 
-def _earlier_missing(missing, messages, calls):
-    """Whether messages from before these were never read.  Also when nothing is loaded and a call says some came before:
-    a start line that holds no input leaves `missing` at 0."""
-    return missing > 0 or not messages and any(c.base for c in calls)
-
-
 def _fold(missing, messages, call):
     """The contract's rule, messages = messages[:base] + input, when the first `missing` messages were never read."""
     if call.input is None:          # a bare start line says nothing about the messages
@@ -247,6 +241,20 @@ def _fold(missing, messages, call):
     if missing < call.base <= missing + len(messages):
         return missing, messages[:call.base - missing] + call.input
     return call.base, call.input
+
+
+def _walk(conv):
+    """After each call: (call, missing, messages, whether messages from before it were never read).  A start line without
+    input leaves `missing` as it was, so its base is compared here; those after it may build on its input, still to come."""
+    missing, messages = conv.prefix
+    gap = waiting = False
+    for c in conv.calls:
+        if c.input is not None:
+            gap = waiting = False
+        elif not waiting:
+            gap, waiting = c.base > missing + len(messages), True
+        missing, messages = _fold(missing, messages, c)
+        yield c, missing, messages, missing > 0 or gap
 
 
 class Store:
@@ -461,14 +469,15 @@ class Store:
             return next((i[key] for i in reversed(infos) if i[key] is not None), None)
 
         missing, messages = conv.prefix
-        for c in conv.calls:
-            missing, messages = _fold(missing, messages, c)
+        earlier = missing > 0
+        for _, missing, messages, earlier in _walk(conv):
+            pass
         return {"id": conv.id, "seq": conv.seq, "caller": last("caller"), "route": last("route"), "lane": last("lane"), "model": last("model"),
                 "calls": len(infos), "calls_dropped": conv.dropped, "running": sum(c.open for c in conv.calls),
                 "errors": sum(i["status"] == "error" for i in infos), "unfinished": sum(i["status"] == "unfinished" for i in infos),
                 "input_tokens": sum(i["input_tokens"] or 0 for i in infos), "output_tokens": sum(i["output_tokens"] or 0 for i in infos),
                 "first_time": infos[0]["start_time"] if infos else None, "last_time": last("end_time") or last("start_time"),
-                "messages": missing + len(messages), "earlier_missing": _earlier_missing(missing, messages, conv.calls)}
+                "messages": missing + len(messages), "earlier_missing": earlier}
 
     def _is_reset(self, after):
         return after < self.floor or after > self.seq
@@ -493,9 +502,8 @@ class Store:
                 return None
             missing, messages = conv.prefix
             calls = []
-            for c in conv.calls:
-                missing, messages = _fold(missing, messages, c)
-                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": _earlier_missing(missing, messages, (c,))})
+            for c, missing, messages, earlier in _walk(conv):
+                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": earlier})
             return {"seq": self.seq, "conversation": self._summary(conv), "messages_missing": missing, "messages": messages, "calls": calls,
                     **{kind: {h: d.get(h) for h in {c.info[kind + "_hash"] for c in conv.calls} if h} for kind, d in self.defs.items()}}
 

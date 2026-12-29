@@ -444,6 +444,19 @@ def test_first_load(ok, fresh):
     ok(got["conversation"]["earlier_missing"] and got["calls"][0]["earlier_missing"],
        "a start line without input, after messages never read, says they are missing")
 
+    def missing(*recs):
+        s = stream.Store()
+        for r in recs:
+            s.feed(line(r))
+        got = s.conversation("c1")
+        return [c["earlier_missing"] for c in got["calls"]] + [got["conversation"]["earlier_missing"]]
+
+    ok(missing(rec("r1", status="started"), rec("r2", status="started", base=1)) == [False, False, False],
+       "start lines without input from the first message on: nothing is missing")
+    ok(missing(rec("r1", new=["first"]), rec("r2", status="started", base=5)) == [False, True, True],
+       "a start line without input that skips messages after loaded ones says they are missing")
+    ok(missing(rec("r1", base=3, new=["fourth"]), rec("r2")) == [True, False, False], "an empty full list clears earlier_missing")
+
 
 def test_settings(ok, tmp):
     p = os.path.join(tmp, "s.json")
