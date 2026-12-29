@@ -23,6 +23,11 @@ python3 -m agent_monitor
 Open `http://127.0.0.1:8791/` in the Windows browser; WSL forwards its loopback ports. Use that address or `localhost`: any
 other `Host` is refused. The monitor binds to loopback only.
 
+### Inside the dashboard
+The dashboard can start the monitor itself, on a loopback port of its own: put `enabled` and the keys below in the object `agent_monitor`
+of the dashboard's `settings.json` ([contracts/agent-monitor-embed.md](contracts/agent-monitor-embed.md)). There `port` is 0 by default,
+any free one, and a data folder that is not there stops the start. The monitor stays a package of its own and imports nothing of the dashboard.
+
 ## Settings
 | Key | Default | Meaning |
 |---|---|---|
@@ -112,8 +117,9 @@ chosen; one that does not load is asked for twice more, then a notice says to re
 - Grafana: the first address of `grafana_panel_urls`. If the frame does not load, a fallback with a link is shown.
 
 ## Layout
-| Folder in `agent_monitor/` | Holds |
+| In `agent_monitor/` | Holds |
 |---|---|
+| `embed.py` | Starts the server inside another program |
 | `core/` | The prompt stream reader (`stream.py`) and the touches (`touches.py`) |
 | `server/` | The loopback server (`app.py`) |
 | `static/` | The page and its views |

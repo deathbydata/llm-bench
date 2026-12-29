@@ -55,8 +55,13 @@ def load_settings(path=None):
             raise ValueError("the settings file is not valid JSON") from None
         if not isinstance(raw, dict):
             raise ValueError("the settings file is not a JSON object")
+    return check_settings(raw)
+
+
+def check_settings(raw, any_port=False):
+    """(the settings `raw` with the defaults filled in, its keys), or ValueError.  any_port: port 0, any free one, is allowed."""
     s = {**DEFAULTS, **raw}
-    check_port(s["port"])
+    check_port(s["port"], any_port)
     for k in ("max_conversations", "max_calls"):
         if type(s[k]) is not int or s[k] < 1:
             raise ValueError(f"{k} must be a whole number from 1")
@@ -99,7 +104,9 @@ def panel_urls(value):
     return urls, origins, dropped
 
 
-def check_port(port):
+def check_port(port, any_port=False):
+    if any_port and type(port) is int and port == 0:
+        return
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("port must be a whole number from 1 to 65535")
     if port in FORBIDDEN_PORTS:
@@ -688,6 +695,8 @@ class Server(http.server.ThreadingHTTPServer):
     allow_reuse_port = False
 
     def server_bind(self):
+        if self.server_address[0] != "127.0.0.1":
+            raise ValueError("the monitor serves 127.0.0.1 only")
         if os.name == "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         socketserver.TCPServer.server_bind(self)        # http.server's own looks the host name up
@@ -701,8 +710,8 @@ class App:
     """One store, its watcher thread and its server on 127.0.0.1."""
 
     def __init__(self, settings, keys=(), static=STATIC, ping_s=PING_S, stall_s=STALL_S, poll_s=POLL_S,
-                 plugins_dir=None):
-        check_port(settings["port"])
+                 plugins_dir=None, any_port=False, frame_ancestors=None):
+        check_port(settings["port"], any_port)
         self.keys, self.static, self.ping_s, self.stall_s, self.poll_s = list(keys), static, ping_s, stall_s, poll_s
         self.store = LiveStore(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024),
                                plugins_dir=plugins_dir)
@@ -713,6 +722,8 @@ class App:
                         for k in sorted({*DEFAULTS, *runs_settings(plugins_dir), *self.keys})}
         self.panels, origins, self.panels_dropped = panel_urls(settings.get("grafana_panel_urls"))
         self.csp = "default-src 'self'" + ("; frame-src " + " ".join(origins) if origins else "")
+        if frame_ancestors:             # who may show the page in a frame (embed.py)
+            self.csp += "; frame-ancestors " + frame_ancestors
         d = settings["prompt_stream_dir"]
         self.tail = Tail(d, settings["tail_mb"]) if d else None
         self.clients = threading.BoundedSemaphore(MAX_CLIENTS)
