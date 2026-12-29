@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "strix",
+  "title": "Strix",
+  "callers": ["strix"],
+  "runs_setting": "strix_runs_dir",
+  "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"],
+  "views": ["graph", "orbit", "panels", "feed"],
+  "default_view": "graph"
+}
