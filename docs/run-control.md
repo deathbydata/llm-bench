@@ -25,6 +25,36 @@ Needs `run-dashboard.cmd --control`. Benchmark runs can be queued; the dashboard
 - `cancel` takes an optional `by` ("user" or "agent"); the server adds the action and the client, and stores the result on the item as `cancelled_by` (at most 200 characters) and at the end of its error text.
 - Not in the queue yet: tune runs, runs at a set clock time, two Juice Shop runs at once.
 
+## Lane runs
+A lane is one llama-server on another machine whose model changes from time to time. An entry with `"lane": true` names the lane, not a model: `--models lane-a` (and a queue item) runs whatever that server has loaded, and the result is named after the model file the server reports.
+
+```json
+"models": {
+  "lane-a": {
+    "endpoint": "http://192.0.2.10:8080/v1",
+    "api_model": "any",
+    "api_key_env": "RIG_API_KEY",
+    "server": "llama",
+    "lane": true,
+    "ctx": [32768],
+    "sampling": {"temperature": 0.6}
+  }
+},
+"lane_sampling": [
+  {"match": "qwen", "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20}},
+  {"match": "gemma", "sampling": {"temperature": 1.0, "top_k": 64}}
+]
+```
+
+- `lane` needs `endpoint` and `"server": "llama"` ([a llama-server on another machine](models-and-profiles.md)). Entries without it behave as before.
+- **Name:** before the first test the run reads the model file from the server's `/props`. The row keeps `model` (the entry name; relaunch and file names use it) and gains `served_name`: the file name without folder, `.gguf` and the `-00001-of-0000N` part. If the server reports no model file, the run stops with an error before any test.
+- **Sampling:** `lane_sampling` is an optional list at the top level of `models.json`. The first item whose `match` text is in the file name (case ignored) replaces the entry's `sampling` for the run; with no match the entry's own is used. The row says which: `sampling_from` is `family` or `entry` (absent with `--no-profile`, which uses neither).
+- **Grouping:** lane runs are one configuration when served model, context, sampling values, suite and the other request settings recorded in the row are equal, so one model on two lanes is one series. Those settings are thinking effort, system prefix, reasoning sent back, forced JSON, `final_reask`, `parallel_tool_calls`, continuation off and, above temperature 0, `--seed-offset` (the repeats of one run stay together); each is in the key only when it is not the default. Other rows group by their configuration fingerprint, as before.
+- **Rerun prompt:** a test counts as already run on a lane only when the same model was served. If the lane's model changes between the prompt and the start of the run, or cannot be read then, nothing is skipped.
+- **Fork:** a fork of a lane's run is refused while the lane serves another model than the parent's.
+- **Model changed during the run:** the server is asked again after the tests, also after an error or a cancel. `served_end` is the model it then reports, or null when it cannot be read. Another model than at the start sets `served_changed`: the run stays listed and is no error, but it is left out of rankings, averages and the rerun lookup.
+- **API:** rows and the entries of `/api/configs` and `/api/leaderboard` have `shown_model` (`served_name`, else `model`), computed when read. The `models=` filter accepts either name.
+
 ## Control a running test (hold, end test, force end)
 Three signal files next to the run's live recording `results/live/<recording id>.jsonl` steer a run in progress. They need a recording, so they are not available with `--no-record`. The dashboard's Live monitor writes them (its RUN CONTROLS strip has Hold run / Release, End test and Force end); you can also create them by hand. A stale signal file is deleted when a run starts. With no signal file every request is identical to a normal run and no test version (fingerprint) changes. The Live monitor also has a playback bar; see [Live monitor](dashboard.md#live-monitor).
 

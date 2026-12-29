@@ -14,6 +14,7 @@ import glob
 import inspect
 import json
 import os
+import re
 import time
 import urllib.parse
 from datetime import datetime
@@ -129,8 +130,42 @@ def check_entry(mcfg):
             raise ValueError("\"server\" is only valid together with \"endpoint\"")
         if mcfg["server"] != "llama":
             raise ValueError(f"\"server\" must be \"llama\" (the only accepted value), not {mcfg['server']!r}")
+    if "lane" in mcfg and not isinstance(mcfg["lane"], bool):
+        raise ValueError("\"lane\" must be true or false")
+    if is_lane(mcfg) and mcfg.get("server") != "llama":
+        raise ValueError("\"lane\": true needs an \"endpoint\" and \"server\": \"llama\"")
     if "reasoning_budget_pin" in mcfg and not isinstance(mcfg["reasoning_budget_pin"], bool):
         raise ValueError("\"reasoning_budget_pin\" must be true or false")
+
+def is_lane(mcfg):
+    """True for an entry with "lane": true (#254): it names a rig lane, and the model is the one the lane's server reports."""
+    return mcfg.get("lane") is True
+
+def check_lane_sampling(cfg):
+    """The optional top-level "lane_sampling" list, [{"match": text, "sampling": {...}}]; ValueError names the problem."""
+    rules = cfg.get("lane_sampling")
+    if rules is None:
+        return
+    if not isinstance(rules, list):
+        raise ValueError("\"lane_sampling\" must be a list")
+    for i, r in enumerate(rules, 1):
+        if not isinstance(r, dict) or set(r) != {"match", "sampling"} or not isinstance(r["match"], str) or not r["match"].strip():
+            raise ValueError(f"\"lane_sampling\" item {i} must be an object with \"match\" (a text) and \"sampling\"")
+        try:
+            _request.check_sampling(r["sampling"])
+        except ValueError as e:
+            raise ValueError(f"\"lane_sampling\" item {i}: {e}")
+
+def lane_entry(cfg, mcfg, facts):
+    """(a copy of a lane's entry with the sampling this run uses, "family" or "entry"): the first "lane_sampling" item whose
+    "match" is in the served file's name, case ignored, replaces the entry's own "sampling"."""
+    if facts.get("served_name"):
+        name, full = facts["served_name"], facts.get("server_model") or ""     # without and with .gguf and the shard number
+        names = f"{full if full.startswith(name) else ''}\n{name}".lower()     # a path over 200 characters leaves a folder in server_model
+        for r in cfg.get("lane_sampling") or []:
+            if r["match"].strip().lower() in names:
+                return dict(mcfg, sampling=dict(r["sampling"])), "family"
+    return dict(mcfg), "entry"
 
 def remote_notice(models, tests):
     """Consent text for the selected endpoint models that need it: models = [(name, entry)]."""
@@ -139,7 +174,8 @@ def remote_notice(models, tests):
             "that host and may cost money.")
 
 def load_prior(results_dir=None):
-    """{(config_fp, module, module_fp): newest row in results/*.json where that module finished 'ok'}.
+    """{(config_fp, module, module_fp): newest row in results/*.json where that module finished 'ok'}.  A lane's row has its
+    served_name as a fourth part (two models on one lane share a config_fp); one whose model changed during the run is left out.
     Rows without fingerprints (older runs) never match; unreadable or foreign json files are ignored."""
     prior = {}
     for path in sorted(glob.glob(os.path.join(results_dir or RESULTS, "*.json"))):
@@ -150,8 +186,11 @@ def load_prior(results_dir=None):
                 cf, st, fps = r.get("config_fp"), r.get("module_status"), r.get("module_fps")
                 if not (isinstance(cf, str) and isinstance(st, dict) and isinstance(fps, dict)):
                     continue
+                if r.get("served_changed"):
+                    continue
+                served = (r["served_name"],) if r.get("served_name") else ()
                 for m, s in st.items():
-                    key = (cf, m, fps.get(m))
+                    key = (cf, m, fps.get(m), *served)
                     if s == "ok" and isinstance(fps.get(m), str) and \
                             (key not in prior or str(r.get("time", "")) >= str(prior[key].get("time", ""))):
                         prior[key] = r
@@ -196,7 +235,7 @@ def headline(module, r):
 
 def plan_reruns(combos, mode, prior, ask=input, out=print):
     """Decide, before any server starts, which modules to run.  combos: list of dicts with name, ctx, tests,
-    config_fp, module_fps.  mode: 'always' (run everything), 'never' (skip every match) or 'ask'.
+    config_fp, module_fps, and for a lane served_name (None = not known: nothing matches).  mode: 'always' (run everything), 'never' (skip every match) or 'ask'.
     Returns one (run_list, skip_list) per combo.  KeyboardInterrupt/EOFError from ask() propagate."""
     plans, sticky, any_match = [], None, False
     for c in combos:
@@ -204,7 +243,7 @@ def plan_reruns(combos, mode, prior, ask=input, out=print):
         match = {}
         if mode != "always":
             for m in c["tests"]:
-                r = prior.get((c["config_fp"], m, c["module_fps"].get(m)))
+                r = prior.get((c["config_fp"], m, c["module_fps"].get(m), *((c["served_name"],) if "served_name" in c else ())))
                 if r is not None:
                     match[m] = r
         skip = []
@@ -285,6 +324,11 @@ def suite_fields():
 
 def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
     """Run the modules in 'tests' for one (model, ctx).  'skipped' = modules left out by the rerun prompt."""
+    read = sampling_from = None
+    if is_lane(mcfg):       # the served model decides the name and the sampling, so it is read before the profile is applied
+        activate_profile(mcfg)      # the thinking effort remote_facts checks
+        read = remote_facts(name, mcfg)
+        mcfg, sampling_from = lane_entry(cfg, mcfg, read[0])
     eff, prefix, used = activate_profile(mcfg)       # sets TEMPERATURE / SAMPLING_EXTRA / SYSTEM_PREFIX for this model
     if not suites.is_baseline(state.SUITE) and "final_reask" in state.SUITE.settings and mcfg.get("final_reask") is None:
         state.FINAL_REASK = state.SUITE.settings["final_reask"]     # the pack's default; the model entry's own value wins
@@ -313,8 +357,10 @@ def run_one(cfg, name, mcfg, ctx, stamp, tests, rep, guard=False, skipped=()):
         row.update(reasoning_budget=rb, reasoning_budget_source=rsrc)
     if remote:      # hosted endpoint: no llama-server, so the hardware fields stay blank
         row.update({"remote": True, "endpoint_host": endpoint_host(mcfg["endpoint"]), "api_model": str(mcfg.get("api_model"))})
-    facts, effort_err = remote_facts(name, mcfg) if mcfg.get("server") else ({}, "")      # a llama-server started elsewhere (#195): what it says about itself
+    facts, effort_err = read or (remote_facts(name, mcfg) if mcfg.get("server") else ({}, ""))      # a llama-server started elsewhere (#195): what it says about itself
     row.update(facts)
+    if sampling_from and not state.NO_PROFILE:
+        row["sampling_from"] = sampling_from        # a lane's run: "family" (lane_sampling) or "entry"; --no-profile uses neither
     if used or state.SAMPLING_EXTRA or prefix:
         note(f"{name}: sampling {sampling_text(eff)}" + (f"; system prefix {len(prefix)} chars" if prefix else "") +
              ("" if used else " (flags only, no model profile)"))
@@ -824,34 +870,59 @@ def _suite_table(table, cfg, ctx, guard, stamp, name, rep):
 
 REMOTE_SKIP = {"prefill": "skipped: needs llama-server timings"}     # modules that cannot run against a hosted endpoint (one with "server": "llama" can)
 
-def remote_facts(name, mcfg):
-    """(facts, effort error): remote_server and the /props facts (props_facts) of an entry with "server": "llama", read with the
-    entry's key, 10 s timeout, one retry, and why the server refuses the run's thinking effort ('' = it does not, effort_check).
-    Unreadable: the facts are None and one warning is printed; the run goes on."""
+def served_name(props):
+    """The model file a lane's /props reports, without folder, .gguf and the -00001-of-0000N part; None when it names none."""
+    path = props.get("model_path")
+    if not isinstance(path, str):
+        return None
+    return re.sub(r"(-\d{5}-of-\d{5})?(\.gguf)?$", "", re.split(r"[\\/]", path.strip())[-1], count=1, flags=re.I) or None
+
+def read_facts(mcfg, timeout=10, tries=2):
+    """(/props, its facts, error or None) of an entry with "server": "llama", read with the entry's key.  Unreadable: {} and
+    every fact None.  A lane's facts also have served_name."""
     props, err = {}, None
     set_remote(mcfg)
     try:
-        for last in (False, True):
+        for left in range(tries - 1, -1, -1):
             try:
-                props, err = _request._http_once("GET", "/props", None, 10), None
+                props, err = _request._http_once("GET", "/props", None, timeout), None
                 if not isinstance(props, dict):
                     props, err = {}, "not a JSON object"
                 break
             except Exception as e:
                 err = str(e)[:200]
-                if not last:
+                if left:
                     _request.REMOTE_SLEEP(1)
     finally:
         set_remote(None)
+    return props, {**props_facts(props), **({"served_name": served_name(props)} if is_lane(mcfg) else {})}, err
+
+def remote_facts(name, mcfg):
+    """(facts, effort error): remote_server and the /props facts (props_facts) of an entry with "server": "llama", read with the
+    entry's key, 10 s timeout, one retry, and why the server refuses the run's thinking effort ('' = it does not, effort_check).
+    Unreadable: the facts are None and one warning is printed; the run goes on (a lane's stops before any test)."""
+    props, facts, err = read_facts(mcfg)
     effort_err, warn = effort_check(state.EFFORT, props.get("chat_template_caps"))
     if err:
         note(f"{name}: warning: could not read the server's /props ({err}); its context size, model and build stay blank" + (f"; {warn}" if warn else ""))
     elif warn:
         note(f"{name}: warning: {warn}")
-    facts = props_facts(props)
     if not err and facts["server_n_ctx"] is None:
         note(f"{name}: warning: the server's /props names no context size; it is not checked against the one this run asks for")
     return {"remote_server": mcfg["server"], **facts}, effort_err
+
+def lane_end(name, mcfg, row, cancelled):
+    """After a lane's tests: which model does it serve now?  served_end = its name, None when unreadable; another file than at
+    the start sets served_changed.  A cancelled run asks once with a short timeout: the dashboard kills it after a grace period."""
+    row["served_end"] = None
+    try:
+        _p, facts, _e = read_facts(mcfg, *((3, 1) if cancelled else ()))
+        row["served_end"] = facts["served_name"]
+        if row["served_end"] and row["served_end"] != row["served_name"]:
+            row["served_changed"] = True
+            note(f"{name}: warning: the lane's model changed during the run, from {row['served_name']} to {row['served_end']}; the run is left out of the rankings")
+    except (Exception, SkipModule):     # also a name the console cannot print: called from a finally, it must not lose the run
+        return
 
 def remote_gen():
     """test_gen against a hosted endpoint.  Replies there carry no llama-server 'timings', so while it runs chat() is
@@ -880,6 +951,10 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status,
     measurement); requests go to the endpoint while set_remote(mcfg) is in effect, cleared on every exit.  With "server":
     "llama" prefill runs too (it needs only /tokenize, chat and timings), and a server context below ctx, or a thinking effort the server does not
     take (effort_err), ends the run here."""
+    if is_lane(mcfg) and not row.get("served_name"):
+        row["error"] = "the lane's server gave no model file (its /props could not be read or has no model_path), so the run cannot be named after its model; no test was run"
+        state.R.server_fail(row["error"])
+        return row
     n_ctx = row.get("server_n_ctx")
     if n_ctx and n_ctx < ctx:
         row["error"] = f"the remote llama-server's context is {n_ctx} tokens per slot, smaller than the {ctx} this run asks for"
@@ -891,6 +966,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status,
         return row
     errs, store = [], {}
     skip = {} if mcfg.get("server") else REMOTE_SKIP
+    cancelled = False
     try:
         set_remote(mcfg)
         table = dict(_module_table(cfg, ctx, guard, stamp, name, rep, store), gen=remote_gen)
@@ -907,6 +983,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status,
         _cmd_sast_attempts(os.path.join(RESULTS, f"{stamp}_{name}_{ctx}_sast.json"), name, ctx)
         row["error"] = "; ".join(errs)
     except KeyboardInterrupt:
+        cancelled = True
         announce_cancel()
         row["error"] = "; ".join(errs + ["cancelled"])
         raise
@@ -915,5 +992,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status,
         state.R.server_fail(row["error"])
     finally:
         set_remote(None)
+        if is_lane(mcfg):
+            lane_end(name, mcfg, row, cancelled)
     _add_lenient(row)
     return row

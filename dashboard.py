@@ -357,6 +357,7 @@ NON_METRIC = {"time", "model", "ctx", "repeat", "seed", "temperature", "top_p", 
               "empty_retries",                      # settings.json empty_retries: empty replies sent again in the run (a count)
               "parallel_tool_calls", "tmpl_parallel_tools",     # the entry's setting and the template's /props capability (#93)
               "remote_server", "server_n_ctx", "server_model", "server_build", "server_slots",     # a llama-server on another machine (#195)
+              "served_name", "served_end", "served_changed", "sampling_from", "shown_model",     # a lane's run (#254)
               "effort", "server_effort_levels",     # the thinking effort sent and the levels the server names (#197)
               *(f"{m}_{k}" for m in QSET_LABELS for k in ("full", "partial", "partial_error", "scoring_v", "topics")),     # question sets (#205)
               "run_edits", "run_edited"}            # retry / goto / add commands accepted during the run
@@ -501,6 +502,7 @@ def flatten_row(row, stamp, idx, fname):
     r["modules"] = sorted(mods, key=lambda m: (MODULE_ORDER.index(m) if m in MODULE_ORDER else 99, m))
     r["config"] = f"{r.get('model','?')}|{r.get('ctx','?')}"
     r["ts"] = r.get("time") or ""
+    r["shown_model"] = r.get("served_name") or r.get("model")     # scores.shown_model; computed here, never stored
     return r
 
 
@@ -1090,14 +1092,14 @@ class Results:
         return out
 
     def filtered(self, q):
-        """Rows (with scores and reasoning attached) that pass the page filters of a query string: models=a,b  ctx=N
+        """Rows (with scores and reasoning attached) that pass the page filters of a query string: models=a,b (entry or shown names)  ctx=N
         from=YYYY-MM-DD  to=YYYY-MM-DD  tests=m1,m2 (the run must have finished each)  ids=run ids."""
         rows, index = self.snapshot()
         self.with_scores(rows)
         one = lambda k: (q.get(k, [""])[0] or "").strip()
         models, tests, ids = [x for x in one("models").split(",") if x], [x for x in one("tests").split(",") if x], {x for x in one("ids").split(",") if x}
         ctx, d0, d1 = one("ctx"), one("from"), one("to")
-        keep = [r for r in rows if (not models or r.get("model") in models) and (not ctx or str(r.get("ctx")) == ctx) and (not d0 or str(r.get("ts", ""))[:10] >= d0)
+        keep = [r for r in rows if (not models or r.get("model") in models or r["shown_model"] in models) and (not ctx or str(r.get("ctx")) == ctx) and (not d0 or str(r.get("ts", ""))[:10] >= d0)
                 and (not d1 or str(r.get("ts", ""))[:10] <= d1) and all(t in (r.get("modules") or []) for t in tests) and (not ids or r["id"] in ids)]
         return keep, index
 
@@ -2090,7 +2092,7 @@ PROFILE_FIELDS = ("sampling", "system_prefix")      # the only config fields POS
 CFG_LOCAL = "the configuration can only be changed on this machine"
 CFG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}")
 CFG_KEY_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields", "server",
+CFG_ENTRY_KEYS = ("path", "mmproj", "ctx", "args", "sampling", "system_prefix", "endpoint", "api_model", "api_key_env", "max_tokens_field", "drop_fields", "server", "lane",
                   "final_reask", "reasoning_budget_pin", "parallel_tool_calls", "effort")
 CFG_CRED = "endpoint must not contain a user name or password; put the API key in the variable named by api_key_env"
 CFG_NET = "network paths are not accepted"
@@ -4018,7 +4020,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                                        "recorded": sum(1 for r in rows if r["status"] == "ok" and results.run_stats(r)["recorded"]), "ok": sum(1 for r in rows if r["status"] == "ok"),
                                        "scoring": scores.public_config(cfg, err), "modules": MODULE_LABELS}, 200, head)
                 if path == "/api/config-cases":
-                    mine = [r for r in rows if scores.config_key(r) == one("key") and r["status"] == "ok" and one("module") in (r.get("modules") or [])]
+                    mine = [r for r in rows if scores.config_key(r) == one("key") and scores.rankable(r) and one("module") in (r.get("modules") or [])]
                     if not one("module") or not mine:
                         return self._json({"error": "unknown configuration or module"}, 404, head)
                     return self._json(results.config_cases(mine, index, one("module")), 200, head)
@@ -4035,7 +4037,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                     return memo[k]
                 st = one("strict") == "1"
                 lb = scores.leaderboard(lrows, cfg, by, unit, results.run_stats, rates, strict=st)
-                brief = lambda e: {k: e[k] for k in ("config", "key", "model", "ctx", "settings", "score", "n", "rank", "single", "suite", "suite_v", "suite_dev")}
+                brief = lambda e: {k: e[k] for k in ("config", "key", "model", "shown_model", "ctx", "settings", "score", "n", "rank", "single", "suite", "suite_v", "suite_dev")}
                 # who leads each test: per module always; per case of the chosen module (largest comparable group only)
                 lb["module_leaders"] = []
                 for m in scores.MODULES:
@@ -4058,7 +4060,7 @@ def make_handler(results, ctl, lan=False, auth=None):
                         best = max(100.0 * v["pass"] / v["n"] for _e, v in have)
                         lead = [e for e, v in have if 100.0 * v["pass"] / v["n"] == best]
                         lb["case_leaders"].append({"id": cid, "label": have[0][1]["label"], "configs": len(have), "best": round(best, 1), "leaders": len(lead),
-                                                   "top": [{"config": e["config"], "model": e["model"], "ctx": e["ctx"], "settings": e["settings"]} for e in lead[:3]],
+                                                   "top": [{"config": e["config"], "model": e["model"], "shown_model": e["shown_model"], "ctx": e["ctx"], "settings": e["settings"]} for e in lead[:3]],
                                                    "mean": round(sum(100.0 * v["pass"] / v["n"] for _e, v in have) / len(have), 1)})
                 cases = []
                 if kind in ("m", "c"):
@@ -8819,6 +8821,18 @@ def selftest():
         ok("m-dev" not in lbd("") and "m-dev" in lbd("&dev=1") and "m-dev" not in str(mld("")) and "m-dev" in str(mld("&dev=1"))
            and len(cfd) == 1 and cfd[0]["suite_dev"] is True and cfd[0]["key"].endswith("|s:agentic 1.1"), f"/api/leaderboard leaves dev-suite rows out unless dev=1; /api/configs lists them ({lbd('')}, {cfd})")
         os.remove(os.path.join(tmp, "20260106-100000.json"))
+        # lane rows (#254): either name filters; shown_model on rows and entries, never stored; a changed model is listed, not ranked
+        lrow = {k: v for k, v in dict(devrow, model="lane-a", served_name="Srv-Q4").items() if not k.startswith("suite")}
+        put("20260106-110000.json", {"meta": {}, "rows": [lrow, dict(lrow, served_end="New-Q4", served_changed=True, tools_ok=1)]})
+        api = lambda u: json.loads(get(u)[2])
+        lj = [api("/api/configs?models=" + n)["configs"] for n in ("lane-a", "Srv-Q4")]
+        lrs = [r for r in api("/api/runs")["rows"] if r["model"] == "lane-a"]
+        lbe = [e for e in api("/api/leaderboard?by=m:tools")["groups"][0]["entries"] if e["model"] == "lane-a"]
+        ok(lj[0] == lj[1] and len(lj[0]) == 1 and lj[0][0]["shown_model"] == "Srv-Q4" and [r["shown_model"] for r in lrs] == ["Srv-Q4"] * 2 and [r["status"] for r in lrs] == ["ok"] * 2
+           and [(e["n"], e["shown_model"]) for e in lbe] == [(1, "Srv-Q4")] and any(e.get("shown_model") == "Srv-Q4" for m in api("/api/leaderboard?by=m:tools")["module_leaders"] for e in m["top"])
+           and all(r["shown_model"] == r["model"] for r in api("/api/runs")["rows"] if r["model"] != "lane-a") and "shown_model" not in open(os.path.join(tmp, "20260106-110000.json"), encoding="utf-8").read()
+           and api("/api/config-cases?module=tools&key=" + urllib.parse.quote(lj[0][0]["key"]))["runs"] == 1, f"lane rows: shown_model, the models filter and the rankings ({lj}, {lbe})")
+        os.remove(os.path.join(tmp, "20260106-110000.json"))
         for bad in ("/api/leaderboard?by=nope", "/api/leaderboard?by=m:nope", "/api/leaderboard?by=d:nope", "/api/leaderboard?by=s:x", "/api/leaderboard?by=..%2f..", "/api/configs?module=..%2f", "/api/configs?models=" + "x" * 4001):
             ok(get(bad)[0] == 400, f"{bad[:44]} -> 400")
         ok(get("/api/config-cases?key=nope&module=tools")[0] == 404 and get("/api/config-cases?key=" + urllib.parse.quote(cm["key"]) + "&module=sqli")[0] == 404, "/api/config-cases: unknown configuration or module -> 404")

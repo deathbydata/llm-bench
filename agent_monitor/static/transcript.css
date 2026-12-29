@@ -1,0 +1,63 @@
+/* The live transcript (views/transcript.js).  It fills the box it is put in.  The colours of time, glyph and name are in views/live.css, shared with the ticker. */
+.tr { --tr-soft: color-mix(in srgb, var(--am-text) 72%, var(--am-muted)); --tr-bright: color-mix(in srgb, var(--am-text) 45%, #fff); --tr-rule: color-mix(in srgb, var(--am-line) 82%, var(--am-muted)); --tr-well: color-mix(in srgb, var(--am-bg) 82%, #000);
+  container-type: inline-size; display: flex; flex-direction: column; box-sizing: border-box; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--tr-well); border: 1px solid var(--tr-rule); border-radius: var(--am-radius); color: var(--am-text); font: 12px/22px var(--am-font-data); }
+.tr.folded { height: auto; }
+.tr *, .tr *::before { box-sizing: border-box; }
+.tr [hidden] { display: none; }
+.tr button { margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tr button:focus-visible, .tr-scroll:focus-visible { outline: 1px solid var(--am-accent); outline-offset: -1px; }
+
+.tr-head { display: flex; flex: none; align-items: center; gap: 12px; height: 32px; padding: 0 10px 0 0; background: var(--am-panel); border-bottom: 1px solid var(--am-line); font-size: 11px; color: var(--am-muted); white-space: nowrap; }
+.tr.folded .tr-head { border-bottom: 0; }
+.tr .tr-fold { display: flex; flex: none; align-items: center; gap: 8px; height: 100%; padding: 0 0 0 12px; }
+.tr-caret { width: 1ch; }
+.tr-title { font-weight: 600; letter-spacing: .14em; color: var(--am-accent); } .tr.off .tr-title { color: var(--am-muted); }
+.tr-fold:hover .tr-caret { color: var(--am-accent); }
+.tr-busy { flex: none; color: var(--tr-soft); } .tr-busy:empty { display: none; }
+.tr-scope { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.tr .tr-btn { flex: 0 1 auto; min-width: 0; max-width: 22ch; height: 20px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--tr-rule); border-radius: min(var(--am-radius), 4px); font-size: 11px; line-height: 18px; color: var(--tr-soft); }
+.tr .tr-btn:hover { border-color: var(--am-accent); color: var(--am-accent); }
+.tr .tr-all { flex-shrink: 0; }
+
+.tr-body { position: relative; display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.tr-scroll { position: relative; display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--tr-rule) transparent; }
+.tr:not(.paused) .tr-scroll { mask-image: linear-gradient(transparent, #000 34px); }
+.tr-clip { flex: none; margin-top: auto; padding: 4px 0; overflow: clip; }
+.tr-empty { position: absolute; left: 14px; bottom: 34px; color: var(--am-muted); }
+
+.tr-row { position: relative; height: 22px; contain: layout paint style; }
+.tr-row::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 2px; background: var(--hue); opacity: .28; }
+.tr .tr-main { display: grid; grid-template-columns: 8ch 4ch 13ch fit-content(45%) minmax(0, auto) 8px; justify-content: start; column-gap: 8px; align-items: center; width: 100%; height: 100%; padding: 0 12px 0 12px; white-space: nowrap; }
+.tr .tr-main:disabled { cursor: default; }
+.tr-main > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tr-main .al-time { font-variant-numeric: tabular-nums; opacity: .8; }
+.tr-main .al-tool { color: var(--tr-bright); }
+.tr-main .al-what { color: var(--tr-soft); }
+.tr-run { width: 7px; height: 13px; background: var(--hue); visibility: hidden; }
+.tr-row:hover, .tr-row:focus-within { background: var(--am-accent-dim); }
+.tr-row.chosen { background: color-mix(in srgb, var(--hue) 9%, transparent); } .tr-row.chosen::before { opacity: 1; }
+
+/* a call that is still open: its branch's bar at full strength and a block cursor after the command */
+.tr-row.running::before { opacity: 1; box-shadow: 0 0 8px var(--hue); }
+.tr-row.running .al-what { color: var(--am-text); }
+.tr-row.running .tr-run { visibility: visible; animation: tr-blink 1.1s steps(2, start) infinite; }
+.tr.off .tr-row.running::before { opacity: .28; box-shadow: none; } .tr.off .tr-run, .tr.off .al-cursor { animation: none; } .tr.off .tr-row.running .tr-run { opacity: .35; }
+.tr-row.error { background: color-mix(in srgb, var(--am-st-failed) 9%, transparent); } .tr-row.error:hover, .tr-row.error:focus-within { background: color-mix(in srgb, var(--am-st-failed) 17%, transparent); }
+.tr-row.error::before { background: var(--am-st-failed); opacity: 1; }
+.tr-row.error :is(.al-tool, .al-what) { color: color-mix(in srgb, var(--am-st-failed) 78%, var(--am-text)); }
+
+.tr .tr-feed { position: absolute; right: 6px; top: 2px; height: 18px; padding: 0 7px; border: 1px solid var(--tr-rule); border-radius: min(var(--am-radius), 4px); background: var(--am-panel); box-shadow: -14px 0 12px var(--am-accent-dim); color: var(--tr-soft); font-size: 11px; line-height: 16px; opacity: 0; }
+.tr-row:hover .tr-feed, .tr-row:focus-within .tr-feed { opacity: 1; }
+.tr .tr-feed:hover, .tr .tr-feed:focus-visible { border-color: var(--am-accent); color: var(--am-accent); }
+
+.tr-foot { display: flex; flex: none; align-items: center; gap: 10px; height: 28px; padding: 0 10px 0 12px; border-top: 1px solid var(--am-line); color: var(--am-muted); white-space: nowrap; }
+.tr-prompt { color: var(--am-accent); } .tr.off .tr-prompt { color: var(--am-muted); } .tr.off .al-cursor { background: var(--am-muted); }
+.tr-pause b { padding: 1px 6px; background: var(--am-lv-warning); color: var(--am-bg); font-size: 11px; font-weight: 600; letter-spacing: .1em; }
+.tr-count.some { color: var(--am-text); }
+.tr .tr-live { margin-left: auto; border-color: var(--am-accent); color: var(--am-accent); } .tr .tr-live:hover { background: var(--am-accent); color: var(--am-bg); }
+
+@container (max-width: 460px) { .tr .tr-main { grid-template-columns: 8ch 4ch 9ch fit-content(40%) minmax(0, auto) 8px; column-gap: 5px; } }
+@container style(--am-texture: scan) { .tr-body { background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--am-line) 26%, transparent) 0 1px, transparent 1px 4px); } }
+@keyframes tr-blink { to { visibility: hidden; } }
+@media (hover: none) { .tr-feed { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tr-row.running .tr-run { animation: none; } }
