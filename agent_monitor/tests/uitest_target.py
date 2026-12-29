@@ -552,6 +552,26 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
 
     ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
 
+    # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
+    fresh(m, 1600, 1000, 0, 310)
+    lost = lambda d, box, ids: [i for i in ids for x in [label(d, "agent:" + i)] if not x or not x["visible"] or x["box"][0] < box[2] and box[0] < x["box"][2] and x["box"][1] < box[3] and box[1] < x["box"][3]]
+    panel = "(() => { const s = document.querySelector('.tv-stage').getBoundingClientRect(), b = document.querySelector('.tv-dock').getBoundingClientRect(); return [b.left - s.left, b.top - s.top, b.right - s.left, b.bottom - s.top]; })()"
+    turn = "(async () => { prefs = {camera: {az: %s, pitch: .3, zoom: 1, auto: false}}; view.update({...%s, run: {...model.run, id: 'turn-%s'}}); await settle(); })()"
+    bad, under = [], 0
+    for k in range(12):
+        js(turn % (k * 0.5236, "model", k))
+        d, box = dbg(), js(panel)
+        under += sum(box[0] < a["x"] < box[2] and box[1] < a["y"] < box[3] for a in d["agents"])
+        bad += [(k, i) for i in lost(d, box, [a["id"] for a in m["agents"]])] + [(k, o) for o in overlap(d)]
+    ok(under > 0 and box[2] - box[0] > 300 and box[3] - box[1] > 100 and not bad, "the transcript open, all the way round: every agent is named beside it, no label overlaps", [under, box, bad])
+    long = {**m, "agents": [agent("n%d" % i, "<b>a name longer than the stage has room for, number %d</b> " % i * 2, None if i == 0 else "n0", "failed" if i == 1 else "running") for i in range(3)],
+            "map": {**m["map"], "title": "a long title of a map " * 6}}
+    js(turn % (0, "(%s)" % json.dumps(long), "long"))
+    d = dbg()
+    ok(not lost(d, js(panel), ["n0", "n1", "n2"]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
+    fresh(m)
+    d = dbg()
+
     # what only tool calls named
     on, off = [e for e in d["endpoints"] if e["inferred"] and e["onMap"]], [e for e in d["endpoints"] if e["inferred"] and not e["onMap"]]
     ok(len(on) == 5 and len(off) == 20 and sum(e["touches"] for e in on + off) == sum(k["count"] for k in m["surface"]["links"]), "inferred: 5 marks on the map and 20 off it, with their touches", [len(on), len(off)])

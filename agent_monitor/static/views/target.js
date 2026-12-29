@@ -6,7 +6,7 @@ import { transcript } from "./transcript.js";
 export const id = "target";
 export const title = "Target";
 
-const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, ROOT_UP = 104, SWAY = 0.70, FLOOR = -0.5, LOOK_UP = 34, MAX_LABELS = 300, HITS = 8;
+const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, ROOT_UP = 104, SWAY = 0.70, FLOOR = -0.5, LOOK_UP = 34, MAX_LABELS = 300, NAME_MAX = 420, NAME_SHORT = 260, HITS = 8;
 const FX_MAX = 36, FX_LINKS = 12, FX_LIFE = { pulse: 1.1, link: 1.9, land: 1.5, error: 1.3 }, HEARD_MS = 8000, FITS_MS = 1500;       // live effects: how many, how long (s), how long a line waits for its probe, how far apart their times may be
 const BELT = { slots: 36, step: 8.4, lon: -70, gap: 46, lane: 13 };        // where probes off the map go: an arc beside the shell
 const CSS_URL = new URL("./target.css", import.meta.url).href, THREE_URL = "../vendor/three.module.min.js";
@@ -600,6 +600,21 @@ export function mount(root, api) {
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos), x = Math.cos(c.th); say({ key: c.key, p, gap: 4.5 * p.k + 6, text: c.text + (c.sub ? " " + c.sub : ""), cls: c.cls, font: "call", pr: 92, only: x > 0.25 ? "right" : x < -0.25 ? "left" : Math.sin(c.th) > 0 ? "above" : "below" }); });
     return out.sort((a, b) => b.pr - a.pr).slice(0, MAX_LABELS);
   }
+  // the free place for a w x h box that is nearest to a point: on each line of the stage, the first gap to its left and right
+  function nearest(x, y, w, h, taken) {
+    let best = null, least = Infinity;
+    for (let t = 4; t + h <= H - 4; t += 8) {
+      const dy = Math.max(t - y, 0, y - t - h); if (dy >= least) continue;
+      const row = taken.filter((q) => t < q[3] && q[1] < t + h);
+      for (const way of [1, -1]) {
+        let l = clamp(x - w / 2, 4, Math.max(4, W - 4 - w)), q;
+        while (l >= 4 && l + w <= W - 4 && (q = row.find((o) => l < o[2] && o[0] < l + w))) l = way > 0 ? q[2] : q[0] - w;
+        if (l < 4 || l + w > W - 4) continue;
+        const far = Math.hypot(Math.max(l - x, 0, x - l - w), dy); if (far < least) { least = far; best = [l, t, l + w, t + h]; }
+      }
+    }
+    return best;
+  }
   function drawLabels() {
     const want = wantLabels(), taken = obstacles.map((o) => o.slice()), used = new Set(), solid = [], o0 = project([0, 0, 0]);
     const hit = (b, set) => set.some((q) => b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3]);
@@ -608,15 +623,17 @@ export function mount(root, api) {
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos); solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); });
     const F = lit(); sc.links.forEach((l) => { const a = sc.agentOf.get(l.agent); if (sc.links.length > 80 && !F.any || F.any && !(F.A.has(a) && F.E.has(l.endpoint))) return; const p = project(now.get(a.id) || a.pos), q = project(l.end || l.endpoint.pos), n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 14); for (let i = 1; i < n && n < 200; i++) { const x = p.x + (q.x - p.x) * i / n, y = p.y + (q.y - p.y) * i / n; solid.push([x - 3, y - 3, x + 3, y + 3]); } });
     want.forEach((w) => {
-      const f = FONT[w.font], sp = w.font === "cap" || w.font === "region" ? 1.4 : 0, up = sp ? w.text.toUpperCase() : w.text, bw = Math.ceil(Math.max(measure(up, f[0], f[1], sp), w.sub ? measure(w.sub, 10.5, 400, 0) : 0)) + 2, lh = f[0] > 14 ? 18 : 14, h = w.sub ? lh * 2 : lh, g = w.gap, x = w.p.x, y = w.p.y;
+      const f = FONT[w.font], sp = w.font === "cap" || w.font === "region" ? 1.4 : 0, up = sp ? w.text.toUpperCase() : w.text, full = Math.ceil(Math.max(measure(up, f[0], f[1], sp), w.sub ? measure(w.sub, 10.5, 400, 0) : 0)) + 2, lh = f[0] > 14 ? 18 : 14, h = w.sub ? lh * 2 : lh, g = w.gap, x = w.p.x, y = w.p.y; let bw = w.kind === "agent" ? Math.min(full, NAME_MAX) : full;
       const all = { right: [x + g, y - lh / 2], left: [x - g - bw, y - lh / 2], above: [x - bw / 2, y - g - h], below: [x - bw / 2, y + g], ru: [x + g * 0.8, y - h - 5], rd: [x + g * 0.8, y + 6], lu: [x - g * 0.8 - bw, y - h - 5], ld: [x - g * 0.8 - bw, y + 6], ru2: [x + g * 0.7, y - h - 20], rd2: [x + g * 0.7, y + 21], lu2: [x - g * 0.7 - bw, y - h - 20], ld2: [x - g * 0.7 - bw, y + 21] };
       if (w.around) w.around.forEach((q, i) => { all["n" + i] = [q[0] - bw / 2, q[1] + g]; });        // the same under another part of its outline
       const far = w.kind === "agent" ? ["ru3", "rd3", "lu3", "ld3"] : []; if (far.length) Object.assign(all, { ru3: [x + g, y - h - 38], rd3: [x + g, y + 38], lu3: [x - g - bw, y - h - 38], ld3: [x - g - bw, y + 38] });        // an agent in a crowd is still named
       let item = labels.get(w.key); const side = x >= o0.x ? ["right", "ru", "rd", "ru2", "rd2", "above", "below", "left", "lu", "ld", "lu2", "ld2"] : ["left", "lu", "ld", "lu2", "ld2", "above", "below", "right", "ru", "rd", "ru2", "rd2"], order = w.only ? [w.only].concat(w.around ? w.around.map((q, i) => "n" + i) : []) : w.above ? ["above", "below", ...side] : w.under ? ["below", "above", ...side] : item && item.at ? [item.at, ...side] : side;
       let got = null, box = null; for (const strict of [true, false]) { if (!strict && w.pr < 60) break; for (const k of order.concat(far)) { const b = [all[k][0], all[k][1], all[k][0] + bw, all[k][1] + h]; if (b[0] < 4 || b[1] < 4 || b[2] > W - 4 || b[3] > H - 4 || hit(b, taken) || (strict && !w.only && hit(b, solid))) continue; got = k; box = b; break; } if (got) break; }
-      if (!item) { const n = el(w.kind ? "button" : "div", ""); if (w.kind) { n.type = "button"; n.dataset.kind = w.kind; n.dataset.id = w.id; } n.append(el("span", "tv-main"), el("span", "tv-sub")); n.dataset.key = w.key; layer.append(n); item = { n, text: null, sub: null }; labels.set(w.key, item); }
+      // an agent is always named: with no room around it (it is behind the transcript, or in a crowd) its name takes the nearest free place, cut short if it is long
+      if (!got && w.kind === "agent") { bw = Math.min(bw, NAME_SHORT); box = nearest(x, y, bw, h, taken); if (box) got = box[2] <= x ? "left" : box[0] >= x ? "right" : "above"; }
+      if (!item) { const n = el(w.kind ? "button" : "div", ""); if (w.kind) { n.type = "button"; n.dataset.kind = w.kind; n.dataset.id = w.id; } n.append(el("span", "tv-main"), el("span", "tv-sub")); n.dataset.key = w.key; if (w.kind === "agent") Object.assign(n.firstChild.style, { overflow: "hidden", textOverflow: "ellipsis" }); layer.append(n); item = { n, text: null, sub: null }; labels.set(w.key, item); }
       used.add(w.key); item.shown = !!got; item.box = box; item.at = got || item.at;
-      if (item.text !== w.text) { item.n.firstChild.textContent = w.text; item.text = w.text; } if (item.sub !== w.sub) { item.n.lastChild.textContent = w.sub; item.n.lastChild.hidden = !w.sub; item.sub = w.sub; }
+      if (item.text !== w.text) { item.n.firstChild.textContent = w.text; item.text = w.text; if (w.kind === "agent") item.n.title = w.text; } if (item.sub !== w.sub) { item.n.lastChild.textContent = w.sub; item.n.lastChild.hidden = !w.sub; item.sub = w.sub; }
       if (!got) { if (item.vis !== "hidden") item.n.style.visibility = item.vis = "hidden"; return; }
       taken.push([box[0] - 4, box[1] - 1, box[2] + 4, box[3] + 1]);
       const cls = "tv-label " + w.cls + (got[0] === "l" ? " right" : got === "above" || got === "below" || got[0] === "n" ? " mid" : ""); if (item.cls !== cls) item.n.className = item.cls = cls;
