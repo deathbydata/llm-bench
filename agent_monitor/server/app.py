@@ -436,11 +436,6 @@ class Runs:
             del self.merged[next(iter(self.merged))]
         return had[2]
 
-    def _hook(self, name, hook):
-        """An optional function of the adapter."""
-        module = plugins._registry(self.folder)[name]["module"]
-        return getattr(module, hook, None)
-
     def _map_hosts(self, name, run):
         """The `hosts` of the run's target map: other names of its target.  A map is looked for only when one has any."""
         maps = self.maps.load() if self.maps else ({}, [])
@@ -462,7 +457,7 @@ class Runs:
             if "surface" not in self.plugins[name]["capabilities"]:
                 self.store.take_finished(name)
                 continue
-            addresses, reshape = self._hook(name, "addresses"), self._hook(name, "touch_args")
+            addresses, reshape = plugins.hook(name, "addresses", self.folder), plugins.hook(name, "touch_args", self.folder)
             with self.lock:
                 runs, homed = {r["id"]: r for r in self.runs[name]}, self.store.homed(name)
                 for d in (self.touched, self.where, self.hosts):
@@ -470,7 +465,7 @@ class Runs:
                         del d[rid]
             for rid in homed & runs.keys():
                 run, had = runs[rid], self.where.get(rid)
-                now = touches.site([run.get("target"), *(addresses(run) if addresses else ())], self._map_hosts(name, run))
+                now = touches.site([run.get("target"), *(addresses and addresses(run) or ())], self._map_hosts(name, run))
                 self.where[rid] = now | (had or frozenset())
                 if had is not None and now - had:
                     self.store.read_again((name, rid), now - had)
