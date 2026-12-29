@@ -148,7 +148,7 @@ def drive(ws, base):
         r = r.get("result", r)
         return r.get("result", r).get("value")
 
-    def wait(expr, secs=8):
+    def wait(expr, secs=20):        # one lost reply alone takes the page 7 s
         end = time.time() + secs
         while time.time() < end:
             if js(expr):
