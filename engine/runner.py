@@ -952,7 +952,7 @@ def _run_one_remote(cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status,
     "llama" prefill runs too (it needs only /tokenize, chat and timings), and a server context below ctx, or a thinking effort the server does not
     take (effort_err), ends the run here."""
     if is_lane(mcfg) and not row.get("served_name"):
-        row["error"] = "the lane's server reports no model file (model_path in its /props), so the run cannot be named after its model; no test was run"
+        row["error"] = "the lane's server gave no model file (its /props could not be read or has no model_path), so the run cannot be named after its model; no test was run"
         state.R.server_fail(row["error"])
         return row
     n_ctx = row.get("server_n_ctx")

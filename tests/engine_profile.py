@@ -1530,7 +1530,7 @@ def selftest_lane_runs():
                 for tag, bad in (("alias", (200, {k: v for k, v in _LL_PROPS.items() if k != "model_path"})), ("down", (503, {"error": "x"}))):
                     serve(bad)
                     _c, _t, r, sent = run()
-                    chk("profile.lane.nofile", not sent and "model file" in r["error"] and r["module_status"]["gen"].startswith("error: not run"), f"{tag}: no model file, no test: {r.get('error')!r}")
+                    chk("profile.lane.nofile", not sent and "model file" in r["error"] and "could not be read" in r["error"] and r["module_status"]["gen"].startswith("error: not run"), f"{tag}: no model file, no test: {r.get('error')!r}")
                 # a fork runs with the family's sampling, so it is compared with that
                 serve(ONE)
                 _c, _t, r, _s = run(tests="tools")
