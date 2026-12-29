@@ -3,7 +3,7 @@
 export const id = "target";
 export const title = "Target";
 
-const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45;
+const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, MAX_LABELS = 300;
 const CSS_URL = new URL("./target.css", import.meta.url).href, THREE_URL = "../vendor/three.module.min.js";
 
 /* ---------------------------------------------------------------- small vector helpers (plain arrays) */
@@ -67,7 +67,7 @@ const NAMED = { injection: 0, "client-side": 1, file: 2, auth: 3, info: 4 };
 function layoutScene(model, size) {
   const S = readSurface(model), RS = 200 * size, OUT = RS, map = S.map;
   // layers, outside in; an unknown host has the shell only
-  const raw = map ? list(map.layers) : [{ id: "shell", label: "attack surface" }], n = raw.length;
+  const raw = map && list(map.layers).length ? map.layers : [{ id: "shell", label: "attack surface" }], n = raw.length;
   const layers = raw.map((l, i) => ({ id: l.id, label: str(l.label || l.id), index: i, r: i ? RS * (1 - (n === 2 ? 0.5 : 0.7) * i / (n - 1)) : RS, reached: false })), layerOf = new Map(layers.map((l) => [l.id, l]));
   // regions: one patch of the shell each. The order fixes the place, so a new endpoint never moves an old one.
   const names = map ? list(map.regions).map((r) => r.id) : [], label = new Map(map ? list(map.regions).map((r) => [r.id, str(r.label || r.id)]) : []);
@@ -116,6 +116,7 @@ function layoutScene(model, size) {
   });
   // agents: above what they touched, idle ones further back, children behind their parent, the root on top
   const agents = list(model.agents).map((a) => ({ id: a.id, name: str(a.name || a.id), status: ["running", "waiting", "done", "failed", "stopped"].includes(a.status) ? a.status : "waiting", parent: a.parent, kids: [], links: [], ref: a })), agentOf = new Map(agents.map((a) => [a.id, a]));
+  agents.forEach((a) => { const been = new Set(); for (let p = agentOf.get(a.parent); p && !been.has(p); p = agentOf.get(p.parent)) { if (p === a) { a.parent = null; break; } been.add(p); } });      // a ring of parents is cut open
   S.links.forEach((l) => { const a = agentOf.get(l.agent); if (a) a.links.push(l); });
   const roots = agents.filter((a) => !agentOf.has(a.parent) || a.parent === a.id), root = roots.find((a) => agents.some((b) => b.parent === a.id && b !== a)) || roots[0] || null;
   agents.forEach((a) => { if (a === root) return; const p = roots.includes(a) ? root : agentOf.get(a.parent); a.up = p; p.kids.push(a); });
@@ -449,7 +450,7 @@ export function mount(root, api) {
       sc.regions.forEach((g) => { const p = project(mul(tilt(g.dir, g.rho, Math.PI / 2), sc.RS)); if (!p.front && !cut) return; say({ key: "region:" + g.id, p, gap: 2, text: g.label + " · " + g.eps.length, cls: "region", font: "region", pr: 20 + p.b, op: 0.85 * p.b }); });
     }
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos), x = Math.cos(c.th); say({ key: c.key, p, gap: 4.5 * p.k + 6, text: c.text + (c.sub ? " " + c.sub : ""), cls: c.cls, font: "call", pr: 92, only: x > 0.25 ? "right" : x < -0.25 ? "left" : Math.sin(c.th) > 0 ? "above" : "below" }); });
-    return out.sort((a, b) => b.pr - a.pr);
+    return out.sort((a, b) => b.pr - a.pr).slice(0, MAX_LABELS);
   }
   function drawLabels() {
     const want = wantLabels(), taken = obstacles.map((o) => o.slice()), used = new Set(), solid = [], o0 = project([0, 0, 0]);

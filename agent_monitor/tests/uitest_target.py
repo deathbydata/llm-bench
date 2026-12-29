@@ -76,6 +76,44 @@ def annotate(m):
     return targets.apply(m["map"], m["surface"]["points"], m["surface"]["links"], m["findings"], False)
 
 
+def odd_models():
+    """Models with holes in them, and big ones: name -> model."""
+    out = {}
+
+    def case(name, make, **k):
+        m = out[name] = copy.deepcopy(make())
+        m.update(k)
+        return m
+    case("an empty model", base_model, agents=[], figures={}, conversations=[], surface={"points": [], "links": []}, run=None)
+    case("null lists", base_model, agents=None, figures=None, conversations=None, surface=None, findings=None)
+    m = case("a map and no points", map_model, surface={"points": [], "links": []}, findings=[])
+    m["map"] = annotate(m)
+    m = case("links to unknown agents and points", map_model)
+    m["surface"]["links"] += [{"agent": "nobody", "point": "injection1", "recorded": True, "time": None}, {"agent": "a1", "point": "nowhere", "recorded": False, "time": None}, {"agent": None, "point": None}]
+    m = case("reaches and endpoints that do not exist", map_model)
+    m["map"]["vulns"][0]["reaches"] = ["gone", "missing"]
+    m["map"]["vulns"][1]["endpoint"] = "e-gone"
+    m["map"]["assets"][0]["layer"] = "gone"
+    m = case("a map without layers", map_model)
+    m["map"]["layers"] = []
+    m = case("unknown states", base_model)
+    m["surface"]["points"][0]["state"] = "constructor"
+    m["agents"][1]["status"] = "odd"
+    m = case("agents that are each other's parent", base_model)
+    m["agents"] += [agent("x1", "Loop one", "x2", "running"), agent("x2", "Loop two", "x1", "running")]
+    m = case("missing numbers", base_model, figures={"a1": {"in_flight": None}, "a2": {}})
+    m["conversations"][0]["calls"] = [{"span": "n", "state": None, "start": None}, {}]
+    m = case("200 agents", base_model)
+    m["agents"] = [agent("b0", "Lead", None, "running")] + [agent("b%d" % i, "Worker %d" % i, "b0", "running") for i in range(1, 200)]
+    m = case("2,000 endpoints", map_model)
+    m["map"]["endpoints"] = [{"id": "p%d" % i, "path": "/area%d/page%d" % (i % 6, i), "methods": ["GET"], "region": m["map"]["regions"][i % 6]["id"], "label": "", "aliases": []} for i in range(2000)]
+    m["map"]["vulns"] = [{"id": "q%d" % i, "endpoint": "p%d" % (i % 2000), "class": "c", "severity": "low", "title": "q", "reaches": ["app", "db"], "match": {"rule_any": [], "text_any": []}} for i in range(5000)]
+    m["surface"]["points"] = [{"id": "k%d" % i, "label": "/area%d/page%d" % (i % 6, i), "kind": "page", "state": "clean"} for i in range(300)]
+    m["surface"]["links"] = [{"agent": "a1", "point": "k%d" % i, "recorded": True, "time": None} for i in range(300)]
+    m["map"] = annotate(m)
+    return out
+
+
 # ---------------------------------------------------------------- the harness page
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>harness</title><link rel="stylesheet" href="/page.css"></head><body><div id="root"></div><script type="module" src="/page.js"></script></body></html>"""
 PAGE_CSS = "html, body { margin: 0; height: 100%; background: #080b0a; } #root { height: 100%; }"
@@ -354,6 +392,12 @@ def checks(ws, url, shots):
     ok(r == [0, 0, 0], "destroy: no canvas, no DOM, no frame loop", r)
     r = js("leaks(%s, 20)" % json.dumps(m))
     ok(r.pop("made") == 20 and not any(r.values()), "20 mounts leave no listener, observer, timer, GPU object, context or node", r)
+    for name, odd in odd_models().items():
+        r = js("tryOut(%s)" % json.dumps(odd))
+        ok(not r["error"], "robust: " + name, r["error"])
+        if name[0] == "2":
+            print("%s: %.0f ms an update, %.0f ms the slowest frame, %d labels" % (name, r["apply"], r["frame"], r["labels"]), flush=True)
+            ok(r["labels"] <= 320, "bounded: labels with " + name, r["labels"])
     r = js("(async () => { HTMLCanvasElement.prototype.getContext = () => null; prefs = {}; await open3d(model); return [prefs.fallback, !document.querySelector('.tv-notice').hidden, document.querySelector('.tv-notice').textContent.includes('WebGL')]; })()")
     ok(r == ["graph", True, True], "no WebGL: a notice and the graph fallback", r)
     js("view.destroy()")
