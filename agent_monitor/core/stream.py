@@ -22,6 +22,8 @@ MAX_DEPTH = 60
 CUT = " [cut by the monitor]"
 UNFINISHED_S = 30 * 60
 MAX_EVENTS = 2000
+MAX_LINES, MAX_LINE_TEXT = 400, 200     # tool lines kept, and the characters of one
+MAX_RAW = 16 * 1024                 # characters of a tool call's arguments read for its line
 NO_CONVERSATION = "(no conversation)"
 
 
@@ -233,6 +235,85 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1 << 53 else None
 
 
+# ---------------------------------------------------------------- tool calls, one line each
+
+# white space, control characters, and those that show as nothing or turn the text around: bidi marks, zero width, fillers, tags
+BLANK = re.compile("[\\s\\x00-\\x1f\\x7f-\\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e"
+                   "\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e0fff]+")
+
+
+def _one_line(s):
+    """The start of a text on one line: each run of BLANK characters is one space."""
+    out = BLANK.sub(" ", s[:4096])
+    if len(out) < MAX_LINE_TEXT and len(s) > 4096:
+        out = BLANK.sub(" ", s[:MAX_RAW])
+    return out[:MAX_LINE_TEXT]
+
+
+def _not_json(word):
+    raise ValueError(word)
+
+
+def _start(pieces):
+    """The pieces joined, up to the one that passes MAX_RAW: the rest is not even made."""
+    out, n = [], 0
+    for p in pieces:
+        out.append(p)
+        n += len(p)
+        if n > MAX_RAW:
+            break
+    return "".join(out)
+
+
+def _json_pieces(v):
+    """JSON.stringify(v), piece by piece."""
+    if isinstance(v, (dict, list)):
+        yield "{" if isinstance(v, dict) else "["
+        for i, x in enumerate(v):
+            yield "," if i else ""
+            if isinstance(v, dict):
+                yield json.dumps(x[:MAX_RAW], ensure_ascii=False) + ":"
+                x = v[x]
+            yield from _json_pieces(x)
+        yield "}" if isinstance(v, dict) else "]"
+    elif isinstance(v, float) and v.is_integer() and abs(v) < 1e21:
+        yield str(int(v))
+    else:
+        yield json.dumps(v[:MAX_RAW] if isinstance(v, str) else v, ensure_ascii=False)
+
+
+def arg_text(v):
+    """A tool call's arguments on one line, as argText in static/model.js: "command: curl -s, timeout: 30"."""
+    def flat(x):
+        if isinstance(x, str):
+            return x[:MAX_RAW]
+        return "" if x is None else _start(_json_pieces(x))
+
+    if isinstance(v, str) and len(v) <= MAX_BODY:       # the page has a longer one cut, so not as JSON either
+        try:
+            v = clean(json.loads(v, parse_constant=_not_json))
+        except (ValueError, RecursionError):
+            pass                        # plain text
+    return _one_line(_start(f"{', ' if i else ''}{k[:MAX_RAW]}: {flat(x)}" for i, (k, x) in enumerate(v.items())) if isinstance(v, dict) else flat(v))
+
+
+def _parts(messages, kind):
+    return [p for m in (messages if isinstance(messages, list) else ()) if isinstance(m, dict) and isinstance(m.get("parts"), list)
+            for p in m["parts"] if isinstance(p, dict) and p.get("type") == kind]
+
+
+def _call_id(p):
+    return p["id"][:MAX_LINE_TEXT] if isinstance(p.get("id"), str) else None
+
+
+class _Line:
+    __slots__ = ("id", "span", "conversation", "time", "tool", "text", "status", "call", "order", "seq", "size")
+
+
+def _line_size(x):
+    return 512 + sum(_size(v) for v in (x.id, x.conversation, x.tool, x.text, x.call) if v)
+
+
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
@@ -277,13 +358,15 @@ class Store:
 
     def __init__(self, max_conversations=400, max_calls=300, clock=time.time, max_bytes=256 << 20):
         self.max_conversations, self.max_calls, self.clock = max(1, max_conversations), max(1, max_calls), clock
-        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes and the defs held, about
+        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes, the defs and the tool lines held, about
         self.changed = threading.Condition(threading.RLock())
         self.conversations = collections.OrderedDict()      # least recently changed first
         self.calls = {}             # span_id -> _Call
         self.open = {}              # the calls that still run
         self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
         self.gc_at = 2 * self.max_conversations
+        self.lines = {}             # id -> _Line, oldest first: the newest MAX_LINES tool calls of all conversations
+        self.agents = {}            # conversation id -> agent id, for a subclass that knows them
         self.heard = {}             # log -> when it got its last line
         self.evicted = collections.OrderedDict()            # span ids of dropped calls: a late line must not bring one back
         self.order = 0
@@ -366,6 +449,7 @@ class Store:
                 "messages_base": c.base, "messages_total": _num(a.get("lab.messages.total")),
                 "system_hash": _text(a.get("lab.system.hash"), 64), "tools_hash": _text(a.get("lab.tools.hash"), 64)}
             self._link(c, old)
+            self._follow_tools(c, a.get("gen_ai.output.messages"), a.get("gen_ai.input.messages"))
             for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
                 h = c.info[kind + "_hash"]
                 if h and a.get(key) and h not in self.defs[kind]:
@@ -399,6 +483,49 @@ class Store:
             self.open[span] = c
         self._touch(c)
 
+    # ---- tool lines.  A line's seq is that of the event that carries it, and never below its call's: a call that is sent
+    # again brings all its lines.
+
+    def _follow_tools(self, c, output, input):
+        """Right after _link: the lines of the tool calls whose results this call was sent, and of those it makes itself."""
+        span, cid = c.info["span_id"], c.info["conversation"]
+        results = _parts(input, "tool_call_response")
+        if results:
+            asked = {}
+            for x in sorted(self.lines.values(), key=lambda x: x.order):
+                if x.conversation == cid and x.order < c.order:
+                    asked.setdefault(x.call, []).append(x)
+            for p in reversed(results):         # from the newest on: a framework may use an id again
+                same = asked.get(_call_id(p))       # without ids: by their order
+                x = same.pop() if same else None
+                if x and x.status == "running":
+                    x.status, x.seq = "error" if p.get("is_error") is True else "ok", self.seq
+        # the tool calls of a broken reply were not made
+        made = [] if c.open or c.info["status"] == "error" else _parts(output, "tool_call")
+        had = {k: x for k, x in self.lines.items() if x.span == span}
+        self._drop_lines(had)       # its lines go last again, as in the copy a page keeps
+        for n, p in list(enumerate(made))[-MAX_LINES:]:
+            x = _Line()
+            x.id, x.span, x.conversation, x.order, x.seq = f"{span}/{n}", span, cid, c.order, self.seq
+            x.time = c.info["end_time"] or c.info["start_time"]
+            x.tool = _one_line(p["name"]) if isinstance(p.get("name"), str) else ""
+            x.text = arg_text(p.get("arguments"))
+            x.call = _call_id(p)
+            was = had.get(x.id)
+            x.status = was.status if was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call) else "running"
+            x.size = _line_size(x)
+            self.bytes += x.size
+            self.lines[x.id] = x
+        self._drop_lines(list(itertools.islice(self.lines, max(0, len(self.lines) - MAX_LINES))))
+
+    def _drop_lines(self, ids):
+        for k in ids:
+            self.bytes -= self.lines.pop(k).size
+
+    def _shown(self, x):
+        return {"id": x.id, "span_id": x.span, "time": x.time, "conversation": x.conversation, "agent": self.agents.get(x.conversation),
+                "tool": x.tool, "text": x.text, "status": x.status}
+
     def _forget(self, call):
         span = call.info["span_id"]
         self.bytes -= call.size
@@ -431,6 +558,7 @@ class Store:
     def _drop_conversation(self):
         gone, conv = self.conversations.popitem(last=False)
         self.bytes -= conv.prefix_size
+        self._drop_lines([k for k, x in self.lines.items() if x.conversation == gone])
         for call in conv.calls:
             self._forget(call)
             if call.moved:      # a reader that missed the move does not know it was in this conversation
@@ -505,7 +633,7 @@ class Store:
         return after < self.floor or after > self.seq
 
     def state(self, after=0):
-        """What changed after `after`, without message text.  reset: this is everything, replace what you hold."""
+        """What changed after `after`, without message text but for the tool lines.  reset: this is everything, replace what you hold."""
         with self.changed:
             reset = self._is_reset(after)
             convs = [c for c in self.conversations.values() if reset or c.seq > after]
@@ -514,7 +642,8 @@ class Store:
                     "removed_conversations": [e["conversation"] for e in gone if e["type"] == "removed"],
                     "removed_calls": [e["span_id"] for e in gone if e["type"] == "call_removed" and e["span_id"] not in self.calls],
                     "conversations": [self._summary(c) for c in convs],
-                    "calls": [{**k.info, "seq": k.seq} for c in convs for k in c.calls if reset or k.seq > after]}
+                    "calls": [{**k.info, "seq": k.seq} for c in convs for k in c.calls if reset or k.seq > after],
+                    "tool_lines": [self._shown(x) for x in self.lines.values() if reset or x.seq > after]}
 
     def conversation(self, cid):
         """One conversation: `messages` as rebuilt after its last call, and each call's own new messages and reply; or None."""
@@ -530,10 +659,15 @@ class Store:
                     **{kind: {h: d.get(h) for h in {c.info[kind + "_hash"] for c in conv.calls} if h} for kind, d in self.defs.items()}}
 
     def wait(self, after, timeout, limit=500):
-        """(events after `after`, reset, current seq), as soon as there is one or after `timeout` seconds."""
+        """(events after `after`, reset, current seq), as soon as there is one or after `timeout` seconds.
+        An event has `tool_lines` when it is the latest change of any."""
         with self.changed:
             self.changed.wait_for(lambda: self.seq != after, timeout)
             if self._is_reset(after):
                 return [], True, self.seq
             start = after - self.floor
-            return list(itertools.islice(self.events, start, start + limit)), False, self.seq
+            events, lines = list(itertools.islice(self.events, start, start + limit)), {}
+            for x in self.lines.values() if events else ():
+                if x.seq > after:
+                    lines.setdefault(x.seq, []).append(self._shown(x))
+            return [{**e, "tool_lines": lines[e["seq"]]} if e["seq"] in lines else e for e in events], False, self.seq

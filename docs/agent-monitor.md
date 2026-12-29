@@ -157,6 +157,11 @@ vulnerabilities and what each one reaches. Format and limits: [contracts/agent-m
 - Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`), called by the server for `/api/map`. Self-test:
   `uv run --no-project python -m agent_monitor.tests.selftest_targets`.
 
+## Tool lines
+`/api/state` and the events of `/api/events` also carry `tool_lines`: the newest 400 tool calls of the agents, each with its arguments on one
+line of at most 200 characters, not masked, so a password in a command is in it; this is the one exception to "no text" above. The fields and how to keep a
+copy are in [contracts/agent-monitor-frontend.md](contracts/agent-monitor-frontend.md), "Tool lines".
+
 ## Card navigation
 The card on the right leads through an exploit in every view: `<<` and `>>` (keys `[` and `]`) go to the previous and next one in the order
 they were found, `<` and `>` (left and right arrow) go a step deeper or back: way in, weakness, evidence, each layer and asset reached,
