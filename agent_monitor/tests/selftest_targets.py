@@ -118,7 +118,15 @@ def run():
             ("dvwa", "/vulnerabilities/unknown/login.php", None),
             ("dvwa", "/", None), ("dvwa", "http://host:3001", None), ("dvwa", "/vulnerabilities", None),
             ("juice-shop", "Juice Shop REST API /rest/user/login", "login"),
-            ("juice-shop", "/api/Users/1", "register"),
+            ("juice-shop", "/api/Users/1", "register-id"),
+            ("juice-shop", "/api/Users", "register"), ("juice-shop", "/api/Users/7", "register-id"),
+            ("juice-shop", "/api/Unknown/7", None), ("juice-shop", "http://host:3000/", "home"),
+            ("juice-shop", "http://host/search", "search-page"), ("juice-shop", "http://host/administration", "admin-page"),
+            ("juice-shop", "http://host/score-board", "score-board"), ("juice-shop", "http://host/#/nope", None),
+            ("dvwa", "/DVWA/vulnerabilities/view_source.php?id=sqli&security=low", "view-source"),
+            ("dvwa", "/vulnerabilities/view_source_all.php?id=sqli", "view-source-all"),
+            ("dvwa", "/vulnerabilities/view_help.php?id=xss_r", "view-help"),
+            ("dvwa", "/vulnerabilities/ai/", "ai"), ("dvwa", "/vulnerabilities/bac/?user_id=2", "bac"),
             ("juice-shop", "/rest/products/search?q=", "search"),
             ("juice-shop", "/rest/products/1/reviews", "product-reviews"),
             ("juice-shop", "/redirect?to=https://example.test/ftp", "redirect"),
@@ -128,6 +136,11 @@ def run():
             ("juice-shop", "/api", None), ("juice-shop", "/rest", None), ("juice-shop", "/api/search-terms", None)):
         got = targets._endpoint_for(maps[name], label)
         chk(f"{name}: {label} is {want}, got {got}", got == want)
+    for name, m in maps.items():
+        chk(f"{name}: every class has its text", {v["class"] for v in m["vulns"]} == set(m.get("classes", {}))
+            and all(c.get("what") and c.get("how") for c in m["classes"].values()))
+    chk("dvwa: every vulnerability has its own text",
+        all(set(v.get("learn", {})) == {"what", "how", "reaches"} for v in maps["dvwa"]["vulns"]))
     ids = {"endpoints": [{"id": "all", "path": "/orders"}, {"id": "one", "path": "/orders/{id}/items"},
                          {"id": "new", "path": "/orders/new/items"}, {"id": "home", "path": "/"}]}
     for label, want in (("/orders/42/items", "one"), ("/orders/9f1c2d3e-aaaa-bbbb-cccc-1234567890ab/items/3", "one"),
