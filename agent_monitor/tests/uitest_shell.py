@@ -175,6 +175,12 @@ def ok(c, m, got=None):
         fails.append(m)
 
 
+def table(what, rows):
+    """One check over (label, condition) rows; a failure names the rows that failed."""
+    bad = [label for label, c in rows if not c]
+    ok(not bad, what, bad)
+
+
 def drive(ws, base, shots=None):
     def js(expr):
         r = ws.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
@@ -202,8 +208,14 @@ def drive(ws, base, shots=None):
     def shown(sel):
         return js(f"(e=>!!e&&!e.hidden)(document.querySelector({json.dumps(sel)}))")
 
+    def holds(sel, s):
+        return wait(f"((document.querySelector({json.dumps(sel)})||{{}}).textContent||'').includes({json.dumps(s)})")
+
     def has(sel, s, what):
-        ok(wait(f"((document.querySelector({json.dumps(sel)})||{{}}).textContent||'').includes({json.dumps(s)})"), what)
+        ok(holds(sel, s), what)
+
+    def has_all(sel, strings, what):
+        table(what, [(s, holds(sel, s)) for s in strings])
 
     def go(frag):
         for left in (3, 2, 1, 0):       # Windows loopback now and then loses a request, and a page without its script never starts
@@ -220,17 +232,13 @@ def drive(ws, base, shots=None):
 
     # ---- the stream-only page: the plugin routes are 404
     go("")
-    has("#runname", "prompt stream", "stream only: run name")
-    has("#status", "no run state", "stream only: status")
-    has("#plugin", "plugin: stream", "stream only: plugin badge")
-    has("#totals", "requests4", "stream only: requests summed from the stream")
-    has("#totals", "3.0k", "stream only: input tokens summed")
-    ok("run flags" not in text("#totals") and "elapsed" not in text("#totals"), "stream only: no flags and no elapsed")
+    table("stream only: header", [(label, holds(sel, s)) for sel, s, label in (
+        ("#runname", "prompt stream", "run name"), ("#status", "no run state", "status"), ("#plugin", "plugin: stream", "plugin badge"))])
+    totals = [("requests summed from the stream", holds("#totals", "requests4")), ("input tokens summed", holds("#totals", "3.0k"))]
+    table("stream only: totals", totals + [("no flags and no elapsed", "run flags" not in text("#totals") and "elapsed" not in text("#totals"))])
     ok(wait("document.querySelectorAll('.tree .node').length===3"), "stream only: one flat node per conversation")
-    ok(not shown(".wiki") and not shown(".found"), "stream only: wiki and findings slots hidden")
-    has(".lanes", "A", "lane strip")
-    has(".grafana", "no Grafana panel set", "no Grafana address: notice without a link")
-    ok(js("!document.querySelector('.grafana a')"), "no Grafana address: no link")
+    table("stream only: slots", [("wiki and findings slots hidden", not shown(".wiki") and not shown(".found")), ("lane strip", holds(".lanes", "A"))])
+    table("no Grafana address: notice without a link", [("notice", holds(".grafana", "no Grafana panel set")), ("no link", js("!document.querySelector('.grafana a')"))])
 
     # ---- the feed
     click("[data-view=feed]")
@@ -241,8 +249,7 @@ def drive(ws, base, shots=None):
     has("[data-conversation=c2]", "demo broke", "an error is marked")
     js("document.querySelector('[data-conversation=c3]').__kept = 1")
     click("[data-span=s1]")
-    for s in ("demo question", "demo thinking", "demo answer", "demo_tool", "demo result", "new messages"):
-        has(".cbody", s, "expanded call shows " + s)
+    has_all(".cbody", ("demo question", "demo thinking", "demo answer", "demo_tool", "demo result", "new messages"), "the expanded call shows its parts")
     ok(js("document.querySelector('[data-conversation=c3]').__kept") == 1, "a conversation that did not change is not built again")
     ok(js("!window.__pwn && !document.querySelector('#view img')"), "stream markup stays text")
     click("[data-conversation=c1] [data-once=system]")
@@ -305,11 +312,9 @@ def drive(ws, base, shots=None):
     has(".titlebar", "demo target", "target")
     has(".titlebar", "mode quick", "mode")
     has("#plugin", "plugin: demo", "plugin badge")
-    for s in ("elapsed", "412", "6.18M", "291.4k", "4.92M", "budget_paused"):
-        has("#totals", s, "header totals and flags: " + s)
+    has_all("#totals", ("elapsed", "412", "6.18M", "291.4k", "4.92M", "budget_paused"), "header totals and flags")
     ok(wait("document.querySelectorAll('.tree [data-agent]').length===3"), "tree: two agents and unmatched")
-    for s in ("Root Agent", "demo root task", "2 pending", "demo agent error", "no calls seen", "unmatched"):
-        has(".tree", s, "tree: " + s)
+    has_all(".tree", ("Root Agent", "demo root task", "2 pending", "demo agent error", "no calls seen", "unmatched"), "tree")
     ok("second line" not in text(".tree"), "tree: first line of the task only")
     ok(js("!window.__pwn && !document.querySelector('.tree img')"), "plugin markup stays text")
     has(".wiki", "first text", "wiki note")
@@ -328,8 +333,7 @@ def drive(ws, base, shots=None):
     click("#plugin")
     has(".drop", "broken  not loaded: title is missing", "plugin menu: one that did not load, with its error")
     click("#plugin")
-    for s in ("demo-rule", "/demo/path", "demo finding", "demo todo", "demo surface", "tested_clean"):
-        has(".found", s, "findings and plan: " + s)
+    has_all(".found", ("demo-rule", "/demo/path", "demo finding", "demo todo", "demo surface", "tested_clean"), "findings and plan")
     has(".grafana", "panel did not load", "a refused frame shows the fallback")
     ok(js("!!document.querySelector('.grafana a[href]')"), "Grafana link")
     click("#runpick")
@@ -339,8 +343,7 @@ def drive(ws, base, shots=None):
     # ---- drawer and hash
     ok(not shown("#drawer"), "drawer closed at first")
     click(".tree [data-agent=a1]")
-    for s in ("Root Agent", "demo root task", "demo_skill", "demo todo", "/demo/path", "recorded", "LAST CALLS", "open in feed"):
-        has("#drawer", s, "agent drawer: " + s)
+    has_all("#drawer", ("Root Agent", "demo root task", "demo_skill", "demo todo", "/demo/path", "recorded", "LAST CALLS", "open in feed"), "agent drawer")
     ok(js("location.hash") == "#view=panels&sel=agent%3Aa1", "hash holds the selection")
     ok(wait("!document.querySelector('[data-conversation=c2]')&&!!document.querySelector('[data-conversation=c1]')"), "tree click filters the feed")
     click("#openfeed")
@@ -352,13 +355,12 @@ def drive(ws, base, shots=None):
     click("#close")
     ok(wait("document.querySelector('#drawer').hidden") and "sel=" not in js("location.hash"), "drawer closes")
     go("#view=panels&sel=endpoint%3Ap1")
-    for s in ("vulnerable", "demo evidence", "Root Agent", "demo-rule"):
-        has("#drawer", s, "endpoint drawer: " + s)
+    has_all("#drawer", ("vulnerable", "demo evidence", "Root Agent", "demo-rule"), "endpoint drawer")
     click("#close")
     click("[data-finding=f1]")
     has("#drawer", "demo finding", "finding drawer")
 
-    navigation(ws, js, wait, text, click, has, go, shots)
+    navigation(ws, js, wait, text, click, has, holds, has_all, go, shots)
 
     # ---- pref keys per run, and a view name that is not one
     go("#view=feed&run=r1")
@@ -396,25 +398,45 @@ def drive(ws, base, shots=None):
     ok(wait("document.querySelector('#rail').hidden && !document.querySelector('.step') && !document.querySelector('[data-panel]') && !document.querySelector('#looknote')"), "rail, panel and note are taken away")
 
     MODE["looks"] = {}
-    for body, note, what in (
+    bad_views = (
+        ("a view.js that throws", (
             ("AM.plugin('demo', { surfaceLabel() { throw new Error('x'); } });", "surfaceLabel failed", "a hook that throws"),
+            ("AM.plugin('demo', { nodeChips: () => [{ label: 'x', get value() { throw new Error('x'); } }] });", "nodeChips failed", "a hook result whose getter throws"),
+            ("AM.plugin('demo', { get nodeChips() { throw null; } });", "view.js gave no hooks", "hooks that cannot be read"),
+        )),
+        ("a view.js that gives the wrong type", (
             ("AM.plugin('demo', { nodeChips: () => 7 });", "nodeChips gave", "a hook that returns nonsense"),
             ("AM.plugin('demo', { nodeLine: () => ({ text: { toString() { return 'x'; } } }) });", "nodeLine gave", "a hook that returns an object for text"),
-            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render() { const e = document.createElement('div'); e.append(document.createElement('iframe')); return e; } }] });", "panel p gave", "a panel with an element that may not be used"),
-            ("AM.plugin('demo', { nodeLine: () => new Promise(() => {}) });", "nodeLine gave", "a hook that returns a promise"),
-            ("AM.plugin('demo', { nodeChips: () => [{ label: 'x', get value() { throw new Error('x'); } }] });", "nodeChips failed", "a hook result whose getter throws"),
             ("AM.plugin('demo', { panels: () => [{ id: { toString: () => 'p' }, title: 'p', render: () => 'x' }] });", "panels gave", "a panel whose id is no text"),
-            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render: () => document.getElementById('rail') }] });", "panel p gave a part of the page", "a panel that gives a part of the page"),
-            ("AM.plugin('demo', { get nodeChips() { throw null; } });", "view.js gave no hooks", "hooks that cannot be read"),
             ("AM.plugin('demo', JSON.parse('{\"__proto__\": {\"nodeChips\": 1}}'));", "__proto__ is not a hook", "a hook called __proto__"),
             ("AM.plugin('demo', { sequence: 4, madeUp: 1 });", "sequence is not", "hooks of the wrong kind"),
             ("AM.plugin('other', {});", "registered nothing", "a file that registers another name"),
+        )),
+        ("a view.js with a forbidden element", (
+            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render() { const e = document.createElement('div'); e.append(document.createElement('iframe')); return e; } }] });", "panel p gave", "a panel with an element that may not be used"),
+        )),
+        ("a view.js that returns a promise", (
+            ("AM.plugin('demo', { nodeLine: () => new Promise(() => {}) });", "nodeLine gave", "a hook that returns a promise"),
+        )),
+        ("a view.js that gives a part of the page", (
+            ("AM.plugin('demo', { panels: () => [{ id: 'p', title: 'p', render: () => document.getElementById('rail') }] });", "panel p gave a part of the page", "a panel that gives a part of the page"),
+        )),
+        ("a view.js that does not parse", (
             ("AM.plugin('demo', {", "view.js did not load", "a file that does not parse"),
-            ("AM.plugin('demo', { nodeChips: () => 7 }); await new Promise(() => {});", "view.js did not finish loading", "a file that hangs")):
-        MODE["looks"] = {"view.js": body}
-        go("#view=panels")
-        has("#looknote", note, what + ": one note")
-        ok(wait("document.querySelectorAll('.tree [data-agent]').length===3 && document.querySelectorAll('#looknote').length===1") and "Root Agent" in text(".tree") and "one" in text("#rail"), what + ": the page works on")
+        )),
+        ("a view.js that hangs", (
+            ("AM.plugin('demo', { nodeChips: () => 7 }); await new Promise(() => {});", "view.js did not finish loading", "a file that hangs"),
+        )),
+    )
+    for kind, files in bad_views:
+        result = []
+        for body, note, what in files:
+            MODE["looks"] = {"view.js": body}
+            go("#view=panels")
+            result.append((what + ": one note", holds("#looknote", note)))
+            result.append((what + ": the page works on", wait("document.querySelectorAll('.tree [data-agent]').length===3 && document.querySelectorAll('#looknote').length===1")
+                           and "Root Agent" in text(".tree") and "one" in text("#rail")))
+        table(kind + ": one note, and the page works on", result)
     MODE["looks"] = {"view.js": "AM.plugin('demo', Object.fromEntries(Array.from({ length: 500 }, (_, i) => [i + 'x'.repeat(1e5), 1])));"}
     go("#view=panels")
     has("#looknote", "(+19 more)", "500 made-up hooks: 20 notes at most")
@@ -470,18 +492,21 @@ def drive(ws, base, shots=None):
     ok(js("window.__errs.join('|')") == "", "no page errors: " + str(js("window.__errs.join('|')")))
 
 
-def navigation(ws, js, wait, text, click, has, go, shots):
+def navigation(ws, js, wait, text, click, has, holds, has_all, go, shots):
     """The card's own navigation: steps, order, keys, hash, theme."""
     MODE["map"] = True
     enc = lambda s: s.replace(":", "%3A")
     at = lambda: js("[(document.querySelector('.nav [data-nav=position] b')||{}).textContent||'', (document.querySelector('.track [aria-current]')||{dataset:{}}).dataset.step||'', "
                     "(new URLSearchParams(location.hash.slice(1))).get('sel')||''].join(' | ')")
 
-    def on(want, what):
+    def at_step(want):
         end = time.time() + 5
         while at() != want and time.time() < end:
             time.sleep(0.05)
-        ok(at() == want, what, at())
+        return at() == want
+
+    def on(want, what):
+        ok(at_step(want), what, at())
 
     def key(k, code=None):
         for t in ("keyDown", "keyUp"):
@@ -500,11 +525,15 @@ def navigation(ws, js, wait, text, click, has, go, shots):
         return js("[...document.querySelectorAll('.track button')].map(e=>e.dataset.step).join()")
 
     full = "endpoint,vuln,evidence,layer:shell,layer:inner,asset:session,asset:db,agent,calls"
+    steps, lit = [], []
     for sel, where in (("endpoint:p-find", "endpoint"), ("finding:f-find", "vuln"), ("asset:session", "asset:session"), ("asset:db", "asset:db"), ("agent:a1", "agent"), ("layer:inner", "layer:inner")):
         got = listed(sel)
-        ok(got == full, f"steps of {sel}", got)
+        steps.append((f"{sel}  got: {got}", got == full))
         pos = {"asset:session": "1 of 1", "asset:db": "1 of 2", "agent:a1": "1 of 2"}.get(sel, "1 of 3")
-        on(f"{pos} | {where} | {sel}", f"{sel}: its step is lit, and the hash comes back unchanged")
+        found = at_step(f"{pos} | {where} | {sel}")
+        lit.append((f"{sel}  got: {at()}", found))
+    table("steps of each kind of selection", steps)
+    table("each selection: its step is lit, and the hash comes back unchanged", lit)
     ok(listed("finding:f-boss") == "endpoint,vuln,evidence,layer:shell,layer:inner,agent", "steps of another finding: no asset, and no calls of an agent that made none", listed("finding:f-boss"))
 
     # what each step shows, and that nothing moves
@@ -513,12 +542,13 @@ def navigation(ws, js, wait, text, click, has, go, shots):
     time.sleep(0.4)         # the card has slid in
     first, walk = js(spot), []
     for n, line in enumerate(("The way in", "demo what", "demo how", "demo reaches", "demo reaches", "demo reaches", "demo reaches", "The agent that got in", "The requests")):
-        ok(wait(f"document.querySelector('.track [data-key=step-{n}]').getAttribute('aria-current')==='step'", 5) and line in text("#drawer .learn"), f"step {n + 1}: the line that fits: {line}", text("#drawer .learn"))
-        ok(js(spot) == first, f"step {n + 1}: the buttons stay where they are", js(spot))
+        fits = wait(f"document.querySelector('.track [data-key=step-{n}]').getAttribute('aria-current')==='step'", 5) and line in text("#drawer .learn")
+        row = [(f"the line that fits: {line}  got: {text('#drawer .learn')}", fits), (f"the buttons stay where they are  got: {js(spot)}", js(spot) == first)]
         walk.append(at().split(" | ")[2])
         if n == 2:
-            ok(js("(()=>{const a=document.querySelector('[data-part=evidence].lit').getBoundingClientRect(),d=document.querySelector('#drawer').getBoundingClientRect();return a.top>=d.top&&a.top<d.bottom})()"), "the evidence is lit and in sight")
+            row.append(("the evidence is lit and in sight", js("(()=>{const a=document.querySelector('[data-part=evidence].lit').getBoundingClientRect(),d=document.querySelector('#drawer').getBoundingClientRect();return a.top>=d.top&&a.top<d.bottom})()")))
             shot("breach-card-mid-steps.png")
+        table(f"step {n + 1}", row)
         if n < 8:
             click("[data-nav=forward]")
     ok(walk == ["endpoint:p-find", "finding:f-find", "endpoint:p-find", "layer:shell", "layer:inner", "asset:session", "asset:db", "agent:a1", "agent:a1"], "each step selects what it shows", walk)
@@ -548,26 +578,24 @@ def navigation(ws, js, wait, text, click, has, go, shots):
     on("1 of 2 | asset:db | asset:db".replace("1 of", "2 of"), "a step back stays on that exploit")
 
     # the cards of an asset and a layer, and the ways into them
-    for s in ("sessions", "session · in inside", "reached", "/find", "Demo query flaw", "saw find " + EVIL, "Root Agent", "every known way here was found"):
-        if s == "sessions":
-            listed("asset:session")
-        has("#drawer", s, "asset card: " + s)
+    listed("asset:session")
+    has_all("#drawer", ("sessions", "session · in inside", "reached", "/find", "Demo query flaw", "saw find " + EVIL, "Root Agent", "every known way here was found"), "asset card")
     shot("asset-card.png")
     go("#view=panels&sel=asset%3Adisk")
-    for s in ("not reached", "no breach yet", "Demo disk flaw", "/quiet"):
-        has("#drawer", s, "asset nothing reached: " + s)
-    ok(js("!document.querySelector('.nav')"), "asset nothing reached: no navigation")
+    quiet = [(s, holds("#drawer", s)) for s in ("not reached", "no breach yet", "Demo disk flaw", "/quiet")]
+    table("asset nothing reached", quiet + [("no navigation", js("!document.querySelector('.nav')"))])
     listed("layer:inner")
-    for s in ("INSIDE · 2 of 3 reached", "3 breaches", "Demo disk flaw", "Child Agent"):
-        has("#drawer", s, "layer card: " + s)
-    click("[data-go='asset:session']")
-    on("1 of 1 | asset:session | asset:session", "an asset in the layer opens")
-    listed("endpoint:p-notes")
-    click(".rung [data-go='asset:db']")
-    on("2 of 2 | asset:db | asset:db", "an asset on the ladder opens, still on the same exploit")
-    listed("endpoint:p-find")
-    click(".rung [data-go='layer:inner']")
-    on("1 of 3 | layer:inner | layer:inner", "a layer on the ladder opens")
+    has_all("#drawer", ("INSIDE · 2 of 3 reached", "3 breaches", "Demo disk flaw", "Child Agent"), "layer card")
+    ways = []
+    for start, sel, want, what in ((None, "[data-go='asset:session']", "1 of 1 | asset:session | asset:session", "an asset in the layer opens"),
+                                   ("endpoint:p-notes", ".rung [data-go='asset:db']", "2 of 2 | asset:db | asset:db", "an asset on the ladder opens, still on the same exploit"),
+                                   ("endpoint:p-find", ".rung [data-go='layer:inner']", "1 of 3 | layer:inner | layer:inner", "a layer on the ladder opens")):
+        if start:
+            listed(start)
+        click(sel)
+        found = at_step(want)
+        ways.append((f"{what}  got: {at()}", found))
+    table("the ways into an asset and a layer", ways)
 
     # keys
     listed("endpoint:p-find")
@@ -608,11 +636,13 @@ def navigation(ws, js, wait, text, click, has, go, shots):
 
 def main():
     shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv[:-1] else None
+    scanned = []
     for name in sorted(os.listdir(STATIC)) + ["views/" + n for n in os.listdir(os.path.join(STATIC, "views"))]:
         p = os.path.join(STATIC, name)
         if os.path.isfile(p) and name.endswith((".js", ".html")):
             with open(p, encoding="utf-8") as f:
-                ok(not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", f.read()), "no HTML from text in " + name)
+                scanned.append((name, not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", f.read())))
+    table("no HTML from text", scanned)
     if not take_lock(420):
         print("could not get the test lock; no browser run")
         return 2

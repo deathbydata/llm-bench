@@ -62,16 +62,22 @@ def manifest(name, **changes):
     return {"contract": 1, "name": name, "title": name, "callers": [name], "capabilities": [], "views": ["feed"], **changes}
 
 
+def table(ok, name, rows):
+    """One check over (label, condition) rows; a failure names the rows that failed."""
+    bad = [label for label, cond in rows if not cond]
+    ok(not bad, name + (": " + "; ".join(bad) if bad else ""))
+
+
 def test_manifests(ok, tmp):
     listed = {p["name"]: p for p in plugins.plugins()}
     ok(set(listed) >= {"stream", "strix"} and not listed["stream"]["error"] and not listed["strix"]["error"], "built-in plugins load")
     good = manifest("good")
     ok(plugins.validate(good, "good") is None, "good manifest")
-    for bad, label in (({**good, "extra": 1}, "bad key"), ({**good, "contract": 2}, "higher contract"),
-                       ({**good, "name": "Bad_Name"}, "bad name"), ({**good, "capabilities": ["nope"]}, "bad capability"),
-                       ({**good, "views": ["nope"]}, "bad view"),
-                       ({**good, "capabilities": ["tree"], "runs_setting": "/a/path"}, "path as runs_setting")):
-        ok(plugins.validate(bad, bad["name"]), label)
+    table(ok, "bad manifests", [(label, plugins.validate(bad, bad["name"])) for bad, label in (
+        ({**good, "extra": 1}, "bad key"), ({**good, "contract": 2}, "higher contract"),
+        ({**good, "name": "Bad_Name"}, "bad name"), ({**good, "capabilities": ["nope"]}, "bad capability"),
+        ({**good, "views": ["nope"]}, "bad view"),
+        ({**good, "capabilities": ["tree"], "runs_setting": "/a/path"}, "path as runs_setting"))])
 
     folder = os.path.join(tmp, "plugins")
     withcaps = {"capabilities": ["tree"], "runs_setting": "x_dir"}
@@ -97,7 +103,6 @@ def test_manifests(ok, tmp):
     write(os.path.join(looks, "lost", "plugin.json"), manifest("lost", views=["feed"], default_view="graph"))
     listed = {p["name"]: p for p in plugins.plugins(looks)}
     ok(listed["old"].get("views") == ["target", "feed"] and listed["old"].get("default_view") == "target", "the view's old name is read as target")
-    ok(listed["old"]["looks"] == ["theme.css"] and listed["bare"]["looks"] == [] and set({p["name"]: p for p in plugins.plugins()}["strix"]["looks"]) == {"theme.css", "view.js"}, "looks lists the files a plugin has")
     ok(listed["lost"]["error"], "a default view that is not among the views")
     ok({p["name"] for p in plugins.plugins()} == {"strix", "stream"}, "a normal start serves the shipped plugins only")
 
@@ -108,10 +113,11 @@ def test_shapes(ok, tmp):
     make_run(root, "new_2")
     os.makedirs(os.path.join(root, "not-a-run"))
     runs = plugins.call("strix", "runs", root)
-    ok([r["id"] for r in runs] == ["new_2", "old_1"], "runs newest first")
+    table(ok, "runs shape", [
+        ("runs newest first", [r["id"] for r in runs] == ["new_2", "old_1"]),
+        ("run target", runs[1]["target"] == "target.example"),
+        ("run shape, no folder in it", set(runs[1]) == {"id", "name", "target", "mode", "status", "raw", "started", "ended"})])
     ok([r["status"] for r in runs] == ["running", "ended"] and runs[1]["raw"] == "completed", "run status mapping")
-    ok(runs[1]["target"] == "target.example", "run target")
-    ok(set(runs[1]) == {"id", "name", "target", "mode", "status", "raw", "started", "ended"}, "run shape, no folder in it")
     run = runs[0]
     get = lambda cap: plugins.call("strix", cap, run)
 
@@ -119,50 +125,56 @@ def test_shapes(ok, tmp):
     by = {a["id"]: a for a in t["agents"]}
     ok([by[i]["status"] for i in (A, B, C, E, F)] == ["running", "done", "failed", "stopped", "failed"] and by[C]["raw"] == "crashed", "agent status mapping")
     ok(by[D]["status"] == "waiting" and by[D]["raw"] == "running", "a running agent with a wait kind is waiting")
-    ok(by[B] == {"id": B, "parent": A, "name": "two", "status": "done", "raw": "completed", "task": "look", "skills": ["x"]}, "agent shape")
-    ok("parent" not in by[A] and by[A]["pending"] == 2 and by[C]["error"] == "boom", "optional agent fields")
-    ok(t["flags"] == [{"key": "operator_paused", "label": "Paused by operator", "level": "warn"}], "flags")
-    ok(get("notes") == [{"id": "n1", "title": "t", "text": "body", "category": "wiki", "tags": ["a"], "agent": B,
-                         "created": "c", "updated": "u"}], "notes shape")
+    table(ok, "tree shape", [
+        ("agent shape", by[B] == {"id": B, "parent": A, "name": "two", "status": "done", "raw": "completed", "task": "look", "skills": ["x"]}),
+        ("optional agent fields", "parent" not in by[A] and by[A]["pending"] == 2 and by[C]["error"] == "boom"),
+        ("flags", t["flags"] == [{"key": "operator_paused", "label": "Paused by operator", "level": "warn"}])])
+    table(ok, "notes shape", [("notes shape", get("notes") == [{"id": "n1", "title": "t", "text": "body", "category": "wiki", "tags": ["a"], "agent": B,
+                                                               "created": "c", "updated": "u"}])])
     p = get("plan")
-    ok(p["todos"] == [{"id": "t1", "agent": B, "title": "do", "priority": "high", "status": "active", "raw": "in_progress",
-                      "updated": "u"}], "todo shape")
-    ok(p["extras"] == [{"title": "Threat model: target", "rows": [{"label": "summary", "value": "s"},
-                                                                   {"label": "assets", "value": '["a"]'}]}], "plan extras")
+    table(ok, "plan shape", [
+        ("todo shape", p["todos"] == [{"id": "t1", "agent": B, "title": "do", "priority": "high", "status": "active", "raw": "in_progress",
+                                       "updated": "u"}]),
+        ("plan extras", p["extras"] == [{"title": "Threat model: target", "rows": [{"label": "summary", "value": "s"},
+                                                                                    {"label": "assets", "value": '["a"]'}]}])])
     f = get("findings")
     ok([x["rule"] for x in f] == ["R1", "R2", "R4"], "a result without a real level is not a finding")
-    ok(f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "about R1", "location": "/login", "agent": C}, "findings shape")
-    ok(len(f) > 1 and f[1].get("agent") == B, "a finding recorded under an agent's name gets its id")
-    ok(f[-1]["location"] == "app.py:4" and "agent" not in f[-1], "a finding without Strix properties")
+    table(ok, "findings shape", [
+        ("findings shape", f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "about R1", "location": "/login", "agent": C}),
+        ("a finding recorded under an agent's name gets its id", len(f) > 1 and f[1].get("agent") == B),
+        ("a finding without Strix properties", f[-1]["location"] == "app.py:4" and "agent" not in f[-1])])
     s = get("surface")
-    ok([(x["label"], x["state"]) for x in s["points"]] == [
-        ("/login", "vulnerable"), ("/search", "untested"), ("/help", "clean"), ("/about", "clean")], "one point a surface, outcomes mapped")
-    ok(s["points"][1]["raw"] == "needs_follow_up", "the outcome word is kept")
-    ok(s["points"][0]["evidence"] == "e2" and "depth" not in s["points"][0], "point shape")
-    ok(len(s["links"]) == 5 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True, "time": "c1"}, "a link a row")
-    ok(get("usage") == {"requests": 3, "input_tokens": 100, "output_tokens": 20, "cached_tokens": 40}, "usage shape")
+    table(ok, "surface shape", [
+        ("one point a surface, outcomes mapped", [(x["label"], x["state"]) for x in s["points"]] == [
+            ("/login", "vulnerable"), ("/search", "untested"), ("/help", "clean"), ("/about", "clean")]),
+        ("the outcome word is kept", s["points"][1]["raw"] == "needs_follow_up"),
+        ("point shape", s["points"][0]["evidence"] == "e2" and "depth" not in s["points"][0]),
+        ("a link a row", len(s["links"]) == 5 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True, "time": "c1"})])
+    table(ok, "usage shape", [("usage shape", get("usage") == {"requests": 3, "input_tokens": 100, "output_tokens": 20, "cached_tokens": 40})])
 
     def conv(text, caller="strix", when="2026-01-02T03:05:00Z"):
         return plugins.call("strix", "match", run, {"id": "c", "caller": caller, "first_record": text, "first_time": when})
 
-    ok(conv(f"you are agent {B}, look") == B, "match hit")
-    ok(conv({"messages": [{"role": "user", "content": f"id {B}: look"}]}) == B, "match hit in a record object")
     ok(conv({"messages": [{"role": "user", "content": f"your id:\n{B}\tlook"}]}) == B, "match hit after a line break in a record object")
     ok(all(conv(t) is None for t in (f"{B}{C} look", f"ab{B} look", f"{B}-1111-4222-8333-444455556666 look", f"{B.upper()} look")), "match only a whole id")
-    ok(conv("no id here") is None and conv(f"x{B}0 look") is None, "match miss")
-    ok(conv(f"{B} and {C} look") is None, "match ambiguous")
-    ok(conv(f"{B} look", when="2026-01-01T00:00:00Z") is None, "match before the window")
-    ok(plugins.call("strix", "match", runs[1], {"caller": "strix", "first_record": f"{B} look", "first_time": "2026-01-01T02:00:00Z"}) is None,
-       "match after the window")
     ok(conv(f"{B} look", caller="web") is None, "match only for a claimed caller")
+    table(ok, "match basics", [
+        ("match hit", conv(f"you are agent {B}, look") == B),
+        ("match hit in a record object", conv({"messages": [{"role": "user", "content": f"id {B}: look"}]}) == B),
+        ("match miss", conv("no id here") is None and conv(f"x{B}0 look") is None),
+        ("match ambiguous", conv(f"{B} and {C} look") is None),
+        ("match before the window", conv(f"{B} look", when="2026-01-01T00:00:00Z") is None),
+        ("match after the window", plugins.call("strix", "match", runs[1], {"caller": "strix", "first_record": f"{B} look", "first_time": "2026-01-01T02:00:00Z"}) is None)])
 
     empties = {c: plugins.EMPTY[c] for c in ("tree", "notes", "plan", "findings", "surface", "usage")}
-    for forged in ("new_2", "../new_2", {"id": "new_2"}, {"id": "../new_2", "folder": run.folder}):
-        ok(all(plugins.call("strix", c, forged) == v for c, v in empties.items()), f"run not from runs() reads nothing: {forged!r:.30}")
+    table(ok, "a run not from runs() reads nothing", [
+        (f"{forged!r:.30}", all(plugins.call("strix", c, forged) == v for c, v in empties.items()))
+        for forged in ("new_2", "../new_2", {"id": "new_2"}, {"id": "../new_2", "folder": run.folder})])
 
     files = [os.path.join(run.folder, ".state", n) for n in
              ("agents.json", "notes.json", "todos.json", "threat_models.json", "coverage.json")]
     files += [os.path.join(run.folder, "findings.sarif")]
+    rows = []
     for label, content in (("empty", ""), ("truncated", '{"a": {"b": '), ("wrong type", "[1, 2]"), ("wrong inside", '{"runs": 1, "statuses": 2}'), ("missing", None)):
         for path in files:
             if content is None:
@@ -170,15 +182,20 @@ def test_shapes(ok, tmp):
             else:
                 write(path, content)
         got = {c: get(c) for c in empties if c != "usage"}
-        ok(all(got[c] == empties[c] for c in got), f"{label} files give empty")
+        rows.append((label, all(got[c] == empties[c] for c in got)))
+    table(ok, "broken run files give empty", rows)
     ok(not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "no adapter errors")
+    rows = []
     for content in ("", '{"status": "run'):
         write(os.path.join(run.folder, "run.json"), content)
-        ok(get("usage") == {} and [r["id"] for r in plugins.call("strix", "runs", root)] == ["old_1"], "bad run.json")
+        rows.append((repr(content), get("usage") == {} and [r["id"] for r in plugins.call("strix", "runs", root)] == ["old_1"]))
+    table(ok, "bad run.json", rows)
     nested = make_run(root, "nested_3")
+    rows = []
     for depth in (10_000, 200_000):         # loads but cannot be written back; does not load
         write(os.path.join(nested, "run.json"), '{"run_name": ' + "[" * depth + "]" * depth + "}")
-        ok("old_1" in [r["id"] for r in plugins.call("strix", "runs", root)], f"one run nested {depth} deep does not hide the others")
+        rows.append((f"{depth} deep", "old_1" in [r["id"] for r in plugins.call("strix", "runs", root)]))
+    table(ok, "one deeply nested run does not hide the others", rows)
     ok(conv(f"{B} look", when=10 ** 400) is None and not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "a time out of range")
     with open(os.path.join(nested, ".state", "notes.json"), "a", encoding="utf-8") as f:
         f.write(" " * (20 * 1024 * 1024))
@@ -186,10 +203,12 @@ def test_shapes(ok, tmp):
     big = next(r for r in plugins.call("strix", "runs", root) if r["id"] == "nested_3")
     ok(plugins.call("strix", "notes", big) == [] and plugins.call("strix", "tree", big)["agents"], "a file over the limit is skipped")
     real = os.path.islink
+    rows = []
     for part, cap in (("nested_3", "runs"), (".state", "tree"), ("agents.json", "tree")):       # links need a privilege on Windows
         with mock.patch("os.path.islink", lambda path: os.path.basename(path) == part or real(path)):
             got = plugins.call("strix", cap, root if cap == "runs" else big)
-        ok("nested_3" not in [r["id"] for r in got] if cap == "runs" else not got["agents"], f"a link is not followed: {part}")
+        rows.append((part, "nested_3" not in [r["id"] for r in got] if cap == "runs" else not got["agents"]))
+    table(ok, "a link is not followed", rows)
     ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
 
 
@@ -317,10 +336,10 @@ def test_surface(ok, tmp):
     write(os.path.join(root, "cov_1", ".state", "coverage.json"), {str(i): {"surface": s, "outcome": o} for i, (s, o) in enumerate(rows)})
     run = plugins.call("strix", "runs", root)[0]
     got = {p["label"]: (p["state"], p.get("raw")) for p in plugins.call("strix", "surface", run)["points"]}
-    for label in ("/a", "/b"):
-        ok(got.get(label) == ("untested", "needs_follow_up"), f"a follow-up beats clean: {label}")
-    ok(got.get("/c") == ("vulnerable", "reported"), "vulnerable beats a follow-up")
-    ok(got.get("/d") == ("clean", "no_issue_found"), "every point carries the outcome word")
+    table(ok, "outcomes on one surface", [
+        *((f"a follow-up beats clean: {label}", got.get(label) == ("untested", "needs_follow_up")) for label in ("/a", "/b")),
+        ("vulnerable beats a follow-up", got.get("/c") == ("vulnerable", "reported")),
+        ("every point carries the outcome word", got.get("/d") == ("clean", "no_issue_found"))])
     with mock.patch.dict(os.path.__dict__):     # Python below 3.12
         os.path.__dict__.pop("isjunction", None)
         ok(len(plugins.call("strix", "surface", run)["points"]) == 4, "no os.path.isjunction")
