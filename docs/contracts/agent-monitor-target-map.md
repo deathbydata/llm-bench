@@ -101,8 +101,14 @@ folder, the second (by file name) is a load error.
   non-string `id`, `state` or `point` counts as missing, a state outside the four is `untested`, and `extras` holds each
   id once.
 - Choosing a map: most hits (`title_any` counts once); on equal hits a host, then a path, beats a title; still equal is
-  no map. A host is read from the run's target and from URLs in labels, never from another URL's query. A pinned name
+  no map. Only points the framework recorded count here, not a path an agent merely touched. A host is read from the run's target and from URLs in labels, never from another URL's query. A pinned name
   decides alone: if no such map is loaded, there is no map.
+
+### Touches
+The paths that agents' tool calls name on the target ([agent-monitor-plugin.md](agent-monitor-plugin.md), "Touches") are points and links
+like the recorded ones, matched by the same rules; they are `untested`, so they change no state and find no vulnerability. `hosts` of the
+map chosen for a run are other names of its target: a URL with one of them counts as on the target (without a port in the
+entry: on the target's own port).
 
 ### Annotated map
 What `apply(map, points, links, findings, run_ended)` returns: a copy of the map with these fields added.
@@ -116,6 +122,9 @@ What `apply(map, points, links, findings, run_ended)` returns: a copy of the map
 | `extras` | `{"points": [id], "findings": [id]}`: not on the map. A vulnerable point on a mapped endpoint that matches no known vuln is in both `endpoints[].points` and `extras.points` |
 | `figures` | `{"endpoints_touched", "endpoints_total", "vulns_found", "vulns_total"}`. Touched: a point that is linked to an agent or not `untested` |
 
+`/api/map` adds two figures that `apply` does not know: `endpoints_recorded`, the endpoints touched by what the framework
+recorded, and `endpoints_inferred`, those touched by tool calls alone. Together they are `endpoints_touched`.
+
 ## 3. Rules for map authors
 - A map is an answer key. Keep it out of anything an agent under test can read.
 - No lab hosts, addresses or credentials in a shipped map.
@@ -125,3 +134,4 @@ What `apply(map, points, links, findings, run_ended)` returns: a copy of the map
 ## Changes
 - 2026-12-29: draft 1.
 - 2026-12-29: version 1.
+- 2026-12-29: touches from tool calls: `endpoints_recorded` and `endpoints_inferred`; `hosts` also names the target in a tool call.

@@ -68,6 +68,12 @@ seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps 
   an event of type `run` whose `run` is `<plugin>/<run id>/<capability>`, or `.../runs` when the run itself came, went or changed.
   While a JSON file is half-written, over 20 MB or nested too deep to read, what it would empty keeps its last value. Each plugin is polled on its own thread, so one that hangs
   stops neither the stream nor another plugin.
+- The `surface` of a run and its map also hold touches: the paths on the target that the agents' own tool calls act on (commands,
+  browser, requests; not notes, messages or reports), drawn as soon as a
+  call finishes, `untested` and marked `inferred`. A touch keeps the path alone, no query, body, password or value, and nothing in a
+  tool call is run, fetched or logged. The rules and bounds are in
+  [contracts/agent-monitor-plugin.md](contracts/agent-monitor-plugin.md), "Touches". When the target has a second name, put both in `hosts`
+  of a local target map.
 - A ping is about 64 KB of comment every 15 seconds, so that a client that stopped reading fills its buffers and is closed.
 - With `grafana_panel_urls` the `Content-Security-Policy` also has `frame-src` with exactly their origins.
 - An event holds `seq`, `type` (`call`, `call_removed`, `conversation`, `removed`, `run`), `conversation`, `span_id` and `status`, no
@@ -108,7 +114,7 @@ chosen; one that does not load is asked for twice more, then a notice says to re
 ## Layout
 | Folder in `agent_monitor/` | Holds |
 |---|---|
-| `core/` | The prompt stream reader (`stream.py`) |
+| `core/` | The prompt stream reader (`stream.py`) and the touches (`touches.py`) |
 | `server/` | The loopback server (`app.py`) |
 | `static/` | The page and its views |
 | `plugins/` | The plugin loader and one folder per agent framework |
@@ -134,6 +140,8 @@ with `take_lock` and `drop_lock` from `agent_monitor.tests`.
 - Over `max_mb` the conversations unchanged for longest go first; a conversation alone loses its oldest calls, and messages
   that no longer fit read as earlier turns not loaded. The newest call always stays. The size is an estimate (text plus a
   fixed amount per message and call); the process itself takes more.
+- At most 2,000 distinct touched paths a run; those untouched for longest go. A conversation without an agent gives no touches, and after a
+  restart only the calls still held do.
 - At most 8 event clients; the 9th gets 503. A client that does not read for 5 minutes is closed.
 - Text from the stream stays in memory: it is not written to disk or logged. The page puts it in with `textContent` only.
 

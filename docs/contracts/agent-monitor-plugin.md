@@ -57,6 +57,14 @@ and calls again only on a change.
 | `usage(run)` | `usage` | `{requests, input_tokens, output_tokens, cached_tokens}` |
 | `sequence(run)` | `sequence` | `{steps: [step], current}` |
 
+Two more functions are optional and belong to no capability; the base uses them for touches (section 4):
+
+| Function | Returns |
+|---|---|
+| `addresses(run)` | Every spelling of the address of the run's target, when the framework rewrites it (Strix does for a loopback target). Without it: `target` alone |
+| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts |
+A hook that fails gives None: no touch, and its error is in `/api/plugins`. The server reaches both through `plugins.hook(name, function)`.
+
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
 `first_record` is `{system, messages}` of the conversation's first call. The monitor keeps the first 64 KB
 of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
@@ -91,10 +99,12 @@ note     {id, title, text, category, tags[], agent, created, updated}
 todo     {id, agent, title, priority, status, updated}
 section  {title, rows: [{label, value}]}            free-form plan extras (threat model, ...)
 finding  {id, rule, level: error|warning|note, title, location, agent, time}
-point    {id, label, kind, state: untested|clean|vulnerable|blocked, depth?, evidence?}
+point    {id, label, kind, state: untested|clean|vulnerable|blocked, depth?, evidence?, inferred?}
          one attack-surface item; depth only if the framework records it (base draws
          vulnerable = through the shell, nothing deeper, when absent)
-link     {agent, point, recorded: true|false, time}  false = inferred from a tool call
+         inferred: true is set by the base alone: a path only touched, not recorded by the framework
+link     {agent, point, recorded: true|false, time, count?, tool?}  false = inferred from tool calls; the base
+         adds it, with the number of tool calls and the name of the latest one's tool
 step     {id, label, state: todo|active|done}
 ```
 Statuses, levels and states are the base's fixed words: the adapter maps its framework's own
@@ -119,6 +129,39 @@ words onto them and may pass the original in `raw` for display.
 | Phase rail | `sequence` | hidden |
 | Header totals | `usage` | summed from the stream |
 | Feed | nothing | always shown |
+
+### Touches
+With the `surface` capability the base adds to it what the agents' own tool calls name on the target. One touch is an agent, a
+path, the time of the call and the tool's name.
+- **Which calls.** Finished calls of a conversation matched to an agent of the run. A running call has no arguments yet, so
+  nothing is drawn for it. A reply that ended in an error gives nothing: its tool calls were not made. What an agent says outside
+  a tool call is not read.
+- **Which tools.** A touch means that the agent acted on the target, not that it named a URL. For Strix `touch_args` lets through
+  only whole tool names on an allow-list, `ACTS` in `plugins/strix/adapter.py`: terminal, shell and command execution
+  (`exec_command`, `terminal_execute`, `write_stdin`), Python execution (`python_action`), browser actions (`browser_action`,
+  `browser_navigate`) and requests (`send_request`, `repeat_request`). Notes, to-dos, creating and messaging agents, reports,
+  finishing, thinking, reading the proxy's history and any tool not known make none. What a command does with a URL is not
+  known: one it only prints or sends as a header counts.
+- **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
+  of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
+  A URL in the path or query of another one is a value and never counts.
+- **Which paths.** Those of such URLs in any argument, of `host:port/path` without a scheme, of what follows a variable that was given
+  such a URL in the same text (`$T/rest/x`, `BASE + "/rest/x"`), and each value of a `for` loop over a list written in the text when
+  the loop variable stands in one of these. Any other relative path is not taken.
+- **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
+  payload, a value, a variable left open) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
+  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
+  at `..`. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
+- **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
+  its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
+  point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their
+  states, links and findings are never changed.
+- **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
+  them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536
+  characters of a tool call's arguments are read, at most 2,000 paths of a text.
+- **When.** Within about two seconds of the call's end line, with a `run` event for `surface`. Each call is read once; when the target gets
+  another address (a map with `hosts` is found), the calls still held are read for that one. A restart reads what the stream's
+  store holds again, so touches of calls it no longer holds are gone.
 
 ## 5. theme.css: the look
 One rule, `[data-plugin="<name>"] { ... }`, that sets tokens from this list. The page reads the file, keeps what is on the
@@ -215,3 +258,4 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-29: `point` gains optional `depth` and `evidence`; breach depth is two steps (touched, breached) unless a plugin supplies `depth`.
 - 2026-12-29: `theme.css`, `view.js`, `views` and `default_view` take effect. View `orbit` is now `target`. New tokens (points, branches,
   lanes, `--am-font-ui`, `--am-radius`, `--am-texture`), hook `emblem`, what each hook may give, dropping, section 8.
+- 2026-12-29: touches: `point.inferred`, `link.count` and `link.tool`, `touches_dropped`, and the optional `addresses` and `touch_args`. No plugin has to change.
