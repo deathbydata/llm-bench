@@ -4,6 +4,6 @@
   "title": "Prompt stream",
   "callers": [],
   "capabilities": [],
-  "views": ["graph", "orbit", "panels", "feed"],
+  "views": ["graph", "target", "panels", "feed"],
   "default_view": "feed"
 }

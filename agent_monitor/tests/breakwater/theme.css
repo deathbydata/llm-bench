@@ -1,0 +1,31 @@
+/* A harbour chart at night: navy paper, a grid, square marks, elbow lines and a signal-orange lamp. */
+[data-plugin="breakwater"] {
+  --am-bg: #0A1122;
+  --am-panel: #101A31;
+  --am-line: #22345A;
+  --am-text: #DCE6F7;
+  --am-muted: #8197C0;
+  --am-accent: #FFA94D;
+  --am-accent-dim: #2A2230;
+  --am-st-running: #FFA94D;
+  --am-st-waiting: #8197C0;
+  --am-st-done: #A9BCE0;
+  --am-st-failed: #FF6F91;
+  --am-st-stopped: #8197C0;
+  --am-lv-error: #FF6F91;
+  --am-lv-warning: #FFE08A;
+  --am-lv-note: #8197C0;
+  --am-pt-untested: #8197C0;
+  --am-pt-clean: #6FD3C7;
+  --am-pt-vulnerable: #FF6F91;
+  --am-pt-blocked: #FFE08A;
+  --am-branch-1: #6FD3C7;
+  --am-branch-2: #B79CFF;
+  --am-branch-3: #7FB2FF;
+  --am-font-data: Consolas, monospace;
+  --am-glow: 0 0 0 3px #FFA94D33;
+  --am-radius: 0px;
+  --am-node-shape: square;
+  --am-edge-style: elbow;
+  --am-texture: grid;
+}

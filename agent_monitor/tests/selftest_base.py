@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import os
+import random
 import socket
 import tempfile
 import threading
@@ -89,10 +90,10 @@ def until(f, seconds=5):
 
 
 def held(s):
-    """What s.bytes must be: the calls, the prefixes and the defs the store holds."""
+    """What s.bytes must be: the calls, the prefixes, the defs and the tool lines the store holds."""
     size = lambda c: 2048 + stream._weight(c.input) + stream._weight(c.output) + (0 if c.tail is None else stream._size(c.tail))
     return (sum(map(size, s.calls.values())) + sum(stream._weight(c.prefix[1]) for c in s.conversations.values())
-            + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
+            + sum(stream._size(v) for d in s.defs.values() for v in d.values()) + sum(map(stream._line_size, s.lines.values())))
 
 
 def dial(port, rcvbuf=None):
@@ -356,6 +357,101 @@ def test_limits(ok):
     ok(stream.cut_message(msg("x" * 60000)) == msg("x" * 60000), "a message under 64 KB is kept whole")
     odd = stream.cut_message({"role": "tool", "parts": [{"type": "tool_call_response", "response": list(range(50000))}]})
     ok(odd["role"] == "tool" and stream._size(odd) < stream.MAX_BODY + 200, "a message whose bulk is not text is cut too")
+
+
+def tools(*calls):
+    """The reply that makes these (id, name, arguments) tool calls."""
+    return {"gen_ai__output__messages": [{"role": "assistant", "parts": [
+        {"type": "text", "content": "x"}, *({"type": "tool_call", "id": i, "name": n, "arguments": a} for i, n, a in calls)]}]}
+
+
+def results(*ids, **more):
+    return {"gen_ai__input__messages": [{"role": "tool", "parts": [{"type": "tool_call_response", "id": i, "response": "out", **more}]} for i in ids]}
+
+
+def test_tool_lines(ok):
+    s = stream.Store()
+    lines = lambda: s.state()["tool_lines"]
+    seq = s.seq
+    s.feed(line(rec("a1", **tools(("t1", "shell", {"command": "ls  -l\n/demo", "timeout": 30, "deep": {"a": [1, None, True]}, "none": None}), ("t2", "look", '{"at": 1.0}')))))
+    got = lines()
+    ok([(x["id"], x["tool"], x["text"], x["status"]) for x in got] == [
+        ("a1/0", "shell", 'command: ls -l /demo, timeout: 30, deep: {"a":[1,null,true]}, none: ', "running"), ("a1/1", "look", "at: 1", "running")],
+       "a call with two tool calls gives two lines in order, flattened as the page does")
+    ok(set(got[0]) == {"id", "span_id", "time", "conversation", "agent", "tool", "text", "status"} and got[0]["agent"] is None
+       and (got[0]["span_id"], got[0]["conversation"], got[0]["time"]) == ("a1", "c1", "2026-01-02T03:04:07.000Z"), "a line has its call, conversation and time")
+    events = s.wait(seq, 0)[0]
+    ok(len(events) == 1 and events[0]["type"] == "call" and events[0]["tool_lines"] == got, "the call's event carries them")
+
+    seq = s.seq
+    s.feed(line(rec("a2", status="started")))
+    ok(lines() == got and s.state(seq)["tool_lines"] == [] and "tool_lines" not in s.wait(seq, 0)[0][0], "running while the call that will answer is open")
+    s.feed(line(rec("a2", **results("t1"))))
+    ok([x["status"] for x in lines()] == ["ok", "running"], "ok when its result is seen; one whose result is not seen stays")
+    ok([x["id"] for x in s.state(seq)["tool_lines"]] == ["a1/0"] and s.wait(seq, 0)[0][-1]["tool_lines"] == [lines()[0]], "only the changed line is sent again")
+    s.feed(line(rec("a3", **results("t2", is_error=True))))
+    ok([x["status"] for x in lines()] == ["ok", "error"], "error when the result is marked as one")
+    s.feed(line(rec("b1", "c2", **tools(("t1", "shell", "again")))))
+    s.feed(line(rec("a4", **results("t1"))))
+    ok(lines()[-1]["status"] == "running", "a result closes no line of another conversation")
+    s.feed(line(rec("b2", "c2", **tools(("t1", "shell", "more")))))
+    s.feed(line(rec("b3", "c2", **results("t1"))))
+    ok([x["status"] for x in lines()[-2:]] == ["running", "ok"], "an id used again: the newest line gets the newest result")
+
+    s.feed(line(rec("a1", **tools(("t1", "shell", "other")))))
+    ok([(x["id"], x["status"]) for x in lines() if x["span_id"] == "a1"] == [("a1/0", "running")] and s.bytes == held(s), "a replaced call's lines are replaced")
+    s.feed(line(rec("a1", status="error", **tools(("t1", "shell", "other")))))
+    ok(not [x for x in lines() if x["span_id"] == "a1"] and s.bytes == held(s), "the tool calls of a broken reply give no lines")
+
+    s = stream.Store()
+    s.feed(line(rec("l1", **tools(("1", "a", {"command": "x" * 5000}), ("2", "b\nc", "one\r\n\x00\x1b[31m\u0085\u2028two\tthree"), ("3", "c", {"k\n": {"in\x7f": "a"}}),
+                                  ("4", "d", " " * 5000 + "end"), ("5", "e", "{broken"), ("6", "f", None), (7, 8, [1, "z"])))))
+    got = [x["text"] for x in lines()]
+    ok(got[0] == "command: " + "x" * 191, "a 5,000-character argument gives 200 characters on one line")
+    ok(got[1:3] == ["one [31m two three", 'k : {"in ":"a"}'] and lines()[1]["tool"] == "b c" and all(c.isprintable() for x in lines() for c in x["text"] + x["tool"]),
+       "control characters and line breaks do not survive")
+    ok(got[3:] == [" end", "{broken", "", '[1,"z"]'] and lines()[-1]["tool"] == "", "long white space, text that is not JSON, none, a list, wrong types")
+    s.feed(line({"span_id": "l2", "status": "ok", "attributes": {"gen_ai.output.messages": {"parts": 5}, "gen_ai.input.messages": [{"parts": [5, {"type": "tool_call_response", "id": []}]}, 7]}}))
+    ok("l2" in s.calls and len(lines()) == 7, "messages of a wrong shape give no lines")
+
+    hidden = "\u202e\u2066\u200b\u200d\u2060\u00ad\u061c\u180e\u3164\ufeff\U000e0041"
+    ok(stream.arg_text({"command": "a" + "b".join(hidden) + "z"}) == "command: a" + " b" * (len(hidden) - 1) + " z", "nor do bidi and zero-width characters")
+
+    big = "x" * (4 << 20)
+    began = time.perf_counter()
+    got = [stream.arg_text(v) for v in ({str(i): i for i in range(300_000)}, {"a": list(range(500_000))}, json.dumps(list(range(500_000))),
+                                        " " * 5000 + "a " * (2 << 20), {"a": [big, {big: 1.0}]}, {"a": {"b": [1.0, True, None, "é\""]}})]
+    took = time.perf_counter() - began
+    ok(took < 0.2 and all(len(t) == 200 for t in got[:5]) and got[5] == 'a: {"b":[1,true,null,"é\\""]}', f"only the start of huge arguments is read ({took:.2f} s)")
+
+    s = stream.Store()
+    for span in ("o1", "o2", "o1"):
+        s.feed(line(rec(span, **tools(("1", "n", span)))))
+    ok([x["id"] for x in lines()] == ["o2/0", "o1/0"] and s.bytes == held(s), "a call sent again has its lines last, as in the copy a page keeps")
+
+    s = stream.Store()
+    s.feed(line(rec("n1", **tools((None, "n", "a"), (None, "n", "b"), ("i" * 300, "n", "c"), (None, "n", "d")))))
+    s.feed(line(rec("n2", **results("i" * 300, None))))
+    ok([x["status"] for x in lines()] == ["running", "running", "ok", "ok"], "a long id finds its line; a result without an id is that of the newest call without one")
+
+    s = stream.Store()
+    s.feed(line(rec("m1", **tools(*((str(i), "n", str(i)) for i in range(stream.MAX_LINES + 50))))))
+    ok(len(s.lines) == 400 and lines()[0]["text"] == "50" and s.bytes == held(s), "the ring holds the newest 400, also of one reply")
+    s.feed(line(rec("m2", **tools(("x", "n", "last")))))
+    ok(len(s.lines) == 400 and (lines()[0]["text"], lines()[-1]["text"]) == ("51", "last") and s.bytes == held(s), "the oldest line goes first")
+
+    rnd, s, most = random.Random(7), stream.Store(max_conversations=6, max_calls=5), 0
+    for i in range(300):
+        span, conv, ids = f"r{rnd.randrange(200)}", rnd.choice(["c1", "c2", "c3", "c4", "c5", "c6", "c7", None]), [str(rnd.randrange(9)) for _ in range(rnd.randrange(60))]
+        s.feed(line(rec(span, conv, rnd.choice(["ok", "ok", "ok", "error", "started"]), rnd.randrange(4), **{
+            **results(*ids[:3]), **tools(*((t, "n", "é" * rnd.randrange(300)) for t in ids))})))
+        most = max(most, len(s.lines))
+    ok(most == 400 and s.bytes == held(s) and {x.conversation for x in s.lines.values()} <= set(s.conversations), f"bytes matches a recount after 300 random feeds ({most} lines at most)")
+
+    s = stream.Store(max_conversations=1)
+    s.feed(line(rec("d1", **tools(("1", "a", "x")))))
+    s.feed(line(rec("d2", "c2", new=["x"])))
+    ok(lines() == [] and s.bytes == held(s), "lines go with their conversation")
 
 
 def test_tail(ok, tmp):
@@ -742,7 +838,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:

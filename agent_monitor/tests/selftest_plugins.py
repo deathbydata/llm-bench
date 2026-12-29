@@ -90,6 +90,17 @@ def test_manifests(ok, tmp):
     ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
     ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
 
+    looks = os.path.join(tmp, "looks")
+    write(os.path.join(looks, "old", "plugin.json"), manifest("old", views=["orbit", "target", "feed"], default_view="orbit"))
+    write(os.path.join(looks, "old", "theme.css"), "x")
+    write(os.path.join(looks, "bare", "plugin.json"), manifest("bare", views=["feed"]))
+    write(os.path.join(looks, "lost", "plugin.json"), manifest("lost", views=["feed"], default_view="graph"))
+    listed = {p["name"]: p for p in plugins.plugins(looks)}
+    ok(listed["old"].get("views") == ["target", "feed"] and listed["old"].get("default_view") == "target", "the view's old name is read as target")
+    ok(listed["old"]["looks"] == ["theme.css"] and listed["bare"]["looks"] == [] and set({p["name"]: p for p in plugins.plugins()}["strix"]["looks"]) == {"theme.css", "view.js"}, "looks lists the files a plugin has")
+    ok(listed["lost"]["error"], "a default view that is not among the views")
+    ok({p["name"] for p in plugins.plugins()} == {"strix", "stream"}, "a normal start serves the shipped plugins only")
+
 
 def test_shapes(ok, tmp):
     root = os.path.join(tmp, "runs")

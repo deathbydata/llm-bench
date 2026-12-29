@@ -145,10 +145,17 @@ def result(span, text):
     return [{"role": "tool", "parts": [{"type": "tool_call_response", "id": "t" + span, "response": text}]}]
 
 
+def opening(agent):
+    """A conversation's first user message as Strix writes it: a sub-agent's has its own id, its parent's and then its task,
+    the root's is its task and nothing else."""
+    aid, parent, name, _, task = agent[:5]
+    return task if parent is None else f"You are {name} ({aid}), a sub-agent.\nYour parent is agent {parent}.\n\n{task}"
+
+
 def fill(s):
     """Every agent but File Upload has a conversation; two calls are in flight."""
     wait = ("wait_for_message", {"timeout": 300})
-    who = lambda i: f"You are {AGENTS[i - 1][2]}, agent {AGENTS[i - 1][0]}. {AGENTS[i - 1][4]}"
+    who = lambda i: opening(AGENTS[i - 1])
     s.call("r1", "conv-root", (1, 0), who(1), ("create_agent", {"name": "SQLi Agent"}), system="You coordinate a test of a made-up application.", lane="C")
     s.call("r2", "conv-root", (38, 0), result("r1", "created"), wait, lane="C")
     s.call("m1", "conv-recon", (3, 0), who(2), ("browser_action", {"action": "goto", "url": "/"}))
@@ -166,6 +173,86 @@ def fill(s):
     s.call("w1", "conv-reflect", (34, 0), who(9), ("browser_action", {"action": "goto"}), lane="C")
     s.call("z1", "conv-lost", (35, 0), "Summary of turns 1 to 18", lane="C")            # Strix's, but no agent is named
     s.call("o1", "conv-other", (36, 0), "A question from elsewhere", caller="other-tool", lane="D", model="demo-model-9b")
+
+
+def make_breakwater(folder, runs, stream):
+    """The made-up second framework: its plugin beside the shipped ones, one run at sea and one that is over, and its calls."""
+    shipped = os.path.join(ROOT, "agent_monitor", "plugins")
+    for name in ("strix", "stream"):
+        shutil.copytree(os.path.join(shipped, name), os.path.join(folder, name), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(os.path.join(HERE, "breakwater"), os.path.join(folder, "breakwater"), ignore=shutil.ignore_patterns("__pycache__"))
+    boats = [("bw-1", None, "Harbour Master", "rowing", "Bring the fleet in and keep the log"), ("bw-2", "bw-1", "Tern", "rowing", "Sound the north wall"), ("bw-3", "bw-1", "Auk", "ashore", "Chart every quay"),
+             ("bw-4", "bw-1", "Petrel", "moored", "Watch the sluice"), ("bw-5", "bw-2", "Tern's Dinghy", "rowing", "Go through the hole and see how far it leads"), ("bw-6", "bw-4", "Coracle", "sunk", "Try the sluice at low tide")]
+    voyage = {"name": "night-tide", "shore": "http://harbour.example/", "at_sea": True, "left": at(20), "legs": {"breach": "now", "chart": "past", "log": "ahead", "sound": "past", "tide": "ahead"},
+              "boats": [dict(zip(("id", "sent_by", "name", "state", "orders"), b)) for b in boats],
+              "walls": [{"at": p, "side": side, "state": state, "boats": who, "when": at(25, i), **({"fathoms": deep} if deep else {})} for i, (p, side, state, who, deep) in enumerate([
+                  ("/harbour/north", "walls", "holed", ["bw-2", "bw-5"], 3), ("/harbour/quay", "quays", "sound", ["bw-3"], 0), ("/harbour/sluice", "gates", "barred", ["bw-4", "bw-6"], 0),
+                  ("/harbour/light", "quays", "unseen", ["bw-3"], 0), ("/harbour/east", "walls", "holed", ["bw-2"], 2), ("/harbour/chain", "gates", "sound", ["bw-4"], 0)])],
+              "leaks": [{"kind": "hole-in-the-wall", "level": "error", "log": "The north wall lets water through", "wall": "/harbour/north", "boat": "bw-2"},
+                        {"kind": "loose-stone", "level": "warning", "log": "A stone can be moved by hand", "wall": "/harbour/east", "boat": "bw-2"}]}
+    write(os.path.join(runs, "night-tide", "voyage.json"), voyage)
+    write(os.path.join(runs, "old-tide", "voyage.json"), {**voyage, "name": "old-tide", "at_sea": False, "left": at(-90), "back": at(-60), "boats": voyage["boats"][:1], "walls": [], "leaks": [],
+                                                          "legs": dict.fromkeys(voyage["legs"], "past")})
+    say = lambda i: f"{boats[i - 1][0]} {boats[i - 1][4]}"
+    boat = dict(caller="breakwater", model="demo-model-9b")
+    stream.call("bw1", "bw-master", (21, 0), say(1), ("hail", {"boat": "Tern"}), lane="A", **boat)
+    stream.call("bw2", "bw-tern", (24, 0), say(2), ("sound", {"wall": "north"}), lane="B", **boat)
+    stream.call("bw3", "bw-tern", (41, 35), status="started", lane="B", **boat)
+    stream.call("bw4", "bw-auk", (22, 0), say(3), ("draw", {"quay": 4}), lane="A", **boat)
+    stream.call("bw5", "bw-dinghy", (30, 0), say(5), ("dive", {"fathoms": 3}), lane="D", **boat)
+    return os.path.join(runs, "night-tide", "voyage.json")
+
+
+def drive_breakwater(p, voyage, shots):
+    """A framework the page has never heard of: its tree, phases, theme and hooks, then away to Strix and back."""
+    js, has = p.js, p.has
+    token = lambda k: js(f"getComputedStyle(document.documentElement).getPropertyValue('--am-{k}').trim()")
+    # which of two colours the middle of the 3D scene has more of
+    warm = """(() => { const c = document.querySelector('.tv-stage canvas'); if (!c) return null; const t = document.createElement('canvas'); t.width = 160; t.height = 100; const g = t.getContext('2d'); g.drawImage(c, 0, 0, 160, 100);
+      const d = g.getImageData(0, 0, 160, 100).data; let red = 0, green = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] > d[i + 1] + 12) red++; if (d[i + 1] > d[i] + 12) green++; } return [red, green]; })()"""
+    p.go("")
+    has("#runname", "night-tide", "breakwater: the page opens on its running run")
+    ok(p.wait("!!document.querySelector('#view-target .tv-stage')"), "breakwater: it opens in the view its manifest asks for, by its old name")
+    ok(p.wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim().toUpperCase()==='#FFA94D'"), "breakwater: its theme is on", token("accent"))
+    ok(p.wait("JSON.stringify([...document.querySelectorAll('#rail .step')].map(e=>[e.dataset.step,e.textContent,e.className.split(' ')[1]]))===" + json.dumps(json.dumps([
+        ["chart", "Chart the harbour", "done"], ["sound", "Sound the walls", "done"], ["breach", "Breach", "active"], ["tide", "Wait for the tide", "ahead"], ["log", "Write the log", "ahead"]], separators=(",", ":")))),
+       "breakwater: the phase rail in the order and words of view.js, the state from the adapter", p.text("#rail"))
+    ok(js("!document.querySelector('#rail').hidden && document.querySelector('#rail [aria-current=step]').dataset.step==='breach'"), "breakwater: the rail marks the phase it is in")
+    has(".tv-label.breach", "~/northbreached · depth 3", "breakwater: a breach has the plugin's short label and the framework's depth")
+    ok(p.wait("colours()>12") and p.wait(f"(([r,g])=>r>3*g)({warm})"), "breakwater: the 3D scene has its colours", js(warm))
+    p.shot(os.path.join(shots, "breakwater_target.png"))
+    p.view("graph")
+    ok(p.wait("[...document.querySelectorAll('[data-node]')].length===6"), "breakwater: its agents")
+    has("[data-node=bw-2]", "OARS 2", "breakwater: its own chips")
+    has("[data-node=bw-2]", "> rowing with sound", "breakwater: its own line")
+    ok(js("(y=>y('bw-3')<y('bw-4')&&y('bw-4')<y('bw-2'))(k=>document.querySelector(`[data-node=${k}]`).getBoundingClientRect().top)"), "breakwater: siblings in its own order")
+    ok(js("!!document.querySelector('.gv-emblem') && !!document.querySelector('#plugin .emblem')"), "breakwater: its emblem on the badge and the root")
+    p.shot(os.path.join(shots, "breakwater_graph.png"))
+    p.view("panels")
+    has("[data-panel=tides]", "/harbour/north3 fathoms", "breakwater: its own panel")
+    p.shot(os.path.join(shots, "breakwater_panels.png"))
+    p.view("feed")
+    has("[data-conversation=bw-tern]", "Tern", "breakwater: its calls are matched")
+    p.shot(os.path.join(shots, "breakwater_feed.png"))
+    change(voyage, lambda v: v["legs"].update(breach="past", tide="now"))
+    ok(p.wait("(document.querySelector('#rail [aria-current=step]')||{dataset:{}}).dataset.step==='tide'"), "breakwater: the next phase reaches the rail without a reload")
+    p.view("target")
+    js("window.__same = 1")
+    p.click("#plugin")
+    p.click("[data-pick=strix]")
+    has("#runname", "demo-dvwa", "to Strix: its run")
+    ok(p.wait("document.querySelector('#rail').hidden") and js("!document.querySelector('.step')"), "to Strix: no phase rail")
+    ok(p.wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim().toUpperCase()==='#5CF2A5'") and token("node-shape") == "circle" and token("edge-style") == "curve" and js("document.adoptedStyleSheets.length") == 1,
+       "to Strix: nothing of the other theme is left", [token("accent"), token("node-shape"), token("edge-style"), js("document.adoptedStyleSheets.length")])
+    ok(p.wait(f"(([r,g])=>g>r)({warm})"), "to Strix: the 3D scene changes its colours too", js(warm))
+    p.view("graph")
+    has("[data-node=a0000003]", "CALLS 4", "to Strix: the base's chips again")
+    ok("terminal_execute curl" in p.text("[data-node=a0000003]"), "to Strix: its own line")
+    p.click("#plugin")
+    p.click("[data-pick=breakwater]")
+    has("[data-node=bw-2]", "OARS 2", "and back: the hooks work again")
+    ok(js("window.__same===1 && !document.querySelector('#looknote')"), "all that in one page load, and no note", p.text("#looknote"))
+    ok(js("__errs.join(' | ')") == "", "breakwater: no page or policy errors", js("__errs.join(' | ')"))
 
 
 def make_evil(runs, maps, s):
@@ -282,7 +369,7 @@ def drive(p, runs, stream, maps, shots):
         ok(good, f"{view}: the nine agents of the run", None if good else js(NODES[view]))
     p.view("graph")
     ok(p.wait("document.querySelectorAll('[data-finding]').length===3 && document.querySelectorAll('path[data-edge=agent]').length===8"), "graph: findings and parent links")
-    for s in ("terminal_execute command: curl", "CALLS 4", "TODO 0/2"):
+    for s in ("terminal_execute curl -s", "CALLS 4", "TODO 0/2"):
         has("[data-node=a0000003]", s, "graph: the SQLi agent has " + s)
     has("[data-node=a0000006]", "no calls seen", "graph: an agent without calls")
     has("[data-node=a0000009]", "ContextWindowExceededError", "graph: an agent's error")
@@ -306,7 +393,7 @@ def drive(p, runs, stream, maps, shots):
     has("#drawer", "SQLi Agent", "target: an agent opens the drawer")
     p.click("#close")
     p.go("#view=target&sel=endpoint%3Asqli")
-    for s in ("KNOWN VULNERABILITIES", "reaches", "sql-injection", "SQLi Validation Agent"):
+    for s in ("KNOWN VULNERABILITIES", "depth 3 of 3", "DEPTH · shell to core", "database", "sql-injection", "SQLi Validation Agent"):
         has("#drawer", s, "target: a map endpoint's drawer has " + s)
     p.go("#view=target&sel=endpoint%3Aexec")
     for s in ("/vulnerabilities/exec/", "untested", "not yet"):
@@ -326,7 +413,7 @@ def drive(p, runs, stream, maps, shots):
     ok("earlier turns" not in p.text(".feed"), "feed: nothing is missing from the made-up stream")
     has("[data-conversation=conv-lost]", "unmatched", "feed: a conversation with no agent is marked")
     p.click("[data-span=q1]")
-    for s in ("You are SQLi Agent", "a single quote should break it", "terminal_execute", "You have an error in your SQL syntax"):
+    for s in ("You are SQLi Agent (a0000003)", "a single quote should break it", "terminal_execute", "You have an error in your SQL syntax"):
         has("[data-conversation=conv-sqli] .cbody", s, "feed: an open call has " + s)
     p.shot(os.path.join(shots, "feed.png"))
     p.click("[data-caller=all]")
@@ -336,7 +423,7 @@ def drive(p, runs, stream, maps, shots):
     # ---- a new stream line and a changed run file, without a reload
     stream.call("q4", "conv-sqli", (41, 40), [], ("finish_probe", {"rows": 5}))
     has("[data-span=q4]", "finish_probe", "feed: a new stream line arrives")
-    stream.call("f1", "conv-upload", (41, 50), "You are agent a0000006. Test /vulnerabilities/upload/ for unrestricted upload", ("upload_probe", {"file": "a.txt"}))
+    stream.call("f1", "conv-upload", (41, 50), opening(AGENTS[5]), ("upload_probe", {"file": "a.txt"}))
     has(".tree [data-agent=a0000006]", "1 call", "feed: a new conversation is matched to its agent")
     state = os.path.join(runs, "demo-dvwa", ".state")
 
@@ -435,11 +522,21 @@ def drive(p, runs, stream, maps, shots):
     ok(js("__errs.join(' | ')") == "", "no page or policy errors", js("__errs.join(' | ')"))
 
 
-def start_server(tmp, stream, runs, maps):
+# the server with another plugin folder, which the settings cannot name
+OWN_PLUGINS = """import sys
+from agent_monitor.server import app
+s, keys = app.load_settings(sys.argv[1])
+a = app.App(s, keys, plugins_dir=sys.argv[2])
+a.start_watch()
+a.server.serve_forever()
+"""
+
+
+def start_server(tmp, stream, runs, maps, plugins=None, **more):
     port = server_port()
-    path = os.path.join(tmp, "settings.json")
-    write(path, {"port": port, "prompt_stream_dir": stream, "strix_runs_dir": runs, "target_maps_dir": maps})
-    proc = subprocess.Popen([sys.executable, "-m", "agent_monitor", "--settings", path], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    path = os.path.join(tmp, f"settings-{port}.json")
+    write(path, {"port": port, "prompt_stream_dir": stream, "strix_runs_dir": runs, "target_maps_dir": maps, **more})
+    proc = subprocess.Popen([sys.executable, "-c", OWN_PLUGINS, path, plugins] if plugins else [sys.executable, "-m", "agent_monitor", "--settings", path], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     base = f"http://127.0.0.1:{port}/"
     end = time.time() + 60
     while True:
@@ -469,11 +566,11 @@ def main():
         print("could not get the test lock; nothing was run")
         return 2
     tmp = tempfile.mkdtemp(prefix="am-all-")
-    edge = proc = None
+    edge = proc = proc2 = None
 
     def abort():
         print("FAIL stopped after 600 s", flush=True)
-        for x in (edge, proc):
+        for x in (edge, proc, proc2):
             if x:
                 select_tests.kill_tree(x)
         drop_lock()
@@ -505,10 +602,17 @@ def main():
                                  "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ws = uihelp.connect(WS, port)
         ws.s.settimeout(300)
-        drive(Page(ws, base), runs, stream, maps, shots)
+        page = Page(ws, base)
+        drive(page, runs, stream, maps, shots)
+        sea = Stream(os.path.join(tmp, "stream-two"))
+        fill(sea)
+        voyage = make_breakwater(os.path.join(tmp, "plugins"), os.path.join(tmp, "voyages"), sea)
+        shutil.rmtree(os.path.join(runs, "evil"))
+        proc2, page.base = start_server(tmp, os.path.join(tmp, "stream-two"), runs, maps, os.path.join(tmp, "plugins"), breakwater_runs_dir=os.path.join(tmp, "voyages"))
+        drive_breakwater(page, voyage, shots)
     finally:
         watchdog.cancel()
-        for x in (edge, proc):
+        for x in (edge, proc, proc2):
             if x:
                 select_tests.kill_tree(x)
         drop_lock()

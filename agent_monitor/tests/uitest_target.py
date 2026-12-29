@@ -320,6 +320,43 @@ def checks(ws, url, shots):
     shot("cutaway")
     act("cut")
 
+    # what is said over the scene, and who stands where
+    sub = {x["key"]: x["sub"] for x in d["labels"]}
+    ok(sub["ep:e-injection1"] == "breached · depth 3 · database" and sub["ep:e-file1"].startswith("breached") and "depth" not in sub["ep:e-file1"], "a breach's label has its depth where the map gives one, and nothing where not", sub)
+    gap = lambda a, b: sum((p - q) ** 2 for p, q in zip(a["pos"], b["pos"])) ** 0.5
+    near = [(a["id"], b["id"], round(gap(a, b))) for i, a in enumerate(d["agents"]) for b in d["agents"][i + 1:] if gap(a, b) < (90 if "a0" in (a["id"], b["id"]) else 45)]
+    ok(not near, "no two agents sit on each other", near)
+    text = lambda s: js("[...document.querySelectorAll(%s)].filter(e=>e.offsetParent).map(e=>e.textContent).join('|')" % json.dumps(s))
+    ok("LIVE" in text(".al-head") and "9 agents · 4 running · 2 in flight" in text(".al-head") and "32 endpoints · 3 breached" in text(".al-head"), "the LIVE line counts agents, endpoints and breaches", text(".al-head"))
+    ok("inferred" in text(".tv-legend [data-key]") and "missed" in text(".tv-legend [data-key]"), "the legend has what this run shows")
+    plain = copy.deepcopy(m)
+    plain["surface"]["links"] = [k for k in plain["surface"]["links"] if k["recorded"] and k["point"] not in ("auth2", "info2")]
+    js("view.update(%s)" % json.dumps(plain))
+    ok("inferred" not in text(".tv-legend [data-key]") and "tested" in text(".tv-legend [data-key]"), "the legend leaves out what this run does not show", text(".tv-legend [data-key]"))
+    # another plugin's colours reach the scene
+    js("document.documentElement.style.setProperty('--am-pt-vulnerable', 'rgb(40, 80, 255)'); view.update({...model, look: 7}); settle()")
+    d = dbg()
+    mid = {x["id"]: x for x in d["shafts"]}["v-db"]["mid"]
+    px = js("pixel(%f, %f, 2)" % (mid["x"], mid["y"]))
+    ok([round(255 * v) for v in d["colours"]["vulnerable"]] == [40, 80, 255] and px[2] > px[0] + 20, "a change of look: the scene reads the tokens again", [d["colours"]["vulnerable"], px])
+    js("document.documentElement.style.removeProperty('--am-pt-vulnerable'); view.update({...model, look: 8})")
+    js("view.destroy()")
+    # no map, but the framework says how deep
+    own = base_model()
+    next(p for p in own["surface"]["points"] if p["id"] == "injection1")["depth"] = 3
+    js("open3d(%s)" % json.dumps(own))
+    d = dbg()
+    sub = {x["key"]: x["sub"] for x in d["labels"]}
+    ok(len(d["layers"]) == 3 and {s["id"]: s["depth"] for s in d["shafts"]} == {"injection1": 2, "client-side1": 0} and sub["ep:injection1"] == "breached · depth 3" and sub["ep:client-side1"] == "breached",
+       "no map: a breach goes as deep as the framework says, and one of unknown depth stays at breached", [d["shafts"], sub])
+    js("view.destroy()")
+    js("open3d(%s)" % json.dumps({**base_model(), "run": None, "agents": [], "figures": {}, "conversations": [], "surface": {"points": [], "links": []}}))
+    ok("no run on the wire" in text(".tv-standby") and not text(".tv-ctl") and not text(".tv-hud"), "nothing running: the view says so, without controls", text(".tv-stage"))
+    js("view.destroy()")
+    js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}; selected.length = 0")
+    js("open3d(%s)" % json.dumps(m))
+    js("settle()")
+
     # drag, zoom, size
     a = dbg()
     mouse("mouseMoved", 1000, 200); mouse("mousePressed", 1000, 200, button="left", clickCount=1)

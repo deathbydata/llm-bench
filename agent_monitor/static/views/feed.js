@@ -1,38 +1,42 @@
 // The Feed view, and the agent tree and call feed that the Panels view shares.
-import { h, add, kf, clock, GLYPH, firstLine } from "../model.js";
+import { h, add, kf, clock, GLYPH, firstLine, branchVar } from "../model.js";
 
 export const id = "feed";
 export const title = "Feed";
 
-// Rebuilds `box` only when what it shows changed, and keeps the focus on the same control.
+// Rebuilds `box` only when what it shows changed, and keeps the focus on the same control.  An element that build() gives again stays where it is.
 export function paint(box, sig, build) {
   const s = JSON.stringify(sig);
   if (box.dataset.sig === s) return;
   box.dataset.sig = s;
   const key = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  box.replaceChildren(...build().filter(Boolean));
+  const next = build().filter(Boolean), keep = new Set(next);
+  for (const n of [...box.childNodes]) if (!keep.has(n)) n.remove();
+  let at = box.firstChild;
+  for (const n of next) if (n === at) at = at.nextSibling; else box.insertBefore(n, at);
   if (key) [...box.querySelectorAll("[data-key]")].find(e => e.dataset.key === key)?.focus();
 }
 export const khead = (label, note, ...extra) => add(h("div", "khead"), add(h("span", "hl"), h("span", "lab", label), h("span", "note", note)), ...extra);
 
 export function treePanel(box, m, api) {
   const unmatched = m.plugin.capabilities.includes("tree") ? m.conversations.filter(c => !c.agent && c.plugin === m.plugin.name) : [];
-  paint(box, [m.agents, m.figures, m.selection, unmatched.length], () => {
+  paint(box, [m.agents, m.figures, m.selection, unmatched.length, m.branch, m.run?.status], () => {
     const out = [khead("agents", `${m.agents.length} agents · ${m.agents.filter(a => a.status === "running").length} running`)];
     const seen = new Set(), ids = new Set(m.agents.map(a => a.id));
     const walk = (a, depth) => {
       if (seen.has(a.id)) return;
       seen.add(a.id);
       const f = m.figures[a.id] || {}, sel = m.selection?.kind === "agent" && m.selection.id === a.id;
-      const b = h("button", "node" + (["done", "failed", "stopped"].includes(a.status) ? " dim" : ""));
+      const b = h("button", "node" + (["done", "failed", "stopped"].includes(a.status) ? " dim" : "") + (f.in_flight ? " busy" : ""));
+      if (m.branch) b.style.setProperty("--hue", branchVar(m.branch[a.id]));
       b.dataset.agent = b.dataset.key = a.id;
-      b.style.paddingLeft = 14 + depth * 20 + "px";
+      b.style.setProperty("--in", depth);
       b.setAttribute("aria-pressed", String(sel));
       add(b, add(h("span", "line mono"), h("span", "st-" + a.status, GLYPH[a.status] || "[--]"), h("span", "one name grow", a.name),
           a.pending ? h("span", "tag", a.pending + " pending") : null, a.error ? h("span", "fail small", "error") : null),
         a.task ? h("span", "one task", firstLine(a.task)) : null,
         add(h("span", "one sub mono"), h("span", "", `${a.id} · ${a.raw || a.status} · `),
-          h("span", f.calls ? "" : "warn", f.calls ? `${f.calls} ${f.calls === 1 ? "call" : "calls"}` : "no calls seen")),
+          h("span", f.calls || (m.run && m.run.status !== "running") ? "" : "warn", f.calls ? `${f.calls} ${f.calls === 1 ? "call" : "calls"}` : "no calls seen")),
         a.error ? h("span", "sub fail mono", a.error) : null);
       b.onclick = () => api.select(sel ? { kind: null } : { kind: "agent", id: a.id });
       out.push(b);
@@ -120,8 +124,8 @@ function once(m, c, kind, state, redraw, api) {
 
 // The feed: one group per conversation, newest call first.  `state` holds what this view has open.
 export function feedPanel(box, m, api, state, extra) {
-  const redraw = () => feedPanel(box, m, api, state, extra);
-  state.redraw = redraw;
+  state.redraw = () => feedPanel(box, m, api, state, extra);
+  const redraw = () => state.redraw();       // a group that is kept redraws with the newest model
   if (state.run !== m.run?.id) { state.run = m.run?.id; state.caller = null; }        // the preference is per run
   const all = m.conversations.filter(c => !c.other_run);
   const callers = [...new Set(all.map(c => c.caller).filter(Boolean))];
@@ -134,7 +138,7 @@ export function feedPanel(box, m, api, state, extra) {
   const newest = c => String(c.calls.at(-1)?.start || "");
   shown.sort((a, b) => newest(b).localeCompare(newest(a)));
   const det = shown.map(c => m.details[c.id] ? m.details[c.id].seq : 0);
-  paint(box, [shown, det, sel, chosen, callers, [...state.open], [...state.once], m.agents.map(a => a.name)], () => {
+  paint(box, [shown, det, sel, chosen, callers, [...state.open], [...state.once], m.agents.map(a => a.name), m.branch], () => {
     const chips = add(h("span", "chips"), h("span", "lab", "caller"), ...[...callers, "all"].map(name => {
       const b = h("button", "chip", name);
       b.dataset.caller = b.dataset.key = name;
@@ -145,24 +149,32 @@ export function feedPanel(box, m, api, state, extra) {
     const who = sel === "unmatched" ? "unmatched" : sel ? m.agents.find(a => a.id === sel)?.name || sel : "all agents";
     const out = [khead("feed", who + " · newest first", chips)];
     if (!shown.length) out.push(h("div", "empty mono", chosen === "all" || !all.length ? "no calls seen" : "no calls from this caller"));
+    const old = state.groups;
+    state.groups = new Map();
     for (const c of shown) {
       const agent = m.agents.find(a => a.id === c.agent);
+      const sig = JSON.stringify([c, m.details[c.id]?.seq, agent?.name, m.branch?.[c.agent], m.plugin.name, m.plugin.capabilities, c.calls.filter(k => state.open.has(k.span)).map(k => k.span), state.once.has(c.id + ":system"), state.once.has(c.id + ":tools")]);
+      const had = old.get(c.id);
+      if (had?.sig === sig) { state.groups.set(c.id, had); out.push(had.el); continue; }
       const title = unmatched(c) ? (c.plugin === m.plugin.name ? "unmatched" : c.caller) : agent?.name || c.caller;
       const n = c.calls.length, running = c.calls.filter(k => k.state === "running").length;
-      const g = add(h("div", "group"), add(h("div", "ghead mono"), h("span", "gname", title),
+      const g = add(h("div", "group" + (running ? " busy" : "")), add(h("div", "ghead mono"), h("span", "gname" + (unmatched(c) && c.plugin === m.plugin.name ? " warn" : ""), title),
         h("span", "sub", [agent && m.plugin.capabilities.includes("tree") && agent.id, c.plugin !== m.plugin.name && "plugin " + c.plugin, "gen_ai.conversation.id " + c.id, `${n} ${n === 1 ? "call" : "calls"}`,
           running && `${running} in flight`, c.errors && `${c.errors} ${c.errors === 1 ? "error" : "errors"}`].filter(Boolean).join(" · "))));
       g.dataset.conversation = c.id;
+      if (unmatched(c)) g.style.setProperty("--hue", "var(--am-lv-warning)");
+      else if (agent && m.branch) g.style.setProperty("--hue", branchVar(m.branch[agent.id]));
       add(g, ...once(m, c, "system", state, redraw, api), ...once(m, c, "tools", state, redraw, api));
       for (const k of [...c.calls].reverse()) add(g, ...callRow(m, c, k, state, redraw, api));
       if (c.earlier_missing) g.append(add(h("div", "earlier mono"), h("span", "warn", "[--] earlier turns not loaded")));
+      state.groups.set(c.id, { sig, el: g });
       out.push(g);
     }
     return out;
   });
 }
 
-export const feedState = () => ({ open: new Set(), once: new Set(), caller: null });
+export const feedState = () => ({ open: new Set(), once: new Set(), groups: new Map(), caller: null });
 
 export function mount(root, api) {
   const tree = h("div", "panel tree"), feed = h("div", "panel feed"), state = feedState();

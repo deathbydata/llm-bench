@@ -1,10 +1,11 @@
 // Target view: the target as a wireframe sphere whose shell is its attack surface, agents outside it, breaches going in.
 // layoutScene() turns the model into plain positions, Batch objects hold what the GPU draws, and labels are DOM elements.
-import { onPath } from "../model.js";
+import { onPath, stylesheet, branches } from "../model.js";
+import { liveBar } from "./live.js";
 export const id = "target";
 export const title = "Target";
 
-const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, MAX_LABELS = 300;
+const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, ROOT_UP = 104, SWAY = 0.70, FLOOR = -0.5, LOOK_UP = 34, MAX_LABELS = 300, HITS = 8;
 const CSS_URL = new URL("./target.css", import.meta.url).href, THREE_URL = "../vendor/three.module.min.js";
 
 /* ---------------------------------------------------------------- small vector helpers (plain arrays) */
@@ -24,6 +25,8 @@ const seeded = (s) => { let h = hash(s) || 1; return () => { h = Math.imul(h ^ (
 /* ---------------------------------------------------------------- the model as endpoints, vulnerabilities and assets */
 const WORST = { untested: 0, clean: 1, blocked: 2, vulnerable: 3 };
 const EXTRA = "not on the map";
+// the depth the framework itself recorded, as a layer index (0 the shell); null when it says nothing
+const deepOf = (p) => (p.state === "vulnerable" && Number.isInteger(p.depth) && p.depth > 0 ? Math.min(p.depth, 6) - 1 : null);
 const stateOf = (o) => (Object.hasOwn(WORST, str(o.state)) ? o.state : "untested");
 const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of the shell radius
 
@@ -32,16 +35,16 @@ const endpointAt = (endpoints, loc) => endpoints.map((e) => [onPath(loc, e.label
 
 function readSurface(model) {
   const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
-  const make = (o) => { const e = Object.assign({ point: null, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
+  const make = (o) => { const e = Object.assign({ point: null, name: o.label, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
   if (!map) {
-    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: str(p.kind) || "surface", state: stateOf(p) })));
+    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: str(p.kind) || "surface", state: stateOf(p), deep: deepOf(p) })));
   } else {
     const byId = new Map(), extras = map.extras || {}, offPoints = new Set(list(extras.points)), offFindings = new Set(list(extras.findings));
     list(map.endpoints).forEach((e) => {
       const o = make({ id: e.id, point: e.point || null, label: str(e.path || e.label || e.id), region: str(e.region) || "surface", state: stateOf(e) });
       byId.set(e.id, o); list(e.points).forEach((k) => byPoint.set(k, o));
     });
-    points.forEach((p) => { if (offPoints.has(p.id) && !byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), region: EXTRA, state: stateOf(p), onMap: false })); });
+    points.forEach((p) => { if (offPoints.has(p.id) && !byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: EXTRA, state: stateOf(p), onMap: false, deep: deepOf(p) })); });
     list(map.vulns).forEach((v) => {
       const e = byId.get(v.endpoint); if (!e) return;
       const state = v.state === "found" || v.state === "missed" ? v.state : "unfound";
@@ -56,11 +59,11 @@ function readSurface(model) {
       if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
     });
     points.forEach((p) => { const e = p.state === "vulnerable" && offPoints.has(p.id) && byPoint.get(p.id); if (e && !stray.has(e)) stray.set(e, { id: "point:" + p.id, title: "" }); });
-    stray.forEach((s, e) => { e.state = "vulnerable"; vulns.push({ id: s.id, endpoint: e, state: "found", title: s.title, reaches: [], onMap: false }); });
+    stray.forEach((s, e) => { e.state = "vulnerable"; vulns.push({ id: s.id, endpoint: e, state: "found", title: s.title, reaches: [], onMap: false, deep: e.deep }); });
   }
   const links = [];
   list(surface.links).forEach((l) => { const e = byPoint.get(l.point); if (e) { const k = { agent: l.agent, point: l.point, endpoint: e, recorded: l.recorded !== false, time: l.time }; e.links.push(k); links.push(k); } });
-  if (!map) endpoints.forEach((e) => { if (e.state === "vulnerable") { e.found = true; vulns.push({ id: e.id, endpoint: e, state: "found", title: "", reaches: [], onMap: true }); } });
+  if (!map) endpoints.forEach((e) => { if (e.state === "vulnerable") { e.found = true; vulns.push({ id: e.id, endpoint: e, state: "found", title: "", reaches: [], onMap: true, deep: e.deep }); } });
   return { map, endpoints, byPoint, vulns, links };
 }
 
@@ -71,7 +74,8 @@ const NAMED = { injection: 0, "client-side": 1, file: 2, auth: 3, info: 4 };
 function layoutScene(model, size) {
   const S = readSurface(model), RS = 200 * size, OUT = RS, map = S.map;
   // layers, outside in; an unknown host has the shell only
-  const raw = map && list(map.layers).length ? map.layers : [{ id: "shell", label: "attack surface" }], n = raw.length;
+  const inner = map ? 0 : Math.max(0, ...S.vulns.map((v) => v.deep || 0));       // no map: as many layers as the framework itself says it went through
+  const raw = map && list(map.layers).length ? map.layers : [{ id: "shell", label: "attack surface" }, ...Array.from({ length: inner }, (_, i) => ({ id: "depth-" + (i + 2), label: "layer " + (i + 2) }))], n = raw.length;
   const layers = raw.map((l, i) => ({ id: l.id, label: str(l.label || l.id), index: i, r: i ? RS * (1 - (n === 2 ? 0.5 : 0.7) * i / (n - 1)) : RS, reached: false })), layerOf = new Map(layers.map((l) => [l.id, l]));
   // regions: one patch of the shell each. The order fixes the place, so a new endpoint never moves an old one.
   const names = map ? list(map.regions).map((r) => r.id) : [], label = new Map(map ? list(map.regions).map((r) => [r.id, str(r.label || r.id)]) : []);
@@ -87,8 +91,8 @@ function layoutScene(model, size) {
   });
   regions.forEach((g) => {
     const m = g.eps.length; if (!m) return;
-    const near = Math.min(...regions.filter((o) => o !== g && (map || o.eps.length)).map((o) => Math.acos(clamp(dot(o.dir, g.dir), -1, 1))), 3), cap = map ? Math.min(near * 0.5 - 3 * DEG, 40 * DEG) : (regions.length <= 2 ? 66 : 31) * DEG;
-    const slots = map ? m : m <= 12 ? 12 : Math.pow(2, Math.ceil(Math.log2(m))), step = Math.min(10.5 * DEG, cap / Math.sqrt(slots)); let far = 0;
+    const near = Math.min(...regions.filter((o) => o !== g && (map || o.eps.length)).map((o) => Math.acos(clamp(dot(o.dir, g.dir), -1, 1))), 3), cap = map ? Math.min(near * 0.5 - 3 * DEG, 40 * DEG) : (regions.length <= 2 ? 66 : regions.length === 3 ? 48 : 31) * DEG;
+    const slots = map ? m : m <= 12 ? 12 : Math.pow(2, Math.ceil(Math.log2(m))), step = Math.min((map ? 10.5 : 14) * DEG, cap / Math.sqrt(slots)); let far = 0;
     g.eps.forEach((e, j) => { const rho = m === 1 && map ? 0 : step * Math.sqrt(j + 0.35); far = Math.max(far, rho); e.dir = tilt(g.dir, rho, 0.7 + j * 2.39996); e.pos = mul(e.dir, RS); e.step = step; });
     g.rho = far + Math.min(6 * DEG, step * 0.75);
   });
@@ -106,7 +110,7 @@ function layoutScene(model, size) {
   S.vulns.forEach((v) => {
     const e = v.endpoint, k = turn.get(e) || 0;
     if (v.state !== "found") { turn.set(e, k + 1); markers.push({ id: v.id, endpoint: e, state: v.state, title: v.title, pos: mul(tilt(e.dir, Math.min(e.step * 0.42, 4.2 * DEG), 0.9 + k * 1.1), RS) }); return; }
-    const stops = v.reaches.map((r) => assetOf.get(r)).filter(Boolean), deep = v.reaches.reduce((d, r) => Math.max(d, layerOf.has(r) ? layerOf.get(r).index : assetOf.has(r) ? assetOf.get(r).index : 0), 0), path = [e.pos].concat(stops.map((a) => a.pos));
+    const stops = v.reaches.map((r) => assetOf.get(r)).filter(Boolean), deep = v.reaches.reduce((d, r) => Math.max(d, layerOf.has(r) ? layerOf.get(r).index : assetOf.has(r) ? assetOf.get(r).index : 0), v.reaches.length ? 0 : Math.min(v.deep || 0, n - 1)), known = v.reaches.length > 0 || Number.isInteger(v.deep), path = [e.pos].concat(stops.map((a) => a.pos));
     const last = stops.length ? stops[stops.length - 1] : null;
     if (!last) path.push(mul(e.dir, deep ? layers[deep].r : RS * SHORT)); else if (last.index < deep) path.push(mul(last.dir, layers[deep].r));
     const rings = []; let total = 0; const cum = [0];
@@ -116,37 +120,51 @@ function layoutScene(model, size) {
       total += len(sub(b, a)); cum.push(total);
     }
     stops.forEach((a) => { a.reached = true; }); if (deep) for (let i = 1; i <= deep; i++) layers[i].reached = true;
-    shafts.push({ id: v.id, endpoint: e, title: v.title, onMap: v.onMap && e.onMap, depth: deep, path, cum, total, rings, asset: last, layer: layers[deep] });
+    shafts.push({ id: v.id, endpoint: e, title: v.title, onMap: v.onMap && e.onMap, depth: deep, known, path, cum, total, rings, asset: last, layer: layers[deep] });
   });
+  // the pole is the root's: whatever yaw the camera has, no other agent stands in front of it; nor under the shell, where the controls are
+  const below = (d) => { const y = clamp(d[1], FLOOR, SWAY); if (y === d[1]) return d; const flat = Math.hypot(d[0], d[2]), k = Math.sqrt(1 - y * y); return flat < 1e-3 ? [k, y, 0] : [d[0] / flat * k, y, d[2] / flat * k]; };
   // agents: above what they touched, idle ones further back, children behind their parent, the root on top
   const agents = list(model.agents).map((a) => ({ id: a.id, name: str(a.name || a.id), status: ["running", "waiting", "done", "failed", "stopped"].includes(a.status) ? a.status : "waiting", parent: a.parent, kids: [], links: [], ref: a })), agentOf = new Map(agents.map((a) => [a.id, a]));
   agents.forEach((a) => { const been = new Set(); for (let p = agentOf.get(a.parent); p && !been.has(p); p = agentOf.get(p.parent)) { if (p === a) { a.parent = null; break; } been.add(p); } });      // a ring of parents is cut open
   S.links.forEach((l) => { const a = agentOf.get(l.agent); if (a) a.links.push(l); });
   const roots = agents.filter((a) => !agentOf.has(a.parent) || a.parent === a.id), root = roots.find((a) => agents.some((b) => b.parent === a.id && b !== a)) || roots[0] || null;
   agents.forEach((a) => { if (a === root) return; const p = roots.includes(a) ? root : agentOf.get(a.parent); a.up = p; p.kids.push(a); });
-  if (root) { root.pos = [0, OUT + 120, 0]; root.level = 0; root.hue = 0; }
-  let stage = 0; const quiet = (a) => a.status !== "running", placed = [];
+  if (root) { root.pos = [0, OUT + ROOT_UP, 0]; root.level = 0; root.hue = 0; }
+  const hues = model.branch || branches(list(model.agents)); let stage = 0; const quiet = (a) => a.status !== "running", placed = [];
   (root ? root.kids : []).forEach((a, i) => {
-    a.level = 1; a.hue = 1 + i % 6;
+    a.level = 1; a.hue = hues[a.id] ?? 1 + i % 6;
     const s = a.links.reduce((v, l) => add(v, l.endpoint.dir), [0, 0, 0]), d = a.links.length ? (len(s) > 0.25 ? unit(s) : a.links[0].endpoint.dir) : (stage++, dirOf(145 - 70 * (stage - 1), 50 - 14 * Math.floor((stage - 1) / 5)));
     a.dir = d; a.r = OUT + (a.links.length ? (quiet(a) ? 124 : 92) : 122); placed.push(a);
   });
   for (let it = 0; it < 50; it++) placed.forEach((a, i) => placed.forEach((b, j) => { if (i >= j) return; const pa = mul(a.dir, a.r), pb = mul(b.dir, b.r), g = len(sub(pa, pb)); if (g >= 74) return; let p = sub(a.dir, b.dir); p = len(p) < 1e-3 ? basis(a.dir)[0] : unit(p); const k = (74 - g) * 0.28 / a.r; a.dir = unit(add(a.dir, mul(p, k))); b.dir = unit(sub(b.dir, mul(p, k))); }));
-  placed.forEach((a) => { for (let it = 0; it < 50 && len(sub(mul(a.dir, a.r), root.pos)) < 110; it++) { const flat = [a.dir[0], 0, a.dir[2]]; a.dir = unit(add(a.dir, mul(len(flat) < 1e-3 ? [1, 0, 0] : unit(flat), 0.06))); } });       // not over the root's own mark
-  placed.forEach((a) => { a.pos = mul(a.dir, a.r); });
+  placed.forEach((a) => { a.dir = below(a.dir); a.pos = mul(a.dir, a.r); });
   const down = (p) => p.kids.forEach((a, j) => { const d = unit(p.pos), b = basis(d); a.level = p.level + 1; a.hue = p.hue; a.pos = add(p.pos, add(mul(d, 52), add(mul(b[0], (j % 2 ? -1 : 1) * (46 + 12 * Math.floor(j / 4))), mul(b[1], -16 + 36 * (Math.floor(j / 2) % 3))))); down(a); });
   placed.forEach(down);
+  // no two agents on each other, whatever branch they are on: each slides along its own height over the shell
+  const free = agents.filter((a) => a !== root && a.pos), apart = Math.min(66, 0.8 * Math.sqrt(4 * Math.PI * Math.pow(OUT + 100, 2) / Math.max(1, free.length)));
+  for (let it = 0, close = true; close && it < 90; it++) { close = false;
+    for (let i = 0; i < free.length; i++) for (let j = i + 1; j < free.length; j++) {
+      const a = free[i], b = free[j], v = sub(a.pos, b.pos), g = len(v); if (g >= apart) continue; close = true;
+      const push = mul(g < 1e-3 ? basis(unit(a.pos))[0] : mul(v, 1 / g), (apart - g) * 0.55 + 0.4), ra = len(a.pos), rb = len(b.pos), up = b.up === a, over = a.up === b;
+      if (!up) a.pos = mul(below(unit(add(a.pos, push))), ra); if (!over) b.pos = mul(below(unit(sub(b.pos, push))), rb);       // a child gives way to its parent
+      if (Math.abs(ra - rb) > apart * 0.7 && len(cross(unit(a.pos), unit(b.pos))) < 0.02) { const q = basis(unit(b.pos))[j % 2]; b.pos = mul(unit(add(b.pos, mul(q, 6))), rb); } } }
   return { RS, OUT, layers, regions: regions.filter((g) => g.eps.length), endpoints: S.endpoints, epOf: new Map(S.endpoints.map((e) => [e.id, e])), byPoint: S.byPoint, links: S.links.filter((l) => agentOf.has(l.agent)), assets, shafts, markers, agents, agentOf, root, map };
 }
 
 const probeKind = (l) => (!l.recorded ? "flight" : l.endpoint.state === "blocked" ? "blocked" : l.endpoint.state === "vulnerable" ? "breach" : "tested");
-/* A probe never goes through the shell (only a breach does): when the endpoint is over the horizon the line follows the shell round. */
-function probePath(from, e, RS) {
-  const v = sub(from, e.pos), L2 = dot(v, v) || 1, onShell = len(e.pos) <= RS * 1.001, near = add(e.pos, mul(v, clamp(-dot(e.pos, v) / L2, 0, 1)));
-  if (onShell ? dot(unit(v), e.dir) > 0.12 : len(near) > RS * 1.04) return [from, e.pos];
-  const out = [], a = unit(from), r = len(from), r1 = len(e.pos); for (let i = 0; i <= 28; i++) { const t = i / 28; out.push(mul(slerp(a, e.dir, t), r1 + (r - r1) * (1 - t * t * t))); }
+/* A line outside the shell is a taut string: straight while it can be, else straight to the horizon, round on the shell and off again.
+   It never goes through the shell; only a breach does. `lift` is how far off the shell it runs. */
+function tautPath(from, to, RS, lift) {
+  const a = unit(from), b = unit(to), ra = len(from), rb = len(to), R = RS * lift, turn = Math.acos(clamp(dot(a, b), -1, 1)), onShell = rb <= RS * 1.001;
+  const wa = Math.acos(clamp(R / ra, 0, 1)), wb = onShell ? 0 : Math.acos(clamp(R / rb, 0, 1));
+  if (turn <= (onShell ? Math.acos(clamp(RS / ra, 0, 1)) - 0.12 : wa + wb)) return [from, to];
+  const n = Math.max(3, Math.ceil((turn - wa - wb) / 0.05)), out = [from], land = Math.min(0.16, turn - wa);
+  for (let i = 0; i <= n; i++) { const w = wa + (turn - wa - wb) * i / n, k = onShell ? clamp((turn - w) / land, 0, 1) : 1; out.push(mul(slerp(a, b, w / turn), rb < R && onShell ? RS + (R - RS) * Math.sqrt(k * (2 - k)) : R)); }
+  if (!onShell) out.push(to);
   return out;
 }
+const probePath = (from, e, RS) => tautPath(from, e.pos, RS, 1.045);
 
 /* ---------------------------------------------------------------- shaders: wide lines, glyphs, layer spheres, backdrop */
 const LINE_VS = `
@@ -170,15 +188,17 @@ void main() {
   gl_Position = c; gl_Position.xy += m * vD / uRes * 2. * c.w;
 }`;
 const LINE_FS = `
-uniform float uTime; uniform float uDc; uniform float uR0; uniform vec3 uCam; uniform float uCut; uniform float uDim;
+uniform float uTime; uniform float uDc; uniform float uR0; uniform vec3 uCam; uniform float uCut; uniform float uDim; uniform vec4 uHit[8]; uniform vec3 uHot;
 varying vec4 vCol; varying float vD; varying float vW; varying float vH; varying float vS; varying float vZ; varying vec3 vP;
 flat varying vec4 vI; flat varying float vMode;
 void main() {
   float d = abs(vD), core = clamp(max(vW, 1.) * .5 + .5 - d, 0., 1.) * min(1., vW), a = vCol.a * uDim, halo = vH > 0. ? vI.z * exp(-4.5 * d * d / (vH * vH)) : 0.;
   float bright = clamp(.3 + .7 * (uDc - vZ + uR0) / (2. * uR0), .22, 1.); a *= vMode > 2.5 ? mix(bright, 1., .7) : bright;
-  if (vMode > .5 && vMode < 2.5) { float f = smoothstep(-.03, .05, dot(vP, uCam) / dot(vP, vP) - 1.); bool shell = vMode < 1.5; a *= mix(shell ? mix(.34, .8, uCut) : .45, shell ? 1. - uCut : 1., f); }
+  if (vMode > .5 && vMode < 2.5) { float f = smoothstep(-.03, .05, dot(vP, uCam) / dot(vP, vP) - 1.); bool shell = vMode < 1.5; a *= mix(shell ? mix(.26, .8, uCut) : .4, shell ? 1. - uCut : 1., f); }
+  vec3 col = vCol.rgb;      // the shell's own lines heat up, break and ripple around a breach
+  if (vMode > .5 && vMode < 1.5) { vec3 n = normalize(vP); float hole = 1.; for (int i = 0; i < 8; i++) { if (uHit[i].w < -1e5) continue; float g = acos(clamp(dot(n, uHit[i].xyz), -1., 1.)), t = uTime - uHit[i].w, k = max(exp(-g * g / .035), smoothstep(.09, 0., abs(g - t * 1.1)) * exp(-t * 1.5)); col = mix(col, uHot, k * .92); a *= 1. + 1.5 * k; hole *= smoothstep(.05, .085, g); } a *= hole; }
   if (vI.x > 0.) { float m = mod(vS, vI.x), w = fwidth(vS) + 1e-4; float on = smoothstep(0., w, m) * (1. - smoothstep(vI.y, vI.y + w, m)); core *= on; halo *= .35 + .65 * on; }
-  vec3 c = vCol.rgb * (core + halo * .5) * a; float al = core * a;
+  vec3 c = col * (core + halo * .5) * a; float al = core * a;
   if (vI.w > 0.) { float f = fract((vS - uTime * vI.w) / 46.), k = pow(f, 7.) * smoothstep(1., .94, f) * a, wide = clamp(vW * .8 + .7 - d, 0., 1.); c = mix(c, mix(vCol.rgb, vec3(1.), .72), wide * k); c += vCol.rgb * k * exp(-d * d / (vW * vW * 5. + 1.)) * .55; al = max(al, wide * k); }
   gl_FragColor = vec4(c, al);
 }`;
@@ -205,8 +225,13 @@ void main() {
   if (vG.y > 0.) { float p = fract(uTime * .52 + vG.y), R = mix(9., 27., p); halo += smoothstep(1.3, 0., abs(r - R)) * (1. - p) * .7; }
   gl_FragColor = vec4(c + vCol.rgb * halo * a, al);
 }`;
-const BALL_VS = `varying vec3 vN; varying vec3 vV; void main() { vec4 p = modelViewMatrix * vec4(position, 1.); vN = normalize(normalMatrix * normal); vV = normalize(-p.xyz); gl_Position = projectionMatrix * p; }`;
-const BALL_FS = `uniform vec3 uCol; uniform vec2 uA; uniform float uDim; varying vec3 vN; varying vec3 vV; void main() { float f = 1. - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(uCol * uDim * (uA.x + uA.y * pow(f, 3.2)), uA.x * .6); }`;
+const BALL_VS = `varying vec3 vN; varying vec3 vV; varying vec3 vP; void main() { vP = position; vec4 p = modelViewMatrix * vec4(position, 1.); vN = normalize(normalMatrix * normal); vV = normalize(-p.xyz); gl_Position = projectionMatrix * p; }`;
+const BALL_FS = `uniform vec3 uCol; uniform vec2 uA; uniform float uDim; uniform float uShell; uniform float uTime; uniform vec4 uHit[8]; uniform vec3 uHot; varying vec3 vN; varying vec3 vV; varying vec3 vP;
+void main() {
+  float f = 1. - abs(dot(normalize(vN), normalize(vV))); vec3 c = uCol * (uA.x + uA.y * pow(f, 3.2));
+  if (uShell > .5) { vec3 n = normalize(vP); for (int i = 0; i < 8; i++) { if (uHit[i].w < -1e5) continue; float g = acos(clamp(dot(n, uHit[i].xyz), -1., 1.)), t = uTime - uHit[i].w; c += uHot * (.34 * exp(-g * g / .006) + .13 * exp(-g * g / .05) + .5 * smoothstep(.1, 0., abs(g - t * 1.1)) * exp(-t * 1.5)); } }
+  gl_FragColor = vec4(c * uDim, uA.x * .6);
+}`;
 const BACK_VS = `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = vec4(position.xy, 1., 1.); }`;
 const BACK_FS = `uniform vec3 uBg; uniform vec3 uAcc; uniform vec2 uRes; varying vec2 vQ; void main() { float r = length(vQ * vec2(uRes.x / uRes.y, 1.)); float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5; gl_FragColor = vec4(uBg * mix(1.25, .7, smoothstep(.2, 1.7, r)) + uAcc * .03 * exp(-r * r * 2.2) + n / 255., 1.); }`;
 
@@ -268,18 +293,20 @@ const LEGEND = [
   ["endpoint", [["c-mute", '<circle cx="7" cy="7" r="4" stroke-dasharray="1.6 1.8"/>', "untested"], ["c-clean", '<circle cx="7" cy="7" r="4"/><circle class="fill" cx="7" cy="7" r="1"/>', "clean"], ["c-vuln", '<path class="fill" d="M7 2l5 5-5 5-5-5z"/>', "vulnerable"], ["c-block", '<path d="M3 3h8v8H3zM3 3l8 8M11 3l-8 8"/>', "blocked"]]],
   ["probe", [["c-mute", '<path d="M0 7h18"/><circle cx="21.5" cy="7" r="2.6"/>', "tested", 26], ["c-accent", '<path d="M0 7h26" stroke-dasharray="1.5 4"/><path d="M9 7h5" stroke-width="2.4"/>', "inferred", 26], ["c-block", '<path d="M0 7h21M22 1.5v11"/>', "blocked", 26]]],
   ["breach", [["c-vuln", '<path d="M4 1v12" opacity=".5"/><path d="M4 7h14" stroke-width="2"/><path class="fill" d="M20 4l3 3-3 3-3-3z"/>', "through the shell", 26]]],
-  ["known vuln", [["c-vuln", '<path d="M7 3l4 4-4 4-4-4z" stroke-dasharray="1.2 1.6" opacity=".7"/>', "not found yet"], ["c-vuln", '<path d="M1 7h14" stroke-width="2"/><path class="fill" d="M20 2.5l4 2.2v4.6l-4 2.2-4-2.2V4.7z"/>', "found, reached an asset", 26], ["c-block", '<path d="M7 2l5 5-5 5-5-5z"/>', "missed"], ["c-mute", '<path d="M2 2h10v10H2z" stroke-dasharray="1.6 2.2"/>', "not on the map"]]],
+  ["known", [["c-vuln", '<path d="M7 3l4 4-4 4-4-4z" stroke-dasharray="1.2 1.6" opacity=".7"/>', "not found"], ["c-vuln", '<path d="M1 7h14" stroke-width="2"/><path class="fill" d="M20 2.5l4 2.2v4.6l-4 2.2-4-2.2V4.7z"/>', "reached an asset", 26], ["c-block", '<path d="M7 2l5 5-5 5-5-5z"/>', "missed"], ["c-mute", '<path d="M2 2h10v10H2z" stroke-dasharray="1.6 2.2"/>', "not on the map"]]],
 ];
 
 /* ---------------------------------------------------------------- the view */
 export function mount(root, api) {
-  if (![...document.styleSheets].some((s) => s.href === CSS_URL) && !document.querySelector("link[data-tv-css]")) { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = CSS_URL; l.dataset.tvCss = "1"; document.head.append(l); }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const pref = (k, v) => { try { return v === undefined ? api.pref(k) : api.pref(k, v); } catch (e) { return undefined; } };
-  const top = el("div", "am-target"), legend = el("div", "tv-legend"), stage = el("div", "tv-stage"), layer = el("div", "tv-labels"), frame = el("div", "tv-frame"), notice = el("div", "tv-notice");
+  const top = el("div", "am-target"), legend = el("div", "tv-legend"), stage = el("div", "tv-stage"), layer = el("div", "tv-labels"), frame = el("div", "tv-frame"), notice = el("div", "tv-notice"), standby = el("div", "tv-standby"), say = el("div", "tv-say"), sayHint = el("div");
   stage.setAttribute("role", "group"); stage.setAttribute("aria-label", "Target in 3D: its attack surface is the outer shell, agents are around it"); stage.tabIndex = 0;
+  standby.hidden = true; standby.append(say, sayHint);
   for (let i = 0; i < 4; i++) frame.append(el("i")); notice.hidden = true;
-  LEGEND.forEach(([name, items]) => { const map = name === "known vuln", h = el("b", "", name); if (map) h.dataset.map = "1"; legend.append(h); items.forEach(([cls, body, text, w]) => { const s = el("span"); s.append(mark(cls, body, w), text); if (map) s.dataset.map = "1"; legend.append(s); }); });
+  const keys = LEGEND.map(([name, items]) => { const h = el("div", "tv-group"); h.append(el("b", "", name)); legend.append(h); return { h, items: items.map(([cls, body, text, w]) => { const n = el("span"); n.dataset.key = name + " " + text; n.append(mark(cls, body, w), text); h.append(n); return { n, key: name + " " + text }; }) }; });
+  const styled = stylesheet(CSS_URL, top), ground = el("div", "tv-ground");
+  const bar = liveBar(top, null, () => (sc ? [sc.endpoints.length + (sc.endpoints.length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : [])] : []));
   const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud tr", "drag to turn · wheel to zoom · click an agent, an endpoint or a breach"), info = el("div", "tv-hud br"), rows = {};
   [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
   const lod = el("div"), camText = el("div"); info.append(lod, camText);
@@ -287,15 +314,16 @@ export function mount(root, api) {
   Object.assign(slider, { type: "range", min: "60", max: "160", step: "1" }); slider.dataset.act = "size"; sizeBox.append(slider, sizeOut);
   const button = (act, text, name, cls) => { const b = el("button", cls || "", text); b.type = "button"; b.dataset.act = act; if (name) b.setAttribute("aria-label", name); ctl.append(b); return b; };
   ctl.append(sizeBox); button("in", "+", "Zoom in", "sq"); button("out", "−", "Zoom out", "sq"); button("reset", "reset view"); const cutBtn = button("cut", "cutaway"), legBtn = button("legend", "legend");
-  stage.append(layer, frame, hud, hint, info, ctl, notice); top.append(legend, stage); root.append(top);
+  stage.append(ground, layer, frame, hud, hint, info, ctl, standby, notice); top.append(legend, bar.ticker, stage); root.append(top);
 
   /* state */
   const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, 0, 0] }), cam = home(), goal = home();
+  let bare = false;        // nothing to show yet: the shell alone, in the middle
+  const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, bare ? 0 : LOOK_UP, 0] }), cam = home(), goal = home();
   let auto = true, size = 100, cut = false, showLegend = true, prefRun, reduced = mq.matches;
   function loadPrefs() {        // the shell keeps them per run
     const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; born.clear(); now.clear();
-    Object.assign(cam, home(), { az: num(c.az, 0), pitch: clamp(num(c.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(c.zoom, 1), 0.6, 3.2) }); Object.assign(goal, cam, { t: [0, 0, 0] });
+    Object.assign(cam, home(), { az: num(c.az, 0), pitch: clamp(num(c.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(c.zoom, 1), 0.6, 3.2) }); Object.assign(goal, cam, { t: home().t });
     auto = c.auto !== false; size = clamp(num(pref("size"), 100), 60, 160); cut = pref("cut") === true; showLegend = pref("legend") !== false;
   }
   let T = null, gl = null, scene = null, camera = null, wires = null, lines = null, glyphs = null, pre = null, limb = null, balls = [], backdrop = null, atlas = null, U = null, shade = null;
@@ -313,7 +341,7 @@ export function mount(root, api) {
   }
 
   /* camera */
-  const fit = () => { const f = ((sc ? sc.OUT : 200) + 122) / 322, asp = W / Math.max(H, 1); return (f < 1 ? Math.pow(f, 0.6) : f) * Math.max(1, 1.2 / asp); };
+  const fit = () => { const f = ((sc ? sc.OUT : 200) + 122) / 322 * 0.86, asp = W / Math.max(H, 1); return (f < 1 ? Math.pow(f, 0.6) : f) * Math.max(1, 1.2 / asp); };
   const place = (c) => { const dist = BASE * fit() / c.zoom, cp = Math.cos(c.pitch), dir = [Math.sin(c.az) * cp, Math.sin(c.pitch), Math.cos(c.az) * cp]; let p = add(c.t, mul(dir, dist)); const min = (sc ? sc.RS : 200) * 1.3; if (len(p) < min) { const b = dot(c.t, dir), q = Math.sqrt(Math.max(0, b * b - dot(c.t, c.t) + min * min)) - b; p = add(c.t, mul(dir, Math.max(dist, q))); } return { pos: p, dir }; };
   function setCamera() {
     const p = place(cam); camera.position.set(...p.pos); camera.up.set(0, 1, 0); camera.lookAt(...cam.t); camera.updateMatrixWorld(true);
@@ -342,7 +370,7 @@ export function mount(root, api) {
     const f = list(model.findings).find((x) => x.id === s.id), e = f && (sc.epOf.get("finding:" + f.id) || endpointAt(sc.endpoints, str(f.location))); return e ? { kind: "endpoint", id: e.id } : null;
   }
   function aim() {
-    if (!sel) { goal.t = [0, 0, 0]; return; }
+    if (!sel) { goal.t = home().t; return; }
     const a = sel.kind === "agent" ? sc.agentOf.get(sel.id) : null, e = a ? null : sc.epOf.get(sel.id), at = a ? a.pos : e.pos, shafts = e ? sc.shafts.filter((s) => s.endpoint === e) : [], deep = shafts.sort((x, y) => y.total - x.total)[0];
     const flat = Math.hypot(at[0], at[2]);
     if (flat > 1) { let d = (Math.atan2(at[0], at[2]) - 1.22 - cam.az) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; goal.az = cam.az + d; goal.pitch = clamp(Math.atan2(at[1], flat) * 0.55 + 0.16, -1.1, 1.1); }
@@ -353,7 +381,7 @@ export function mount(root, api) {
   }
   function focus(s, tell) {
     const was = sel ? sel.kind + sel.id : ""; sel = s; hover = null; auto = false;
-    if (s) aim(); else { goal.t = [0, 0, 0]; if (was) goal.zoom = 1; }
+    if (s) aim(); else { goal.t = home().t; if (was) goal.zoom = 1; }
     if (tell) { const e = s && s.kind === "endpoint" ? sc.epOf.get(s.id) : null, out = e && e.id === "finding:" + e.finding ? { kind: "finding", id: e.finding } : s ? { kind: s.kind, id: e ? epKey(e) : s.id } : { kind: null, id: null }; seen = JSON.stringify([out.kind, out.id]); api.select(out); }
     touch(); save();
   }
@@ -371,7 +399,7 @@ export function mount(root, api) {
   function buildWires() {
     wires.clear(); const c = colours.accent, hot = colours.vulnerable;
     sc.layers.forEach((l, i) => {
-      const shell = i === 0, col = l.reached && i === sc.layers.length - 1 ? hot : c, inner = sc.layers.length - 1, o = { mode: shell ? 1 : 2, w: 1, dash: !shell && i < inner ? [7, 3.6] : null }, k = shell ? 0.27 : i === inner ? 0.42 : 0.24;
+      const shell = i === 0, col = l.reached && i === sc.layers.length - 1 ? hot : c, inner = sc.layers.length - 1, o = { mode: shell ? 1 : 2, w: 1, dash: !shell && i < inner ? [7, 3.6] : null }, k = shell ? 0.4 : i === inner ? 0.5 : 0.26;
       (shell ? [-60, -30, 0, 30, 60] : [-45, 0, 45]).forEach((d) => circle(wires, [0, l.r * Math.sin(d * DEG), 0], [0, 1, 0], l.r * Math.cos(d * DEG), col, Object.assign({}, o, { op: d ? k : k * 1.6 }), shell ? 96 : 60));
       for (let d = 0; d < 180; d += shell ? 30 : 60) circle(wires, [0, 0, 0], [Math.cos(d * DEG), 0, Math.sin(d * DEG)], l.r, col, Object.assign({}, o, { op: k }), shell ? 96 : 60);
       if (shell) { for (let lat = -75; lat <= 75; lat += 15) for (let lon = 0; lon < 360; lon += 10) if (lat % 30 || lon % 30) { const p = mul(dirOf(lon, lat), l.r), q = basis(unit(p)); [0, 1].forEach((j) => put(wires, sub(p, mul(q[j], 1.6)), add(p, mul(q[j], 1.6)), c, { mode: 1, w: 0.9, op: 0.34 })); } }
@@ -386,10 +414,10 @@ export function mount(root, api) {
     const fa = (a) => (!F.any || F.A.has(a) ? 1 : chain.has(a) ? 0.55 : off), fe = (e) => (!F.any || F.E.has(e) ? 1 : off), posOf = (a) => now.get(a.id) || a.pos;
     sc.regions.forEach((g) => circle(lines, mul(g.dir, sc.RS * Math.cos(g.rho)), g.dir, sc.RS * Math.sin(g.rho), C.text, { mode: 1, w: 1, dash: [6, 1.4], op: F.any ? (g.eps.some((e) => F.E.has(e)) ? 0.6 : 0.1) : 0.36 }, 72));
     // command lines
-    sc.agents.forEach((a) => { if (!a.up) return; const p = posOf(a.up), q = posOf(a), L = len(sub(q, p)), both = lead && lead.kind === "agent" && chain.has(a); path(lines, L > 40 ? probePath(p, { pos: q, dir: unit(q) }, sc.RS) : [p, q], a.up === sc.root ? C.accent : C.hue[a.hue], { w: 0.9, dash: [13, 8], op: F.any ? (both ? 0.55 : 0.07) : a.status === "running" ? 0.3 : 0.17 }, 14, L - 13); });
+    sc.agents.forEach((a) => { if (!a.up) return; const p = posOf(a.up), q = posOf(a), L = len(sub(q, p)), both = lead && lead.kind === "agent" && chain.has(a); path(lines, L > 40 ? tautPath(p, q, sc.RS, 1.16) : [p, q], a.up === sc.root ? C.accent : C.hue[a.hue], { w: 0.9, dash: [13, 8], op: F.any ? (both ? 0.55 : 0.07) : a.status === "running" ? 0.3 : 0.17 }, 14); });
     // probes
     sc.links.forEach((l) => {
-      const a = sc.agentOf.get(l.agent), e = l.endpoint, kind = probeKind(l), pts = probePath(posOf(a), e, sc.RS), L = plen(pts), mine = F.any && ((lead.kind === "agent" && lead.id === a.id) || (lead.kind !== "agent" && F.E.has(e))), rest = kind === "flight" ? 1 : kind === "breach" ? 0.95 : 0.6, op = F.any ? (mine ? 1 : off * 0.45) : rest * (a.status === "running" ? 1 : 0.62), col = C.hue[a.hue], end = L - (kind === "breach" ? 11 : 9.5), r0 = (a.level > 1 ? 8 : 11), o = { w: mine || kind === "breach" ? 1.6 : 1.1, op, glow: mine && kind !== "flight" ? 0.5 : kind === "breach" && !F.any ? 0.35 : 0 };
+      const a = sc.agentOf.get(l.agent), e = l.endpoint, kind = probeKind(l), pts = probePath(posOf(a), e, sc.RS), L = plen(pts), mine = F.any && ((lead.kind === "agent" && lead.id === a.id) || (lead.kind !== "agent" && F.E.has(e))), rest = kind === "flight" ? 1 : kind === "breach" ? 0.95 : 0.6, op = F.any ? (mine ? 1 : off * 0.45) : rest * (a.status === "running" ? 1 : 0.62), col = C.hue[a.hue], end = L - (kind === "breach" ? 11 : 9.5), r0 = (a.level > 1 ? 8 : 11), o = { w: mine || kind === "breach" ? 1.7 : 1.3, op, glow: mine && kind !== "flight" ? 0.5 : kind === "breach" && !F.any ? 0.35 : 0 };
       l.kind = kind; l.end = at(pts, end);
       if (kind === "flight") path(lines, pts, col, { w: 1.7, op, dash: [5.2, 1.5], flow: on && !reduced ? 52 : 0, mode: 3 }, r0, end + 3);
       else path(lines, pts, col, o, r0, end - (kind === "tested" ? 3 : 0));
@@ -397,15 +425,18 @@ export function mount(root, api) {
       if (kind === "blocked") { const d = unit(sub(at(pts, L), at(pts, L - 6))), q = basis(d), k = { w: 2.4, op: Math.max(op, F.any && !mine ? 0.16 : 0.85) }; [0, 1].forEach((j) => put(lines, sub(l.end, mul(q[j], 6)), add(l.end, mul(q[j], 6)), C.blocked, k)); circle(lines, l.end, d, 6, C.blocked, { w: 1, op: k.op * 0.6 }, 20); }
     });
     // breaches: a cracked, gapped mouth in the shell, a bore that narrows as it goes in, a ring at each layer it crosses
+    const hits = [...new Map(sc.shafts.map((s) => [s.endpoint, s])).values()].sort((a, b) => (born.get(b.id) || 0) - (born.get(a.id) || 0));
+    U.uHit.value.forEach((h, i) => { const s = hits[i]; if (s && (!F.any || F.E.has(s.endpoint))) h.set(...s.endpoint.dir, born.has(s.id) ? born.get(s.id) : -1e3); else h.set(0, 1, 0, -1e6); });
     sc.shafts.forEach((s) => {
       const e = s.endpoint, t0 = born.get(s.id) || 0, grow = t0 ? clamp((time - t0) / 1.5, 0, 1) : 1, ease = 1 - Math.pow(1 - grow, 3), upTo = s.total * ease, op = F.any ? (F.E.has(e) ? 1 : 0.24) : 1, hot = C.vulnerable, rnd = seeded(s.id), hotLive = on && e.links.some((l) => { const a = sc.agentOf.get(l.agent); return a && a.status === "running"; });
       s.grow = grow; s.live = hotLive;
-      path(lines, s.path, hot, { w: 2.5, op, glow: 1, mode: 3, flow: hotLive && !reduced ? 64 : 0 }, 2, upTo);
-      const gap = Math.max(9, Math.min(15, s.total / 7)); for (let d = gap * 0.7; d < upTo - 3; d += gap) { const p = at(s.path, d), dir = unit(sub(at(s.path, d + 1), at(s.path, d - 1))); circle(lines, p, dir, 3 + 7.5 * Math.pow(1 - d / s.total, 1.4), hot, { w: 0.9, op: op * (0.2 + 0.34 * (1 - d / s.total)), mode: 3 }, 22); }
+      path(lines, s.path, hot, { w: 13, op: op * 0.075, mode: 3 }, 2, upTo); path(lines, s.path, hot, { w: 6, op: op * 0.13, mode: 3 }, 2, upTo);
+      path(lines, s.path, hot, { w: 2.7, op, glow: 1, mode: 3, flow: hotLive && !reduced ? 64 : 0 }, 2, upTo);
+      const gap = Math.max(11, Math.min(17, s.total / 6)); for (let d = gap * 0.9; d < upTo - 5; d += gap) { const p = at(s.path, d), dir = unit(sub(at(s.path, d + 1), at(s.path, d - 1))); circle(lines, p, dir, 3 + 7.5 * Math.pow(1 - d / s.total, 1.4), hot, { w: 0.9, op: op * (0.16 + 0.26 * (1 - d / s.total)), mode: 3 }, 22); }
       circle(lines, e.pos, e.dir, 15, hot, { w: 2.4, op, glow: 0.22, mode: 3 }, 64, 1.05, rnd() * TAU);
       circle(lines, mul(e.dir, sc.RS * 0.985), e.dir, 10.5, hot, { w: 1, op: op * 0.6, mode: 3 }, 28);
       for (let i = 0; i < 9; i++) { let rho = 15.5 / sc.RS, phi = i * TAU / 9 + rnd() * 0.5, p = mul(tilt(e.dir, rho, phi), sc.RS); const reach = (12 + rnd() * 24) * ease, n = 3 + Math.floor(rnd() * 2); for (let j = 0; j < n; j++) { rho += reach / n / sc.RS; phi += (rnd() - 0.5) * 0.5; const q = mul(tilt(e.dir, rho, phi), sc.RS); put(lines, p, q, hot, { w: 1.5 - 0.3 * j, op: op * (0.85 - 0.19 * j), glow: j ? 0 : 0.3, mode: 3 }); p = q; } }
-      s.rings.forEach((g) => { if (g.at <= upTo) circle(lines, g.pos, unit(sub(e.pos, g.pos)), 10, hot, { w: 1.9, op, glow: 0.2, mode: 3 }, 48, 0.9, rnd() * TAU); });
+      s.rings.forEach((g) => { if (g.at <= upTo) circle(lines, g.pos, unit(sub(e.pos, g.pos)), 10, hot, { w: 2.2, op, glow: 0.3, mode: 3 }, 48, 0.9, rnd() * TAU); });
       if (!s.asset) glyph(at(s.path, upTo), "impact", 1.1, hot, { op, glow: 1.1, keep: 0.6 });
     });
     // endpoints, known vulnerabilities, assets
@@ -449,17 +480,17 @@ export function mount(root, api) {
     sc.agents.forEach((a) => {
       const me = sel && sel.kind === "agent" && sel.id === a.id; if (sel && !me && !F.A.has(a) && !(sel.kind === "agent" && (a.up && a.up.id === sel.id || sc.agentOf.get(sel.id).up === a))) return;
       const p = project(now.get(a.id) || a.pos), run = a.status === "running", fig = (model.figures || {})[a.id] || {}, r = 9.5 * [1.4, 1.05, 0.8][Math.min(a.level || 0, 2)] * p.k;
-      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 0.94 : 0.72) * clamp(p.b + 0.35, 0.55, 1) * (F.any ? 0.45 : 1), above: me });
+      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 1 : 0.86) * clamp(p.b + 0.4, 0.62, 1) * (F.any ? 0.45 : 1), above: me });
     });
     const drawn = new Set();
     sc.shafts.forEach((s) => {
       const e = s.endpoint, mine = F.E.has(e); if (drawn.has(e) || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e);
-      const to = all.map((x) => (x.asset ? "reached " + x.asset.label : x.depth ? "into " + x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.label, sub: !detail && !mine ? "" : ["breached"].concat([...new Set(to)].slice(0, 2), s.onMap ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine || !F.any ? 1 : 0.5 });
+      const deep = all.slice().sort((x, y) => y.depth - x.depth)[0], to = all.map((x) => (x.asset ? x.asset.label : x === deep && x.depth && sc.map ? x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.name, sub: !detail && !mine && sc.shafts.length > 8 ? "" : ["breached"].concat(deep.known ? ["depth " + (deep.depth + 1)] : [], [...new Set(to)].slice(0, 2), s.onMap || (!detail && !mine) ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine || !F.any ? 1 : 0.5 });
     });
-    sc.endpoints.forEach((e) => { if (drawn.has(e)) return; const mine = F.E.has(e), p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.label, sub: mine || miss || !e.onMap ? [e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
+    sc.endpoints.forEach((e) => { if (drawn.has(e)) return; const mine = F.E.has(e), p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.name, sub: mine || miss || !e.onMap ? [e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
     if (detail) {
       sc.assets.forEach((a) => { const mine = sc.shafts.some((s) => s.asset === a && F.E.has(s.endpoint)); const p = project(a.pos); say({ key: "asset:" + a.id, p, gap: (a.reached ? 12 : 7) * p.k + 4, text: a.label, sub: mine && a.kind && a.kind !== a.label ? a.kind : "", cls: "asset" + (a.reached ? " hit" : ""), font: "asset", pr: mine ? 88 : a.reached ? 46 : 40, op: F.any && !mine ? 0.45 : a.reached ? 1 : 0.85 }); });
-      if (sel) sc.shafts.forEach((s) => { if (F.E.has(s.endpoint) && sel.kind === "endpoint") s.rings.forEach((g, i) => say({ key: "ring:" + s.id + i, pos: g.pos, gap: 14, text: "into " + g.layer.label, cls: "asset hit", font: "asset", pr: 74 })); });
+      if (sel) sc.shafts.forEach((s) => { if (F.E.has(s.endpoint) && sel.kind === "endpoint") s.rings.forEach((g, i) => say({ key: "ring:" + s.id + i, pos: g.pos, gap: 14, text: "depth " + (g.layer.index + 1) + (sc.map ? " · " + g.layer.label : ""), cls: "asset hit", font: "asset", pr: 74 })); });
       sc.layers.forEach((l, i) => { const d = U.uDc.value, r = l.r * Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (d * d))) * off.s; say({ key: "layer:" + l.id, p: { x: off.x, y: off.y + r, k: 1, ok: true }, only: "below", gap: i ? 3 : 18, text: i ? l.label : "shell · " + l.label, cls: "cap", font: "cap", pr: 44 - i, op: F.any ? 0.55 : 0.95 }); });
       sc.regions.forEach((g) => { const p = project(mul(tilt(g.dir, g.rho, Math.PI / 2), sc.RS)); if (!p.front && !cut) return; say({ key: "region:" + g.id, p, gap: 2, text: g.label + " · " + g.eps.length, cls: "region", font: "region", pr: 20 + p.b, op: 0.85 * p.b }); });
     }
@@ -497,19 +528,23 @@ export function mount(root, api) {
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
-    legend.hidden = !showLegend; legBtn.setAttribute("aria-pressed", String(showLegend)); legend.querySelectorAll("[data-map]").forEach((n) => { n.hidden = !map; });
+    legend.hidden = !showLegend; legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(E.map((e) => "endpoint " + e.state), sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))), sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
+    keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
+    const none = !sc.agents.length && !E.length;        // nothing to turn, size or cut open yet
+    standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl].forEach((n) => { n.hidden = none; });
+    if (none) { say.textContent = model.run ? "waiting for the first agent" : "no run on the wire"; sayHint.textContent = model.run ? "agents take their places as they start" : "the next run opens here by itself"; }
     cutBtn.hidden = !map; cutBtn.setAttribute("aria-pressed", String(cut)); slider.value = String(size); sizeOut.textContent = (size / 100).toFixed(2) + "x"; slider.setAttribute("aria-valuetext", sizeOut.textContent);
   }
   function drawCam() {
     const d = ((Math.round(cam.az / DEG) % 360) + 360) % 360, p = Math.round(cam.pitch / DEG), t = "YAW " + String(d).padStart(3, "0") + "° · PITCH " + (p < 0 ? "-" : "+") + String(Math.abs(p)).padStart(2, "0") + "° · ZOOM " + cam.zoom.toFixed(2) + "x"; if (camText.textContent !== t) camText.textContent = t;
-    const s = sel ? "NEAR · " + (sel.kind === "agent" ? "calls and probes of " + sc.agentOf.get(sel.id).name : sc.epOf.get(sel.id).label) : cam.zoom >= MID_ZOOM ? "MID · endpoints and regions" : cut && sc.map ? "FAR · cutaway, near half of the shell hidden" : "FAR · agents and breaches"; if (lod.textContent !== s) lod.textContent = s;
+    const s = sel ? "NEAR · " + (sel.kind === "agent" ? "calls and probes of " + sc.agentOf.get(sel.id).name : sc.epOf.get(sel.id).name) : cam.zoom >= MID_ZOOM ? "MID · endpoints and regions" : cut && sc.map ? "FAR · cutaway, near half of the shell hidden" : "FAR · agents and breaches"; if (lod.textContent !== s) lod.textContent = s;
   }
   function measureHud() { const b = stage.getBoundingClientRect(); obstacles = [hud, hint, info, ctl].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => [r.left - b.left - 6, r.top - b.top - 4, r.right - b.left + 6, r.bottom - b.top + 4]); }
 
   /* the frame loop runs only while something moves */
   function touch() { dirty = true; wake(); }
   function wake() { if (!raf && gl && !dead && !lost && model) { last = 0; raf = requestAnimationFrame(tick); } }
-  const moving = () => sc.agents.some((a) => { const p = now.get(a.id); return p && len(sub(p, a.pos)) > 0.05; }), growing = () => sc.shafts.some((s) => born.has(s.id) && time - born.get(s.id) < 1.6);
+  const moving = () => sc.agents.some((a) => { const p = now.get(a.id); return p && len(sub(p, a.pos)) > 0.05; }), growing = () => sc.shafts.some((s) => born.has(s.id) && time - born.get(s.id) < 3);
   const ambient = () => !reduced && live() && (sc.links.some((l) => !l.recorded) || sc.agents.some((a) => a.status === "running" && num(((model.figures || {})[a.id] || {}).in_flight, 0) > 0) || sc.shafts.some((s) => s.live));
   const spinning = () => auto && !reduced && !sel && !hover && !drag;
   function tick(ts) {
@@ -531,14 +566,14 @@ export function mount(root, api) {
   }
   function buildBalls() {
     balls.forEach((b) => { scene.remove(b); b.geometry.dispose(); b.material.dispose(); });
-    balls = sc.layers.map((l, i) => { const core = i && i === sc.layers.length - 1, hot = core && l.reached, m = new T.Mesh(new T.SphereGeometry(l.r, 64, 40), new T.ShaderMaterial({ vertexShader: BALL_VS, fragmentShader: BALL_FS, uniforms: { uDim: { value: 1 }, uCol: { value: new T.Vector3(...(hot ? colours.vulnerable : colours.accent)) }, uA: { value: new T.Vector2(i === 0 ? 0.004 : core ? 0.028 : 0.012, i === 0 ? 0.2 : core ? 0.3 : 0.13) } }, transparent: true, depthWrite: false, ...blend() })); m.renderOrder = 2; scene.add(m); return m; });
+    balls = sc.layers.map((l, i) => { const core = i && i === sc.layers.length - 1, hot = core && l.reached, m = new T.Mesh(new T.SphereGeometry(l.r, 64, 40), new T.ShaderMaterial({ vertexShader: BALL_VS, fragmentShader: BALL_FS, uniforms: { uTime: U.uTime, uHit: U.uHit, uHot: U.uHot, uShell: { value: i ? 0 : 1 }, uDim: { value: 1 }, uCol: { value: new T.Vector3(...(hot ? colours.vulnerable : colours.accent)) }, uA: { value: new T.Vector2(i === 0 ? 0.004 : core ? 0.028 : 0.012, i === 0 ? 0.3 : core ? 0.36 : 0.13) } }, transparent: true, depthWrite: false, ...blend() })); m.renderOrder = 2; scene.add(m); return m; });
   }
   const blend = () => ({ blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor, blendSrcAlpha: T.OneFactor, blendDstAlpha: T.OneMinusSrcAlphaFactor });
 
   function start() {
     readColours(); gl = new T.WebGLRenderer({ antialias: true, powerPreference: "low-power" }); gl.sortObjects = true; stage.prepend(gl.domElement); V = new T.Vector3();
     scene = new T.Scene(); camera = new T.PerspectiveCamera(FOV, 1, 4, 6000);
-    U = { uRes: { value: new T.Vector2(1, 1) }, uPx: { value: 1 }, uPx0: { value: 1 }, uDpr: { value: 1 }, uTime: { value: 0 }, uDc: { value: 1000 }, uR0: { value: 270 }, uCam: { value: new T.Vector3() }, uCut: { value: 0 }, uBg: { value: new T.Vector3(...colours.bg) }, uAcc: { value: new T.Vector3(...colours.accent) } };
+    U = { uRes: { value: new T.Vector2(1, 1) }, uPx: { value: 1 }, uPx0: { value: 1 }, uDpr: { value: 1 }, uTime: { value: 0 }, uDc: { value: 1000 }, uR0: { value: 270 }, uCam: { value: new T.Vector3() }, uCut: { value: 0 }, uBg: { value: new T.Vector3(...colours.bg) }, uAcc: { value: new T.Vector3(...colours.accent) }, uHot: { value: new T.Vector3(...colours.vulnerable) }, uHit: { value: Array.from({ length: HITS }, () => new T.Vector4(0, 1, 0, -1e6)) } };
     const dim = { value: 1 }, lineMat = (uDim) => new T.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, uniforms: Object.assign({}, U, { uDim }), transparent: true, depthWrite: false, side: T.DoubleSide, ...blend() }), LS = { ia: 3, ib: 3, i0: 3, i1: 3, icol: 4, ip: 4, iq: 4 }, LC = [0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0];
     shade = dim; wires = new Batch(T, LS, lineMat(dim), LC); limb = new Batch(T, LS, lineMat(dim), LC); lines = new Batch(T, LS, lineMat({ value: 1 }), LC); wires.mesh.renderOrder = 3; limb.mesh.renderOrder = 3; lines.mesh.renderOrder = 4;
     atlas = new T.CanvasTexture(drawAtlas()); atlas.colorSpace = T.NoColorSpace; atlas.flipY = false; atlas.anisotropy = 4; atlas.minFilter = T.LinearMipmapLinearFilter;
@@ -546,10 +581,15 @@ export function mount(root, api) {
     glyphs = new Batch(T, { ic: 3, icol: 4, ig: 4, ih: 2 }, gm(0, { transparent: true, depthWrite: false, ...blend() }), [-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]); glyphs.mesh.renderOrder = 5;
     pre = new T.Mesh(glyphs.geometry, gm(1, { colorWrite: false })); pre.frustumCulled = false; pre.renderOrder = -1; glyphs.twins = [pre];       // depth only: a glyph's body hides the lines behind it
     const tri = new T.BufferGeometry(); tri.setAttribute("position", new T.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)); backdrop = new T.Mesh(tri, new T.ShaderMaterial({ vertexShader: BACK_VS, fragmentShader: BACK_FS, uniforms: U, depthTest: false, depthWrite: false })); backdrop.frustumCulled = false; backdrop.renderOrder = -2;
-    const ringPts = []; for (let i = 0; i <= 128; i++) ringPts.push([Math.cos(i * TAU / 128), Math.sin(i * TAU / 128), 0]); path(limb, ringPts, colours.accent, { w: 1.2, op: 0.62 }); for (let i = 0; i < 72; i++) { const a = i * TAU / 72, r = i % 6 ? 1.055 : 1.08; put(limb, [Math.cos(a) * 1.035, Math.sin(a) * 1.035, 0], [Math.cos(a) * r, Math.sin(a) * r, 0], colours.accent, { w: 1, op: 0.42 }); } limb.upload();
+    buildLimb();
     scene.add(backdrop, pre, wires.mesh, limb.mesh, lines.mesh, glyphs.mesh);
     gl.domElement.addEventListener("webglcontextlost", onLost); gl.domElement.addEventListener("webglcontextrestored", onBack); resize();
   }
+  function buildLimb() {
+    limb.clear(); const ringPts = []; for (let i = 0; i <= 128; i++) ringPts.push([Math.cos(i * TAU / 128), Math.sin(i * TAU / 128), 0]); path(limb, ringPts, colours.accent, { w: 1.5, op: 0.9, glow: 0.18 }); for (let i = 0; i < 72; i++) { const a = i * TAU / 72, r = i % 6 ? 1.055 : 1.08; put(limb, [Math.cos(a) * 1.035, Math.sin(a) * 1.035, 0], [Math.cos(a) * r, Math.sin(a) * r, 0], colours.accent, { w: 1, op: 0.42 }); } limb.upload();
+  }
+  // the plugin's tokens again: every colour the scene holds comes from them
+  function dress() { readColours(); U.uBg.value.set(...colours.bg); U.uAcc.value.set(...colours.accent); U.uHot.value.set(...colours.vulnerable); buildLimb(); wireDirty = true; }
   const onLost = (e) => { e.preventDefault(); lost = true; cancelAnimationFrame(raf); raf = 0; layer.hidden = true; notice.textContent = "The graphics context was lost. Waiting for the browser to give it back."; notice.hidden = false; };
   const onBack = () => { lost = false; layer.hidden = false; notice.hidden = true; dirty = wireDirty = true; wake(); };
   function giveUp() { failed = true; notice.textContent = "3D is not available in this browser (no WebGL). The Graph view shows the same agents."; notice.hidden = false; pref("fallback", "graph"); }
@@ -557,7 +597,7 @@ export function mount(root, api) {
 
   function apply() {
     if (!gl || !model) return;
-    const name = str((model.plugin || {}).name); if (theme !== null && theme !== name) { readColours(); U.uBg.value.set(...colours.bg); U.uAcc.value.set(...colours.accent); wireDirty = true; } theme = name;
+    const worn = str((model.plugin || {}).name) + " " + (model.look || 0); if (theme !== null && theme !== worn) dress(); theme = worn;
     const old = sc; sc = layoutScene(model, size / 100);
     const shape = (s) => JSON.stringify([s.RS, s.layers.map((l) => [l.id, l.r, l.reached])]); if (!old || shape(old) !== shape(sc)) wireDirty = true;
     const snap = reduced || first || (old && old.RS !== sc.RS), ids = new Set(); sc.agents.forEach((a) => { ids.add(a.id); if (snap) now.set(a.id, a.pos); else if (!now.has(a.id)) now.set(a.id, a.up ? now.get(a.up.id) || a.up.pos : a.pos); }); now.forEach((v, k) => { if (!ids.has(k)) now.delete(k); });
@@ -565,7 +605,7 @@ export function mount(root, api) {
     if (sel && !(sel.kind === "agent" ? sc.agentOf.has(sel.id) : sc.epOf.has(sel.id))) { sel = null; aim(); goal.zoom = 1; } if (hover && !(hover.kind === "agent" ? sc.agentOf.has(hover.id) : sc.epOf.has(hover.id))) hover = null;
     const s = model.selection, key = JSON.stringify([s && s.kind || null, s && s.kind ? s.id : null]);
     if (key !== seen) { seen = key; const r = resolve(s); if (JSON.stringify(r) !== JSON.stringify(sel)) focus(r, false); }
-    drawHud(); measureHud(); touch();
+    drawHud(); bar.update(model); measureHud(); touch();
   }
 
   /* pointer and keys */
@@ -600,24 +640,24 @@ export function mount(root, api) {
   const three = (n = 0) => import(THREE_URL + (n ? "?try=" + n : "")).catch((e) => (n < 2 && !dead ? three(n + 1) : Promise.reject(e)));     // a reply can be lost
   const ready = three().then((m) => { if (dead) return; T = m; try { start(); } catch (e) { giveUp(); return; } apply(); }, () => { if (!dead) giveUp(); });
   // the view's stylesheet may arrive after the first frame: read the colours and sizes again then
-  const sheet = document.querySelector("link[data-tv-css]"); if (sheet && !sheet.sheet) listen(sheet, "load", () => { if (gl && !dead) { readColours(); U.uBg.value.set(...colours.bg); U.uAcc.value.set(...colours.accent); wireDirty = true; resize(); } });
+  styled.then(() => { if (gl && !dead) { dress(); resize(); } });
 
   let sig = "";
   return {
     ready,
     update(m) {
-      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; apply();
+      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; apply();
     },
     debug() {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
       render(); const xy = (p) => { const q = project(p); return { x: q.x, y: q.y, visible: q.ok && q.x >= 0 && q.y >= 0 && q.x <= W && q.y <= H, front: q.front }; }, F = lit();
-      base.agents = sc.agents.map((a) => { const p = now.get(a.id) || a.pos; return { id: a.id, status: a.status, level: a.level, lit: !F.any || F.A.has(a), radius: len(p), gap: len(p) - sc.RS, ...xy(p) }; });
+      base.agents = sc.agents.map((a) => { const p = now.get(a.id) || a.pos; return { id: a.id, status: a.status, level: a.level, pos: a.pos, lit: !F.any || F.A.has(a), radius: len(p), gap: len(p) - sc.RS, ...xy(p) }; });
       base.endpoints = sc.endpoints.map((e) => ({ id: e.id, point: e.point, label: e.label, region: e.region, state: e.state, onMap: e.onMap, lit: !F.any || F.E.has(e), radius: len(e.pos), ...xy(e.pos) }));
       base.probes = sc.links.map((l) => ({ agent: l.agent, point: l.point, endpoint: l.endpoint.id, kind: l.kind, end: xy(l.end) }));
-      base.shafts = sc.shafts.map((s) => { const end = s.path[s.path.length - 1]; return { id: s.id, endpoint: s.endpoint.id, onMap: s.onMap, depth: s.depth, layer: s.layer.id, asset: s.asset ? s.asset.id : null, crosses: s.rings.map((g) => g.layer.id), endRadius: len(end), live: s.live, mid: xy(at(s.path, s.total * 0.5)), end: xy(end), ...xy(s.path[0]) }; });
+      base.shafts = sc.shafts.map((s) => { const end = s.path[s.path.length - 1]; return { id: s.id, endpoint: s.endpoint.id, onMap: s.onMap, depth: s.depth, known: s.known, layer: s.layer.id, asset: s.asset ? s.asset.id : null, crosses: s.rings.map((g) => g.layer.id), endRadius: len(end), live: s.live, mid: xy(at(s.path, s.total * 0.5)), end: xy(end), ...xy(s.path[0]) }; });
       base.markers = sc.markers.map((m) => ({ id: m.id, endpoint: m.endpoint.id, state: m.state, ...xy(m.pos) })).concat(sc.shafts.filter((s) => s.onMap && sc.map).map((s) => ({ id: s.id, endpoint: s.endpoint.id, state: "found", ...xy(s.endpoint.pos) })));
       base.layers = sc.layers.map((l) => ({ id: l.id, radius: l.r, reached: l.reached })); base.assets = sc.assets.map((a) => ({ id: a.id, layer: a.layer, radius: len(a.pos), reached: a.reached, ...xy(a.pos) }));
-      base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box })); return base;
+      base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box })); base.colours = colours; return base;
     },
     destroy() {
       if (dead) return; if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
