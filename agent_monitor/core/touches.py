@@ -1,0 +1,258 @@
+"""Touches: which paths of a run's target the agents' own tool calls name (docs/contracts/agent-monitor-plugin.md, "Touches").
+
+The text of a tool call is hostile data.  It is only searched, with the fixed patterns below: never run, fetched or logged.  A touch
+keeps a path and nothing else of it: no user name, password, query, body or value.  Which framework wrote the call is not known here."""
+import itertools
+import json
+import re
+import urllib.parse
+
+from .stream import CUT
+
+MAX_TEXT = 1 << 16          # characters read of one tool call
+MAX_DEPTH = 20
+MAX_FOUND = 5000            # paths worked out of one text, repeats included
+MAX_LOOPS, MAX_LIST = 50, 8000
+MAX_PATHS = 2000            # distinct paths kept of one run
+MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 2000
+MAX_VARS = 5                # variables looked at in one path
+
+PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
+HOST = re.compile(r"[\w.-]{1,253}|\[[0-9a-f:.]{2,45}\]")
+WORD = re.compile(r"""[^\s"'`<>(),;|\\&\x00-\x1f\x7f]+""")
+PLAIN = re.compile(r"(?!:)[\w.~+:!-]{1,64}")
+NAME = r"([A-Za-z_]\w{0,31})"
+VAR = re.compile(r"\$?\{(\w{1,32})\}|\$(\w{1,32})")
+ASSIGNED = re.compile(r"(?<![\w-])" + NAME + r"\s{0,3}=\s{0,3}[rbfu]{0,2}[\"'`]?\Z")
+USED = re.compile(r"\$?\{(\w{1,32})\}|\$(\w{1,32})|(?<![\w$.{])" + NAME + r"\s{0,3}\+\s{0,3}(?:[rbfu]{0,2}[\"'`]|" + NAME + ")")
+LOOP = re.compile(r"\bfor\s{1,4}" + NAME + r"\s{1,4}in\s{1,4}")
+LISTED = re.compile(r"\b" + NAME + r"\s{0,3}=\s{0,3}([\[(\"'])")
+LIST_NAME = re.compile(r"[\"']?\$?\{?" + NAME)
+CLOSES = {"[": "]", "(": ")", '"': '"', "'": "'"}
+
+
+# ---------------------------------------------------------------- the target
+
+def _authority(text):
+    """(host, port or None) of the part of a URL before its path, without a user name and password; None when it is not one."""
+    text = text.rsplit("@", 1)[-1].lower()
+    host, colon, port = text.rpartition(":")
+    if not colon or text.endswith("]"):
+        host, port = text, None
+    elif not re.fullmatch(r"[0-9]{1,5}", port):
+        return None
+    host = host.rstrip(".")
+    return (host, port and int(port)) if HOST.fullmatch(host) else None
+
+
+def site(targets, aliases=()):
+    """The addresses of a run's target as {(host, port)}.  `targets`: its address as the framework gives it, one or more spellings;
+    `aliases`: `hosts` of its target map, a name or a name and port, where a name alone goes with the target's own ports."""
+    out = set()
+    for t in targets:
+        if not isinstance(t, str):
+            continue
+        scheme, mark, rest = t.strip().partition("://")
+        if mark and scheme.lower() not in PORTS:
+            continue
+        found = _authority(re.split(r"[/?#]", rest if mark else scheme, maxsplit=1)[0])
+        if found:
+            host, port = found
+            out |= {(host, p) for p in ([port] if port is not None else [PORTS[scheme.lower()]] if mark else [80, 443])}
+    ports = {p for _, p in out}
+    for a in aliases:
+        found = _authority(a.strip()) if isinstance(a, str) else None
+        if found:
+            out |= {(found[0], p) for p in ([found[1]] if found[1] is not None else ports)}
+    return frozenset(out)
+
+
+# ---------------------------------------------------------------- paths out of text
+
+def _segments(text):
+    """(the segments of a path, whether it was cut at a `..`).  What is not a plain name (an id left open, a value, a payload,
+    a token) is `{id}`, which the target map's matcher takes for any id."""
+    out = []
+    for s in text.split("/"):
+        s = urllib.parse.unquote(s)
+        if s == "..":
+            return out, True
+        if s and s != ".":
+            plain = PLAIN.fullmatch(s) and "FUZZ" not in s and not (len(s) >= 32 and re.search(r"\d", s))
+            out.append(s if plain else "{id}")
+        if len(out) == MAX_SEGMENTS:
+            break
+    return out, False
+
+
+def path_of(tail):
+    """The path of what follows the host in a URL: no query, no fragment but a `#/route`.  None when it names none."""
+    head, _, route = tail[:MAX_TAIL].partition("#/")
+    head, cut = _segments(re.split(r"[?#]", head, maxsplit=1)[0])
+    route = [] if cut else _segments(re.split(r"[?#]", route, maxsplit=1)[0])[0]
+    if (head or route) and set(head + route) == {"{id}"}:
+        return None                     # nothing but a value: it says nothing
+    while len("/".join(head + route)) > MAX_LABEL - 4:
+        (route or head).pop()
+    return "/" + "/".join(head) + (("/" if head else "") + "#/" + "/".join(route) if route else "")
+
+
+def _bare(word):
+    """A word without the punctuation after it."""
+    return word.rstrip(".,:!*" if "[" in word else ".,:!*]")
+
+
+def _word(text, at):
+    m = WORD.match(text, at)
+    return _bare(m.group()) if m else ""
+
+
+def _loops(text):
+    """[(where, variable, values)] of the `for x in ...` loops over a list that stands in the text, for shell and Python."""
+    if "for" not in text:
+        return []
+    lists, out = {}, []
+    for m in LISTED.finditer(text):
+        lists[m.group(1)] = m.end(), text.find(CLOSES[m.group(2)], m.end(), m.end() + MAX_LIST)
+    for m in LOOP.finditer(text):
+        at, named = m.end(), LIST_NAME.match(text, m.end())
+        if named and named.group(1) in lists:
+            at, end = lists[named.group(1)]
+        elif text[at:at + 1] in ("[", "("):
+            end = text.find(CLOSES[text[at]], at, at + MAX_LIST)
+        else:
+            stop = re.compile(r"[;\n(]").search(text, at, at + MAX_LIST)
+            end = stop.start() if stop and stop.group() != "(" else -1      # range(9), $(seq 9): not a list of words
+        out.append((m.start(), m.group(1), [w.group() for w in WORD.finditer(text, at, end)] if end > at else []))
+        if len(out) == MAX_LOOPS:
+            break
+    return out
+
+
+def paths(text, where):
+    """The paths on the target `where` (as site() gives it) that this text names: in URLs, in `host:port/path`, after a variable
+    that was given such a URL in the same text, and for a loop variable in either, each value of its list."""
+    if CUT in text or len(text) > MAX_TEXT:             # the last word may be half a path
+        text = text.partition(CUT)[0][:MAX_TEXT]
+        text = text[:max(text.rfind(c) for c in " \n\"'`,") + 1]
+    low = text.lower()
+    if not any(host in low for host in {h for h, _ in where}):
+        return set()
+    text = re.sub(r"\\\r?\n", " ", text)
+    names = {f"{h}:{p}" for h, p in where} | {h for h, p in where if p in (80, 443) and "." in h}
+    loops, found, bases, used, left = _loops(text), set(), {}, set(), MAX_FOUND
+
+    def add(tail, at):
+        nonlocal left
+        tail = tail[:MAX_TAIL]
+        end = re.search(r"[?#]", tail)
+        for m in itertools.islice(VAR.finditer(tail, 0, end.start() if end else len(tail)), MAX_VARS):
+            values = next((v for start, name, v in reversed(loops) if start < at and name == (m.group(1) or m.group(2))), None)
+            if values:
+                break
+        else:
+            values, m = [""], None
+        for v in values:
+            if left <= 0:
+                return
+            left -= 1
+            if "://" not in v:
+                found.add(path_of(tail[:m.start()] + v + tail[m.end():] if m else tail))
+
+    for m in WORD.finditer(text):
+        word, start = _bare(m.group()), m.start()
+        at = word.find("://")
+        if at >= 0:
+            scheme = next((s for s in PORTS if word[:at].lower().endswith(s)), None)
+            rest = word[at + 3:]
+            end = re.search(r"[/?#${]", rest)
+            end = end.start() if end else len(rest)
+            host = _authority(rest[:end]) if scheme else None
+            if not host or (host[0], PORTS[scheme] if host[1] is None else host[1]) not in where:
+                continue
+            start += at - len(scheme)
+            name = ASSIGNED.search(text[max(0, start - 48):start])
+            if name:
+                if name.group(1) in bases:
+                    add(*bases[name.group(1)])
+                bases[name.group(1)] = rest[end:][:MAX_TAIL], start
+            else:
+                add(rest[end:], start)
+        elif "/" in word:
+            head, _, tail = word.lstrip("/").partition("/")
+            head = head.rpartition("=")[2].lower()
+            if head in names and not (":" not in head and re.fullmatch(r"\d{1,2}", tail)):     # 192.0.2.0/24 is a network
+                add("/" + tail, start)
+    for m in USED.finditer(text) if bases else ():
+        name = m.group(1) or m.group(2) or m.group(3)
+        if name not in bases or left <= 0:
+            continue
+        used.add(name)
+        end = m.end()
+        if text[end:end + 2] in ('"/', "'/"):           # "$BASE"/path
+            end += 1
+        tail, base = "{" + m.group(4) + "}" if m.group(4) else _word(text, end), bases[name][0]
+        add(base.rstrip("/") + tail if tail[:1] in ("/", "$", "{") and not re.search(r"[?#]", base) else base, m.start())
+    for name in bases.keys() - used:
+        add(*bases[name])
+    return found - {None}
+
+
+def _strings(v):
+    """The texts in a tool call's arguments, whatever their shape."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)           # arguments in transit are JSON text
+        except (ValueError, RecursionError):
+            pass
+    left, out, stack = MAX_TEXT, [], [(v, 0)]
+    while stack and left > 0:
+        v, depth = stack.pop()
+        if isinstance(v, str):
+            out.append(v if len(v) <= left else v[:left] + CUT)
+            left -= len(v)
+        elif isinstance(v, (dict, list)) and depth < MAX_DEPTH:
+            stack += [(x, depth + 1) for x in reversed(list(v.values()) if isinstance(v, dict) else v)]
+    return out
+
+
+def of_call(output, where, reshape=None):
+    """[(tool name, paths)] of the tool calls in a finished call's reply.  `reshape(name, arguments)`: the plugin's own hook."""
+    out = []
+    for m in output or ():
+        for p in m["parts"] if isinstance(m, dict) and isinstance(m.get("parts"), list) else ():
+            if not isinstance(p, dict) or p.get("type") != "tool_call":
+                continue
+            name, args = p["name"][:MAX_LABEL] if isinstance(p.get("name"), str) else "", p.get("arguments")
+            if reshape:
+                args = reshape(name, args)
+            hit = set().union(*(paths(t, where) for t in _strings(args)))
+            if hit:
+                out.append((name, hit))
+    return out
+
+
+# ---------------------------------------------------------------- the touches of one run
+
+class Touched:
+    """path -> agent -> [time of the latest call, number of tool calls, the latest one's tool]."""
+
+    def __init__(self):
+        self.paths, self.dropped, self.version = {}, 0, 0
+
+    def add(self, agent, time, calls):
+        for tool, hit in calls:
+            self.version += 1
+            for path in hit:
+                mine = self.paths.setdefault(path, {}).setdefault(agent, ["", 0, ""])
+                mine[1] += 1
+                if (time or "") >= mine[0]:
+                    mine[0], mine[2] = time or "", tool
+
+    def trim(self):
+        """Over the bound the paths untouched for longest go."""
+        over = len(self.paths) - MAX_PATHS
+        if over > 0:
+            for path in sorted(self.paths, key=lambda p: max(t[0] for t in self.paths[p].values()))[:over]:
+                del self.paths[path]
+            self.dropped += over

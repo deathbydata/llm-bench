@@ -26,6 +26,7 @@ class Run(dict):
     """A run as runs() lists it.  The folder is kept off the dict, so it is never sent, and a run
     made from anything else (a request, say) has none and reads nothing."""
     folder = None
+    addresses = ()          # the target's address in each spelling: Strix writes a loopback one again for its container
 
 
 def _dict(v):
@@ -96,6 +97,33 @@ def _target(info):
     return None
 
 
+def _addresses(info):
+    """The first target's address as given and as Strix rewrote it."""
+    for item in _list(info):
+        details = _dict(_dict(item).get("details"))
+        found = [v for v in (item if isinstance(item, str) else _dict(item).get("original"), *details.values()) if isinstance(v, str) and v]
+        if found:
+            return tuple(dict.fromkeys(v for i, v in enumerate(found) if not i or "://" in v))
+    return ()
+
+
+def addresses(run):
+    return getattr(run, "addresses", ())
+
+
+def touch_args(name, args):
+    """Strix's report tool names the target and the endpoint in two arguments: one address."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            return args
+    target, endpoint = (_dict(args).get(k) for k in ("target", "endpoint"))
+    if isinstance(target, str) and "://" in target and isinstance(endpoint, str) and endpoint.startswith("/"):
+        return {**args, "target": re.split(r"[?#]", target, maxsplit=1)[0].rstrip("/") + endpoint}
+    return args
+
+
 def runs(root):
     found = []
     try:
@@ -111,7 +139,7 @@ def runs(root):
         run = Run(_keep(id=entry.name, name=_str(meta.get("run_name")) or entry.name, target=_target(meta.get("targets_info")),
                         mode=_str(meta.get("scan_mode")), status=status, raw=raw,
                         started=_str(meta.get("start_time")), ended=_str(meta.get("end_time"))))
-        run.folder = entry.path
+        run.folder, run.addresses = entry.path, _addresses(meta.get("targets_info"))
         began = _epoch(run.get("started"))
         if began is None:
             try:

@@ -16,6 +16,7 @@ import time
 import urllib.parse
 
 from .. import __version__, plugins, targets
+from ..core import touches
 from ..core.stream import NO_CONVERSATION, Store, Tail, clean
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # agent_monitor/
@@ -37,6 +38,7 @@ HELD_RUNS = 8                           # runs whose data is kept parsed
 MAX_FILES, MAX_DIRS = 500, 50           # looked at per folder of a run
 MAX_CHECK = 20 * 1024 * 1024            # a larger file counts as one that cannot be read
 MAX_RETRY_S = 30
+TOUCH_BATCH = 100                       # finished calls between two looks at who waits for the lock
 BUSY_S = 5                              # a request waits this long for a plugin that is being read
 
 
@@ -127,6 +129,44 @@ class LiveStore(Store):
         self.plugins_dir = plugins_dir
         self.agents = {}                # conversation id -> agent id
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
+        self.homes = {}                 # conversation id -> (plugin, run id) of its agent
+        self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all)] not read for touches yet
+
+    def _link(self, c, old):
+        super()._link(c, old)
+        if not c.open and not (old and not old.open and old.info["status"] != "unfinished"):    # an end line read again is no second call
+            self._to_read(c)
+
+    def _to_read(self, c, where=None):
+        home = self.homes.get(c.info["conversation"])
+        if home and c.output and c.info["status"] != "error":       # the tool calls of a broken reply were not made
+            self.finished.setdefault(home[0], []).append((c.info["span_id"], where))
+
+    def homed(self, plugin):
+        """The ids of the plugin's runs that a conversation was matched to."""
+        with self.changed:
+            return {rid for name, rid in self.homes.values() if name == plugin}
+
+    def read_again(self, home, where):
+        """The run's target got more addresses: every call held is read for those."""
+        with self.changed:
+            waiting = {span for span, _ in self.finished.get(home[0], ())}
+            for cid, conv in self.conversations.items():
+                if self.homes.get(cid) == home:
+                    for c in conv.calls:
+                        if c.info["span_id"] not in waiting:
+                            self._to_read(c, where)
+
+    def take_finished(self, plugin):
+        """[(run id, agent, time, reply, addresses or None)] of the calls that finished since the last time, oldest first."""
+        with self.changed:
+            out = []
+            for span, where in self.finished.pop(plugin, ()):
+                c = self.calls.get(span)
+                cid = c and c.info["conversation"]
+                if cid in self.homes and cid in self.agents:
+                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where))
+            return sorted(out, key=lambda t: t[2])
 
     def run_event(self, name):
         with self.changed:
@@ -146,7 +186,7 @@ class LiveStore(Store):
         """[(id, caller, first span, first record, first time, the end of its first user message if that was cut)] of the
         conversations with no agent yet.  One whose beginning was not read is left out: a later message may name other agents."""
         with self.changed:
-            for d in (self.agents, self.tried):
+            for d in (self.agents, self.tried, self.homes):
                 for cid in [x for x in d if x not in self.conversations]:
                     del d[cid]
             out = []
@@ -159,10 +199,12 @@ class LiveStore(Store):
                 out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail))
             return out
 
-    def set_agent(self, cid, agent):
+    def set_agent(self, cid, agent, home):
         with self.changed:
             if cid in self.conversations:
-                self.agents[cid] = agent
+                self.agents[cid], self.homes[cid] = agent, home
+                for c in self.conversations[cid].calls:
+                    self._to_read(c)
                 self._event("conversation", cid)        # so that /api/state?after= sends it again
                 self.conversations[cid].seq = self.seq
 
@@ -222,6 +264,31 @@ def _keep_good(old, new):
     return new or old
 
 
+def with_touches(surface, touched):
+    """The surface Strix or another framework recorded, with the touches added: nothing recorded is changed.  A touch is on the recorded
+    point whose label names the same path, the worst when there are several, else on a point of its own."""
+    points, own, ids = targets._rows(surface.get("points")), {}, set()
+    key = lambda segs: tuple("{" if s[0] in "{:<" else s for s in segs)
+    for p in sorted(points, key=lambda p: -targets.RANK.get(targets._text(p.get("state")), 0)):
+        if isinstance(p.get("id"), str):
+            ids.add(p["id"])
+            for segs, whole, _ in targets._paths(p.get("label"))[0]:
+                if whole:
+                    own.setdefault(key(segs), p["id"])
+    new, links = [], {}
+    for path, by in touched.paths.items():
+        pid = path if path in ids else own.get(key(targets._segs(path)), path)
+        if pid == path and path not in ids:
+            new.append({"id": path, "label": path, "state": "untested", "inferred": True})
+        for agent, (at, count, tool) in by.items():
+            had = links.get((agent, pid))
+            if had:                     # two paths on one recorded point
+                count += had["count"]
+                at, tool = max((had["time"], had["tool"]), (at, tool))
+            links[agent, pid] = {"agent": agent, "point": pid, "recorded": False, "time": at, "count": count, "tool": tool}
+    return {**surface, "points": [*surface["points"], *new], "links": [*surface["links"], *links.values()], "touches_dropped": touched.dropped}
+
+
 class Busy(Exception):
     """The plugin is still being read: its folder is slow or its adapter hangs."""
 
@@ -230,8 +297,8 @@ class Runs:
     """The run state of one plugin, read through its adapter and polled by size and mtime.  Thread-safe.
     The lock is held while files are read, so each plugin has its own.  Lock order: this lock, then the store's."""
 
-    def __init__(self, store, settings, plugins_dir, only):
-        self.store, self.folder = store, plugins_dir
+    def __init__(self, store, settings, plugins_dir, only, maps=None):
+        self.store, self.folder, self.maps = store, plugins_dir, maps
         self.lock = threading.RLock()
         self.plugins = {p["name"]: p for p in plugins.plugins(plugins_dir) if p["name"] == only}
         self.roots = {n: settings.get(p.get("runs_setting") or "") or "" for n, p in self.plugins.items()}
@@ -240,6 +307,10 @@ class Runs:
         self.held = collections.OrderedDict()       # (plugin, run id) -> {capability: (value, its JSON)}
         self.checked = {}               # path -> (size and mtime, does it parse)
         self.version = 0
+        self.touched = {}               # run id -> its touches; only the watcher changes them
+        self.where = {}                 # run id -> the addresses of its target, all it ever had
+        self.hosts = {}                 # run id -> (what they were made from, the `hosts` of its target map)
+        self.merged = {}                # (plugin, run id) -> (what was read, the touches' version, the two together)
 
     @contextlib.contextmanager
     def _asked(self):
@@ -350,7 +421,77 @@ class Runs:
             self.held.move_to_end(key)
             while len(self.held) > HELD_RUNS:
                 self.held.popitem(last=False)
-            return run, self.held[key]
+            return run, self._with_touches(key)
+
+    def _with_touches(self, key):
+        caps, touched = self.held[key], self.touched.get(key[1])
+        if not touched or not touched.paths:
+            return caps
+        had = self.merged.pop(key, None)
+        if not (had and had[0] is caps and had[1] == touched.version):
+            surface = with_touches(caps["surface"][0], touched)
+            had = caps, touched.version, {**caps, "surface": (surface, json_bytes(surface))}
+        self.merged[key] = had
+        while len(self.merged) > HELD_RUNS:
+            del self.merged[next(iter(self.merged))]
+        return had[2]
+
+    def _hook(self, name, hook):
+        """An optional function of the adapter."""
+        module = plugins._registry(self.folder)[name]["module"]
+        return getattr(module, hook, None)
+
+    def _map_hosts(self, name, run):
+        """The `hosts` of the run's target map: other names of its target.  A map is looked for only when one has any."""
+        maps = self.maps.load() if self.maps else ({}, [])
+        if not any(m["match"].get("hosts") for m in maps[0].values()):
+            return []
+        with self.lock:
+            had, caps = self.hosts.get(run["id"]), self.held.get((name, run["id"]))
+            if had and had[0][0] is maps and had[0][2] == run and (caps is None or caps is had[0][1]):      # not held: nobody looks at the run
+                return had[1]
+            self.get(name, run["id"])
+            caps = self.held[name, run["id"]]
+            found = targets.pick(maps[0], run, caps["surface"][0]["points"])
+            self.hosts[run["id"]] = (maps, caps, dict(run)), found["match"].get("hosts", []) if found else []
+            return self.hosts[run["id"]][1]
+
+    def touch(self):
+        """Reads the calls that finished since the last time for touches.  Its cost is that of those calls."""
+        for name in self.plugins:
+            if "surface" not in self.plugins[name]["capabilities"]:
+                self.store.take_finished(name)
+                continue
+            addresses, reshape = self._hook(name, "addresses"), self._hook(name, "touch_args")
+            with self.lock:
+                runs, homed = {r["id"]: r for r in self.runs[name]}, self.store.homed(name)
+                for d in (self.touched, self.where, self.hosts):
+                    for rid in d.keys() - homed - runs.keys():
+                        del d[rid]
+            for rid in homed & runs.keys():
+                run, had = runs[rid], self.where.get(rid)
+                now = touches.site([run.get("target"), *(addresses(run) if addresses else ())], self._map_hosts(name, run))
+                self.where[rid] = now | (had or frozenset())
+                if had is not None and now - had:
+                    self.store.read_again((name, rid), now - had)
+            calls = self.store.take_finished(name)
+            for at in range(0, len(calls), TOUCH_BATCH):
+                found = {}
+                for rid, agent, when, output, where in calls[at:at + TOUCH_BATCH]:
+                    try:
+                        hit = touches.of_call(output, self.where.get(rid, ()) if where is None else where, reshape)
+                    except Exception:           # one call's text must not cost the others theirs
+                        continue
+                    if hit:
+                        found.setdefault(rid, []).append((agent, when, hit))
+                with self.lock:
+                    for rid, rows in found.items():
+                        touched = self.touched.setdefault(rid, touches.Touched())
+                        for row in rows:
+                            touched.add(*row)
+                        touched.trim()
+                for rid in found:
+                    self.store.run_event(f"{name}/{rid}/surface")
 
     def match(self):
         """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often."""
@@ -368,10 +509,10 @@ class Runs:
                 conversation = {"id": cid, "caller": caller, "first_record": record, "first_time": first_time}
                 if tail is not None:
                     conversation["first_user_tail"] = tail
-                agent = next((a for a in (plugins.call(name, "match", r, conversation, folder=self.folder) for r in self.runs[name])
-                              if isinstance(a, str)), None)
+                agent, rid = next(((a, r["id"]) for r in self.runs[name] for a in [plugins.call(name, "match", r, conversation, folder=self.folder)]
+                                   if isinstance(a, str)), (None, None))
             if agent is not None:
-                self.store.set_agent(cid, agent)
+                self.store.set_agent(cid, agent, (name, rid))
 
 
 class Maps:
@@ -568,8 +709,8 @@ class App:
         self.keys, self.static, self.ping_s, self.stall_s, self.poll_s = list(keys), static, ping_s, stall_s, poll_s
         self.store = LiveStore(settings["max_conversations"], settings["max_calls"], max_bytes=int(settings["max_mb"] * 1024 * 1024),
                                plugins_dir=plugins_dir)
-        self.runs = {p["name"]: Runs(self.store, settings, plugins_dir, p["name"]) for p in plugins.plugins(plugins_dir) if not p["error"]}
         self.maps = Maps(settings.get("target_maps_dir"))
+        self.runs = {p["name"]: Runs(self.store, settings, plugins_dir, p["name"], self.maps) for p in plugins.plugins(plugins_dir) if not p["error"]}
         self.mapped, self.map_lock = {}, threading.Lock()       # (plugin, run id, pinned map) -> (what it was made from, its JSON)
         self.present = {k: k in self.keys and settings.get(k) not in ("", [], None)
                         for k in sorted({*DEFAULTS, *runs_settings(plugins_dir), *self.keys})}
@@ -610,8 +751,17 @@ class App:
     @staticmethod
     def _map(maps, run, caps, pinned):
         surface, findings = (caps[c][0] if c in caps else plugins.EMPTY[c] for c in ("surface", "findings"))
-        found = targets.pick(maps, run, surface["points"], pinned)
-        return found and targets.apply(found, surface["points"], surface["links"], findings, run.get("status") != "running")
+        recorded = [p for p in targets._rows(surface["points"]) if p.get("inferred") is not True]
+        found = targets.pick(maps, run, recorded, pinned)       # a path an agent only tried says little about what the target is
+        if not found:
+            return found
+        out = targets.apply(found, surface["points"], surface["links"], findings, run.get("status") != "running")
+        tested = {targets._text(p.get("id")) for p in recorded if p.get("state") in targets.RANK and p["state"] != "untested"}
+        tested |= {targets._text(x.get("point")) for x in targets._rows(surface["links"]) if x.get("recorded") is not False}
+        figures = out["figures"]
+        figures["endpoints_recorded"] = sum(not tested.isdisjoint(e["points"]) for e in out["endpoints"])
+        figures["endpoints_inferred"] = figures["endpoints_touched"] - figures["endpoints_recorded"]
+        return out
 
     def watch(self, *steps):
         failed = {}
@@ -637,7 +787,8 @@ class App:
 
     def start_watch(self):
         """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself."""
-        jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match)] for n, r in self.runs.items()]
+        jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match),
+                                                       (f"the touches of {n}", r.touch)] for n, r in self.runs.items()]
         for steps in jobs:
             threading.Thread(target=self.watch, args=steps, daemon=True, name="watcher").start()
 

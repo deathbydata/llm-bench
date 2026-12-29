@@ -1,0 +1,285 @@
+"""Self-test of the touches (core/touches.py and the server's part) on invented data: python -m agent_monitor.tests.selftest_touches"""
+import json
+import os
+import sys
+import tempfile
+import time
+import traceback
+from unittest import mock
+
+from .. import plugins
+from ..core import touches
+from ..server import app as server
+from .selftest_base import append, line, rec, until
+from .selftest_wireup import A, B, Site, make_run, write
+
+SHOP = "http://shop.example:3000"
+WHERE = touches.site([SHOP])
+UNION = "/vulnerabilities/sqli_blind"
+
+
+def reply(*calls):
+    """An assistant message with these (tool name, arguments)."""
+    return [{"role": "assistant", "parts": [{"type": "text", "content": f"I will try {SHOP}/only/said"}]
+             + [{"type": "tool_call", "id": str(n), "name": name, "arguments": args} for n, (name, args) in enumerate(calls)]}]
+
+
+def named(args, where=WHERE, tool="t", reshape=None):
+    return sorted(set().union(*(hit for _, hit in touches.of_call(reply((tool, args)), where, reshape))))
+
+
+def test_extract(ok, tmp):
+    def same(args, want, name, **kw):
+        got = named(args, **kw)
+        ok(got == sorted(want), f"{name}: {got}")
+
+    same({"command": f"curl -s '{SHOP}/rest/products/search?q=apple' -H 'X-Token: abc'"}, ["/rest/products/search"], "curl, without its query")
+    same({"command": f"wget -qO- {SHOP}/ftp/legal.md"}, ["/ftp/legal.md"], "wget")
+    same({"command": "http POST shop.example:3000/rest/user/login email=a@b.example password=secret"}, ["/rest/user/login"], "httpie, no scheme")
+    same({"action": "goto", "url": SHOP + "/#/login?next=x"}, ["/#/login"], "a browser action, a page of a single-page app")
+    same({"action": "goto", "url": SHOP}, ["/"], "the bare address")
+    same({"code": f"import requests\nr = requests.get(\"{SHOP}/api/Users\")\nprint(r.text)"}, ["/api/Users"], "a Python snippet")
+    same({"command": f"curl {SHOP}/a; curl {SHOP}/b/c && curl {SHOP}/a|head"}, ["/a", "/b/c"], "several in one command")
+    same({"command": "curl http://other.example:3000/x http://shop.example/y http://shop.example:3001/z https://shop.example.evil.example:3000/w"}, [], "another host, port or longer name")
+    same({"command": f"curl 'http://other.example/?u={SHOP}/inside' http://shop.example:3000@other.example/x"}, [], "the target in another host's URL")
+    same({"command": f"curl http://admin:hunter2@shop.example:3000/rest/basket"}, ["/rest/basket"], "a user name and password are dropped")
+    same({"command": "ssh admin:hunter2@shop.example:3000/rest/x; cat /etc/passwd > /tmp/out"}, [], "no URL, and files")
+    same({"command": f"curl {SHOP}/%72est/products/1%27%20OR%201=1--/reviews"}, ["/rest/products/{id}/reviews"], "percent-encoding; a payload is a value")
+    same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/ftp", "/ftp/{id}"], "a traversal ends the path")
+    same({"command": f"curl {SHOP}/reset/{'ab1' * 12} {SHOP}/x/eyJ{'aB3' * 30}"}, ["/reset/{id}", "/x/{id}"], "a token in a path is a value")
+    same({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, ["/api/Users/{id}"], "what is left open")
+    same({"command": f"curl {SHOP.upper()}/API/x."}, ["/API/x"], "the host in capitals, a full stop")
+    same({"a": {"b": [{"c": SHOP + "/deep"}, 5, None]}}, ["/deep"], "nested arguments")
+    same(json.dumps({"url": SHOP + "/text"}), ["/text"], "arguments as JSON text")
+    same('{"cmd": "x\\ncurl \\"' + SHOP + '/broken\\"', ["/broken"], "and as text that is not valid JSON")
+    ok(touches.of_call(reply(("t", {}))[:1], WHERE) == [], "a URL in what the agent says is no touch")
+
+    base = f"T={SHOP}\n"
+    same({"command": base + "curl $T/rest/a; curl \"${T}/rest/b?x=1\"; curl \"$T\"/rest/c; cat /etc/hosts"}, ["/rest/a", "/rest/b", "/rest/c"], "after a shell variable with the address")
+    same({"code": f"BASE = '{SHOP}/api'\nrequests.get(BASE + '/a')\nrequests.get(f'{{BASE}}/b/{{i}}')"}, ["/api/a", "/api/b/{id}"], "after a Python one")
+    same({"command": f"U={SHOP}/alone"}, ["/alone"], "a variable that is not used counts itself")
+    same({"command": f"for p in /a /b/c '/d?x=secret'; do curl {SHOP}$p; done"}, ["/a", "/b/c", "/d"], "each path of a shell loop")
+    same({"code": f"B='{SHOP}'\nfor p in ['/a', '/b']:\n  get(B + p)\nps = ['/c']\nfor p in ps:\n  get(f'{{B}}{{p}}')"}, ["/a", "/b", "/c"], "and of Python ones")
+    same({"command": f"for i in $(seq 1 9); do curl {SHOP}/api/Users/$i; done"}, ["/api/Users/{id}"], "a loop over no list")
+
+    many = " ".join(f"{SHOP}/p{n}" for n in range(6000))
+    for what, text in (("URLs", many), ("one word", SHOP + "/a" + "b" * 100000), ("slashes", SHOP + "/" * 100000), ("spaces", SHOP + " " * 100000),
+                       ("quotes", SHOP + "'\"" * 50000), ("equals", SHOP + " a=[" * 25000), ("loops", SHOP + " for a in a" * 10000),
+                       ("words then a break", SHOP + " " + "x" * 100000 + " y"), ("plus", f"b={SHOP}/x " + "b+a " * 25000), ("variables", f"b={SHOP}/ " + "$b" * 50000),
+                       ("open brackets", SHOP + "/{" * 50000)):
+        began = time.perf_counter()
+        got = named({"command": text})
+        took = time.perf_counter() - began
+        ok(took < 1.5 and all(len(p) <= touches.MAX_LABEL for p in got), f"100,000 characters of {what}: bounded ({took:.2f} s)")
+    ok(1000 < len(named({"command": many})) < 6000, "the start of a long argument is read")
+    ok(named({"command": f"curl {SHOP}/whole {SHOP}/rest/ha{touches.CUT}"}) == ["/whole"], "half a path at a cut is not taken")
+    odd = [None, 5, [], {"a": float("nan")}, "\ud800", {"url": SHOP + "/\x00\x1b[31m\ud800"}, {"url": "http://[::1"}, {"url": "http://shop.example:99999999/"}, {"url": SHOP + "/%"}]
+    ok([named(x) for x in odd] == [[]] * 5 + [["/"]] + [[]] * 3, "odd arguments")
+    ok(touches.of_call([None, 5, {"parts": 5}, {"parts": [None, {"type": "tool_call"}]}], WHERE) == [] == touches.of_call(None, WHERE), "odd replies")
+
+
+def test_site(ok, tmp):
+    ok(touches.site(["http://192.0.2.7:3000/app?x=1"], ["shop.example", "other.example:81"]) == {("192.0.2.7", 3000), ("shop.example", 3000), ("other.example", 81)},
+       "the target by address, a name on its port, a name with its own")
+    ok(touches.site(["https://u:p@shop.example."]) == {("shop.example", 443)} and touches.site(["shop.example"]) == {("shop.example", 80), ("shop.example", 443)},
+       "the port of the scheme; without one, both")
+    ok(touches.site([None, "", "/srv/code", "ftp://shop.example", "http://a b/", "http://shop.example:x/"], ["name.example"]) == frozenset(), "no web address, no target")
+    where = touches.site(["http://192.0.2.7:3000"], ["shop.example"])
+    ok(named({"c": f"curl http://192.0.2.7:3000/ip {SHOP}/name"}, where) == ["/ip", "/name"], "the target by address and by name")
+    ok(named({"c": "curl http://[::1]:3000/six; nmap 192.0.2.7/24"}, touches.site(["http://[::1]:3000", "http://192.0.2.7"])) == ["/six"], "IPv6; a network is no path")
+
+
+def test_strix(ok, tmp):
+    root = os.path.join(tmp, "strix")
+    d = make_run(root, "r1")
+    data = {"run_name": "r1", "status": "running", "targets_info": [{"original": "http://localhost:3000", "details": {"target_url": "http://container.example:3000", "folder": "x"}},
+                                                                  {"original": "http://second.example"}]}
+    write(os.path.join(d, "run.json"), data)
+    adapter = plugins._registry()["strix"]["module"]
+    run = adapter.runs(root)[0]
+    ok(adapter.addresses(run) == ("http://localhost:3000", "http://container.example:3000") and "addresses" not in run and adapter.addresses({}) == (),
+       "Strix: the target as given and as rewritten, kept off the run that is sent")
+    args = {"target": SHOP + "/?x=1", "endpoint": "/rest/user/login", "title": "t"}
+    ok(named(args, reshape=adapter.touch_args) == ["/rest/user/login"] == named(json.dumps(args), reshape=adapter.touch_args), "Strix: a report's target and endpoint are one address")
+    ok([adapter.touch_args("x", v) for v in (None, 5, "{", {"target": 5}, {"endpoint": "/x"})] == [None, 5, "{", {"target": 5}, {"endpoint": "/x"}], "Strix: other arguments stay")
+
+
+def test_touched(ok, tmp):
+    t = touches.Touched()
+    t.add("a", "2026-01-02T00:00:09Z", [("curl", {"/old", "/x"})])
+    t.add("a", "2026-01-02T00:00:05Z", [("wget", {"/x"})])
+    ok(t.paths["/x"] == {"a": ["2026-01-02T00:00:09Z", 2, "curl"]}, "the latest time and the number of calls, in any order")
+    for n in range(5000):
+        t.add("b", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {f"/p{n}"})])
+        if n % 100 == 0:
+            t.add("a", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {"/x"})])
+            t.trim()
+    t.trim()
+    ok(len(t.paths) == touches.MAX_PATHS and t.dropped == 5002 - touches.MAX_PATHS, f"5,000 paths: the bound holds, the dropped are counted ({len(t.paths)}, {t.dropped})")
+    ok("/x" in t.paths and "/p4999" in t.paths and "/old" not in t.paths and "/p0" not in t.paths, "the ones untouched for longest go")
+
+
+def test_merge(ok, tmp):
+    recorded = {"points": [{"id": "GET /a?x=1", "label": "GET /a?x=1", "state": "clean"}, {"id": "/A/ again", "label": "/A/ again", "state": "vulnerable"},
+                           {"id": "/b/{user}", "label": "/b/{user}", "state": "untested"}, {"id": "Login", "label": "Login", "state": "untested"}],
+                "links": [{"agent": "a", "point": "GET /a?x=1", "recorded": True}]}
+    before = json.dumps(recorded)
+    t = touches.Touched()
+    t.add("a", "2", [("curl", {"/a", "/b/{id}", "/new"})])
+    got = server.with_touches(recorded, t)
+    ok(json.dumps(recorded) == before and got["points"][:4] == recorded["points"] and got["links"][:1] == recorded["links"], "nothing recorded is changed")
+    ok(got["points"][4:] == [{"id": "/new", "label": "/new", "state": "untested", "inferred": True}], f"a new point only for what is not recorded {got['points'][4:]}")
+    ok({x["point"] for x in got["links"][1:]} == {"/A/ again", "/b/{user}", "/new"} and all(x["recorded"] is False and x["count"] == 1 for x in got["links"][1:]), "links to the recorded points, the worst first")
+
+
+def test_live(ok, tmp):
+    root, stream, maps = (os.path.join(tmp, "live", x) for x in ("runs", "stream", "maps"))
+    os.makedirs(stream)
+    d = make_run(root, "r1")        # http://target.example/, an invented DVWA
+    coverage = os.path.join(d, ".state", "coverage.json")
+    write(coverage, {"1": {"surface": "/vulnerabilities/sqli/", "outcome": "ruled_out", "agent_id": B}})
+    log = os.path.join(stream, "2026-01-02.jsonl")
+    T = "http://target.example"
+
+    def call(span, conv, agent, *commands, status="ok", **kw):
+        first = "look" if agent == A else f"You are {B}, above you {A}. Your task: look"
+        return rec(span, conv, status, new=[first], lab__caller="strix", gen_ai__output__messages=reply(*(("exec_command", {"cmd": c}) for c in commands)), **kw)
+
+    write(os.path.join(d, ".state", "agents.json"), {"statuses": {A: "running", B: "running"}, "parent_of": {B: A}, "metadata": {A: {"task": "root task"}, B: {"task": "look"}}})
+    append(log, call("a1", "c1", B, f"curl {T}{UNION}/?id=1&Submit=x", f"curl {T}{UNION}/"),
+           {**call("u1", "c9", B, f"curl {T}/unknown"), "attributes": {**call("u1", "c9", B, f"curl {T}/unknown")["attributes"], "lab.caller": "other"}})
+    settings = {"strix_runs_dir": root, "prompt_stream_dir": stream, "target_maps_dir": maps}
+    with Site(tmp, settings=settings) as site:
+        surface = lambda: site.get("/api/run/strix/r1/surface")
+        links = lambda: {(x["agent"], x["point"]): x for x in surface()["links"] if not x["recorded"]}
+        ok(until(lambda: (B, UNION) in links()), "a finished call's path is a point of the run's surface")
+        x = links()[B, UNION]
+        ok(x == {"agent": B, "point": UNION, "recorded": False, "time": "2026-01-02T03:04:07.000Z", "count": 2, "tool": "exec_command"}, f"with its time and the number of tool calls {x}")
+        ok("/unknown" not in str(surface()), "a conversation of no agent gives none")
+        m = site.get("/api/map?plugin=strix&run=r1")
+        ends = {e["id"]: e for e in m["endpoints"]}
+        hit = [e for e in ends.values() if UNION in e["points"]]
+        ok(len(hit) == 1 and hit[0]["state"] == "untested" and m["figures"]["endpoints_touched"] == 2 and m["figures"]["endpoints_recorded"] == 1
+           and m["figures"]["endpoints_inferred"] == 1, f"the map's endpoint is touched, and the figures tell the two kinds apart {m['figures']}")
+
+        c, r = site.events()
+
+        def event():
+            began = time.monotonic()
+            while time.monotonic() - began < 10:
+                x = r.readline().decode()
+                if x.startswith("data: ") and json.loads(x[6:])["type"] == "run":
+                    return json.loads(x[6:])["run"]
+        append(log, call("a2", "c1", B, status="started"))
+        time.sleep(0.6)
+        before = site.app.runs["strix"].touched["r1"].version
+        ok(before == 2, "a running call gives no touch")
+        append(log, call("a2", "c1", B, f"curl {T}/vulnerabilities/brute/; curl {T}/off/map"))
+        ok(event() == "strix/r1/surface" and {(B, "/vulnerabilities/brute"), (B, "/off/map")} <= links().keys(), "a call that finishes is a run event, with no run file changed")
+        m = site.get("/api/map?plugin=strix&run=r1")
+        ok(m["figures"]["endpoints_touched"] == 3 and m["extras"]["points"] == ["/off/map"], "the map follows; a path off the map is an extra")
+        c.close()
+        r.close()
+
+        seq, version = site.app.store.seq, site.app.runs["strix"].touched["r1"].version
+        append(log, call("a2", "c1", B, f"curl {T}/vulnerabilities/brute/; curl {T}/off/map"), call("a3", "c1", B, f"curl {T}/broken", status="error"), call("a4", "c1", B, "ls /tmp"))
+        until(lambda: "a4" in site.app.store.calls)
+        time.sleep(0.6)
+        ok(site.app.runs["strix"].touched["r1"].version == version and not [e for e in list(site.app.store.events) if e["seq"] > seq and e["type"] == "run"],
+           "an end line read again, a broken reply and a call without the target: nothing")
+
+        rootcall = rec("b1", "c2", new=["root task"], lab__caller="strix", gen_ai__output__messages=reply(("browser", {"url": f"{T}{UNION}/"})))
+        append(log, rootcall)
+        ok(until(lambda: (A, UNION) in links()) and links()[B, UNION]["count"] == 2, "the same path by two agents: a link each")
+
+        write(coverage, {"1": {"surface": f"GET {UNION}/?id=1", "risk_area": "sqli", "outcome": "reported", "agent_id": B}})
+        label = f"GET {UNION}/?id=1"
+        ok(until(lambda: (A, label) in links()), "once Strix records the surface its point is used, the links stay")
+        s = surface()
+        ok([p["state"] for p in s["points"] if UNION in p["label"]] == ["vulnerable"] and [x["agent"] for x in s["links"] if x["recorded"]] == [B], "its verdict wins")
+        ok({e["id"]: e for e in site.get("/api/map?plugin=strix&run=r1")["endpoints"]}[hit[0]["id"]]["state"] == "vulnerable", "also on the map")
+
+        append(log, call("a5", "c1", B, "curl http://alias.example/vulnerabilities/csrf/"))
+        until(lambda: "a5" in site.app.store.calls)
+        time.sleep(0.5)
+        ok(not any("csrf" in p for _, p in links()), "a name the target is not known by")
+        with open(os.path.join(server.SHIPPED_MAPS, "dvwa.json"), encoding="utf-8") as f:
+            own = json.load(f)
+        own["match"]["hosts"] = ["target.example", "alias.example"]
+        write(os.path.join(maps, "own.json"), own)
+        ok(until(lambda: (B, "/vulnerabilities/csrf") in links()) and links()[A, label]["count"] == 1, "a host its map names: calls already read are looked at again for that one alone")
+        want = links()
+    with Site(tmp, settings=settings) as site:
+        ok(until(lambda: {(x["agent"], x["point"]): x for x in site.get("/api/run/strix/r1/surface")["links"] if not x["recorded"]} == want), "a restart gives the same touches from the stream")
+        with mock.patch.object(touches, "of_call", side_effect=AssertionError) as again:
+            time.sleep(0.8)
+            ok(not again.called, "a poll without a finished call reads nothing")
+        run = site.app.runs["strix"]
+        run.store.finished["strix"] = [("a5", None), ("b1", None)]
+        with mock.patch.object(touches, "of_call", side_effect=[ValueError, [("t", {"/survivor"})]]):
+            ok(until(lambda: "/survivor" in str(site.get("/api/run/strix/r1/surface"))), "a call that cannot be read does not cost the next one")
+
+
+def test_params(ok, tmp):
+    """A map path with {id}, and the cost of a finished call on a long run."""
+    root, maps = os.path.join(tmp, "long", "runs"), os.path.join(tmp, "long", "maps")
+    d = make_run(root, "r1")
+    write(os.path.join(d, ".state", "coverage.json"), {})
+    write(os.path.join(maps, "m.json"), {"map": 1, "name": "own", "title": "Own", "version": "1", "match": {"hosts": ["target.example"]},
+        "layers": [{"id": "shell"}, {"id": "app"}], "regions": [{"id": "r"}], "assets": [], "vulns": [],
+        "endpoints": [{"id": "orders", "path": "/orders/{id}/items", "region": "r"}, {"id": "rest", "path": "/rest", "region": "r"}]})
+    with Site(tmp, settings={"strix_runs_dir": root, "target_maps_dir": maps, "max_calls": 3000}, watch=False) as site:
+        runs, store = site.app.runs["strix"], site.app.store
+        said = f"You are {B}, above you {A}. Your task: look"
+
+        def feed(n, path):
+            cmd = f"curl -s 'http://target.example{path}?q=1' -H 'Accept: application/json' | head -c 2000 # " + "x" * 2000
+            store.feed(line(rec(f"s{n}", new=[said], lab__caller="strix", gen_ai__output__messages=reply(("exec_command", {"cmd": cmd})))))
+
+        def cost(first, count):
+            for n in range(first, first + count):
+                feed(n, f"/orders/{n}/items")
+            began = time.perf_counter()
+            runs.touch()
+            return (time.perf_counter() - began) * 1000 / count
+
+        feed(0, "/orders/42/items")
+        runs.poll()
+        runs.match()
+        runs.touch()
+        m = site.get("/api/map?plugin=strix&run=r1")
+        ok([(e["id"], e["points"]) for e in m["endpoints"]] == [("orders", ["/orders/42/items"]), ("rest", [])] and m["figures"]["endpoints_inferred"] == 1, "a path on a map's endpoint with {id}")
+        early = cost(1, 100)
+        cost(101, 1900)
+        late = cost(2001, 100)
+        single = min(cost(2200 + n, 1) for n in range(5))
+        began = time.perf_counter()
+        site.get("/api/map?plugin=strix&run=r1")
+        print(f"selftest_touches: per finished call {early:.2f} ms at the start, {late:.2f} ms after 2,000 calls ({single:.2f} ms alone); map with 2,000 touches {(time.perf_counter() - began) * 1000:.0f} ms")
+        ok(late < 5 and late < early * 5 + 1 and single < 20, f"the cost of a finished call is small and does not grow with the run ({early:.2f}, {late:.2f}, {single:.2f} ms)")
+        s = site.get("/api/run/strix/r1/surface")
+        ok(len(s["points"]) == touches.MAX_PATHS and s["touches_dropped"] == 2105 - touches.MAX_PATHS, f"the bound on the route, with the number dropped ({len(s['points'])}, {s['touches_dropped']})")
+
+
+def run():
+    counts = [0, 0]
+
+    def ok(cond, name):
+        counts[0 if cond else 1] += 1
+        if not cond:
+            print("FAIL", name)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        for test in (test_extract, test_site, test_strix, test_touched, test_merge, test_live, test_params):
+            try:
+                test(ok, tmp)
+            except Exception as e:
+                traceback.print_exc()
+                ok(False, f"{test.__name__} stopped: {type(e).__name__}")
+    return tuple(counts)
+
+
+if __name__ == "__main__":
+    passed, failed = run()
+    print(f"passed {passed}, failed {failed}")
+    sys.exit(1 if failed else 0)
