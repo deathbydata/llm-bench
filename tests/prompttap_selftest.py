@@ -625,6 +625,8 @@ def t_styles():
                           ("a list as a part's text", [{"type": "text", "text": [image(DATA)]}]), ("an object as a part's text", [{"type": "text", "text": {"data": DATA}}])):
         text = json.dumps(chat(content))
         check(f"chat: {name} leaves no data in the log", DATA not in text, text)
+    tool = prompttap.Calls("tap", "", 0).begin(0, "POST", "/v1/chat/completions", 1, {"messages": [{"role": "tool", "tool_call_id": "t", "content": image(DATA)}]}, prompttap.Scrub())[0]
+    check("chat: a lone-object tool reply leaves no data in the log", DATA not in json.dumps(tool), tool)
     parts = chat([image({"url": "https://img.invalid/a.png"}), image("data:image/png;base64," + DATA)])["attributes"]["gen_ai.input.messages"][0]["parts"]
     check("chat: an address and a data: image are recorded as before", parts == [{"type": "uri", "modality": "image", "uri": "https://img.invalid/a.png"},
           {"type": "blob", "modality": "image", "mime_type": "image/png", "lab.omitted_chars": len("data:image/png;base64," + DATA)}], parts)

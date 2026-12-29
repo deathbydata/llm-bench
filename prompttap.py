@@ -155,7 +155,7 @@ def _message(m, s):
     if role == "tool":
         call_id = m.get("tool_call_id")
         out["parts"] = [{"type": "tool_call_response", "id": call_id if call_id is None else s.text(call_id),
-                         "response": _parts(content, s) if isinstance(content, list) else s.text(content)}]
+                         "response": _parts(content, s) if isinstance(content, (list, dict)) else s.text(content)}]
         return out
     reasoning = m.get("reasoning_content") or m.get("reasoning")
     out["parts"] = ([{"type": "reasoning", "content": s.text(reasoning)}] if reasoning else []) + _parts(content, s)
