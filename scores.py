@@ -279,13 +279,32 @@ def rankable(row):
     return not row.get("error") and not row.get("served_changed")
 
 
+def lane_settings(row):
+    """The request settings, sampling aside, that config_fp keeps apart and a row records, as short texts; [] when all are at
+    their defaults.  Seeds of the repeats of one run are no setting: only --seed-offset is, and only above temperature 0."""
+    out = [f"{name} {row[k]}" for k, name in (("effort", "effort"), ("system_prefix_fp", "system prefix")) if row.get(k)]
+    out += [text for k, text in (("send_reasoning", "reasoning sent back"), ("force_json", "force json")) if row.get(k)]
+    if row.get("final_reask") not in (None, 1):             # engine.state.FINAL_REASK_DEFAULT
+        out.append(f"final reask {row['final_reask']}")
+    if isinstance(row.get("parallel_tool_calls"), bool):    # absent = not sent
+        out.append("parallel tool calls " + ("on" if row["parallel_tool_calls"] else "off"))
+    if row.get("continue") is False:
+        out.append("no continuation")
+    if (_num(row.get("temperature")) or 0) > 0 and _num(row.get("seed")) is not None:
+        offset = row["seed"] - 42 - ((row.get("repeat") or 1) - 1)      # 42 = engine.core.SEED
+        if offset:
+            out.append(f"seed offset {offset}")
+    return out
+
+
 def config_key(row):
     """The "same configuration" identity used everywhere: model + context + config fingerprint (runs older than the
-    fingerprint fall back to model + context).  A lane's run: served model + context + sampling values, without the lane's
-    address, so one model on two lanes is one configuration."""
+    fingerprint fall back to model + context).  A lane's run: served model + context + sampling values + the other request
+    settings that are set (lane_settings), without the lane's address, so one model on two lanes is one configuration."""
     k = f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
     if row.get("served_name"):
         k = f"{row['served_name']}|{row.get('ctx')}|" + (", ".join(f"{s} {row[s]:.10g}" for s in KEY_SAMPLING if _num(row.get(s)) is not None) or "server sampling")
+        k = ", ".join([k] + lane_settings(row))
     # a non-baseline suite is its own configuration (never averaged with another suite or suite version); baseline keys are unchanged
     return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") and row["suite"] != "baseline" else "")
 
@@ -866,6 +885,17 @@ def selftest():
           mk("l5", "lane-a", "f1", 7, served_name="Srv-Q4", top_k=40), mk("l6", "lane-a", "f1", 7, served_name="Srv-Q4", top_k=20, suite="agentic", suite_v="3")]
     lk = [config_key(r) for r in ln]
     chk(lk[0] == lk[1] == lk[2] == "Srv-Q4|4096|temperature 0, top_k 20" and len(set(lk)) == 4 and lk[5] == lk[0] + "|s:agentic 3", f"a lane's key: served model, context, sampling values, suite: {lk}")
+    base = {"served_name": "Srv-Q4", "top_k": 20, "effort": "", "system_prefix_fp": "", "send_reasoning": False, "force_json": False, "final_reask": 1, "continue": True, "seed": 42, "repeat": 1}
+    lkey = lambda lane="lane-a", **kw: config_key(mk("l7", lane, "f-" + lane, 7, **dict(base, **kw)))
+    sets = [{"effort": "low"}, {"effort": "off"}, {"system_prefix_fp": "aaa"}, {"system_prefix_fp": "bbb"}, {"send_reasoning": True}, {"force_json": True}, {"final_reask": 0}, {"final_reask": 2},
+            {"parallel_tool_calls": True}, {"parallel_tool_calls": False}, {"continue": False}]
+    sk = [lkey(**s) for s in sets]
+    chk(lkey() == lk[0] and len(set(sk + [lk[0]])) == len(sets) + 1 and sk == [lkey("lane-b", **s) for s in sets] and sk[0] == lk[0] + ", effort low"
+        and lkey(suite="agentic", suite_v="3", **sets[0]) == sk[0] + "|s:agentic 3", f"a lane's key: each request setting that is set keeps runs apart, on any lane; none set: the key as it was: {sk}")
+    chk(lkey(empty_retries=2, server_build="b2", server_slots=4, api_model="x", endpoint_host="h2") == lk[0], "a lane's key: a count of retries and facts about the lane are not in it")
+    warm = lambda **kw: lkey(temperature=0.5, **kw)
+    chk(warm() == warm(seed=43, repeat=2) == "Srv-Q4|4096|temperature 0.5, top_k 20" and warm(seed=52) == warm(seed=53, repeat=2) == warm() + ", seed offset 10" and lkey(seed=52) == lk[0],
+        "a lane's key: a seed offset above temperature 0 keeps runs apart, the repeats of one run stay together")
     la = {c["key"]: c for c in aggregate(rows + ln, cfg)}
     lb = leaderboard(rows + ln, cfg, "m:tools")["groups"][0]["entries"]
     lr = run_ranks(rows + ln, cfg)
