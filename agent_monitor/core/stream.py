@@ -488,7 +488,7 @@ class Store:
         results = _parts(input, "tool_call_response")
         if results:
             asked = {}
-            for x in self.lines.values():
+            for x in sorted(self.lines.values(), key=lambda x: x.order):
                 if x.call and x.conversation == cid and x.order < c.order:
                     asked.setdefault(x.call, []).append(x)
             for p in reversed(results):         # from the newest on: a framework may use an id again
@@ -499,6 +499,7 @@ class Store:
         # the tool calls of a broken reply were not made
         made = [] if c.open or c.info["status"] == "error" else _parts(output, "tool_call")
         had = {k: x for k, x in self.lines.items() if x.span == span}
+        self._drop_lines(had)       # its lines go last again, as in the copy a page keeps
         for n, p in list(enumerate(made))[-MAX_LINES:]:
             x = _Line()
             x.id, x.span, x.conversation, x.order, x.seq = f"{span}/{n}", span, cid, c.order, self.seq
@@ -506,12 +507,11 @@ class Store:
             x.tool = _one_line(p["name"]) if isinstance(p.get("name"), str) else ""
             x.text = arg_text(p.get("arguments"))
             x.call = p["id"][:MAX_LINE_TEXT] if isinstance(p.get("id"), str) else None
-            was = had.pop(x.id, None)
+            was = had.get(x.id)
             x.status = was.status if was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call) else "running"
             x.size = _line_size(x)
-            self.bytes += x.size - (was.size if was else 0)
+            self.bytes += x.size
             self.lines[x.id] = x
-        self._drop_lines(had)
         self._drop_lines(list(itertools.islice(self.lines, max(0, len(self.lines) - MAX_LINES))))
 
     def _drop_lines(self, ids):

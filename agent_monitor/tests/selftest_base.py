@@ -425,6 +425,11 @@ def test_tool_lines(ok):
     ok(took < 0.2 and all(len(t) == 200 for t in got[:5]) and got[5] == 'a: {"b":[1,true,null,"é\\""]}', f"only the start of huge arguments is read ({took:.2f} s)")
 
     s = stream.Store()
+    for span in ("o1", "o2", "o1"):
+        s.feed(line(rec(span, **tools(("1", "n", span)))))
+    ok([x["id"] for x in lines()] == ["o2/0", "o1/0"] and s.bytes == held(s), "a call sent again has its lines last, as in the copy a page keeps")
+
+    s = stream.Store()
     s.feed(line(rec("m1", **tools(*((str(i), "n", str(i)) for i in range(stream.MAX_LINES + 50))))))
     ok(len(s.lines) == 400 and lines()[0]["text"] == "50" and s.bytes == held(s), "the ring holds the newest 400, also of one reply")
     s.feed(line(rec("m2", **tools(("x", "n", "last")))))
