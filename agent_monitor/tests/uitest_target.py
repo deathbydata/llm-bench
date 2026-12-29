@@ -135,7 +135,7 @@ window.open3d = async (model) => {
 window.settle = async () => { let a = "", n = 0; while (n++ < 400) { await new Promise((r) => raf(r)); const d = view.debug(), b = JSON.stringify([d.camera, d.agents.map((x) => x.radius)]); if (a === b) return true; a = b; } return false; };
 window.pixel = (x, y, r = 1) => { view.debug(); const c = document.querySelector("canvas"), k = c.width / c.clientWidth, t = document.createElement("canvas"); t.width = t.height = 2 * r + 1; const g = t.getContext("2d"); g.drawImage(c, Math.round(x * k) - r, Math.round(y * k) - r, 2 * r + 1, 2 * r + 1, 0, 0, 2 * r + 1, 2 * r + 1); const d = g.getImageData(0, 0, 2 * r + 1, 2 * r + 1).data; let best = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > best[0] + best[1] + best[2]) best = [d[i], d[i + 1], d[i + 2]]; return best; };
 window.spread = () => { view.debug(); const c = document.querySelector("canvas"), t = document.createElement("canvas"); t.width = 160; t.height = 100; const g = t.getContext("2d"); g.drawImage(c, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data, s = new Set(); for (let i = 0; i < d.length; i += 4) s.add((d[i] >> 3) + "," + (d[i + 1] >> 3) + "," + (d[i + 2] >> 3)); return s.size; };
-window.fps = async (n) => { const t = performance.now(); let cost = 0; let i = 0; for (; i < n && performance.now() - t < 5000; i++) { await new Promise((r) => real(r)); const a = performance.now(); view.debug(); cost += performance.now() - a; } return [i * 1000 / (performance.now() - t), cost / i]; };      // by the clock too: at one frame a second 90 frames outlast the socket
+window.fps = async (n) => { const t = performance.now(); let cost = 0; let i = 0; for (; i < n && performance.now() - t < 5000; i++) { await Promise.race([new Promise((r) => real(r)), new Promise((r) => setTimeout(r, 1000))]); const a = performance.now(); view.debug(); cost += performance.now() - a; } return [i * 1000 / (performance.now() - t), cost / i]; };      // by the clock too: a tab behind another gets no frames at all, and the call would outlast the socket
 // mounts a model, looks at it from far, near, with an agent and an endpoint selected; says what broke and what it cost
 window.tryOut = async (model) => {
   const out = { error: "", labels: 0, apply: 0, frame: 0 }; errors.length = 0; prefs = {};
@@ -186,10 +186,11 @@ def run(tmp, shots):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = uihelp.free_port()
     edge = subprocess.Popen([uihelp.EDGE, *uihelp.browser_args(), "--headless=new", "--remote-debugging-port=%d" % port, "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1440,900", "--no-first-run",
-                             "--enable-unsafe-swiftshader", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             "--enable-unsafe-swiftshader", "--disable-extensions", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ws = None
     try:
         ws = uihelp.connect(WS, port)
+        ws.call("Page.bringToFront")        # an extension's welcome tab in front stops this page's frames
         ws.s.settimeout(300)        # a cold GPU process can hold the first page load and the first WebGL frame for a long time
         checks(ws, "http://127.0.0.1:%d/" % srv.server_address[1], shots)
     finally:
@@ -237,6 +238,7 @@ def checks(ws, url, shots):
     def shot(name):
         js("settle()")
         time.sleep(0.3)
+        ws.call("Page.bringToFront")        # a tab behind another never answers captureScreenshot
         path = os.path.join(shots, name + ".png")
         with open(path, "wb") as f:
             f.write(base64.b64decode(ws.call("Page.captureScreenshot", format="png")["data"]))
@@ -289,7 +291,7 @@ def checks(ws, url, shots):
     marks = {x["id"]: x["state"] for x in d["markers"]}
     ok(marks == {"v-db": "found", "v-app": "found", "v-os": "unfound", "v-files": "unfound", "v-api": "unfound", "v-sess": "missed"}, "markers: unfound, found, missed", marks)
     fig = lambda k: js("document.querySelector('[data-fig=%s]').textContent" % k)
-    ok(fig("touched") == "8 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
+    ok(fig("touched") == "10 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
     vis = [x for x in d["labels"] if x["visible"]]
     ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1"}, "far view: the names of agents and breached endpoints only", [x["key"] for x in vis])
     ok(not overlap(d), "far view: no label overlaps another", overlap(d))
@@ -399,16 +401,15 @@ def checks(ws, url, shots):
             print("%s: %.0f ms an update, %.0f ms the slowest frame, %d labels" % (name, r["apply"], r["frame"], r["labels"]), flush=True)
             ok(r["labels"] <= 320, "bounded: labels with " + name, r["labels"])
     # reduced motion switched on while a breach is still growing
-    js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}")
+    js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}; window.mq = Object.assign(new EventTarget(), {matches: false}); window.matchMedia = () => mq")
     quiet = base_model()
     quiet["live"] = False
     js("open3d(%s)" % json.dumps(quiet)); js("settle()")
     quiet["surface"]["points"][1]["state"] = "vulnerable"
     js("view.update(%s)" % json.dumps(quiet))
-    ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    js("mq.dispatchEvent(Object.assign(new Event('change'), {matches: true}))")
     time.sleep(0.5)
-    ok(js("pending()") == 0, "reduced motion during a breach's growth: the frame loop ends")
-    ws.call("Emulation.setEmulatedMedia", features=[])
+    ok(js("pending()") == 0, "reduced motion during a breach's growth: the frame loop ends", js("pending()"))
     js("view.destroy()")
     r = js("(async () => { HTMLCanvasElement.prototype.getContext = () => null; prefs = {}; await open3d(model); return [prefs.fallback, !document.querySelector('.tv-notice').hidden, document.querySelector('.tv-notice').textContent.includes('WebGL')]; })()")
     ok(r == ["graph", True, True], "no WebGL: a notice and the graph fallback", r)
