@@ -348,12 +348,12 @@
     "runs": 1
    },
    "engine_profile.py:selftest_lane_rules": {
-    "checks": 4,
+    "checks": 5,
     "failed": 0,
     "runs": 1
    },
    "engine_profile.py:selftest_lane_runs": {
-    "checks": 15,
+    "checks": 18,
     "failed": 0,
     "runs": 1
    },
@@ -764,7 +764,7 @@
    110,
    157
   ],
-  "total_checks": 7566,
+  "total_checks": 7570,
   "total_failed": 0
  },
  "--selftest-hard": {
