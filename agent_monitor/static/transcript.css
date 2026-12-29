@@ -45,7 +45,6 @@
 .tr-row.error { background: color-mix(in srgb, var(--am-st-failed) 9%, transparent); } .tr-row.error:hover, .tr-row.error:focus-within { background: color-mix(in srgb, var(--am-st-failed) 17%, transparent); }
 .tr-row.error::before { background: var(--am-st-failed); opacity: 1; }
 .tr-row.error :is(.al-tool, .al-what) { color: color-mix(in srgb, var(--am-st-failed) 78%, var(--am-text)); }
-.tr-row.fresh { animation: tr-in .9s ease-out; }
 
 .tr .tr-feed { position: absolute; right: 6px; top: 2px; height: 18px; padding: 0 7px; border: 1px solid var(--tr-rule); border-radius: min(var(--am-radius), 4px); background: var(--am-panel); box-shadow: -14px 0 12px var(--am-accent-dim); color: var(--tr-soft); font-size: 11px; line-height: 16px; opacity: 0; }
 .tr-row:hover .tr-feed, .tr-row:focus-within .tr-feed { opacity: 1; }
@@ -60,6 +59,5 @@
 @container (max-width: 460px) { .tr .tr-main { grid-template-columns: 8ch 4ch 9ch fit-content(40%) minmax(0, auto) 8px; column-gap: 5px; } }
 @container style(--am-texture: scan) { .tr-body { background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--am-line) 26%, transparent) 0 1px, transparent 1px 4px); } }
 @keyframes tr-blink { to { visibility: hidden; } }
-@keyframes tr-in { from { background-color: color-mix(in srgb, var(--hue) 26%, transparent); } }
 @media (hover: none) { .tr-feed { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .tr-row.fresh, .tr-row.running .tr-run { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .tr-row.running .tr-run { animation: none; } }

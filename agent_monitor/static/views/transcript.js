@@ -53,7 +53,6 @@ export function transcript(parent, api, options = {}) {
     const row = { box, main, feed, draw, sig: "", agent: null };
     main.onclick = () => { if (row.agent != null) api.select({ kind: "agent", id: row.agent }); };
     feed.onclick = () => { if (row.agent != null) api.openFeed(row.agent); };
-    for (const how of ["animationend", "animationcancel"]) box.addEventListener(how, (e) => { if (e.target === box) box.classList.remove("fresh"); });      // else it plays again each time the panel is shown
     return row;
   }
 
@@ -90,12 +89,13 @@ export function transcript(parent, api, options = {}) {
     let at = list.firstElementChild;
     for (const e of want) {
       let row = rows.get(e.key);
+      const flash = !row && !still.matches && added <= GLIDE && arrived.has(e.key);       // a flood after a pause does not flash
       if (!row) {
         row = spare.pop() || newRow(); rows.set(e.key, row); row.box.lineKey = e.key;
-        row.box.classList.toggle("fresh", !still.matches && added <= GLIDE && added > 0 && arrived.has(e.key));       // a flood after a pause does not flash
       }
       fill(row, e);
       if (row.box === at) at = at.nextElementSibling; else list.insertBefore(row.box, at);
+      if (flash) row.box.animate([{ backgroundColor: "color-mix(in srgb, var(--hue) 26%, transparent)", offset: 0 }], { duration: 900, easing: "ease-out" });
     }
     arrived.clear();
     empty.hidden = want.length > 0;

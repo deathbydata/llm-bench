@@ -228,15 +228,15 @@ def main():
         check("shown again: up to date", until("texts().at(-1) === 'n42' && bottom()", 5))
 
         # ---- motion
-        ev("$('.tr-rows').getAnimations().forEach(a => a.cancel())")
         ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        until("matchMedia('(prefers-reduced-motion: reduce)').matches", 5)
+        ev("$('.tr').getAnimations({subtree: true}).forEach(a => a.cancel())")        # those of the lines before
         mixed.append(line(43, status="running")); show(model(mixed, run="mixed"))
         check("reduced motion: nothing moves", ev("$('.tr').getAnimations({subtree: true}).length") == 0 and ev("bottom()"))
         ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "no-preference"}])
         until("!matchMedia('(prefers-reduced-motion: reduce)').matches", 5)
         mixed.append(line(44)); show(model(mixed, run="mixed"))
-        check("a new line glides in", ev("$('.tr-rows').getAnimations().length") == 1 and ev("$$('.tr-row.fresh').length") == 1,
-              ev("[$('.tr-rows').getAnimations().length, $$('.tr-row.fresh').length, $('.tr').className]"))
+        check("a new line glides in and flashes once", ev("$('.tr-rows').getAnimations().length") == 1 and ev("$$('.tr-row').slice(-2).map(r => r.getAnimations().length)") == [0, 1], ev("$$('.tr-row').slice(-2).map(r => r.getAnimations().length)"))
 
         # ---- a busy run, for the screenshots
         busy = [line(i * 2, *WORK[i % 5], "error" if i % 11 == 6 else "running" if i > 36 else "ok") for i in range(40)]
