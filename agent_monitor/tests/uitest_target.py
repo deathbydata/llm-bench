@@ -28,9 +28,9 @@ def agent(i, name, parent, status):
 AGENTS = [agent("a0", "Lead", None, "running"), agent("a1", "Query tester", "a0", "running"), agent("a2", "Script tester", "a0", "running"),
           agent("a3", "Upload tester", "a0", "running"), agent("a4", "Session tester", "a0", "waiting"), agent("a5", "Mapper", "a0", "done"),
           agent("a6", "Writer", "a0", "stopped"), agent("a7", "Query validator", "a1", "waiting"), agent("a8", "Script validator", "a2", "failed")]
-FIGURES = {a["id"]: {"calls": 3, "tokens_in": 1, "tokens_out": 1, "in_flight": int(a["id"] in ("a1", "a2")), "last_tool": "send", "last_lane": "A", "last_time": None} for a in AGENTS}
+FIGURES = {a["id"]: {"calls": 3, "tokens_in": 1, "tokens_out": 1, "in_flight": int(a["id"] in ("a1", "a2")), "last_tool": {"name": "send", "args": ""}, "last_lane": "A", "last_time": None} for a in AGENTS}
 CALLS = [{"span": "s%d" % i, "state": st, "start": "2026-01-01T10:00:%02dZ" % (50 - i), "duration_ms": 9, "tokens_in": 1, "tokens_out": 1, "tool_names": t}
-         for i, (st, t) in enumerate([("started", []), ("ok", ["send_request"]), ("error", []), ("ok", ["<b>run_shell</b>"]), ("ok", ["add_note"])])]
+         for i, (st, t) in enumerate([("running", []), ("ok", ["send_request"]), ("error", []), ("ok", ["<b>run_shell</b>"]), ("ok", ["add_note"])])]
 KINDS = [("injection", 4), ("client-side", 3), ("file", 2), ("auth", 3), ("info", 4)]
 STATE = {"injection1": "vulnerable", "client-side1": "vulnerable", "auth2": "blocked", "auth1": "clean", "info1": "clean", "info2": "blocked", "info3": "clean", "file1": "clean"}
 LINKS = [("a1", "injection1", 1), ("a1", "injection2", 0), ("a7", "injection1", 1), ("a2", "client-side1", 1), ("a2", "client-side2", 0), ("a8", "client-side1", 1),
@@ -39,7 +39,7 @@ LINKS = [("a1", "injection1", 1), ("a1", "injection2", 0), ("a7", "injection1", 
 
 def base_model():
     pts = [{"id": k + str(i), "label": "/%s/%s" % (k, "abcdef"[i - 1]), "kind": k, "state": STATE.get(k + str(i), "untested")} for k, n in KINDS for i in range(1, n + 1)]
-    return {"run": {"id": "r1", "name": "synthetic", "target": "synthetic target", "mode": "test", "status": "running", "started": 1, "ended": None},
+    return {"run": {"id": "r1", "name": "synthetic", "target": "synthetic target", "mode": "test", "status": "running", "started": "2026-01-01T09:59:00Z", "ended": None},
             "plugin": {"name": "test", "title": "Test", "capabilities": []}, "agents": AGENTS, "figures": FIGURES, "flags": [],
             "conversations": [{"id": "c1", "agent": "a1", "caller": "", "lane": "A", "state": "open", "calls": CALLS}], "notes": [], "plan": {"todos": [], "extras": []}, "findings": [],
             "surface": {"points": pts, "links": [{"agent": a, "point": p, "recorded": bool(r), "time": None} for a, p, r in LINKS]},
@@ -68,6 +68,17 @@ def map_model():
                      {"id": "f2", "rule": "surprise", "level": "warning", "title": "a finding the map lacks", "location": "/file/a", "agent": "a3", "time": None}]
     m["map"] = annotate(m)
     next(v for v in m["map"]["vulns"] if v["id"] == "v-sess")["state"] = "missed"        # as after a run's end, beside unfound ones
+    return m
+
+
+def path_model():
+    """Two endpoints of which one's path begins like the other's, and a finding off the map on each kind of location."""
+    m = map_model()
+    m["map"]["endpoints"][0]["path"], m["map"]["endpoints"][1]["path"] = "/login", "/orders/{id}/items"
+    m["surface"] = {"points": [], "links": []}
+    m["findings"] = [{"id": i, "rule": "odd", "level": "note", "title": i, "location": loc, "agent": None, "time": None}
+                     for i, loc in (("p1", "/login2"), ("p2", "http://h.example/base/login?next=/x"), ("p3", "GET /orders/42/items:7"), ("p4", "/my/deep/er/login"))]
+    m["map"].update(extras={"points": [], "findings": ["p1", "p2", "p3", "p4"]})
     return m
 
 
@@ -130,7 +141,8 @@ import("/static/views/target.js").then((m) => { window.mod = m; });
 window.open3d = async (model) => {
   window.model = model; const root = document.getElementById("root");
   window.view = mod.mount(root, { select: (s) => { selected.push(s); window.model = { ...window.model, selection: s.kind ? s : null }; view.update(window.model); }, openFeed() {}, pref: (k, v) => (v === undefined ? prefs[k] : (prefs[k] = v)) });
-  view.update(model); await view.ready; await new Promise((r) => raf(() => raf(r))); return view.debug().ready;
+  view.update(model); await view.ready; for (let i = 0; i < 1800 && !view.debug().ready && !view.debug().failed; i++) await new Promise((r) => raf(r));
+  await new Promise((r) => raf(() => raf(r))); return view.debug().ready;
 };
 window.settle = async () => { let a = "", n = 0; while (n++ < 400) { await new Promise((r) => raf(r)); const d = view.debug(), b = JSON.stringify([d.camera, d.agents.map((x) => x.radius)]); if (a === b) return true; a = b; } return false; };
 window.pixel = (x, y, r = 1) => { view.debug(); const c = document.querySelector("canvas"), k = c.width / c.clientWidth, t = document.createElement("canvas"); t.width = t.height = 2 * r + 1; const g = t.getContext("2d"); g.drawImage(c, Math.round(x * k) - r, Math.round(y * k) - r, 2 * r + 1, 2 * r + 1, 0, 0, 2 * r + 1, 2 * r + 1); const d = g.getImageData(0, 0, 2 * r + 1, 2 * r + 1).data; let best = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > best[0] + best[1] + best[2]) best = [d[i], d[i + 1], d[i + 2]]; return best; };
@@ -392,6 +404,22 @@ def checks(ws, url, shots):
     js("view.update({...%s, selection: null})" % json.dumps(m2)); js("settle()")
     click(by(dbg()["endpoints"], "finding:f3"))
     ok(js("selected.at(-1)") == {"kind": "finding", "id": "f3"}, "click a finding that has no endpoint: the finding is selected", js("selected.at(-1)"))
+
+    js("view.update(%s)" % json.dumps(path_model()))
+    d = {x["id"]: x["endpoint"] for x in dbg()["shafts"] if x["id"].startswith("finding:")}
+    ok(d == {"finding:p1": "finding:p1", "finding:p2": "e-injection1", "finding:p3": "e-injection2", "finding:p4": "finding:p4"},
+       "a finding off the map lies on an endpoint by whole path segments", d)
+
+    # another run: its own camera, and nothing of the last run's saved under it
+    js("prefs = {camera: {az: 1, pitch: .5, zoom: 1.2, auto: false}, cut: true}")
+    m3 = map_model()
+    m3["run"] = {**m3["run"], "id": "r2"}
+    js("view.update(%s)" % json.dumps(m3))
+    d = dbg()
+    ok(abs(d["camera"]["az"] - 1) < 0.01 and abs(d["camera"]["zoom"] - 1.2) < 0.01 and d["cut"] and d["selected"] is None, "another run: its own camera and cutaway", d["camera"])
+    time.sleep(0.4)
+    ok(js("prefs.camera.az") == 1, "another run: its saved camera is not overwritten")
+    js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}"); js("view.update(%s)" % json.dumps(m))
 
     # context loss, destroy, no WebGL
     r = js("""(async () => { const x = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); x.loseContext(); await new Promise((r) => setTimeout(r, 200)); const a = [view.debug().lost, !document.querySelector('.tv-notice').hidden];

@@ -1,8 +1,8 @@
 # Agent live monitor
 
 A small loopback web app that follows the prompt stream ([contracts/prompt-stream.md](contracts/prompt-stream.md)) and shows
-which agents talk to which model, live. This is the base: the stream reader and the server, for any agent harness. The
-page is described below. It reads only: it controls no run, starts no model, and writes nothing.
+which agents talk to which model, live, beside the state of an agent framework's own runs (Strix today) and a map of the
+target. It reads only: it controls no run, starts no model, and writes nothing.
 
 ## Start
 ```
@@ -12,6 +12,16 @@ uv run --no-project python -m agent_monitor --selftest            # offline, tem
 ```
 Copy `agent_monitor/settings.example.json` to `agent_monitor/settings.json` (git-ignored) and set the stream folder.
 Standard library only.
+
+### Run it in WSL
+When the runs and the stream are inside a WSL distribution, run the monitor there: the watcher then reads local files.
+```
+git clone https://github.com/deathbydata/llm-bench && cd llm-bench
+cp agent_monitor/settings.example.json agent_monitor/settings.json      # then set prompt_stream_dir and strix_runs_dir
+python3 -m agent_monitor
+```
+Open `http://127.0.0.1:8791/` in the Windows browser; WSL forwards its loopback ports. Use that address or `localhost`: any
+other `Host` is refused. The monitor binds to loopback only.
 
 ## Settings
 | Key | Default | Meaning |
@@ -46,6 +56,9 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 
 An unknown plugin, run or capability gives 404. A name in a request is only compared with the names the server knows.
 
+`/api/runs`, `/api/run` and `/api/map` answer 503 `{"error": "the plugin is busy"}` when the plugin is still being read after 5
+seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps its last data meanwhile and says so.
+
 - In `/api/state`, `reset: true` means the reply is everything: replace what you hold. Otherwise apply
   `removed_conversations` (with their calls) and `removed_calls` first, then the changed ones.
 - A conversation in `/api/state` has `plugin` (by its caller) and `agent` (from the plugin's `match`, or `null`; it is sent
@@ -67,17 +80,24 @@ An unknown plugin, run or capability gives 404. A name in a request is only comp
 ## The page
 `static/index.html` with `app.js` (header, view switch, drawer, URL hash), `model.js` (the model of every view) and `base.css`
 (the `--am-*` tokens a plugin may override under `[data-plugin="<name>"]`). Views are `static/views/<id>.js`, loaded when
-chosen; one that does not load shows a notice and the others still work.
+chosen; one that does not load is asked for twice more, then a notice says to reload and the others still work. The model and the view modules are described in
+[contracts/agent-monitor-frontend.md](contracts/agent-monitor-frontend.md).
 
+- **Graph:** the target, the root agent and its children by depth, with each agent's calls, tokens, todos and last tool call,
+  the calls in flight and the findings. Nodes can be dragged; the places are kept per run.
+- **Target:** the target as a sphere in 3D. Its shell is the attack surface, the agents are around it, a breach goes in. With a
+  map every endpoint, layer and asset is there from the start, and a breach goes as deep as the map says it reaches; without
+  one the endpoints appear as they are found and a breach stops just inside the shell.
 - **Panels:** lanes (from the stream), the Grafana frame, agent tree, feed, wiki, findings and plan.
 - **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
-- **Graph, Target:** separate modules.
-- The hash holds the view, run, plugin and selection. Per-view preferences are in localStorage as `am.<view>.<key>`.
-- The page also asks `/api/plugins`, `/api/runs?plugin=`, `/api/run/<plugin>/<run>/<capability>` and `/api/map?plugin=&run=`.
-  While they answer 404 it is the stream-only page: one node per conversation, plugin slots hidden.
-- Grafana: `grafana_panel_urls` in the `/api/info` reply. The server does not send it yet, and its
-  `Content-Security-Policy` refuses a frame from another origin; the page then shows a fallback.
-- Test: `uv run --no-project python agent_monitor/tests/uitest_shell.py` (headless Edge, invented data, shared test lock).
+- A click on an agent, an endpoint or a finding opens the drawer beside the view.
+- The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
+  the run list.
+- The hash holds the view, run, plugin and selection. Preferences are in localStorage per view and run.
+- It follows `/api/events`, and also asks for the stream every 4 seconds and for the plugin's data every 2. The two do not wait
+  for each other. On a 503 it keeps the last data, shows "plugin busy" in the header and asks again.
+- With no plugin run it is the stream-only page: one node per conversation, plugin slots hidden.
+- Grafana: the first address of `grafana_panel_urls`. If the frame does not load, a fallback with a link is shown.
 
 ## Layout
 | Folder in `agent_monitor/` | Holds |
@@ -95,6 +115,8 @@ A section uses another only through its contract (`docs/contracts/agent-monitor-
 uv run --no-project python -m agent_monitor --selftest                  # every selftest_*.py
 uv run --no-project python -m agent_monitor.tests.run --ui [name ...]   # the uitest_*.py, one at a time
 ```
+`uitest_all.py` is the end-to-end test: the real server on made-up runs and a made-up stream, and all four views. It saves a
+screenshot of each and prints the paths (`--shots <folder>` chooses the folder).
 
 A new test file is found by its name. A self-test has `run() -> (passed, failed)`; a browser test takes the shared lock
 with `take_lock` and `drop_lock` from `agent_monitor.tests`.
@@ -117,5 +139,5 @@ vulnerabilities and what each one reaches. Format and limits: [contracts/agent-m
 - A map that fails validation is listed with its error and not used.
 - **A map is an answer key.** Keep it out of anything an agent under test can read. It is shown to the person watching
   only, and nothing from it is sent to a run, a model or the gateway.
-- Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`); the server does not call it yet. Self-test:
+- Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`), called by the server for `/api/map`. Self-test:
   `uv run --no-project python -m agent_monitor.tests.selftest_targets`.
