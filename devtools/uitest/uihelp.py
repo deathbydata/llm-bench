@@ -46,7 +46,7 @@ def free_port():
 
 def start_edge(tmp, port, size="1500,1100"):
     return subprocess.Popen([EDGE, *browser_args(), "--headless=new", f"--remote-debugging-port={port}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=" + size,
-                             "--no-first-run", "--disable-gpu", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                             "--no-first-run", "--disable-extensions", "--disable-gpu", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
                              "--disable-backgrounding-occluded-windows", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

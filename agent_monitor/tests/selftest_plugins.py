@@ -180,6 +180,23 @@ def test_shapes(ok, tmp):
     ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
 
 
+def test_surface(ok, tmp):
+    root = os.path.join(tmp, "surface")
+    make_run(root, "cov_1")
+    rows = (("/a", "no_issue_found"), ("/a", "needs_follow_up"), ("/b", "needs_follow_up"), ("/b", "ruled_out"),
+            ("/c", "needs_follow_up"), ("/c", "reported"), ("/d", "Some Word"), ("/d", "no_issue_found"))
+    write(os.path.join(root, "cov_1", ".state", "coverage.json"), {str(i): {"surface": s, "outcome": o} for i, (s, o) in enumerate(rows)})
+    run = plugins.call("strix", "runs", root)[0]
+    got = {p["label"]: (p["state"], p.get("raw")) for p in plugins.call("strix", "surface", run)["points"]}
+    for label in ("/a", "/b"):
+        ok(got.get(label) == ("untested", "needs_follow_up"), f"a follow-up beats clean: {label}")
+    ok(got.get("/c") == ("vulnerable", "reported"), "vulnerable beats a follow-up")
+    ok(got.get("/d") == ("clean", "no_issue_found"), "every point carries the outcome word")
+    with mock.patch.dict(os.path.__dict__):     # Python below 3.12
+        os.path.__dict__.pop("isjunction", None)
+        ok(len(plugins.call("strix", "surface", run)["points"]) == 4, "no os.path.isjunction")
+
+
 def run():
     counts = [0, 0]
 
@@ -189,7 +206,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_manifests, test_shapes):
+        for test in (test_manifests, test_shapes, test_surface):
             try:
                 test(ok, tmp)
             except Exception as e:

@@ -14,7 +14,7 @@ RUN_STATUS = {"running": "running", "completed": "ended", "interrupted": "interr
 AGENT_STATUS = {"running": "running", "completed": "done", "stopped": "stopped", "failed": "failed", "crashed": "failed"}
 TODO_STATE = {"pending": "todo", "in_progress": "active", "done": "done"}
 OUTCOMES = {"reported": "vulnerable", "no_issue_found": "clean", "ruled_out": "clean", "needs_follow_up": "untested"}
-WORST_FIRST = ("vulnerable", "clean", "untested")      # a surface tried several times shows the first of these
+WORST_FIRST = ("vulnerable", "follow_up", "clean", "untested")      # a surface tried several times shows the first of these
 FLAGS = (("budget_stopped", "Budget used up", "stop"), ("reserve_stopped", "Reserve reached", "stop"),
          ("budget_paused", "Paused on budget", "warn"), ("operator_paused", "Paused by operator", "warn"))
 
@@ -58,7 +58,7 @@ def _load(folder, *parts):
         path = folder
         for part in ("", *parts):           # a link could lead out of the run folder
             path = os.path.join(path, part) if part else path
-            if os.path.islink(path) or os.path.isjunction(path):
+            if os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path):   # new in 3.12
                 return None
         if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
             return None
@@ -196,7 +196,7 @@ def plan(run):
 
 
 def surface(run):
-    points, links = {}, []
+    points, ranks, links = {}, {}, []
     for row in _state(run, "coverage.json").values():
         row = _dict(row)
         label = _str(row.get("surface"))
@@ -204,8 +204,9 @@ def surface(run):
             continue
         raw = _str(row.get("outcome"))
         state = OUTCOMES.get(_key(raw), "untested")
-        point = points.get(label)
-        if point is None or WORST_FIRST.index(state) < WORST_FIRST.index(point["state"]):
+        rank = WORST_FIRST.index("follow_up" if _key(raw) == "needs_follow_up" else state)    # an open follow-up beats clean
+        if label not in points or rank < ranks[label]:
+            ranks[label] = rank
             points[label] = _keep(id=label, label=label, kind=_str(row.get("risk_area")), state=state, raw=raw,
                                   evidence=_str(row.get("evidence")))
         if _str(row.get("agent_id")):

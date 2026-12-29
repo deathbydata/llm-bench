@@ -5,7 +5,7 @@ const VIEWS = { graph: "Graph", target: "Target", panels: "Panels", feed: "Feed"
 const $ = id => document.getElementById(id);
 let view = "panels", mounted = null, mounting = 0, menu = null, headSig = "", drawerSig = "";
 const start = new URLSearchParams(location.hash.slice(1));
-if (VIEWS[start.get("view")]) view = start.get("view");
+if (Object.hasOwn(VIEWS, start.get("view"))) view = start.get("view");
 
 const store = createModel(() => render());
 
@@ -22,7 +22,7 @@ const api = id => ({
   openFeed: agent => { store.select({ kind: "agent", id: agent }); show("feed"); },
   loadConversation: cid => store.loadConversation(cid),
   pref: (key, value) => {
-    const k = `am.${id}.${key}`;
+    const run = store.runId(), k = run ? `am.${id}.${run}.${key}` : `am.${id}.${key}`;
     try {
       if (value !== undefined) localStorage.setItem(k, JSON.stringify(value));
       return JSON.parse(localStorage.getItem(k) ?? "null");
@@ -218,7 +218,7 @@ window.addEventListener("hashchange", () => {
   const p = new URLSearchParams(location.hash.slice(1)), s = p.get("sel");
   store.setRun(p.get("run"));
   store.select(s?.includes(":") ? { kind: s.slice(0, s.indexOf(":")), id: s.slice(s.indexOf(":") + 1) } : null);
-  if (VIEWS[p.get("view")] && p.get("view") !== view) show(p.get("view"));
+  if (Object.hasOwn(VIEWS, p.get("view")) && p.get("view") !== view) show(p.get("view"));
 });
 show(view);
 store.start();
