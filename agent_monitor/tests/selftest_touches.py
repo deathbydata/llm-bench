@@ -278,6 +278,14 @@ def test_params(ok, tmp):
         runs.touch()
         m = site.get("/api/map?plugin=strix&run=r1")
         ok([(e["id"], e["points"]) for e in m["endpoints"]] == [("orders", ["/orders/42/items"]), ("rest", [])] and m["figures"]["endpoints_inferred"] == 1, "a path on a map's endpoint with {id}")
+        make_run(root, "r2")
+        runs.poll()
+        for conv, home in (("other", ("strix", "r2")), ("nobody", None)):
+            store.feed(line(rec("s-" + conv, conv, new=["x"], lab__caller="strix", gen_ai__output__messages=reply(("exec_command", {"cmd": f"curl http://target.example/{conv}"})))))
+            if home:
+                store.set_agent(conv, B, home)
+        runs.touch()
+        ok(list(runs.touched["r1"].paths) == ["/orders/42/items"] and list(runs.touched["r2"].paths) == ["/other"], "a call of another run's agent is that run's, one of no agent nobody's")
         early = cost(1, 100)
         cost(101, 1900)
         late = cost(2001, 100)
