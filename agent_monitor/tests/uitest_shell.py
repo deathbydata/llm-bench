@@ -214,9 +214,11 @@ def drive(ws, base):
     has("[data-conversation=c1]", "earlier turns not loaded", "earlier-turns marker")
     has("[data-span=s2]", "in flight", "a running call")
     has("[data-conversation=c2]", "demo broke", "an error is marked")
+    js("document.querySelector('[data-conversation=c3]').__kept = 1")
     click("[data-span=s1]")
     for s in ("demo question", "demo thinking", "demo answer", "demo_tool", "demo result", "new messages"):
         has(".cbody", s, "expanded call shows " + s)
+    ok(js("document.querySelector('[data-conversation=c3]').__kept") == 1, "a conversation that did not change is not built again")
     ok(js("!window.__pwn && !document.querySelector('#view img')"), "stream markup stays text")
     click("[data-conversation=c1] [data-once=system]")
     has("[data-conversation=c1]", "demo system prompt", "system prompt, shown once")
