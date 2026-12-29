@@ -2215,12 +2215,14 @@ class Control:
         self.modules = modules_store.ModuleStore(self.modules_path)     # reads and writes nothing until used; never imports the source
         if queue_path and enabled:
             import runqueue
-            self._real_pre = runqueue.real_preconditions       # the self-test replaces it with a fake
+            self._real_pre, self._free_ram = runqueue.real_preconditions, runqueue.free_ram_gb       # the self-test replaces them with fakes
             self.queue = runqueue.RunQueue(queue_path, self._queue_spawn, validate=self.validate, busy=self._manual_active, slot_lock=self.lock,
                                            preconditions=lambda it: self._queue_pre(it), kill=lambda h: self._queue_kill(h),
                                            outcome=lambda it, h: self._queue_outcome(it, h), poll=lambda h: self._queue_poll(h),
                                            pid_alive=lambda pid, created: self._queue_alive(pid, created), models=self.entries,
-                                           scan=lambda args: bool(PORT_MODULES & set(self.validate(args).modules)))
+                                           scan=lambda args: PORT_MODULES & set(self.validate(args).modules),
+                                           port_busy=lambda p: self.port_busy(p), free_ram=lambda: self._free_ram(),
+                                           fixed_block=lambda args: self._fork_block(self.validate(args)))
             self.queue.start()
 
     # -- run queue
@@ -2248,10 +2250,11 @@ class Control:
         """RunQueue's spawn: called with self.lock already held by the queue (never take it again here)."""
         args = list(item["args"])
         ns = self.validate(args)
-        err = self._port_error(ns)
+        block = item.get("scan_block") or 0
+        err = self._port_error(ns, block)
         if err:
             raise RuntimeError(err)
-        final = self._final_args(args, ns, "off")
+        final = self._final_args(args, ns, "off") + (["--scan-block", str(block)] if block else [])
         cid = self._spawn(self.build_cmd(final), item.get("note") or None, "bench")
         ch = self.children[cid]
         ch.item = item["id"]
@@ -3112,6 +3115,8 @@ class Control:
         if not isinstance(args, list) or len(args) > 40 or not all(isinstance(x, str) and len(x) < 500 and "\0" not in x for x in args):
             raise ValueError("args must be a list of at most 40 short strings")
         for a in args:
+            if a.split("=", 1)[0] == "--scan-block":
+                raise ValueError("--scan-block is chosen by the run queue; leave it out")
             if a.startswith("-") and a.split("=", 1)[0] not in ALLOWED_FLAGS:
                 raise ValueError(f"flag not allowed here: {a.split('=', 1)[0]}. Allowed: {' '.join(sorted(ALLOWED_FLAGS))}")
         err = io.StringIO()
@@ -3246,6 +3251,19 @@ class Control:
             raise ValueError(f"request {rid} of recording {fid!r} belongs to module {mod!r}, which cannot be forked")
         return mod
 
+    def _fork_block(self, ns):
+        """The block of scan ports a fork of a scan-type request must run on: its parent's, whose ports the replayed messages
+        name (0 when the recording has none).  None for any other run."""
+        if ns.fork_from is None or not PORT_MODULES & set(ns.modules):
+            return None
+        try:
+            with open(os.path.join(self.results, "live", ns.fork_from + ".jsonl"), encoding="utf-8", errors="replace") as f:
+                e = next((e for e in (json.loads(f.readline()) for _ in range(50)) if e.get("ev") == "run_start"), {})
+            n = (e.get("scan_block") or {}).get("block")
+        except (OSError, ValueError, AttributeError):
+            n = None
+        return n if type(n) is int and 0 <= n <= 15 else 0
+
     @staticmethod
     def _fork_module_read(fid, rid, path):
         """The module field of request rid in the recording at path (any value, None when absent); ValueError when unreadable
@@ -3375,22 +3393,25 @@ class Control:
                 return 409, {"error": QUEUE_BUSY, "queue": True}
             if self.active():
                 return 409, {"error": "a call is already running; stop it first", "active": self.active_cid()}
-            err = self._port_error(ns)
+            block = self._fork_block(ns) or 0
+            err = self._port_error(ns, block)
             if err:
                 return 409, {"error": err}
-            final = self._final_args(args, ns, "on")
+            final = self._final_args(args, ns, "on") + (["--scan-block", str(block)] if block else [])
             return 200, {"id": self._spawn(self.build_cmd(final), text, "bench"), "argv": final}
 
-    def _port_error(self, ns):
-        """The port rules of a bench call (the caller holds self.lock): an error message, or None."""
+    def _port_error(self, ns, block=0):
+        """The port rules of a bench call whose scan targets use this block of ports (the caller holds self.lock): an error
+        message, or None."""
         if not ns.remote_only:
             if self.port_busy(BENCH_PORT):
                 return f"port {BENCH_PORT} is in use (another benchmark or llama-server is running)"
         elif PORT_MODULES & set(ns.modules):
-            for p in (BENCH_PORT, SCAN_PORT):
+            target = SCAN_PORT + 1000 * block
+            for p in (BENCH_PORT, target):
                 if self.port_busy(p):
                     return (f"port {p} is in use: a hosted-endpoint run with scan, scanplus or juiceshop needs "
-                            f"ports {BENCH_PORT} and {SCAN_PORT} free (another benchmark is running)")
+                            f"ports {BENCH_PORT} and {target} free (another benchmark is running)")
         return None
 
     def _final_args(self, args, ns, viz):
@@ -4199,8 +4220,10 @@ def make_handler(results, ctl, lan=False, auth=None):
                     st["last_error"] = None
                     for r in st["running"]:
                         r["lanes"] = None
+                    st["lanes"] = None
                     for w in [*st["waits"], *([st["waiting_on"]] if st["waiting_on"] else [])]:
-                        w["reasons"] = ["the model's server is busy with another client" if x.startswith("lane ") else x for x in w["reasons"]]
+                        w["reasons"] = [("the model's server is not answering" if x.endswith(" is not answering") else "the model's server is busy with another client")
+                                        if x.startswith("lane ") else x for x in w["reasons"]]
                 return self._json(st, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
                 try:
@@ -5000,18 +5023,33 @@ while True:
 
 def selftest_parallel(ok):
     """Two queue items on two lanes at once: the calls, info, cancel by id, stop, the command watcher and shutdown."""
-    import tempfile, shutil
+    import tempfile, shutil, http.server
     tmp = tempfile.mkdtemp(prefix="dash-parallel-")
+    asked, KEY = [], "LLMB_SELFTEST_LANEKEY"
+
+    class Health(http.server.BaseHTTPRequestHandler):       # a llama-server lane: only its /health is asked
+        def do_GET(self):
+            asked.append((self.path, "MARKER-lane" in str(self.headers)))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    hsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
+    threading.Thread(target=hsrv.serve_forever, daemon=True).start()
+    os.environ[KEY] = "MARKER-lane"
     child, cfgp = os.path.join(tmp, "qchild.py"), os.path.join(tmp, "models.json")
     open(child, "w").write(QUEUE_CHILD)
     cfg = {n: {"ctx": [4096], "endpoint": f"http://127.0.0.1:{p}/v1", "api_model": n} for n, p in (("ra", 9), ("rb", 7), ("rb2", 7), ("rc", 5))}
     cfg["loc"] = {"ctx": [4096], "path": "x"}
+    cfg["rl"] = {"ctx": [4096], "endpoint": f"http://127.0.0.1:{hsrv.server_address[1]}/v1", "api_model": "rl", "server": "llama", "api_key_env": KEY}
     json.dump({"models": cfg}, open(cfgp, "w"))
     c = Control(os.path.join(tmp, "res"), True, cfgp, queue_path=os.path.join(tmp, "q", "run-queue.json"))
     live = os.path.join(c.results, "live")
     os.makedirs(live)
     c.build_cmd = lambda args: [sys.executable, child, *args]
-    c.port_busy, c._real_pre, c.grace = (lambda port=BENCH_PORT: False), (lambda it: []), 3.0
+    c.port_busy, c._real_pre, c.grace, c._free_ram = (lambda port=BENCH_PORT: False), (lambda it: []), 3.0, (lambda: 100.0)
     c.queue.tick_s = 0.05
 
     def wait(cond, secs=25):
@@ -5096,13 +5134,27 @@ def selftest_parallel(ok):
         s_a, s_b, lo, g = add("ra", "scan"), add("rb", "scan"), add("loc"), add("rc")
         c.queue_op("resume", {})
         ok(wait(lambda: started(s_a) and started(g)) and st(s_b)["state"] == st(lo)["state"] == "waiting",
-           "parallel: one scan-type item at a time, a local item waits, a later remote item passes both")
+           "parallel: one lane that answers: one scan-type item at a time, a local item waits, a later remote item passes both")
+        lanes = c.queue.state()["lanes"]
+        ok([(x["lane"], x["up"]) for x in lanes] == [(f"127.0.0.1:{hsrv.server_address[1]}", True)] and asked and set(asked) == {("/health", False)},
+           f"parallel: the lane's health is asked without its key ({lanes} {asked})")
+        # a second scan item gets the next block of ports, checked before it starts
+        looked = []
+        c._real_pre = lambda it: looked.append((it["id"], it["scan_block"])) or []
+        c.queue_op("settings", {"scan_max": 2})
+        ok(wait(lambda: started(s_b)) and st(s_b)["argv"][-2:] == ["--scan-block", "1"] and "--scan-block" not in st(s_a)["argv"] and looked == [(s_b, 1)],
+           f"parallel: the second scan item runs with --scan-block 1, the first without the option ({st(s_b)['argv']} {looked})")
+        ns, c.port_busy = c.validate(["--models", "rb", "--tests", "scan"]), (lambda port=BENCH_PORT: port == SCAN_PORT + 1000)
+        ok(c._port_error(ns) is None and "19080" in c._port_error(ns, 1), "parallel: the port rule looks at the item's own block")
+        c.port_busy = lambda port=BENCH_PORT: False
         time.sleep(0.3)
         kids = c.live_children()
         c.shutdown()
-        ok(len(kids) == 2 and not c.active() and all(k.stopping for k in kids), "parallel: shutdown stops every child")
+        ok(len(kids) == 3 and not c.active() and all(k.stopping for k in kids), "parallel: shutdown stops every child")
     finally:
         c.shutdown()
+        hsrv.shutdown(); hsrv.server_close()
+        os.environ.pop(KEY, None)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -5229,6 +5281,9 @@ def selftest_queue(ok):
         for name, body in (("unknown flag", {"args": ["--bogus", *G]}), ("unknown model", {"args": ["--models", "nope", *G]}),
                            ("--allow-remote on a local model", {"args": ["--models", "okm", "--allow-remote", *G]}),
                            ("extra body field", {"args": ["--models", "okm", *G], "x": 1}),
+                           ("--scan-block", {"args": ["--models", "rem", "--tests", "scan", "--scan-block", "2"]}),
+                           ("--scan-block=", {"args": ["--models", "rem", "--tests", "scan", "--scan-block=2"]}),
+                           ("--scan-block shortened", {"args": ["--models", "rem", "--tests", "scan", "--scan-bl", "2"]}),
                            ("smuggled --config", {"args": ["--tests", "gen", "--config", "x"]}),
                            ("args not a list", {"args": "--tests gen --config x"}), ("args missing", {"note": "n"}),
                            ("front not a bool", {"args": ["--models", "okm", *G], "front": "yes"}),
@@ -5271,8 +5326,9 @@ def selftest_queue(ok):
         real_state = ctl.queue.state
 
         def lane_state():       # an item running on one endpoint, another held by a busy one
-            w = {"id": bb, "since": 0, "next": 0, "reasons": ["lane secret-rig:8080 is busy with another client", "free RAM"]}
-            return dict(real_state(), running=[{"id": a, "lanes": ["secret-rig:8080"]}], waits=[w], waiting_on=w)
+            w = {"id": bb, "since": 0, "next": 0, "reasons": ["lane secret-rig:8080 is busy with another client", "free RAM", "lane secret-rig:8081 is not answering"]}
+            return dict(real_state(), running=[{"id": a, "lanes": ["secret-rig:8080"], "scan_block": 1}], waits=[w], waiting_on=w,
+                        lanes=[{"lane": "secret-rig:8080", "up": True, "checked_t": 1.0}])
         ctl.queue.state = lane_state
         try:
             c, r = req(bl, "/api/queue")
@@ -5280,7 +5336,8 @@ def selftest_queue(ok):
             c2, r2 = req(b, "/api/queue")
         finally:
             del ctl.queue.state
-        ok(c == 200 and "secret-rig" not in json.dumps(r) and r["running"][0]["id"] == a and r["waiting_on"]["reasons"][1] == "free RAM"
+        ok(c == 200 and "secret-rig" not in json.dumps(r) and r["running"][0]["id"] == a and r["waiting_on"]["reasons"][1:] == ["free RAM", "the model's server is not answering"]
+           and r["lanes"] is None and r["running"][0]["scan_block"] == 1 and r2["lanes"][0]["lane"] == "secret-rig:8080"
            and c2 == 200 and r2["running"][0]["lanes"] == ["secret-rig:8080"] and "secret-rig" in r2["waits"][0]["reasons"][0],
            "queue: GET /api/queue names no endpoint of a running or held item to a locked LAN client; on the machine it does")
         lan_srv._test_client = None
@@ -6016,7 +6073,7 @@ def selftest_testcmd(ok):
         os.makedirs(wlive)
         wctl = Control(wres, False)
         rq = runqueue.RunQueue(os.path.join(tmp, "q", "q.json"), lambda item: types.SimpleNamespace(poll=lambda: None, pid=None, call_id=None, argv=None),
-                               preconditions=lambda it: [], poll=lambda h: wctl._queue_poll(h), sleep=lambda x: None)
+                               preconditions=lambda it: [], poll=lambda h: wctl._queue_poll(h), sleep=lambda x: None, models=lambda: {})
         wctl.queue = rq
         rq.resume()
         iid = rq.add({"args": ["--models", "m", "--tests", "gen,tools,agent"], "time_limit_min": 90})["added"]
@@ -6295,6 +6352,26 @@ def selftest_fork(ok):
         ok(perr and str(SCAN_PORT) in perr and perr_hard is None, f"validate: the scan port rule applies to a hosted scan fork only ({perr} / {perr_hard})")
         ok(c == 409 and str(SCAN_PORT) in r["error"] and sorted(os.listdir(forks)) == files and len(spawned) == 1,
            f"fork: a hosted scan fork with port {SCAN_PORT} busy -> 409, no prompt file left ({c} {r})")
+        # the replayed messages name the parent's ports: its fork runs on the same block, queued or launched by hand
+        with open(os.path.join(live, "rscan.jsonl"), encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f if x.strip()]
+        import bench_fit, runqueue
+        from engine import scan_block
+        lines[0].update(scan_block.fields(scan_block.apply({}, 2)))        # as the engine writes it
+        with open(os.path.join(live, "rscan2.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(x) + "\n" for x in lines)
+        real_spawn, ctl._spawn = ctl._spawn, lambda *x: "no-child"
+        try:
+            finals = [ctl.launch(fa(x, "--allow-remote"))[1].get("argv") or [] for x in ("rscan", "rscan2")]
+        finally:
+            ctl._spawn = real_spawn
+        fb = [ctl.queue._fixed_block(fa(x, "--allow-remote")) for x in ("rscan", "rscan2", "rem")]
+        ok(fb == [0, 2, None] and "--scan-block" not in finals[0] and finals[1][-2:] == ["--scan-block", "2"],
+           f"fork: a scan fork takes its parent's block of ports ({fb} {finals})")
+        got = [bench_fit.build_parser().parse_args(x).scan_block for x in finals]
+        odd = [n for n in range(runqueue.SCAN_BLOCKS) if set(runqueue.scan_ports(n)) != scan_block._all(scan_block.ports_of({}, n))]
+        ok(got == [0, 2] and not odd and runqueue.SCAN_BLOCKS == scan_block.MAX_BLOCK + 1,
+           f"scan blocks: the queue and the engine mean the same ports, and the engine takes the queue's option ({got} {odd})")
         ctl._real_pre = lambda it: ["real checks"]
         try:
             pre = (ctl._queue_pre({"id": "s", "args": fa("rscan", "--allow-remote")}), ctl._queue_pre({"id": "h", "args": fa("rem", "--allow-remote")}))
