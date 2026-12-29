@@ -3,7 +3,7 @@
    The DOM is built once; polls only update the nodes that changed, so the input, the command field, focus and scroll survive. */
 (function (B) {
   const { h, fmtTime, go, onLeave, S } = B;
-  const HIDDEN = new Set(['--viz', '--color', '--config']);       // flags the server adds itself
+  const HIDDEN = new Set(['--viz', '--color', '--config', '--scan-block']);       // flags the server or the queue adds itself
   const FLAGLESS = new Set(['--no-keys']);
 
   const { ctl } = B, { cmdArgs, toCmd } = ctl;

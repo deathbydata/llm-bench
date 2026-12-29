@@ -223,6 +223,41 @@
     const stepBtn = (txt, ttl, d) => { const b = h('button', { class: 'k-act', type: 'button', title: ttl, on: { click: () => { const i = picker.selectedIndex + d; if (i >= 0 && i < picker.options.length) pick(picker.options[i].value); } } }, txt); b.setAttribute('aria-label', ttl); return b; };
     const prevBtn = stepBtn('<', 'previous run file', -1), nextBtn = stepBtn('>', 'next run file', 1);
     const stepSync = () => { prevBtn.disabled = picker.selectedIndex <= 0; nextBtn.disabled = picker.selectedIndex < 0 || picker.selectedIndex >= picker.options.length - 1; };
+    // ---- running strip: one button per active run, only while two or more are active
+    const strip = h('div', { class: 'run-strip' }), seen = new Map();     // per active recording: {next, t0, cur, btn}
+    let stripIds = '', stripBusy = false;
+    async function stripSync(f) {
+      const act = f.files.filter((x) => x.active);
+      if (act.length < 2) { strip.textContent = ''; stripIds = ''; seen.clear(); return; }
+      if (stripBusy) return; stripBusy = true;
+      try {
+        let running = [];       // the queue knows each run's lanes; a run started by hand shows no port
+        try { const r = await B.ctl.api('/api/queue'); if (r.ok) running = r.j.running || []; } catch (e) { /* optional */ }
+        await Promise.all(act.map(async (x) => {
+          if (!seen.has(x.id)) seen.set(x.id, { next: 0, t0: 0, cur: '' });
+          const s = seen.get(x.id);
+          try {
+            const d = await B.getJSON('/api/live/' + encodeURIComponent(x.id) + '?from=' + s.next);
+            for (const e of d.events) { if (e.ev === 'run_start') s.t0 = e.t; if (e.ev === 'module_start') s.cur = e.module; }
+            if (d.events.length) s.next = d.next;
+          } catch (e) { /* this run shows what is known */ }
+        }));
+        const ids = act.map((x) => x.id).sort();
+        if (ids.join() !== stripIds) {      // sorted by name: a button does not move when its run writes
+          stripIds = ids.join();
+          for (const id of ids) seen.get(id).btn = h('button', { type: 'button', on: { click: () => { pick(id); mark(); } } });
+          strip.textContent = ''; strip.appendChild(h('div', { class: 'toolbar' }, ids.map((id) => seen.get(id).btn)));
+        }
+        for (const x of act) {
+          const s = seen.get(x.id), st = x.run_start || {}, q = running.find((r) => r.pid && r.pid === st.pid);
+          const ports = ((q && q.lanes) || []).map((l) => String(l).split(':').pop()).join(', ');
+          s.btn.dataset.run = x.id;
+          s.btn.textContent = [st.model || '?', ports ? 'port ' + ports : '', s.cur || '-', s.t0 ? mmss(Date.now() / 1000 - s.t0) : '-'].filter(Boolean).join(' · ');
+        }
+        mark();
+      } finally { stripBusy = false; }
+    }
+    const mark = () => { for (const [id, s] of seen) { if (!s.btn) continue; const on = id === (S.lf || feed.id); s.btn.className = 'btn' + (on ? ' primary' : ''); s.btn.setAttribute('aria-pressed', String(on)); } };
     const gGen = gauge('Generation'), gGpu = gauge('GPU');
     const hero = h('div', {}), pipe = h('div', {}), tiles = h('div', { class: 'tiles' }), stats = h('div', { class: 'stats nog' }, tiles, gGen.el, gGpu.el), conv = h('div', { class: 'col-main' }), side = h('div', { class: 'col-side' });
     // ---- playhead and transport bar.  follow: P tracks the last event (LIVE, or ENDED on a finished recording); otherwise P is the
@@ -493,6 +528,7 @@
       if (cmdFor !== f.id) { cmdFor = f.id; cmdList = []; cmdT = 0; cmdSig = ''; }
       if (Date.now() - cmdT > 2000) cmdFetch(f); else paintCmds(f);
     }
+    root.appendChild(strip);
     root.appendChild(h('div', { class: 'toolbar' }, h('label', {}, 'Run file', h('span', { class: 'run-pick' }, prevBtn, picker, nextBtn))));
     const body = h('div', { class: 'pb-body' }, hero, pipe, stats, h('div', { class: 'row' }, conv, side));
     root.appendChild(body);
@@ -642,6 +678,7 @@
     feedId = () => feed.id;
     const feed = liveFeed(() => S.lf, (f, changed) => {
       lastF = f;
+      stripSync(f);
       const ids = f.files.map((x) => x.id + (x.active ? '*' : '')).join(',');
       if (ids !== sig) {
         sig = ids; picker.textContent = '';
