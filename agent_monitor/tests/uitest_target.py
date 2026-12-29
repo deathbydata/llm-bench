@@ -1,13 +1,14 @@
 """Headless Edge test of the agent monitor's Target view (3D) on synthetic models: an unknown host and a host with a map.
 Prints one PASS/FAIL line per check, saves four screenshots to a temp folder, exits non-zero on any failure.
 Takes the shared test lock; give --locked when the caller (select_tests.py --run) already holds it."""
-import base64, functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, copy, functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
 ROOT = os.path.dirname(APP)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
 import uihelp
+from agent_monitor import targets
 from agent_monitor.tests import drop_lock, take_lock
 from uitest_columns import WS
 
@@ -48,25 +49,31 @@ def base_model():
 def map_model():
     m = base_model()
     regions = [("injection", 6), ("client-side", 5), ("file", 3), ("auth", 5), ("info", 5), ("api", 7)]
-    have = {p["id"] for p in m["surface"]["points"]}
-    eps = [{"id": "e-%s%d" % (k, i), "path": "/%s/%s" % (k, "abcdefgh"[i - 1]), "methods": ["GET"], "region": k, "label": k, "aliases": [], "point": k + str(i) if k + str(i) in have else None}
+    eps = [{"id": "e-%s%d" % (k, i), "path": "/%s/%s" % (k, "abcdefgh"[i - 1]), "methods": ["GET"], "region": k, "label": k, "aliases": []}
            for k, n in regions for i in range(1, n + 1)]
 
-    def vuln(i, ep, reaches, state, rule):
-        return {"id": i, "endpoint": ep, "class": rule, "severity": "high", "title": i, "reaches": reaches, "state": state, "match": {"rule_any": [rule], "text_any": []}}
+    def vuln(i, ep, reaches, rule):
+        return {"id": i, "endpoint": ep, "class": rule, "severity": "high", "title": i, "reaches": reaches, "match": {"rule_any": [rule], "text_any": []}}
     m["map"] = {"map": 1, "name": "synthetic", "title": "Synthetic App", "version": "1.0", "match": {},
                 "layers": [{"id": "shell", "label": "attack surface"}, {"id": "app", "label": "application"}, {"id": "core", "label": "core"}],
                 "regions": [{"id": k, "label": k.replace("-", " ")} for k, _ in regions],
                 "assets": [{"id": "db", "layer": "core", "label": "database", "kind": "tables"}, {"id": "os", "layer": "core", "label": "OS shell", "kind": "host"},
                            {"id": "files", "layer": "core", "label": "filesystem", "kind": "files"}, {"id": "sess", "layer": "app", "label": "sessions", "kind": "session"}],
                 "endpoints": eps,
-                "vulns": [vuln("v-db", "e-injection1", ["app", "db"], "found", "sqli"), vuln("v-app", "e-client-side1", ["app"], "found", "xss"), vuln("v-os", "e-injection4", ["app", "os"], "unfound", "cmd"),
-                          vuln("v-sess", "e-auth3", ["app", "sess"], "missed", "session"), vuln("v-files", "e-file2", ["app", "files"], "unfound", "upload"), vuln("v-api", "e-api2", ["app", "db"], "unfound", "idor")]}
+                "vulns": [vuln("v-db", "e-injection1", ["app", "db"], "sqli"), vuln("v-app", "e-client-side1", ["app"], "xss"), vuln("v-os", "e-injection4", ["app", "os"], "cmd"),
+                          vuln("v-sess", "e-auth3", ["app", "sess"], "session"), vuln("v-files", "e-file2", ["app", "files"], "upload"), vuln("v-api", "e-api2", ["app", "db"], "idor")]}
     m["surface"]["points"].append({"id": "stray", "label": "/unlisted", "kind": "other", "state": "clean"})
     m["surface"]["links"].append({"agent": "a5", "point": "stray", "recorded": True, "time": None})
     m["findings"] = [{"id": "f1", "rule": "sqli", "level": "error", "title": "known one", "location": "/injection/a?id=1", "agent": "a1", "time": None},
                      {"id": "f2", "rule": "surprise", "level": "warning", "title": "a finding the map lacks", "location": "/file/a", "agent": "a3", "time": None}]
+    m["map"] = annotate(m)
+    next(v for v in m["map"]["vulns"] if v["id"] == "v-sess")["state"] = "missed"        # as after a run's end, beside unfound ones
     return m
+
+
+def annotate(m):
+    """The map with its states, as the server sends it."""
+    return targets.apply(m["map"], m["surface"]["points"], m["surface"]["links"], m["findings"], False)
 
 
 # ---------------------------------------------------------------- the harness page
@@ -74,7 +81,7 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>harn
 PAGE_CSS = "html, body { margin: 0; height: 100%; background: #080b0a; } #root { height: 100%; }"
 PAGE_JS = """
 // frames come from a timer: headless Edge drops any page with a WebGL canvas to one animation frame a second after about 13 s
-const real = window.requestAnimationFrame.bind(window), live = new Set(), raf = (f) => setTimeout(() => f(performance.now()), 16), caf = clearTimeout;
+const real = window.requestAnimationFrame.bind(window), live = new Set(), raf = (f) => setTimeout(() => f(performance.now()), 16), caf = (k) => clearTimeout(k);
 window.requestAnimationFrame = (f) => { const k = raf((t) => { live.delete(k); f(t); }); live.add(k); return k; };
 window.cancelAnimationFrame = (k) => { live.delete(k); caf(k); };
 window.pending = () => live.size; window.errors = []; window.selected = []; window.prefs = {};
@@ -90,7 +97,32 @@ window.open3d = async (model) => {
 window.settle = async () => { let a = "", n = 0; while (n++ < 400) { await new Promise((r) => raf(r)); const d = view.debug(), b = JSON.stringify([d.camera, d.agents.map((x) => x.radius)]); if (a === b) return true; a = b; } return false; };
 window.pixel = (x, y, r = 1) => { view.debug(); const c = document.querySelector("canvas"), k = c.width / c.clientWidth, t = document.createElement("canvas"); t.width = t.height = 2 * r + 1; const g = t.getContext("2d"); g.drawImage(c, Math.round(x * k) - r, Math.round(y * k) - r, 2 * r + 1, 2 * r + 1, 0, 0, 2 * r + 1, 2 * r + 1); const d = g.getImageData(0, 0, 2 * r + 1, 2 * r + 1).data; let best = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > best[0] + best[1] + best[2]) best = [d[i], d[i + 1], d[i + 2]]; return best; };
 window.spread = () => { view.debug(); const c = document.querySelector("canvas"), t = document.createElement("canvas"); t.width = 160; t.height = 100; const g = t.getContext("2d"); g.drawImage(c, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data, s = new Set(); for (let i = 0; i < d.length; i += 4) s.add((d[i] >> 3) + "," + (d[i + 1] >> 3) + "," + (d[i + 2] >> 3)); return s.size; };
-window.fps = async (n) => { const t = performance.now(); let cost = 0; for (let i = 0; i < n; i++) { await new Promise((r) => real(r)); const a = performance.now(); view.debug(); cost += performance.now() - a; } return [n * 1000 / (performance.now() - t), cost / n]; };
+window.fps = async (n) => { const t = performance.now(); let cost = 0; let i = 0; for (; i < n && performance.now() - t < 5000; i++) { await new Promise((r) => real(r)); const a = performance.now(); view.debug(); cost += performance.now() - a; } return [i * 1000 / (performance.now() - t), cost / i]; };      // by the clock too: at one frame a second 90 frames outlast the socket
+// mounts a model, looks at it from far, near, with an agent and an endpoint selected; says what broke and what it cost
+window.tryOut = async (model) => {
+  const out = { error: "", labels: 0, apply: 0, frame: 0 }; errors.length = 0; prefs = {};
+  try {
+    await open3d(model); let t = performance.now(); view.update({ ...model, live: false }); out.apply = performance.now() - t;
+    const look = () => { t = performance.now(); const d = view.debug(); out.frame = Math.max(out.frame, performance.now() - t); out.labels = Math.max(out.labels, document.querySelectorAll(".tv-label").length); const bad = [...d.agents, ...d.endpoints, d.camera].find((o) => Object.values(o).some((v) => typeof v === "number" && !isFinite(v))); if (bad) out.error = "not a number: " + JSON.stringify(bad); return d; };
+    let d = look(); for (let i = 0; i < 3; i++) document.querySelector("[data-act=in]").click(); await settle(); look();
+    for (const s of [d.agents[1] && { kind: "agent", id: d.agents[1].id }, d.endpoints[0] && { kind: "endpoint", id: d.endpoints[0].id }]) if (s) { view.update({ ...model, live: false, selection: s }); await settle(); look(); }
+  } catch (e) { out.error = String(e && e.stack || e).slice(0, 300); }
+  if (errors.length) out.error += " " + errors.join(" | ").slice(0, 300);
+  try { view.destroy(); } catch (e) { out.error += " destroy: " + e; } document.getElementById("root").replaceChildren(); return out;
+};
+// what 20 mounts leave behind: listeners outside the view, observers, timers, GPU objects, live contexts, DOM nodes
+window.leaks = async (model, times) => {
+  const undo = [], wrap = (o, k, f) => { const was = o[k]; o[k] = f(was); undo.push(() => { o[k] = was; }); }, n = { listeners: 0, observers: 0, timers: 0, buffers: 0, programs: 0, arrays: 0, contexts: 0, nodes: 0 }, timers = new Set(), ctx = [], G = WebGL2RenderingContext.prototype;
+  const far = (t) => t === window || t === document || t instanceof MediaQueryList;
+  wrap(EventTarget.prototype, "addEventListener", (was) => function (...a) { if (far(this)) n.listeners++; return was.apply(this, a); }); wrap(EventTarget.prototype, "removeEventListener", (was) => function (...a) { if (far(this)) n.listeners--; return was.apply(this, a); });
+  wrap(ResizeObserver.prototype, "observe", (was) => function (...a) { n.observers++; return was.apply(this, a); }); wrap(ResizeObserver.prototype, "disconnect", (was) => function () { n.observers--; return was.call(this); });
+  [["Buffer", "buffers"], ["Program", "programs"], ["VertexArray", "arrays"]].forEach(([k, c]) => { wrap(G, "create" + k, (was) => function () { n[c]++; return was.call(this); }); wrap(G, "delete" + k, (was) => function (x) { if (x) n[c]--; return was.call(this, x); }); });
+  wrap(HTMLCanvasElement.prototype, "getContext", (was) => function (...a) { const g = was.apply(this, a); if (g instanceof WebGL2RenderingContext && !ctx.includes(g)) ctx.push(g); return g; });
+  wrap(window, "setTimeout", (was) => (f, ms) => { const k = was(() => { timers.delete(k); f(); }, ms); timers.add(k); return k; }); wrap(window, "clearTimeout", (was) => (k) => { timers.delete(k); was(k); });
+  const nodes = document.querySelectorAll("*").length;
+  for (let i = 0; i < times; i++) { await open3d(model); document.querySelector("[data-act=in]").click(); view.debug(); view.destroy(); }
+  await new Promise((r) => raf(() => raf(r))); undo.reverse().forEach((f) => f()); n.timers = timers.size; n.contexts = ctx.filter((g) => !g.isContextLost()).length; n.nodes = document.querySelectorAll("*").length - nodes; n.frames = pending(); n.made = ctx.length; return n;
+};
 """
 
 
@@ -120,7 +152,7 @@ def run(tmp, shots):
     ws = None
     try:
         ws = uihelp.connect(WS, port)
-        ws.s.settimeout(120)        # a cold GPU process can hold the first calls for over 30 s
+        ws.s.settimeout(300)        # a cold GPU process can hold the first page load and the first WebGL frame for a long time
         checks(ws, "http://127.0.0.1:%d/" % srv.server_address[1], shots)
     finally:
         try:
@@ -293,6 +325,7 @@ def checks(ws, url, shots):
     js("view.update({...model, selection: {kind: 'agent', id: 'a3'}})")
     ok(dbg()["selected"] == {"kind": "agent", "id": "a3"}, "a selection from the shell is followed")
 
+
     # context loss, destroy, no WebGL
     r = js("""(async () => { const x = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); x.loseContext(); await new Promise((r) => setTimeout(r, 200)); const a = [view.debug().lost, !document.querySelector('.tv-notice').hidden];
       x.restoreContext(); await new Promise((r) => setTimeout(r, 500)); return [...a, view.debug().lost, spread() > 12]; })()""")
@@ -300,6 +333,8 @@ def checks(ws, url, shots):
     ok(js("errors.filter((e) => !/context lost/i.test(e))") == [], "no page, shader or CSP errors", js("errors"))
     r = js("(async () => { view.destroy(); await new Promise((r) => setTimeout(r, 120)); return [document.querySelectorAll('canvas').length, document.getElementById('root').childElementCount, pending()]; })()")
     ok(r == [0, 0, 0], "destroy: no canvas, no DOM, no frame loop", r)
+    r = js("leaks(%s, 20)" % json.dumps(m))
+    ok(r.pop("made") == 20 and not any(r.values()), "20 mounts leave no listener, observer, timer, GPU object, context or node", r)
     r = js("(async () => { HTMLCanvasElement.prototype.getContext = () => null; prefs = {}; await open3d(model); return [prefs.fallback, !document.querySelector('.tv-notice').hidden, document.querySelector('.tv-notice').textContent.includes('WebGL')]; })()")
     ok(r == ["graph", True, True], "no WebGL: a notice and the graph fallback", r)
     js("view.destroy()")

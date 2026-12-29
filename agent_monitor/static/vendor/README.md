@@ -11,4 +11,5 @@ Source: `https://registry.npmjs.org/three/-/three-0.170.0.tgz` (files `package/b
 `package/LICENSE`, unchanged; tarball SHA-1 `6087f97aab79e9e9312f9c89fcef6808642dfbb7`, as the registry lists it).
 
 Why 0.170.0: it is the last release whose module build is one file. From 0.171.0 on, `three.module.min.js` imports a
-second file, `three.core.min.js`. To update, copy both files, change this table, and run `agent_monitor/uitest_target.py`.
+second file, `three.core.min.js`. To update, copy both files, change this table, and run
+`agent_monitor/tests/uitest_target.py`.
