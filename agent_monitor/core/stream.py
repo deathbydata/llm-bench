@@ -14,6 +14,7 @@ import time
 
 DAY_FILE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl")
 MAX_LINE = 32 * 1024 * 1024         # a longer line is skipped
+TOO_LONG = b"\n"                    # yielded for a skipped line: not a record, so Store counts it
 ANCHOR = 4096                       # bytes kept from before the offset, to notice a rewritten file
 MAX_BODY = 64 * 1024                # bytes of text kept of one message
 MAX_DEPTH = 60
@@ -46,7 +47,7 @@ class Tail:
         self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
     def poll(self):
-        """Yields every complete line added since the last poll, oldest file first."""
+        """Yields every complete line added since the last poll, oldest file first; TOO_LONG once for a line that is skipped."""
         try:
             names = sorted(n for n in os.listdir(self.folder) if DAY_FILE_RE.fullmatch(n))
         except OSError:
@@ -116,7 +117,9 @@ class Tail:
                 elif line and (f.skipping or len(line) >= MAX_LINE):
                     f.offset += len(line)
                     f.anchor = (f.anchor + line[-ANCHOR:])[-ANCHOR:]
-                    f.skipping = True
+                    was, f.skipping = f.skipping, True
+                    if not was:
+                        yield TOO_LONG
                 else:               # the end, or a half-written line: wait for its newline
                     break
         f.sig = sig
@@ -200,7 +203,7 @@ def _num(v):
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
-    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq", "size")
+    __slots__ = ("info", "input", "output", "base", "order", "open", "log", "seq", "size", "weight", "moved")
 
 
 class _Conversation:
@@ -289,9 +292,11 @@ class Store:
             c.base = max(0, int(_num(a.get("lab.messages.base")) or 0))
             c.input, c.output = ([cut_message(m) for m in v] if isinstance(v, list) else None
                                  for v in (a.get("gen_ai.input.messages"), a.get("gen_ai.output.messages")))
-            c.size = 2048 + _weight(c.input) + _weight(c.output)
+            c.weight = _weight(c.input)     # of the input alone: what it adds to a prefix
+            c.size = 2048 + c.weight + _weight(c.output)
             reasons = a.get("gen_ai.response.finish_reasons")
             cid = _text(a.get("gen_ai.conversation.id"), 256) or (old.info["conversation"] if old else NO_CONVERSATION)
+            c.moved = bool(old) and (old.moved or old.info["conversation"] != cid)     # a reader may hold it under another one
             c.info = {
                 "span_id": span, "conversation": cid, "status": status,
                 "start_time": _text(e.get("start_time"), 40), "end_time": _text(e.get("end_time"), 40),
@@ -325,6 +330,7 @@ class Store:
                 if was.calls or was.dropped:
                     self._event("conversation", was.id)
                     was.seq = self.seq
+                    self._trim(was)     # the call that left may be the running one that held the others
                 else:
                     del self.conversations[was.id]
                     self._event("removed", was.id)
@@ -345,14 +351,21 @@ class Store:
         self.calls.pop(span, None)
         self.open.pop(span, None)
 
-    def _set_prefix(self, conv, prefix):
-        conv.prefix, size = prefix, _weight(prefix[1])
+    def _set_prefix(self, conv, prefix, size):
+        conv.prefix = prefix
         self.bytes += size - conv.prefix_size
         conv.prefix_size = size
 
     def _drop_call(self, conv):
         call = conv.calls.pop(0)
-        self._set_prefix(conv, _fold(*conv.prefix, call))
+        missing, messages = conv.prefix
+        if call.input is None:
+            size = conv.prefix_size
+        elif missing < call.base <= missing + len(messages):       # as _fold: only what is cut off and added is measured
+            size = conv.prefix_size - _weight(messages[call.base - missing:]) + call.weight
+        else:
+            size = call.weight
+        self._set_prefix(conv, _fold(missing, messages, call), size)
         conv.dropped += 1
         self._forget(call)
         self.evicted[call.info["span_id"]] = None
@@ -366,6 +379,8 @@ class Store:
         self.bytes -= conv.prefix_size
         for call in conv.calls:
             self._forget(call)
+            if call.moved:      # a reader that missed the move does not know it was in this conversation
+                self._event("call_removed", gone, call.info["span_id"])
         self._event("removed", gone)
 
     def _drop_defs(self):
@@ -375,10 +390,15 @@ class Store:
             self.defs[kind] = {h: v for h, v in d.items() if h in used}
         self.gc_at = 2 * max(self.max_conversations, sum(map(len, self.defs.values())))
 
+    def _trim(self, conv):
+        """max_calls: drops the oldest calls, but none from a running one on: its messages are still to come, and the
+        prefix is folded in start order.  max_bytes still drops it."""
+        while len(conv.calls) > self.max_calls and not conv.calls[0].open:
+            self._drop_call(conv)
+
     def _limit(self, cid):
         conv = self.conversations[cid]          # the newest: _touch put it last
-        while len(conv.calls) > self.max_calls:
-            self._drop_call(conv)
+        self._trim(conv)
         while len(self.conversations) > self.max_conversations:
             self._drop_conversation()
         if sum(map(len, self.defs.values())) > self.gc_at:
@@ -387,7 +407,7 @@ class Store:
             if len(self.conversations) > 1:
                 self._drop_conversation()
             elif conv.prefix[1]:                # its messages count as not loaded from here on
-                self._set_prefix(conv, (conv.prefix[0] + len(conv.prefix[1]), []))
+                self._set_prefix(conv, (conv.prefix[0] + len(conv.prefix[1]), []), 0)
             elif len(conv.calls) > 1:
                 self._drop_call(conv)
             else:
@@ -398,11 +418,14 @@ class Store:
         """Marks the running calls whose log has had no new line for over 30 minutes.  A later end line still replaces the mark."""
         with self.changed:
             now = self.clock()
-            for call in [c for c in self.open.values() if now - self.heard[c.log] > UNFINISHED_S]:
+            quiet = [c for c in self.open.values() if now - self.heard[c.log] > UNFINISHED_S]
+            for call in quiet:
                 call.open = False
                 call.info["status"] = "unfinished"
                 del self.open[call.info["span_id"]]
                 self._touch(call)
+            for cid in dict.fromkeys(c.info["conversation"] for c in quiet):
+                self._trim(self.conversations[cid])
 
     # ---- views
 

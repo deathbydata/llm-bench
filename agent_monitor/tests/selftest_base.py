@@ -87,6 +87,31 @@ def until(f, seconds=5):
     return True
 
 
+def held(s):
+    """What s.bytes must be: the calls, the prefixes and the defs the store holds."""
+    return (sum(c.size for c in s.calls.values()) + sum(stream._weight(c.prefix[1]) for c in s.conversations.values())
+            + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
+
+
+def dial(port, rcvbuf=None):
+    """A loopback connection, tried for up to 10 s: a busy machine can let one connect time out."""
+    end = time.monotonic() + 10
+    while True:
+        s = socket.socket()
+        try:
+            if rcvbuf:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            s.settimeout(2)
+            s.connect(("127.0.0.1", port))
+            s.settimeout(10)
+            return s
+        except OSError:
+            s.close()
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.1)
+
+
 def test_store(ok):
     clock = Clock()
     s = stream.Store(clock=clock)
@@ -214,11 +239,6 @@ def test_limits(ok):
     ok(len(s.events) == stream.MAX_EVENTS and s.state(seq)["reset"] and s.wait(seq, 0)[1] and not s.state(s.seq)["reset"], "the event list is bounded; an older number gives a reset")
     ok(s.state(s.seq + 1)["reset"], "a number from the future gives a reset")
 
-    def held(s):
-        convs = s.conversations.values()
-        return (sum(c.size for c in s.calls.values()) + sum(stream._weight(c.prefix[1]) for c in convs)
-                + sum(stream._size(v) for d in s.defs.values() for v in d.values()))
-
     s = stream.Store(max_bytes=1000000)
     for i in range(60):
         s.feed(line(rec(f"a{i}", f"c{i // 3}", new=["x" * 50000], lab__system__hash=f"h{i}", gen_ai__system_instructions=["y" * 20000])))
@@ -236,6 +256,56 @@ def test_limits(ok):
     c = s.conversation("c1")
     ok(s.bytes == held(s) <= 1000000 and c["conversation"]["earlier_missing"] and c["conversation"]["messages"] == 40 and texts(c["messages"])[-1].startswith("39 "),
        "max_bytes: a list too long to hold loses its oldest messages, marked as not loaded")
+
+    s = stream.Store()
+    s.feed(line(rec("a1", new=["x" * 500], reply="r" * 500)))
+    s.feed(line(rec("a1", new=["y"])))
+    ok(s.bytes == held(s), "a replaced call's bytes are given back")
+
+    s = stream.Store(max_conversations=1, max_calls=1)
+    for i, (base, new) in enumerate(((0, ["a", "b"]), (1, ["c" * 100]), (2, ["d"]), (9, ["e"]), (0, ["f" * 300]), (1, ["g"]))):
+        s.feed(line(rec(f"a{i}", base=base, new=new)))
+        s.feed(line(rec(f"s{i}", base=1, status="started")))
+        s.feed(line(rec(f"s{i}", base=1, new=["h" * i])))
+        ok(s.bytes == held(s) and s.conversations["c1"].prefix_size == stream._weight(s.conversations["c1"].prefix[1]),
+           f"the prefix size follows each dropped call ({i})")
+    had = s.conversations["c1"].prefix_size
+    s.feed(line(rec("z", "c2", new=["x"])))
+    ok(had > 0 and list(s.conversations) == ["c2"] and s.bytes == held(s), "a dropped conversation's prefix gives its bytes back")
+
+    # a running call is not dropped by max_calls
+    clock = Clock()
+    s = stream.Store(max_calls=2, clock=clock)
+    s.feed(line(rec("r1", status="started")))
+    for i in range(3):
+        s.feed(line(rec(f"a{i}", base=i + 1, new=[f"m{i}"])))
+    kept = "r1" in s.calls
+    s.feed(line(rec("r1", new=["first"])))
+    c = s.conversation("c1")
+    ok(kept and texts(c["messages"]) == ["first", "m0", "m1", "m2"] and len(c["calls"]) == 2 and s.bytes == held(s),
+       "a running call keeps its messages until it ends, then max_calls applies")
+    s.feed(line(rec("r2", status="started", base=4)), "quiet")
+    for i in range(3):
+        s.feed(line(rec(f"b{i}", base=4, new=["n"])), "quiet")
+    clock.now += 1801
+    s.sweep()
+    ok(len(s.conversations["c1"].calls) == 2 and s.bytes == held(s), "max_calls applies when a running call is marked unfinished")
+    s.feed(line(rec("r3", status="started")))
+    for i in range(3):
+        s.feed(line(rec(f"d{i}", new=["n"])))
+    s.feed(line(rec("r3", "c2", new=["x"])))
+    ok(len(s.conversations["c1"].calls) == 2 and s.bytes == held(s), "max_calls applies when the running call leaves the conversation")
+
+    # a call that moved, in a conversation dropped before the next poll
+    s = stream.Store(max_conversations=2)
+    s.feed(line(rec("k1", None, new=["x"])))
+    s.feed(line(rec("m1", None, "started")))
+    seq = s.seq
+    s.feed(line(rec("m1", "c9", new=["x"])))
+    s.feed(line(rec("k2", None, new=["x"])))
+    s.feed(line(rec("z", "c2", new=["x"])))
+    ok("c9" not in s.conversations and "m1" in s.state(seq)["removed_calls"] and s.bytes == held(s),
+       "a moved call whose new conversation is dropped between two polls is reported removed")
 
     big = stream.cut_message(msg("é" * 200000))
     ok(big["parts"][0]["content"].endswith(stream.CUT) and stream._size(big) < stream.MAX_BODY + 200, "a message over 64 KB is cut with a marker")
@@ -286,7 +356,12 @@ def test_tail(ok, tmp):
         append(p2, b'"' + b"x" * 5000)
         got = list(t.poll())
         append(p2, b'x"\n', rec("g1"))
-        ok(got == [] and spans(t.poll()) == ["g1"], "a line over MAX_LINE is skipped, also when it comes in pieces")
+        later = spans(t.poll())
+        ok(later == ["g1"], "a line over MAX_LINE is skipped, also when it comes in pieces")
+        s = stream.Store()
+        for x in got:
+            s.feed(x)
+        ok(got == [stream.TOO_LONG] and s.bad == 1, "a line over MAX_LINE counts once in bad_lines")
     finally:
         stream.MAX_LINE = keep
 
@@ -323,6 +398,23 @@ def test_settings(ok, tmp):
         ok(set(json.load(f)) == set(server.DEFAULTS), "the example holds every key")
 
 
+def test_app(ok, tmp):
+    d = os.path.join(tmp, "app")
+    os.mkdir(d)
+    log = os.path.join(d, "2026-01-02.jsonl")
+    append(log, rec("a1", status="started"))
+    os.utime(log, (T0, T0))
+    app = server.App({**server.DEFAULTS, "port": free_port(), "prompt_stream_dir": d, "max_mb": 2}, poll_s=0.05)
+    try:
+        ok(app.store.max_bytes == 2 << 20, "max_mb from the settings reaches the store")
+        app.start_watch()
+        ok(until(lambda: [c.info["status"] for c in list(app.store.calls.values())] == ["unfinished"]) and list(app.store.heard) == ["2026-01-02.jsonl"],
+           "the watcher feeds each line with its log's name and time")
+    finally:
+        app.stopping.set()
+        app.server.server_close()       # shutdown() would wait for a serve_forever that never ran
+
+
 def test_server(ok, tmp):
     d = os.path.join(tmp, "stream")
     os.mkdir(d)
@@ -338,6 +430,7 @@ def test_server(ok, tmp):
     def req(path, method="GET", host=None, body=None):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
+            c.sock = dial(port)
             c.putrequest(method, path, skip_host=True)
             for h in [f"127.0.0.1:{port}"] if host is None else host:
                 c.putheader("Host", h)
@@ -352,6 +445,7 @@ def test_server(ok, tmp):
 
     def events(last=None):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.sock = dial(port)
         c.request("GET", "/api/events", headers={} if last is None else {"Last-Event-ID": str(last)})
         r = c.getresponse()
         clients.append((c, r))
@@ -393,7 +487,7 @@ def test_server(ok, tmp):
                and not any(k.lower().startswith("access-control") for k in x) for x in heads), "every reply has the safety headers and none for CORS")
         raw = []
         for start in ("GET /api/info", "GET /api/info HTTP/x", "GET /" + "a" * 70000 + " HTTP/1.1"):
-            with socket.create_connection(("127.0.0.1", port), timeout=10) as c, c.makefile("rb") as f:
+            with dial(port) as c, c.makefile("rb") as f:
                 c.sendall(f"{start}\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
                 try:
                     raw.append(f.readline() + f.read(400))
@@ -470,9 +564,7 @@ def test_server(ok, tmp):
         until(lambda: app.clients._value == server.MAX_CLIENTS)
 
         app.stall_s = 5
-        c = socket.socket()
-        c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
-        c.connect(("127.0.0.1", port))
+        c = dial(port, rcvbuf=2048)
         after = app.store.seq
         with app.store.changed:
             for _ in range(stream.MAX_EVENTS - 10):
@@ -502,7 +594,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:
