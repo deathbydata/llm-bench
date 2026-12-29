@@ -56,6 +56,16 @@ and calls again only on a change.
 | `usage(run)` | `usage` | `{requests, input_tokens, output_tokens, cached_tokens}` |
 | `sequence(run)` | `sequence` | `{steps: [step], current}` |
 
+`match` never guesses: a conversation it cannot place stays without an agent and is shown so.
+`first_record` is `{system, messages}` of the conversation's first call. The Strix adapter takes only a
+conversation that began within the run, and reads up to its first user message:
+- Agent ids there: the agent, when they are one agent and any of its ancestors (a sub-agent's first
+  message names itself and its parent). An id no run lists yet blocks this, unless the agent's own
+  task is there too: it may be the sub-agent's own.
+- No id: the root, when the run has exactly one agent without a parent and the message is that
+  agent's whole task text.
+- Another run that was on at the time and could claim it too: no match.
+
 Shapes (a field a framework lacks is left out; the base shows nothing for it):
 ```
 run      {id, name, target, mode, status: running|ended|failed|interrupted, started, ended}

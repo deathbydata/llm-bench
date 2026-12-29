@@ -133,8 +133,8 @@ def test_shapes(ok, tmp):
         return plugins.call("strix", "match", run, {"id": "c", "caller": caller, "first_record": text, "first_time": when})
 
     ok(conv(f"you are agent {B}.") == B, "match hit")
-    ok(conv({"messages": [{"content": f"id {C}"}]}) == C, "match hit in a record object")
-    ok(conv({"messages": [{"content": f"your id:\n{C}\tgo"}]}) == C, "match hit after a line break in a record object")
+    ok(conv({"messages": [{"role": "user", "content": f"id {C}"}]}) == C, "match hit in a record object")
+    ok(conv({"messages": [{"role": "user", "content": f"your id:\n{C}\tgo"}]}) == C, "match hit after a line break in a record object")
     ok(all(conv(t) is None for t in (f"{B}{C}", f"ab{B}", f"{B}-1111-4222-8333-444455556666", B.upper())), "match only a whole id")
     ok(conv("no id here") is None and conv(f"x{B}0") is None, "match miss")
     ok(conv(f"{B} and {C}") is None, "match ambiguous")
@@ -180,6 +180,65 @@ def test_shapes(ok, tmp):
     ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
 
 
+def test_match(ok, tmp):
+    """The shape of a real run: a sub-agent's first message names itself and its parent, the root's is its task alone."""
+    root, task = os.path.join(tmp, "match"), "Test the shop.\n\nReport what you find."
+
+    def tree(rid, parents, tasks, **kw):
+        write(os.path.join(make_run(root, rid, **kw), ".state", "agents.json"), {
+            "statuses": dict.fromkeys(parents, "running"), "names": {a: f"agent {a[0]}" for a in parents}, "parent_of": parents,
+            "metadata": {a: {"task": t} for a, t in tasks.items()}})
+
+    def said(*texts, role="user"):
+        return [{"role": role, "parts": [{"type": "text", "content": t}]} for t in texts]
+
+    def conv(messages, rid="now", when="2026-01-02T03:00:02Z", system="You are an agent."):
+        """What the monitor gets: the first run that takes the conversation (`rid`: that run alone)."""
+        c = {"id": "c", "caller": "strix", "first_time": when,
+             "first_record": {"system": [{"type": "text", "content": system}], "messages": said(system, role="system") + messages}}
+        return next((a for r in plugins.call("strix", "runs", root) if rid in (None, r["id"])
+                     for a in [plugins.call("strix", "match", r, c)] if a), None)
+
+    def sub(own, *line, task="look at the login"):
+        return said(f"You are agent six ({own}).\n" + "".join(f"Above you: {i}\n" for i in line) + f"Your task:\n{task}")
+
+    family = {A: None, B: A, C: B, D: A}
+    tree("now", family, {A: task, B: "look at the login", C: "try the form"})
+    ok(conv(sub(B, A)) == B and conv(sub(D, A)) == D, "own id and parent id: the sub-agent")
+    ok(conv(sub(C, B, A)) == C and conv(sub(C, A)) == C, "a grandchild with its line's ids")
+    ok(conv(sub(B, D)) is None and conv(sub(C, B, D)) is None and conv(sub(B, D, A)) is None, "ids that are not one line")
+    ok(conv(sub(B, A) + said(f"started {C}", role="assistant")) == B, "an id after the first user message does not count")
+    ok(conv(said("hello") + said(f"started {B}", role="assistant")) is None, "an id in a later message only")
+    ok(conv(said(task)) == A and conv(said(f"\n{task} \n")) == A, "the root by its task")
+    ok(conv(said(task) + said(f"started {B}", role="assistant")) == A, "the root when its first record holds more")
+    ok(conv(said(task + "\nSummarise the above.")) is None and conv(said("Summarise: " + task)) is None and conv(said(task[:14])) is None,
+       "a longer or shorter message is not the root's task")
+    ok(conv(said("Summarise this.", task)) is None and conv(said(task, role="assistant")) is None, "the task elsewhere than in the first user message")
+    ok(conv([{"role": "user", "parts": said(task)[0]["parts"] + [{"type": "blob"}]}]) is None, "a task with something beside it")
+    ok(all(conv(said(t), when="2026-01-02T02:59:58Z") is None for t in (task, "x" * 5000)), "a call from before the run")
+    ok(conv(said("x" * 5000)) is None, "a one-call helper during the run")
+    ok(conv(sub("99999999", A)) is None and conv(sub("99999999", B, A, task="other")) is None, "an own id not listed yet: not its parent")
+    ok(conv(sub(B, A, task="look at the login") + said("x")) == B and conv(said(f"{B} of {A}, build 20260102: look at the login")) == B,
+       "another word like an id, next to the agent's own task")
+
+    tree("now", {**family, E: None}, {A: task, E: "other"})
+    ok(conv(said(task)) is None and conv(sub(B, A)) == B, "two parentless agents: no root, the others as before")
+    tree("now", {A: B, B: A}, {})
+    ok(conv(sub(A, B)) is None, "parents in a ring")
+    tree("now", {A: None}, {})
+    ok(conv(said("")) is None and conv(said("hi")) is None, "a root without a task")
+
+    tree("now", family, {A: task})
+    tree("then", {F: None, E: F}, {F: task}, status="completed", start="2026-01-01T03:00:00+00:00", end="2026-01-01T04:00:00+00:00")
+    both = said(f"{B} {A}, before that {E} {F}")
+    ok(conv(both, None) == B and conv(both, None, "2026-01-01T03:00:02Z") == E, "ids of two runs: the run that was on")
+    ok(conv(both, None, "2026-01-01T12:00:00Z") is None, "ids of two runs, neither on")
+    ok(conv(said(task), None) == A and conv(said(task), None, "2026-01-01T03:00:02Z") == F, "one task in two runs: the run that was on")
+    tree("then", {F: None, E: F}, {F: task}, start="2026-01-02T02:00:00+00:00")
+    ok(conv(both, None) is None and conv(said(task), None) is None, "two runs on at once: no match")
+    ok(conv(sub(B, A), None) == B and conv(sub(E, F), None) == E, "two runs on at once, the ids of one")
+
+
 def test_surface(ok, tmp):
     root = os.path.join(tmp, "surface")
     make_run(root, "cov_1")
@@ -206,7 +265,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_manifests, test_shapes, test_surface):
+        for test in (test_manifests, test_shapes, test_match, test_surface):
             try:
                 test(ok, tmp)
             except Exception as e:
