@@ -122,6 +122,7 @@ function once(m, c, kind, state, redraw, api) {
 export function feedPanel(box, m, api, state, extra) {
   const redraw = () => feedPanel(box, m, api, state, extra);
   state.redraw = redraw;
+  if (state.run !== m.run?.id) { state.run = m.run?.id; state.caller = null; }        // the preference is per run
   const all = m.conversations.filter(c => !c.other_run);
   const callers = [...new Set(all.map(c => c.caller).filter(Boolean))];
   const caller = state.caller ?? api.pref("caller") ?? (m.plugin.callers.find(c => callers.includes(c)) || "all");

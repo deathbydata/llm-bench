@@ -217,7 +217,7 @@ export function createModel(onChange) {
     // plugin data every 2 s; the stream too when events are down, and every 4 s as a sign of life
     timer = setInterval(() => { ticks++; if (hasPluginRoutes) refreshPlugin(); if (!sse || ticks % 2 === 0) refresh(); else publish(); }, 2000);
   };
-  const reload = () => { turn++; data = {}; mapData = null; noteBase = noteRun = null; publish(true); refreshPlugin(); };
+  const reload = () => { turn++; data = {}; mapData = selection = null; noteBase = noteRun = null; publish(true); refreshPlugin(); };
   api.setRun = id => { if (id !== runId) { runId = id; reload(); } };
   api.runId = () => runId;
   api.setPlugin = name => { if (name !== pluginName) { pluginName = name; runId = null; runs = []; shown = plugins.find(p => p.name === name && !p.error) || STREAM_ONLY; reload(); } };
