@@ -42,7 +42,7 @@ class Tail:
         self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))     # the first load's budget over all the day files
         self.files = {}             # name -> _File
         self.first = None           # the oldest file followed; None until the first load
-        self.unplaced = {}          # files of the first load not opened yet: name -> the bytes of its end to read
+        self.unplaced = {}          # files of the first load not opened yet: name -> (its size when listed, the bytes of its end to read)
         self.ok = False             # the folder could be listed at the last poll
         self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
@@ -67,7 +67,7 @@ class Tail:
                 if f is None:
                     f = _File()
                     if name in self.unplaced:
-                        self._place(f, os.path.join(self.folder, name), self.unplaced[name])
+                        self._place(f, os.path.join(self.folder, name), *self.unplaced[name])
                         del self.unplaced[name]
                     self.files[name] = f
                 yield from self._read(f, os.path.join(self.folder, name))
@@ -81,19 +81,23 @@ class Tail:
         for i, name in enumerate(reversed(names)):
             if not left and i >= 2:
                 break
-            take[name] = left
             try:
-                left = max(0, left - os.path.getsize(os.path.join(self.folder, name)))
+                size = os.path.getsize(os.path.join(self.folder, name))
             except OSError:
-                left = 0            # size unknown: it may need all of it
+                size = None         # unknown: it may need all of it
+            take[name] = size, left
+            left = 0 if size is None else max(0, left - size)
         return take
 
-    def _place(self, f, path, take):
-        """Where the first load of a file starts: `take` bytes before its end."""
+    def _place(self, f, path, size, take):
+        """Where the first load of a file starts: `take` bytes before its end as it was listed, so that what is added
+        while the older files are read leaves no gap."""
         with open(path, "rb") as h:
             st = os.fstat(h.fileno())
             f.id = (st.st_dev, st.st_ino)
-            start = max(0, st.st_size - take)
+            start = max(0, (st.st_size if size is None else size) - take)
+            if start > st.st_size:  # truncated since
+                start = 0
             if start:
                 h.seek(start - 1)
                 f.skipping = h.read(1) != b"\n"     # mid-line: drop the rest of it

@@ -429,6 +429,15 @@ def test_first_load(ok, fresh):
     append(os.path.join(d, days[2]))
     ok(spans(t.poll()) == ["x1", "y1"], "an empty newest file leaves the budget to the files before it")
 
+    d, t = fresh("m2", tail_mb=15 * size / 1048576)
+    append(os.path.join(d, days[0]), *[rec(f"a{i:02}") for i in range(10)])
+    append(os.path.join(d, days[1]), *[rec(f"b{i:02}") for i in range(10)])
+    poll = t.poll()
+    got = [next(poll)]
+    append(os.path.join(d, days[1]), *[rec(f"b{i}") for i in range(10, 20)])
+    ok(spans(got + list(poll)) == [f"a{i:02}" for i in range(5, 10)] + [f"b{i:02}" for i in range(20)],
+       "lines added to the newest file while the one before it is read do not push its first lines out")
+
     s = stream.Store()
     s.feed(line(rec("r1", status="started", base=4)))
     got = s.conversation("c1")
