@@ -141,3 +141,27 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      
   Keep the copy with `/api/state?after=`, asked at each event, as `model.js` does: it gives the lines in the server's order. The events' own lines
   are enough to show a line at once, not for the order: a line changed again comes with the later event. A copy may hold a few older
   lines than the server: those it let go for newer lines that are gone by now.
+
+## The live transcript (`static/views/transcript.js`, `static/transcript.css`)
+One component that any view can mount: every agent's tool calls, one line each, newest at the bottom.
+```js
+import { transcript } from "./transcript.js";
+const t = transcript(parent, api, { lines: model => model.tool_lines });     // it fills `parent`, which gives it its size
+t.update(model);                 // on every change, as a view
+const off = t.onLine(line => {});
+t.destroy();
+```
+- **Input:** `options.lines(model)` gives `[{id?, time, conversation, agent, tool, text, status}]`, oldest or newest first; `model.tool_lines`
+  when it is left out. `status` is `running`, `ok` or `error`; a running line of an agent that is done, failed or stopped is drawn as unfinished. `agent` may be `null`: then the agent with the conversation's id is used, if there is one.
+  A line is known by its `id`; without one by its conversation, time, tool and text, which then must not change when it ends. Lines of an `other_run`
+  conversation are left out.
+- **From the model** it also reads `run`, `plugin.name`, `agents`, `branch`, `conversations`, `selection`, `live` and `settled`.
+- **Following:** it stays at the bottom. The pointer on the lines, a scroll up or keyboard focus pauses it, and the foot counts the lines that
+  came since; the "live" button or End goes on. Up and Down walk the rows, Right and Left change between a row's two controls.
+- **Filter:** with an agent selected, its lines only, with one control to show all. Another selection, or another run, filters again.
+- **Clicks:** a row calls `api.select`, its second control `api.openFeed(agentId)`.
+- **`onLine(fn)`** calls `fn(line)` once when a line appears and once when a running one ends, for all agents, also while the panel is
+  collapsed or hidden. Not for what is there at mount, before `settled`, or when the run changes. It returns a function that removes `fn`.
+- **Limits:** the newest 300 rows are in the page and their elements are used again. While the panel is collapsed or hidden no row is touched.
+- **Preference:** `transcript`, `"open"` or `"closed"`, per run.
+- `drawLine(host)` gives a function that draws one line into `host`; the ticker in `live.js` uses it too. The colours of a line's parts are in `live.css`.
