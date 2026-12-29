@@ -398,7 +398,7 @@ def test_plugin_files(ok, tmp):
 
 
 def test_quiet_client(ok, tmp):
-    with Site(tmp, watch=False, ping_s=0.1, stall_s=2) as site:
+    with Site(tmp, watch=False, ping_s=0.1, stall_s=6) as site:     # also the reading client's limit: Windows loopback can hold a write up for over 2 s
         app = site.app
         c = socket.create_connection(("127.0.0.1", site.port))
         reader, r = site.events()
@@ -416,9 +416,9 @@ def test_quiet_client(ok, tmp):
         began = time.monotonic()
         c.sendall(f"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{site.port}\r\n\r\n".encode())
         both = until(lambda: app.clients._value == server.MAX_CLIENTS - 2)
-        freed = until(lambda: app.clients._value == server.MAX_CLIENTS - 1, 20)
+        freed = until(lambda: app.clients._value == server.MAX_CLIENTS - 1, 30)
         took = time.monotonic() - began
-        ok(both and freed and took >= 2, f"a client that does not read is closed on a quiet stream ({took:.1f} s)")
+        ok(both and freed and took >= 6, f"a client that does not read is closed on a quiet stream ({took:.1f} s)")
         time.sleep(1)
         ok(t.is_alive() and app.clients._value == server.MAX_CLIENTS - 1, "one that reads is not")
         done.set()
