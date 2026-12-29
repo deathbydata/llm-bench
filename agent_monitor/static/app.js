@@ -305,7 +305,10 @@ const laneTag = lane => { const t = h("span", "tag lane", "lane " + lane), k = S
 function render() {
   const m = store.model;
   if (!m.settled) return;
-  document.documentElement.dataset.started = "1";
+  if (!document.documentElement.dataset.started) {         // boot.js looks for this
+    document.documentElement.dataset.started = "1";
+    try { sessionStorage.removeItem("am.starts"); } catch (e) { /* storage is off */ }
+  }
   if (viewFor(m) !== view || !mounting) show(viewFor(m));
   header();
   rail();
