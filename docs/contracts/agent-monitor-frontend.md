@@ -121,3 +121,45 @@ server, and the made-up plugin in `tests/breakwater/` from its files to the page
 - 2026-12-29: plugin looks: `look.js`, `api.panel`, `branch`, `sequence`, `emblem`, `panels`, `look`, `look_notes`, `event_count`, `last_event`,
   `contacted`, `settled`; events say who and what; tokens for branches, lanes, radius and texture.
 - 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.
+
+## Card navigation
+The card on the right (the drawer) has one navigation, `static/nav.js`, the same in every view and for every kind of selection.
+
+### Selection
+Two kinds beside `agent`, `endpoint` and `finding`: **`asset`** and **`layer`**, with the ids of the target map. Without a map there
+are none. `api.select`, the hash (`sel=asset:<id>`, `sel=layer:<id>`) and the card take all five.
+
+`model.selection` is `{kind, id, focus, via?, step?}`. A view gives `kind` and `id`; the shell adds the rest.
+| Field | Meaning |
+|---|---|
+| `focus` | `{kind, id}`: what to look at. The selection itself, unless a step says more. `kind` is a selection kind or `vuln` (id of the map's vulnerability, else of the finding), `evidence` (id of the endpoint), `calls` (id of the agent) |
+| `via` | The exploit the card is on. A selection made in a view stays on it when that exploit reaches what was selected. Not in the hash |
+| `step` | The step, when several steps show the same card |
+
+**Every view offers selection of whatever it draws, layers and assets included, and follows `model.selection` and its `focus`.**
+`focus` is a hint: a view that draws no such thing goes by `kind` and `id`, and one that draws neither ignores the selection.
+
+### `model.js`
+- `steps(model, selection)`: the way through one exploit, `[{id, label, kind, select, focus, learn}]`, in this order: `endpoint`, `vuln`,
+  `evidence`, each `layer` from the shell inward followed by its `asset`s that the breach reaches, `agent`, `calls`. What is not known is
+  left out. `select` is the selection the step shows, `learn` one line of text. No exploit behind the selection: a list of one.
+- `stepAt(steps, selection)`: the index of the step the selection stands on.
+- `sequence(model, selection)`: `{ids, at, text, label, scope, prev, next}`. The findings, and the breached endpoints that no finding
+  speaks for, by the time they were found (else the time an agent's link was recorded; what has no time is last). `text` is "2 of 4";
+  `prev` and `next` are selections, or `null` at an end. On the card of an asset, a layer or an agent they stay on that card and move over
+  its own exploits. No exploit: `ids` is empty.
+- `exploits(model)`, `exploitsAt(model, selection)`: the exploits themselves, and those a selection is part of.
+
+`learn` comes from the map (agent-monitor-target-map.md, "Text to learn from"), else from one general line per common class, else one
+per kind of step.
+
+### `nav.js`
+`nav(steps, sequence, at, onGo)` returns one element; `onGo` gets a selection. It has no step row for fewer than two steps and no exploit
+row without a sequence. Its rows have a fixed height and it is the first thing on the card, so its buttons do not move between steps.
+A theme restyles it by the tokens.
+
+Keys while a card is open and no field has the focus: left and right arrow for steps, `[` and `]` for exploits, Escape closes. The shell
+takes them before the views do. The arrows are left to the view when the card has no steps.
+
+- 2026-12-29: card navigation: the kinds `asset` and `layer`, `focus`, `via` and `step` in `model.selection`, `nav.js`; `id` and `asset_ids` in the
+  steps of `breachDepth`.

@@ -1,5 +1,6 @@
 // The shell: header, view switch, drawer and URL hash.  Views are loaded on demand; one that fails leaves the others working.
-import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth } from "./model.js";
+import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt } from "./model.js";
+import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 
 const VIEWS = { graph: "Graph", target: "Target", panels: "Panels", feed: "Feed" };
@@ -27,8 +28,11 @@ function writeHash() {
   history.replaceState(null, "", "#" + p);
 }
 
+let trail = null, turned = "";       // the exploit the open card is on: a selection made elsewhere stays on it when it can; the selection shown last
+const go = s => { store.select(s?.kind && !s.via && trail ? { ...s, via: trail } : s); writeHash(); };
+
 const api = id => ({
-  select: s => { store.select(s); writeHash(); },
+  select: go,
   openFeed: agent => { store.select({ kind: "agent", id: agent }); choice = "feed"; show("feed"); },
   panel: pid => look.panel(pid, store.model),
   loadConversation: cid => store.loadConversation(cid),
@@ -207,6 +211,18 @@ function rail() {
   box.replaceChildren(add(h("div", "rhead mono"), h("span", "lab", "phase"), h("span", "count", `${here >= 0 ? here + 1 : done} / ${steps.length}`)), list);
 }
 
+const evidenceText = e => typeof e === "string" ? e : JSON.stringify(e, null, 1);
+// What an asset's or a layer's card says beside its breaches: the assets inside, and the known ways in that were not found.
+function reachOf(m, here, asset, layer) {
+  const inside = layer ? m.map.assets.filter(a => a.layer === layer.id) : [asset], hit = new Set(here.flatMap(x => x.assets.map(a => a.id)));
+  const all = m.map.layers.map(l => l.id), depth = id => all.indexOf(all.includes(id) ? id : m.map.assets.find(a => a.id === id)?.layer);
+  const known = m.map.vulns.filter(v => asset ? v.reaches.includes(asset.id) : v.reaches.some(id => depth(id) >= depth(layer.id))), paths = new Map(m.map.endpoints.map(e => [e.id, e.path]));
+  return { assets: inside.map(a => ({ id: a.id, label: a.label || a.id, hit: hit.has(a.id) })), known: known.length, open: known.filter(v => v.state !== "found").map(v => ({ id: v.id, title: v.title, state: v.state, path: paths.get(v.endpoint) || "" })) };
+}
+
+let card = null;          // what the navigation of the open card goes by
+document.addEventListener("keydown", e => navKeys(e, card, go), true);
+
 const STEP_WORD = { through: "breached", reached: "reached", no: "not reached" };
 function drawer() {
   const m = store.model, sel = m.selection, box = $("drawer");
@@ -215,10 +231,11 @@ function drawer() {
   const point = sel?.kind === "endpoint" && (m.surface.points.find(p => p.id === sel.id)
     || m.surface.points.find(p => p.id === mapped?.point) || (mapped && { id: mapped.point || mapped.id, label: mapped.path, kind: mapped.region, state: mapped.state }));       // on the map, not seen yet
   const finding = sel?.kind === "finding" && m.findings.find(f => f.id === sel.id);
-  const item = agent || point || finding;
+  const asset = sel?.kind === "asset" && m.map?.assets.find(a => a.id === sel.id), layer = sel?.kind === "layer" && m.map?.layers.find(l => l.id === sel.id);
+  const item = agent || point || finding || asset || layer;
   const was = box.hidden;
   box.hidden = !item;
-  if (!item) { box.replaceChildren(); drawerSig = ""; return; }
+  if (!item) { box.replaceChildren(); drawerSig = turned = ""; trail = card = null; return; }
   const convs = agent ? m.conversations.filter(c => c.agent === agent.id) : [];
   const todos = agent ? m.plan.todos.filter(t => t.agent === agent.id) : [];
   const links = m.surface.links.filter(l => agent ? l.agent === agent.id : point && (l.point === point.id || mapped?.points.includes(l.point)));
@@ -226,24 +243,32 @@ function drawer() {
   const vulns = mapped ? m.map.vulns.filter(v => v.endpoint === mapped.id) : [];
   const state = mapped?.state === "vulnerable" ? "vulnerable" : point?.state;
   const depth = point ? breachDepth(m, point, mapped) : null;
-  const sig = JSON.stringify([sel, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
+  const way = steps(m, sel), seq = sequence(m, sel), at = stepAt(way, sel), here = exploitsAt(m, sel);
+  trail = way[at]?.select.via || null;
+  card = { steps: way, sequence: seq, at };
+  const inside = asset || layer ? reachOf(m, here, asset, layer) : null;
+  const sig = JSON.stringify([sel, way, seq, inside, asset || layer ? here : 0, asset || layer ? m.agents.map(a => [a.id, a.name, a.status]) : 0, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
   if (sig === drawerSig) return;
   drawerSig = sig;
   const close = h("button", "sq", "x");
   close.id = "close";
   close.setAttribute("aria-label", "Close drawer");
-  close.onclick = () => { store.select(null); writeHash(); };
+  close.dataset.key = "close";
+  close.onclick = () => go(null);
   const sec = (label, ...kids) => { const [head, ...rest] = label.split(" · "); return add(h("section"), h("div", "lab", [head.toUpperCase(), ...rest].join(" · ")), ...kids); };
   const count = (label, n, one) => `${label} · ${n} ${one}${n === 1 ? "" : "s"}`;
   const row = (a, b, cls, right, rcls) => add(h("div", "row mono"), h("span", "k " + (cls || ""), a), h("span", "v", b), right ? h("span", "r " + (rcls || "sub"), right) : null);
   const out = [];
+  const part = (name, el) => { el.dataset.part = name; return el; };       // where a step lands on a card that several steps share
+  const link = (cls, text, kind, id) => { const b = h("button", cls, text); b.dataset.go = kind + ":" + id; b.onclick = () => go({ kind, id }); return b; };
   const head = (glyph, cls, name, sub) => add(h("div", "dhead"), add(h("div", "grow"), add(h("div", "dname mono"), h("span", cls, glyph + " "), h("span", "", name)), h("div", "sub mono", sub)), close);
   const whoRow = (id, right) => {
     const a = m.agents.find(x => x.id === id), b = add(h("button", "row mono who"), h("span", "k st-" + a?.status, GLYPH[a?.status] || "[--]"), h("span", "v", a?.name || id), h("span", "r sub", right));
     b.children[1].style.color = branchVar(m.branch[id]);
-    b.onclick = () => { if (a) { store.select({ kind: "agent", id }); writeHash(); } };
+    b.onclick = () => { if (a) go({ kind: "agent", id }); };
     return b;
   };
+  const vulnRow = v => row({ found: "found", missed: "missed" }[v.state] || "not yet", v.title || v.id, "wide " + (v.state === "found" ? "pt-vulnerable" : v.state === "missed" ? "pt-blocked" : "dimmed"));
   const found = list => count("findings", list.length, "result");
   const foundRow = f => add(h("div", "found"), add(h("div", "mono"), h("span", "lv-" + f.level, f.level + " "), h("b", "", f.rule || "")), h("div", "body", f.title || ""));
   if (agent) {
@@ -262,11 +287,11 @@ function drawer() {
     }) : [h("div", "note", "no endpoint touched")])));
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
     const all = convs.flatMap(c => c.calls).sort((a, b) => String(b.start).localeCompare(String(a.start))), last = all.slice(0, 5);
-    out.push(sec(all.length ? `last calls · ${last.length} of ${all.length}` : "last calls", ...(last.length ? last.map(k => add(h("div", "last"),
+    out.push(part("calls", sec(all.length ? `last calls · ${last.length} of ${all.length}` : "last calls", ...(last.length ? last.map(k => add(h("div", "last"),
       add(h("div", "row mono"), h("span", "k", clock(k.start)), h("span", "st-" + k.state, GLYPH[k.state] || ""), h("span", "v"),
         h("span", "r sub", [k.tokens_in != null && `in ${kf(k.tokens_in)}`, k.tokens_out != null && `out ${kf(k.tokens_out)}`, k.duration_ms != null && (k.duration_ms / 1000).toFixed(1) + " s", k.lane && "lane " + k.lane].filter(Boolean).join(" · "))),
       add(h("div", "mono what " + (k.state === "error" ? "fail" : k.state === "running" ? "note" : "")), k.tool_names[0] ? h("b", "", k.tool_names[0] + " ") : null,
-        h("span", "", k.tool_names[0] ? k.tool_args : k.error_type || (k.state === "running" ? "in flight, no output yet" : "text reply"))))) : [h("div", "note warn", "no calls seen")])));
+        h("span", "", k.tool_names[0] ? k.tool_args : k.error_type || (k.state === "running" ? "in flight, no output yet" : "text reply"))))) : [h("div", "note warn", "no calls seen")]))));
     const go = h("button", "chip accent", "open in feed ->");
     go.id = "openfeed";
     go.onclick = () => api("shell").openFeed(agent.id);
@@ -279,26 +304,61 @@ function drawer() {
       const first = links.map(l => l.time).filter(Boolean).sort()[0];
       const ladder = h("ol", "ladder");
       if (depth) for (const s of depth.steps) {
-        const li = add(h("li", "rung " + s.state), h("i", "mark"), h("span", "n mono", s.n), h("span", "l mono", s.label), add(h("span", "w mono"), h("span", "", STEP_WORD[s.state]),
-          s.assets.length ? h("span", "sub", s.assets.join(", ")) : s.n === 1 && first ? h("span", "sub", "first recorded " + clock(first)) : null));
+        const li = add(h("li", "rung " + s.state), h("i", "mark"), h("span", "n mono", s.n), s.id ? link("l mono to", s.label, "layer", s.id) : h("span", "l mono", s.label), add(h("span", "w mono"), h("span", "", STEP_WORD[s.state]),
+          s.assets.length ? add(h("span", "sub"), ...s.assets.flatMap((name, i) => [i ? ", " : null, link("to", name, "asset", s.asset_ids[i])])) : s.n === 1 && first ? h("span", "sub", "first recorded " + clock(first)) : null));
         li.dataset.depth = s.n;
         ladder.append(li);
       }
       out.push(sec(depth ? "depth · shell to core" : "depth", depth ? ladder : h("div", "note", "breached. How deep is not known: no map or framework says.")));
     }
-    if (vulns.length) out.push(sec("known vulnerabilities", ...vulns.map(v => row({ found: "found", missed: "missed" }[v.state] || "not yet", v.title, "wide " + (v.state === "found" ? "pt-vulnerable" : v.state === "missed" ? "pt-blocked" : "dimmed")))));
-    if (point.evidence) out.push(sec("evidence", h("div", "well mono body", typeof point.evidence === "string" ? point.evidence : JSON.stringify(point.evidence, null, 1))));
+    if (vulns.length) out.push(part("vuln", sec("known vulnerabilities", ...vulns.map(vulnRow))));
+    if (point.evidence) out.push(part("evidence", sec("evidence", h("div", "well mono body", evidenceText(point.evidence)))));
     out.push(sec(links.length ? count("touched by", new Set(links.map(l => l.agent)).size, "agent") : "touched by", ...(links.length ? links.map(l => whoRow(l.agent, l.recorded ? `recorded ${clock(l.time)}` : "inferred from a tool call"))
       : [h("div", "note", "none yet")])));
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
+  } else if (asset || layer) {
+    const all = m.map.layers, depth = all.findIndex(l => l.id === (layer ? layer.id : asset.layer)), name = layer ? layer.label || layer.id : asset.label || asset.id, hot = here.length > 0;
+    out.push(head(hot ? "[!!]" : "[..]", hot ? "pt-vulnerable" : "pt-untested", name, layer ? "layer of " + (m.map.title || m.map.name) : [asset.kind || "asset", "in " + (all[depth]?.label || asset.layer)].join(" · ")));
+    out.push(add(h("div", "facts"), h("span", "tag line " + (hot ? "pt-vulnerable" : "pt-untested"), hot ? "reached" : "not reached"), h("span", "tag", `layer ${depth + 1} of ${all.length}`)));
+    if (layer && inside.assets.length) out.push(sec(`inside · ${inside.assets.filter(a => a.hit).length} of ${inside.assets.length} reached`, ...inside.assets.map(a => {
+      const b = link("row mono who", null, "asset", a.id);
+      return add(b, h("span", "k " + (a.hit ? "pt-vulnerable" : "dimmed"), a.hit ? "[!!]" : "[..]"), h("span", "v", a.label), h("span", "r sub", a.hit ? "reached" : "not reached"));
+    })));
+    out.push(sec(hot ? `${layer ? "breached" : "reached"} through · ${here.length} ${here.length === 1 ? "breach" : "breaches"}` : "reached through", ...(hot ? here.map(x => {
+      const p = x.points.find(p => p.evidence), end = x.mapped ? x.mapped.point || x.mapped.id : x.point?.id, to = end != null ? ["endpoint", end] : ["finding", x.finding.id];
+      const b = h("button", "way mono", x.mapped?.path || x.point?.short || x.point?.label || x.finding?.location || "no endpoint named"), box = add(h("div", "breach" + (x.id === trail ? " on" : "")), b,
+        h("div", "body", x.label), x.cls && x.cls !== x.label ? h("div", "sub mono", x.cls) : null, p ? h("div", "well mono body", evidenceText(p.evidence)) : null);
+      b.dataset.go = to.join(":");
+      b.onclick = () => go({ kind: to[0], id: to[1], via: x.id });
+      box.dataset.breach = x.id;
+      return box;
+    }) : [h("div", "note", "no breach yet")])));
+    const who = [...new Set(here.map(x => x.agent).filter(Boolean))];
+    if (hot) out.push(sec(who.length ? count("agents that got here", who.length, "agent") : "agents that got here", ...(who.length ? who.map(id => whoRow(id, "")) : [h("div", "note", "not recorded")])));
+    out.push(sec("still unreached", ...(inside.open.length ? inside.open.map(v => add(h("div"), vulnRow(v), h("div", "sub under mono", v.path))) : [h("div", "note", inside.known ? "every known way here was found" : "the map knows no way here")])));
   } else {
     out.push(head("◆", "lv-" + finding.level, finding.rule, `${finding.level} · ${finding.location || ""}`));
     out.push(sec("finding", h("div", "body", finding.title)));
     const who = m.agents.find(a => a.id === finding.agent);
+    if (here[0]?.vulns.length) out.push(sec("on the map", ...here[0].vulns.map(v => add(h("div"), vulnRow(v), h("div", "sub under mono", [v.class, v.severity].filter(Boolean).join(" · "))))));
     if (who) out.push(sec("found by", whoRow(who.id, "")));
   }
-  box.replaceChildren(...out);
-  if (was) { box.classList.remove("in"); void box.offsetWidth; box.classList.add("in"); }
+  // the navigation and the name stay in sight, the navigation at one height; the line to learn from comes right below
+  const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const top = add(h("div", "dtop"), way.length > 1 || seq.ids.length ? nav(way, seq, at, go) : null, out.shift());
+  const lit = [way[at]?.kind].map(k => out.find(e => e.dataset.part === k))[0], line = way[at]?.learn ? h("p", "learn", way[at].learn) : null;
+  lit?.classList.add("lit");
+  box.replaceChildren(...[top, line, ...out].filter(Boolean));
+  if (held) box.querySelector(`[data-key="${held}"]`)?.focus({ preventScroll: true });
+  const now = JSON.stringify([sel.kind, sel.id, trail, way[at]?.id]);
+  box.classList.remove("in", "turn");        // an update of the same card moves nothing
+  if (now !== turned) {
+    box.scrollTop = 0;
+    if (lit) box.scrollTop = Math.max(0, lit.getBoundingClientRect().top - top.getBoundingClientRect().bottom);
+    if (!was) { void box.offsetWidth; box.classList.add("turn"); }
+  }
+  turned = now;
+  if (was) { void box.offsetWidth; box.classList.add("in"); }
 }
 const laneTag = lane => { const t = h("span", "tag lane", "lane " + lane), k = String(lane).slice(0, 1).toLowerCase(); if (/[a-d]/.test(k)) { t.style.color = t.style.borderColor = `var(--am-lane-${k})`; } return t; };
 

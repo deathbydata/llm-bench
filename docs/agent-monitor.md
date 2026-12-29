@@ -156,3 +156,8 @@ vulnerabilities and what each one reaches. Format and limits: [contracts/agent-m
   only, and nothing from it is sent to a run, a model or the gateway.
 - Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`), called by the server for `/api/map`. Self-test:
   `uv run --no-project python -m agent_monitor.tests.selftest_targets`.
+
+## Card navigation
+The card on the right leads through an exploit in every view: `<<` and `>>` (keys `[` and `]`) go to the previous and next one in the order
+they were found, `<` and `>` (left and right arrow) go a step deeper or back: way in, weakness, evidence, each layer and asset reached,
+the agent, its calls. Layers and assets of the target map have cards of their own; click one on the depth ladder. Escape closes the card.
