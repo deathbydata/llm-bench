@@ -188,6 +188,15 @@ def test_queue_lanes():
     w.step(at=230)
     check("lane: asked at most once a minute", not w.got(), w.got())
     w.step(at=300)
+    asked = []
+
+    def slow_logs():
+        w.now += 50 if w.now == T0 + 400 else 0
+        return {}
+    w.m.sources["logs"], w.m.sources["lanes"] = slow_logs, lambda: asked.append(w.now)
+    for at in (400, 465, 511):
+        w.step(at=at)
+    check("lane: at most once a minute after a slow log folder too", asked == [T0 + 450, T0 + 511], [t - T0 for t in asked])
     one("lane: another model", w, "model_change", lane="lane-a", model="m2", number="replaced m1", severity="mint")
 
 

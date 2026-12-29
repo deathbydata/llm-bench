@@ -408,6 +408,7 @@ class Monitor:
         now, limits = self.clock(), thresholds(self._guard(self.sources["settings"]))
         self._guard(self._logs, now, limits)
         self._guard(self._queue, now)
+        now = self.clock()          # the logs can have taken long
         if self.lanes_t is None or not 0 <= now - self.lanes_t < LANES_EVERY_S:
             self.lanes_t = now
             self._guard(self._lanes, now)
