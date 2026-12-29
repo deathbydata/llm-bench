@@ -349,7 +349,7 @@ def test_routes():
                 c.request(method or ("GET" if body is None else "POST"), path, body=None if body is None else json.dumps(body).encode(), headers=h)
                 r = c.getresponse()
                 return r.status, json.loads(r.read() or b"null"), r.getheader("Set-Cookie") or ""
-            except ConnectionError:
+            except (ConnectionError, TimeoutError):      # as in dashboard.py --selftest: Windows drops a local connection now and then
                 if attempt == 3:
                     raise
                 time.sleep(0.2)
