@@ -64,6 +64,8 @@ model = {
 - `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`).
 - Times are ISO 8601 strings in UTC.
 - Without the `tree` capability there is one agent per conversation, with the conversation's id.
+- A link with `recorded: false` was inferred from a tool call. A running call names no endpoint, so a view shows it at its
+  agent only.
 - `other_run: true` marks a conversation whose agent is not in the run shown. The figures, the events and the feed leave it out;
   the lane table counts it.
 - `usage` is summed from the stream when the plugin gives none.
