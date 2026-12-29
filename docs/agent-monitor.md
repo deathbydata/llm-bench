@@ -167,6 +167,22 @@ The card on the right leads through an exploit in every view: `<<` and `>>` (key
 they were found, `<` and `>` (left and right arrow) go a step deeper or back: way in, weakness, evidence, each layer and asset reached,
 the agent, its calls. Layers and assets of the target map have cards of their own; click one on the depth ladder. Escape closes the card.
 
+## The live Target view
+- **Choose anything.** Assets and layers are chosen like agents and endpoints: click the mark, its name, or the outline of an inner layer. The breaches that
+  reach it are lit, the rest is dimmed.
+- **The camera follows the card.** Each step moves it to that part of the exploit (the way in, a point along the breach, the crossing of a layer, the
+  asset), all from one side; the next exploit is flown to. A drag stops it at once, and it stays yours until the next choice.
+- **Transcript.** The agents' commands scroll in the bottom right corner, only the chosen agent's while one is chosen. Its head folds it. The scene
+  stands a little to the left while it is open. It is there only when the model has `tool_lines`.
+- **A line that comes in** makes its agent pulse. If an inferred link of that agent has the same time (1.5 s either way), that line lights up and the
+  path flashes where it lands; the link may come up to 8 s after its line. An error flickers red: the recorder marks no failed tool today, so
+  this is not seen yet. Lines of one frame are taken together, and at most 36 effects are drawn at a time. None are drawn in a hidden tab or
+  under reduced motion.
+- **What only tool calls named** is a dashed ring with a dot, in the colour of the agent that touched it last and larger with more touches, on a dashed
+  line that pales with time. It means touched, not judged. What the framework recorded on the same endpoint replaces it.
+- **Off the map.** Such paths, and recorded ones without a breach, are on a band beside the shell, with names when zoomed in. A breach there is on the
+  shell. The LIVE line counts the endpoints probed as "N on map, M off map".
+
 ## The live Graph
 - **Paths touched.** Under the target are the paths that the agents touched, in two groups: on the target map and off it, with the counts also in the
   LIVE line. A ring is a path on the map, a square one off it; dashed means that only tool calls name it, solid that the run recorded it, in the colour

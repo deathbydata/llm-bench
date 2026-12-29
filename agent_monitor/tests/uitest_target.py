@@ -87,6 +87,36 @@ def annotate(m):
     return targets.apply(m["map"], m["surface"]["points"], m["surface"]["links"], m["findings"], False)
 
 
+PROBERS = [("w1", "Upload tester"), ("w2", "Query tester"), ("w3", "Script tester"), ("w4", "Path finder"), ("w5", "Session tester")]
+
+
+def busy_model():
+    """A busy made-up run on the shipped DVWA map: 6 agents, 25 paths only tool calls named (20 of them off the map), 3 findings, one breach reaching 2 assets."""
+    m = base_model()
+    with open(os.path.join(APP, "targets", "dvwa.json"), encoding="utf-8") as f:
+        m["map"] = json.load(f)
+    at = lambda i: "2026-01-01T10:%02d:%02dZ" % (i // 60, i % 60)
+    m["agents"] = [agent("w0", "Lead", None, "running")] + [agent(i, n, "w0", "running") for i, n in PROBERS]
+    m["branch"] = {"w0": 0, **{i: k + 1 for k, (i, _) in enumerate(PROBERS)}}
+    m["figures"] = {a["id"]: {"calls": 9, "tokens_in": 1, "tokens_out": 1, "in_flight": int(a["id"] in ("w1", "w4")), "last_tool": None, "last_lane": "A", "last_time": None} for a in m["agents"]}
+    m["conversations"] = [{"id": "c-" + i, "agent": i, "caller": "", "lane": "A", "state": "running", "calls": CALLS if i == "w4" else []} for i, _ in PROBERS]
+    hits = [("upload", "file-upload", "w1"), ("sqli", "sqli", "w2"), ("xss_r", "xss", "w3")]
+    m["findings"] = [{"id": "h-" + e, "rule": rule, "level": "error", "title": "made-up %s finding" % rule, "location": "/vulnerabilities/%s/" % e, "agent": a, "time": at(60 + i)} for i, (e, rule, a) in enumerate(hits)]
+    on = ["/vulnerabilities/%s/" % e for e in ("fi", "csrf", "exec", "brute")] + ["/phpinfo.php"]
+    off = ["/made-up/%s" % n for n in ("admin", "backup", "config", "console", "debug", "dump", "env", "export", "health", "hidden", "logs", "metrics", "old", "private", "readme", "report", "status", "test", "tmp", "uploads")]
+    m["surface"] = {"points": [{"id": p, "label": p, "state": "untested", "inferred": True} for p in on + off],
+                    "links": [{"agent": PROBERS[i % 5][0], "point": p, "recorded": False, "time": at(100 + 6 * i), "count": i % 7 + 1, "tool": "shell"} for i, p in enumerate(on + off)], "touches_dropped": 0}
+    m["map"] = annotate(m)
+    m["tool_lines"] = [line(i, at(230 + i)) for i in range(40)]
+    m["settled"] = True
+    return m
+
+
+def line(i, time, status="ok", who=None):
+    who = who or PROBERS[i % 5][0]
+    return {"id": "l%d" % i, "span_id": "s%d" % i, "time": time, "conversation": "c-" + who, "agent": who, "tool": ("shell", "send_request", "read_page")[i % 3], "text": "command: made-up step %d --path /made-up/%d" % (i, i), "status": status}
+
+
 def odd_models():
     """Models with holes in them, and big ones: name -> model."""
     out = {}
@@ -305,7 +335,7 @@ def checks(ws, url, shots):
     fig = lambda k: js("document.querySelector('[data-fig=%s]').textContent" % k)
     ok(fig("touched") == "10 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
     vis = [x for x in d["labels"] if x["visible"]]
-    ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1"}, "far view: the names of agents and breached endpoints only", [x["key"] for x in vis])
+    ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1", "belt"}, "far view: the names of agents, breached endpoints and the band off the map only", [x["key"] for x in vis])
     ok(not overlap(d), "far view: no label overlaps another", overlap(d))
     ok(js("spread()") > 12, "the canvas is not blank", js("spread()"))
     mid, bg = s["v-db"]["mid"], js("pixel(3, 3)")
@@ -486,6 +516,224 @@ def checks(ws, url, shots):
     js("view.destroy()")
     r = js("(async () => { HTMLCanvasElement.prototype.getContext = () => null; prefs = {}; await open3d(model); return [prefs.fallback, !document.querySelector('.tv-notice').hidden, document.querySelector('.tv-notice').textContent.includes('WebGL')]; })()")
     ok(r == ["graph", True, True], "no WebGL: a notice and the graph fallback", r)
+    js("view.destroy()")
+    live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by)
+
+
+def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
+    """The live half: assets and layers, the camera behind the card, the transcript, the effects, and what tool calls named."""
+    def motion(v):
+        ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": v}])
+
+    def until(code, s=20):
+        end = time.time() + s
+        while time.time() < end:
+            if js(code):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def fresh(m, w=1440, h=860, side=384, above=150):
+        """The view as the page has it: the header above, the card beside."""
+        js("window.view && view.destroy()")
+        load(w, h)
+        js("""(async () => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/static/base.css'; await new Promise((r) => { l.onload = r; document.head.append(l); });
+          Object.assign(document.getElementById('root').style, {width: innerWidth - %d + 'px', height: innerHeight - %d + 'px'}); window.M = await import('/static/model.js'); prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}; await open3d(%s);
+          window.pickSel = (s) => { window.model = {...model, selection: s ? {focus: {kind: s.kind, id: s.id}, ...s} : null}; view.update(model); };
+          window.goStep = (id) => { const s = M.steps(model, model.selection).find((x) => x.id === id); pickSel({...s.select, focus: s.focus}); }; await settle(); })()""" % (side, above, json.dumps(m)))
+
+    label = lambda d, k: next((x for x in d["labels"] if x["key"] == k), None)
+    away = lambda c, p: sum((a - b) ** 2 for a, b in zip(c, p)) ** 0.5
+    m = busy_model()
+    motion("reduce")
+    fresh(m)
+    d = dbg()
+    shot("live-rest")
+
+    ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
+
+    # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
+    fresh(m, 1600, 1000, 0, 310)
+    lost = lambda d, box, ids: [i for i in ids for x in [label(d, "agent:" + i)] if not x or not x["visible"] or x["box"][0] < box[2] and box[0] < x["box"][2] and x["box"][1] < box[3] and box[1] < x["box"][3]]
+    panel = "(() => { const s = document.querySelector('.tv-stage').getBoundingClientRect(), b = document.querySelector('.tv-dock').getBoundingClientRect(); return [b.left - s.left, b.top - s.top, b.right - s.left, b.bottom - s.top]; })()"
+    turn = "(async () => { prefs = {camera: {az: %s, pitch: .3, zoom: 1, auto: false}}; view.update({...%s, run: {...model.run, id: 'turn-%s'}}); await settle(); })()"
+    bad, under = [], 0
+    for k in range(12):
+        js(turn % (k * 0.5236, "model", k))
+        d, box = dbg(), js(panel)
+        under += sum(box[0] < a["x"] < box[2] and box[1] < a["y"] < box[3] for a in d["agents"])
+        bad += [(k, i) for i in lost(d, box, [a["id"] for a in m["agents"]])] + [(k, o) for o in overlap(d)]
+    ok(under > 0 and box[2] - box[0] > 300 and box[3] - box[1] > 100 and not bad, "the transcript open, all the way round: every agent is named beside it, no label overlaps", [under, box, bad])
+    long = {**m, "agents": [agent("n%d" % i, "<b>a name longer than the stage has room for, number %d</b> " % i * 2, None if i == 0 else "n0", "failed" if i == 1 else "running") for i in range(3)],
+            "map": {**m["map"], "title": "a long title of a map " * 6}}
+    js(turn % (0, "(%s)" % json.dumps(long), "long"))
+    d = dbg()
+    ok(not lost(d, js(panel), ["n0", "n1", "n2"]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
+    fresh(m)
+    d = dbg()
+
+    # what only tool calls named
+    on, off = [e for e in d["endpoints"] if e["inferred"] and e["onMap"]], [e for e in d["endpoints"] if e["inferred"] and not e["onMap"]]
+    ok(len(on) == 5 and len(off) == 20 and sum(e["touches"] for e in on + off) == sum(k["count"] for k in m["surface"]["links"]), "inferred: 5 marks on the map and 20 off it, with their touches", [len(on), len(off)])
+    ok(all(e["belt"] and e["radius"] > 215 for e in off) and not any(e["belt"] for e in d["endpoints"] if e["onMap"]), "off the map: a band outside the shell")
+    head = js("document.querySelector('.al-head').textContent")
+    ok("5 on map · 20 off map" in head, "the LIVE line counts probes on and off the map", head)
+    ok(label(d, "belt")["visible"] and label(d, "belt")["text"].endswith("20") and not overlap(d), "the band has its name and count from afar, no label overlaps", [label(d, "belt"), overlap(d)])
+    ok(js("[...document.querySelectorAll('.tv-legend [data-key]')].filter((n) => n.offsetParent).map((n) => n.dataset.key).includes('endpoint touched, not judged')"), "the legend has the touched mark")
+    grown = copy.deepcopy(m)
+    grown["surface"]["points"].append({"id": "/made-up/z", "label": "/made-up/z", "state": "untested", "inferred": True})
+    grown["map"] = annotate(grown)
+    js("view.update(%s)" % json.dumps(grown))
+    was = {e["id"]: e["x"] for e in d["endpoints"]}
+    ok(all(abs(e["x"] - was[e["id"]]) < 0.5 for e in dbg()["endpoints"] if e["id"] in was), "a new path off the map moves no other")
+    told = copy.deepcopy(m)
+    told["surface"]["points"][0].update(state="clean", inferred=False)
+    told["surface"]["links"].append({"agent": "w1", "point": "/vulnerabilities/fi/", "recorded": True, "time": None})
+    told["surface"]["points"][5]["state"] = "vulnerable"
+    told["map"] = annotate(told)
+    told["surface"]["links"].append({"agent": "w1", "point": "/vulnerabilities/fi/", "recorded": True, "time": None})
+    js("view.update(%s)" % json.dumps(told))
+    d2 = dbg()
+    ok(not by(d2["endpoints"], "fi")["inferred"] and [p["kind"] for p in d2["probes"] if p["endpoint"] == "fi"] == ["tested"], "a recorded verdict hides the inferred mark and line on the same endpoint", [p for p in d2["probes"] if p["endpoint"] == "fi"])
+    ok(js("document.querySelector('[data-fig=probes]').textContent") == "2 recorded · 25 inferred", "the readout counts every link, also those drawn as one line", js("document.querySelector('[data-fig=probes]').textContent"))
+    ok(abs(by(d2["endpoints"], "/made-up/admin")["radius"] - 200) < 1 and any(s["endpoint"] == "/made-up/admin" for s in d2["shafts"]), "a breach off the map is on the shell, not in the band")
+    js("view.update(model)"); js("settle()")
+    p = by(dbg()["endpoints"], "/made-up/backup")
+    js("pickSel({kind: 'endpoint', id: '/made-up/backup'})"); js("settle()")
+    lab = label(dbg(), "ep:/made-up/backup")
+    ok(lab["visible"] and "7 touches, not judged" in lab["sub"] and "not on the map" in lab["sub"], "a probe off the map can be chosen and says how often it was touched", lab)
+    js("pickSel(null)"); js("settle()")
+
+    # assets and layers
+    d = dbg()
+    db = by(d["assets"], "db")
+    mouse("mouseMoved", *stage(db))
+    ok(until("!!view.debug().labels.find((l) => l.key === 'asset:db' && l.visible)"), "an asset under the pointer is named, from afar too")
+    click(db); js("settle()")
+    d = dbg()
+    ok(js("selected.at(-1)") == {"kind": "asset", "id": "db"} and d["selected"] == {"kind": "asset", "id": "db"}, "click an asset: selected", js("selected.at(-1)"))
+    ok({s["endpoint"] for s in d["shafts"] if s["lit"]} == {"sqli"} and {e["id"] for e in d["endpoints"] if e["lit"]} == {"sqli"} and not any(a["lit"] for a in d["agents"]), "an asset: the breaches that reach it are lit, the rest is dimmed", [s for s in d["shafts"] if s["lit"]])
+    ok(label(d, "asset:db")["visible"] and "reached from 1 endpoint" in label(d, "asset:db")["sub"] and not overlap(d), "an asset: named, with what reaches it, no overlap", [label(d, "asset:db"), overlap(d)])
+    shot("live-asset")
+    js("pickSel(null)"); js("settle()"); act("cut")
+    ok(until("view.debug().labels.some((l) => l.key === 'layer:app' && l.visible)"), "cutaway: the layers are named", [x["key"] for x in dbg()["labels"]])
+    js("[...document.querySelectorAll('button.tv-label')].find((n) => n.dataset.key === 'layer:app').click()"); js("settle()")
+    d = dbg()
+    ok(js("selected.at(-1)") == {"kind": "layer", "id": "app"} and len([s for s in d["shafts"] if s["lit"]]) == 3, "a layer's name chooses it, with every breach through it", js("selected.at(-1)"))
+    act("cut"); js("pickSel(null)"); js("settle()")
+    d = dbg()
+    core = by(d["layers"], "core")
+    o = js("(() => { const d = view.debug(), a = d.layers[0]; return d.origin; })()")
+    hit = next(({"x": o["x"] + core["rim"] * c, "y": o["y"] + core["rim"] * s} for c, s in ((0, 1), (0.6, 0.8), (-0.6, 0.8), (1, 0), (-1, 0), (0.8, -0.6), (-0.8, -0.6), (0, -1))
+                if js("view.debug(%f, %f).pick?.kind" % (o["x"] + core["rim"] * c, o["y"] + core["rim"] * s)) == "layer"), None)
+    if hit:
+        click(hit)
+    ok(hit and js("selected.at(-1)") == {"kind": "layer", "id": "core"}, "an inner layer is chosen by its outline", [hit, js("selected.at(-1)")])
+
+    # the camera follows the card, through the steps and to the next exploit
+    js("pickSel(null)"); js("pickSel({kind: 'finding', id: 'h-upload'})")
+    ids = js("M.steps(model, model.selection).map((s) => s.id)")
+    ok(ids == ["endpoint", "vuln", "layer:shell", "layer:app", "layer:core", "asset:fs", "asset:os", "agent"], "the steps of a breach that reaches two assets", ids)
+    seen = {}
+    for i in ids:
+        js("goStep(%s)" % json.dumps(i)); js("settle()")
+        d = seen[i] = dbg()
+        if i == "layer:app":
+            shot("live-breach-step")
+    up = by(seen["endpoint"]["shafts"], "upload-shell")
+    ok(abs(away(seen["endpoint"]["camera"]["t"], [0, 0, 0]) - 200) < 1 and away(seen["vuln"]["camera"]["t"], seen["endpoint"]["camera"]["t"]) > 15, "a step: the way in on the shell, then a point along the breach", [seen["endpoint"]["camera"]["t"], seen["vuln"]["camera"]["t"]])
+    ok(abs(away(seen["layer:app"]["camera"]["t"], [0, 0, 0]) - by(d["layers"], "app")["radius"]) < 2 and away(seen["asset:fs"]["camera"]["t"], [0, 0, 0]) < 200 and seen["asset:fs"]["selected"] == {"kind": "asset", "id": "fs"} and away(seen["asset:fs"]["camera"]["t"], seen["asset:os"]["camera"]["t"]) > 10,
+       "a step: where the breach crosses the layer, then each asset", [seen["layer:app"]["camera"]["t"], up["crosses"]])
+    ok(max(abs(seen[i]["camera"]["az"] - seen["endpoint"]["camera"]["az"]) for i in ids[:-1]) < 0.01, "the steps of one exploit are seen from one side")
+    ok(seen["agent"]["selected"] == {"kind": "agent", "id": "w1"}, "the last step is the agent")
+    js("goStep('endpoint')"); js("settle()")
+    a = dbg()
+    js("(() => { const n = M.sequence(model, model.selection).next; pickSel(n); })()"); js("settle()")
+    b = dbg()
+    ok(a["selected"]["id"] == "upload" and b["selected"]["id"] == "sqli" and away(a["camera"]["t"], b["camera"]["t"]) > 60, "the next exploit: the camera flies to it", [a["selected"], b["selected"]])
+
+    # a drag ends the easing at once
+    motion("no-preference")
+    ok(until("(pickSel(null), true)") and js("settle()"), "back to the whole target")
+    js("pickSel({kind: 'finding', id: 'h-xss_r'})")
+    start = stage({"x": 500, "y": 90})
+    mouse("mouseMoved", *start); mouse("mousePressed", *start, button="left", clickCount=1)
+    mouse("mouseMoved", start[0] + 12, start[1], button="left", buttons=1)
+    d = dbg()
+    ok(all(abs(d["goal"][k] - d["camera"][k]) < 1e-6 for k in ("az", "pitch", "zoom")) and away(d["goal"]["t"], d["camera"]["t"]) < 1e-6, "a drag ends the easing at once", [d["goal"], d["camera"]])
+    mouse("mouseReleased", start[0] + 12, start[1], button="left", clickCount=1)
+    zoom = dbg()["camera"]["zoom"]
+    js("document.getElementById('root').style.height = '600px'"); time.sleep(0.4)
+    ok(abs(dbg()["camera"]["zoom"] - zoom) < 1e-6, "after a drag a new size of the stage does not take the camera back")
+
+    # the transcript, and its place
+    boxes = """(() => { const r = (n) => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }, stage = r(document.querySelector('.tv-stage')); return {stage, tr: r(document.querySelector('.tv-dock .tr')), ctl: r(document.querySelector('.tv-ctl')), rows: document.querySelectorAll('.tr-row').length,
+      over: [...document.querySelectorAll('.tv-hud, .tv-label.sel')].filter((n) => n.offsetParent && n.style.visibility !== 'hidden').map(r), camera: view.debug().camera}; })()"""
+    apart = lambda p, q: p[2] <= q[0] or q[2] <= p[0] or p[3] <= q[1] or q[3] <= p[1]
+    motion("reduce")
+    for w, h in ((1280, 720), (1920, 1080)):
+        fresh(m, w, h)
+        js("pickSel({kind: 'agent', id: 'w4'})"); js("settle()")
+        b, d = js(boxes), dbg()
+        t, s = b["tr"], b["stage"]
+        ok(b["rows"] > 5 and t[0] >= s[0] and t[1] >= s[1] and t[2] <= s[2] and t[3] <= s[3] and s[2] - t[2] < 40 and s[3] - t[3] < 40, "%dx%d: the transcript is in the bottom right corner of the stage" % (w, h), b)
+        ok(apart(t, b["ctl"]) and all(apart(t, o) and apart(b["ctl"], o) for o in b["over"]) and label(d, "agent:w4")["visible"], "%dx%d: it covers no control, no readout and not the chosen agent's name" % (w, h), b)
+        ok(not overlap(d), "%dx%d: no label overlaps another" % (w, h), overlap(d))
+        if w == 1920:
+            shot("live-agent")
+    was = js(boxes)
+    x, y = (was["tr"][0] + was["tr"][2]) / 2, (was["tr"][1] + was["tr"][3]) / 2
+    mouse("mouseMoved", x, y); mouse("mouseWheel", x, y, deltaX=0, deltaY=-200); mouse("mousePressed", x, y, button="left", clickCount=1); mouse("mouseMoved", x - 60, y, button="left", buttons=1); mouse("mouseReleased", x - 60, y, button="left", clickCount=1)
+    js("settle()")
+    got = dbg()["camera"]
+    ok(abs(got["az"] - was["camera"]["az"]) < 1e-6 and abs(got["zoom"] - was["camera"]["zoom"]) < 1e-6, "the wheel and a drag over the transcript leave the scene alone", [got, was["camera"]])
+    js("document.querySelector('.tr-fold').click()"); js("settle()")
+    b = js(boxes)
+    ok(b["tr"][3] - b["tr"][1] < 40 and b["stage"][3] - b["tr"][3] < 40 and dbg()["camera"]["shift"] == 0, "folded: one line at the bottom, and the scene is in the middle again", b)
+    js("document.querySelector('.tr-fold').click(); pickSel(null)")
+
+    # a line that comes in
+    send = "(() => { const add = %s; window.model = {...model, tool_lines: [...model.tool_lines, ...add]}; view.update(model); })()"
+    js(send % json.dumps([line(100, "2026-01-01T10:06:00Z")])); time.sleep(0.3)
+    d = dbg()
+    ok(sum(d["fx"]["made"].values()) == 0 and d["fx"]["waiting"] == 0 and js("document.querySelectorAll('.tr-row').length") == 41, "reduced motion: the transcript moves, no effect is drawn", d["fx"])
+    motion("no-preference")
+    still = {**m, "figures": {}, "surface": {**m["surface"], "links": [{**k, "recorded": True} for k in m["surface"]["links"]]}, "agents": [{**a, "status": "waiting"} for a in m["agents"]]}
+    fresh(still)
+    ok(until("!view.debug().running && pending() === 0"), "at rest, with the transcript open: no frame loop")
+    ok(js("view.debug().fx.made.pulse") == 0, "the lines that were there are not news")
+    js(send % json.dumps([line(101, "2026-01-01T10:06:01Z", who="w2")]))
+    ok(until("view.debug().fx.made.pulse === 1 && view.debug().fx.live > 0"), "a line: its agent pulses once", js("view.debug().fx"))
+    ok(until("!view.debug().fx.live && !view.debug().running && pending() === 0"), "then it is still again: no frame loop", js("[view.debug().fx, view.debug().running]"))
+    ok(js("view.debug().fx.made") == {"pulse": 1, "link": 0, "land": 0, "error": 0}, "a line with no probe that fits lights none", js("view.debug().fx"))
+    js(send % json.dumps([line(102, "2026-01-01T10:06:02Z", "running", "w2")]))
+    js("(() => { window.model = {...model, tool_lines: model.tool_lines.map((l) => (l.id === 'l102' ? {...l, status: 'error'} : l))}; view.update(model); })()")
+    ok(until("view.debug().fx.made.error === 1") and js("view.debug().fx.made.pulse") == 2, "a finished error flickers, and does not pulse a second time", js("view.debug().fx"))
+    ok(js("document.querySelector('[data-fig=commands]').textContent") == "42", "the readout counts the commands", js("document.querySelector('[data-fig=commands]').textContent"))
+    # the probe comes after its line, as from the server: the plugin's data is asked for every 2 s
+    js(send % json.dumps([line(103, "2026-01-01T10:06:10Z", who="w4")])); time.sleep(0.4)
+    js("""(() => { const p = {id: '/made-up/late', label: '/made-up/late', state: 'untested', inferred: true}; window.model = {...model, map: {...model.map, extras: {...model.map.extras, points: [...model.map.extras.points, p.id]}},
+      surface: {...model.surface, points: [...model.surface.points, p], links: [...model.surface.links, {agent: 'w4', point: p.id, recorded: false, time: '2026-01-01T10:06:10Z', count: 1, tool: 'shell'}]}}; view.update(model); })()""")
+    ok(until("view.debug().fx.made.link === 1 && view.debug().fx.made.land === 1"), "the probe whose time fits lights up, and its path flashes where it lands", js("view.debug().fx"))
+    before = js("view.debug().fx.made.pulse")
+    burst = [line(200 + i, "2026-01-01T10:07:%02dZ" % (i % 60), "error" if i % 3 == 0 else "ok") for i in range(200)]
+    js(send % json.dumps(burst))
+    ok(until("view.debug().fx.made.pulse > %d" % before) and js("view.debug().fx.made.pulse") == before + 5, "200 lines at once: one pulse an agent", js("view.debug().fx"))
+    top = 0
+    for i in range(12):
+        js(send % json.dumps([line(1000 + 200 * i + j, "2026-01-01T10:%02d:%02dZ" % (8 + i, j % 60), "error") for j in range(200)]))
+        top = max(top, js("view.debug().fx.live"))
+    ok(0 < top <= js("view.debug().fx.max") <= 48, "a flood of lines: the effects stay within their bound", top)
+    js("Object.defineProperty(document, 'hidden', {configurable: true, get: () => true}); document.dispatchEvent(new Event('visibilitychange'))")
+    js(send % json.dumps([line(9000, "2026-01-01T10:30:00Z")])); time.sleep(0.2)
+    d = dbg()["fx"]
+    ok(d["live"] == 0 and d["waiting"] == 0, "a hidden tab: no effects", d)
+    js("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+    other = {**m, "run": {**m["run"], "id": "r9"}, "tool_lines": [line(5000 + i, "2026-01-01T11:00:00Z") for i in range(30)]}
+    made = js("view.debug().fx.made")
+    js("view.update(%s)" % json.dumps(other)); time.sleep(0.2)
+    ok(js("view.debug().fx.made") == made and js("document.querySelector('[data-fig=commands]').textContent").startswith("30"), "another run: its lines are not news")
+    ok(js("errors") == [], "live: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
 
 
