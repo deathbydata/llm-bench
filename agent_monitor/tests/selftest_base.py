@@ -10,7 +10,8 @@ import threading
 import time
 import traceback
 
-from . import server, stream
+from ..core import stream
+from ..server import app as server
 
 T0 = 1767323045.0       # 2026-01-02T03:04:05Z
 
@@ -418,8 +419,8 @@ def test_server(ok, tmp):
         ok(c[0] == 200 and texts(json.loads(c[2])["messages"]) == ["hello secret"] and req("/api/conversation/none")[0] == 404, "/api/conversation: the messages, or 404")
 
         page = req("/")
-        ok(page[0] == 200 and page[1]["Content-Type"].startswith("text/html") and b"/static/app.js" in page[2] and req("/static/app.css")[0] == 200, "the page and its files are served")
-        esc = ["../server.py", "..%2fserver.py", "%2e%2e/settings.example.json", "..%5cserver.py", "..\\settings.example.json", "/etc/passwd", "C:/Windows/win.ini",
+        ok(page[0] == 200 and page[1]["Content-Type"].startswith("text/html") and b"/static/app.js" in page[2] and req("/static/base.css")[0] == 200, "the page and its files are served")
+        esc = ["../__main__.py", "..%2f__main__.py", "%2e%2e/settings.example.json", "..%5c__main__.py", "..\\settings.example.json", "/etc/passwd", "C:/Windows/win.ini",
                "x/../../settings.example.json", "", ".", "index.html/", "index.html%00.js", "index.html::$DATA", ".hidden.js", "%252e%252e/settings.example.json"]
         ok({req("/static/" + x.replace("\\", "%5C"))[0] for x in esc} == {404}, "no path leaves static/")
         root = os.path.join(tmp, "static")
@@ -507,5 +508,4 @@ def run():
             except Exception as e:
                 traceback.print_exc()
                 ok(False, f"{test.__name__} stopped: {type(e).__name__}")
-    print(f"passed {counts[0]}, failed {counts[1]}")
-    return 1 if counts[1] else 0
+    return tuple(counts)

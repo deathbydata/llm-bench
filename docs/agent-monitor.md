@@ -58,7 +58,27 @@ chosen; one that does not load shows a notice and the others still work.
   While they answer 404 it is the stream-only page: one node per conversation, plugin slots hidden.
 - Grafana: `grafana_panel_urls` in the `/api/info` reply. The server does not send it yet, and its
   `Content-Security-Policy` refuses a frame from another origin; the page then shows a fallback.
-- Test: `uv run --no-project python agent_monitor/uitest_shell.py` (headless Edge, invented data, shared test lock).
+- Test: `uv run --no-project python agent_monitor/tests/uitest_shell.py` (headless Edge, invented data, shared test lock).
+
+## Layout
+| Folder in `agent_monitor/` | Holds |
+|---|---|
+| `core/` | The prompt stream reader (`stream.py`) |
+| `server/` | The loopback server (`app.py`) |
+| `static/` | The page and its views |
+| `plugins/` | The plugin loader and one folder per agent framework |
+| `targets/` | The target map code and the shipped maps |
+| `tests/` | The self-tests (`selftest_*.py`), the headless Edge tests (`uitest_*.py`) and the runner |
+
+A section uses another only through its contract (`docs/contracts/agent-monitor-*.md`).
+
+```
+uv run --no-project python -m agent_monitor --selftest                  # every selftest_*.py
+uv run --no-project python -m agent_monitor.tests.run --ui [name ...]   # the uitest_*.py, one at a time
+```
+
+A new test file is found by its name. A self-test has `run() -> (passed, failed)`; a browser test takes the shared lock
+with `take_lock` and `drop_lock` from `agent_monitor.tests`.
 
 ## Limits
 - The stream is polled once a second. The last 2,000 changes are held for resuming.
@@ -79,4 +99,4 @@ vulnerabilities and what each one reaches. Format and limits: [contracts/agent-m
 - **A map is an answer key.** Keep it out of anything an agent under test can read. It is shown to the person watching
   only, and nothing from it is sent to a run, a model or the gateway.
 - Code: `agent_monitor/targets/` (`load_all`, `pick`, `apply`); the server does not call it yet. Self-test:
-  `uv run --no-project python -m agent_monitor.selftest_targets`.
+  `uv run --no-project python -m agent_monitor.tests.selftest_targets`.

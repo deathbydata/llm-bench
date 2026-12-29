@@ -2,12 +2,14 @@
 import functools, http.server, json, os, shutil, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path[:0] = [os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
+APP = os.path.dirname(HERE)
+ROOT = os.path.dirname(APP)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
 import select_tests, uihelp
 from uitest import WS
+from agent_monitor.tests import drop_lock, take_lock
 
-VIEWS = os.path.join(HERE, "static", "views")
+VIEWS = os.path.join(APP, "static", "views")
 EVIL = "<img src=x onerror=window.pwned=1>"
 passed, failed = [], []
 
@@ -69,7 +71,7 @@ OVERLAPS = """(() => { const b = [...document.querySelectorAll('.gv-node')].map(
 
 
 def main():
-    if not select_tests.acquire_lock(select_tests.LOCK_PATH, 1800):
+    if not take_lock(1800):
         print("could not get the test lock; nothing was run")
         return 2
     tmp = tempfile.mkdtemp(prefix="am_graph_")
@@ -209,7 +211,7 @@ def main():
         if srv:
             srv.shutdown()
         shutil.rmtree(tmp, ignore_errors=True)
-        select_tests.release_lock(select_tests.LOCK_PATH)
+        drop_lock()
     print(f"uitest_graph: {len(passed)} passed, {len(failed)} failed")
     return 1 if failed else 0
 

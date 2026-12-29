@@ -329,7 +329,8 @@ def _stack_dump_argv(argv, timeout_s):
 
 def run_one(argv, timeout_s, cwd=ROOT):
     """Run [python-args]; return (status, seconds, output)."""
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
+               LLMBENCH_LOCK_HOLDER=str(os.getpid()))        # a test that takes the lock itself sees we hold it
     argv = _stack_dump_argv(argv, timeout_s)
     t0 = time.time()
     p = subprocess.Popen([sys.executable] + argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
