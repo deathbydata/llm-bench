@@ -39,7 +39,6 @@ function bez(x1, y1, x2, y2) {
   const g = x2 - x1, h = g < 39 ? 19.5 + Math.min(90, Math.max(0, -g / 4)) : g / 2;
   return "M" + r1(x1) + " " + r1(y1) + " C" + r1(x1 + h) + " " + r1(y1) + " " + r1(x2 - h) + " " + r1(y2) + " " + r1(x2) + " " + r1(y2);
 }
-function parsed(v) { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch (e) { return v; } }
 
 /* ---- tree and layout ---- */
 function tree(model) {
@@ -103,9 +102,8 @@ export function mount(root, api) {
     const link = html("link", "", document.head);
     link.rel = "stylesheet"; link.href = new URL("graph.css", import.meta.url).href; link.setAttribute("data-am-graph", "");
   }
-  const saved = parsed(api.pref("positions"));
-  let dragged = saved && typeof saved === "object" ? Object.assign({}, saved) : {};
-  let mini = String(api.pref("minimal")) === "true";
+  let dragged = {}, mini = false, prefRun;
+  function loadPrefs() { dragged = Object.assign(Object.create(null), api.pref("positions")); mini = api.pref("minimal") === true; drag = null; }       /* the shell keeps them per run */
   let model = null, t = null, auto = {}, hover = null, view = { x: 20, y: 0, z: 1 }, placedRun, drag = null, moved = false;
   const nodes = new Map(), edges = new Map(), sigs = {};
 
@@ -115,7 +113,7 @@ export function mount(root, api) {
   const events = html("span", "gv-note gv-events", head), note = html("span", "gv-note gv-counts", head);
   const tools = html("span", "gv-tools", head);
   const miniBtn = button("gv-chip gv-mini", tools, "", "Minimal agent cards", () => { mini = !mini; api.pref("minimal", mini); render(); });
-  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = {}; api.pref("positions", {}); render(); });
+  button("gv-chip gv-reset", tools, "reset layout", "", () => { dragged = Object.create(null); api.pref("positions", {}); render(); });
   const legend = html("span", "gv-legend", tools);
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
@@ -138,7 +136,7 @@ export function mount(root, api) {
   const where = (key) => dragged[key] || auto[key] || { x: 0, y: 0 };
   function bounds() {
     let x0 = 0, y0 = 0, x1 = 400, y1 = 200;
-    for (const key of nodes.keys()) { const p = where(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : 240)); y0 = Math.min(y0, p.y - 110); x1 = Math.max(x1, p.x + 280); y1 = Math.max(y1, p.y + 80); }
+    for (const key of nodes.keys()) { const p = where(key); x0 = Math.min(x0, p.x - (key === "target" ? 20 : 240)); y0 = Math.min(y0, p.y - (t.depth.get(key) === 0 ? 110 : 20)); x1 = Math.max(x1, p.x + 280); y1 = Math.max(y1, p.y + 80); }
     if (nodes.size) { x0 = Math.max(x0, Math.min(...[...nodes.keys()].map((k) => where(k).x)) - 20); }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
@@ -204,7 +202,7 @@ export function mount(root, api) {
       cx += widths[i] + 5;
     });
     const line = svg("text", { class: "gv-last", x: tx, y: top + 60, "text-anchor": anchor }, g);
-    const lt = fig.last_tool, tool = lt && typeof lt === "object" ? String(lt.name || "") : String(lt || ""), args = lt && typeof lt === "object" && lt.args ? " " + lt.args : "";
+    const tool = fig.last_tool ? fig.last_tool.name : "", args = fig.last_tool && fig.last_tool.args ? " " + fig.last_tool.args : "";
     if (status === "failed" && a.error) svg("tspan", { class: "err" }, line, cut("[!!] " + a.error, max));
     else if (!calls && !flight) svg("tspan", { class: "warn" }, line, "no calls seen");
     else {
@@ -394,7 +392,7 @@ export function mount(root, api) {
       html("span", "gv-prompt", ticker, "$ tail -f events");
       for (const e of top) {
         const item = html("span", "gv-event " + (e.level || ""), ticker);
-        const time = typeof e.time === "number" ? new Date(e.time * 1000).toISOString().slice(11, 19) : String(e.time || "").replace(/^.*T/, "").slice(0, 8);
+        const time = String(e.time || "").replace(/^.*T/, "").slice(0, 8);
         html("span", "gv-time", item, time + " "); html("span", "", item, e.text);
       }
     }
@@ -454,16 +452,20 @@ export function mount(root, api) {
     light();
 
     const run = model.run ? model.run.id : null;
-    if (nodes.size > 1 && placedRun !== run) {      /* first picture of a run: 100 %, centred if it fits, else from the root */
+    if (nodes.size > 1 && placedRun !== run) {      /* first picture of a run: 100 %, centred if it fits (the last 24 px are margin), else from the root */
       placedRun = run;
       const s = size(), b = bounds(), rootY = t.roots.length ? where(t.roots[0]).y : 0;
-      view = { x: 24 - b.x, y: b.h <= s.h ? (s.h - b.h) / 2 - b.y : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - b.h - b.y), z: 1 };
+      view = { x: 24 - b.x, y: b.h <= s.h ? (s.h - b.h) / 2 - b.y : b.h <= s.h + 24 ? -b.y : Math.max(Math.min(-b.y, s.h / 2 - rootY), s.h - b.h - b.y), z: 1 };
       applyView();
     } else drawMapView();
   }
 
   return {
-    update(m) { model = m; render(); },
+    update(m) {
+      const run = m.run ? m.run.id : null;
+      if (run !== prefRun) { prefRun = run; loadPrefs(); }
+      model = m; render();
+    },
     destroy() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);

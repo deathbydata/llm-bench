@@ -6355,7 +6355,9 @@ def selftest_fork(ok):
         # the replayed messages name the parent's ports: its fork runs on the same block, queued or launched by hand
         with open(os.path.join(live, "rscan.jsonl"), encoding="utf-8") as f:
             lines = [json.loads(x) for x in f if x.strip()]
-        lines[0]["scan_block"] = {"block": 2}
+        import bench_fit, runqueue
+        from engine import scan_block
+        lines[0].update(scan_block.fields(scan_block.apply({}, 2)))        # as the engine writes it
         with open(os.path.join(live, "rscan2.jsonl"), "w", encoding="utf-8") as f:
             f.writelines(json.dumps(x) + "\n" for x in lines)
         real_spawn, ctl._spawn = ctl._spawn, lambda *x: "no-child"
@@ -6366,6 +6368,10 @@ def selftest_fork(ok):
         fb = [ctl.queue._fixed_block(fa(x, "--allow-remote")) for x in ("rscan", "rscan2", "rem")]
         ok(fb == [0, 2, None] and "--scan-block" not in finals[0] and finals[1][-2:] == ["--scan-block", "2"],
            f"fork: a scan fork takes its parent's block of ports ({fb} {finals})")
+        got = [bench_fit.build_parser().parse_args(x).scan_block for x in finals]
+        odd = [n for n in range(runqueue.SCAN_BLOCKS) if set(runqueue.scan_ports(n)) != scan_block._all(scan_block.ports_of({}, n))]
+        ok(got == [0, 2] and not odd and runqueue.SCAN_BLOCKS == scan_block.MAX_BLOCK + 1,
+           f"scan blocks: the queue and the engine mean the same ports, and the engine takes the queue's option ({got} {odd})")
         ctl._real_pre = lambda it: ["real checks"]
         try:
             pre = (ctl._queue_pre({"id": "s", "args": fa("rscan", "--allow-remote")}), ctl._queue_pre({"id": "h", "args": fa("rem", "--allow-remote")}))

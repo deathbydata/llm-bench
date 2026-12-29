@@ -393,6 +393,69 @@ def test_tail(ok, tmp):
     ok(got and got[-1] == "n099" and len(got) * len(line(rec("n000"))) <= 1049, "the first load reads whole lines of the newest file's last tail_mb only")
     append(os.path.join(d, "2026-01-01.jsonl"), rec("old2"))
     ok(spans(t.poll()) == ["old2"], "the file before the newest is followed from its end")
+    test_first_load(ok, fresh)
+
+
+def test_first_load(ok, fresh):
+    days = [f"2026-01-0{n}.jsonl" for n in (1, 2, 3)]
+
+    d, t = fresh("m1")
+    append(os.path.join(d, days[0]), rec("a1", new=["first"]))
+    append(os.path.join(d, days[1]), rec("a2", base=1, new=["second"]))
+    s = stream.Store()
+    for x in t.poll():
+        s.feed(x)
+    got = s.conversation("c1")
+    ok(texts(got["messages"]) == ["first", "second"] and not got["conversation"]["earlier_missing"],
+       "a conversation that began in the file before is complete and carries its first message")
+
+    size = len(line(rec("a00")))
+    d, t = fresh("m3", tail_mb=(25 * size + size // 2) / 1048576)     # two whole files, five lines and half a line
+    for day, name in zip("abc", days):
+        append(os.path.join(d, name), *[rec(f"{day}{i:02}") for i in range(10)])
+    got = spans(t.poll())                                             # also fails if a cut line is delivered
+    ok(got[:5] == [f"a{i:02}" for i in range(5, 10)] and len(got) == 25,
+       "the budget goes over three files and a cut inside a line drops that line")
+    ok(got == [f"a{i:02}" for i in range(5, 10)] + [f"{d_}{i:02}" for d_ in "bc" for i in range(10)],
+       "the first load delivers the oldest file first")
+    append(os.path.join(d, days[0]), rec("a10"))
+    append(os.path.join(d, days[2]), rec("c10"))
+    append(os.path.join(d, "2026-01-04.jsonl"), rec("d00"))
+    ok(spans(t.poll()) == ["a10", "c10", "d00"], "after a first load of three files, new lines and a new day file are followed")
+
+    d, t = fresh("m0")
+    append(os.path.join(d, days[0]), rec("x1"))
+    append(os.path.join(d, days[1]), rec("y1"))
+    append(os.path.join(d, days[2]))
+    ok(spans(t.poll()) == ["x1", "y1"], "an empty newest file leaves the budget to the files before it")
+
+    d, t = fresh("m2", tail_mb=15 * size / 1048576)
+    append(os.path.join(d, days[0]), *[rec(f"a{i:02}") for i in range(10)])
+    append(os.path.join(d, days[1]), *[rec(f"b{i:02}") for i in range(10)])
+    poll = t.poll()
+    got = [next(poll)]
+    append(os.path.join(d, days[1]), *[rec(f"b{i}") for i in range(10, 20)])
+    ok(spans(got + list(poll)) == [f"a{i:02}" for i in range(5, 10)] + [f"b{i:02}" for i in range(20)],
+       "lines added to the newest file while the one before it is read do not push its first lines out")
+
+    s = stream.Store()
+    s.feed(line(rec("r1", status="started", base=4)))
+    got = s.conversation("c1")
+    ok(got["conversation"]["earlier_missing"] and got["calls"][0]["earlier_missing"],
+       "a start line without input, after messages never read, says they are missing")
+
+    def missing(*recs):
+        s = stream.Store()
+        for r in recs:
+            s.feed(line(r))
+        got = s.conversation("c1")
+        return [c["earlier_missing"] for c in got["calls"]] + [got["conversation"]["earlier_missing"]]
+
+    ok(missing(rec("r1", status="started"), rec("r2", status="started", base=1)) == [False, False, False],
+       "start lines without input from the first message on: nothing is missing")
+    ok(missing(rec("r1", new=["first"]), rec("r2", status="started", base=5)) == [False, True, True],
+       "a start line without input that skips messages after loaded ones says they are missing")
+    ok(missing(rec("r1", base=3, new=["fourth"]), rec("r2")) == [True, False, False], "an empty full list clears earlier_missing")
 
 
 def test_settings(ok, tmp):
@@ -404,7 +467,7 @@ def test_settings(ok, tmp):
         return server.load_settings(p)
 
     s, keys = load({"port": 9000, "later": {"a": 1}})
-    ok(s["later"] == {"a": 1} and s["tail_mb"] == 8 and keys == ["later", "port"], "unknown keys are kept, absent ones get the default")
+    ok(s["later"] == {"a": 1} and s["tail_mb"] == 32 and keys == ["later", "port"], "unknown keys are kept, absent ones get the default")
     ports = (3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183)
     ok(all("another service" in refused(load, {"port": n}) for n in ports), "forbidden ports are refused")
     err = io.StringIO()

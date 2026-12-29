@@ -17,7 +17,7 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 
 ## Scan port blocks
 
-- Each running item with a scan-type module holds one block, 0 to 15. Block N is ports 18080 and 18180-18189 plus 1000*N; block 0 is the usual ports.
+- Each running item with a scan-type module holds one block, 0 to 15. Block N is ports 18080 and 18180-18189 plus 1000*N; block 0 is the usual ports. The queue counts from these default ports and does not read `scan` or `scanplus` in the config.
 - An item takes the lowest block that no running item holds and on whose ports nothing listens. If none is free it is held with "no block of scan ports is free". A local-model item, and every item with `max_parallel` 1, always takes block 0.
 - A fork of a scan-type request runs on its parent's block (`run_start.scan_block.block`, else 0), queued or launched by hand: the messages it replays name those ports. While a running item holds that block it is passed over.
 - The block is stored on the item as `scan_block` (null = no scan-type module) and kept when the item is adopted after a restart. A running item stored without one, from before blocks existed, counts as block 0.
@@ -57,3 +57,5 @@ Between the queue engine (`runqueue.py`), run control (`dashboard.py`) and the p
 ## Seam for stage 2
 
 The queue side is "Scan port blocks" above. An older version refuses a queue file that has the settings `scan_max` and `scan_min_free_ram_gb` ("unknown setting"): after going back, take both out of the file, and set `max_parallel` to 1 or more if it is 0.
+
+The engine side is `bench_fit.py --scan-block N` (0 to 15, default 0; `engine/scan_block.py`). Block 0 is the configured ports. Block N adds 1000*N to `scan.target_port` (18080), `scanplus.ports` (18181-18183) and `scanplus.range` (18180-18189), so two runs may scan at the same time only in different blocks. The block changes no fingerprint: `module_fps` hashes the config as it was before the block. For N > 0 the row and `run_start` carry `scan_block`: `{block, target_port, ports, range}`. For N > 0, if a port of the block is already in use, the run ends with exit code 1 and an error naming the port, before a server starts or a model is asked. ZAP's own port avoids the ports of every block.

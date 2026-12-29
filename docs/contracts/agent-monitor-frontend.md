@@ -1,0 +1,102 @@
+# Agent monitor: front-end contract (version 1)
+
+Status: version 1. What a view module is, the one model every view reads, and the style tokens. Plain ES modules, no build
+step, no framework, served from `agent_monitor/static/`.
+
+## 1. Files
+| Path | Holds |
+|---|---|
+| `static/index.html`, `static/app.js`, `static/base.css` | The shell: header, view switch, drawer, URL hash, tokens |
+| `static/model.js` | The model, built from the server's routes; `onPath`; small DOM helpers |
+| `static/views/<id>.js`, `static/views/<id>.css` | One view each: `graph`, `target`, `panels`, `feed` |
+| `static/vendor/` | three.js, used by the Target view |
+
+## 2. A view module
+```js
+export const id = "graph";            // "graph" | "target" | "panels" | "feed"
+export const title = "Graph";
+export function mount(root, api) {    // root: an empty element the view owns
+  return { update(model), destroy() };
+}
+```
+- `update(model)` gets the whole model on every change. A view compares for itself and does not rebuild what it shows when
+  nothing in it changed.
+- `api.select({kind: "agent"|"endpoint"|"finding"|null, id})` tells the shell what is selected; the shell opens the drawer.
+  `model.selection` carries it back to every view. The id of an endpoint is that of its surface point, or of the map's endpoint
+  when no point is on it yet; the drawer takes either.
+- `api.openFeed(agentId)` switches to the Feed view filtered to that agent.
+- `api.loadConversation(id)` asks for a conversation's messages; they arrive in `model.details`.
+- `api.pref(key, value?)` reads or writes a small preference, kept in localStorage as `am.<view>.<run id>.<key>`, or
+  `am.<view>.<key>` with no run. It gives `null` when there is none. **A view reads its preferences again when `model.run.id`
+  changes**, and drops a save that is still waiting.
+- A view never fetches and never touches storage itself, sets all run text with `textContent`, and styles only with the
+  tokens below. `destroy()` removes its listeners, timers and WebGL context.
+- A view adds its own stylesheet, so that it also stands alone in a test.
+
+## 3. The model
+```
+model = {
+  run:      {id, name, target, mode, status, raw, started, ended} | null,
+  plugin:   {name, title, capabilities[], callers[]},
+  agents:   [{id, parent, name, status, raw, task, skills[], pending, error}],
+  figures:  {<agent id>: {calls, tokens_in, tokens_out, in_flight, last_tool, last_lane, last_time}},
+  flags:    [{key, label, level}],
+  conversations: [{id, agent, plugin, caller, lane, model, state, messages, earlier_missing, dropped, errors, other_run,
+                   calls: [{span, state, start, end, duration_ms, ttft_ms, tokens_in, tokens_out, cached, lane, model, base,
+                            error_type, error_message, system_hash, tools_hash, tool_names[], tool_args}]}],
+  details:  {<conversation id>: the reply of /api/conversation/<id>},      // the 12 newest, and those asked for
+  notes:    [{id, title, text, category, tags[], agent, created, updated, changed}],
+  plan:     {todos: [{id, agent, title, priority, status, raw, updated}], extras: [{title, rows: [{label, value}]}]},
+  findings: [{id, rule, level, title, location, agent, time}],
+  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?}], links: [{agent, point, recorded, time}]},
+  map:      null | the annotated map, as agent-monitor-target-map.md, "Annotated map",
+  usage:    {requests, input_tokens, output_tokens, cached_tokens},
+  events:   [{time, text, level}],        // newest first, at most 50
+  selection:{kind, id} | null,
+  live:     true | false,                 // false: the stream has not answered for 10 s
+  busy:     true | false,                 // true: the plugin was busy (503); what is shown is its last data
+  info, runs, plugins, seq                // as the routes give them, for the shell
+}
+```
+- What a plugin lacks is an empty list or `null`; a view hides what is empty. A field a framework lacks is missing, not empty.
+- `last_tool` is `{name, args}` or `null`: the latest call with a tool call. `args` and a call's `tool_args` are one short line
+  (`command: ls, timeout: 30`) and empty until the conversation's messages are loaded.
+- `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`).
+- Times are ISO 8601 strings in UTC.
+- Without the `tree` capability there is one agent per conversation, with the conversation's id.
+- A link with `recorded: false` was inferred from a tool call. A running call names no endpoint, so a view shows it at its
+  agent only.
+- `other_run: true` marks a conversation whose agent is not in the run shown. The figures, the events and the feed leave it out;
+  the lane table counts it.
+- `usage` is summed from the stream when the plugin gives none.
+
+Fixed words: run `running|ended|failed|interrupted`; agent `running|waiting|done|failed|stopped`; call
+`running|ok|error|unfinished`; conversation `running|idle`; todo `todo|active|done`; point `untested|clean|vulnerable|blocked`;
+known vulnerability `unfound|found|missed`; finding and event level `error|warning|note`; flag level `info|warn|stop`.
+
+`onPath(location, path)` in `model.js` says how well a finding's location lies on an endpoint: 0 for not, more for a longer
+path. It compares whole path segments (`/login2` is not on `/login`), lets `{id}` stand for any segment, and allows one or two
+segments in front, for an app that is mounted below the root.
+
+## 4. Which run is shown
+The run and plugin chosen on the page or in the hash. With none chosen: the plugin with a running run and its newest running
+run, else the plugin shown last, else one with any run, else the stream alone. A run that ends while it is shown stays, until
+another one runs. Choosing another run or plugin clears the selection.
+
+## 5. Tokens (`base.css`, on `:root`, overridable per plugin under `[data-plugin]`)
+`--am-bg --am-panel --am-line --am-text --am-muted --am-accent --am-accent-dim`
+`--am-st-running --am-st-waiting --am-st-done --am-st-failed --am-st-stopped`
+`--am-lv-error --am-lv-warning --am-lv-note`
+`--am-pt-untested --am-pt-clean --am-pt-vulnerable --am-pt-blocked`
+`--am-font-data --am-font-ui --am-glow --am-node-shape --am-edge-style`
+
+## 6. Tests
+Each view has `agent_monitor/tests/uitest_<view>.py`, which mounts it alone on a made-up model in headless Edge;
+`uitest_shell.py` covers the shell, Panels and Feed on made-up replies; `uitest_all.py` covers all four on the real server.
+
+## Not used yet
+The page loads neither a plugin's `theme.css` nor its `view.js`, and does not read a manifest's `views` and `default_view`.
+
+## Changes
+- 2026-12-29: version 1, from the draft the views were built against. New: `busy`, `details`, `other_run`, `tool_args`,
+  `plugin` per conversation, `callers`; `last_tool` is `{name, args}`; preferences are kept per run.

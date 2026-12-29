@@ -2,9 +2,9 @@
 :root {
   --am-bg: #0A0E0D; --am-panel: #101614; --am-line: #1E2925; --am-text: #D5DFDA; --am-muted: #7E9189;
   --am-accent: #5CF2A5; --am-accent-dim: #16201D;
-  --am-st-running: #5CF2A5; --am-st-waiting: #7E9189; --am-st-done: #5CF2A5; --am-st-failed: #FF8A7A; --am-st-stopped: #7E9189;
+  --am-st-running: #5CF2A5; --am-st-waiting: #7E9189; --am-st-done: #9DB0A8; --am-st-failed: #FF8A7A; --am-st-stopped: #7E9189;
   --am-lv-error: #FF8A7A; --am-lv-warning: #F2B45C; --am-lv-note: #7E9189;
-  --am-pt-untested: #7E9189; --am-pt-clean: #9DB0A8; --am-pt-vulnerable: #FF8A7A; --am-pt-blocked: #F2B45C;
+  --am-pt-untested: #7E9189; --am-pt-clean: #5CF2A5; --am-pt-vulnerable: #FF8A7A; --am-pt-blocked: #F2B45C;
   --am-font-data: ui-monospace, 'Cascadia Mono', Consolas, monospace; --am-font-ui: 'Segoe UI', system-ui, sans-serif;
   --am-glow: none; --am-node-shape: circle; --am-edge-style: curve;
 }
@@ -32,7 +32,7 @@ h1 { margin: 0; font-size: 20px; color: #F1F6F3; }
 .chip { font-size: 12px; border: 1px solid #24322D; border-radius: 999px; padding: 5px 12px; min-height: 30px; color: #9DB0A8; background: #0E1413; }
 .chip[aria-pressed="true"] { background: var(--am-accent); border-color: var(--am-accent); color: #06101c; }
 .chip.accent { color: var(--am-accent); border-color: var(--am-accent); }
-.pill { font-size: 13px; border: 1px solid currentColor; border-radius: 999px; padding: 2px 12px; color: var(--am-muted); }
+.pill { font-family: var(--am-font-data); font-size: 13px; border: 1px solid currentColor; border-radius: 999px; padding: 2px 12px; color: var(--am-muted); }
 .pre { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; min-width: 0; }
 .well { background: #070A09; border: 1px solid var(--am-line); border-radius: 6px; padding: 8px 10px; }
 .empty { padding: 22px 14px; font-size: 13px; color: var(--am-muted); }
@@ -58,7 +58,12 @@ nav.views button[aria-current] { background: var(--am-accent); color: #06101c; f
 .big { font-size: 17px; color: #F1F6F3; }
 .flags { display: flex; gap: 12px; font-size: 13px; min-height: 26px; align-items: center; }
 
-/* layout and drawer */
+/* layout and drawer; Graph and Target fill what the window has left */
+body:has(#view-graph), body:has(#view-target) { display: flex; flex-direction: column; height: 100vh; min-height: 860px; padding-bottom: 20px; }
+body:has(#view-graph) #main, body:has(#view-target) #main { flex: 1 1 0; min-height: 0; align-items: stretch; }
+#view-graph, #view-target { height: 100%; }
+#view-target { border: 1px solid var(--am-line); border-radius: 10px; overflow: hidden; }
+body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none; }
 #main { display: flex; gap: 12px; align-items: flex-start; }
 #view { flex: 1 1 0; min-width: 0; }
 #drawer { flex: 0 0 380px; width: 380px; background: #0C1110; max-height: 90vh; overflow-y: auto; padding-bottom: 12px; }

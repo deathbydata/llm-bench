@@ -37,12 +37,12 @@ class _File:
 class Tail:
     """Follows the YYYY-MM-DD.jsonl files of `folder` by (file id, offset)."""
 
-    def __init__(self, folder, tail_mb=8):
+    def __init__(self, folder, tail_mb=32):
         self.folder = folder
-        self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))
+        self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))     # the first load's budget over all the day files
         self.files = {}             # name -> _File
         self.first = None           # the oldest file followed; None until the first load
-        self.unplaced = {}          # files of the first load not opened yet: name -> is it the newest
+        self.unplaced = {}          # files of the first load not opened yet: name -> (its size when listed, the bytes of its end to read)
         self.ok = False             # the folder could be listed at the last poll
         self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
@@ -56,9 +56,9 @@ class Tail:
         self.ok = True
         if not names:
             return
-        if self.first is None:      # first load: the newest file's tail, and the one before it only from its end on
-            self.first = names[-2:][0]
-            self.unplaced = {n: n == names[-1] for n in names[-2:]}
+        if self.first is None:
+            self.unplaced = self._allot(names)
+            self.first = min(self.unplaced)
         for name in names:
             if name < self.first:
                 continue
@@ -67,19 +67,37 @@ class Tail:
                 if f is None:
                     f = _File()
                     if name in self.unplaced:
-                        self._place(f, os.path.join(self.folder, name), self.unplaced[name])
+                        self._place(f, os.path.join(self.folder, name), *self.unplaced[name])
                         del self.unplaced[name]
                     self.files[name] = f
                 yield from self._read(f, os.path.join(self.folder, name))
             except OSError:
                 continue            # tried again at the next poll
 
-    def _place(self, f, path, newest):
-        """Where the first load of a file starts."""
+    def _allot(self, names):
+        """The first load's budget, newest file first: what one file does not use goes to the one before it.  Always
+        includes the file before the newest: with nothing left it is followed from its end, for late lines."""
+        left, take = self.tail_bytes, {}
+        for i, name in enumerate(reversed(names)):
+            if not left and i >= 2:
+                break
+            try:
+                size = os.path.getsize(os.path.join(self.folder, name))
+            except OSError:
+                size = None         # unknown: it may need all of it
+            take[name] = size, left
+            left = 0 if size is None else max(0, left - size)
+        return take
+
+    def _place(self, f, path, size, take):
+        """Where the first load of a file starts: `take` bytes before its end as it was listed, so that what is added
+        while the older files are read leaves no gap."""
         with open(path, "rb") as h:
             st = os.fstat(h.fileno())
             f.id = (st.st_dev, st.st_ino)
-            start = max(0, st.st_size - (self.tail_bytes if newest else 0))
+            start = max(0, (st.st_size if size is None else size) - take)
+            if start > st.st_size:  # truncated since
+                start = 0
             if start:
                 h.seek(start - 1)
                 f.skipping = h.read(1) != b"\n"     # mid-line: drop the rest of it
@@ -223,6 +241,20 @@ def _fold(missing, messages, call):
     if missing < call.base <= missing + len(messages):
         return missing, messages[:call.base - missing] + call.input
     return call.base, call.input
+
+
+def _walk(conv):
+    """After each call: (call, missing, messages, whether messages from before it were never read).  A start line without
+    input leaves `missing` as it was, so its base is compared here; those after it may build on its input, still to come."""
+    missing, messages = conv.prefix
+    gap = waiting = False
+    for c in conv.calls:
+        if c.input is not None:
+            gap = waiting = False
+        elif not waiting:
+            gap, waiting = c.base > missing + len(messages), True
+        missing, messages = _fold(missing, messages, c)
+        yield c, missing, messages, missing > 0 or gap
 
 
 class Store:
@@ -437,14 +469,15 @@ class Store:
             return next((i[key] for i in reversed(infos) if i[key] is not None), None)
 
         missing, messages = conv.prefix
-        for c in conv.calls:
-            missing, messages = _fold(missing, messages, c)
+        earlier = missing > 0
+        for _, missing, messages, earlier in _walk(conv):
+            pass
         return {"id": conv.id, "seq": conv.seq, "caller": last("caller"), "route": last("route"), "lane": last("lane"), "model": last("model"),
                 "calls": len(infos), "calls_dropped": conv.dropped, "running": sum(c.open for c in conv.calls),
                 "errors": sum(i["status"] == "error" for i in infos), "unfinished": sum(i["status"] == "unfinished" for i in infos),
                 "input_tokens": sum(i["input_tokens"] or 0 for i in infos), "output_tokens": sum(i["output_tokens"] or 0 for i in infos),
                 "first_time": infos[0]["start_time"] if infos else None, "last_time": last("end_time") or last("start_time"),
-                "messages": missing + len(messages), "earlier_missing": missing > 0}
+                "messages": missing + len(messages), "earlier_missing": earlier}
 
     def _is_reset(self, after):
         return after < self.floor or after > self.seq
@@ -469,9 +502,8 @@ class Store:
                 return None
             missing, messages = conv.prefix
             calls = []
-            for c in conv.calls:
-                missing, messages = _fold(missing, messages, c)
-                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": missing > 0})
+            for c, missing, messages, earlier in _walk(conv):
+                calls.append({**c.info, "seq": c.seq, "input": c.input, "output": c.output, "earlier_missing": earlier})
             return {"seq": self.seq, "conversation": self._summary(conv), "messages_missing": missing, "messages": messages, "calls": calls,
                     **{kind: {h: d.get(h) for h in {c.info[kind + "_hash"] for c in conv.calls} if h} for kind, d in self.defs.items()}}
 
