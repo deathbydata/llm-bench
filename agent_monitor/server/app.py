@@ -34,7 +34,7 @@ POLL_S = 1
 PING = b": ping\n" + (b":" + b"." * 1022 + b"\n") * 64 + b"\n"
 HELD_RUNS = 8                           # runs whose data is kept parsed
 MAX_FILES, MAX_DIRS = 500, 50           # looked at per folder of a run
-MAX_CHECK = 20 * 1024 * 1024            # a larger file is not checked for being half-written
+MAX_CHECK = 20 * 1024 * 1024            # a larger file counts as one that cannot be read
 MAX_RETRY_S = 30
 
 
@@ -197,15 +197,14 @@ def _files(folder):
 
 
 def _parses(path):
+    """Not so: half-written, or larger or deeper than an adapter reads."""
     try:
         if os.path.getsize(path) > MAX_CHECK:
-            return True
+            return False
         with open(path, "rb") as f:
             json.loads(f.read().decode("utf-8-sig"))
         return True
-    except RecursionError:
-        return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
 
 

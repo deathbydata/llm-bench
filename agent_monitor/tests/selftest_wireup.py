@@ -177,6 +177,11 @@ def test_routes(ok, tmp):
         version = site.app.runs["strix"].version
         write(state, '{"n1": {"title": "ha')
         ok(until(lambda: site.app.runs["strix"].version > version) and get(base + "notes")[0]["title"] == "new", "a half-written file keeps the last good value")
+        for what, text in (("nested too deep", "[" * 200000), ("too large", '{"n1": {"title": "%s"}}' % ("x" * server.MAX_CHECK))):
+            version = site.app.runs["strix"].version
+            write(state, text)
+            ok(until(lambda: site.app.runs["strix"].version > version) and [x["title"] for x in get(base + "notes")] == ["new"], f"a file {what} keeps it too")
+        write(state, '{"n1": {"title": "ha')
         took, e = change(".state/todos.json", {B: {"t1": {"title": "other"}}})
         ok(e.get("run") == f"strix/{RID}/plan", "another file still gets through meanwhile, and the half-written one gave no event")
         took, e = change(".state/notes.json", {})
