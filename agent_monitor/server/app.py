@@ -476,7 +476,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/map":
             found = app.run(args.get("plugin"), args.get("run"))
             if found:
-                return self._send(200, app.map(*found, args.get("map")))
+                return self._send(200, app.map(args["plugin"], *found, args.get("map")))
         elif path.startswith("/api/plugin/"):
             name, _, file = path[len("/api/plugin/"):].partition("/")
             if name in app.runs and file in ("theme.css", "view.js"):
@@ -550,6 +550,7 @@ class App:
                                plugins_dir=plugins_dir)
         self.runs = {p["name"]: Runs(self.store, settings, plugins_dir, p["name"]) for p in plugins.plugins(plugins_dir) if not p["error"]}
         self.maps = Maps(settings.get("target_maps_dir"))
+        self.mapped, self.map_lock = {}, threading.Lock()       # (plugin, run id, pinned map) -> (what it was made from, its JSON)
         self.present = {k: k in self.keys and settings.get(k) not in ("", [], None)
                         for k in sorted({*DEFAULTS, *runs_settings(plugins_dir), *self.keys})}
         self.panels, origins, self.panels_dropped = panel_urls(settings.get("grafana_panel_urls"))
@@ -572,10 +573,24 @@ class App:
     def run(self, plugin, rid):
         return self.runs[plugin].get(plugin, rid) if plugin in self.runs else None
 
-    def map(self, run, caps, pinned=None):
-        """The annotated target map of a run, or None when no map fits."""
+    def map(self, plugin, run, caps, pinned=None):
+        """The annotated target map of a run as JSON, null when no map fits.  Made again only when the run or a map changed."""
+        loaded, key = self.maps.load(), (plugin, run["id"], pinned)
+        if pinned and pinned not in loaded[0]:
+            return b"null"
+        with self.map_lock:
+            had = self.mapped.pop(key, None)
+            if not (had and had[0] is caps and had[1] is loaded and had[2] == run):
+                had = caps, loaded, run, json_bytes(self._map(loaded[0], run, caps, pinned))
+            self.mapped[key] = had
+            while len(self.mapped) > HELD_RUNS:
+                del self.mapped[next(iter(self.mapped))]
+            return had[3]
+
+    @staticmethod
+    def _map(maps, run, caps, pinned):
         surface, findings = (caps[c][0] if c in caps else plugins.EMPTY[c] for c in ("surface", "findings"))
-        found = targets.pick(self.maps.load()[0], run, surface["points"], pinned)
+        found = targets.pick(maps, run, surface["points"], pinned)
         return found and targets.apply(found, surface["points"], surface["links"], findings, run.get("status") != "running")
 
     def watch(self, *steps):

@@ -223,6 +223,22 @@ def test_held(ok, tmp):
         ok(True, "nothing is read again without a change")
 
 
+def test_map_kept(ok, tmp):
+    root = os.path.join(tmp, "mapped")
+    d = make_run(root, "r1")
+    with Site(tmp, settings={"strix_runs_dir": root}, watch=False) as site:
+        with mock.patch.object(server.targets, "apply", side_effect=server.targets.apply) as apply:
+            first = [site.get("/api/map?plugin=strix&run=r1") for _ in range(3)]
+            ok(apply.call_count == 1 and first[0] == first[2] and first[0]["figures"]["vulns_found"] == 1, "an unchanged run's map is made once")
+            pinned = site.get("/api/map?plugin=strix&run=r1&map=juice-shop")
+            ok(pinned["name"] == "juice-shop" and site.get("/api/map?plugin=strix&run=r1") == first[0], "a pinned map is kept apart")
+            write(os.path.join(d, "findings.sarif"), {"runs": []})
+            write(os.path.join(d, ".state", "coverage.json"), {})
+            site.app.runs["strix"].poll()
+            ok(site.get("/api/map?plugin=strix&run=r1&map=dvwa")["figures"]["vulns_found"] == 0, "a change makes it again")
+            ok(site.get("/api/map?plugin=strix&run=r1") is None, "a run that no longer fits a map has none")
+
+
 def test_links(ok, tmp):
     if os.name != "nt":
         return
@@ -365,7 +381,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_settings, test_routes, test_held, test_links, test_hang, test_agents, test_plugin_files, test_quiet_client):
+        for test in (test_settings, test_routes, test_held, test_map_kept, test_links, test_hang, test_agents, test_plugin_files, test_quiet_client):
             try:
                 test(ok, tmp)
             except Exception as e:
