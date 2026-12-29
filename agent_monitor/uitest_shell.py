@@ -1,0 +1,318 @@
+"""The page shell, model, Panels and Feed views in ONE headless Edge, against a stdlib server that serves static/ and
+invented JSON for every route, on a free port.  Takes the shared test lock and stops itself after 240 s.
+Run: uv run --no-project python agent_monitor/uitest_shell.py"""
+import http.server
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "devtools"), os.path.join(ROOT, "devtools", "uitest")]
+import select_tests
+import uihelp
+from uitest import WS
+from agent_monitor.server import TYPES, static_path
+
+STATIC = os.path.join(HERE, "static")
+MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False}
+EVIL = "<img src=x onerror=window.__pwn=1>"
+T = "2026-01-02T03:04:%02d.000Z"
+
+
+def call(span, conv, sec, status="ok", **kw):
+    c = {"span_id": span, "conversation": conv, "status": status, "start_time": T % sec, "end_time": None if status == "started" else T % (sec + 2),
+         "caller": "tool-x" if conv != "c3" else "other", "lane": "A", "model": "demo-model", "input_tokens": 1000, "output_tokens": 20,
+         "cache_read_tokens": 500, "duration_ms": 2000, "ttft_ms": 300, "error_type": None, "error_message": None, "messages_base": 3,
+         "system_hash": "syshash1", "tools_hash": "toolhash1", "seq": 5}
+    c.update(kw)
+    return c
+
+
+CALLS = [call("s1", "c1", 5), call("s2", "c1", 10, "started", input_tokens=None, output_tokens=None, cache_read_tokens=None, duration_ms=None),
+         call("s3", "c2", 7, "error", error_type="DemoError", error_message="demo broke"), call("s4", "c3", 3)]
+
+
+def conv(cid, agent, caller, running=0, errors=0, earlier=False):
+    return {"id": cid, "seq": 5, "agent": agent, "caller": caller, "lane": "A", "model": "demo-model", "calls": 1, "calls_dropped": 0,
+            "running": running, "errors": errors, "earlier_missing": earlier, "messages": 4}
+
+
+CONVS = [conv("c1", "a1", "tool-x", running=1, earlier=True), conv("c2", None, "tool-x", errors=1), conv("c3", None, "other")]
+DETAIL = {"conversation": conv("c1", "a1", "tool-x"), "messages": [], "seq": 5,
+          "system": {"syshash1": [{"type": "text", "content": "demo system prompt"}]}, "tools": {"toolhash1": [{"name": "demo_tool"}]},
+          "calls": [{**CALLS[0], "input": [{"role": "user", "parts": [{"type": "text", "content": "demo question " + EVIL}]}],
+                     "output": [{"role": "assistant", "parts": [{"type": "reasoning", "content": "demo thinking"}, {"type": "text", "content": "demo answer"},
+                                                                {"type": "tool_call", "id": "t1", "name": "demo_tool", "arguments": {"q": 1}}]}]},
+                    {**CALLS[1], "input": [{"role": "tool", "parts": [{"type": "tool_call_response", "id": "t1", "response": "demo result"}]}], "output": None}]}
+
+
+def runs():
+    return [{"id": "r1", "name": "demo-run", "target": "demo target", "mode": "quick", "status": MODE["status"], "started": T % 0,
+             "ended": None if MODE["status"] == "running" else T % 50}]
+
+
+def capability(cap):
+    return {"tree": {"agents": [{"id": "a1", "parent": None, "name": "Root Agent", "status": "running", "task": "demo root task\nsecond line", "skills": ["demo_skill"], "pending": 2, "error": None},
+                                {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"}],
+                     "flags": [{"key": "budget_paused", "label": "budget_paused", "level": "warn"}]},
+            "notes": [{"id": "n1", "title": "demo note", "text": MODE["note"], "category": "methodology", "agent": "a1", "updated": T % 1}],
+            "plan": {"todos": [{"id": "t1", "agent": "a1", "title": "demo todo", "priority": "high", "status": "pending"}],
+                     "extras": [{"title": "coverage", "rows": [{"label": "demo surface", "value": "tested_clean"}]}]},
+            "findings": [{"id": "f1", "rule": "demo-rule", "level": "error", "title": "demo finding", "location": "/demo/path", "agent": "a1", "time": T % 9}],
+            "surface": {"points": [{"id": "p1", "label": "/demo/path", "kind": "endpoint", "state": "vulnerable", "evidence": "demo evidence"}],
+                        "links": [{"agent": "a1", "point": "p1", "recorded": True, "time": T % 8}]},
+            "usage": {"requests": 412, "input_tokens": 6184300, "output_tokens": 291450, "cached_tokens": 4920100}}.get(cap)
+
+
+def answer(path, query, grafana):
+    if path == "/api/info":
+        return {"version": "0", "settings": [], **({"grafana_panel_urls": [grafana]} if MODE["grafana"] else {})}
+    if path == "/api/state":
+        after = int(urllib.parse.parse_qs(query).get("after", ["0"])[0])
+        new = after != 5
+        return {"seq": 5, "reset": after == 0, "removed_conversations": [], "removed_calls": [], "conversations": CONVS if new else [], "calls": CALLS if new else []}
+    if path.startswith("/api/conversation/"):
+        cid = path.rsplit("/", 1)[1]
+        return DETAIL if cid == "c1" else {"calls": [], "system": {}, "tools": {}, "conversation": {"id": cid}}
+    if not MODE["plugin"]:
+        return None
+    if path == "/api/plugins":
+        return [{"name": "demo", "title": "Demo", "caller": "tool-x", "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"]}]
+    if path == "/api/runs":
+        return runs()
+    if path.startswith("/api/run/"):
+        return capability(path.rsplit("/", 1)[1])
+    return None
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", "default-src 'self'")     # the real server's
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/" or path.startswith("/static/"):
+            name = "index.html" if path == "/" else path[len("/static/"):]
+            f = None if name == "views/graph.js" else static_path(name, STATIC)      # one view module that is missing
+            if f:
+                with open(f, "rb") as h:
+                    return self.send(200, h.read(), TYPES[os.path.splitext(f)[1]])
+        elif path == "/api/events":
+            return self.send(200, b"retry: 1000\nid: 5\ndata: {}\n\n", "text/event-stream")
+        else:
+            v = answer(path, query, self.server.grafana)
+            if v is not None:
+                return self.send(200, json.dumps(v).encode(), "application/json")
+        self.send(404, b'{"error":"not found"}', "application/json")
+
+
+fails, passes = [], [0]
+
+
+def ok(c, m):
+    print(("PASS " if c else "FAIL ") + m)
+    passes[0] += bool(c)
+    if not c:
+        fails.append(m)
+
+
+def drive(ws, base):
+    def js(expr):
+        r = ws.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+        r = r.get("result", r)
+        return r.get("result", r).get("value")
+
+    def wait(expr, secs=8):
+        end = time.time() + secs
+        while time.time() < end:
+            if js(expr):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def text(sel):
+        return js(f"(document.querySelector({json.dumps(sel)})||{{}}).textContent||''")
+
+    def click(sel):
+        ok_ = wait(f"!!document.querySelector({json.dumps(sel)})")
+        if ok_:
+            js(f"document.querySelector({json.dumps(sel)}).click()")
+        else:
+            ok(False, "nothing to click: " + sel)
+
+    def shown(sel):
+        return js(f"(e=>!!e&&!e.hidden)(document.querySelector({json.dumps(sel)}))")
+
+    def has(sel, s, what):
+        ok(wait(f"((document.querySelector({json.dumps(sel)})||{{}}).textContent||'').includes({json.dumps(s)})"), what)
+
+    def go(frag):
+        ws.call("Page.navigate", url="about:blank")
+        wait("location.href==='about:blank'")
+        ws.call("Page.navigate", url=base + frag)
+        wait("!!document.querySelector('#runname')")
+
+    ws.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs=[];addEventListener('error',e=>__errs.push(String(e.message)));"
+            "addEventListener('unhandledrejection',e=>__errs.push(String(e.reason)))")
+
+    # ---- the stream-only page: the plugin routes are 404
+    go("")
+    has("#runname", "prompt stream", "stream only: run name")
+    has("#status", "no run state", "stream only: status")
+    has("#plugin", "plugin: stream", "stream only: plugin badge")
+    has("#totals", "requests4", "stream only: requests summed from the stream")
+    has("#totals", "3.0k", "stream only: input tokens summed")
+    ok("run flags" not in text("#totals") and "elapsed" not in text("#totals"), "stream only: no flags and no elapsed")
+    ok(wait("document.querySelectorAll('.tree .node').length===3"), "stream only: one flat node per conversation")
+    ok(not shown(".wiki") and not shown(".found"), "stream only: wiki and findings slots hidden")
+    has(".lanes", "A", "lane strip")
+    has(".grafana", "no Grafana panel set", "no Grafana address: notice without a link")
+    ok(js("!document.querySelector('.grafana a')"), "no Grafana address: no link")
+
+    # ---- the feed
+    click("[data-view=feed]")
+    ok(wait("!!document.querySelector('#view-feed [data-span=s2]')"), "view switch to Feed")
+    ok(js("[...document.querySelectorAll('[data-conversation]')].map(e=>e.dataset.conversation).join()") == "c1,c2,c3", "stream only: every caller, newest first")
+    has("[data-conversation=c1]", "earlier turns not loaded", "earlier-turns marker")
+    has("[data-span=s2]", "in flight", "a running call")
+    has("[data-conversation=c2]", "demo broke", "an error is marked")
+    click("[data-span=s1]")
+    for s in ("demo question", "demo thinking", "demo answer", "demo_tool", "demo result", "new messages"):
+        has(".cbody", s, "expanded call shows " + s)
+    ok(js("!window.__pwn && !document.querySelector('#view img')"), "stream markup stays text")
+    click("[data-conversation=c1] [data-once=system]")
+    has("[data-conversation=c1]", "demo system prompt", "system prompt, shown once")
+    click("[data-caller=other]")
+    ok(wait("!document.querySelector('[data-conversation=c1]')&&!!document.querySelector('[data-conversation=c3]')"), "caller filter")
+
+    # ---- a view module that is missing
+    click("[data-view=graph]")
+    has("#view-graph", "did not load", "missing view module: notice")
+    click("[data-view=panels]")
+    ok(wait("!!document.querySelector('#view-panels .node')"), "the other views still work")
+    ok(js("location.hash").startswith("#view=panels"), "hash holds the view")
+
+    # ---- with a plugin
+    MODE.update(plugin=True, grafana=True)
+    js("localStorage.clear()")
+    go("#view=panels")
+    has("#runname", "demo-run", "run name")
+    ok(wait("!!document.querySelector('[data-conversation=c1]')") and js("!document.querySelector('[data-conversation=c3]')"), "other callers kept out by default")
+    has("#status", "[>] running", "status pill")
+    has(".titlebar", "demo target", "target")
+    has(".titlebar", "mode quick", "mode")
+    has("#plugin", "plugin: demo", "plugin badge")
+    for s in ("elapsed", "412", "6.18M", "291.4k", "4.92M", "budget_paused"):
+        has("#totals", s, "header totals and flags: " + s)
+    ok(wait("document.querySelectorAll('.tree [data-agent]').length===3"), "tree: two agents and unmatched")
+    for s in ("Root Agent", "demo root task", "2 pending", "demo agent error", "no calls seen", "unmatched"):
+        has(".tree", s, "tree: " + s)
+    ok("second line" not in text(".tree"), "tree: first line of the task only")
+    ok(js("!window.__pwn && !document.querySelector('.tree img')"), "plugin markup stays text")
+    has(".wiki", "first text", "wiki note")
+    has(".wiki", "0 changed", "wiki: nothing changed at first")
+    MODE["note"] = "second text"
+    has(".wiki", "second text", "wiki updates within the poll")
+    has("[data-note=n1]", "changed", "wiki changed mark")
+    for s in ("demo-rule", "/demo/path", "demo finding", "demo todo", "demo surface", "tested_clean"):
+        has(".found", s, "findings and plan: " + s)
+    has(".grafana", "panel did not load", "a refused frame shows the fallback")
+    ok(js("!!document.querySelector('.grafana a[href]')"), "Grafana link")
+    click("#runpick")
+    has(".drop", "demo-run", "run picker")
+    click("#runpick")
+
+    # ---- drawer and hash
+    ok(not shown("#drawer"), "drawer closed at first")
+    click(".tree [data-agent=a1]")
+    for s in ("Root Agent", "demo root task", "demo_skill", "demo todo", "/demo/path", "recorded", "LAST CALLS", "open in feed"):
+        has("#drawer", s, "agent drawer: " + s)
+    ok(js("location.hash") == "#view=panels&sel=agent%3Aa1", "hash holds the selection")
+    ok(wait("!document.querySelector('[data-conversation=c2]')&&!!document.querySelector('[data-conversation=c1]')"), "tree click filters the feed")
+    click("#openfeed")
+    ok(wait("!!document.querySelector('#view-feed [data-conversation=c1]')"), "open in feed")
+    go("#view=feed&run=r1&sel=agent%3Aa1")
+    has("#drawer", "Root Agent", "hash round trip: selection")
+    ok(wait("!!document.querySelector('#view-feed [data-conversation=c1]')"), "hash round trip: view")
+    ok(js("location.hash") == "#view=feed&run=r1&sel=agent%3Aa1", "hash round trip: unchanged")
+    click("#close")
+    ok(wait("document.querySelector('#drawer').hidden") and "sel=" not in js("location.hash"), "drawer closes")
+    go("#view=panels&sel=endpoint%3Ap1")
+    for s in ("vulnerable", "demo evidence", "Root Agent", "demo-rule"):
+        has("#drawer", s, "endpoint drawer: " + s)
+    click("#close")
+    click("[data-finding=f1]")
+    has("#drawer", "demo finding", "finding drawer")
+
+    # ---- nothing running
+    MODE["status"] = "ended"
+    CONVS[0]["running"] = 0
+    go("#view=panels")
+    has("#runname", "Nothing running", "idle: title")
+    has("#status", "no active run", "idle: status")
+    has(".runs", "demo-run", "idle: ended runs listed")
+    click("[data-run=r1]")
+    has("#runname", "demo-run", "idle: an ended run opens")
+    ok(js("window.__errs.join('|')") == "", "no page errors: " + str(js("window.__errs.join('|')")))
+
+
+def main():
+    for name in sorted(os.listdir(STATIC)) + ["views/" + n for n in os.listdir(os.path.join(STATIC, "views"))]:
+        p = os.path.join(STATIC, name)
+        if os.path.isfile(p) and name.endswith((".js", ".html")):
+            with open(p, encoding="utf-8") as f:
+                ok(not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", f.read()), "no HTML from text in " + name)
+    if not select_tests.acquire_lock(select_tests.LOCK_PATH, 420):
+        print("could not get the test lock; no browser run")
+        return 2
+    tmp = tempfile.mkdtemp()
+    edge = srv = None
+
+    def abort():
+        print("FAIL stopped after 240 s")
+        if edge:
+            select_tests.kill_tree(edge)
+        select_tests.release_lock(select_tests.LOCK_PATH)
+        os._exit(2)
+
+    watchdog = threading.Timer(240, abort)
+    watchdog.start()
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", uihelp.free_port()), Handler)
+        srv.handle_error = lambda *a: None      # a page that navigates away resets its connections
+        srv.daemon_threads = True
+        srv.grafana = f"http://127.0.0.1:{uihelp.free_port()}/panel"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = uihelp.free_port()
+        edge = uihelp.start_edge(tmp, port)
+        drive(uihelp.connect(WS, port), f"http://127.0.0.1:{srv.server_address[1]}/")
+    finally:
+        watchdog.cancel()
+        if edge:
+            select_tests.kill_tree(edge)
+        if srv:
+            srv.shutdown()
+        select_tests.release_lock(select_tests.LOCK_PATH)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"passed {passes[0]}, failed {len(fails)}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

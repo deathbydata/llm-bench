@@ -2,7 +2,7 @@
 
 A small loopback web app that follows the prompt stream ([contracts/prompt-stream.md](contracts/prompt-stream.md)) and shows
 which agents talk to which model, live. This is the base: the stream reader and the server, for any agent harness. The
-page is a placeholder that lists conversations. It reads only: it controls no run, starts no model, and writes nothing.
+page is described below. It reads only: it controls no run, starts no model, and writes nothing.
 
 ## Start
 ```
@@ -43,6 +43,21 @@ GET and HEAD only. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`.
 - `earlier_missing`: earlier turns not loaded (the log holds fewer than `lab.messages.base` messages). It clears at the next
   call that sends the full list. `messages_missing` says how many.
 - Status is the record's own, plus `unfinished`: started over 30 minutes ago with no end line. A late end line replaces it.
+
+## The page
+`static/index.html` with `app.js` (header, view switch, drawer, URL hash), `model.js` (the model of every view) and `base.css`
+(the `--am-*` tokens a plugin may override under `[data-plugin="<name>"]`). Views are `static/views/<id>.js`, loaded when
+chosen; one that does not load shows a notice and the others still work.
+
+- **Panels:** lanes (from the stream), the Grafana frame, agent tree, feed, wiki, findings and plan.
+- **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
+- **Graph, Target:** separate modules.
+- The hash holds the view, run, plugin and selection. Per-view preferences are in localStorage as `am.<view>.<key>`.
+- The page also asks `/api/plugins`, `/api/runs?plugin=`, `/api/run/<plugin>/<run>/<capability>` and `/api/map?plugin=&run=`.
+  While they answer 404 it is the stream-only page: one node per conversation, plugin slots hidden.
+- Grafana: `grafana_panel_urls` in the `/api/info` reply. The server does not send it yet, and its
+  `Content-Security-Policy` refuses a frame from another origin; the page then shows a fallback.
+- Test: `uv run --no-project python agent_monitor/uitest_shell.py` (headless Edge, invented data, shared test lock).
 
 ## Limits
 - The stream is polled once a second. The last 2,000 changes are held for resuming.
