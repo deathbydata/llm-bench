@@ -209,7 +209,8 @@ def _signed(agents, text, cut):
         # The block may be a child's, which was given its parent's task.  An agent without a parent so far may be one.
         if any(agents[i].get("parent", aid) == aid for i in before & agents.keys() - {aid, *above}):
             continue
-        found.append((aid, before - agents.keys()))
+        # A word of an ancestor's task (often quoted there) is older than this agent, so it is not the id of a child of it.
+        found.append((aid, before - agents.keys() - _words([agents.get(i, {}).get("task", "") for i in above])))
     return found
 
 

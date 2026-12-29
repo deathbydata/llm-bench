@@ -65,9 +65,11 @@ the two is not given.
 The Strix adapter takes only a conversation that began within the run, and reads its first user message:
 - A sub-agent: the message ends in its identity block, which is its own id, its parent's id, perhaps
   further ancestors' ids in order, then its own task up to the end, each at most 200 characters after the
-  one before. Ids and tasks before the block are inherited context and decide nothing.
+  one before. Ids and tasks before the block are inherited context and decide nothing. An agent whose
+  task is not listed is not matched.
 - No match when a word like an id (8 hex digits) that no run lists stands in the block or at most 200
-  characters before it (it may be the own id of a sub-agent not written yet), when a listed child of that
+  characters before it (it may be the own id of a sub-agent not written yet; a word of an ancestor's
+  task, often quoted there, does not count when it stands before the block), when a listed child of that
   agent, or an agent listed without a parent so far, stands there, when the kept end starts too close to
   the own id to tell, or when two agents fit.
 - Without the parent's id: only in a message that was not cut, names that one agent and holds no other

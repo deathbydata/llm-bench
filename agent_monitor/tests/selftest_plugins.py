@@ -253,6 +253,12 @@ def test_match(ok, tmp):
     ok(conv(sub(B, A, task="diff deadbeef, build 20260102")) == B, "words like an id in the agent's own task")
     ok(conv(sub("99999999", B, A, task="diff deadbeef, build 20260102")) is None, "its task given again to an agent not listed yet")
 
+    dated = "Test the shop, build 20260102"
+    tree("now", family, {**tasks, A: dated})
+    ok(conv(said(f"The scan's task:\n{dated}\n" + block(B, A, tasks[B]))) == B, "a word like an id in the root's task, quoted just before the own id")
+    ok(conv(said(f"The scan's task:\n{dated}\n" + block("99999999", A, tasks[B]))) is None
+       and conv(said(f"The scan's task:\n{dated}\n99999999 " + block(B, A, tasks[B]))) is None, "an own id not listed yet still blocks beside it")
+
     tree("now", {**family, E: None}, {**tasks, E: "other"})
     ok(conv(said(task)) is None and conv(sub(B, A)) == B, "two parentless agents: no root, the others as before")
     tree("now", {A: B, B: A}, {A: "look at the login"})
