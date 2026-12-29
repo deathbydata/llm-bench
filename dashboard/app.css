@@ -320,6 +320,7 @@ table.runs { width: max-content; min-width: 0; }
 .runs .st:hover { color: var(--bright); text-decoration: underline; }
 .runs .k-tags { display: inline-flex; flex-wrap: nowrap; gap: 6px; vertical-align: middle; }
 .runs .badge, .runs .tag { margin: 0; padding: 0 5px; border: 1px solid var(--border-2); border-radius: 4px; background: none; color: var(--muted); font: 11px var(--mono); }
+.runs .badge.warn { color: var(--warn); border-color: var(--warn); }
 .runs .badge.err, .runs .badge.cancelled, .runs .tag.bad { color: var(--muted); font-weight: 400; border-color: var(--border-2); }
 .runs .rsn { font: 12px var(--mono); }
 .qrun { border: 1px solid var(--border-2); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font: 13px var(--mono); }

@@ -122,7 +122,9 @@
   const stampOf = (f) => { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/.exec(f.id); return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] : f.id; };
   const packIn = (f) => { const s = startOf(f); return s.suite ? s.suite + (s.suite_v ? ':' + s.suite_v : '') : ''; };
   const hasKb = (f) => testsOf(f).length > 0 || ((f.plan && f.plan.modules) || []).some((x) => TESTS.includes(x));
-  const runLabel = (f) => [stampOf(f), startOf(f).model || '', startOf(f).ctx || '', packIn(f), f.active ? 'live' : ''].filter(Boolean).join('  ');
+  const nameOf = (f) => startOf(f).served_name || startOf(f).model || '';
+  const laneOf = (f) => (nameOf(f) !== (startOf(f).model || '') ? startOf(f).model : '');
+  const runLabel = (f) => [stampOf(f), nameOf(f), laneOf(f) ? '[' + laneOf(f) + ']' : '', startOf(f).ctx || '', packIn(f), f.active ? 'live' : ''].filter(Boolean).join('  ');
   function viewId() {
     let v = S.kb.v; if (!views.has(v)) { try { v = localStorage.getItem(STORE); } catch (e) { v = ''; } }
     return views.has(v) ? v : 'lanes';
@@ -225,12 +227,12 @@
       const where = !c.now ? 'before the first turn' : atEnd && !st.live ? 'finished' : c.now.test + (c.now.group === c.now.test ? '' : ' ' + c.now.group) + ', turn ' + c.now.turn;
       strip.replaceChildren(h('div', { class: 'kb-id' }, h('div', { class: 'k-line' }, h('span', { class: 'kb-badge' + (st.live && atEnd ? ' kb-live' : '') }, st.live && atEnd ? 'LIVE' : 'REPLAY'), h('span', { class: 'kb-mono' }, mmss(c.time)),
         T.provisional ? h('span', { class: 'kb-badge kb-provisional' }, 'provisional') : null),
-        h('div', { class: 'kb-model' }, run.model || ''), h('div', { class: 'kb-mono' }, pill(c), run.context ? '  context ' + run.context : ''), h('div', { class: 'kb-mono' }, where)),
+        h('div', { class: 'kb-model' }, run.model || '', run.lane ? h('span', { class: 'badge lane', title: 'lane' }, run.lane) : null), h('div', { class: 'kb-mono' }, pill(c), run.context ? '  context ' + run.context : ''), h('div', { class: 'kb-mono' }, where)),
       num(T.seen, T.seen_of, 'seen'), num(T.recorded, T.recorded_of, 'recorded', 'kb-g'), num(T.verified, T.verified_of, 'verified', 'kb-g'), num(T.false_positive, null, 'false positives', T.false_positive ? 'kb-w' : 'kb-z'));
     }
     function recent() {
       const l = files.filter((f) => testsOf(f).length).slice(0, 8); if (!l.length) return null;
-      return h('section', { class: 'panel' }, h('div', { class: 'label' }, 'Recent runs'), l.map((f) => h('div', { class: 'k-row kb-recent' }, h('span', {}, stampOf(f)), h('span', {}, startOf(f).model || ''), h('span', {}, packIn(f)), h('span', {}, testsOf(f).join(', ')),
+      return h('section', { class: 'panel' }, h('div', { class: 'label' }, 'Recent runs'), l.map((f) => h('div', { class: 'k-row kb-recent' }, h('span', {}, stampOf(f)), h('span', {}, nameOf(f), laneOf(f) ? h('span', { class: 'badge lane', title: 'lane' }, laneOf(f)) : null), h('span', {}, packIn(f)), h('span', {}, testsOf(f).join(', ')),
         h('button', { class: 'k-act k-pri', type: 'button', on: { click: () => { K.run = f.id; K.mode = 'one'; pos = null; B.saveHash(); tick(); } } }, f.active ? 'Watch' : 'Replay'))));
     }
     function empty(title, text) { return h('div', { class: 'kb-empty' }, h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text), h('button', { class: 'btn', type: 'button', on: { click: () => B.go('launch') } }, 'Open Launch')), recent()); }

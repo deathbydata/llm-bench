@@ -297,14 +297,23 @@ def lane_settings(row):
     return out
 
 
+def sent_budget(row):
+    """The thinking budget a remote or lane row records (sent per request, so config_fp has none), else None."""
+    b = row.get("reasoning_budget") if row.get("served_name") or row.get("remote") else None
+    return b if isinstance(b, int) and not isinstance(b, bool) else None
+
+
 def config_key(row):
     """The "same configuration" identity used everywhere: model + context + config fingerprint (runs older than the
     fingerprint fall back to model + context).  A lane's run: served model + context + sampling values + the other request
-    settings that are set (lane_settings), without the lane's address, so one model on two lanes is one configuration."""
+    settings that are set (lane_settings), without the lane's address, so one model on two lanes is one configuration.
+    A remote or lane row that records a thinking budget has it in the key; one that records none keeps its key."""
     k = f"{row.get('model')}|{row.get('ctx')}|{row.get('config_fp') or 'no-fingerprint'}"
     if row.get("served_name"):
         k = f"{row['served_name']}|{row.get('ctx')}|" + (", ".join(f"{s} {row[s]:.10g}" for s in KEY_SAMPLING if _num(row.get(s)) is not None) or "server sampling")
         k = ", ".join([k] + lane_settings(row))
+    if sent_budget(row) is not None:
+        k += f", thinking budget {sent_budget(row)}"
     # a non-baseline suite is its own configuration (never averaged with another suite or suite version); baseline keys are unchanged
     return k + ("|s:" + str(row["suite"]) + " " + str(row.get("suite_v") or "1") if row.get("suite") and row["suite"] != "baseline" else "")
 
@@ -325,7 +334,9 @@ def setting_label(row):
             parts.append(f"{lab} {row[k]:g}")
     if "profile" in row:
         parts.append(("profile on" + (" + prefix" if row.get("system_prefix") else "")) if row.get("profile") else "no profile")
-    if row.get("reasoning") is not None:
+    if sent_budget(row) is not None:        # the dashboard fills "reasoning" of such a row with the same number
+        parts.append(f"thinking budget {sent_budget(row)}")
+    elif row.get("reasoning") is not None:
         parts.append(f"reasoning {row['reasoning']}")
     if row.get("send_reasoning"):
         parts.append("reasoning sent back")
@@ -896,6 +907,18 @@ def selftest():
     warm = lambda **kw: lkey(temperature=0.5, **kw)
     chk(warm() == warm(seed=43, repeat=2) == "Srv-Q4|4096|temperature 0.5, top_k 20" and warm(seed=52) == warm(seed=53, repeat=2) == warm() + ", seed offset 10" and lkey(seed=52) == lk[0],
         "a lane's key: a seed offset above temperature 0 keeps runs apart, the repeats of one run stay together")
+    # ---- the thinking budget of a remote or lane row
+    rem = lambda i, **kw: mk(i, "R", "fr", 8, remote=True, **kw)
+    chk(config_key(rem("r0")) == config_key(rem("r0", reasoning_budget=None)) == "R|4096|fr" and config_key(mk("r0", "R", "fr", 8, reasoning_budget=4096, reasoning="4096")) == "R|4096|fr"
+        and lkey(reasoning_budget=None) == lk[0], "thinking budget: a local row, and a remote or lane row that records none, keep their key")
+    chk(config_key(rem("r0", reasoning_budget=1024, suite="agentic", suite_v="3")) == "R|4096|fr, thinking budget 1024|s:agentic 3" and config_key(rem("r0", reasoning_budget=0)) == "R|4096|fr, thinking budget 0"
+        and lkey(reasoning_budget=1024, effort="low") == lkey("lane-b", reasoning_budget=1024, effort="low") == lk[0] + ", effort low, thinking budget 1024", "thinking budget: in the key of a remote or lane row that records one, 0 included")
+    for tag, m in (("remote", rem), ("lane", lambda i, **kw: mk(i, "lane-a", "f1", 8, served_name="Srv-Q4", **kw))):
+        two = [m("r1", reasoning_budget=4096, reasoning="4096"), m("r2", reasoning_budget=4096, reasoning="4096"), m("r3", reasoning_budget=1024, reasoning="1024"), m("r4")]
+        got = sorted((c["n_ok"], c["settings"]) for c in aggregate(two, cfg))
+        chk(got == [(1, "temp 0, no profile"), (1, "temp 0, no profile, thinking budget 1024"), (2, "temp 0, no profile, thinking budget 4096")]
+            and len(leaderboard(two, cfg, "m:tools")["groups"][0]["entries"]) == 3, f"thinking budget ({tag}): two budgets are two entries, one budget is one, and the label names it: {got}")
+    chk(setting_label({"temperature": 0, "reasoning_budget": 4096, "reasoning": "4096"}) == "temp 0, reasoning 4096", "thinking budget: a local row's label is as before")
     la = {c["key"]: c for c in aggregate(rows + ln, cfg)}
     lb = leaderboard(rows + ln, cfg, "m:tools")["groups"][0]["entries"]
     lr = run_ranks(rows + ln, cfg)

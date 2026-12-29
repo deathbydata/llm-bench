@@ -3,6 +3,8 @@
 does not have and optional_fields.json does not list ("<route>: <path>": "<reason>"); --write-optional rewrites that list.  Prints one PASS/FAIL line per page and check, exits non-zero on any
 failure.  One browser instance, hard 240 s limit."""
 import json, os, re, sys, tempfile, threading, time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
@@ -220,6 +222,125 @@ def tap_log(folder):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("".join(json.dumps(e) + "\n" for e in events))
     return path, tap_rec(6, "bb", base=7, messages=[tap_text("user", "go on")], reply=say("late answer for six"), model="model-b")
+
+
+LANE_KB = "20260107-000000_lane-a_8192"
+
+
+def lane_pages(tmp, ws, ev, until, goto):
+    """Lane runs (#254) on their own results and models config, with a stub llama-server: the pages name them by the model
+    served, the lane is a badge, two lanes with one model are one line, a changed model is warned about and not averaged.  No
+    field check here: these rows are sparse, and the fields a lane adds are read (and listed) by the pages above."""
+    keys = []
+
+    class Props(BaseHTTPRequestHandler):
+        def do_GET(self):
+            keys.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps({"model_path": "/m/Srv-Q4.gguf"}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    stub = ThreadingHTTPServer(("127.0.0.1", 0), Props)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    res = os.path.join(tmp, "lane-res")
+    os.makedirs(res)
+    synthetic(res)
+    path = os.path.join(res, "20260101-100000.json")
+    with open(path, encoding="utf-8") as fh:
+        old = json.load(fh)["rows"]
+
+    def row(t, model, served, **kw):
+        return {**old[0], "time": t, "model": model, "config_fp": "fp-" + model, "served_name": served, "served_end": served, "sampling_from": "family", **kw}
+
+    new = [row("2026-01-05T10:00:00", "lane-a", "Srv-Q4"), row("2026-01-06T10:00:00", "lane-b", "Srv-Q4", tools_ok=6),
+           row("2026-01-07T10:00:00", "lane-a", "Srv-Q4", tools_ok=1, served_end="New-Q5", served_changed=True, live_file="live/" + LANE_KB + ".jsonl"),
+           row("2026-01-08T10:00:00", "lane-b", "Gone-Q1", served_end="New-Q5", served_changed=True)]
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"meta": {}, "rows": old + new}, fh)
+    rec = kbrec.Rec(["hard"]).start("hard", 40)
+    rec.turn("hard", "hard turn 1", [("read_log", {}, "x", ["F01"])])
+    rec.add("module_end", module="hard", status="ok", headline="1/10").add("run_end", status="ok")
+    rec.ev[0].update(model="lane-a", served_name="Srv-Q4")
+    with open(os.path.join(res, "live", LANE_KB + ".jsonl"), "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(e) + "\n" for e in rec.ev))
+    dead = uihelp.free_port()
+    ent = lambda port: {"endpoint": f"http://127.0.0.1:{port}/v1", "api_model": "x", "server": "llama", "lane": True, "ctx": [8192], "api_key_env": "LN2_UITEST_KEY"}
+    cfg = os.path.join(tmp, "lane-models.json")
+    with open(cfg, "w", encoding="utf-8") as fh:
+        json.dump({"models": {"lane-a": ent(stub.server_address[1]), "lane-dead": ent(dead)}}, fh)
+    os.environ["LN2_UITEST_KEY"] = "lane-key-123"
+    ctl = dashboard.Control(res, False, cfg); ctl.port_busy = lambda port=dashboard.BENCH_PORT: False
+    srv = dashboard.make_server(res, 0, ctl=ctl)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    text = "document.querySelector('#main').textContent"
+    badges = "[...document.querySelectorAll('#main .badge')].map((e) => e.textContent)"
+
+    def page(name, hashq, ready):
+        ws.events.clear()
+        goto(base + "/" + hashq)
+        ok(until(ready), f"lane/{name}: drawn ({str(ev(text))[:200]})")
+
+    def done(name):
+        ws.drain()
+        probs = ws.problems()
+        ok(not probs, f"lane/{name}: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
+
+    page("runs", "#tab=runs", "document.querySelectorAll('#main tbody tr').length === 7")
+    cells = ev("[...document.querySelectorAll('#main tbody tr b.k-bright')].map((e) => e.textContent)") or []
+    ok(sorted(cells) == ["Gone-Q1", "Srv-Q4", "Srv-Q4", "Srv-Q4", "alpha", "beta", "gamma"], f"lane/runs: lane rows show the served name, old rows their own ({cells})")
+    got = ev(badges) or []
+    ok(got.count("lane-a") == 2 and got.count("lane-b") == 2 and "model changed: Srv-Q4 \u2192 New-Q5" in got, f"lane/runs: lane and changed-model badges ({got})")
+    got = ev("(() => { const B = window.Bench, r = (m) => B.S.rows.find((x) => x.model === m); return [B.cfgKey(r('alpha')), B.cfgKey(r('alpha'), true), "
+             "new Set(B.S.rows.filter((x) => x.served_name === 'Srv-Q4').map((x) => B.cfgKey(x))).size, B.configs().find((c) => c.label.startsWith('Srv-Q4')).ok.length, B.cmdFromRun(r('lane-b')).cmd]; })()")
+    ok(got and got[:4] == ["alpha|8192", "alpha|8192|aaaa1111aaaa", 1, 2] and "--models lane-b" in got[4], f"lane/runs: one key for two lanes, old keys unchanged, a changed run not averaged, relaunch keeps the entry ({got})")
+    done("runs")
+    rid = ev("window.Bench.S.rows.find((r) => r.served_changed && r.served_name === 'Srv-Q4').id")
+    page("detail", "#tab=detail&run=" + str(rid), "/Sampling from/.test(" + text + ")")
+    got = ev(text) or ""
+    ok(got.count("Model served") == 1 and got.count("Sampling from") == 1 and "the model family" in got and "Srv-Q4 @ ctx" in got, f"lane/detail: the lane's fields once ({got[:200]})")
+    done("detail")
+    page("board", "#tab=board", "!!document.querySelector('#main table.board tbody tr')")
+    got = ev("[...document.querySelectorAll('#main table.board')][0] && [...document.querySelectorAll('#main table.board')[0].querySelectorAll('tbody tr')].map((e) => e.textContent)") or []
+    lane = [x for x in got if "Srv-Q4 @" in x]
+    ok(len(lane) == 1 and "lane-a" in lane[0] and "lane-b" in lane[0] and not any("Gone-Q1" in x for x in got), f"lane/board: two lanes are one line ({got})")
+    done("board")
+    page("perf", "#tab=perf", "!!document.querySelector('#main .px-table tbody tr')")
+    got = ev("[...document.querySelectorAll('#main .px-table tbody tr')].map((e) => e.querySelector('.px-name').textContent)") or []
+    ok(sum("Srv-Q4" in x for x in got) == 1 and any("lane-a" in x and "lane-b" in x for x in got), f"lane/perf: one configuration for two lanes ({got})")
+    ev("(() => { window.Bench.perfFocus = window.Bench.S.rows.find((r) => r.served_name === 'Gone-Q1').lane_key; window.Bench.go('runs'); window.Bench.go('perf'); })()")
+    ok(until("/the lane.s model changed during the run/.test(" + text + ")"), f"lane/perf: a configuration with only changed runs says so ({str(ev(text))[:200]})")
+    done("perf")
+    page("compare", "#tab=compare", "/runs? compared/.test(" + text + ")")
+    got = ev(text) or ""
+    ok("5 runs compared" in got and "model changed during the run" in got and "Gone-Q1 \u2192 New-Q5" in got, f"lane/compare: changed runs are left out and named ({got[:300]})")
+    ev("""(() => { const f = window.fetch; window.fetch = (u, o) => !String(u).startsWith('/api/cases') ? f(u, o) : Promise.resolve(new Response(JSON.stringify({ runs:"""
+       """ Object.fromEntries(new URL(u, location.href).searchParams.get('ids').split(',').map((id) => [id, { cases: [{ id: 't1', label: 'case one', outcome: 'pass' }] }])) }))); })()""")
+    ev("[...document.querySelectorAll('#main [role=tab]')].find((b) => b.textContent === 'Tests').click()")
+    ok(until("/Srv-Q4 @ 8192/.test(" + text + ")"), f"lane/compare tests: the served name ({str(ev(text))[:200]})")
+    done("compare")
+    page("kb", "#tab=kb&kv=lanes&kr=" + LANE_KB, "!!document.querySelector('#main .kb-model')")
+    got = ev("document.querySelector('#main .kb-model').textContent")
+    ok(got == "Srv-Q4lane-a", f"lane/kb: the recording's served name and the lane ({got})")
+    done("kb")
+    page("launch", "#tab=launch", "/serves Srv-Q4/.test(" + text + ")")
+    got = ev("[...document.querySelectorAll('#main .chipbtn')].map((e) => e.textContent).filter((t) => t.startsWith('lane-'))") or []
+    ok(len(got) == 2 and got[0].endswith("serves Srv-Q4") and got[1].endswith("serves unknown"), f"lane/launch: a chip shows what its lane serves ({got})")
+    ok(set(keys) == {("/props", "Bearer lane-key-123")} and len(keys) == 1, f"lane/launch: one /props read with the entry's key, then cached ({keys})")
+    api = lambda p: urllib.request.urlopen(base + p, timeout=10).read().decode()
+    real = dashboard.is_loopback_addr
+    dashboard.is_loopback_addr = lambda a: False
+    try:
+        locked = json.loads(api("/api/lanes"))
+    finally:
+        dashboard.is_loopback_addr = real
+    info = api("/api/control/info")
+    ok(locked == {"lanes": None} and "lane-key-123" not in info + api("/api/lanes") and '"lane": true' in info.replace('"lane":true', '"lane": true'),
+       f"lane/launch: nothing for a locked LAN client, info carries the flag and never the key ({locked})")
+    done("launch")
+    srv.shutdown(); stub.shutdown()
 
 
 def main(write_optional=False):
@@ -574,6 +695,7 @@ def main(write_optional=False):
     probs = ws.problems()
     ok(not probs, f"tap: no JS exception or console error" + (f" ({probs[:3]})" if probs else ""))
     check_fields("tap")
+    lane_pages(tmp, ws, ev, until, goto)
     if write_optional:
         with open(OPTIONAL, "w", encoding="utf-8", newline="\n") as fh:
             json.dump({k: optional.get(k, "TODO") for k in sorted(seen)}, fh, indent=1)

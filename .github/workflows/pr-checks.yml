@@ -111,6 +111,8 @@ jobs:
         run: uv run --no-project python devtools/uitest/uitest_render.py
       - name: agent monitor self-test
         run: uv run --no-project python -m agent_monitor --selftest
+      - name: alerts self-test (the dashboard's bell)
+        run: uv run --no-project python tests/alerts_selftest.py
       - name: dashboard self-test (retry once for WinError 10053 flake)
         shell: pwsh
         run: |
@@ -137,6 +139,10 @@ jobs:
             path: agent_monitor/tests/uitest_graph.py
           - test: uitest_target
             path: agent_monitor/tests/uitest_target.py
+          - test: uitest_all
+            path: agent_monitor/tests/uitest_all.py
+          - test: uitest_transcript
+            path: agent_monitor/tests/uitest_transcript.py
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
@@ -206,6 +212,8 @@ jobs:
         run: uv run --no-project python devtools/qctl.py --selftest
       - name: agent monitor self-test
         run: uv run --no-project python -m agent_monitor --selftest
+      - name: alerts self-test (the dashboard's bell)
+        run: uv run --no-project python tests/alerts_selftest.py
       - name: JS/CSS/HTML syntax (dashboard tree)
         run: |
           mapfile -t files < <(find dashboard -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' \))
