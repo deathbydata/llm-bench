@@ -6,6 +6,7 @@ import re
 import time
 
 MAX_BYTES = 20 * 1024 * 1024
+STARTING = 600          # seconds a run without agents may still be about to write its root
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as _f:
     CALLERS = frozenset(json.load(_f)["callers"])
 
@@ -132,19 +133,90 @@ def _window(run):
     return began, end
 
 
+def _holds(run, when):
+    began, end = _window(run)
+    return None not in (began, end) and began <= when <= end
+
+
+def _words(v):
+    """What may be an agent id: 8 hex digits, a whole word (an escaped line break or tab may stand before it), not the start of a UUID."""
+    text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return set(re.findall(r"(?:(?<![0-9a-zA-Z])|(?<=\\[nrt]))[0-9a-f]{8}(?![0-9a-zA-Z]|-[0-9a-f]{4}-)", text))
+
+
+def _opening(record):
+    """(the record up to its first user message, that message, its text).  What follows it may name agents started later."""
+    if isinstance(record, str):
+        return record, record, record
+    messages = _list(_dict(record).get("messages"))
+    at = next((i for i, m in enumerate(messages) if _dict(m).get("role") == "user"), None)
+    if at is None:
+        return None
+    said = messages[at].get("parts", messages[at].get("content"))
+    if isinstance(said, list):
+        said = [p.get("content") if isinstance(p, dict) and p.get("type") == "text" else None for p in said]
+        said = "".join(said) if all(isinstance(t, str) for t in said) else None
+    return [record.get("system"), messages[:at + 1]], messages[at], said if isinstance(said, str) else ""
+
+
+def _named(agents, opening):
+    """The agents (id -> agent) this opening may belong to: those it names, else the root whose task it is."""
+    head, _, said = opening
+    hits = _words(head) & agents.keys()
+    if hits:
+        return hits
+    roots = [a for a in agents.values() if "parent" not in a]
+    task = roots[0].get("task", "").strip() if len(roots) == 1 else ""
+    return {roots[0]["id"]} if task and said.strip() == task else set()
+
+
+def _line(agents, aid):
+    """The agent and its ancestors."""
+    line = set()
+    while aid in agents and aid not in line:
+        line.add(aid)
+        aid = agents[aid].get("parent")
+    return line
+
+
+def _rival(other, theirs, first, opening, by_id):
+    """This opening is as likely an agent's of that other run (its agents: `theirs`), or, by its task, may be its root's."""
+    began, end = _window(other)
+    if began is not None and first < began or end is not None and first > end:
+        return False
+    named = _named(theirs, opening)
+    if by_id or named:
+        return bool(named)
+    if not theirs:
+        return began is None or time.time() - began < STARTING
+    return any(a.get("task", "").strip() in ("", opening[2].strip()) for a in theirs.values() if "parent" not in a)
+
+
 def match(run, conversation):
+    """A sub-agent's first message names itself and its parent; the root's is its task and names nobody.  No guess: else None."""
     if not getattr(run, "folder", None) or _dict(conversation).get("caller") not in CALLERS:
         return None
-    began, end = _window(run)
-    first = _epoch(conversation.get("first_time"))
-    record = conversation.get("first_record")
-    if None in (began, end, first, record) or not began <= first <= end:
+    first, opening = _epoch(conversation.get("first_time")), _opening(conversation.get("first_record"))
+    if first is None or opening is None or not _holds(run, first):
         return None
-    text = record if isinstance(record, str) else json.dumps(record, ensure_ascii=False)
-    # a whole word (an escaped line break or tab may stand before it), and not the start of a UUID
-    words = set(re.findall(r"(?:(?<![0-9a-zA-Z])|(?<=\\[nrt]))[0-9a-f]{8}(?![0-9a-zA-Z]|-[0-9a-f]{4}-)", text))
-    hits = [a["id"] for a in tree(run)["agents"] if a["id"] in words]
-    return hits[0] if len(hits) == 1 else None
+    agents = {a["id"]: a for a in tree(run)["agents"]}
+    named = _named(agents, opening)
+    deepest = [aid for aid in named if named <= _line(agents, aid)]
+    if len(deepest) != 1:
+        return None
+    # A sub-agent's own task is in its first message, beside its line's ids.  An id that is not in that task and that no run has may be the
+    # own id of a sub-agent not written so far, and `deepest` its parent.
+    task = agents[deepest[0]].get("task", "").strip()
+    if len(named) > 1 and json.dumps(task, ensure_ascii=False)[1:-1] not in json.dumps(opening[1], ensure_ascii=False):
+        return None
+    known = agents.keys() | _words(task)
+    for other in runs(os.path.dirname(run.folder)):         # as they are now: one may have started since `run` was listed
+        if other.folder != run.folder:
+            theirs = {a["id"]: a for a in tree(other)["agents"]}
+            if _rival(other, theirs, first, opening, bool(_words(opening[0]) & agents.keys())):
+                return None
+            known |= theirs.keys()
+    return None if _words(opening[1]) - known else deepest[0]
 
 
 def tree(run):

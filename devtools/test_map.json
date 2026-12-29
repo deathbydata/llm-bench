@@ -44,6 +44,7 @@
     {"match": "tests/engine_rescan.py", "tests": ["engine-rescan"]},
     {"match": "modules/scan_extra.py", "tests": ["engine-scan-extra"]},
     {"match": "tests/engine_scan_extra.py", "tests": ["engine-scan-extra"]},
+    {"match": "engine/scan_block.py", "tests": ["engine-scan-extra"]},
     {"match": "engine/runner.py", "tests": ["engine-scan-extra"]},
     {"match": "tests/engine_runcontrol.py", "tests": ["engine-runcontrol"]},
     {"match": "tests/engine_runedit.py", "tests": ["engine-runedit"]},

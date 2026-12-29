@@ -1,4 +1,4 @@
-"""Engine self-tests: scan_extra.py, the opt-in ZAP and Wapiti tools of scan and scanplus (issue #140).
+"""Engine self-tests: scan_extra.py, the opt-in ZAP and Wapiti tools of scan and scanplus (issue #140), and --scan-block (issue #241).
 Stub ZAP (a tiny JSON API server) and stub Wapiti (writes a report) run as local Python processes; nothing leaves 127.0.0.1."""
 import _engine
 from _engine import bf
@@ -12,10 +12,12 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 
 import scan_extra
 import scan_test
+from engine import cli, scan_block
 import scanplus_test
 
 ZAP_STUB = r'''
@@ -374,7 +376,143 @@ def selftest_port_avoid():
     return fails
 
 
+def selftest_block_ports_and_fingerprints():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    cfg = json.load(open(os.path.join(_engine.ROOT, "models.example.json"), encoding="utf-8"))
+    cfg.pop("scanplus", None)
+    own = {**cfg, "scan": {**(cfg.get("scan") or {}), "target_port": 28000, "extra_tools": True},
+           "scanplus": {"ports": [28101, 28102, 28103], "range": [28100, 28120]}}
+    bare = {k: v for k, v in cfg.items() if k != "scan"}
+    chk("block.zero", scan_block.apply(cfg, 0) is cfg and scan_block.fields(cfg) == {}, "block 0 is the loaded config itself")
+    for tag, c, want in (("default", cfg, (18080, (18181, 18182, 18183), 18180, 18189)), ("bare", bare, (18080, (18181, 18182, 18183), 18180, 18189)),
+                         ("own", own, (28000, (28101, 28102, 28103), 28100, 28120))):
+        before = json.dumps(c, sort_keys=True)
+        mods = list(bf.MODULES)
+        fps = {m: bf.module_fp(m, c) for m in mods}
+        entry = {"endpoint": "http://127.0.0.1:9/v1", "api_model": "x", "ctx": [4096]}
+        for n in (1, 15):
+            b, add = scan_block.apply(c, n), 1000 * n
+            got = (b["scan"]["target_port"], *scanplus_test.scope(b)[1:])
+            chk(f"block.ports.{tag}.{n}", got == (want[0] + add, tuple(p + add for p in want[1]), want[2] + add, want[3] + add), f"{got}")
+            diff = [m for m in mods if bf.module_fp(m, b) != fps[m]]
+            chk(f"block.fp.{tag}.{n}", not diff and bf.config_fp(b, entry, 4096) == bf.config_fp(c, entry, 4096), f"fingerprints as in block 0: {diff}")
+        chk(f"block.pure.{tag}", json.dumps(c, sort_keys=True) == before, "the loaded config is not changed in place")
+        av = scan_extra._avoid_ports(scan_block.apply(c, 3))
+        need = {p + 1000 * n for n in range(16) for p in (want[0], *want[1], *range(want[2], want[3] + 1))}
+        chk(f"block.avoid.{tag}", need <= av and av == scan_extra._avoid_ports(c), f"ZAP avoids every block: missing {sorted(need - av)[:5]}")
+    moved = copy.deepcopy(cfg)
+    moved.setdefault("scan", {})["target_port"] = 19080
+    chk("block.fp.config", bf.module_fp("scan", moved) != bf.module_fp("scan", cfg), "a port set in the config itself is still hashed")
+    try:
+        scan_block.apply({"scan": {"target_port": 60000}}, 15)
+        chk("block.high", False, "a port above 65535 must be refused")
+    except ValueError as e:
+        chk("block.high", "75000" in str(e), str(e))
+    for tag, c in (("target", {"scan": {"target_port": 19185}}), ("range", {"scanplus": {"range": [18100, 19200]}})):
+        try:
+            scan_block.apply(c, 1)
+            chk(f"block.overlap.{tag}", False, "configured ports that reach into another block must be refused")
+        except ValueError as e:
+            chk(f"block.overlap.{tag}", "overlap" in str(e) and scan_block.apply(c, 0) is c, str(e))
+    for bad in ("-1", "16", "x"):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                bf.build_parser().parse_args(["--scan-block", bad])
+            chk(f"block.arg.{bad}", False, "must be refused")
+        except SystemExit as e:
+            chk(f"block.arg.{bad}", e.code == 2, f"--scan-block {bad} refused")
+    return fails
+
+
+def selftest_block_recorded():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    d = tempfile.mkdtemp(prefix="llmbench-block-")
+    g = _engine.bf_globals()
+    g0, snap = g["_run_one"], (bf.RESULTS, state.RECORD, state.REC, state.FORK, bf.KEYS.module)
+    try:
+        g.update(_run_one=lambda cfg, name, mcfg, ctx, stamp, tests, rep, guard, row, status: row, RECORD=True)
+        bf.RESULTS = d
+        mpath = os.path.join(d, "m.gguf")
+        open(mpath, "w").close()
+        base = {"llama_server": os.path.join(d, "srv.exe"), "base_args": [], "models": {}, "prefill_fractions": [0.25]}
+        got = {}
+        for n in (0, 2):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                row = bf.run_one(scan_block.apply(base, n), "m", {"path": mpath, "args": []}, 4096, f"20260101-00003{n}", ["scan", "scanplus"], 1)
+            with open(os.path.join(d, row["live_file"]), encoding="utf-8") as f:
+                got[n] = row, next(e for e in map(json.loads, f) if e["ev"] == "run_start")
+        want = {"block": 2, "target_port": 20080, "ports": [20181, 20182, 20183], "range": [20180, 20189]}
+        chk("block.row.zero", "scan_block" not in got[0][0] and "scan_block" not in got[0][1], "block 0: no field on the row or in run_start")
+        chk("block.row.set", got[2][0].get("scan_block") == want and got[2][1].get("scan_block") == want, f"{got[2][0].get('scan_block')} {got[2][1].get('scan_block')}")
+        chk("block.row.fp", got[0][0].get("module_fps") and got[0][0]["module_fps"] == got[2][0]["module_fps"]
+            and got[0][0]["config_fp"] == got[2][0]["config_fp"], "the rows' fingerprints are equal")
+    finally:
+        g["_run_one"] = g0
+        (bf.RESULTS, state.RECORD, state.REC, state.FORK, bf.KEYS.module) = snap
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
+def selftest_block_taken_port():
+    fails = []
+
+    def chk(a, b, c=None):
+        _engine.record(fails, a, b, c)
+    d = tempfile.mkdtemp(prefix="llmbench-block-")
+    real, results = cli._run_all, bf.RESULTS
+    ran = []
+    try:
+        bf.RESULTS = os.path.join(d, "results")
+        path = os.path.join(d, "models.json")
+        cfg = {"models": {"m": {"path": os.path.join(d, "m.gguf"), "args": [], "ctx": [4096]}}, "prefill_fractions": [0.25]}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        n = next((n for n in range(15, 0, -1) if scan_block.taken_port(scan_block.apply(cfg, n)) is None), None)
+        chk("block.taken.free", n is not None, "a free block to test with")
+        if n is None:
+            return fails
+        cli._run_all = lambda a, cfg, *rest: ran.append(cfg)
+        real_probe, gate = scan_block._listening, threading.Barrier(11)
+        try:                    # every probe waits for the other ten: only probes that run together get past
+            scan_block._listening = lambda host, port: gate.wait(10) < 0
+            free = scan_block.taken_port(scan_block.apply(cfg, n))
+        except threading.BrokenBarrierError:
+            free = "one port after the other"
+        finally:
+            scan_block._listening = real_probe
+        chk("block.taken.together", free is None, f"the ports are looked at together, not one after the other: {free}")
+
+        def go():
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    bf._main(bf.build_parser().parse_args(["--config", path, "--tests", "scan", "--rerun", "always", "--scan-block", str(n)]))
+                return None
+            except SystemExit as e:
+                return str(e.code)
+        b = scan_block.ports_of(cfg, n)
+        for tag, port in (("target", b["target_port"]), ("plus", b["ports"][2]), ("range", b["range"][1])):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)      # as the lab targets' own server does
+                s.bind(("127.0.0.1", port))
+                s.listen(1)
+                got = go()
+            chk(f"block.taken.{tag}", got and f"port {port} is already in use" in got and not ran, f"stops before the run, naming the port: {got}")
+        got = go()
+        chk("block.taken.ok", got is None and len(ran) == 1 and ran[0]["scan"]["target_port"] == b["target_port"], f"a free block runs, with its ports: {got}")
+    finally:
+        cli._run_all, bf.RESULTS = real, results
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
 if __name__ == "__main__":
     sys.exit(_engine.run_tests("engine_scan_extra", [selftest_flag_off_and_fingerprints, selftest_missing_binary, selftest_scope_lock,
                                                      selftest_run_one_key_and_kill, selftest_ready_timeout, selftest_skip_stops_scan,
-                                                     selftest_pscan_error_keeps_alerts, selftest_port_avoid]))
+                                                     selftest_pscan_error_keeps_alerts, selftest_port_avoid,
+                                                     selftest_block_ports_and_fingerprints, selftest_block_recorded, selftest_block_taken_port]))
