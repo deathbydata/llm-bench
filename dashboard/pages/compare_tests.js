@@ -36,7 +36,7 @@
     const order = [], label = new Map();
     for (const r of withData) for (const x of data(r).cases) if (!label.has(x.id)) { label.set(x.id, x.label); order.push(x.id); }
     const outcome = new Map(withData.map((r) => [r.id, new Map(data(r).cases.map((x) => [x.id, x]))]));
-    const colsRun = runs.map((r) => ({ key: r.id, runs: [r], head: [h('button', { class: 'link', type: 'button', title: 'open run detail', on: { click: () => go('detail', { run: r.id }) } }, r.model + ' @ ' + r.ctx), h('span', { class: 'sub' }, fmtTime(r.ts)),
+    const colsRun = runs.map((r) => ({ key: r.id, runs: [r], head: [h('button', { class: 'link', type: 'button', title: 'open run detail', on: { click: () => go('detail', { run: r.id }) } }, B.shown(r) + ' @ ' + r.ctx), ...B.laneBadges(r.lane_key ? [r.model] : []), h('span', { class: 'sub' }, fmtTime(r.ts)),
       h('span', { class: 'sub' }, trunc(C.settingText(r), 40)), data(r).cases ? null : h('span', { class: 'sub warn' }, 'no per-case data recorded for this run')] }));
     const colsCfg = C.groupConfigs(runs).map((g) => ({ key: g.key, runs: g.runs, head: [g.label, h('span', { class: 'sub' }, trunc(g.sub, 60)), h('span', { class: 'sub' }, g.runs.length + ' run' + (g.runs.length === 1 ? '' : 's') +
       (g.runs.some((r) => !data(r).cases) ? ', ' + g.runs.filter((r) => !data(r).cases).length + ' without per-case data' : ''))] }));
@@ -65,7 +65,7 @@
     return h('div', {}, tb,
       h('p', { class: 'note' }, modLabel(st.tm) + ': ' + order.length + ' cases, ' + withData.length + ' of ' + runs.length + ' runs with per-case data' + (all.length > runs.length ? ' (showing the newest ' + runs.length + ' of ' + all.length + ')' : '') +
         (sources.length ? '. Source: ' + sources.join('; ') : '') + '. A cell opens the run\'s detail page' + (['sast', 'sqli', 'xss'].includes(st.tm) ? ' (its "Code review cases" section has the model\'s answer for each case)' : '') + '.'),
-      without.length && order.length ? h('div', { class: 'near' }, 'No per-case data recorded for ' + without.length + ' run' + (without.length === 1 ? '' : 's') + ': ' + trunc(without.map((r) => r.model + ' @ ' + r.ctx + ' ' + fmtTime(r.ts)).join('; '), 300) + '. ' + (data(without[0]).note || '')) : null,
+      without.length && order.length ? h('div', { class: 'near' }, 'No per-case data recorded for ' + without.length + ' run' + (without.length === 1 ? '' : 's') + ': ' + trunc(without.map((r) => B.shown(r) + ' @ ' + r.ctx + ' ' + fmtTime(r.ts)).join('; '), 300) + '. ' + (data(without[0]).note || '')) : null,
       extra.length ? h('p', { class: 'note' }, extra.join('; ')) : null, grid);
   }
   C.tabs.tests = tabTests;

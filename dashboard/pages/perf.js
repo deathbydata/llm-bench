@@ -104,14 +104,14 @@
       if (st.ctx === '65536+' ? c.ctx < 64000 : st.ctx && String(c.ctx) !== st.ctx) return false;
       if (c.coverage.have.length < st.cov || c.n_ok < st.minRuns) return false;
       if (st.week && !(lastRun(c) >= new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10))) return false;
-      const hay = [c.model, su, c.settings, c.config_fp, 'ctx:' + c.ctx].join(' ').toLowerCase();
+      const hay = [B.shown(c), ...B.laneNames(c), su, c.settings, c.config_fp, 'ctx:' + c.ctx].join(' ').toLowerCase();
       return st.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => {
         const g = /^total([<>])(\d+(?:\.\d+)?)$/.exec(w);
         return g ? !!c.total && (g[1] === '>' ? c.total.mean > +g[2] : c.total.mean < +g[2]) : hay.includes(w);
       });
     }
     const lastRun = (c) => c.times.reduce((a, t) => (String(t) > a ? String(t) : a), '').slice(0, 10);
-    const val = (c, k) => (k === 'm' ? String(c.model).toLowerCase() : k === 't' ? c.total && c.total.mean : k === 'n' ? c.n_ok
+    const val = (c, k) => (k === 'm' ? String(B.shown(c)).toLowerCase() : k === 't' ? c.total && c.total.mean : k === 'n' ? c.n_ok
       : k === 'tps' ? c.speed.gen_tps && c.speed.gen_tps.mean : k === 'last' ? lastRun(c) : c.domains[k.slice(2)] && c.domains[k.slice(2)].mean);
     function cmp(a, b) {
       const x = val(a, st.sort), y = val(b, st.sort), nx = x === null || x === undefined, ny = y === null || y === undefined;
@@ -122,7 +122,7 @@
     function listed() {
       const hit = data.configs.filter(match).sort(cmp);
       if (!st.group) return { hit, list: hit.map((c) => ({ c })) };
-      const seen = new Map(); for (const c of hit) { if (!seen.has(c.model)) seen.set(c.model, []); seen.get(c.model).push(c); }
+      const seen = new Map(); for (const c of hit) { const n = B.shown(c); if (!seen.has(n)) seen.set(n, []); seen.get(n).push(c); }
       const list = [];
       seen.forEach((cs, m) => { list.push({ c: cs[0], more: cs.length - 1, m }); if (st.exp.includes(m)) cs.slice(1).forEach((c) => list.push({ c, child: true })); });
       return { hit, list };
@@ -132,7 +132,7 @@
       const c = data.configs.find((x) => x.key === key); if (!c) return null;
       set({ mode: 'explorer', view: 'list', open: key });
       if (!match(c)) { set(Object.assign({}, BASE, { noscore: !c.total })); search.value = ''; options(); }
-      if (st.group && !st.exp.includes(c.model)) set({ exp: st.exp.concat([c.model]) });
+      if (st.group && !st.exp.includes(B.shown(c))) set({ exp: st.exp.concat([B.shown(c)]) });
       const i = listed().list.findIndex((r) => r.c.key === key);
       if (i >= st.limit) set({ limit: i + 1 });
       return key;
@@ -142,7 +142,7 @@
     function table(domains) {
       const { hit, list } = listed();
       const all = data.configs.filter((c) => (st.noscore ? !c.total : c.total));
-      count.textContent = hit.length + ' of ' + all.length + (st.noscore ? ' configurations without a score, ' : ' configurations, ') + uniq(hit.map((c) => c.model)).length + ' models';
+      count.textContent = hit.length + ' of ' + all.length + (st.noscore ? ' configurations without a score, ' : ' configurations, ') + uniq(hit.map(B.shown)).length + ' models';
       clear.hidden = !Object.keys(BASE).some((k) => st[k] !== BASE[k]);
       const heads = [['m', 'Configuration'], ['t', 'Total']].concat(domains.map((d) => ['d:' + d.id, d.label]), [['n', 'Runs'], ['tps', 'tok/s'], ['last', 'Last run']]);
       const thead = h('tr', {}, h('th', { scope: 'col', 'data-col': 'pin' }, 'Pin'), heads.map(([k, label]) => h('th', { scope: 'col', 'data-col': label, class: 'px-' + k.slice(0, 1), 'aria-sort': st.sort === k ? (st.dir < 0 ? 'descending' : 'ascending') : 'none' },
@@ -150,8 +150,8 @@
       const rows = list.slice(0, st.limit).map(({ c, child, more, m }) => {
         const su = B.suiteTag(c), id = 'c:' + c.key, t = c.total;
         return h('tr', { 'data-key': c.key, class: 'px-row' + (st.open === c.key ? ' open' : '') + (child ? ' child' : '') },
-          h('td', {}, h('input', { type: 'checkbox', checked: pinned(id), 'data-f': 'pin|' + id, 'aria-label': 'pin ' + c.model + ' at ' + c.ctx + (su ? ' ' + su : '') + ' to compare', on: { change: () => togglePin(id) } })),
-          h('td', { class: 'px-conf' }, h('div', { class: 'px-name' }, btn('px-open', String(c.model), () => update({ open: st.open === c.key ? null : c.key }), { 'data-f': 'open|' + c.key, 'aria-expanded': st.open === c.key ? 'true' : 'false' }),
+          h('td', {}, h('input', { type: 'checkbox', checked: pinned(id), 'data-f': 'pin|' + id, 'aria-label': 'pin ' + B.shown(c) + ' at ' + c.ctx + (su ? ' ' + su : '') + ' to compare', on: { change: () => togglePin(id) } })),
+          h('td', { class: 'px-conf' }, h('div', { class: 'px-name' }, btn('px-open', String(B.shown(c)), () => update({ open: st.open === c.key ? null : c.key }), { 'data-f': 'open|' + c.key, 'aria-expanded': st.open === c.key ? 'true' : 'false' }), ...B.laneBadges(B.laneNames(c)),
               su ? h('span', { class: 'badge ok' }, su) : null, c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null,
               c.approx_runs ? h('span', { class: 'badge warn', title: 'runs with an approximate (replayed) score' }, 'APPROX ' + c.approx_runs) : null,
               more > 0 ? btn('chipbtn', (st.exp.includes(m) ? 'hide ' : '+') + more + (more === 1 ? ' other configuration' : ' other configurations'), () => update({ exp: st.exp.includes(m) ? st.exp.filter((x) => x !== m) : st.exp.concat([m]) }), { 'data-f': 'more|' + m, 'aria-expanded': st.exp.includes(m) ? 'true' : 'false' }) : null),
@@ -212,11 +212,11 @@
           h('span', {}, when), h('b', {}, isNum(v) ? p1(v) : 'no score'));
       });
       return h('aside', { class: 'px-side', 'aria-label': 'Scorecard', 'data-key': c.key },
-        h('header', {}, h('div', {}, h('h3', {}, String(c.model), su ? h('span', { class: 'badge ok' }, su) : null, c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null,
+        h('header', {}, h('div', {}, h('h3', {}, String(B.shown(c)), ...B.laneBadges(B.laneNames(c)), su ? h('span', { class: 'badge ok' }, su) : null, c.remote ? h('span', { class: 'badge', title: 'run on a hosted endpoint' }, 'REMOTE') : null,
           c.approx_runs ? h('span', { class: 'badge warn', title: 'runs with an approximate (replayed) score' }, 'APPROX ' + c.approx_runs) : null), h('div', { class: 'px-sub' }, subLine(c))),
           btn('btn px-close', '\u00d7', () => update({ open: null }), { 'aria-label': 'Close scorecard' })),
         t ? h('div', { class: 'px-hero' }, h('div', { class: 'px-big' }, p1(t.mean)), h('div', { class: 'px-sub' }, h('div', {}, 'total %'), h('div', { class: 'px-herocov', title: c.coverage.have.map(B.domLabel).join(', ') }, c.coverage.have.length + ' of ' + c.coverage.of + ' domains' + (c.coverage.varies ? ' (varies)' : '')), h('div', { class: 'px-heroruns' }, runsText)))
-          : h('p', { class: 'px-sub' }, c.n_ok ? 'No scored module in its ' + c.n_ok + ' finished run(s) (speed or prefill only).' : 'No finished run.'),
+          : h('p', { class: 'px-sub' }, c.n_ok ? 'No scored module in its ' + c.n_ok + ' finished run(s) (speed or prefill only).' : S.rows.some((r) => r.lane_key === c.key && r.served_changed) ? 'No run counts: the lane\'s model changed during the run.' : 'No finished run.'),
         c.n_failed ? h('div', { class: 'px-failnote', title: c.failed.map((f) => String(f.time).replace('T', ' ') + ': ' + f.error).join('\n') }, c.n_failed + ' failed excluded') : null,
         h('div', { class: 'px-doms' }, doms),
         tests.length ? [h('h4', {}, 'Tests'), tests] : null,
@@ -234,7 +234,7 @@
         const ref = id.slice(2);
         const c = data.configs.find((x) => (id[0] === 'c' ? x.key === ref : x.runs.includes(ref)));
         if (!c) return null;
-        const su = B.suiteTag(c), base = { id, title: String(c.model), ctx: c.ctx, suite: su, settings: c.settings || '' };
+        const su = B.suiteTag(c), base = { id, title: String(B.shown(c)), ctx: c.ctx, suite: su, settings: c.settings || '' };
         const sub = 'ctx ' + c.ctx + (su ? '  \u00b7  ' + su : '');
         if (id[0] === 'c') {
           const d = {}, mo = c.modules, stats = {};
@@ -271,7 +271,7 @@
       }
       const domains = data.scoring.domains, labels = data.modules || {}, focused = B.perfFocus ? focus() : null;
       const scored = data.configs.filter((c) => c.total);
-      summary.textContent = data.ok + ' finished run' + (data.ok === 1 ? '' : 's') + ' in ' + data.configs.length + ' configuration' + (data.configs.length === 1 ? '' : 's') + ' (' + scored.length + ' with a score) of ' + uniq(data.configs.map((c) => c.model)).length + ' models. ' +
+      summary.textContent = data.ok + ' finished run' + (data.ok === 1 ? '' : 's') + ' in ' + data.configs.length + ' configuration' + (data.configs.length === 1 ? '' : 's') + ' (' + scored.length + ' with a score) of ' + uniq(data.configs.map(B.shown)).length + ' models. ' +
         (data.failed ? data.failed + ' failed or cancelled run' + (data.failed === 1 ? ' is' : 's are') + ' excluded from every number. ' : '') +
         data.recorded + ' of the ' + data.ok + ' finished runs have a live recording (time, turns and tokens come from it).' + (data.scoring.error ? '  ' + data.scoring.error : '');
       const list = items(), comparing = st.view === 'compare' && list.length > 1;

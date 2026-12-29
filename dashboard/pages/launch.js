@@ -264,10 +264,13 @@
         const i = await api('/api/control/info');
         if (i.ok) {
           info = i.j; ctl.token = info.token;
-          const ms = info.models.map((m) => m.name + (m.remote ? '@' + m.endpoint_host : '')).join(',') + '|' + info.tests.join(',');
+          let served = {};       // lane entry -> the model it serves now (null = cannot be read)
+          if (info.models.some((m) => m.remote && m.lane)) { const l = await api('/api/lanes'); served = (l.ok && l.j.lanes) || {}; }
+          const serves = (m) => (m.remote && m.lane ? 'serves ' + (served[m.name] || 'unknown') : '');
+          const ms = info.models.map((m) => m.name + (m.remote ? '@' + m.endpoint_host : '') + serves(m)).join(',') + '|' + info.tests.join(',');
           if (ms !== msig) {
             msig = ms;
-            modelChips.replaceChildren(...info.models.map((m) => (m.remote ? chip(m.name, 'remote · ' + m.endpoint_host + ' · assumed ctx ' + m.ctx.join(', '), null, 'remote · ' + m.endpoint_host) : chip(m.name, 'ctx ' + m.ctx.join(', ')))));
+            modelChips.replaceChildren(...info.models.map((m) => (m.remote ? chip(m.name, 'remote · ' + m.endpoint_host + ' · assumed ctx ' + m.ctx.join(', ') + (serves(m) ? ' · ' + serves(m) : ''), null, 'remote · ' + m.endpoint_host + (serves(m) ? ' · ' + serves(m) : '')) : chip(m.name, 'ctx ' + m.ctx.join(', ')))));
             testChips.replaceChildren(...info.tests.concat(Object.keys(info.aliases)).map((t) => chip(t, info.aliases[t] ? t + ' = ' + info.aliases[t].join(',') : t)));
           }
           if (info.active && info.active !== cur && !con.textContent) { cur = info.active; off = 0; conTitle.textContent = 'console  ' + cur; }
@@ -305,7 +308,7 @@
       if (!r) { msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
       box.value = ''; skipBox.checked = false; suiteSel = ''; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
-      setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + r.model + ')');
+      setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + B.shown(r) + ')');
       B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
     api('/api/suites').then((r) => { if (r.ok) { suites = (r.j.suites || []); fillSuites(); } }).catch(() => {}); fillSuites();
