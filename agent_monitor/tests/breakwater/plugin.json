@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "breakwater",
+  "title": "Breakwater",
+  "callers": ["breakwater"],
+  "runs_setting": "breakwater_runs_dir",
+  "capabilities": ["tree", "findings", "surface", "sequence"],
+  "views": ["orbit", "graph", "panels", "feed"],
+  "default_view": "orbit"
+}

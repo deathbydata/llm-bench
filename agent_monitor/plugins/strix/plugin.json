@@ -5,6 +5,6 @@
   "callers": ["strix"],
   "runs_setting": "strix_runs_dir",
   "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"],
-  "views": ["graph", "orbit", "panels", "feed"],
+  "views": ["graph", "target", "panels", "feed"],
   "default_view": "graph"
 }

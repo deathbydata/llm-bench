@@ -1,0 +1,20 @@
+/* Strix is a genus of owls: a night-vision scope.  Phosphor green on near black, scan lines, hard corners, amber for what the eye catches. */
+[data-plugin="strix"] {
+  --am-bg: #060B09;
+  --am-panel: #0B1411;
+  --am-line: #193028;
+  --am-text: #CFE3D9;
+  --am-muted: #6F8F82;
+  --am-accent: #5CF2A5;
+  --am-accent-dim: #10241C;
+  --am-st-running: #5CF2A5;
+  --am-st-waiting: #6F8F82;
+  --am-st-done: #93B3A5;
+  --am-st-stopped: #6F8F82;
+  --am-lv-warning: #FFC24D;
+  --am-pt-blocked: #FFC24D;
+  --am-pt-untested: #7C9C8F;
+  --am-glow: 0 0 5px #5CF2A5CC, 0 0 16px #5CF2A566;
+  --am-radius: 4px;
+  --am-texture: scan;
+}

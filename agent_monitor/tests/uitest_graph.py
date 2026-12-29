@@ -22,7 +22,7 @@ def check(name, cond, detail=""):
 
 HARNESS = """<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#000}#root{width:1400px;height:800px}</style><div id="root"></div>
 <script type="module">
-import * as view from "./graph.js";
+import * as view from "/static/views/graph.js";
 window.store = {}; window.stores = {}; window.picks = [];
 const api = { select: (s) => { picks.push(s); model.selection = s.kind ? s : null; inst.update(model); }, openFeed() {},
   pref: (k, v) => { if (v === undefined) return store[k] === undefined ? undefined : JSON.parse(store[k]); store[k] = JSON.stringify(v); } };
@@ -77,8 +77,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="am_graph_")
     edge = srv = None
     try:
-        for name in ("graph.js", "graph.css"):
-            shutil.copy(os.path.join(VIEWS, name), tmp)
+        shutil.copytree(os.path.join(APP, "static"), os.path.join(tmp, "static"))
         with open(os.path.join(tmp, "index.html"), "w", encoding="utf-8") as f:
             f.write(HARNESS)
 
@@ -122,7 +121,9 @@ def main():
 
         ws.call("Page.navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/index.html")
         until("window.ready === 1")
-        until("!!document.querySelector('link[data-am-graph]').sheet")
+        until("[...document.querySelectorAll('link[data-view-css]')].length===2 && [...document.querySelectorAll('link[data-view-css]')].every(e=>e.sheet)")
+        motion = lambda how: ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": how}])
+        motion("reduce")            # places change at once
 
         for label, model in (("3", small()), ("9", nine()), ("60", sixty())):
             ev("store = {}; remount()")
@@ -139,13 +140,23 @@ def main():
             check(f"{label}: no overlapping boxes, minimal", ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
             ev("document.querySelector('.gv-mini').click()")
 
+        ws.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+        ev("store = {}; remount()")
+        m = nine()
+        show(m)
+        check("a narrow window shows every depth", ev("(() => { const s = document.querySelector('.gv-stage').getBoundingClientRect(); return [...document.querySelectorAll('.gv-node .hit')].every(e => { const r = e.getBoundingClientRect(); return r.left >= s.left - 1 && r.right <= s.right + 1; }); })()") and ev(OVERLAPS) == [], ev(OVERLAPS)[:5])
+        m["run"]["status"] = "ended"
+        show(m)
+        check("ended run: missing calls are no warning", "no calls seen" in ev("document.querySelector('[data-node=a2]').textContent") and not ev("document.querySelectorAll('[data-node=a2] .warn').length"))
+        ws.call("Emulation.clearDeviceMetricsOverride")
+
         ev("store = {}; picks = []; remount()")
         m = nine()
         show(m)
         text = ev("document.querySelector('[data-node=a0]').textContent")
         check("node text", all(s in text for s in ("Agent a0 with", "task of a0", "CALLS 3", "TOK 124.2k", "TODO 1/2", "> tool_a0 arg: a0", "A")), text)
         check("no calls seen", "no calls seen" in ev("document.querySelector('[data-node=a2]').textContent"))
-        check("head", ev("document.querySelector('.gv-live').textContent") == "LIVE" and "1 events" in ev("document.querySelector('.gv-head').textContent") and "call started" in ev("document.querySelector('.gv-ticker').textContent"))
+        check("head", ev("document.querySelector('.al-live').textContent") == "LIVE" and "1 event" in ev("document.querySelector('.al-head').textContent") and "call started" in ev("document.querySelector('.al-ticker').textContent"))
         check("finding edge only when it names an agent", ev("[...document.querySelectorAll('path[data-edge=finding]')].map(p=>p.dataset.to)") == ["f:f1"] and ev("document.querySelectorAll('[data-finding]').length") == 2)
         check("legend collapsed", ev("getComputedStyle(document.querySelector('.gv-legend-panel')).visibility") == "hidden")
         check("legend expands on focus", ev("new Promise(r=>{document.querySelector('.gv-legend button').focus();setTimeout(()=>r(getComputedStyle(document.querySelector('.gv-legend-panel')).visibility),300)})") == "visible")
@@ -198,17 +209,60 @@ def main():
         check("chips back", ev("document.querySelectorAll('.gv-chipg').length") > 0)
 
         zoom = lambda: ev("document.querySelector('.gv-zoomtext').textContent")
+        z0 = zoom()
         ev("document.querySelector('[aria-label=\"Zoom in\"]').click()")
         z1 = zoom()
         ev("document.querySelector('[aria-label=\"Zoom out\"]').click()")
         z2 = zoom()
         show(sixty())
         ev("document.querySelector('.gv-fit').click()")
-        check("zoom in, out, fit", z1 == "120%" and z2 == "100%" and int(zoom()[:-1]) < 60, (z1, z2, zoom()))
+        check("zoom in, out, fit", int(z1[:-1]) == int(z0[:-1]) + 20 and z2 == z0 and int(z0[:-1]) >= 84 and int(zoom()[:-1]) < 60, (z0, z1, z2, zoom()))
         check("minimap", ev("document.querySelectorAll('.gv-mm-dot').length") == ev("document.querySelectorAll('.gv-node').length"))
 
-        ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
         check("reduced motion", ev("getComputedStyle(document.querySelector('.gv-flow')).animationName") == "none")
+
+        # ---- the branch colours, the ticker and the depth headers
+        ev("store = {}; remount()")
+        m = nine()
+        m["branch"] = {"a0": 0, "a1": 1, "a2": 2, "a3": 3, "a4": 1, "a5": 1, "a6": 1, "a7": 2, "a8": 4}
+        m["events"] = [{"time": "2026-01-02T03:04:05.000Z", "text": "x", "level": "note", "state": "ok", "agent": "a1", "who": "Agent a1", "what": "probe"},
+                       {"time": "2026-01-02T03:04:04.000Z", "text": "x", "level": "error", "state": "finding", "agent": None, "who": EVIL, "what": "/path"}]
+        show(m)
+        ev("for (const [k, v] of [['--am-accent', 'rgb(1, 1, 1)'], ['--am-branch-1', 'rgb(2, 2, 2)'], ['--am-branch-2', 'rgb(3, 3, 3)']]) document.documentElement.style.setProperty(k, v)")
+        ring = lambda key: ev(f"getComputedStyle(document.querySelector('[data-node={key}] .gv-ring')).stroke")
+        check("a running ring has its branch's colour", (ring("a0"), ring("a5")) == ("rgb(1, 1, 1)", "rgb(2, 2, 2)"), (ring("a0"), ring("a5")))
+        check("a branch's edge has its colour", ev("getComputedStyle(document.querySelector('path[data-edge=agent][data-to=a7]')).stroke") == "rgb(3, 3, 3)")
+        check("ticker: a glyph for the state, the agent in its branch's colour", ev("document.querySelector('.al-glyph').textContent") == "[ok] " and ev("getComputedStyle(document.querySelector('.al-who')).color") == "rgb(2, 2, 2)")
+        check("ticker: hostile text is text", "<img" in ev("document.querySelector('.al-ticker').textContent") and ev("!document.querySelector('#root img') && !window.pwned"))
+        heads = ev("[...document.querySelectorAll('.gv-col')].map(e=>e.textContent)")
+        check("depth headers count agents and findings", heads[2:] == ["DEPTH 1 · 4 AGENTS", "DEPTH 2 · 3 AGENTS · 1 FINDING", "DEPTH 3 · 1 AGENT"], heads)
+
+        # ---- a graph that grows stays in the window until the user moves the view
+        inside = """(() => { const s = document.querySelector('.gv-canvas').getBoundingClientRect(); return [...document.querySelectorAll('.gv-node .hit')].every(e => { const r = e.getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom && r.left >= s.left && r.right <= s.right; }); })()"""
+        ev("store = {}; remount()")
+        show(small())
+        m = small()
+        m["agents"] += [{**m["agents"][1], "id": f"late{i}", "name": f"Late {i}"} for i in range(6)]
+        motion("no-preference")
+        show(m)
+        check("a grown graph is still all in view", until(inside))
+        ev("document.querySelector('[aria-label=\"Zoom in\"]').click()")
+        moved = at(".gv-world")
+        m["agents"].append({**m["agents"][1], "id": "last", "name": "Last"})
+        show(m)
+        time.sleep(0.5)
+        check("a view the user moved stays where it is", at(".gv-world") == moved, (moved, at(".gv-world")))
+        motion("reduce")
+
+        # ---- what a plugin's tokens and hooks change
+        ev("store = {}; remount(); document.documentElement.style.setProperty('--am-node-shape', 'square'); document.documentElement.style.setProperty('--am-edge-style', 'elbow')")
+        m = nine()
+        m["look"] = 1
+        m["agents"][1].update(chips=[{"label": "depth", "value": EVIL, "tone": "warn"}], line={"lead": "own", "text": EVIL, "tone": ""})
+        show(m)
+        check("node shape and edge style come from the tokens", "A" not in ev("document.querySelector('[data-node=a1] .gv-ring').getAttribute('d')") and " V" in ev("document.querySelector('path[data-to=a1]').getAttribute('d')"))
+        text = ev("document.querySelector('[data-node=a1]').textContent")
+        check("the plugin's chips and line replace the base's", "DEPTH <img" in text and "> own <img" in text and "CALLS" not in text and ev("!window.pwned"), text)
 
         with open(os.path.join(VIEWS, "graph.js"), encoding="utf-8") as f:
             src = f.read()

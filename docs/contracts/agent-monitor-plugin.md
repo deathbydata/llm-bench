@@ -26,7 +26,7 @@ agent_monitor/plugins/<name>/
   "callers": ["strix"],
   "runs_setting": "strix_runs_dir",
   "capabilities": ["tree", "notes", "plan", "findings", "surface", "usage"],
-  "views": ["graph", "orbit", "panels", "feed"],
+  "views": ["graph", "target", "panels", "feed"],
   "default_view": "graph"
 }
 ```
@@ -36,7 +36,8 @@ agent_monitor/plugins/<name>/
 | `callers` | `lab.caller` values of the prompt stream this plugin claims. A caller claimed by no plugin goes to `stream` |
 | `runs_setting` | Name of the key in the untracked settings file that holds the run folder. Never a path |
 | `capabilities` | What `adapter.py` supplies (section 3). The base hides every slot whose capability is missing |
-| `views` | Which base views make sense for it; `feed` always works |
+| `views` | Which base views make sense for it: `graph`, `target`, `panels`, `feed`. The page offers only these, and `feed` always. `orbit`, the old name of `target`, is still read |
+| `default_view` | Optional, one of `views`: what the page opens with. A view the user has chosen, or one in the address, wins while the plugin offers it |
 
 ## 3. adapter.py: the data side
 A module with one function per declared capability, plus `runs` and `match`. Every function is
@@ -120,8 +121,8 @@ words onto them and may pass the original in `raw` for display.
 
 | Slot | Needs | Without it |
 |---|---|---|
-| Graph and Orbit nodes | `tree` | one node per conversation, flat |
-| Outer shell and bonds (Orbit), endpoint column (Graph) | `surface` | hidden |
+| Graph and Target nodes | `tree` | one node per conversation, flat |
+| Endpoints on the shell, probes and breaches (Target) | `surface` | hidden, unless a target map fits |
 | Finding markers on nodes, Findings panel | `findings` | hidden |
 | Wiki panel | `notes` | hidden |
 | Plan panel | `plan` | hidden |
@@ -163,28 +164,53 @@ path, the time of the call and the tool's name.
   store holds again, so touches of calls it no longer holds are gone.
 
 ## 5. theme.css: the look
-Overrides of the base's CSS custom properties, scoped by the base to `[data-plugin="<name>"]`.
-No selectors of its own outside that scope, no `@import`, no URLs.
-```
---am-accent, --am-accent-dim, --am-bg, --am-panel, --am-line, --am-text, --am-muted
---am-st-running, --am-st-waiting, --am-st-done, --am-st-failed, --am-st-stopped
---am-lv-error, --am-lv-warning, --am-lv-note
---am-node-shape   circle | hex | square
---am-edge-style   curve | elbow | straight
---am-font-data, --am-glow
-```
+One rule, `[data-plugin="<name>"] { ... }`, that sets tokens from this list. The page reads the file, keeps what is on the
+list with a plain value, and puts it on while the plugin is shown; the 3D scene takes its colours from the same tokens.
+Another plugin's page never sees it. Every token is optional.
+
+| Token | Value |
+|---|---|
+| `--am-bg`, `--am-panel`, `--am-line`, `--am-text`, `--am-muted` | Colours of the page, its panels, lines and text |
+| `--am-accent`, `--am-accent-dim` | What is chosen or live; a quiet fill of the same colour |
+| `--am-st-running`, `-waiting`, `-done`, `-failed`, `-stopped` | Agent states |
+| `--am-lv-error`, `-warning`, `-note` | Finding and event levels |
+| `--am-pt-untested`, `-clean`, `-vulnerable`, `-blocked` | Attack-surface points; `-vulnerable` is also the breach |
+| `--am-branch-1` to `--am-branch-6` | The branches under the root, in turn |
+| `--am-lane-a` to `--am-lane-d` | Model lanes |
+| `--am-font-data`, `--am-font-ui` | Font families, from the fonts of the machine |
+| `--am-glow` | A `box-shadow` |
+| `--am-radius` | Corner of a panel, in `px` |
+| `--am-node-shape` | `circle`, `hex`, `square` (Graph) |
+| `--am-edge-style` | `curve`, `elbow`, `straight` (Graph) |
+| `--am-texture` | `dots`, `grid`, `scan`, `none`: the ground of the Graph and the Target view |
+
+Left out, with a note on the page: other selectors and properties, `@import`, `@media`, `url()`, `image()`, `var()`, `env()`, `attr()`,
+words like `inherit`, a value that does not fit its token.
 
 ## 6. view.js: optional behaviour
-Registers with `AM.plugin("<name>", {...})`. Every hook is optional and must be pure: data in,
-DOM node or plain data out, no fetches of its own, no storage.
-| Hook | Purpose |
-|---|---|
-| `nodeChips(agent, figures)` | The small chips under a node name |
-| `nodeLine(agent, figures)` | The one-line status under a node |
-| `panels()` | Extra panels: `[{id, title, render(data)}]` |
-| `sequence` | Step order and labels when `sequence` is declared |
-| `agentOrder(a, b)` | Sibling order in Graph and Orbit |
-| `surfaceLabel(point)` | Short label for an attack-surface point |
+A module that calls `AM.plugin("<name>", {...})` once, while it loads. Every hook is optional and must be pure: data in, plain
+data or a DOM node out, no fetches of its own, no storage, no timers. A hook gets a copy of the data.
+
+| Hook | Purpose | Gives |
+|---|---|---|
+| `nodeChips(agent, figures)` | The small chips of a Graph node, in place of the base's | At most 6 of `{label?, value, tone?}` or text; `null` for none |
+| `nodeLine(agent, figures)` | The status line of a Graph node | `{lead?, text, tone?}` or text; `null` for the base's line |
+| `agentOrder(a, b)` | Order of siblings, everywhere | A number, as for `sort` |
+| `surfaceLabel(point)` | Short label of an attack-surface point | Text; `null` for the point's own label |
+| `panels()` | Extra panels in the Panels view; asked once | At most 6 of `{id, title, render(data)}`; `id` is lower-case letters, digits and `-` |
+| `sequence` | The steps of the phase rail, in order, with the `sequence` capability | A list (not a function) of at most 24 `{id, label}`; their states come from the adapter. A step only the adapter knows goes last |
+| `emblem` | A mark for the plugin button and the root node | `{stroke: [path], fill: [path]}`: SVG path data on a 24 by 24 grid, at most 8 each. Colour and line width are the page's |
+
+`tone` is `accent`, `warn`, `error` or `muted`. `render(data)` gets `{run, agents, figures, plan, notes, findings, surface, usage,
+sequence}` (shapes: agent-monitor-frontend.md, section 3) and gives `{rows: [{label, value, tone?}]}` (at most 200), text, or an
+HTML or SVG element of its own (at most 5,000 elements, none taken from the page) without scripts, styles, frames, forms, images, links or `on...` attributes. The page's policy also blocks
+inline styles, so an element is styled with the page's classes. `render` runs again only when that data changed.
+
+**A hook that throws or gives something else is dropped** until the plugin is loaded again. The page goes on with the base's
+own behaviour and shows one note in the header (hover for the full list); a plugin whose files do not load, or do not finish
+loading in 4 seconds (asked for twice), gets the same. Nothing can stop a hook or a file that never returns (`while (true)`): it freezes the page.
+
+The phase rail appears under the header totals when the plugin declares `sequence` and there is at least one step.
 
 ## 7. Rules for every plugin
 - Read-only on its framework's files; no network calls; no writes anywhere.
@@ -196,7 +222,30 @@ DOM node or plain data out, no fetches of its own, no storage.
 - A plugin that needs something this contract lacks proposes a contract change (a new
   capability, field or hook); it does not reach into the base.
 
-## 8. Plugins planned
+## 8. Connect a new framework
+Say the framework is `breakwater`. The full example is `agent_monitor/tests/breakwater/`: a made-up framework that uses every
+part of this contract, served by the browser test. Copy from it.
+
+1. **See it at all.** Send its model calls through the gateway with their own `lab.caller` (`breakwater`). With no plugin the page
+   shows them under `stream`, one node per conversation.
+2. **Manifest.** Make `agent_monitor/plugins/breakwater/plugin.json` with `"callers": ["breakwater"]`, `"capabilities": []`,
+   `"views": ["graph", "panels", "feed"]`. Restart the monitor: the plugin is in the plugin menu. A mistake is named in
+   `/api/plugins`, `error`.
+3. **Runs and tree.** Find where the framework keeps its run state. Add `"runs_setting": "breakwater_runs_dir"`, put that key in
+   `settings.json`, and write `adapter.py` with `runs`, `match` and `tree`; declare `tree`. The Graph now shows its agents.
+   Start with a `match` that places only what is certain and gives `None` for the rest.
+4. **The rest, one capability at a time:** `findings`, `surface` (add `target` to `views`), `notes`, `plan`, `usage`, and `sequence`
+   if it works in phases. Give `depth` only if the framework records how far a breach went. What an adapter raises is in
+   `/api/plugins`, `errors`, as type and line, without run text.
+5. **Fixtures and self-test.** Made-up run folders in the framework's real file shapes, built by the test in a temp folder:
+   `agent_monitor/tests/selftest_<name>.py`. Include a missing file and a half-written one.
+6. **Look.** `theme.css` with an accent, a ground and a radius is enough; keep errors and breaches the loudest colour. Look at all
+   four views, with a running, a finished and an empty run.
+7. **Behaviour.** Add `view.js` only for what the base cannot say in the framework's words: often `nodeLine` and
+   `surfaceLabel`. Reload the page after a change; a note in the header names a hook that was dropped.
+8. Add a row to section 9.
+
+## 9. Plugins
 | Plugin | Callers | Capabilities | State |
 |---|---|---|---|
 | `stream` | any unclaimed | none | built with the base |
@@ -207,4 +256,6 @@ DOM node or plain data out, no fetches of its own, no storage.
 ## Changes
 - 2026-12-29: draft 1.
 - 2026-12-29: `point` gains optional `depth` and `evidence`; breach depth is two steps (touched, breached) unless a plugin supplies `depth`.
+- 2026-12-29: `theme.css`, `view.js`, `views` and `default_view` take effect. View `orbit` is now `target`. New tokens (points, branches,
+  lanes, `--am-font-ui`, `--am-radius`, `--am-texture`), hook `emblem`, what each hook may give, dropping, section 8.
 - 2026-12-29: touches: `point.inferred`, `link.count` and `link.tool`, `touches_dropped`, and the optional `addresses` and `touch_args`. No plugin has to change.
