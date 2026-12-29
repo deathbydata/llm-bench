@@ -1,6 +1,6 @@
 // The Panels view: lanes and Grafana on top, then tree, feed, wiki, findings and plan.
 import { h, add, kf, clock, GLYPH } from "../model.js";
-import { paint, khead, treePanel, feedPanel, feedState } from "./feed.js";
+import { paint, khead, treePanel, feedPanel, feedState, reaching, mark, reveal } from "./feed.js";
 
 export const id = "panels";
 export const title = "Panels";
@@ -64,7 +64,8 @@ function wiki(box, m) {
 
 function plan(box, m, api) {
   const has = c => m.plugin.capabilities.includes(c);
-  paint(box, [m.findings, m.plan, m.agents.map(a => [a.id, a.name]), m.plugin.capabilities], () => {
+  const hit = new Set(reaching(m).map(x => x.finding?.id));
+  paint(box, [m.findings, m.plan, m.agents.map(a => [a.id, a.name]), m.plugin.capabilities, [...hit]], () => {
     const out = [khead("findings and plan", has("findings") ? `${m.findings.length} results` : "")];
     const sec = (label, note) => add(h("div", "sec"), h("span", "lab", label), h("span", "note", note));
     if (has("findings")) {
@@ -75,6 +76,7 @@ function plan(box, m, api) {
           h("span", "sub mono", f.location), h("span", "content", f.title));
         b.dataset.finding = b.dataset.key = f.id;
         b.onclick = () => api.select({ kind: "finding", id: f.id });
+        if (hit.has(f.id)) mark(b);
         out.push(b);
       }
     }
@@ -94,6 +96,7 @@ function plan(box, m, api) {
     }
     return out;
   });
+  reveal(box, m);
 }
 
 export function mount(root, api) {
