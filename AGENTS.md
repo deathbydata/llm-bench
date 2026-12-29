@@ -132,7 +132,7 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 11. Every user-visible change has a changelog line in its PR description.
 12. Untracked on purpose: `results/`, `models.json`, `models.opt.json`, `.dashboard-auth.json`, `tools/`, `*.bak`.
 13. **Hotfix** (skill tier 1): broken now (rule 10.16) or a one- or two-line fix; one or two files; nothing fingerprinted or scored; hard-core code only to unbreak a live run, with a Claude post-check. Labels `hotfix`, `post-check`; the builder may merge at once. If the user asked for the hotfix, the agent may `git pull --ff-only` the run folder, never while a queue imports files. Procedure: `docs/developing.md`, "Hotfix procedure".
-14. **PR status is reported as bullets.** Any report on a PR's status, to the owner or to whoever started you (opened, checked, CI, merged, blocked), is a bullet list, one fact per bullet, no prose paragraphs: the PR number and title; its state; the check's verdict and who gave it; CI on the latest head; what is left before merge; what needs the owner. Leave out a bullet that has nothing to say.
+14. **PR status is reported as bullets.** Any report on a PR's status, to the owner or to whoever started you (opened, checked, CI, merged, blocked), is a bullet list, one fact per bullet, no prose paragraphs: the PR number and title; its state; the check's verdict and who gave it; CI on the latest head; what is left before merge; what needs the owner. Leave out a bullet that has nothing to say. Everywhere, briefs included, an issue or PR is cited at every mention as its number plus a short plain-English title; put this rule in every subagent brief.
 
 ## 9. Cursor agents
 
@@ -157,6 +157,6 @@ All tests are offline self-tests. `uv run --no-project python devtools/select_te
 15. **Run folder update:** the run owner pulls; rule 8.13 is the one exception.
 16. **"Broken now":** the run queue, the dashboard, a live run.
 17. **Gates:** merge 8.5, release 8.7, hotfix 8.13.
-18. **Playbook:** agentic-dev-playbook v1.0.0 (tag `v1.0.0`, 406ed5a); improvements to the skill, role agents or generic rules go back there as a PR.
+18. **Playbook:** agentic-dev-playbook v1.2.0 (tag `v1.2.0`, b02459d); improvements to the skill, role agents or generic rules go back there as a PR.
 19. **Fix in the check:** rule 8.5 (about 60 non-test lines, and its exclusions). Fix mode is the default for every check: a `diff-checker`, or a full check's general-purpose agent, which is told to follow the "Fix mode" section of `.claude/agents/diff-checker.md`. Every check brief names the worktree, the branch, the trailer and the test command the fixes need. A check is read-only only when its brief says "read-only" and why.
 20. **Tests per unit and checks:** rule 6.1 overrides the skill's "seen failing first" for every new check: locally only what CI cannot run, one run after the change, failing first only for a bug fix. Diff checks run no deliberate breaks (only a full hard-core check does) and run the local tests once, after their fixes. Shared files: one wrap-up PR per build (rule 8.6). Rules 6.1 and 8.5 also override the skill's check-sizing table (a page or helper unit gets the integrator's diff read, not a `diff-checker`) and the role agents' selector `--run` (run the command the brief names).
