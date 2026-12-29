@@ -186,9 +186,10 @@ def _trim(word):
 
 
 def _split(text):
-    """The words of run text: HTML tags are blanks and a comma before a path or URL separates."""
+    """The words of run text: HTML tags are blanks; a comma before a path or URL and the "](" of a markdown
+    link separate."""
     text = TAG.sub(" ", str(text or "")[:MAX_TEXT])
-    return re.sub(r",(?=/|https?://)", " ", text).split()
+    return re.sub(r",(?=/|https?://)|\]\(", " ", text).split()
 
 
 def _paths(text):

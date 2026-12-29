@@ -214,6 +214,7 @@ def fixes(chk, maps):
         if e["path"].startswith("/#/"):
             for label in (e["path"], e["path"][1:], "http://h:3000" + e["path"] + "?a=b"):
                 at(label, e["id"], "juice-shop")
+    at("[the login](http://h/DVWA/login.php)", "login")
     at("/api/rest/user/login", "login", "juice-shop")                                                   # 8
     chk("fix: comma separates paths", [p[0] for p in targets._paths("/login.php,/setup.php")[0]]
         == [("login.php",), ("setup.php",)])

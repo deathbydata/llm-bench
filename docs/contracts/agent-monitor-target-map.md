@@ -80,7 +80,7 @@ folder, the second (by file name) is a load error.
 - Paths are taken out of the first 4,000 characters of free text. Scheme, host, port, query and method are dropped; a
   `#/route` is kept, also after a query. Punctuation, unpaired brackets and simple HTML tags around a path are dropped,
   as are a `;` or `(` suffix on a segment and a `:line` or `:line:col` suffix on the path. A comma before a path or URL
-  separates two. Percent escapes are decoded once (`%2F` then separates segments).
+  separates two, as does the `](` of a markdown link. Percent escapes are decoded once (`%2F` then separates segments).
 - The app may be mounted under one or two base segments (`/DVWA/login.php`); a base segment that also begins a map path
   is tried as a base when the next segment begins one too. The longest endpoint path wins. `{id}` stands for a number,
   an id with a digit, a hex id of six or more or an e-mail-like segment.
