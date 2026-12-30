@@ -61,6 +61,8 @@ def test_bad(ok, tmp):
     append(file, b"\n")
     log.poll()
     ok(got.take(log) and got.totals.total() == 3, "and counts once it is whole")
+    ok(requests.parse(json.dumps({**good, "time": "9999-12-31T23:59:59-23:00"})) is None, "a time past the last year cannot be sent, so it is a bad line")
+    ok(requests.parse(json.dumps({**good, "more": "x" * 20000})) is None, "a line far longer than the contract's is not parsed")
     logs = requests.Logs(os.path.join(tmp, "bad"))
     ok(logs.of("none") is None and logs.of("..") is None and logs.of("../bad/shop") is None, "no such target, and a name that is no folder name")
 

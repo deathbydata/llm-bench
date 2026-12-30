@@ -23,6 +23,7 @@ MAX_PATHS = 5000            # paths counted in one run
 MAX_SHOWN = 400             # paths sent
 MAX_LINE_REQUESTS = 8       # requests sent with one tool line
 MAX_PATH = 400
+MAX_LINE = 16 * 1024        # bytes; a longer log line is a bad one
 SLACK_S = 2                 # a request may be logged this long after the tool call's end
 OVER = {"done", "failed", "stopped"}    # agent states in which no tool call runs
 METHOD = re.compile(r"[A-Za-z]{1,20}")
@@ -33,7 +34,7 @@ def epoch(text):
     """Seconds of an ISO time, or None; one without an offset is UTC."""
     try:
         t = datetime.datetime.fromisoformat(text)
-        return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+        return (t.astimezone(datetime.timezone.utc) if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()    # astimezone: no year 10000
     except (TypeError, ValueError, OverflowError, OSError):
         return None
 
@@ -54,6 +55,8 @@ def path_of(path):
 
 def parse(line):
     """(second, method, path, status, the path of a redirect or None) of one log line, None for a bad one."""
+    if len(line) > MAX_LINE:
+        return None
     try:
         e = json.loads(line)
         if not isinstance(e, dict) or e.get("v") != 1:
