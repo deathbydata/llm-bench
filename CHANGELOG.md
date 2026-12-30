@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: with an access log the Target view shows what the target answered: sparks for misses, marks for discovered and blocked-by-login paths, a flash on errors, each call's requests in the CALL card, and miss rates.
 - Agent monitor: with `access_log_dir` the server reads the target's access log, joins its requests to runs and tool calls, and no longer counts a path that only gave 404 as touched (data for the views).
 - Rules: wave build as a fourth build tier; in a wave build CI runs once per wave on a combined branch.
 - Agent monitor: the Target view shows each tool call's path from its agent to the endpoint and the asset it reached, with a strip of recent calls, a card for a pinned call, detail levels, finding filters, and expand and full screen. (PR #330)

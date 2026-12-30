@@ -40,6 +40,7 @@ any free one, and a data folder that is not there stops the start. The monitor s
 | `strix_runs_dir` | none | Absolute path of the folder with the Strix run folders (the key a plugin names in `runs_setting`) |
 | `artex_runs_dir` | none | Absolute path of the folder with the ARTEX task export folders ([ARTEX](#artex)) |
 | `target_maps_dir` | none | Absolute path of a folder with your own target maps |
+| `access_log_dir` | none | Absolute path of the folder with the targets' access logs, `<dir>/<target>/<UTC day>.jsonl`; `--access-log-dir` overrides it ([Real answers from the target](#real-answers-from-the-target)) |
 | `grafana_panel_urls` | none | List of `http` or `https` panel addresses with a plain host name or IPv4 address and no user name. Any other entry is dropped and reported in `/api/info` |
 
 Other keys are kept and ignored.
@@ -225,6 +226,15 @@ the agent, its calls. Layers and assets of the target map have cards of their ow
   line that pales with time. It means touched, not judged. What the framework recorded on the same endpoint replaces it.
 - **Off the map.** Such paths, and recorded ones without a breach, are on a band beside the shell, with names when zoomed in. A breach there is on the
   shell. The LIVE line counts the endpoints probed as "N on map, M off map".
+
+## Real answers from the target
+With `access_log_dir` the monitor reads what the target answered to each request, joined to the run and the tool call
+([contracts/agent-monitor-access-log.md](contracts/agent-monitor-access-log.md)). The exporter that writes the log is not part of this repo.
+Without a log the Target view is as described above. With one:
+- **Misses.** A 404 or 410 sparks off the shell with its status and path. A path that was only ever missed has no point and is not counted as touched.
+- **Marks.** A path that answers and is not on the map is "discovered"; one that only led to the login page is "blocked by login".
+- **Errors.** A new server error flashes on its endpoint.
+- **Counts.** REQUESTS and DISCOVERED are with the figures, each agent's name carries its miss rate, and the CALL card lists the call's requests.
 
 ## The live Graph
 - **Paths touched.** Under the target are the paths that the agents touched, in two groups: on the target map and off it, with the counts also in the
