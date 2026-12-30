@@ -1,0 +1,11 @@
+/* The findings filter row of the call paths. Plugins colour it through the --am-* tokens. */
+.cp-find { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.cp-find[hidden] { display: none; }
+.cp-find .cp-lab { color: var(--am-muted); font-size: 11px; letter-spacing: .08em; margin-right: 4px; }
+.cp-find button { font: inherit; font-size: 12px; line-height: 1.4; color: var(--am-muted); background: transparent;
+  border: 1px solid var(--am-line); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+.cp-find button:hover { border-color: var(--am-muted); }
+.cp-find button:focus-visible { outline: 2px solid var(--am-accent); outline-offset: 2px; }
+.cp-find button[aria-pressed="true"], .cp-find .cp-switch[aria-checked="true"] { color: var(--am-text); border-color: var(--am-accent); }
+.cp-find .cp-more-list { display: inline-flex; gap: 6px; }
+.cp-find .cp-more-list[hidden] { display: none; }

@@ -162,7 +162,15 @@ path, the time of the call and the tool's name.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their
-  states, links and findings are never changed.
+  states, links and findings are never changed. `path_points` beside `points` and `links` is `{path: point id}`: the point each touched
+  path is on, the same one its link names. Like `touches_dropped` it is there only once there is a touch.
+- **On the tool lines.** Each line of `tool_lines` (`/api/state`, `/api/events`) also says what its own call did. `paths`: the target
+  paths that tool call named, by the same rules and the same `touch_args` gate, in alphabetical order, at most 8; one over 200 characters is
+  left out, not cut. Absent for none, so also before the call is read, without the `surface` capability and for a conversation with no
+  agent. The totals in `links` count every path, also those a line leaves out. `started`: when the reply that made the tool call ended (the line's
+  `time`), absent when that is not known. `ended`: when the call that brought the tool's result began, absent until that call's
+  messages are read; a call whose result is never seen has none. A line that gains paths is sent again with a `conversation` event, right after the
+  `run` event for `surface`. A path dropped over the 2,000 is no longer in `path_points`, though an old line may still name it.
 - **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
   them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536
   characters of a tool call's arguments are read, at most 2,000 paths of a text.
@@ -269,3 +277,4 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-29: touches: `point.inferred`, `link.count` and `link.tool`, `touches_dropped`, and the optional `addresses` and `touch_args`. No plugin has to change.
 - 2026-12-30: finding level `critical` above `error`, `finding.raw`, the token `--am-lv-critical`, findings listed worst first. No plugin has to change.
 - 2026-12-30: `match` gets optional `first_usage`, the first call's token counts. No plugin has to change.
+- 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface. No plugin has to change.

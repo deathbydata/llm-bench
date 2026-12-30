@@ -173,6 +173,7 @@ def looks(ok):
     ok(mine["--am-lv-error"] == mine["--am-pt-vulnerable"] == mine["--am-st-failed"] != mine["--am-accent"], "theme: errors and breaches in one loud colour")
     view = read("artex", "view.js")
     ok('AM.plugin("artex"' in view and "nodeLine(agent, figures)" in view and "surfaceLabel(point)" in view, "view.js: the node line and the surface label")
+    ok("emblem" in view and "M12 2L20.7 7V17L12 22L3.3 17V7Z" in view, "view.js: the emblem, a hexagon")
 
 
 def run():
