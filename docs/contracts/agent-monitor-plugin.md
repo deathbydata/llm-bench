@@ -253,6 +253,7 @@ part of this contract, served by the browser test. Copy from it.
 |---|---|---|---|
 | `stream` | any unclaimed | none | built with the base |
 | `strix` | `strix` | tree, notes, plan, findings, surface, usage | first plugin |
+| `artex` | `artex` | tree, findings, surface, usage, plan | manifest and adapter; reads export files ([agent-monitor-artex-export.md](agent-monitor-artex-export.md)) |
 | `bugtrace` | `bugtrace` | to be read from its run state; has phases, so likely `sequence` | later |
 | `cai` | to be confirmed | to be read | later |
 
