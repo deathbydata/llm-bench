@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: with `access_log_dir` the server reads the target's access log, joins its requests to runs and tool calls, and no longer counts a path that only gave 404 as touched (data for the views).
 - Rules: wave build as a fourth build tier; in a wave build CI runs once per wave on a combined branch.
 - Agent monitor: the Target view shows each tool call's path from its agent to the endpoint and the asset it reached, with a strip of recent calls, a card for a pinned call, detail levels, finding filters, and expand and full screen. (PR #330)
 - Agent monitor: the Target view's sphere draws each tool call's path from its agent to the endpoint and the asset. (PR #329)

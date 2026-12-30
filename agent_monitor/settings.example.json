@@ -7,5 +7,6 @@
   "max_mb": 256,
   "strix_runs_dir": "/path/to/strix_runs",
   "target_maps_dir": "/path/to/target-maps",
+  "access_log_dir": "/path/to/access-logs",
   "grafana_panel_urls": ["http://grafana.example:3000/d-solo/abc/panel?panelId=1"]
 }

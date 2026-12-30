@@ -171,6 +171,9 @@ path, the time of the call and the tool's name.
   `time`), absent when that is not known. `ended`: when the call that brought the tool's result began, absent until that call's
   messages are read; a call whose result is never seen has none. A line that gains paths is sent again with a `conversation` event, right after the
   `run` event for `surface`. A path dropped over the 2,000 is no longer in `path_points`, though an old line may still name it.
+- **With the target's access log** ([agent-monitor-access-log.md](agent-monitor-access-log.md)) a line can also have `requests` and `requests_more`, the
+  surface `path_status` and `run_requests`, and each agent of the tree `requests` and `misses`. A touched path the target only ever answered with
+  404 or 410 then has no point, no link and no `path_points` entry. An adapter gives none of these.
 - **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
   them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536
   characters of a tool call's arguments are read, at most 2,000 paths of a text.
@@ -278,3 +281,4 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-30: finding level `critical` above `error`, `finding.raw`, the token `--am-lv-critical`, findings listed worst first. No plugin has to change.
 - 2026-12-30: `match` gets optional `first_usage`, the first call's token counts. No plugin has to change.
 - 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface. No plugin has to change.
+- 2026-12-30: the target's access log: `requests`, `requests_more`, `misses`, `path_status`, `run_requests`, set by the base. No plugin has to change.
