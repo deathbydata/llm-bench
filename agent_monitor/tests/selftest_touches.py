@@ -8,7 +8,7 @@ import traceback
 from unittest import mock
 
 from .. import plugins
-from ..core import touches
+from ..core import stream, touches
 from ..server import app as server
 from .selftest_base import append, line, rec, until
 from .selftest_wireup import A, B, Site, make_run, write
@@ -29,7 +29,7 @@ def reply(*calls):
 
 
 def named(args, where=WHERE, tool="t", reshape=None):
-    return sorted(set().union(*(hit for _, hit in touches.of_call(reply((tool, args)), where, reshape))))
+    return sorted(set().union(*(hit for _, hit, _ in touches.of_call(reply((tool, args)), where, reshape))))
 
 
 def test_extract(ok, tmp):
@@ -150,13 +150,13 @@ def test_hook(ok, tmp):
 
 def test_touched(ok, tmp):
     t = touches.Touched()
-    t.add("a", "2026-01-02T00:00:09Z", [("curl", {"/old", "/x"})])
-    t.add("a", "2026-01-02T00:00:05Z", [("wget", {"/x"})])
+    t.add("a", "2026-01-02T00:00:09Z", [("curl", {"/old", "/x"}, (0, 0))])
+    t.add("a", "2026-01-02T00:00:05Z", [("wget", {"/x"}, (0, 0))])
     ok(t.paths["/x"] == {"a": ["2026-01-02T00:00:09Z", 2, "curl"]}, "the latest time and the number of calls, in any order")
     for n in range(5000):
-        t.add("b", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {f"/p{n}"})])
+        t.add("b", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {f"/p{n}"}, (0, 0))])
         if n % 100 == 0:
-            t.add("a", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {"/x"})])
+            t.add("a", f"2026-01-03T00:00:00.{n:04}Z", [("curl", {"/x"}, (0, 0))])
             t.trim()
     t.trim()
     ok(len(t.paths) == touches.MAX_PATHS and t.dropped == 5002 - touches.MAX_PATHS, f"5,000 paths: the bound holds, the dropped are counted ({len(t.paths)}, {t.dropped})")
@@ -169,11 +169,73 @@ def test_merge(ok, tmp):
                 "links": [{"agent": "a", "point": "GET /a?x=1", "recorded": True}]}
     before = json.dumps(recorded)
     t = touches.Touched()
-    t.add("a", "2", [("curl", {"/a", "/b/{id}", "/new"})])
+    t.add("a", "2", [("curl", {"/a", "/b/{id}", "/new"}, (0, 0))])
     got = server.with_touches(recorded, t)
     ok(json.dumps(recorded) == before and got["points"][:4] == recorded["points"] and got["links"][:1] == recorded["links"], "nothing recorded is changed")
     ok(got["points"][4:] == [{"id": "/new", "label": "/new", "state": "untested", "inferred": True}], f"a new point only for what is not recorded {got['points'][4:]}")
     ok({x["point"] for x in got["links"][1:]} == {"/A/ again", "/b/{user}", "/new"} and all(x["recorded"] is False and x["count"] == 1 for x in got["links"][1:]), "links to the recorded points, the worst first")
+    ok(got["path_points"] == {"/a": "/A/ again", "/b/{id}": "/b/{user}", "/new": "/new"}, f"path_points: the point each path's link is on {got['path_points']}")
+
+
+def test_lines(ok, tmp):
+    """Each tool line carries what its own call named, and the times between which it ran."""
+    root, T = os.path.join(tmp, "paths", "runs"), "http://target.example"
+    write(os.path.join(make_run(root, "r1"), ".state", "coverage.json"), {"1": {"surface": "GET /known?x=1", "outcome": "ruled_out", "agent_id": B}})
+    first = [f"You are {B}, above you {A}. Your task: look"]
+    with Site(tmp, settings={"strix_runs_dir": root}, watch=False) as site:
+        runs, store = site.app.runs["strix"], site.app.store
+
+        def feed(span, output=None, **kw):
+            store.feed(line(rec(span, "c1", new=kw.pop("new", first), lab__caller="strix", **({"gen_ai__output__messages": output} if output else {}), **kw)))
+
+        def lines():
+            return {x["id"]: x for x in site.get("/api/state")["tool_lines"]}
+
+        sh = lambda cmd: ("exec_command", {"cmd": cmd})
+        long = "/" + "/".join(["some-long-name"] * 15)
+        many = " ".join(f"{T}/m{n}" for n in range(12))
+        said = reply(sh(f"curl {T}/known {T}/off"), ("create_note", {"content": f"{T}/noted"}), sh("ls"), sh(f"curl {many}"), sh(f"curl {T}{long} {T}/short"))
+        feed("s1", said)
+        runs.poll()
+        runs.match()
+        before = lines()
+        ok(all("paths" not in x and x["started"] == x["time"] and "ended" not in x for x in before.values()), "in flight: started, not ended; no paths before they are read")
+        seq, conv = store.seq, store.conversations["c1"].seq
+        runs.touch()
+        got = lines()
+        ok([got[f"s1/{n}"].get("paths") for n in (0, 1, 2)] == [["/known", "/off"], None, None], "a line's paths; none for a gated tool or without the target")
+        ok(got["s1/3"]["paths"] == sorted(f"/m{n}" for n in range(12))[:8], "at most 8")
+        ok(got["s1/4"]["paths"] == ["/short"], "a path over 200 characters is left out, not cut")
+        sent = [e for e in store.wait(seq, 0)[0] if "tool_lines" in e]
+        ok([e["type"] for e in sent] == ["conversation"] and sent[0]["tool_lines"] == [got[f"s1/{n}"] for n in (0, 3, 4)] == store.state(seq)["tool_lines"]
+           and store.conversations["c1"].seq == conv, "the lines that gained paths are sent again, and only those")
+        s = site.get("/api/run/strix/r1/surface")
+        inferred = [x for x in s["links"] if x["recorded"] is False]
+        ok(s["path_points"]["/known"] == "GET /known?x=1" and s["path_points"]["/off"] == "/off" and set(s["path_points"].values()) == {x["point"] for x in inferred}
+           and all(p in s["path_points"] for x in got.values() for p in x.get("paths", ())), "path_points agrees with the links, and has every line's paths")
+        ok(sum(x["count"] for x in inferred) == 2 + 12 + 2, "the totals count what the lines leave out")
+
+        seq = store.seq
+        feed("s1", said)
+        runs.touch()
+        ok(lines() == got and not [e for e in store.wait(seq, 0)[0] if e["type"] == "run"], "an end line read again keeps them and counts nothing")
+        store.feed(line(rec("s2", "c1", lab__caller="strix", gen_ai__input__messages=[{"role": "tool", "parts": [{"type": "tool_call_response", "id": "0", "response": "r"}]}])))
+        x = lines()["s1/0"]
+        ok(x["status"] == "ok" and x["ended"] == store.calls["s2"].info["start_time"] and x["paths"] == ["/known", "/off"] and "ended" not in lines()["s1/3"],
+           "ended: when the call that brought the result began")
+        store.add_paths({("s1", (0, 0)): {"/a", "/off"}})
+        ok(lines()["s1/0"]["paths"] == ["/a", "/known", "/off"], "more addresses of the target add to a line's paths")
+
+        big = reply(sh(f"curl {T}/one"), sh("x" * 200000), sh(f"curl {T}/lost")) + reply(sh(f"curl {T}/two"))
+        feed("s3", big)
+        runs.touch()
+        ok([lines()[f"s3/{n}"].get("paths") for n in range(4)] == [["/one"], None, None, ["/two"]], "a reply that was cut: the paths stay on their own lines")
+        for n in range(30):
+            feed(f"t{n}", reply(*[sh(f"curl {many}")] * 20))
+        runs.touch()
+        ok(len(store.lines) == 400 and store.state()["tool_lines"][-1]["paths"] == got["s1/3"]["paths"] and all(len(x.get("paths", ())) <= 8 for x in lines().values()),
+           "the bound on the lines holds")
+        ok(sum(x.size for x in store.lines.values()) == sum(stream._line_size(x) for x in store.lines.values()), "the paths count in the bytes held")
 
 
 def test_live(ok, tmp):
@@ -266,7 +328,7 @@ def test_live(ok, tmp):
             ok(not again.called, "a poll without a finished call reads nothing")
         run = site.app.runs["strix"]
         run.store.finished["strix"] = [("a5", None), ("b1", None)]
-        with mock.patch.object(touches, "of_call", side_effect=[ValueError, [("t", {"/survivor"})]]):
+        with mock.patch.object(touches, "of_call", side_effect=[ValueError, [("t", {"/survivor"}, (0, 0))]]):
             ok(until(lambda: "/survivor" in str(site.get("/api/run/strix/r1/surface"))), "a call that cannot be read does not cost the next one")
 
 
@@ -328,7 +390,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_extract, test_site, test_strix, test_hook, test_touched, test_merge, test_live, test_params):
+        for test in (test_extract, test_site, test_strix, test_hook, test_touched, test_merge, test_lines, test_live, test_params):
             try:
                 test(ok, tmp)
             except Exception as e:
