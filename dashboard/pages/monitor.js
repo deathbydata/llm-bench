@@ -19,7 +19,7 @@
       const src = info.url + (S.mon ? '#' + S.mon : '');
       // h() refuses href and src to other origins; this address passed LOCAL above
       head.appendChild(Object.assign(h('a', {}, 'Open in its own tab'), { href: src, target: '_blank', rel: 'noopener' }));
-      show(Object.assign(h('iframe', { class: 'mon-frame' }), { src, title: 'Agent monitor' }));
+      show(Object.assign(h('iframe', { class: 'mon-frame' }), { src, title: 'Agent monitor', allowFullscreen: true }));
     }
     fetch('/api/monitor/info', { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(draw, notRunning);
     return h('div', { class: 'mon' }, head, body);

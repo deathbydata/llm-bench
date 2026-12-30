@@ -115,6 +115,7 @@ def main():
         fill = ev("(() => { const f = document.querySelector('iframe.mon-frame'), r = f.getBoundingClientRect(), m = document.querySelector('main').getBoundingClientRect();"
                   " return [r.width === m.width, Math.abs(r.bottom - innerHeight) < 2, getComputedStyle(f).borderTopWidth, document.documentElement.scrollHeight <= innerHeight]; })()")
         ok(fill == [True, True, "0px", True], f"the frame fills the content area, no border, no page scroll: {fill}")
+        ok(ev("document.querySelector('iframe.mon-frame').allowFullscreen === true"), "the frame may go full screen (call paths: full screen)")
         ok(ev("!document.querySelector('.mon [style]')"), "no inline styles")
         shot("running")
         ev("location.hash = '#tab=queue'")
