@@ -1,18 +1,19 @@
 ---
 name: lean-build
-description: A lean build loop for any project that uses subagents - three tiers (hotfix, lean build, full build with a feature lead), thin six-part briefs, checks sized to risk, once-per-build work at the end, and a cost record for every unit. Reads the project's names and commands from the "Lean-build settings" section of AGENTS.md.
+description: A lean build loop for any project that uses subagents - four tiers (hotfix, lean build, full build with a feature lead, wave build), thin six-part briefs, checks sized to risk, once-per-build work at the end, and a cost record for every unit. Reads the project's names and commands from the "Lean-build settings" section of AGENTS.md.
 ---
 # Lean build
 
 The integrator writes briefs, not code, and reads only reports. **First read the project's Lean-build settings in AGENTS.md** and use the names, paths, commands and labels it gives: the worktree root, the test selector, the hard-core list, the run folder and run owner, the ledger command, the labels, the once-per-build checks, the shared files only the merger edits, and the trailers. AGENTS.md also holds the standing rules, the large-file list, the hard core and the machine rules. Below, "settings" means that section.
 
-## Three tiers, in order of cost
+## Four tiers
 
 | Tier | Use when | Who |
 |---|---|---|
 | 1. Hotfix | Something is broken now (the project's "broken now" examples, in the settings), or the fix is a line or two. | One builder; merges first, checked after. |
 | 2. Lean build (the default) | Everything else that is one small unit or a few independent ones. | Flat: one thin builder per unit, briefed directly. |
 | 3. Full build | A feature with a hard core and more than one layer. | A feature lead, who builds the core and briefs thin builders for the rest. |
+| 4. Wave build | One feature whose parts can own separate files (four or more parts). No hard core. | The integrator writes the interface, then briefs builders wave by wave. |
 
 Take the cheapest tier that fits. A small mechanical change needs no agent at all.
 
@@ -35,6 +36,28 @@ The loop below, flat: one thin builder briefed directly per unit. Units that sha
 ### Tier 3: full build
 
 The loop below with a feature lead. Skip the lead when the feature is one small unit with no hard core, or when everything sits in one file.
+
+### Tier 4: wave build
+
+The loop below, run in waves, for one feature whose parts can own separate files.
+
+1. **Interface first.** Before any code, the integrator writes one short file of the names and shapes every part uses: data fields, exported functions, mount signatures, and who owns which existing file. Units build against the file, not against each other's code. Only the integrator changes it.
+2. **Wave 0: what everything shares.** The data and state units, usually two, side by side.
+3. **Wave 1: every part that owns its own files, all at once.** Model by difficulty: the larger model on the one difficult or shared file, the middle model on parts that edit existing code, the cheap fast model on new stand-alone parts.
+4. **Wave 2: one wire-up.** It mounts the parts, fixes the seams, adds CI lines and docs, and runs the one end-to-end test. Seams are limited to about 60 non-test lines; over that, it stops and the interface gets fixed.
+5. **One shared common brief** (setup, do-nots, test and report rules) plus a short brief per unit.
+
+**Use it** for a feature with four or more parts, most of them new files or files only one part touches, and a look or behaviour already agreed (a mock-up or a contract).
+
+**Do not use it** for hard-core work (the settings point to the list), a change mostly inside one file, or a design that is still open, because the interface file freezes it.
+
+**CI in a wave build.** CI is taken later and runs once per wave, not once per unit. The project's merge gate says exactly how.
+
+- A unit that only adds files nothing loads yet merges into the wave branch on its check alone.
+- The units of one wave, which share no files, are merged into one wave branch and CI runs once on the combined result; that PR goes into the base branch.
+- A red run is traced to its unit by the failing test's file and fixed there.
+- A re-run on the current base branch is needed only when files overlap with what merged in between.
+- Each unit still gets its check, sized to risk, before it joins the wave branch. The integrator merges the wave PR after green CI.
 
 ## The loop (tiers 2 and 3)
 
