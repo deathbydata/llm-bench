@@ -6,6 +6,19 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: the Target view shows each tool call's path from its agent to the endpoint and the asset it reached, with a strip of recent calls, a card for a pinned call, detail levels, finding filters, and expand and full screen. (PR #330)
+- Agent monitor: the Target view's sphere draws each tool call's path from its agent to the endpoint and the asset. (PR #329)
+- Agent monitor: expand, full screen, detail level and finding filter controls for the Target view, and an ARTEX mark. (PR #328)
+- Agent monitor: a PATHS strip and a CALL card (not yet on the page), path marks, pinning and minimising in the transcript, and ticker events that open the Feed on their call. (PR #327)
+- agent monitor: each tool call's line carries the target paths it named and when it started and ended (data for the call paths view). (PR #326)
+- Agent monitor: shared data and state for per-call paths in the Target view (not yet shown). (PR #325)
+- Agent monitor: ARTEX Bash calls now show as touches on the Target view (needs `addresses` in the export's task.json, or a target written with its port). (PR #324)
+- Agent monitor: findings can be `critical`, shown louder than `error` and listed first, and a framework's own word for the level is shown. (PR #323)
+- Agent monitor: ARTEX tasks have their own look and role wording. (PR #322)
+- Agent monitor: an ARTEX plugin reads ARTEX tasks (roles, findings, endpoints, token totals, plan) from export files, set with `artex_runs_dir`. (PR #321)
+- Agent monitor: a plugin's `match` can use the token counts of a conversation's first call (`first_usage`). (PR #320)
+- The dashboard has an Agent monitor page under Observe (#312, agent live monitor inside the dashboard). (PR #319)
+- The dashboard can start the agent live monitor beside itself on a loopback port (`agent_monitor` in `settings.json`, off by default); `GET /api/monitor/info` gives its state. (PR #318)
 - Agent monitor: the Target view is a live monitor, with a transcript of the agents' commands, effects as they act, a camera that follows the card, and a band for probes off the map. (PR #313)
 - The dashboard detects alerts (runaway generation, clients giving up, calls at the time limit, empty answers) and updates (new agents, benchmark queue items, lane model changes) for the header's bell. (PR #311)
 - The pages name a lane's run by the model the lane served, with the lane as a badge; the Launch page shows what each lane serves now; a run whose lane changed model is marked and left out of averages. (PR #309)
