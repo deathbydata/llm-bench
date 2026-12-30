@@ -30,3 +30,9 @@
 @container style(--am-texture: scan) { .am-ground { background-image: radial-gradient(ellipse at 50% 45%, transparent 35%, color-mix(in srgb, var(--am-bg) 78%, #000) 100%), repeating-linear-gradient(0deg, color-mix(in srgb, var(--am-line) 30%, transparent) 0 1px, transparent 1px 4px); background-size: auto; } }
 @container style(--am-texture: none) { .am-ground { background-image: none; } }
 @media (prefers-reduced-motion: reduce) { .al-dot, .al-cursor, .al-event.fresh { animation: none; } }
+/* an event of the ticker is a button that opens the Feed on its call */
+button.al-event { margin: 0; border-width: 0 0 0 1px; border-style: solid; border-color: var(--am-line); border-radius: 0; background: none; color: inherit; font: inherit; white-space: pre; align-self: stretch; cursor: pointer; }
+.al-ticker button.al-event:hover { background: var(--am-accent-dim); }
+.al-ticker button.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); }
+.al-ticker button.al-event.critical:hover { background: color-mix(in srgb, var(--am-lv-critical) 30%, transparent); }
+button.al-event:focus-visible { outline: 1px solid var(--am-accent); outline-offset: -1px; }

@@ -8,14 +8,6 @@ const SHOWN = 8;
 const make = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); parent?.append(e); return e; };
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
-// an event of the ticker is a button (the stylesheet of the views knows it as a line)
-const sheet = new CSSStyleSheet();
-sheet.replaceSync(`button.al-event { margin: 0; border-width: 0 0 0 1px; border-style: solid; border-color: var(--am-line); border-radius: 0; background: none; color: inherit; font: inherit; white-space: pre; align-self: stretch; cursor: pointer; }
-.al-ticker button.al-event:hover { background: var(--am-accent-dim); }
-.al-ticker button.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); }
-.al-ticker button.al-event.critical:hover { background: color-mix(in srgb, var(--am-lv-critical) 30%, transparent); }
-button.al-event:focus-visible { outline: 1px solid var(--am-accent); outline-offset: -1px; }`);
-
 // The call an event of the ticker is about.  A call's event has its time; a finding's is the agent's last call by then.
 function callOf(m, e) {
   const all = (m.conversations || []).filter((c) => !c.other_run).flatMap((c) => c.calls.map((k) => ({ conversation: c.id, span: k.span, agent: c.agent, start: k.start || "", at: k.end || k.start || "" })));
@@ -35,7 +27,6 @@ function openInFeed(m, e) {
 // `hidden`: an element that stays invisible until the stylesheet is there.  counts(model): what the view adds to the line.
 export function liveBar(parent, hidden, counts = () => []) {
   stylesheet(CSS, hidden);
-  if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   let model = null;
   const head = make("div", "al-head", parent), dot = make("span", "al-dot", head), word = make("span", "al-live", head);
   const events = make("span", "al-events", head), note = make("span", "al-counts", head), tools = make("span", "al-tools", head);
