@@ -384,7 +384,8 @@ export function createModel(onChange, dress = m => m) {
       branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, last_event: lastEvent || null, contacted: contact > 0, settled,
       agents, figures, flags: data.tree?.flags || [], conversations, tool_lines, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
-      surface: { points: data.surface?.points || [], links: data.surface?.links || [], touches_dropped: data.surface?.touches_dropped || 0, path_points: data.surface?.path_points || {} },
+      surface: { points: data.surface?.points || [], links: data.surface?.links || [], touches_dropped: data.surface?.touches_dropped || 0, path_points: data.surface?.path_points || {},
+        ...(data.surface?.path_status && { path_status: data.surface.path_status }), ...(data.surface?.run_requests && { run_requests: data.surface.run_requests }) },
       map: mapData, usage: Object.keys(data.usage || {}).length ? data.usage : summed, events: events.slice(0, 50), selection,
       live: Date.now() - contact < 10000, busy: pluginBusy, seq, info, details: Object.assign(Object.create(null), Object.fromEntries(Object.entries(details).filter(([, v]) => v.data).map(([k, v]) => [k, v.data]))),
       runs, plugins });
