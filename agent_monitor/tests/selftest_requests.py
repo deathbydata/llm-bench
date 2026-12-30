@@ -67,6 +67,20 @@ def test_bad(ok, tmp):
     ok(logs.of("none") is None and logs.of("..") is None and logs.of("../bad/shop") is None, "no such target, and a name that is no folder name")
 
 
+def test_replaced(ok, tmp):
+    _, _, file = answers(tmp, "replaced", entry("/a"), entry("/b/1"))
+    logs = requests.Logs(os.path.join(tmp, "replaced"))
+    log = logs.of("shop")
+    ok(logs.of("shop") is log and len(log.rows) == 2, "a log that did not change is the same one")
+    with open(file, "rb") as h:
+        text = h.read()
+    with open(file + ".new", "wb") as h:
+        h.write(text + json.dumps(entry("/a", 404)).encode() + b"\n")
+    os.replace(file + ".new", file)
+    new = logs.of("shop")
+    ok(new is not log and len(new.rows) == 3 and logs.of("shop") is new, f"a file written anew is not counted twice ({len(new.rows)})")
+
+
 def test_window(ok, tmp):
     run = {"started": f"{DAY}T03:00:00.5Z", "ended": f"{DAY}T03:10:00Z", "status": "ended"}
     got, log, _ = answers(tmp, "window", *(entry("/a", at=at) for at in ("02:59:59", "03:00:00", "03:10:00", "03:10:01")), window=requests.window(run))
@@ -193,7 +207,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_bad, test_window, test_join, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_bad, test_replaced, test_window, test_join, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:

@@ -27,7 +27,7 @@ may delete files older than 7 days.
 
 ## 2. What the monitor does with it
 - **Reading.** Set with `access_log_dir` in the settings or `--access-log-dir`. Files are followed like the prompt stream's, with the same
-  `tail_mb` for the first load. A bad line is skipped. With no setting, no map for the run, no readable folder for its target or no known
+  `tail_mb` for the first load. A file that was replaced or cut has the target's log read and counted anew. A bad line, or one over 16 KB, is skipped. With no setting, no map for the run, no readable folder for its target or no known
   time window, every field below is absent and touches are as without a log. A folder that is not there does not stop the start.
 - **Paths** are put in the form touches have ([agent-monitor-plugin.md](agent-monitor-plugin.md), "Touches"): no trailing `/`, and a value
   or what looks like a secret is `{id}`. Paths are compared whole in that form: a request for `/users/5` is not one for a touched `/users/{id}`.

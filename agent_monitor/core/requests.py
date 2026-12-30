@@ -118,12 +118,15 @@ class Logs:
         self.folder, self.tail_mb, self.logs = folder, tail_mb, {}
 
     def of(self, target):
-        """The target's log, read up to now, or None."""
+        """The target's log, read up to now, or None.  After a file was replaced or cut it is a new Log: its lines may be ones already read."""
         if not TARGET.fullmatch(target):
             return None
-        if target not in self.logs:
-            self.logs[target] = Log(os.path.join(self.folder, target), self.tail_mb)
-        return self.logs[target] if self.logs[target].poll() else None
+        log = self.logs.get(target)
+        ok = log is not None and log.poll()
+        if log is None or log.tail.restarts:
+            log = self.logs[target] = Log(os.path.join(self.folder, target), self.tail_mb)
+            ok = log.poll()
+        return log if ok else None
 
 
 # (id, agent, started, ended or None, paths) of a tool line, as the store gives it
@@ -136,7 +139,7 @@ class Answers:
     """What the target answered in one run."""
 
     def __init__(self, map, start, end):
-        self.map, self.start, self.end = map, start, end
+        self.map, self.start, self.end, self.log = map, start, end, None        # log: the one the rows are from
         self.ends = targets._Endpoints(map)
         self.next, self.latest = 0, start       # next: the number of the first row not looked at
         self.paths = {}                         # path -> [count per kind, last second, on the map]
@@ -159,7 +162,7 @@ class Answers:
 
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
-        any_new = False
+        any_new, self.log = False, log
         for sec, method, path, status, to in log.rows[max(0, self.next - log.first):]:
             if sec < self.start or (self.end is not None and sec > self.end):
                 continue

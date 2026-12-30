@@ -602,7 +602,7 @@ class Runs:
             self._show_answers(name, rid, None, {})
             return
         mine = self.answers.get(rid)
-        if mine is None or not mine.fits(found, *span):
+        if mine is None or mine.log is not log or not mine.fits(found, *span):
             mine = self.answers[rid] = requests.Answers(found, *span)
         fresh = mine.take(log)
         with self.lock:
