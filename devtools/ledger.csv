@@ -541,3 +541,25 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-29,am,T5b Target view live,build,opus,301000,102,ok,PR #313
 2026-12-29,am,T5b fix,fix,opus,131000,20,ok,PR #313
 2026-12-29,am,AU1 test audit,research,sonnet,265000,39,ok,no PR; read-only audit
+2026-12-29,am,fold target-map and path checks,thin,sonnet,108000,9,ok,PR #315; check was the integrator's diff read
+2026-12-29,am,fold shell and plugin checks,thin,sonnet,122000,15,ok,PR #316; check was the integrator's diff read
+2026-12-29,am,trim end-to-end browser test,thin,sonnet,137000,23,ok,PR #317; check was the integrator's diff read
+2026-12-29,am,WR1 wrap-up,thin,sonnet,91000,10,ok,PR #314; data only; CI is the check
+2026-12-29,am,dashboard starts the monitor,build,opus,125000,11,ok,PR #318
+2026-12-29,am,dashboard starts the monitor check,check,opus,85000,11,ok,PR #318; fixed 1 fault
+2026-12-29,am,Agent monitor page,page,sonnet,94000,17,ok,PR #319; check was the integrator's diff read
+2026-12-30,am,match first-call tokens,build,opus,94000,10,ok,PR #320
+2026-12-30,am,match first-call tokens check,check,opus,51000,6,ok,PR #320; no faults
+2026-12-30,am,ARTEX plugin manifest and adapter,build,opus,120000,11,ok,PR #321
+2026-12-30,am,ARTEX plugin check,check,opus,95000,17,ok,PR #321; fixed 3 faults and a test pin
+2026-12-30,am,"ARTEX look, wording and docs",page,sonnet,106000,13,ok,PR #322; check was the integrator's diff read
+2026-12-30,am,finding level critical,build,opus,208000,36,ok,PR #323; check was the integrator's diff read
+2026-12-30,am,ARTEX tool calls as touches,build,sonnet,89000,13,ok,PR #324; check was the integrator's diff read
+2026-12-30,am,call paths data and state,build,sonnet,92000,9,ok,PR #325; check was the integrator's diff read
+2026-12-30,am,tool line paths CP-S1,build,opus,126000,18,ok,PR #326
+2026-12-30,am,tool line paths check,check,opus,69000,9,ok,PR #326; no faults
+2026-12-30,am,call paths panels,page,sonnet,151000,21,ok,PR #327; check was the integrator's diff read; one CI failure fixed by the integrator (5 CSS lines moved)
+2026-12-30,am,call paths controls CP-D1,page,haiku,125000,40,ok,PR #328; check was the integrator's diff read; 2 faults fixed later in PR #330
+2026-12-30,am,call paths sphere CP-V1,build,opus,225000,27,ok,PR #329; check was the integrator's diff read
+2026-12-30,am,call paths wire-up CP-W1,build,opus,285000,51,ok,PR #330; check was the integrator's diff read
+2026-12-30,am,call paths wire-up fix,fix,sonnet,62000,9,ok,PR #330; CI test fixes
