@@ -71,7 +71,7 @@ time, task, role and token counts. The plugin's `match` places a conversation on
 - no other task could claim it.
 
 Everything else is no match, and the page shows the conversation without a role. That includes every doubt: a row with the same
-counts whose time cannot be read, a full calls.json (2,000 rows) that may have lost an older row, and another task that was on at
+counts whose time cannot be read or whose counts are not whole numbers (`"500"`), a full calls.json (2,000 rows) that may have lost an older row, and another task that was on at
 the time and has such a row, or whose calls.json is missing or cannot be read.
 
 What the rule cannot see:

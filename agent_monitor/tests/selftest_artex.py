@@ -103,6 +103,7 @@ def matching(ok, new):
     ok(ask(one(row(tokens=(0, 0))), used=(0, 0)) is None, "0 and 0 never match")
     ok(ask(one(row(tokens=(500, 0))), used=(500, 0)) == "worker", "one count of 0 does")
     ok(ask(one(row(tokens=(True, 40))), used=(1, 40)) is None and ask(one(row(tokens=("500", 40)))) is None, "counts that are not numbers")
+    ok(all(ask(one(row(), row("03:11:00Z", "planner", (n, 40)))) is None for n in ("500", 500.0)), "a second row with the same counts, written as text or with a point")
     ok(ask(one(row(), {**row(), "time": "?"})) is None, "a like row whose time cannot be read")
     ok(ask(one(row(agent="goals"))) is None and ask(one(row(agent=None))) is None, "a role that agents.json lacks")
     ok(ask(one(row("02:59:58Z")), when=DAY + "02:59:55Z") is None and ask(one(row("04:00:10Z")), when=DAY + "04:00:01Z") is None, "outside the span")

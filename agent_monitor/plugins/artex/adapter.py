@@ -116,6 +116,14 @@ def _span(run):
     return _epoch(run.get("started")), end
 
 
+def _same(v, n):
+    """The same number, however it is written: 500, 500.0 or "500"."""
+    try:
+        return v == n or float(v) == n
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _candidates(folder, first, counts):
     """The rows of calls.json that may be this call; None when the file cannot tell."""
     calls = _dict(_load(folder, "calls.json")).get("calls")
@@ -125,11 +133,13 @@ def _candidates(folder, first, counts):
     for row in map(_dict, calls):
         at = _epoch(row.get("time"))
         times.append(at)
-        if any(type(row.get(k)) is not int or row[k] != n for k, n in counts.items()):
+        if not all(_same(row.get(k), n) for k, n in counts.items()):
             continue
         if at is None:                  # the same counts at no known time
             return None
         if abs(at - first) <= NEAR:
+            if any(type(row[k]) is not int for k in counts):        # malformed: neither a match nor ruled out
+                return None
             found.append(row)
     if len(calls) >= MAX_CALLS and min((t for t in times if t is not None), default=math.inf) > first - NEAR:
         return None                     # a second row may have been cut off
