@@ -1,6 +1,7 @@
 /* Graph view of the agent live monitor: target, root agent, agents by depth, finding diamonds, the paths touched. See the view module contract. */
 import { stylesheet, branches, branchVar, exploitsAt, levelWord, criticals } from "../model.js";
 import { liveBar } from "./live.js";
+import { viewControls } from "./viewctl.js";
 import { transcript } from "./transcript.js";
 import { drawEmblem } from "../look.js";
 export const id = "graph";
@@ -236,6 +237,7 @@ export function mount(root, api) {
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
   for (const [cls, text] of [["running", "[>] running, in its branch's colour"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[!!] failed"], ["stopped", "[--] stopped"],
     ["flight", "- - call in flight"], ["critical", "◆ critical, in a ring"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
+  const controls = viewControls(tools, api, { target: root.closest("#main") || box });       /* with the card beside the view */
   const stage = html("div", "gv-stage am-ground", box), empty = html("div", "gv-empty", stage);
   empty.hidden = true;
   const canvas = svg("svg", { class: "gv-canvas", role: "group", "aria-label": "Agent graph" }, stage);
@@ -834,7 +836,7 @@ export function mount(root, api) {
       beams();
     },
     destroy() {
-      offLine(); log.destroy(); cancelAnimationFrame(frame); for (const a of [...alive]) a.cancel();
+      offLine(); log.destroy(); controls.destroy(); cancelAnimationFrame(frame); for (const a of [...alive]) a.cancel();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);

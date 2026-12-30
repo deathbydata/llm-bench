@@ -120,6 +120,30 @@ chosen; one that does not load is asked for twice more, then a notice says to re
 - With no plugin run it is the stream-only page: one node per conversation, plugin slots hidden.
 - Grafana: the first address of `grafana_panel_urls`. If the frame does not load, a fallback with a link is shown.
 
+### Call paths
+A call path is the way of one tool call: its agent, the endpoint the call named, and, when a finding says so, the asset reached
+through it. A call that names nothing on the target has no path, but it has a tick and a row. The parts share one state
+(`static/paths-model.js`), so what is chosen in one shows in all.
+
+- **In flight and after:** while a call runs its path is bright, with a moving pulse, hop numbers 1 to 3 and a label with the
+  command, at most three at once. Then it fades to a faint trail. A call whose start and end arrive together is played for
+  its real duration, at least 1.5 seconds. With reduced motion there is no pulse.
+- **The strip** (Target view, over the sphere): a row per agent, a tick per call of the last ten minutes. A short tick touched
+  nothing, a longer one an endpoint, the longest an asset. With many agents the strip scrolls. The chips filter by agent and to
+  "target calls only": the strip dims the rest, the transcript and the sphere leave it out.
+- **Pinning:** click a tick, a transcript row or the label of a path. The path stays lit without a pulse, the rest stands
+  back, and the CALL card takes the drawer's place: agent, time, tool, command and hops, and previous and next through the
+  calls the filters leave. "Follow live" or closing the card lets go; so does choosing an agent, an endpoint or a finding, or another run.
+- **Detail** (in the view's header): `full` is everything. `less` hides the facts, the legend, the second line of the labels and untested
+  endpoints. `min` leaves the shell, the agents, the breached endpoints and the live path, without the strip. The transcript
+  stays at every level; its own button minimises it to a tab. The levels change the Target view only.
+- **Findings filters** (over the map controls): a toggle per kind of finding in the run (its rule, else its level) hides those breaches in
+  the sphere. "labels: breached only" leaves out the names of the other endpoints.
+- **Expand** fills the browser window with the view and its card, and Escape returns; **full screen** does it with the whole screen.
+- **The ticker:** a click on an event opens the Feed on that call.
+
+The detail level, the filters of findings and labels, and the minimised transcript are kept in the browser; a pin and the chips are not.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|

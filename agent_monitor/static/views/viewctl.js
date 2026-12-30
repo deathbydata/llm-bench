@@ -25,7 +25,7 @@ export function viewControls(parent, api, { target = null } = {}) {
 
   const expand = button("cp-expand", "expand", "Fill the browser window");
   expand.setAttribute("aria-pressed", "false");
-  const full = button("cp-full", "full screen", "Full screen (F)");
+  const full = button("cp-full", "full screen", "Full screen");
   full.hidden = !(target && typeof target.requestFullscreen === "function" && document.fullscreenEnabled !== false);
 
   const lab = document.createElement("span");

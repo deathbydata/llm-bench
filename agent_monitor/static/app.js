@@ -2,6 +2,8 @@
 import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
+import { callCard } from "./callcard.js";
+import { pathState, setPath, onPath as onPathState } from "./paths-model.js";
 
 const VIEWS = { graph: "Graph", target: "Target", panels: "Panels", feed: "Feed" };
 const $ = id => document.getElementById(id);
@@ -29,11 +31,15 @@ function writeHash() {
 }
 
 let trail = null, turned = "";       // the exploit the open card is on: a selection made elsewhere stays on it when it can; the selection shown last
-const go = s => { store.select(s?.kind && !s.via && trail ? { ...s, via: trail } : s); writeHash(); };
+// The card of a pinned call stands in the drawer's place.  To choose something else lets the call go, so that its own card shows.
+const call = callCard($("main")), callBox = $("main").lastElementChild;
+onPathState(() => { if (store.model?.settled) drawer(); });
+const choose = s => { if (s?.kind && pathState.pinned != null) setPath({ follow: true }); store.select(s); };
+const go = s => { choose(s?.kind && !s.via && trail ? { ...s, via: trail } : s); writeHash(); };
 
 const api = id => ({
   select: go,
-  openFeed: agent => { store.select({ kind: "agent", id: agent }); choice = "feed"; show("feed"); },
+  openFeed: agent => { choose({ kind: "agent", id: agent }); choice = "feed"; show("feed"); },
   panel: pid => look.panel(pid, store.model),
   loadConversation: cid => store.loadConversation(cid),
   pref: (key, value) => {
@@ -232,7 +238,7 @@ function drawer() {
     || m.surface.points.find(p => p.id === mapped?.point) || (mapped && { id: mapped.point || mapped.id, label: mapped.path, kind: mapped.region, state: mapped.state }));       // on the map, not seen yet
   const finding = sel?.kind === "finding" && m.findings.find(f => f.id === sel.id);
   const asset = sel?.kind === "asset" && m.map?.assets.find(a => a.id === sel.id), layer = sel?.kind === "layer" && m.map?.layers.find(l => l.id === sel.id);
-  const item = agent || point || finding || asset || layer;
+  const item = callBox.hidden && (agent || point || finding || asset || layer);
   const was = box.hidden;
   box.hidden = !item;
   if (!item) { box.replaceChildren(); drawerSig = turned = ""; trail = card = null; return; }
@@ -363,9 +369,14 @@ function drawer() {
 }
 const laneTag = lane => { const t = h("span", "tag lane", "lane " + lane), k = String(lane).slice(0, 1).toLowerCase(); if (/[a-d]/.test(k)) { t.style.color = t.style.borderColor = `var(--am-lane-${k})`; } return t; };
 
+let pathRun = null;
 function render() {
   const m = store.model;
   if (!m.settled) return;
+  if (m.run && m.run.id !== pathRun) {         // a pin or an agent filter means nothing in another run
+    pathRun = m.run.id;
+    if (pathState.pinned != null || pathState.agents.length) setPath({ follow: true, agents: [], hover: null });
+  }
   if (!document.documentElement.dataset.started) {         // boot.js looks for this
     document.documentElement.dataset.started = "1";
     try { sessionStorage.removeItem("am.starts"); } catch (e) { /* storage is off */ }
@@ -373,6 +384,7 @@ function render() {
   if (viewFor(m) !== view || !mounting) show(viewFor(m));
   header();
   rail();
+  call.update(m);
   drawer();
   if (mounted) {
     try { mounted.handle.update(store.model); } catch (e) { const id = mounted.id; mounted = null; notice($("view-" + id), id, e); }
@@ -390,7 +402,7 @@ window.addEventListener("hashchange", () => {
   if (p.get("plugin")) start.set("plugin", p.get("plugin")); else start.delete("plugin");
   store.setPlugin(p.get("plugin"));
   store.setRun(p.get("run"));
-  store.select(s?.includes(":") ? { kind: s.slice(0, s.indexOf(":")), id: s.slice(s.indexOf(":") + 1) } : null);
+  choose(s?.includes(":") ? { kind: s.slice(0, s.indexOf(":")), id: s.slice(s.indexOf(":") + 1) } : null);
   if (Object.hasOwn(VIEWS, p.get("view"))) { choice = p.get("view"); if (choice !== view && store.model?.settled) show(viewFor(store.model)); }
 });
 store.start();

@@ -584,7 +584,7 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
 
     # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
-    fresh(m, 1600, 1000, 0, 310)
+    fresh(m, 1600, 1136, 0, 310)
     lost = lambda d, box, ids: [i for i in ids for x in [label(d, "agent:" + i)] if not x or not x["visible"] or x["box"][0] < box[2] and box[0] < x["box"][2] and x["box"][1] < box[3] and box[1] < x["box"][3]]
     panel = "(() => { const s = document.querySelector('.tv-stage').getBoundingClientRect(), b = document.querySelector('.tv-dock').getBoundingClientRect(); return [b.left - s.left, b.top - s.top, b.right - s.left, b.bottom - s.top]; })()"
     turn = "(async () => { prefs = {camera: {az: %s, pitch: .3, zoom: 1, auto: false}}; view.update({...%s, run: {...model.run, id: 'turn-%s'}}); await settle(); })()"
@@ -790,6 +790,8 @@ def ways(js, click, dbg, shot, motion, until, by):
 
     # a call in flight that goes on to an asset
     js("lines(call('c1', 'w1', '%s', 0, null))" % way("exec")); time.sleep(0.6)
+    until("""(() => { const v = view.debug().labels.filter((x) => x.visible), op = (k) => (v.find((x) => x.key === k) || {}).op;
+      return op('ep:exec') === 1 && v.some((x) => x.key.startsWith('asset:')) && op('ep:sqli') < 0.8; })()""", 5)
     d = dbg(); p = paths().get("c1")
     ok(p and p["live"] and p["pulse"] and p["end"] == "asset", "a call in flight: its path is bright, has a pulse and goes on to the asset", d["paths"])
     ok([h["n"] for h in p["hops"]] == [1, 2, 3] and js("[...document.querySelectorAll('.cp-hop')].map((n) => n.textContent).join('')") == "123", "an asset call has three hop marks", p["hops"])
@@ -866,7 +868,7 @@ def ways(js, click, dbg, shot, motion, until, by):
     ok(seen(".tv-hud.tl") and seen(".tv-legend") and dbg()["trails"], "full: everything is back")
 
     # reduced motion
-    motion("reduce"); time.sleep(0.2); p = paths()
+    motion("reduce"); until("view.debug().paths.some((p) => p.id === 'm1' && p.k === 1 && !p.pulse)", 5); p = paths()
     ok("m1" in p and p["m1"]["k"] == 1 and not p["m1"]["pulse"], "reduced motion: the path is bright without a pulse", p)
     ok(until("!view.debug().running && pending() === 0", 3), "reduced motion: no frame loop for it")
     js("finish('m1')")

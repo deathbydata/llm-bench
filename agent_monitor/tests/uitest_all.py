@@ -193,7 +193,7 @@ def fill(s):
 def make_breakwater(folder, runs, stream):
     """The made-up second framework: its plugin beside the shipped ones, one run at sea and one that is over, and its calls."""
     shipped = os.path.join(ROOT, "agent_monitor", "plugins")
-    for name in ("strix", "stream"):
+    for name in ("strix", "stream", "artex"):
         shutil.copytree(os.path.join(shipped, name), os.path.join(folder, name), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(os.path.join(HERE, "breakwater"), os.path.join(folder, "breakwater"), ignore=shutil.ignore_patterns("__pycache__"))
     boats = [("bw-1", None, "Harbour Master", "rowing", "Bring the fleet in and keep the log"), ("bw-2", "bw-1", "Tern", "rowing", "Sound the north wall"), ("bw-3", "bw-1", "Auk", "ashore", "Chart every quay"),
@@ -435,6 +435,9 @@ def drive(p, runs, stream, maps, shots):
     ok(p.wait(f"document.querySelector('[data-fig=touched]').textContent!=={json.dumps(count)}"), "target: a newly touched endpoint")
     ok(js("window.__same===1"), "no reload in between")
 
+    drive_paths(p, stream, shots, "strix", "terminal_execute", ("conv-sqli", "a0000003", "strix"), ("conv-xss", "a0000004", "strix"), "sql-injection", "http://target.example")
+    ok(js("window.__same===1"), "call paths: no reload in between")
+
     # ---- a target no map knows, picked from the run list, with an agent of the other run selected
     js("document.querySelector('.tv-label[data-id=\"a0000003\"]').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:0}))")
     has("#drawer", "SQLi Agent", "an agent is selected before the switch")
@@ -512,6 +515,157 @@ def drive(p, runs, stream, maps, shots):
         stream.call(f"k{i}", cid, (41, 57), "Hello", ("inherited_tool", {"k": i}))
         has(f"[data-span=k{i}]", f"inherited_tool  k: {i}", f"feed: a conversation named {cid}")
     ok(js("__errs.join(' | ')") == "", "no page or policy errors", js("__errs.join(' | ')"))
+
+
+def drive_paths(p, stream, shots, name, tool, one, two, rule, site):
+    """The call paths of the Target view on one run: `one` and `two` are (conversation, agent, caller) of two running agents."""
+    js, wait, n = p.js, p.wait, name[0] + "p"
+    say = lambda what, code, secs=30: ok(wait(code, secs), f"call paths, {name}: {what}", js(code))
+    now = lambda ago: (0, (datetime.datetime.now(datetime.timezone.utc) - START).total_seconds() - ago)
+    last = {}
+
+    def send(span, who, ago, args, used=tool):
+        """A call that ended `ago` seconds back; it also brings the result of that agent's last one."""
+        stream.call(span, who[0], now(ago + 1), result(last[who[0]], "done") if who[0] in last else [], (used, args), caller=who[2], ms=1000)
+        last[who[0]] = span
+
+    def line(span):
+        wait(f"fetch('/api/state').then(r=>r.json()).then(s=>!!(window.__id=(s.tool_lines.find(l=>l.span_id==={json.dumps(span)})||{{}}).id)).catch(()=>false)")
+        return js("__id")
+
+    curl = lambda path: {"command": f"curl -s '{site}{path}?id=1'"}
+    p.view("target")
+    while now(80)[1] < 42 * 60:         # after every call the run has already, so that these are neighbours
+        time.sleep(1)
+    # all but the last ended over 30 s ago, so none of them is played again
+    send(n + "1", two, 75, curl("/login.php"))
+    send(n + "2", two, 72, {"text": "check the upload form"}, "add_note")
+    send(n + "3", one, 56, curl(SQLI))
+    send(n + "4", two, 55, curl(XSS))
+    send(n + "0", one, 48, {"text": "one quote is enough"}, "add_note")
+    send(n + "5", two, 47, {"text": "write it down"}, "add_note")
+    send(n + "6", one, 1, curl(SQLI))
+    ids = {i: line(n + str(i)) for i in range(1, 7)}
+    q = {i: json.dumps(v) for i, v in ids.items()}
+    tick = lambda i: f"[...document.querySelectorAll('.cp-tk')].find(e=>e.dataset.call==={q[i]})"
+    ride = lambda i: f"[...document.querySelectorAll('.cp-ride')].find(e=>e.dataset.call==={q[i]}&&e.style.visibility==='visible')"
+    row = lambda text: f"[...document.querySelectorAll('.tv-dock .tr-row')].filter(e=>e.textContent.includes({json.dumps(text)})).at(-1)"
+    dim = lambda who: f"Number(document.querySelector('.tv-label[data-kind=agent][data-id=\"{who[1]}\"]')?.style.opacity)"
+    pinned = lambda i: f"(()=>{{const t=document.querySelectorAll('.cp-tk.cp-pin'),r=document.querySelectorAll('.tv-dock .tr-row.pinned'),c=document.querySelector('.cp-card');return !c.hidden&&t.length===1&&t[0].dataset.call==={q[i]}&&r.length===1&&document.querySelector('#drawer').hidden}})()"
+    shot = lambda what: (time.sleep(0.8), p.shot(os.path.join(shots, f"{name}_{what}.png")))
+
+    # ---- a call in flight
+    say("a call in flight is bright in the sphere, with its label and three hops", f"!!{ride(6)} && [...document.querySelectorAll('.cp-hop')].filter(e=>e.closest('.tv-labels')).length===3")
+    say("its tick is the newest and reaches an asset", f"{tick(6)}?.matches('.cp-asset.cp-now')")
+    say("its transcript row runs and says how far it got", "!!document.querySelector('.tv-dock .tr-row.running svg[aria-label=\"reached an asset\"]')")
+    say("a call that names nothing on the target has a tick and a row that say so", f"{tick(5)}?.matches('.cp-none') && !!{row('write it down')}?.querySelector('svg[aria-label=\"no target\"]')")
+    say("the strip is between the ticker and the stage, and leaves the stage its room", "(r=>r('.al-ticker').bottom<=r('.cp-strip').top+1 && r('.tv-stage').height>=320)(s=>document.querySelector(s).getBoundingClientRect())")
+    say("the finding filters stand over the map controls, clear of the transcript", "(r=>r('.cp-find').height>0 && r('.cp-find').bottom<=r('.tv-ctl').top && r('.cp-find').right<=r('.tv-dock').left)(s=>document.querySelector(s).getBoundingClientRect())")
+    shot("A_following")
+
+    # ---- pinning from each of the three, and the steps of the card
+    js(f"{ride(6)}.click()")
+    say("the label of the path pins it: card, tick and row", pinned(6))
+    p.click(".cp-card [data-key=close]")
+    say("closing the card lets it go", "document.querySelector('.cp-card').hidden && !document.querySelector('.cp-pin, .tr-row.pinned')")
+    send(n + "7", one, 0, {"text": "found it"}, "add_note")
+    say("a call that ended leaves the sphere", "!document.querySelector('.cp-ride')")
+    before = js(dim(two))
+    js(f"{tick(3)}.click()")
+    say("a tick pins its call, a finished one too", f"{pinned(3)} && !!{ride(3)} && document.querySelector('.cp-card').textContent.includes('/sqli/')")
+    say("and the rest of the scene stands back", f"{dim(two)} < {before}*0.7")
+    shot("B_pinned")
+    p.click(".cp-card [data-key=next]")
+    say("next moves the card, the tick, the row and the path", f"{pinned(4)} && !!{ride(4)} && !{ride(3)}")
+    p.click(".cp-card [data-key=prev]")
+    say("previous moves them back", f"{pinned(3)} && !!{ride(3)} && !{ride(4)}")
+    js(f"{row('write it down')}.querySelector('.tr-main').click()")
+    say("a row pins its call; one that touched nothing has no path", f"{pinned(5)} && !document.querySelector('.cp-ride') && document.querySelector('.cp-card').textContent.includes('did not act on the target')")
+    shot("D_no_target")
+    js(f"document.querySelector('.tv-label[data-id=\"{one[1]}\"]').dispatchEvent(new MouseEvent('click',{{bubbles:true,detail:0}}))")
+    say("choosing an agent gives its card the place back", f"!document.querySelector('#drawer').hidden && document.querySelector('.cp-card').hidden && !document.querySelector('.cp-pin')")
+    p.click("#close")
+
+    # ---- the filters
+    chip = lambda key: f".cp-chip[data-key=\"{key}\"]"
+    send(n + "8", one, 0, curl(SQLI))
+    ids[8] = line(n + "8"); q[8] = json.dumps(ids[8])
+    say("another call in flight", f"!!{ride(8)}")
+    p.click(chip("agent:" + two[1]))
+    say("one agent: the other's path is gone, its ticks are dim, its rows are out", f"!{ride(8)} && {tick(8)}.matches('.cp-dim') && !{tick(4)}.matches('.cp-dim') && !!{row('write it down')} && !{row('/sqli/')}")
+    p.click(chip("target"))
+    say("and target calls only", f"{tick(5)}.matches('.cp-dim') && !{tick(4)}.matches('.cp-dim') && !{row('write it down')} && !!{row('/xss_r/')}")
+    p.click(chip("agent:" + two[1]))
+    p.click(chip("agent:" + one[1]))
+    say("the agent of the call in flight: its path shows", f"!!{ride(8)} && {tick(4)}.matches('.cp-dim')")
+    shot("C_filtered")
+    p.click(chip("agent:" + one[1]))
+    p.click(chip("target"))
+    say("no filter: everything is back", f"!document.querySelector('.cp-tk.cp-dim') && !!{row('write it down')}")
+
+    # ---- how much is shown
+    p.click("[data-level=min]")
+    say("min: no strip, no filters, no map facts; the transcript and the live path stay", f"document.querySelector('.cp-strip').hidden && document.querySelector('.cp-find').hidden && !!{ride(8)} && document.querySelector('.tv-dock .tr-body').getBoundingClientRect().height>50")
+    shot("min")
+    p.click("[data-level=full]")
+    say("full: the strip is back", "!document.querySelector('.cp-strip').hidden")
+    p.click(".tv-dock .tr-fold")
+    say("the transcript minimises to a tab", "(r=>r.height<50 && r.width<260)(document.querySelector('.tv-dock .tr').getBoundingClientRect()) && document.querySelector('.tv-dock .tr-body').hidden")
+    p.click(".tv-dock .tr-fold")
+    say("and opens again", "document.querySelector('.tv-dock .tr-body').getBoundingClientRect().height>50")
+    p.click(".cp-expand")
+    say("expand fills the window", "(r=>r.left===0&&r.top===0&&r.width===innerWidth&&r.height===innerHeight)(document.querySelector('#main').getBoundingClientRect()) && document.querySelector('.tv-stage').clientHeight>600")
+    js(f"{tick(8)}.click()")
+    say("expanded: the card of a pinned call is in sight beside it", f"{pinned(8)} && (r=>r.right<=innerWidth && document.querySelector('.cp-card').contains(document.elementFromPoint(r.left+40,r.top+20)))(document.querySelector('.cp-card').getBoundingClientRect())")
+    p.click(".cp-card [data-key=close]")
+    shot("expanded")
+    js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    say("Escape returns", "document.querySelector('#main').getBoundingClientRect().top>50 && document.querySelector('.cp-expand').textContent==='expand'")
+    send(n + "9", one, 0, {"text": "enough"}, "add_note")
+    breach = "[...document.querySelectorAll('.tv-label.breach')].some(e=>e.textContent.includes('/sqli/')&&e.style.visibility==='visible')"
+    say("a breach has its name", breach)
+    p.click(f".cp-kind[data-kind=\"{rule}\"]")
+    say("its kind of finding switched off hides it", f"!{breach}")
+    p.click(f".cp-kind[data-kind=\"{rule}\"]")
+    say("and on again shows it", breach)
+
+    # ---- the ticker and the other views
+    js(f"[...document.querySelectorAll('.al-event')].find(e=>e.textContent.includes('xss_r')).click()")
+    say("an event of the ticker opens the Feed on its call", f"(e=>!!e&&(r=>r.top>=0&&r.bottom<=innerHeight+1)(e.getBoundingClientRect()))(document.querySelector('#view-feed [data-span={n}4]'))")
+    p.view("graph")
+    say("the Graph has the view controls too", "!!document.querySelector('#view-graph .cp-ctl .cp-expand')")
+    p.click("[data-view=target]")
+    say("back in the Target view, the parts are there once", "['.cp-strip','.cp-find','.cp-ctl','.cp-card'].every(s=>document.querySelectorAll(s).length===1)")
+    if js("!document.querySelector('#drawer').hidden"):
+        p.click("#close")
+
+
+def drive_artex(p, runs, stream, shots):
+    """A made-up ARTEX task that turns up while the page is open: its mark, and the same call paths in its colours."""
+    began = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=9)).isoformat(timespec="seconds")
+    who = [("goals", "done"), ("planner", "running"), ("worker", "running")]
+    first = {"planner": (4100, 210), "worker": (5200, 320)}
+    minute = (datetime.datetime.now(datetime.timezone.utc) - START).total_seconds() / 60 - 8
+    for i, (role, used) in enumerate(first.items()):
+        stream.call(f"a{i}", "conv-" + role, (0, minute * 60 + i), "Begin", None, caller="artex", tokens=used, ms=1000)
+    d = os.path.join(runs, "task-one")
+    write(os.path.join(d, "calls.json"), {"calls": [{"time": at(0, minute * 60 + i + 1), "agent": r, "input_tokens": u[0], "output_tokens": u[1], "status": "ok"} for i, (r, u) in enumerate(first.items())]})
+    write(os.path.join(d, "agents.json"), {"agents": [{"id": r, "name": r, "role": r, "status": st, "task": "made up"} for r, st in who]})
+    write(os.path.join(d, "findings.json"), {"findings": [{"id": "1", "rule": "sqli", "level": "critical", "raw": "critical", "title": "UNION-based SQL injection", "location": SQLI, "agent": "worker"},
+                                                         {"id": "2", "rule": "xss", "level": "error", "raw": "high", "title": "Reflected XSS in name", "location": XSS, "agent": "worker"}]})
+    write(os.path.join(d, "surface.json"), {"points": [{"id": "s1", "label": SQLI, "kind": "url", "state": "vulnerable"}, {"id": "s2", "label": XSS, "kind": "url", "state": "vulnerable"}, {"id": "s3", "label": "/login.php", "kind": "url", "state": "clean"}],
+                                            "links": [{"agent": "worker", "point": "s1"}, {"agent": "planner", "point": "s2"}]})
+    write(os.path.join(d, "task.json"), {"schema": 1, "id": "task-one", "name": "Made-up task", "target": "http://shop.test:3001/", "status": "running", "started": began, "exported": began})
+    p.click("#plugin")
+    p.click("[data-pick=artex]")
+    p.has("#runname", "Made-up task", "artex: its run")
+    ok(p.wait("document.querySelectorAll('#plugin svg.emblem path').length===4"), "artex: its mark is in the plugin button")
+    p.click("#plugin")
+    p.wait("!!document.querySelector('[data-pick=artex]')")
+    p.shot(os.path.join(shots, "artex_picker.png"))
+    p.click("#plugin")
+    drive_paths(p, stream, shots, "artex", "Bash", ("conv-worker", "worker", "artex"), ("conv-planner", "planner", "artex"), "sqli", "http://shop.test:3001")
+    ok(p.js("__errs.join(' | ')") == "", "artex: no page or policy errors", p.js("__errs.join(' | ')"))
 
 
 # the server with another plugin folder, which the settings cannot name
@@ -599,10 +753,12 @@ def main():
         drive(page, runs, stream, maps, shots)
         sea = Stream(os.path.join(tmp, "stream-two"))
         fill(sea)
+        os.makedirs(os.path.join(tmp, "tasks"))
         voyage = make_breakwater(os.path.join(tmp, "plugins"), os.path.join(tmp, "voyages"), sea)
         shutil.rmtree(os.path.join(runs, "evil"))
-        proc2, page.base = start_server(tmp, os.path.join(tmp, "stream-two"), runs, maps, os.path.join(tmp, "plugins"), breakwater_runs_dir=os.path.join(tmp, "voyages"))
+        proc2, page.base = start_server(tmp, os.path.join(tmp, "stream-two"), runs, maps, os.path.join(tmp, "plugins"), breakwater_runs_dir=os.path.join(tmp, "voyages"), artex_runs_dir=os.path.join(tmp, "tasks"))
         drive_breakwater(page, voyage, shots)
+        drive_artex(page, os.path.join(tmp, "tasks"), sea, shots)
     finally:
         watchdog.cancel()
         for x in (edge, proc, proc2):
