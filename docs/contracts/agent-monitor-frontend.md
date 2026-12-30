@@ -53,7 +53,7 @@ model = {
   notes:    [{id, title, text, category, tags[], agent, created, updated, changed}],
   plan:     {todos: [{id, agent, title, priority, status, raw, updated}], extras: [{title, rows: [{label, value}]}]},
   findings: [{id, rule, level, raw?, title, location, agent, time}],
-  surface:  {points: [{id, label, kind, state, raw, depth?, evidence?, inferred?, short?}],
+  surface:  {path_points: {path: point id}, points: [{id, label, kind, state, raw, depth?, evidence?, inferred?, short?}],
              links: [{agent, point, recorded, time, count?, tool?}], touches_dropped},
   map:      null | the annotated map, as agent-monitor-target-map.md, "Annotated map",
   usage:    {requests, input_tokens, output_tokens, cached_tokens},
@@ -121,15 +121,20 @@ server, and the made-up plugin in `tests/breakwater/` from its files to the page
 - 2026-12-29: plugin looks: `look.js`, `api.panel`, `branch`, `sequence`, `emblem`, `panels`, `look`, `look_notes`, `event_count`, `last_event`,
   `contacted`, `settled`; events say who and what; tokens for branches, lanes, radius and texture.
 - 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.
+- 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface.
 
 ## Tool lines: one line per tool call
 ```
-tool_lines: [{id, span_id, time, conversation, agent, tool, text, status}]      // at most 400, all conversations together
+tool_lines: [{id, span_id, time, conversation, agent, tool, text, status, paths?, started?, ended?}]      // at most 400, all conversations together
 ```
-- The server sends them, in `/api/state` and on `/api/events`, without a conversation's messages being loaded. `model.js` does not
-  put them in the model yet; a view that needs them gets them there under this name.
+- The server sends them, in `/api/state` and on `/api/events`, without a conversation's messages being loaded. `model.js`
+  puts them in the model under this name, those of the open run only.
 - One entry for each tool call in a finished call's reply (none for a call that ended in an error). `text` is the arguments
   flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
+- `paths`: the paths on the target that the call names, at most 8, in alphabetical order; absent when it names none.
+  `surface.path_points` (`{path: point id}`, `{}` until the run has a touch) says which point each one is.
+- `started` and `ended`: ISO times. `ended` is absent while the call is in flight, and stays absent when its result is never
+  seen: take such a call as over once its agent or its run is no longer running.
 - `time` is when the reply ended (or `null`), `agent` is `null` until the conversation is matched.
 - `status`: `running` until a later call of the conversation brings the tool's result, then `ok`, or `error` when the result part has
   `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** Results without an id go to the

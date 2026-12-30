@@ -4,6 +4,9 @@ import { onPath, stylesheet, branches, exploits } from "../model.js";
 import { callPaths, visibleCalls, flights, pathState, setPath, onPath as onPathState } from "../paths-model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
+import { pathsStrip } from "./paths.js";
+import { findingsRow, kindOf } from "./findrow.js";
+import { viewControls } from "./viewctl.js";
 export const id = "target";
 export const title = "Target";
 
@@ -344,7 +347,12 @@ export function mount(root, api) {
   const dock = el("div", "tv-dock"); dock.hidden = true; Object.assign(dock.style, { position: "absolute", right: "24px", overflow: "hidden", cursor: "default", touchAction: "pan-y", userSelect: "text", webkitUserSelect: "text" });
   const script = transcript(dock, api), folded = () => dock.firstElementChild.classList.contains("folded");
   Object.assign(hint.style, { top: "20px", bottom: "auto", opacity: ".8" });        // not the class "tr": that is the transcript's
-  stage.append(ground, layer, frame, hud, hint, info, ctl, dock, standby, notice); top.append(legend, bar.ticker, stage); root.append(top);
+  stage.append(ground, layer, frame, hud, hint, info, ctl, dock, standby, notice);
+  // the call paths' parts: the strip over the stage (a run with many agents scrolls in it), the finding filters over the controls, and the view's own controls, which take the card beside the view along
+  const strip = el("div"), finds = el("div"); Object.assign(strip.style, { flex: "none", maxHeight: "136px", overflowY: "auto" });
+  Object.assign(finds.style, { position: "absolute", left: "24px", cursor: "default", background: "color-mix(in srgb, var(--tv-bg) 80%, transparent)" });
+  stage.insertBefore(finds, dock); top.append(legend, bar.ticker, strip, stage); root.append(top);
+  const parts = [pathsStrip(strip, api), findingsRow(finds, api), viewControls(bar.tools, api, { target: root.closest("#main") || top })];
 
   /* state */
   const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -416,7 +424,7 @@ export function mount(root, api) {
   // the kinds of finding a breach stands for; a breach no finding speaks for is never hidden
   function hush() {
     muted = new Set(); if (!sc || !pathState.hideKinds.length) return; const pin = wayOf(pathState.pinned), kinds = new Map(sc.shafts.map((s) => [s, []]));
-    exploits(whole()).forEach((x) => { if (!x.finding) return; const kind = str(x.finding.rule || x.finding.level), ids = new Set(x.vulns.map((v) => v.id).concat("finding:" + x.finding.id)), ends = new Set(x.points.map((p) => sc.byPoint.get(p.id)));
+    exploits(whole()).forEach((x) => { if (!x.finding) return; const kind = kindOf(x.finding), ids = new Set(x.vulns.map((v) => v.id).concat("finding:" + x.finding.id)), ends = new Set(x.points.map((p) => sc.byPoint.get(p.id)));
       sc.shafts.forEach((s) => { if (ids.has(s.id) || !x.vulns.length && ends.has(s.endpoint)) kinds.get(s).push(kind); }); });
     kinds.forEach((k, s) => { if (k.length && k.every((v) => pathState.hideKinds.includes(v)) && !(pin && pin.s === s)) muted.add(s); });
   }
@@ -767,7 +775,7 @@ export function mount(root, api) {
     legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(E.map((e) => "endpoint " + (e.inferred ? "touched, not judged" : e.state)), sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
     keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
     const none = !sc.agents.length && !E.length;        // nothing to turn, size or cut open yet
-    standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl].forEach((n) => { n.hidden = none || n === hud && !full() || (n === hint || n === info) && min(); }); dock.hidden = none || !Array.isArray(model.tool_lines);
+    standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl, finds].forEach((n) => { n.hidden = none || n === hud && !full() || (n === hint || n === info) && min(); }); dock.hidden = none || !Array.isArray(model.tool_lines);
     if (none) { say.textContent = model.run ? "waiting for the first agent" : "no run on the wire"; sayHint.textContent = model.run ? "agents take their places as they start" : "the next run opens here by itself"; }
     cutBtn.hidden = !map; cutBtn.setAttribute("aria-pressed", String(cut)); slider.value = String(size); sizeOut.textContent = (size / 100).toFixed(2) + "x"; slider.setAttribute("aria-valuetext", sizeOut.textContent);
   }
@@ -775,13 +783,13 @@ export function mount(root, api) {
     const d = ((Math.round(cam.az / DEG) % 360) + 360) % 360, p = Math.round(cam.pitch / DEG), t = "YAW " + String(d).padStart(3, "0") + "° · PITCH " + (p < 0 ? "-" : "+") + String(Math.abs(p)).padStart(2, "0") + "° · ZOOM " + cam.zoom.toFixed(2) + "x"; if (camText.textContent !== t) camText.textContent = t;
     const s = sel ? "NEAR · " + (sel.kind === "agent" ? "calls and probes of " + nameOf(sel) : (sel.kind === "layer" ? "layer " : "") + nameOf(sel)) : cam.zoom >= MID_ZOOM ? "MID · endpoints and regions" : cut && sc.map ? "FAR · cutaway, near half of the shell hidden" : "FAR · agents and breaches"; if (lod.textContent !== s) lod.textContent = s;
   }
-  function measureHud() { const b = stage.getBoundingClientRect(); obstacles = [hud, hint, info, ctl, dock].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => [r.left - b.left - 6, r.top - b.top - 4, r.right - b.left + 6, r.bottom - b.top + 4]); }
+  function measureHud() { const b = stage.getBoundingClientRect(); obstacles = [hud, hint, info, ctl, finds, dock].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => [r.left - b.left - 6, r.top - b.top - 4, r.right - b.left + 6, r.bottom - b.top + 4]); }
 
   function drawTold() { const n = list(model.tool_lines).length || told, v = rows.commands, t = n ? told + (told0 ? "+" : "") + (open.size ? " · " + open.size + " running" : "") : "", was = v.textContent; v.parentNode.hidden = !t; if (was === t) return; v.textContent = t; if (was && t && !reduced && !document.hidden) v.animate([{ color: "var(--tv-accent)" }, {}], { duration: 700, easing: "ease-out" }); }
   /* the transcript's place: the bottom right corner, beside the controls, or above them where the stage is narrow */
   function placeDock() {
-    if (!W || !H) return; const slim = W < 700, w = slim ? W - 48 : Math.round(clamp(W * 0.4, 340, 640)), on = !dock.hidden; ctl.style.maxWidth = on ? (slim ? W - 48 : W - w - 60) + "px" : "";
-    Object.assign(dock.style, { width: w + "px", height: folded() ? "auto" : Math.round(clamp(H * 0.36, 120, 300)) + "px", bottom: (slim ? 30 + ctl.offsetHeight : 20) + "px" });
+    if (!W || !H) return; const slim = W < 700, w = slim ? W - 48 : Math.round(clamp(W * 0.4, 340, 640)), on = !dock.hidden; ctl.style.maxWidth = on ? (slim ? W - 48 : W - w - 60) + "px" : ""; Object.assign(finds.style, { maxWidth: ctl.style.maxWidth, bottom: 28 + ctl.offsetHeight + "px" });
+    Object.assign(dock.style, { width: w + "px", height: folded() ? "auto" : Math.round(clamp(H * 0.36, 120, 300)) + "px", bottom: (slim ? 30 + ctl.offsetHeight + (finds.offsetHeight && finds.offsetHeight + 8) : 20) + "px" });
     if (window.innerWidth <= 1200 || W < 1000) hint.hidden = true;
     Object.assign(info.style, { bottom: "auto", top: 20 + hint.offsetHeight + "px" }); goal.shift = on && !slim && !folded() ? Math.round(clamp(w * 0.15, 0, 90)) : 0; measureHud();
   }
@@ -867,7 +875,7 @@ export function mount(root, api) {
     if (!best && !min()) { const o = project([0, 0, 0]), l = sc.layers.slice(1).find((q) => Math.abs(Math.hypot(o.x - x, o.y - y) - rim(q, o)) < 4); if (l) best = { kind: "layer", id: l.id }; }        // an inner layer by its outline
     return best ? { kind: best.kind, id: best.id } : null; };
   const rim = (l, o) => l.r * o.s / Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (U.uDc.value * U.uDc.value)));
-  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => ctl.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
+  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => ctl.contains(e.target) || finds.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
   const same = (a, b) => (a ? a.kind + a.id : "") === (b ? b.kind + b.id : "");
   const zoomBy = (f) => { auto = false; goal.zoom = clamp(goal.zoom * f, 0.6, 3.6); wake(); save(); };
   const on = [], listen = (n, k, f, o) => { n.addEventListener(k, f, o); on.push(() => n.removeEventListener(k, f, o)); };
@@ -906,7 +914,7 @@ export function mount(root, api) {
   return {
     ready,
     update(m) {
-      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
+      if (dead) return; parts.forEach((p) => p.update(m)); const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
     },
     debug(x, y) {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel && { kind: sel.kind, id: sel.id }, focus: (sel && sel.focus) || null, goal: { ...goal }, fx: { live: fx.length, max: FX_MAX, made: { ...fxMade }, waiting: heard.length }, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
@@ -922,7 +930,7 @@ export function mount(root, api) {
       base.paths = drawnWays.map((o) => ({ id: o.w.c.id, k: o.k, live: flying.has(o.w.c.id), fading: !!o.fade, pinned: !!o.pinned, pulse: o.pulse, named: o.named, end: o.go ? "asset" : "endpoint", hops: o.named ? o.hops : [], box: o.box || null, mid: xy(at(o.out, o.L * 0.5)), deep: o.go ? xy(at(o.go, o.D * 0.6)) : null })); base.trails = trails; base.calm = calm; return base;
     },
     destroy() {
-      if (dead) return; script.destroy(); clearTimeout(stepTimer); stepTimer = 0; if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
+      if (dead) return; script.destroy(); parts.forEach((p) => p.destroy()); clearTimeout(stepTimer); stepTimer = 0; if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
       if (gl) { gl.domElement.removeEventListener("webglcontextlost", onLost); gl.domElement.removeEventListener("webglcontextrestored", onBack); [wires, limb, lines, rideLines, glyphs, fxLines, fxGlyphs].forEach((b) => b && b.dispose()); if (pre) pre.material.dispose(); balls.forEach((b) => { b.geometry.dispose(); b.material.dispose(); }); if (backdrop) { backdrop.geometry.dispose(); backdrop.material.dispose(); } if (atlas) atlas.dispose(); gl.dispose(); gl.forceContextLoss(); gl.domElement.remove(); gl = null; }
       labels.clear(); rides.clear(); top.remove();
     },

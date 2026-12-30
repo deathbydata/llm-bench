@@ -1,12 +1,13 @@
 // The findings filter row of the call paths: one toggle per kind of finding in the run, and "labels: breached only".
 // It reads and writes only through paths-model.js.
-import { callPaths, pathState, setPath, onPath } from "../paths-model.js";
-import { stylesheet } from "../model.js";
+import { pathState, setPath, onPath } from "../paths-model.js";
+import { stylesheet, levelWord } from "../model.js";
 
 const CSS = new URL("../findrow.css", import.meta.url).href;
 const SHOWN = 8;
 
-const kindOf = f => f.rule || f.level || f.title || "finding";
+// The word a finding is filtered by.  The scene hides by the same one.
+export const kindOf = f => String(f.rule || levelWord(f));
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -21,7 +22,8 @@ export function findingsRow(parent, api) {
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", "finding filters");
   parent.append(box);
-  let kinds = [], rows = [];
+  let kinds = [], rows = [], sig = "[]";
+  box.hidden = true;
 
   const toggle = k => {
     const hide = new Set(pathState.hideKinds);
@@ -38,10 +40,11 @@ export function findingsRow(parent, api) {
     return b;
   };
 
-  // the buttons are rebuilt when the model changes; the state of each is written by sync()
+  // the buttons are rebuilt when the run's list of kinds changes; the state of each is written by sync()
   function build(model) {
-    const found = callPaths(model).filter(c => c.finding);
-    kinds = [...new Set(found.map(c => kindOf(c.finding)))];
+    kinds = [...new Set((model.findings || []).map(kindOf))];
+    if (JSON.stringify(kinds) === sig) return;
+    sig = JSON.stringify(kinds);
     box.replaceChildren();
     rows = [];
     if (!kinds.length) { box.hidden = true; return; }

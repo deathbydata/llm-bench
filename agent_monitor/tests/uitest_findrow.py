@@ -45,8 +45,9 @@ def run(points, findings):
 
 SMALL = run(3, [(0, {"id": "f0", "title": "SQL injection", "level": "critical"}), (1, {"id": "f1", "title": "XSS", "level": "high"}),
                 (2, {"id": "f2", "title": "XSS again", "level": "high"})])
-WIDE = run(9, [(i, {"id": f"f{i}", "title": f"kind {i}"}) for i in range(9)])
+WIDE = run(9, [(i, {"id": f"f{i}", "rule": f"kind {i}", "title": "made up"}) for i in range(9)])
 NONE = run(2, [])
+LOOSE = dict(run(0, []), findings=[{"id": "g0", "rule": "sqli", "level": "error", "raw": "high"}, {"id": "g1", "level": "error", "raw": "high"}, {"id": "g2", "level": "note"}])      # no call names them
 
 
 def main():
@@ -117,6 +118,11 @@ def main():
                 f.write(base64.b64decode(ws.call("Page.captureScreenshot", format="png")["data"]))
         ev("P.setPath({hideKinds: []})")
 
+        ev(f"mount({json.dumps(LOOSE)})")
+        kinds = f"[...{box}.querySelectorAll('.cp-kind')].map(b => b.dataset.kind)"
+        check("a finding no call is tied to has its toggle: its rule, else its level in the framework's word", ev(kinds) == ["sqli", "high", "note"], ev(kinds))
+        ev(f"window.first = {box}.querySelector('.cp-kind'); first.focus(); row.update({json.dumps(dict(LOOSE, tool_lines=SMALL['tool_lines']))})")
+        check("a change of the model that brings no new kind keeps the buttons and the focus", ev("first.isConnected && document.activeElement === first"))
         ev("mount(NONE)")
         check("no findings: hidden", ev(f"{box}.hidden") is True)
         ev("mount(SMALL); P.setPath({level: 'min'})")

@@ -143,6 +143,18 @@ jobs:
             path: agent_monitor/tests/uitest_all.py
           - test: uitest_transcript
             path: agent_monitor/tests/uitest_transcript.py
+          - test: uitest_pathsmodel
+            path: agent_monitor/tests/uitest_pathsmodel.py
+          - test: uitest_paths
+            path: agent_monitor/tests/uitest_paths.py
+          - test: uitest_callcard
+            path: agent_monitor/tests/uitest_callcard.py
+          - test: uitest_ticker
+            path: agent_monitor/tests/uitest_ticker.py
+          - test: uitest_viewctl
+            path: agent_monitor/tests/uitest_viewctl.py
+          - test: uitest_findrow
+            path: agent_monitor/tests/uitest_findrow.py
     env:
       UV_PYTHON: "3.15"
       PYTHONUTF8: "1"
