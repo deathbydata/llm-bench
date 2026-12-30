@@ -6,6 +6,7 @@ import re
 import time
 
 MAX_BYTES = 20 * 1024 * 1024
+STALE = 1800            # seconds without a write in its folder after which a run that says "running" was cut off
 STARTING = 600          # seconds a run without agents may still be about to write its root
 NEAR = 200              # characters between two parts of a sub-agent's identity block, at most
 WORD = re.compile(r"(?:(?<![0-9a-zA-Z])|(?<=\\[nrt]))[0-9a-f]{8}(?![0-9a-zA-Z]|-[0-9a-f]{4}-)")
@@ -119,6 +120,13 @@ def touch_args(name, args):
     return args if isinstance(name, str) and ACTS.fullmatch(name) else None
 
 
+def _last_write(folder):
+    try:
+        return max((e.stat().st_mtime for e in os.scandir(folder)), default=None)
+    except OSError:
+        return None
+
+
 def runs(root):
     found = []
     try:
@@ -135,6 +143,11 @@ def runs(root):
                         mode=_str(meta.get("scan_mode")), status=status, raw=raw,
                         started=_str(meta.get("start_time")), ended=_str(meta.get("end_time"))))
         run.folder, run.addresses = entry.path, _addresses(meta.get("targets_info"))
+        if status == "running":             # a killed Strix never rewrites run.json: go by the folder's last write
+            last = _last_write(entry.path)
+            if last is not None and time.time() - last > STALE:
+                run["status"] = "interrupted"
+                run["ended"] = datetime.datetime.fromtimestamp(last, datetime.timezone.utc).isoformat(timespec="seconds")
         began = _epoch(run.get("started"))
         if began is None:
             try:
