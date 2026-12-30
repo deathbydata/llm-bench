@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Rules: wave build as a fourth build tier; in a wave build CI runs once per wave on a combined branch.
 - Agent monitor: the Target view shows each tool call's path from its agent to the endpoint and the asset it reached, with a strip of recent calls, a card for a pinned call, detail levels, finding filters, and expand and full screen. (PR #330)
 - Agent monitor: the Target view's sphere draws each tool call's path from its agent to the endpoint and the asset. (PR #329)
 - Agent monitor: expand, full screen, detail level and finding filter controls for the Target view, and an ARTEX mark. (PR #328)
