@@ -389,6 +389,7 @@ def drive(p, runs, stream, maps, shots):
     ok(p.wait("colours()>12"), "target: the scene is drawn", js("colours()"))
     p.wait("document.querySelector('#view-target').getAnimations({subtree:true}).length===0", 3)
     p.shot(os.path.join(shots, "target.png"))
+    ok(js("!document.querySelector('[data-fig=requests], [data-fig=discovered], .al-sec, .al-miss')"), "access log: without a folder the Target view has nothing of it")
     js("document.querySelector('.tv-label[data-id=\"a0000003\"]').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:0}))")
     has("#drawer", "SQLi Agent", "target: an agent opens the drawer")
     p.click("#close")
@@ -668,6 +669,43 @@ def drive_artex(p, runs, stream, shots):
     ok(p.js("__errs.join(' | ')") == "", "artex: no page or policy errors", p.js("__errs.join(' | ')"))
 
 
+def drive_log(p, stream, folder, shots):
+    """The target's access log, end to end: a made-up log folder, read by the server, shown on the Target view."""
+    js, wait = p.js, p.wait
+    say = lambda what, code, secs=30: ok(wait(code, secs), "access log: " + what, js(code))
+    fig = lambda k: f"document.querySelector('[data-fig={k}]')?.textContent"
+    gone, info, shut = "/made-up/gone.php", "/made-up/info.php", "/vulnerabilities/exec/"
+    p.go("#view=target")
+    say("the run's page is drawn", "!!document.querySelector('.tv-label[data-id=\"a0000003\"]') && colours()>12", 120)
+    ago = (datetime.datetime.now(datetime.timezone.utc) - START).total_seconds() - 8
+    command = "; ".join(f"curl -s 'http://target.example{x}'" for x in (gone, info, shut))
+    stream.call("al1", "conv-al", (0, ago), opening(AGENTS[5]), ("terminal_execute", {"command": command}), ms=1000)
+    say("the call is on the page", f"!!document.querySelector('.cp-tk') && {fig('requests')} === undefined")
+
+    def log(path, status, **more):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        os.makedirs(os.path.join(folder, "dvwa"), exist_ok=True)
+        with open(os.path.join(folder, "dvwa", now.strftime("%Y-%m-%d") + ".jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"v": 1, "time": now.isoformat(timespec="seconds"), "method": "GET", "path": path, "status": status, **more}) + "\n")
+
+    log(info, 200)
+    log(shut, 302, location="/login.php")
+    say("what answered and what led to the login page are marked", f"(t => t.includes('discovered · not on the map') && t.includes('blocked by login'))(document.querySelector('#view-target .tv-labels').textContent)")
+    log(gone, 404)
+    say("a miss sparks, with its status and path", f"[...document.querySelectorAll('.al-miss')].some(e => e.textContent.includes('404 {gone}'))")
+    p.shot(os.path.join(shots, "al_live.png"))
+    say("it shows in the count", f"{fig('requests')} === '3 · 1 ok · 1 missed · 1 to login · 0 errors' && {fig('discovered')} === '1 not on the map'")
+    js("fetch('/api/run/strix/demo-dvwa/surface').then(r => r.json()).then(s => { window.__surface = s; })")
+    say("and makes no ring point", f"(s => !!s && s.points.every(x => x.label !== '{gone}') && s.points.some(x => x.label === '{info}') && !s.path_points['{gone}'] && s.path_status['{gone}'].miss === 1)(window.__surface)")
+    js("fetch('/api/state').then(r => r.json()).then(s => { window.__id = s.tool_lines.find(l => l.span_id === 'al1')?.id; })")
+    say("the call has an id", "!!window.__id")
+    js("[...document.querySelectorAll('.cp-tk')].find(e => e.dataset.call === window.__id).click()")
+    say("the CALL card lists its requests", f"(t => ['REQUESTS', '{gone}', '{info}', '{shut}', '3 requests · 1 missed'].every(x => t.includes(x)))(document.querySelector('.cp-card:not([hidden])')?.textContent || '')")
+    time.sleep(0.8)
+    p.shot(os.path.join(shots, "al_pinned.png"))
+    ok(js("__errs") == [], "access log: no page or CSP errors", js("__errs"))
+
+
 # the server with another plugin folder, which the settings cannot name
 OWN_PLUGINS = """import sys
 from agent_monitor.server import app
@@ -678,11 +716,11 @@ a.server.serve_forever()
 """
 
 
-def start_server(tmp, stream, runs, maps, plugins=None, **more):
+def start_server(tmp, stream, runs, maps, plugins=None, args=(), **more):
     port = server_port()
     path = os.path.join(tmp, f"settings-{port}.json")
     write(path, {"port": port, "prompt_stream_dir": stream, "strix_runs_dir": runs, "target_maps_dir": maps, **more})
-    proc = subprocess.Popen([sys.executable, "-c", OWN_PLUGINS, path, plugins] if plugins else [sys.executable, "-m", "agent_monitor", "--settings", path], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([sys.executable, "-c", OWN_PLUGINS, path, plugins] if plugins else [sys.executable, "-m", "agent_monitor", "--settings", path, *args], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     base = f"http://127.0.0.1:{port}/"
     end = time.time() + 60
     while True:
@@ -712,11 +750,11 @@ def main():
         print("could not get the test lock; nothing was run")
         return 2
     tmp = tempfile.mkdtemp(prefix="am-all-")
-    edge = proc = proc2 = None
+    edge = proc = proc2 = proc3 = None
 
     def abort():
         print("FAIL stopped after 600 s", flush=True)
-        for x in (edge, proc, proc2):
+        for x in (edge, proc, proc2, proc3):
             if x:
                 select_tests.kill_tree(x)
         drop_lock()
@@ -759,9 +797,15 @@ def main():
         proc2, page.base = start_server(tmp, os.path.join(tmp, "stream-two"), runs, maps, os.path.join(tmp, "plugins"), breakwater_runs_dir=os.path.join(tmp, "voyages"), artex_runs_dir=os.path.join(tmp, "tasks"))
         drive_breakwater(page, voyage, shots)
         drive_artex(page, os.path.join(tmp, "tasks"), sea, shots)
+        third, logs, fresh = Stream(os.path.join(tmp, "stream-three")), os.path.join(tmp, "logs"), os.path.join(tmp, "runs-log")
+        fill(third)
+        os.makedirs(logs)
+        make_run(fresh, "demo-dvwa", AGENTS, SURFACE, FINDINGS, "http://target.example/")
+        proc3, page.base = start_server(tmp, os.path.join(tmp, "stream-three"), fresh, maps, args=("--access-log-dir", logs))
+        drive_log(page, third, logs, shots)
     finally:
         watchdog.cancel()
-        for x in (edge, proc, proc2):
+        for x in (edge, proc, proc2, proc3):
             if x:
                 select_tests.kill_tree(x)
         drop_lock()

@@ -143,6 +143,8 @@ jobs:
             path: agent_monitor/tests/uitest_all.py
           - test: uitest_transcript
             path: agent_monitor/tests/uitest_transcript.py
+          - test: uitest_requestsmodel
+            path: agent_monitor/tests/uitest_requestsmodel.py
           - test: uitest_pathsmodel
             path: agent_monitor/tests/uitest_pathsmodel.py
           - test: uitest_paths
