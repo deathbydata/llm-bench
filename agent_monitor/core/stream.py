@@ -516,13 +516,13 @@ class Store:
             return f"{sid}~{c.info['span_id']}"
         if len(convs) > 1 and (c.base or c.input):      # two runs at once: the one whose messages it continues
             def fit(v):
-                before = [k for k in v.calls if k.order < c.order]
-                last = before[-1].order if before else 0
                 if c.base:          # it builds on the last call the writer saw
-                    return bool(before) and _count(before[-1]) == c.base, last
+                    last = next((k for k in reversed(v.calls) if k.order < c.order), None)
+                    return bool(last) and _count(last) == c.base, last.order if last else 0
                 missing, messages = v.prefix
-                for k in before:
-                    missing, messages = _fold(missing, messages, k)
+                for k in v.calls:
+                    if k.order < c.order:
+                        missing, messages = _fold(missing, messages, k)
                 same = 0 if missing else next((i for i, (m, n) in enumerate(zip(messages, c.input)) if m != n), min(len(messages), len(c.input)))
                 return same, v.began
             best = max(convs, key=fit)
