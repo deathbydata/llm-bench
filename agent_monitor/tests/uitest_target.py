@@ -790,6 +790,8 @@ def ways(js, click, dbg, shot, motion, until, by):
 
     # a call in flight that goes on to an asset
     js("lines(call('c1', 'w1', '%s', 0, null))" % way("exec")); time.sleep(0.6)
+    until("""(() => { const v = view.debug().labels.filter((x) => x.visible), op = (k) => (v.find((x) => x.key === k) || {}).op;
+      return op('ep:exec') === 1 && v.some((x) => x.key.startsWith('asset:')) && op('ep:sqli') < 0.8; })()""", 5)
     d = dbg(); p = paths().get("c1")
     ok(p and p["live"] and p["pulse"] and p["end"] == "asset", "a call in flight: its path is bright, has a pulse and goes on to the asset", d["paths"])
     ok([h["n"] for h in p["hops"]] == [1, 2, 3] and js("[...document.querySelectorAll('.cp-hop')].map((n) => n.textContent).join('')") == "123", "an asset call has three hop marks", p["hops"])
@@ -866,7 +868,7 @@ def ways(js, click, dbg, shot, motion, until, by):
     ok(seen(".tv-hud.tl") and seen(".tv-legend") and dbg()["trails"], "full: everything is back")
 
     # reduced motion
-    motion("reduce"); time.sleep(0.2); p = paths()
+    motion("reduce"); until("view.debug().paths.some((p) => p.id === 'm1' && p.k === 1 && !p.pulse)", 5); p = paths()
     ok("m1" in p and p["m1"]["k"] == 1 and not p["m1"]["pulse"], "reduced motion: the path is bright without a pulse", p)
     ok(until("!view.debug().running && pending() === 0", 3), "reduced motion: no frame loop for it")
     js("finish('m1')")
