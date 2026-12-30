@@ -2,6 +2,7 @@
 import argparse
 import collections
 import contextlib
+import functools
 import http.server
 import itertools
 import json
@@ -16,7 +17,7 @@ import time
 import urllib.parse
 
 from .. import __version__, plugins, targets
-from ..core import touches
+from ..core import requests, touches
 from ..core.stream import NO_CONVERSATION, Store, Tail, clean
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # agent_monitor/
@@ -24,7 +25,7 @@ STATIC = os.path.join(HERE, "static")
 SHIPPED_MAPS = os.path.dirname(os.path.abspath(targets.__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
 DEFAULTS = {"port": 8791, "prompt_stream_dir": "", "tail_mb": 32, "max_conversations": 400, "max_calls": 300, "max_mb": 256,
-            "strix_runs_dir": "", "target_maps_dir": "", "grafana_panel_urls": []}
+            "strix_runs_dir": "", "target_maps_dir": "", "access_log_dir": "", "grafana_panel_urls": []}
 FORBIDDEN_PORTS = {3000, 3001, 4000, 8080, 8081, 8082, 8083, 8090, 8765, 18080, 18181, 18182, 18183}
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2"}
@@ -68,7 +69,7 @@ def check_settings(raw, any_port=False):
     for k, top in (("tail_mb", 1024), ("max_mb", 65536)):
         if type(s[k]) not in (int, float) or not 0 < s[k] <= top:
             raise ValueError(f"{k} must be a number above 0, at most {top}")
-    for k in ["prompt_stream_dir", "target_maps_dir", *sorted(runs_settings())]:
+    for k in ["prompt_stream_dir", "target_maps_dir", "access_log_dir", *sorted(runs_settings())]:
         d = s.get(k, "")
         if not isinstance(d, str) or (d and not os.path.isabs(os.path.expanduser(d))):
             raise ValueError(f"{k} must be an absolute path")
@@ -137,6 +138,7 @@ class LiveStore(Store):
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
         self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all)] not read for touches yet
+        self.answers = {}               # tool line id -> (its requests in the target's log, how many more)
 
     def _link(self, c, old):
         super()._link(c, old)
@@ -182,6 +184,10 @@ class LiveStore(Store):
     def _shown(self, x):
         out = super()._shown(x)
         out.update({k: v for k, v in (("started", x.time), ("ended", x.ended), ("paths", x.paths)) if v})
+        if x.id in self.answers:
+            out["requests"], more = self.answers[x.id]
+            if more:
+                out["requests_more"] = more
         return out
 
     def add_paths(self, found):
@@ -195,10 +201,35 @@ class LiveStore(Store):
                     x.paths = paths
                     self._resize(x)
                     changed.setdefault(x.conversation, []).append(x)
-            for cid, lines in changed.items():
-                self._event("conversation", cid)
-                for x in lines:
-                    x.seq = self.seq
+            self._send_again(changed)
+
+    def _send_again(self, changed):
+        """changed: {conversation id: its lines that changed}."""
+        for cid, lines in changed.items():
+            self._event("conversation", cid)
+            for x in lines:
+                x.seq = self.seq
+
+    def lines_of(self, home):
+        """The tool lines of a run's agents, for the join with the target's log."""
+        with self.changed:
+            return [requests.Line(x.id, self.agents.get(x.conversation), x.time, x.ended, tuple(x.paths or ()))
+                    for x in self.lines.values() if self.homes.get(x.conversation) == home]
+
+    def set_answers(self, home, found):
+        """found: {line id: (requests, how many more)}, all of the run's lines that have any.  Lines that change are sent again."""
+        with self.changed:
+            changed = {}
+            for x in self.lines.values():
+                if self.homes.get(x.conversation) == home and found.get(x.id) != self.answers.get(x.id):
+                    if x.id in found:
+                        self.answers[x.id] = found[x.id]
+                    else:
+                        del self.answers[x.id]
+                    changed.setdefault(x.conversation, []).append(x)
+            for gone in self.answers.keys() - self.lines.keys():
+                del self.answers[gone]
+            self._send_again(changed)
 
     def state(self, after=0):
         with self.changed:
@@ -297,9 +328,10 @@ def _keep_good(old, new):
     return new or old
 
 
-def with_touches(surface, touched):
+def with_touches(surface, touched, missed=()):
     """The surface Strix or another framework recorded, with the touches added: nothing recorded is changed.  A touch is on the recorded
-    point whose label names the same path, the worst when there are several, else on a point of its own.  `path_points`: which point each touched path is on."""
+    point whose label names the same path, the worst when there are several, else on a point of its own.  `path_points`: which point each touched path is on.
+    missed: paths the target's log only has misses for: they are not there, so touching them is no touch."""
     points, own, ids = targets._rows(surface.get("points")), {}, set()
     key = lambda segs: tuple("{" if s[0] in "{:<" else s for s in segs)
     for p in sorted(points, key=lambda p: -targets.RANK.get(targets._text(p.get("state")), 0)):
@@ -310,6 +342,8 @@ def with_touches(surface, touched):
                     own.setdefault(key(segs), p["id"])
     new, links, on = [], {}, {}
     for path, by in touched.paths.items():
+        if path in missed:
+            continue
         pid = path if path in ids else own.get(key(targets._segs(path)), path)
         if pid == path and path not in ids:
             new.append({"id": path, "label": path, "state": "untested", "inferred": True})
@@ -344,8 +378,10 @@ class Runs:
         self.version = 0
         self.touched = {}               # run id -> its touches; only the watcher changes them
         self.where = {}                 # run id -> the addresses of its target, all it ever had
-        self.hosts = {}                 # run id -> (what they were made from, the `hosts` of its target map)
-        self.merged = {}                # (plugin, run id) -> (what was read, the touches' version, the two together)
+        self.hosts = {}                 # run id -> (what it was made from, its target map or None)
+        self.answers = {}               # run id -> what the target's log says of it; only the access log's thread uses them
+        self.answered = {}              # run id -> the requests.Shot of that, as sent
+        self.merged = {}                # (plugin, run id) -> (what was read, the touches' version, all together, the log's Shot)
 
     @contextlib.contextmanager
     def _asked(self):
@@ -459,13 +495,24 @@ class Runs:
             return run, self._with_touches(key)
 
     def _with_touches(self, key):
-        caps, touched = self.held[key], self.touched.get(key[1])
-        if not touched or not touched.paths:
+        caps, touched, shot = self.held[key], self.touched.get(key[1]), self.answered.get(key[1])
+        if not (touched and touched.paths) and not shot:
             return caps
         had = self.merged.pop(key, None)
-        if not (had and had[0] is caps and had[1] == touched.version):
-            surface = with_touches(caps["surface"][0], touched)
-            had = caps, touched.version, {**caps, "surface": (surface, json_bytes(surface))}
+        version = touched.version if touched else 0
+        if not (had and had[0] is caps and had[1] == version and had[3] is shot):
+            surface, new = caps["surface"][0], dict(caps)
+            if touched and touched.paths:
+                surface = with_touches(surface, touched, shot.missed if shot else ())
+            if shot:
+                surface = {**surface, "path_status": shot.path_status, "run_requests": shot.run_requests}
+                if "tree" in caps:
+                    tree = caps["tree"][0]
+                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses"), shot.agents.get(targets._text(a.get("id")), (0, 0))))}
+                                               for a in targets._rows(tree.get("agents"))]}
+                    new["tree"] = tree, json_bytes(tree)
+            new["surface"] = surface, json_bytes(surface)
+            had = caps, version, new, shot
         self.merged[key] = had
         while len(self.merged) > HELD_RUNS:
             del self.merged[next(iter(self.merged))]
@@ -476,6 +523,11 @@ class Runs:
         maps = self.maps.load() if self.maps else ({}, [])
         if not any(m["match"].get("hosts") for m in maps[0].values()):
             return []
+        found = self._own_map(name, run, maps)
+        return found["match"].get("hosts", []) if found else []
+
+    def _own_map(self, name, run, maps):
+        """The target map that fits the run by itself, or None."""
         with self.lock:
             had, caps = self.hosts.get(run["id"]), self.held.get((name, run["id"]))
             if had and had[0][0] is maps and had[0][2] == run and (caps is None or caps is had[0][1]):      # not held: nobody looks at the run
@@ -483,8 +535,8 @@ class Runs:
             self.get(name, run["id"])
             caps = self.held[name, run["id"]]
             found = targets.pick(maps[0], run, caps["surface"][0]["points"])
-            self.hosts[run["id"]] = (maps, caps, dict(run)), found["match"].get("hosts", []) if found else []
-            return self.hosts[run["id"]][1]
+            self.hosts[run["id"]] = (maps, caps, dict(run)), found
+            return found
 
     def touch(self):
         """Reads the calls that finished since the last time for touches.  Its cost is that of those calls."""
@@ -526,6 +578,57 @@ class Runs:
                     self.store.run_event(f"{name}/{rid}/surface")
                 if named:
                     self.store.add_paths(named)
+
+    def answer(self, logs):
+        """Joins what the targets' access logs gained to the runs matched or looked at."""
+        for name in self.plugins:
+            if "surface" not in self.plugins[name]["capabilities"]:
+                continue
+            with self.lock:
+                runs = {r["id"]: r for r in self.runs[name]}
+                asked = (self.store.homed(name) | {rid for _, rid in self.held}) & runs.keys()
+                for d in (self.answers, self.answered):
+                    for rid in d.keys() - runs.keys():
+                        del d[rid]
+            for rid in asked:
+                self._answer(name, runs[rid], logs)
+
+    def _answer(self, name, run, logs):
+        rid, span = run["id"], requests.window(run)
+        found = self._own_map(name, run, self.maps.load()) if self.maps and span else None
+        log = logs.of(found["name"]) if found else None
+        if log is None:
+            self.answers.pop(rid, None)
+            self._show_answers(name, rid, None, {})
+            return
+        mine = self.answers.get(rid)
+        if mine is None or mine.log is not log or not mine.fits(found, *span):
+            mine = self.answers[rid] = requests.Answers(found, *span)
+        fresh = mine.take(log)
+        with self.lock:
+            caps = self.held.get((name, rid))
+            if caps and "tree" in caps:             # not held: as it was last known
+                mine.over = frozenset(targets._text(a.get("id")) for a in targets._rows(caps["tree"][0].get("agents")) if a.get("status") in requests.OVER)
+        lines = self.store.lines_of((name, rid))
+        if fresh or mine.joined != (lines, mine.over):
+            mine.joined = lines, mine.over
+            self._show_answers(name, rid, *mine.join(lines))
+
+    def _show_answers(self, name, rid, shot, lines):
+        with self.lock:
+            had = self.answered.get(rid)
+            if shot == had:
+                changed = ()
+            else:
+                changed = ("surface",) if had and shot and had.agents == shot.agents else ("surface", "tree")
+                if shot:
+                    self.answered[rid] = shot
+                else:
+                    del self.answered[rid]
+        for cap in changed:
+            if cap in self.plugins[name]["capabilities"]:
+                self.store.run_event(f"{name}/{rid}/{cap}")
+        self.store.set_answers((name, rid), lines)
 
     def match(self):
         """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often,
@@ -759,6 +862,8 @@ class App:
             self.csp += "; frame-ancestors " + frame_ancestors
         d = settings["prompt_stream_dir"]
         self.tail = Tail(d, settings["tail_mb"]) if d else None
+        d = settings.get("access_log_dir")
+        self.logs = requests.Logs(d, settings["tail_mb"]) if d else None
         self.clients = threading.BoundedSemaphore(MAX_CLIENTS)
         self.stopping = threading.Event()
         self.server = Server(("127.0.0.1", settings["port"]), Handler)
@@ -830,6 +935,8 @@ class App:
         """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself."""
         jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match),
                                                        (f"the touches of {n}", r.touch)] for n, r in self.runs.items()]
+        if self.logs:
+            jobs.append([(f"the access log for {n}", functools.partial(r.answer, self.logs)) for n, r in self.runs.items()])
         for steps in jobs:
             threading.Thread(target=self.watch, args=steps, daemon=True, name="watcher").start()
 
@@ -842,6 +949,7 @@ class App:
 def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m agent_monitor", description="Agent live monitor, on 127.0.0.1 only")
     p.add_argument("--settings", metavar="PATH", help="settings file (default: agent_monitor/settings.json)")
+    p.add_argument("--access-log-dir", metavar="PATH", help="folder of the targets' access logs (overrides access_log_dir of the settings file)")
     p.add_argument("--selftest", action="store_true", help="run the offline self-test")
     args = p.parse_args(argv)
     if args.selftest:
@@ -849,6 +957,9 @@ def main(argv=None):
         return 1 if run_selftests()[1] else 0
     try:
         settings, keys = load_settings(args.settings)
+        if args.access_log_dir:
+            settings["access_log_dir"] = os.path.abspath(os.path.expanduser(args.access_log_dir))
+            keys = sorted({*keys, "access_log_dir"})
         app = App(settings, keys)
     except ValueError as e:
         print(f"agent_monitor: {e}", file=sys.stderr)

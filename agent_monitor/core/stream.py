@@ -47,6 +47,7 @@ class Tail:
         self.first = None           # the oldest file followed; None until the first load
         self.unplaced = {}          # files of the first load not opened yet: name -> (its size when listed, the bytes of its end to read)
         self.ok = False             # the folder could be listed at the last poll
+        self.restarts = 0           # how often a file was replaced or truncated, and so read again from its start
         self.at = ("", None)        # the last yielded line's log: file name and time of its last change
 
     def poll(self):
@@ -123,6 +124,7 @@ class Tail:
             fid = (st.st_dev, st.st_ino)
             if f.id is not None and (fid != f.id or st.st_size < f.offset or self._anchor(h, f.offset) != f.anchor):
                 f.offset, f.anchor, f.skipping = 0, b"", False      # replaced or truncated: start this file again
+                self.restarts += 1
             f.id = fid
             self.at = (os.path.basename(path), st.st_mtime)
             h.seek(f.offset)

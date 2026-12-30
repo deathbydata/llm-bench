@@ -67,7 +67,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
 | `agent_monitor/core/stream.py` | 690 |
-| `agent_monitor/server/app.py` | 870 |
+| `agent_monitor/server/app.py` | 980 |
 | `agent_monitor/static/views/graph.js` | 850 |
 | `agent_monitor/static/views/target.js` | 940 |
 | `agent_monitor/tests/selftest_base.py` | 900 |
