@@ -79,6 +79,8 @@ def shapes(ok, root):
     for text, what in (('{"agents": [{"id"', "half-written"), ("", "empty"), ("[1]", "of another shape"), ('{"agents": 1, "findings": {}, "points": "x", "todos": null}', "without rows")):
         write(root, "over", agents=text, findings=text, surface=text, usage=text, plan=text)
         ok(all(plugins.call("artex", c, by["over"]) == plugins.EMPTY[c] for c in CAPS), f"files {what}: the empty values")
+    write(root, "over", usage='{"requests": NaN, "input_tokens": 1e999, "output_tokens": 5}', surface='{"points": [{"label": "/a", "depth": NaN}]}')
+    ok(plugins.call("artex", "usage", by["over"]) == {"output_tokens": 5} and "depth" not in plugins.call("artex", "surface", by["over"])["points"][0], "NaN and Infinity are left out")
     ok(all(plugins.call("artex", c, dict(live)) == plugins.EMPTY[c] for c in CAPS) and plugins.call("artex", "runs", os.path.join(root, "absent")) == [], "no folder: nothing is read")
 
 

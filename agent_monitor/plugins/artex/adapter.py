@@ -41,6 +41,10 @@ def _str(v):
         return None
 
 
+def _num(v):
+    return v if type(v) is int or type(v) is float and math.isfinite(v) else None
+
+
 def _keep(**fields):
     """A field the export lacks is left out."""
     return {k: v for k, v in fields.items() if v is not None}
@@ -208,9 +212,8 @@ def surface(run):
         label = _str(p.get("label"))
         if label:
             state, raw = _word(p, "state", POINT_STATE, "untested")
-            depth = p.get("depth")
             points.append(_keep(id=_str(p.get("id")) or label, label=label, kind=_str(p.get("kind")), state=state, raw=raw,
-                                depth=depth if type(depth) in (int, float) else None))
+                                depth=_num(p.get("depth"))))
     for k in _rows(run, "surface.json", "links"):
         agent, point = _str(k.get("agent")), _str(k.get("point"))
         if agent and point:
@@ -220,7 +223,7 @@ def surface(run):
 
 def usage(run):
     u = _dict(_load(getattr(run, "folder", None), "usage.json"))
-    return {k: u[k] for k in ("requests", "input_tokens", "output_tokens", "cached_tokens") if type(u.get(k)) in (int, float)}
+    return _keep(**{k: _num(u.get(k)) for k in ("requests", "input_tokens", "output_tokens", "cached_tokens")})
 
 
 def plan(run):
