@@ -188,7 +188,7 @@ def main():
 
         ws.call("Page.navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/index.html")
         until("window.ready === 1")
-        until("[...document.querySelectorAll('link[data-view-css]')].length===3 && [...document.querySelectorAll('link[data-view-css]')].every(e=>e.sheet)")
+        until("[...document.querySelectorAll('link[data-view-css]')].length===4 && [...document.querySelectorAll('link[data-view-css]')].every(e=>e.sheet)")
         motion = lambda how: ws.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": how}])
         motion("reduce")            # places change at once
 
