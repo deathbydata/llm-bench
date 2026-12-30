@@ -148,6 +148,7 @@ path, the time of the call and the tool's name.
   `browser_navigate`) and requests (`send_request`, `repeat_request`). Notes, to-dos, creating and messaging agents, reports,
   finishing, thinking, reading the proxy's history and any tool not known make none. What a command does with a URL is not
   known: one it only prints or sends as a header counts.
+  ARTEX lets through `Bash` only.
 - **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
   of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
   A URL in the path or query of another one is a value and never counts.

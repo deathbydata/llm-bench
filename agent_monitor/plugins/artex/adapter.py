@@ -10,6 +10,8 @@ SCHEMA = 1
 MAX_BYTES = 20 * 1024 * 1024
 NEAR = 120              # seconds between a conversation's first call and its row in calls.json, at most
 MAX_CALLS = 2000        # the exporter keeps the newest; a full list may lack older ones
+MAX_ADDRESSES, MAX_ADDRESS = 16, 200
+ACTS = frozenset({"Bash"})     # the tools that act on the target, by whole name
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as _f:
     CALLERS = frozenset(json.load(_f)["callers"])
 
@@ -103,7 +105,18 @@ def _run(name, folder):
     run = Run(_keep(id=name, name=_str(task.get("name")) or name, target=_str(task.get("target")), status=status, raw=raw,
                     started=_str(task.get("started")), ended=_str(task.get("ended"))))
     run.folder, run.exported = folder, task.get("exported")
+    said = task.get("addresses")
+    run.addresses = tuple(dict.fromkeys(v for v in (said if isinstance(said, list) else ()) if isinstance(v, str) and len(v) <= MAX_ADDRESS))[:MAX_ADDRESSES]
     return run
+
+
+def addresses(run):
+    return getattr(run, "addresses", ())
+
+
+def touch_args(name, args):
+    """The arguments of a tool that acts on the target; None for one that only names it (a report) or is not known."""
+    return args if isinstance(name, str) and name in ACTS else None
 
 
 def runs(root):
