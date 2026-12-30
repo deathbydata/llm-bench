@@ -457,6 +457,74 @@ def test_tool_lines(ok):
     ok(lines() == [] and s.bytes == held(s), "lines go with their conversation")
 
 
+def test_segments(ok):
+    """A stream id whose calls begin again at the opening: one conversation per run."""
+    again_ = {"lab__messages__rewritten": True}
+    task = "t" * 100000 + " the end"
+
+    def play(*recs, **limits):
+        s = stream.Store(**limits)
+        for r in recs:
+            s.feed(line(r))
+        return s
+
+    def where(s):
+        return {cid: [c.info["span_id"] for c in v.calls] for cid, v in s.conversations.items()}
+
+    def run(n, day, **more):
+        return [rec(f"{n}1", new=[task, "go"], start=f"2026-01-0{day}T00:00:00Z", **more, **tools(("t1", "shell", n))),
+                rec(f"{n}2", base=2, new=["r1" + n, "o1" + n], **tools(("t2", "shell", n))), rec(f"{n}3", base=4, new=["r2" + n])]
+
+    two = {"c1": ["a1", "a2", "a3"], "c1~b1": ["b1", "b2", "b3"]}
+    for name, more in (("", {}), (", marked rewritten by a writer that knew the first run", again_)):
+        lines = run("a", 2) + run("b", 3, **more)
+        s = play(*lines)
+        ok(where(s) == two, f"segments: a second run under one stream id is its own conversation{name} ({where(s)})")
+        if where(s) != two:
+            return
+        b = s.conversation("c1~b1")
+        ok(b["conversation"]["first_time"] == "2026-01-03T00:00:00Z" and s.calls["b1"].tail.endswith(" the end") and b["messages"][2] == msg("r1b")
+           and s.conversation("c1")["conversation"]["first_time"] == "2026-01-02T00:00:00Z" and s.calls["a1"].tail == s.calls["b1"].tail, f"segments: each has its own first time, tail and messages{name}")
+        ok({x["id"]: x["conversation"] for x in s.state()["tool_lines"]} == {"a1/0": "c1", "a2/0": "c1", "b1/0": "c1~b1", "b2/0": "c1~b1"}, f"segments: the tool lines carry their own{name}")
+        ok(where(play(*lines)) == two and s.bytes == held(s), f"segments: the same lines give the same ids{name}")
+    s.feed(line(run("b", 3)[0]))
+    ok(where(s) == two, "segments: a second end line of the first call stays where it was")
+    s = play(*lines, *run("c", 4))
+    ok(list(where(s)) == ["c1", "c1~b1", "c1~c1"], "segments: a third run is a third one")
+
+    a = run("a", 2)
+    for name, more in (("a retry of the first call", [rec("x", new=[task, "go"])]), ("a rewritten retry of it", [rec("x", new=[task, "go"], **again_)])):
+        ok(list(where(play(a[0], *more, a[1]))) == ["c1"], f"segments: {name} does not split")
+    for name, x in (("a compaction", rec("x", new=[task, "a summary"], **again_)), ("a compaction that keeps the first message", rec("x", new=[task, "go", "a summary"], **again_)),
+                    ("the full list again", rec("x", new=[task, "go", "r1a", "o1a", "r2a", "new"])), ("another first message", rec("x", new=["sys", "other"])),
+                    ("a call whose history is at the server", rec("x", new=[task, "go"], lab__previous_response_id="p"))):
+        ok(list(where(play(*a, x))) == ["c1"], f"segments: {name} does not split")
+    late = rec("x", new=[task, "go"])
+    ok(list(where(play(a[0], rec("x", status="started"), *a[1:], late))) == ["c1"], "segments: a retry that ends after the conversation went on does not split")
+
+    for name, conv in (("without a conversation id", None), ("without messages", "c1")):
+        b = run("b", 3)
+        s = play(*a, rec("b1", conv, "started"), *b)
+        ok(where(s) == two and s.bytes == held(s), f"segments: a start line {name} ends in the right one ({where(s)})")
+    s = play(*a, *run("b", 3)[:2], rec("b3", None, "started"), run("b", 3)[2])
+    ok(where(s) == two, "segments: so does one of a later call")
+
+    # two runs at once: the base continues the newest call, a switch gives the full list
+    more = [rec("a4", new=[task, "go", "r1a", "o1a", "r2a", "o2a"], **again_), rec("a5", base=6, new=["r3a"])]
+    ok(where(play(*a, *run("b", 3)[:2], *more)) == {"c1": ["a1", "a2", "a3", "a4", "a5"], "c1~b1": ["b1", "b2"]}, "segments: two runs at once keep their calls apart")
+
+    s = play(*lines, rec("z", "c2", new=["x"]), max_conversations=2)
+    ok(list(s.conversations) == ["c1~b1", "c2"] and where(s)["c1~b1"] == two["c1~b1"] and s.bytes == held(s) and {x.conversation for x in s.lines.values()} == {"c1~b1"},
+       "segments: dropping the older one leaves the newer")
+    s.feed(line(rec("b4", base=5, new=["r3b"])))
+    ok(where(s)["c1~b1"][-1] == "b4" and "c1" not in s.conversations, "segments: a later call still joins it")
+    s.feed(line(rec("y", "c2", new=["x"])))
+    s.feed(line(rec("w", "c3", new=["x"])))
+    ok(set(s.conversations) == {"c2", "c3"} == set(s.segments), "segments: dropped ones leave nothing behind")
+    s = play(*a, *run("b", 3), max_calls=1)
+    ok(where(s) == {"c1": ["a3"], "c1~b1": ["b3"]} and s.bytes == held(s), f"segments: a restart is seen when max_calls dropped the opening ({where(s)})")
+
+
 def test_tail(ok, tmp):
     def fresh(name, **kw):
         d = os.path.join(tmp, name)
@@ -656,6 +724,11 @@ def test_first_usage(ok, tmp):
     got = asked(call("u3", "late"), answer="a1")
     ok([(c["id"], c.get("first_usage")) for c in got] == [("late", {"input_tokens": 10, "output_tokens": 2})], "first_usage: asked again at once when the counts arrive late")
     ok(store.agents == {"late": "a1"} and asked() == [], "first_usage: the late answer is taken, and a matched conversation is not asked about")
+
+    asked(call("v1", "root", start="2026-01-02T03:04:05Z"), call("v2", "root", base=1), answer="old")
+    got = asked(call("v3", "root", start="2026-01-03T03:04:05Z"), answer="new")
+    ok([(c["id"], c["first_time"]) for c in got] == [("root~v3", "2026-01-03T03:04:05Z")] and (store.agents.pop("root"), store.agents.pop("root~v3")) == ("old", "new"),
+       f"segments: match is offered the restarted conversation with its own first time ({got})")
 
     text = f"you are agent {B}, look"
     for e in (call("s1", "with", text, start="2026-01-02T03:04:05Z"), call("s2", "without", text, start="2026-01-02T03:04:05Z", gen_ai__usage__input_tokens=None)):
@@ -894,7 +967,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:

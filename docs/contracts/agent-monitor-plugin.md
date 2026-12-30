@@ -65,6 +65,10 @@ Two more functions are optional and belong to no capability; the base uses them 
 | `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts |
 A hook that fails gives None: no touch, and its error is in `/api/plugins`. The server reaches both through `plugins.hook(name, function)`.
 
+A conversation is one run of calls under a stream id. When a call begins again at the opening after the conversation had gone past it
+(a framework's root agent opens every run with the same text), it starts a new conversation, with its own first call, first time and tail.
+The first keeps the stream's `gen_ai.conversation.id`; a later one is `<stream id>~<span id of its first call>`, the same whenever the lines are read again.
+
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
 `first_record` is `{system, messages}` of the conversation's first call. The monitor keeps the first 64 KB
 of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
