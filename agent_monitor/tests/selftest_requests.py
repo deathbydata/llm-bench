@@ -5,6 +5,7 @@ import sys
 import tempfile
 import traceback
 
+from .. import targets
 from ..core import requests, touches
 from ..server import app as server
 from .selftest_base import append, rec, until
@@ -25,14 +26,14 @@ def tool(name, start, end=None, *paths, agent="one"):
     return requests.Line(name, agent, f"{DAY}T{start}Z", end and f"{DAY}T{end}Z", paths)
 
 
-def answers(tmp, name, *entries, window=WINDOW):
+def answers(tmp, name, *entries, window=WINDOW, map=MAP):
     """(the counts, the log, its file) of these lines."""
     folder = os.path.join(tmp, name, "shop")
     os.makedirs(folder)
     file = os.path.join(folder, DAY + ".jsonl")
     append(file, *(e if isinstance(e, bytes) else json.dumps(e).encode() + b"\n" for e in entries))
     log = requests.Logs(os.path.join(tmp, name)).of("shop")
-    got = requests.Answers(MAP, *window)
+    got = requests.Answers(map, *window)
     got.take(log)
     return got, log, file
 
@@ -47,6 +48,21 @@ def test_kinds(ok, tmp):
     ok(shot.path_status["/a"] == {"ok": 1, "miss": 0, "login": 2, "refused": 1, "error": 1, "last": f"{DAY}T03:04:08Z", "on_map": True}, f"one path's answers {shot.path_status['/a']}")
     ok(shot.run_requests == {"total": 8, "ok": 2, "miss": 1, "login": 2, "refused": 1, "error": 1, "discovered": 1}, f"the run's {shot.run_requests}")
     ok(shot.missed == {"/b/7"} and shot.path_status["/new"]["on_map"] is False and "secret" not in str(shot), "a path with only misses; one off the map; no query")
+
+
+def test_login_redirect(ok, tmp):
+    rule = {"methods": ["GET"], "status": [302]}
+    to = dict(MAP, login_redirect=rule)
+    got, _, _ = answers(tmp, "redirect", entry("/a", 302, location=None), entry("/a", 302), entry("/b/1", 302, method="POST"), entry("/login.php", 302),
+                        entry("/b/2", 301), entry("/b/3", 302, location="/b/1"), entry("/b/4", 302, location="/login.php", method="POST"), map=to)
+    said = {p: (v["login"], v["ok"]) for p, v in got.join([])[0].path_status.items()}
+    table(ok, "a redirect with no location logged", [(f"{p} {said.get(p)}", said.get(p) == want) for p, want in (
+        ("/a", (2, 0)), ("/b/1", (0, 1)), ("/b/2", (0, 1)), ("/b/3", (0, 1)), ("/b/4", (1, 0)), ("/login.php", (0, 1)))])
+    for n, bad in enumerate((None, True, {}, {"methods": "GET", "status": [302]}, {"methods": ["GET"], "status": ["302"]})):
+        got, _, _ = answers(tmp, f"redirect{n}", entry("/a", 302), map=dict(MAP, login_redirect=bad) if bad is not None else MAP)
+        ok(got.totals["ok"] == 1 and not got.totals["login"], f"no usable field, ok as before: {bad}")
+    shipped = targets.load_all(os.path.join(os.path.dirname(targets.__file__)))[0]
+    ok([n for n, m in shipped.items() if targets.login_redirect(m)] == ["dvwa"] and shipped["dvwa"]["login_redirect"] == rule, "only the dvwa map has it")
 
 
 def test_bad(ok, tmp):
@@ -227,7 +243,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_bad, test_replaced, test_window, test_join, test_join_cost, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_login_redirect, test_bad, test_replaced, test_window, test_join, test_join_cost, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:

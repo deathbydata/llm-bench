@@ -127,6 +127,18 @@ def validate(m):
         _learn(c, ("what", "how"), f"classes: {k[:40]}")
 
 
+def login_redirect(m):
+    """(methods, statuses) of the map's `login_redirect`, or None: absent, or a shape that is not the contract's."""
+    v = m.get("login_redirect")
+    if not isinstance(v, dict):
+        return None
+    methods, status = v.get("methods"), v.get("status")
+    if not (isinstance(methods, list) and methods and all(isinstance(x, str) for x in methods)
+            and isinstance(status, list) and status and all(type(x) is int for x in status)):
+        return None
+    return frozenset(x.upper() for x in methods), frozenset(status)
+
+
 def _load(path):
     with open(path, "rb") as f:
         raw = f.read(MAX_BYTES + 1)
