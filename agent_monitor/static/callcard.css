@@ -1,0 +1,36 @@
+/* The CALL card (callcard.js). */
+.cp-card { width: 384px; max-width: 100%; box-sizing: border-box; overflow: hidden auto; padding-bottom: 14px; color: var(--am-text); font: 12px/1.5 var(--am-font-data); }
+.cp-card[hidden] { display: none; }
+.cp-card button { margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cp-card button[hidden] { display: none; }
+.cp-card button:focus-visible { outline: 2px solid var(--am-accent); outline-offset: 2px; }
+.cp-card .cp-lab { font-size: 11px; letter-spacing: .14em; color: var(--am-muted); }
+.cp-top { display: flex; align-items: center; gap: 6px; padding: 12px 16px; border-bottom: 1px solid var(--am-line); }
+.cp-grow { flex: 1; min-width: 0; }
+.cp-tool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.cp-card .cp-sq { width: 32px; height: 32px; border: 1px solid var(--am-line); border-radius: min(var(--am-radius), 6px); text-align: center; font-size: 14px; }
+.cp-card .cp-sq[aria-disabled=true] { opacity: .35; cursor: default; }
+.cp-kv { display: grid; grid-template-columns: 64px 1fr; gap: 5px 10px; padding: 14px 16px 0; color: var(--am-muted); }
+.cp-kv b { font-weight: 600; color: var(--am-text); }
+.cp-sec { padding: 18px 16px 0; }
+.cp-sec > .cp-lab { margin-bottom: 7px; }
+.cp-well { padding: 9px 11px; background: color-mix(in srgb, var(--am-bg) 82%, #000); border: 1px solid var(--am-line); border-radius: 6px; }
+.cp-cmd { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 19px; }
+.cp-cmd.cp-full { display: block; max-height: 320px; overflow: auto; }
+.cp-card .cp-more { margin-top: 6px; font-size: 11px; color: var(--am-accent); }
+.cp-hops { list-style: none; margin: 4px 0 0; padding: 0; }
+.cp-hp { position: relative; display: flex; gap: 14px; min-height: 58px; overflow-wrap: anywhere; }
+.cp-hp:last-child { min-height: 44px; }
+.cp-hp:not(:last-child)::before { content: ""; position: absolute; left: 9px; top: 24px; bottom: 4px; width: 2px; background: var(--am-accent); }
+.cp-hp.cp-p2:not(:last-child)::before { left: 8px; width: 4px; background: var(--am-pt-vulnerable); }
+.cp-hop { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--am-accent); color: var(--am-bg); font-weight: 700; font-size: 11px; }
+.cp-hop.cp-h3 { background: var(--am-pt-vulnerable); }
+.cp-hp b { display: block; font-size: 13px; line-height: 20px; }
+.cp-hp.cp-p3 b { color: var(--am-pt-vulnerable); }
+.cp-hp div > span, .cp-none { color: var(--am-muted); }
+.cp-opts { margin: 18px 16px 0; border-top: 1px solid var(--am-line); }
+.cp-card .cp-tgl { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; border-bottom: 1px solid var(--am-line); }
+.cp-tgl i { position: relative; width: 34px; height: 18px; box-sizing: border-box; border: 1px solid var(--am-muted); border-radius: 9px; }
+.cp-tgl i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--am-muted); }
+.cp-tgl[aria-checked=true] i { border-color: var(--am-accent); }
+.cp-tgl[aria-checked=true] i::after { left: 18px; background: var(--am-accent); }
