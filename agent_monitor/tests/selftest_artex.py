@@ -131,6 +131,7 @@ def matching(ok, new):
     ok(ask(two(task=task(started=None), calls={"calls": [row()]})) is None, "another task with no known start")
     ok(ask(two(task=task())) is None and ask(two(task=task(), calls="{")) is None, "another task at the time whose calls are not known")
     ok(ask(two(task="{", calls={"calls": [row()]})) is None and ask(two(task="{")) == "worker", "a folder without a readable task: only a row counts")
+    ok(all(ask(two(task=t, calls=c)) is None for t in ("{", task(schema=2)) for c in ("{", {"calls": [{**row(), "time": "?"}]})), "nor one whose calls cannot tell")
 
 
 def run():

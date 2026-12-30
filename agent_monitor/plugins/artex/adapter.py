@@ -149,8 +149,8 @@ def _candidates(folder, first, counts):
 def _rival(name, folder, first, counts):
     """That other task may own the call too: it was on, or may have been, and has such a row or cannot tell."""
     other, rows = _run(name, folder), _candidates(folder, first, counts)
-    if other is None:                   # not a task the monitor can read: only a row speaks for it
-        return bool(rows)
+    if other is None:                   # not a task the monitor can read: only its calls.json speaks for it
+        return bool(rows) or rows is None and os.path.lexists(os.path.join(folder, "calls.json"))
     began, end = _span(other)
     if began is not None and first < began or end is not None and first > end:
         return False
