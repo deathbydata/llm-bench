@@ -48,7 +48,7 @@ and calls again only on a change.
 | Function | Capability | Returns |
 |---|---|---|
 | `runs(root)` | always | `[run]`, newest first |
-| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, and `first_user_tail` when it was cut |
+| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, `first_user_tail` when it was cut, and `first_usage` when known |
 | `tree(run)` | `tree` | `{agents: [agent], flags: [flag]}` |
 | `notes(run)` | `notes` | `[note]` |
 | `plan(run)` | `plan` | `{todos: [todo], extras: [section]}` |
@@ -70,6 +70,9 @@ A hook that fails gives None: no touch, and its error is in `/api/plugins`. The 
 of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
 32 KB as text (`""` when that is not known: the message holds more than text, say). The text between
 the two is not given.
+`first_usage` is `{input_tokens, output_tokens}` of that same call, as the stream gives them. The key is
+absent as long as the stream has not given both counts (it does so when the call ends); none is made up. A
+conversation still without an agent is asked about again once they are known.
 
 The Strix adapter takes only a conversation that began within the run, and reads its first user message:
 - A sub-agent: the message ends in its identity block, which is its own id, its parent's id, perhaps
@@ -260,3 +263,4 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-29: `theme.css`, `view.js`, `views` and `default_view` take effect. View `orbit` is now `target`. New tokens (points, branches,
   lanes, `--am-font-ui`, `--am-radius`, `--am-texture`), hook `emblem`, what each hook may give, dropping, section 8.
 - 2026-12-29: touches: `point.inferred`, `link.count` and `link.tool`, `touches_dropped`, and the optional `addresses` and `touch_args`. No plugin has to change.
+- 2026-12-30: `match` gets optional `first_usage`, the first call's token counts. No plugin has to change.

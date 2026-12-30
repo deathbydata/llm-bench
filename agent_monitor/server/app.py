@@ -189,8 +189,9 @@ class LiveStore(Store):
             return out
 
     def unmatched(self):
-        """[(id, caller, first span, first record, first time, the end of its first user message if that was cut)] of the
-        conversations with no agent yet.  One whose beginning was not read is left out: a later message may name other agents."""
+        """[(id, caller, first span, first record, first time, the end of its first user message if that was cut,
+        the first call's token counts if the stream gives both)] of the conversations with no agent yet.
+        One whose beginning was not read is left out: a later message may name other agents."""
         with self.changed:
             for d in (self.agents, self.tried, self.homes):
                 for cid in [x for x in d if x not in self.conversations]:
@@ -202,7 +203,9 @@ class LiveStore(Store):
                     continue
                 caller = next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), None)
                 record = {"system": self.defs["system"].get(first.info["system_hash"]), "messages": first.input}
-                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail))
+                usage = {k: first.info[k] for k in ("input_tokens", "output_tokens")}
+                usage = usage if all(isinstance(n, int) for n in usage.values()) else None
+                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail, usage))
             return out
 
     def set_agent(self, cid, agent, home):
@@ -498,21 +501,24 @@ class Runs:
                     self.store.run_event(f"{name}/{rid}/surface")
 
     def match(self):
-        """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often."""
+        """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often,
+        and at once when its first call or that call's token counts do."""
         now = time.monotonic()
-        for cid, caller, span, record, first_time, tail in self.store.unmatched():
+        for cid, caller, span, record, first_time, tail, usage in self.store.unmatched():
             name = plugins.for_caller(caller, self.folder)
             what, tries, at = self.store.tried.get(cid, (None, 0, 0))
-            if what and what[:2] != (span, name):
+            if what and what[:3] != (span, usage, name):
                 what, tries, at = None, 0, 0
             with self.lock:
-                if not self.runs.get(name) or what == (span, name, self.version) or now < at:
+                if not self.runs.get(name) or what == (span, usage, name, self.version) or now < at:
                     continue
                 with self.store.changed:        # the other plugins' threads go through it
-                    self.store.tried[cid] = ((span, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
+                    self.store.tried[cid] = ((span, usage, name, self.version), tries + 1, now + min(MAX_RETRY_S, 2 ** min(tries, 10)))
                 conversation = {"id": cid, "caller": caller, "first_record": record, "first_time": first_time}
                 if tail is not None:
                     conversation["first_user_tail"] = tail
+                if usage is not None:
+                    conversation["first_usage"] = dict(usage)      # its own: `tried` holds the other
                 agent, rid = next(((a, r["id"]) for r in self.runs[name] for a in [plugins.call(name, "match", r, conversation, folder=self.folder)]
                                    if isinstance(a, str)), (None, None))
             if agent is not None:
