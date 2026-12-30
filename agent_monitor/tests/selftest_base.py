@@ -523,6 +523,11 @@ def test_segments(ok):
     ok(set(s.conversations) == {"c2", "c3"} == set(s.segments), "segments: dropped ones leave nothing behind")
     s = play(*a, *run("b", 3), max_calls=1)
     ok(where(s) == {"c1": ["a3"], "c1~b1": ["b3"]} and s.bytes == held(s), f"segments: a restart is seen when max_calls dropped the opening ({where(s)})")
+    s = play(*a, rec("b1", status="started"), *run("b", 3), max_calls=1)
+    ok(where(s) == {"c1": [], "c1~b1": ["b3"]} and s.bytes == held(s), f"segments: so is one whose start line was the only call left ({where(s)})")
+    s = play(rec("n", None, "started"), *a, rec("m", status="started"), rec("m", "c2", new=["x"]), max_calls=1)
+    s.feed(line(rec("n", new=[task, "go"])))
+    ok(where(s) == {"c1": ["n"], "c2": ["m"]} and s.bytes == held(s), f"segments: a call may join a conversation that has only dropped ones ({where(s)})")
 
 
 def test_tail(ok, tmp):

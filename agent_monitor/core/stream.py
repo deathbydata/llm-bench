@@ -363,10 +363,10 @@ def _opening(messages):
 def _restarts(conv, call):
     """Whether the call begins again at the conversation's opening, after an earlier call had gone past it.  A writer that still
     knows the earlier run marks such a call as rewritten too: then every message must be the opening's, which a compaction's are not."""
-    if call.base or not call.input or call.order <= conv.calls[0].order:
+    if call.base or not call.input or call.order <= (conv.began if conv.dropped else conv.calls[0].order):
         return False
-    first = conv.calls[0]
-    opening = conv.opening if conv.dropped else None if first.base or not first.input else _opening(first.input)
+    first = None if conv.dropped else conv.calls[0]
+    opening = conv.opening if not first else None if first.base or not first.input else _opening(first.input)
     if not opening or opening[0] != len(call.input):
         return False
     if not conv.grown and not any(c.order < call.order and _count(c) > opening[0] for c in conv.calls):
