@@ -584,7 +584,7 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
 
     # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
-    fresh(m, 1600, 1000, 0, 310)
+    fresh(m, 1600, 1136, 0, 310)
     lost = lambda d, box, ids: [i for i in ids for x in [label(d, "agent:" + i)] if not x or not x["visible"] or x["box"][0] < box[2] and box[0] < x["box"][2] and x["box"][1] < box[3] and box[1] < x["box"][3]]
     panel = "(() => { const s = document.querySelector('.tv-stage').getBoundingClientRect(), b = document.querySelector('.tv-dock').getBoundingClientRect(); return [b.left - s.left, b.top - s.top, b.right - s.left, b.bottom - s.top]; })()"
     turn = "(async () => { prefs = {camera: {az: %s, pitch: .3, zoom: 1, auto: false}}; view.update({...%s, run: {...model.run, id: 'turn-%s'}}); await settle(); })()"
