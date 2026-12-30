@@ -113,6 +113,9 @@ The steps behind `AGENTS.md` rules 8.5 and 8.6.
 - **Baseline with two or more units:** a unit that changes engine check counts (`bench_fit.py`, `engine/`, `tests/`, `scripts/` or a module self-test) carries the regenerated `tests/baseline/checks.json` in its own PR (`checkdump.py > tests/baseline/checks.json`, then `--check`), one such unit at a time, because CI's `checkdump --check` needs exact counts. `checkdump` runs every engine suite and takes minutes: a dashboard-only unit never runs it.
 - **Wrap-up PR, once per build** (two or more units, rule 8.6): one unit branch from `origin/develop` with every merged unit's changelog line under "Unreleased" and ledger row (`devtools/ledger.py add`, builder and check, from the finish notices) not already on `develop`, and `devtools/docsizes.py --write`. Data only: green CI is its check, and the integrator merges it.
 - After a squash, `git log origin/develop..HEAD` still lists old commits even when the files match: trust the two-dot diff (rule 8.3).
+- **Wave build** (skill tier 4, `AGENTS.md` rule 8.5): each unit of a wave is checked, then merged into the wave branch `wave/<name>-<n>` (from `origin/develop`), not into `develop`.
+- One PR takes the wave branch into `develop` and CI runs once on the combined result; a red run is traced to its unit by the failing test's file and fixed there.
+- The integrator merges that PR after green CI; `develop` is merged in and CI re-run only when files overlap with what merged in between.
 
 ## Releases and run folders
 
