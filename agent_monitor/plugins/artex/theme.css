@@ -1,0 +1,30 @@
+/* ARTEX: a task laid out as a plan.  Violet on ink, a dotted drawing ground, soft corners, hex roles on straight lines; coral stays for what broke. */
+[data-plugin="artex"] {
+  --am-bg: #0C0A14;
+  --am-panel: #15121F;
+  --am-line: #2B2540;
+  --am-text: #DEDAEE;
+  --am-muted: #8A83A6;
+  --am-accent: #B69CFF;
+  --am-accent-dim: #211B36;
+  --am-st-running: #B69CFF;
+  --am-st-waiting: #8A83A6;
+  --am-st-done: #B3ADCB;
+  --am-st-failed: #FF5D6C;
+  --am-st-stopped: #8A83A6;
+  --am-lv-error: #FF5D6C;
+  --am-lv-warning: #FFB454;
+  --am-lv-note: #8A83A6;
+  --am-pt-untested: #8A83A6;
+  --am-pt-clean: #5FD6C4;
+  --am-pt-vulnerable: #FF5D6C;
+  --am-pt-blocked: #FFB454;
+  --am-branch-1: #6EC8FF;
+  --am-branch-2: #E39BE8;
+  --am-branch-3: #5FD6C4;
+  --am-glow: 0 0 0 1px #B69CFF66, 0 0 18px #B69CFF40;
+  --am-radius: 10px;
+  --am-node-shape: hex;
+  --am-edge-style: straight;
+  --am-texture: dots;
+}

@@ -38,6 +38,7 @@ any free one, and a data folder that is not there stops the start. The monitor s
 | `max_calls` | 300 | Calls kept per conversation; the oldest is dropped, its messages stay in the rebuilt list |
 | `max_mb` | 256 | About how much memory all conversations take together, before the oldest are dropped |
 | `strix_runs_dir` | none | Absolute path of the folder with the Strix run folders (the key a plugin names in `runs_setting`) |
+| `artex_runs_dir` | none | Absolute path of the folder with the ARTEX task export folders ([ARTEX](#artex)) |
 | `target_maps_dir` | none | Absolute path of a folder with your own target maps |
 | `grafana_panel_urls` | none | List of `http` or `https` panel addresses with a plain host name or IPv4 address and no user name. Any other entry is dropped and reported in `/api/info` |
 
@@ -150,6 +151,15 @@ with `take_lock` and `drop_lock` from `agent_monitor.tests`.
   restart only the calls still held do.
 - At most 8 event clients; the 9th gets 503. A client that does not read for 5 minutes is closed.
 - Text from the stream stays in memory: it is not written to disk or logged. The page puts it in with `textContent` only.
+
+## ARTEX
+The `artex` plugin shows ARTEX tasks from export files ([contracts/agent-monitor-artex-export.md](contracts/agent-monitor-artex-export.md));
+set `artex_runs_dir` to the folder that holds them. The exporter that writes them belongs to the lab and is not part of the monitor, which
+connects to no ARTEX database or service.
+
+- **Shows:** tasks, the roles (goals, planner, worker), findings in ARTEX's own severity words, attack-surface points, the plan and token totals.
+- **One node per role**, with no parent: two workers at once are both `worker`.
+- **No breach depth**, and **nothing is shown clean**: ARTEX records neither, so a point is vulnerable or untested.
 
 ## Target maps
 A target map is one JSON file that describes a known target: its endpoints, the layers and assets inside, its known
