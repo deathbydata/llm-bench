@@ -1,11 +1,27 @@
 // The live transcript: every agent's tool calls, one line each, newest at the bottom.  Any view can mount it.
 import { stylesheet, branchVar, clock, GLYPH } from "../model.js";
+import { callPaths, visibleCalls, pathState, setPath, onPath } from "../paths-model.js";
 
 const CSS = [new URL("live.css", import.meta.url).href, new URL("../transcript.css", import.meta.url).href];
 const KEEP = 300, SEEN = 4000, NEAR = 4, GLIDE = 8;        // rows in the page; lines remembered; px that still count as the bottom; most rows a glide covers
 const make = (tag, cls, parent, text) => { const e = document.createElement(tag); if (tag === "button") e.type = "button"; if (cls) e.className = cls; if (text != null) e.textContent = String(text); parent?.append(e); return e; };
 const say = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+
+// The small drawing of a call's path, by how far it got: its label and shapes.
+const SVG = "http://www.w3.org/2000/svg";
+const PATHS = {
+  none: ["no target", [["path", { d: "M2 7h7", stroke: "var(--am-muted)", opacity: ".65" }]]],
+  endpoint: ["hit an endpoint", [["circle", { cx: 3, cy: 7, r: 1.8, fill: "var(--am-accent)" }], ["path", { d: "M5 7h7", stroke: "var(--am-accent)" }], ["path", { d: "M15 3.6l3.4 3.4-3.4 3.4L11.6 7z", fill: "var(--am-accent)" }]]],
+  asset: ["reached an asset", [["circle", { cx: 3, cy: 7, r: 1.8, fill: "var(--am-pt-vulnerable)" }], ["path", { d: "M5 7h20", stroke: "var(--am-pt-vulnerable)" }], ["path", { d: "M15 3.6l3.4 3.4-3.4 3.4L11.6 7z", fill: "var(--am-pt-vulnerable)" }], ["path", { d: "M25 3.8h6.4v6.4H25z", fill: "var(--am-pt-vulnerable)" }]]],
+};
+function drawPath(svg, reach) {
+  svg.toggleAttribute("hidden", !reach);
+  if (!reach) return;
+  const [label, shapes] = PATHS[reach];
+  svg.setAttribute("aria-label", label);
+  svg.replaceChildren(...shapes.map(([tag, attrs]) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; }));
+}
 
 // The drawing of one line, shared with the ticker (live.js); its colours are in live.css.  who == null: the text alone.
 export function drawLine(host) {
@@ -30,7 +46,7 @@ export function transcript(parent, api, options = {}) {
   const busy = make("span", "tr-busy", head), scope = make("span", "tr-scope", head), scopeBtn = make("button", "tr-btn tr-all", head);
   const body = make("div", "tr-body", el), scroller = make("div", "tr-scroll", body), clip = make("div", "tr-clip", scroller), list = make("div", "tr-rows", clip), empty = make("div", "tr-empty", body);
   const foot = make("footer", "tr-foot", body), prompt = make("span", "tr-prompt", foot, "$ tail -f commands"), pause = make("span", "tr-pause", foot), count = make("span", "tr-count", foot), liveBtn = make("button", "tr-btn tr-live", foot, "live ↓");
-  make("i", "al-cursor", prompt); make("b", "", pause, "PAUSED");
+  make("i", "al-cursor", prompt); const pauseWord = make("b", "", pause, "PAUSED");
   scroller.tabIndex = 0; scroller.setAttribute("role", "log"); scroller.setAttribute("aria-live", "off"); scroller.setAttribute("aria-label", "Commands. Up and Down move, End goes back to live.");
   liveBtn.title = "Follow the newest line (End)";
   el.style.visibility = "hidden";
@@ -41,29 +57,46 @@ export function transcript(parent, api, options = {}) {
   let model = null, entries = [], seen = new Map(), run, watching = false, open = true, gone = false;
   let hover = false, focus = false, up = false, missed = 0, mine = -1, glide = null;
   let picked = null, all = false, shownScope;
-  const held = () => hover || focus || up;
-  const visible = () => open && !document.hidden && el.checkVisibility();
+  let reaches = null, pinShown = null;       // reaches: call id -> reach; null without path data (an older server), and the rows are as before
+  const pinned = () => (reaches ? pathState.pinned : null);
+  const small = () => !!reaches && pathState.transcript === "min";
+  const shown = () => open && !small();
+  const held = () => hover || focus || up || pinned() != null;
+  const visible = () => shown() && !document.hidden && el.checkVisibility();
   const only = () => (all ? null : picked);
+  const filtered = () => !!reaches && (pathState.agents.length > 0 || pathState.targetOnly);
+  const passes = (e) => (only() == null || e.agent === only())
+    && (!filtered() || visibleCalls([{ agent: e.agent, reach: reaches.get(e.line.id) || "none" }], pathState).length > 0);
 
   // ---- rows
   function newRow() {
     const box = make("div", "tr-row"), main = make("button", "tr-main", box), draw = drawLine(main), feed = make("button", "tr-feed", box, "feed ↗");
     make("i", "tr-run", main);
+    const path = document.createElementNS(SVG, "svg");
+    for (const [k, v] of [["class", "tr-path"], ["width", "34"], ["height", "14"], ["viewBox", "0 0 34 14"], ["fill", "none"], ["stroke-width", "1.4"], ["role", "img"], ["hidden", ""]]) path.setAttribute(k, v);
+    main.prepend(path);
     main.tabIndex = feed.tabIndex = -1;
-    const row = { box, main, feed, draw, sig: "", agent: null };
-    main.onclick = () => { if (row.agent != null) api.select({ kind: "agent", id: row.agent }); };
+    const row = { box, main, feed, draw, path, sig: "", agent: null, call: null };
+    main.onclick = () => {
+      if (row.call != null) setPath({ pinned: row.call });
+      else if (row.agent != null) api.select({ kind: "agent", id: row.agent });
+    };
+    main.onpointerenter = main.onfocus = () => { if (row.call != null) setPath({ hover: row.call }); };
+    main.onpointerleave = main.onblur = () => { if (row.call != null && pathState.hover === row.call) setPath({ hover: null }); };
     feed.onclick = () => { if (row.agent != null) api.openFeed(row.agent); };
     return row;
   }
 
   function fill(row, e) {
-    const { line, agent, name, hue, state } = e, chosen = agent != null && agent === picked && all, sig = JSON.stringify([e.key, state, agent, name, hue, chosen]);
+    const { line, agent, name, hue, state } = e, chosen = agent != null && agent === picked && all, call = reaches ? line.id ?? null : null, reach = call != null ? reaches.get(call) || "none" : null, pin = call != null && call === pinned(), sig = JSON.stringify([e.key, state, agent, name, hue, chosen, call, reach, pin]);
     if (row.sig === sig) return;
-    row.sig = sig; row.agent = agent;
+    row.sig = sig; row.agent = agent; row.call = call;
+    drawPath(row.path, reach);
+    row.box.classList.toggle("pinned", pin); row.main.setAttribute("aria-current", String(pin));
     row.draw({ time: line.time, state, who: name, hue, tool: line.tool, text: line.text });
     row.box.style.setProperty("--hue", hue || "var(--am-muted)");
     row.main.title = `${name}\n${line.tool || ""} ${line.text || ""}`;
-    row.main.disabled = row.feed.hidden = agent == null;
+    row.main.disabled = agent == null && call == null; row.feed.hidden = agent == null;
     row.feed.setAttribute("aria-label", "Open " + name + " in the Feed");
     for (const [cls, on] of [["running", state === "running"], ["error", state === "error"], ["chosen", chosen]]) row.box.classList.toggle(cls, on);
   }
@@ -71,9 +104,9 @@ export function transcript(parent, api, options = {}) {
   // Puts the wanted lines on the page.  A line keeps its element; the elements of dropped lines are used again.
   function draw() {
     if (gone || !model || !visible()) return;
-    const mode = JSON.stringify([run, only()]), fresh = shownScope === mode;       // another list: no motion, and from the bottom
+    const mode = JSON.stringify([run, only(), filtered() && [pathState.agents, pathState.targetOnly]]), fresh = shownScope === mode;       // another list: no motion, and from the bottom
     if (!fresh) { shownScope = mode; up = false; missed = 0; }
-    const want = entries.filter((e) => only() == null || e.agent === only()).slice(-KEEP), keys = new Set(want.map((e) => e.key));
+    const want = entries.filter(passes).slice(-KEEP), keys = new Set(want.map((e) => e.key));
     const hold = held();
     let mark = null, markTop = 0;
     if (hold && fresh) {           // what is being read stays where it is, whatever goes above it
@@ -85,7 +118,7 @@ export function transcript(parent, api, options = {}) {
       if (row.box.contains(document.activeElement)) scroller.focus({ preventScroll: true });
       row.box.remove(); rows.delete(key); spare.push(row);
     }
-    const added = fresh ? entries.filter((e) => arrived.has(e.key) && (only() == null || e.agent === only())).length : 0;
+    const added = fresh ? entries.filter((e) => arrived.has(e.key) && passes(e)).length : 0;
     let at = list.firstElementChild;
     for (const e of want) {
       let row = rows.get(e.key);
@@ -104,7 +137,21 @@ export function transcript(parent, api, options = {}) {
       const moved = mark ? mark.getBoundingClientRect().top - markTop : 0;
       if (Math.abs(moved) >= 1) { scroller.scrollTop += moved; mine = scroller.scrollTop; }
     } else toBottom(added);
+    showPinned();
     chrome();
+  }
+
+  // a call pinned elsewhere (the strip, the card) is brought into sight, once
+  function showPinned() {
+    const pin = pinned();
+    if (pin === pinShown) return;
+    const row = pin == null ? null : [...rows.values()].find((r) => r.call === pin);
+    if (pin != null && !row) return;
+    pinShown = pin;
+    if (!row) return;
+    const box = row.box.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+    const by = box.top < view.top ? box.top - view.top : box.bottom > view.bottom ? box.bottom - view.bottom : 0;
+    if (by) { scroller.scrollTop += by; mine = scroller.scrollTop; }
   }
 
   function toBottom(added = 0) {
@@ -120,18 +167,24 @@ export function transcript(parent, api, options = {}) {
 
   // ---- the words around the rows
   function chrome() {
-    const paused = open && held(), agent = picked == null ? null : (model?.agents || []).find((a) => a.id === picked), name = agent ? agent.name || agent.id : picked;
-    const running = entries.filter((e) => e.state === "running" && (only() == null || e.agent === only())).length, on = !!model && model.live !== false && !(model.run && model.run.status !== "running");
-    el.classList.toggle("folded", !open); el.classList.toggle("paused", paused); el.classList.toggle("off", !on);
-    body.hidden = !open; say(caret, open ? "▾" : "▸");
-    fold.setAttribute("aria-expanded", String(open)); fold.title = open ? "Collapse the transcript" : "Expand the transcript";
+    const pin = pinned(), paused = shown() && held(), agent = picked == null ? null : (model?.agents || []).find((a) => a.id === picked), name = agent ? agent.name || agent.id : picked;
+    const running = entries.filter((e) => e.state === "running" && passes(e)).length, on = !!model && model.live !== false && !(model.run && model.run.status !== "running");
+    el.classList.toggle("folded", !shown()); el.classList.toggle("min", !!reaches && !shown()); el.classList.toggle("paused", paused); el.classList.toggle("off", !on);
+    el.classList.toggle("paths", !!reaches);
+    body.hidden = !shown(); say(caret, shown() ? "▾" : "▸");
+    fold.setAttribute("aria-expanded", String(shown())); fold.title = shown() ? (reaches ? "Minimise the transcript" : "Collapse the transcript") : "Expand the transcript";
     say(busy, on && running ? running + " running" : "");
-    say(scope, only() == null ? "all agents" : "only " + name); scope.title = only() == null ? "" : String(name);
+    const who = only() != null ? "only " + name : filtered() && pathState.agents.length ? pathState.agents.map((i) => (model?.agents || []).find((a) => a.id === i)?.name || i).join(", ") : "all agents";
+    say(scope, who + (filtered() && pathState.targetOnly ? " · target calls only" : "")); scope.title = only() == null ? "" : String(name);
     scope.style.color = only() == null ? "" : hueOf(picked);
     scopeBtn.hidden = picked == null; say(scopeBtn, all ? "only " + name : "show all");
-    say(empty, only() == null ? "no commands yet" : "no commands from " + name + " yet");
-    prompt.hidden = paused; pause.hidden = count.hidden = liveBtn.hidden = !paused;
-    say(count, missed ? plural(missed, "new line") : "no new lines"); count.classList.toggle("some", missed > 0);
+    say(empty, only() != null ? "no commands from " + name + " yet" : filtered() && entries.length ? "no commands match the filters" : "no commands yet");
+    prompt.hidden = paused; pause.hidden = liveBtn.hidden = !paused; count.hidden = !paused;
+    say(pauseWord, pin != null ? "PINNED" : "PAUSED");
+    say(liveBtn, pin != null ? "follow live" : "live ↓");
+    if (pin != null) say(count, clock(entries.find((e) => e.line.id === pin)?.line.time));
+    else say(count, missed ? plural(missed, "new line") : "no new lines");
+    count.classList.toggle("some", pin == null && missed > 0);
   }
   const hueOf = (id) => (id != null && model?.branch && id in model.branch ? branchVar(model.branch[id]) : "");
 
@@ -157,6 +210,7 @@ export function transcript(parent, api, options = {}) {
     const chosen = m.selection?.kind === "agent" ? m.selection.id : null;
     if (chosen !== picked) { picked = chosen; all = false; }
     entries = read(m);
+    reaches = m.surface?.path_points ? new Map(callPaths(m).map((c) => [c.id, c.reach])) : null;
     const news = [];
     for (const { key, line } of entries) {
       const was = seen.get(key);
@@ -173,9 +227,23 @@ export function transcript(parent, api, options = {}) {
   }
 
   // ---- the user
-  fold.onclick = () => { open = !open; api.pref("transcript", open ? "open" : "closed"); hover = focus = up = false; missed = 0; chrome(); draw(); };
+  fold.onclick = () => {
+    open = !shown(); api.pref("transcript", open ? "open" : "closed"); hover = focus = up = false; missed = 0;
+    if (reaches) setPath({ transcript: open ? "open" : "min" });
+    chrome(); draw();
+  };
   scopeBtn.onclick = () => { all = !all; draw(); };
-  liveBtn.onclick = resume;
+  liveBtn.onclick = () => { if (pinned() != null) setPath({ follow: true }); resume(); };
+  // the state the parts share: a pin, a filter, the minimised panel
+  let pathSig = "";
+  const offPath = onPath((s) => {
+    const next = JSON.stringify([s.pinned, s.agents, s.targetOnly, s.transcript]);
+    if (next === pathSig || !reaches) return;
+    const unpinned = pinShown != null && s.pinned == null;
+    pathSig = next;
+    if (unpinned) { pinShown = null; up = false; }
+    draw(); chrome();
+  });
   scroller.onpointerenter = () => { hover = true; chrome(); };
   scroller.onpointerleave = () => { hover = false; if (held()) chrome(); else resume(); };
   scroller.addEventListener("focusin", (e) => { if (e.target.matches(":focus-visible")) { focus = true; chrome(); } });
@@ -188,7 +256,7 @@ export function transcript(parent, api, options = {}) {
     chrome();
   }, { passive: true });
   el.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.altKey || e.metaKey || !open) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || !shown()) return;
     const row = e.target.closest(".tr-row"), step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
     if (e.key === "End") resume();
     else if (step && scroller.contains(e.target)) {
@@ -207,6 +275,6 @@ export function transcript(parent, api, options = {}) {
   return {
     update,
     onLine(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    destroy() { gone = true; sized.disconnect(); document.removeEventListener("visibilitychange", woken); glide?.cancel(); listeners.clear(); el.remove(); },
+    destroy() { gone = true; offPath(); sized.disconnect(); document.removeEventListener("visibilitychange", woken); glide?.cancel(); listeners.clear(); el.remove(); },
   };
 }

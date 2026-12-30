@@ -180,13 +180,31 @@ export function feedPanel(box, m, api, state, extra) {
   });
 }
 
+// Another view asks for one call to be in sight: {conversation, span}.  The next Feed that is shown answers.
+let asked = null;
+export function askCall(call) { asked = call && { conversation: call.conversation, span: call.span, sent: false }; }
+
+// Opens the asked call and scrolls to it, once; and once more when its messages have come and made it taller.
+function showAsked(box, m, api, state) {
+  const conv = asked && (m.conversations || []).find(c => c.id === asked.conversation);
+  if (!conv || !conv.calls.some(k => k.span === asked.span)) return;       // not loaded yet
+  const loaded = !!m.details[conv.id]?.calls.some(x => x.span_id === asked.span);
+  if (!asked.sent) { state.open.add(asked.span); state.caller = "all"; api.loadConversation(conv.id); state.redraw(); }
+  const row = [...box.querySelectorAll("[data-span]")].find(e => e.dataset.span === asked.span);
+  if (!row) return;
+  if (!asked.sent || loaded) row.scrollIntoView({ block: "center" });
+  if (!asked.sent) row.focus({ preventScroll: true });
+  asked.sent = true;
+  if (loaded) asked = null;
+}
+
 export const feedState = () => ({ open: new Set(), once: new Set(), groups: new Map(), caller: null });
 
 export function mount(root, api) {
   const tree = h("div", "panel tree"), feed = h("div", "panel feed"), state = feedState();
   root.append(add(h("div", "cols"), tree, feed));
   return {
-    update(m) { treePanel(tree, m, api); feedPanel(feed, m, api, state); },
+    update(m) { treePanel(tree, m, api); feedPanel(feed, m, api, state); showAsked(feed, m, api, state); },
     destroy() { root.replaceChildren(); },
   };
 }

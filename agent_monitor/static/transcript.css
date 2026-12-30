@@ -56,8 +56,18 @@ section.tr .tr-feed:hover, section.tr .tr-feed:focus-visible { border-color: var
 .tr-count.some { color: var(--am-text); }
 section.tr .tr-live { margin-left: auto; border-color: var(--am-accent); color: var(--am-accent); } section.tr .tr-live:hover { background: var(--am-accent); color: var(--am-bg); }
 
+/* call paths: the drawing at the left of a row, the pinned row, the panel minimised to a tab */
+section.tr.paths .tr-main { grid-template-columns: 34px 8ch 4ch 11ch fit-content(45%) minmax(0, auto) 8px; }
+.tr-path[hidden] { display: none; }
+.tr-row.pinned { background: color-mix(in srgb, var(--am-accent) 17%, transparent); }
+.tr-row.pinned::before { top: 0; bottom: 0; width: 3px; background: var(--am-accent); box-shadow: var(--am-glow); opacity: 1; }
+section.tr.min { width: max-content; margin-left: auto; }
+section.tr.min .tr-head { padding-right: 12px; }
+section.tr.min .tr-head > :not(.tr-fold) { display: none; }
+
 @container (max-width: 460px) { section.tr .tr-main { grid-template-columns: 8ch 4ch 9ch fit-content(40%) minmax(0, auto) 8px; column-gap: 5px; } }
 @container style(--am-texture: scan) { .tr-body { background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--am-line) 26%, transparent) 0 1px, transparent 1px 4px); } }
+@container (max-width: 460px) { section.tr.paths .tr-main { grid-template-columns: 34px 8ch 4ch 7ch fit-content(40%) minmax(0, auto) 8px; } }
 @keyframes tr-blink { to { visibility: hidden; } }
 @media (hover: none) { .tr-feed { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tr-row.running .tr-run { animation: none; } }

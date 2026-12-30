@@ -1,0 +1,82 @@
+// The CALL card: what the pinned call was and how far it got, hop by hop.  It draws nothing without a pin.
+import { h, add, clock, stylesheet, branchVar, levelWord } from "./model.js";
+import { callPaths, visibleCalls, pathState, setPath, onPath } from "./paths-model.js";
+
+export function callCard(parent) {
+  const box = h("aside", "panel cp-card");
+  box.setAttribute("aria-label", "Selected call");
+  box.hidden = true;
+  parent.append(box);
+  stylesheet(new URL("callcard.css", import.meta.url).href, box);
+  let model = null, sig = "", full = false, of = null;       // full: the whole command; of: the call that was asked for
+
+  const button = (cls, key, text, label, click) => {
+    const b = h("button", cls, text);
+    b.type = "button";
+    b.dataset.key = key;
+    if (label) b.setAttribute("aria-label", label);
+    if (click) b.onclick = click; else b.setAttribute("aria-disabled", "true");
+    return b;
+  };
+  const hop = (n, title, sub) => add(h("li", "cp-hp cp-p" + n), h("span", "cp-hop cp-h" + n, String(n)), add(h("div"), h("b", "", title), sub ? h("span", "", sub) : null));
+
+  function draw() {
+    if (!model) return;
+    const calls = pathState.pinned == null ? [] : callPaths(model), at = calls.findIndex(c => c.id === pathState.pinned), c = calls[at];
+    if (!c) { box.replaceChildren(); box.hidden = true; sig = ""; of = null; return; }
+    if (of !== c.id) { of = c.id; full = false; }
+    // previous and next step through the calls the filters leave, also when the pinned one is not among them
+    const seen = new Set(visibleCalls(calls, pathState).map(x => x.id));
+    const prev = calls.slice(0, at).filter(x => seen.has(x.id)).at(-1), next = calls.slice(at + 1).find(x => seen.has(x.id));
+    const agent = (model.agents || []).find(a => a.id === c.agent), name = agent?.name || c.agent || "?";
+    const point = (model.surface?.points || []).find(p => p.id === c.point), asset = (model.map?.assets || []).find(a => a.id === c.asset);
+    const only = pathState.agents.length === 1 && pathState.agents[0] === c.agent;
+    const state = [c, at, calls.length, prev?.id, next?.id, name, point?.label, asset?.label, model.branch, pathState.follow, only, full];
+    if (JSON.stringify(state) === sig) return;
+    sig = JSON.stringify(state);
+    const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    box.hidden = false;
+
+    const top = add(h("div", "cp-top"), add(h("div", "cp-grow"), add(h("div", "cp-lab"), "CALL ", h("b", "", `${at + 1} / ${calls.length}`)), h("div", "cp-tool", c.tool || "?")),
+      button("cp-sq", "prev", "‹", "previous call", prev && (() => setPath({ pinned: prev.id }))),
+      button("cp-sq", "next", "›", "next call", next && (() => setPath({ pinned: next.id }))),
+      button("cp-sq", "close", "x", "close", () => setPath({ pinned: null, follow: true })));
+    const who = h("b", "", name);
+    if (model.branch && c.agent in model.branch) who.style.color = branchVar(model.branch[c.agent]);
+    const time = clock(c.started || c.time);
+    const kv = add(h("div", "cp-kv"), h("span", "", "agent"), who, h("span", "", "time"), h("b", "", time ? time + " UTC" : "unknown"), h("span", "", "tool"), h("b", "", c.tool || "?"));
+
+    const text = h("div", "cp-cmd" + (full ? " cp-full" : ""), c.text || "");
+    const more = button("cp-more", "more", full ? "show less ▴" : "show all ▾", null, () => { full = !full; draw(); });
+    more.setAttribute("aria-expanded", String(full));
+    const command = add(h("div", "cp-sec"), h("div", "cp-lab", "COMMAND"), add(h("div", "cp-well"), text), more);
+
+    const hops = add(h("div", "cp-sec"), h("div", "cp-lab", "HOPS"));
+    if (c.reach === "none") hops.append(h("div", "cp-none", "did not act on the target"));
+    else {
+      const list = add(h("ol", "cp-hops"), hop(1, name, c.tool), hop(2, point?.label || String(c.point), `touched ${c.touched} ${c.touched === 1 ? "time" : "times"}`));
+      if (c.reach === "asset") list.append(hop(3, asset?.label || asset?.title || String(c.asset), c.finding && `${c.finding.title} · ${levelWord(c.finding)}`));
+      hops.append(list);
+    }
+
+    const toggle = (key, label, on, click) => {
+      const b = add(button("cp-tgl", key, null, null, click), h("span", "", label), h("i"));
+      b.setAttribute("role", "switch");
+      b.setAttribute("aria-checked", String(on));
+      return b;
+    };
+    const options = add(h("div", "cp-opts"), toggle("follow", "follow live", pathState.follow, () => setPath({ follow: true })),
+      toggle("only", "only this agent", only, () => setPath({ agents: only ? [] : [c.agent] })));
+
+    box.replaceChildren(top, kv, command, hops, options);
+    // nothing to unfold in a command that already fits
+    more.hidden = !full && box.offsetParent != null && text.scrollHeight <= text.clientHeight + 1;
+    if (held) [...box.querySelectorAll("[data-key]")].find(e => e.dataset.key === held)?.focus({ preventScroll: true });
+  }
+
+  const off = onPath(draw);
+  return {
+    update(m) { model = m; draw(); },
+    destroy() { off(); box.remove(); },
+  };
+}
