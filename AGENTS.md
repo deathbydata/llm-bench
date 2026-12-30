@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 9,170 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 9,330 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
 | `runqueue.py` | 3,020 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 1,000 / 780 |
@@ -66,14 +66,14 @@ Read these by line range only. Find the range with `grep -n`.
 | `devtools/uitest/uitest_render.py` | 740 |
 | `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
-| `agent_monitor/core/stream.py` | 670 |
-| `agent_monitor/server/app.py` | 820 |
+| `agent_monitor/core/stream.py` | 690 |
+| `agent_monitor/server/app.py` | 870 |
 | `agent_monitor/static/views/graph.js` | 850 |
-| `agent_monitor/static/views/target.js` | 810 |
-| `agent_monitor/tests/selftest_base.py` | 860 |
-| `agent_monitor/tests/uitest_all.py` | 630 |
-| `agent_monitor/tests/uitest_shell.py` | 650 |
-| `agent_monitor/tests/uitest_target.py` | 760 |
+| `agent_monitor/static/views/target.js` | 940 |
+| `agent_monitor/tests/selftest_base.py` | 900 |
+| `agent_monitor/tests/uitest_all.py` | 770 |
+| `agent_monitor/tests/uitest_shell.py` | 700 |
+| `agent_monitor/tests/uitest_target.py` | 900 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
 
