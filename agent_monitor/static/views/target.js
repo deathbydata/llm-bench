@@ -1,6 +1,7 @@
 // Target view: the target as a wireframe sphere whose shell is its attack surface, agents outside it, breaches going in.
 // layoutScene() turns the model into plain positions, Batch objects hold what the GPU draws, and labels are DOM elements.
-import { onPath, stylesheet, branches } from "../model.js";
+import { onPath, stylesheet, branches, exploits } from "../model.js";
+import { callPaths, visibleCalls, flights, pathState, setPath, onPath as onPathState } from "../paths-model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
 export const id = "target";
@@ -8,6 +9,8 @@ export const title = "Target";
 
 const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760, MID_ZOOM = 1.45, ROOT_UP = 104, SWAY = 0.70, FLOOR = -0.5, LOOK_UP = 34, MAX_LABELS = 300, NAME_MAX = 420, NAME_SHORT = 260, HITS = 8;
 const FX_MAX = 36, FX_LINKS = 12, FX_LIFE = { pulse: 1.1, link: 1.9, land: 1.5, error: 1.3 }, HEARD_MS = 8000, FITS_MS = 1500;       // live effects: how many, how long (s), how long a line waits for its probe, how far apart their times may be
+// call paths: how many are bright at once, ms a finished one takes to fade, s its pulse takes from end to end (a replay's shortest time), ms after which a call that never ended is a trail
+const WAY = { max: 3, fade: 600, lap: 1.5, stale: 600000, text: 60, step: 100 }, OVER = ["done", "failed", "stopped"];
 const BELT = { slots: 36, step: 8.4, lon: -70, gap: 46, lane: 13 };        // where probes off the map go: an arc beside the shell
 const CSS_URL = new URL("./target.css", import.meta.url).href, THREE_URL = "../vendor/three.module.min.js";
 
@@ -330,7 +333,7 @@ export function mount(root, api) {
   const styled = stylesheet(CSS_URL, top), ground = el("div", "tv-ground");
   const bar = liveBar(top, null, () => (sc ? [sc.endpoints.length + (sc.endpoints.length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : []), ...(sc.map && probed().some(Boolean) ? [probed()[0] + " on map", probed()[1] + " off map"] : [])] : []));
   const probed = () => { const hit = sc.endpoints.filter((e) => e.links.length || e.inferred); return [hit.filter((e) => e.onMap).length, hit.filter((e) => !e.onMap).length]; };
-  const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud br", "drag to turn · wheel to zoom · click an agent, an endpoint, a breach or what it reached"), info = el("div", "tv-hud br"), rows = {};
+  const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud br", "drag to turn · wheel to zoom · click a call, an agent or an endpoint"), info = el("div", "tv-hud br"), rows = {};
   [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
   const lod = el("div"), camText = el("div"); const count = el("div"), counted = el("span", "strong"); counted.dataset.fig = "commands"; count.append("COMMANDS ", counted); rows.commands = counted; info.append(lod, camText, count);
   const ctl = el("div", "tv-ctl"), sizeBox = el("label", "", "target size"), slider = el("input"), sizeOut = el("output");
@@ -349,7 +352,7 @@ export function mount(root, api) {
   const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, bare ? 0 : LOOK_UP, 0] }), cam = { ...home(), shift: 0 }, goal = { ...home(), shift: 0 };        // shift: px the scene stands left of the middle, to be clear of the transcript
   let auto = true, size = 100, cut = false, showLegend = true, prefRun, reduced = mq.matches;
   function loadPrefs() {        // the shell keeps them per run
-    const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; free = false; born.clear(); now.clear(); fx = []; heard = []; struck.clear();
+    const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; free = false; born.clear(); now.clear(); fx = []; heard = []; struck.clear(); had = undefined; flying.clear(); fading.clear(); calm = 0; charted = [];
     Object.assign(cam, home(), { az: num(c.az, 0), pitch: clamp(num(c.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(c.zoom, 1), 0.6, 3.2) }); Object.assign(goal, cam, { t: home().t });
     auto = c.auto !== false; size = clamp(num(pref("size"), 100), 60, 160); cut = pref("cut") === true; showLegend = pref("legend") !== false;
   }
@@ -358,6 +361,9 @@ export function mount(root, api) {
   let W = 0, H = 0, dpr = 1, obstacles = [], spots = [], free = false;        // free: the user turned the scene since the last selection
   let fx = [], fxLines = null, fxGlyphs = null, heard = [], struck = new Map(), told = 0, open = new Set(), told0 = false, caught = false, scriptRun;
   const fxMade = { pulse: 0, link: 0, land: 0, error: 0 };
+  // the call paths: `ways` every call by its id, `had` what flights() keeps, `flying` the bright ones (id -> when it began), `fading` those just over, `calm` how far the rest stands back for them (0 to 1)
+  let ways = new Map(), had, flying = new Map(), fading = new Map(), calm = 0, stepped = 0, stepTimer = 0, extra = [], muted = new Set(), charted = [], rideLines = null, drawnWays = [];
+  const rides = new Map();
   const now = new Map(), born = new Map(), labels = new Map(), widths = new Map();
   const live = () => !!model && model.live !== false && !!model.run && model.run.status === "running";
 
@@ -390,11 +396,74 @@ export function mount(root, api) {
   // F.S: the breaches that are lit, when an asset or a layer is chosen; else those of the lit endpoints. F.main: the endpoint of the exploit the card is on
   const reaches = (h) => (h.kind === "asset" ? sc.shafts.filter((s) => s.stops.some((a) => a.id === h.id)) : sc.shafts.filter((s) => s.depth >= sc.layerOf.get(h.id).index));
   function lit() {
-    const A = new Set(), E = new Set(), h = sel || hover; let S = null, main = null; if (!h || !sc) return { A, E, S, main, any: false, hard: false, has: () => false };
+    const A = new Set(), E = new Set(), h = sel || hover, pin = sc && wayOf(pathState.pinned); let S = null, main = null; if (!h && !pin || !sc) return { A, E, S, main, any: false, hard: false, has: () => false };
+    if (pin) { if (pin.a) A.add(pin.a); if (pin.e) E.add(pin.e); }        // a pinned call stands beside what is chosen, or alone
+    if (!h) return { A, E, S, main, any: true, hard: false, has: (s) => s === pin.s };
     if (h.kind === "agent") { const a = sc.agentOf.get(h.id); if (a) { A.add(a); a.links.forEach((l) => E.add(l.endpoint)); } }
     else if (h.kind === "endpoint") { const e = sc.epOf.get(h.id); if (e) { E.add(e); e.links.forEach((l) => { const a = sc.agentOf.get(l.agent); if (a) A.add(a); }); } }
     else { S = new Set(reaches(h)); S.forEach((s) => E.add(s.endpoint)); main = sc.epOf.get(h.via) || null; if (!E.has(main)) main = null; }
-    return { A, E, S, main, any: !!S || A.size + E.size > 0, hard: !!sel, has: (s) => (S ? S.has(s) : E.has(s.endpoint)) };
+    return { A, E, S, main, any: !!S || A.size + E.size > 0, hard: !!sel, has: (s) => (S ? S.has(s) || !!pin && s === pin.s : E.has(s.endpoint)) };
+  }
+
+  /* the call paths: which calls are bright, and what each one runs through */
+  const min = () => pathState.level === "min", full = () => pathState.level === "full", unseen = (a) => pathState.agents.length > 0 && !pathState.agents.includes(a.id);
+  function wayOf(id) {        // a call as places in the scene: a its agent, e its endpoint, s the breach it goes on through, x the asset at the end
+    const c = id === null || id === undefined ? null : ways.get(id); if (!c) return null;
+    const a = sc.agentOf.get(c.agent) || null, e = c.reach === "none" ? null : sc.byPoint.get(c.point) || null, x = e && c.reach === "asset" ? sc.assetOf.get(c.asset) || null : null;
+    const s = x && sc.shafts.find((q) => q.endpoint === e && q.stops.includes(x)) || null; return s && muted.has(s) ? { c, a, e, x: null, s: null } : { c, a, e, x, s };
+  }
+  const flown = () => [...flying.keys(), ...fading.keys()].map(wayOf).filter((w) => w && w.a && w.e);
+  // the kinds of finding a breach stands for; a breach no finding speaks for is never hidden
+  function hush() {
+    muted = new Set(); if (!sc || !pathState.hideKinds.length) return; const pin = wayOf(pathState.pinned), kinds = new Map(sc.shafts.map((s) => [s, []]));
+    exploits(whole()).forEach((x) => { if (!x.finding) return; const kind = str(x.finding.rule || x.finding.level), ids = new Set(x.vulns.map((v) => v.id).concat("finding:" + x.finding.id)), ends = new Set(x.points.map((p) => sc.byPoint.get(p.id)));
+      sc.shafts.forEach((s) => { if (ids.has(s.id) || !x.vulns.length && ends.has(s.endpoint)) kinds.get(s).push(kind); }); });
+    kinds.forEach((k, s) => { if (k.length && k.every((v) => pathState.hideKinds.includes(v)) && !(pin && pin.s === s)) muted.add(s); });
+  }
+  let wholeOf = null;
+  const whole = () => { if (!wholeOf || wholeOf.of !== model) wholeOf = { of: model, m: { ...model, findings: list(model.findings), surface: { ...model.surface, points: list((model.surface || {}).points), links: list((model.surface || {}).links) } } }; return wholeOf.m; };
+  // reads the calls again: after the model's lines or its surface changed
+  function chart() {
+    if (!sc) return; const lines = list(model.tool_lines), key = [lines, model.surface, model.findings, model.map, sc]; if (key.every((v, i) => v === charted[i])) return; charted = key;
+    ways = new Map((lines.some((l) => list(l.paths).length) || pathState.pinned !== null ? callPaths({ ...whole(), tool_lines: lines }) : []).map((c) => [c.id, c]));
+    const linked = new Set(sc.links.map((l) => JSON.stringify([l.agent, l.endpoint.id]))); extra = [];        // a call whose touch the surface does not hold leaves a trail all the same
+    ways.forEach((c) => { const w = c.reach === "none" ? null : wayOf(c.id), k = w && w.a && w.e && JSON.stringify([w.a.id, w.e.id]); if (k && !linked.has(k)) { linked.add(k); extra.push({ a: w.a, e: w.e }); } });
+    hush(); step(true); touch();
+  }
+  // which calls are bright now. A call without an end counts as over when its agent or its run is, or after ten minutes
+  function step(force) {
+    clearTimeout(stepTimer); stepTimer = 0; const t = Date.now(); if (!sc || !force && t - stepped < WAY.step) return; stepped = t;
+    const all = [...ways.values()], over = (c) => { const a = sc.agentOf.get(c.agent); return !live() || !a || OVER.includes(a.status) || t - Date.parse(c.started) > WAY.stale; };
+    const seen = visibleCalls(all, pathState).filter((c) => c.reach !== "none").map((c) => (!c.ended && c.started && over(c) ? { ...c, ended: c.started } : c)), was = had && had.seen, out = flights(seen, t, had);
+    had = { ...out.had, seen: { ...Object.fromEntries(Object.entries(was || {}).filter(([id]) => ways.has(id))), ...out.had.seen } };        // a call the filters hide is not news when they show it again
+    const newest = out.live.slice(-WAY.max), shown = new Set(seen.map((c) => c.id)); let moved = false;
+    flying.forEach((t0, id) => { if (newest.includes(id)) return; flying.delete(id); moved = true; if (shown.has(id) && !reduced) fading.set(id, t); });
+    newest.forEach((id) => { if (!flying.has(id)) { flying.set(id, time); fading.delete(id); moved = true; } }); fading.forEach((t0, id) => { if (t - t0 >= WAY.fade || !shown.has(id)) { fading.delete(id); moved = true; } });
+    if (reduced) calm = flying.size ? 1 : 0; if (moved) dirty = true;
+    if (flying.size) stepTimer = setTimeout(() => { step(true); if (dirty) wake(); }, reduced ? 200 : 1000);        // reduced motion, or a tab whose frames stand still: the clock goes on
+  }
+  const riding = () => !reduced && (flying.size > 0 || fading.size > 0 || calm > 0);
+  // the paths to draw: the pinned one as it is, the bright ones (far back behind a pin), those that fade, and a lighter one for the row under the pointer
+  function waysNow() {
+    const pin = pathState.pinned, out = [], push = (id, o) => { const w = wayOf(id); if (w && w.a && w.e && !out.some((q) => q.w.c.id === id)) out.push({ w, k: 1, pulse: false, named: true, ...o }); }, lone = pin !== null && ways.has(pin), t = Date.now();
+    push(pin, { pulse: flying.has(pin) && !reduced, pinned: true, named: !min() || flying.has(pin) });
+    flying.forEach((t0, id) => push(id, lone ? { k: 0.3, named: false } : { pulse: !reduced }));
+    if (!lone) fading.forEach((t0, id) => push(id, { k: Math.pow(clamp(1 - (t - t0) / WAY.fade, 0, 1), 1.4), fade: true }));
+    push(pathState.hover, { k: 0.45, named: false });
+    out.forEach((o) => { const w = o.w, p = now.get(w.a.id) || w.a.pos; o.out = probePath(p, w.e, sc.RS); o.L = plen(o.out); if (!w.x) return; o.go = w.s ? w.s.path.slice(0, w.s.stops.indexOf(w.x) + 2) : [w.e.pos, w.x.pos]; o.D = plen(o.go); });
+    return out;
+  }
+  function drawWays() {
+    drawnWays = waysNow(); rideLines.clear(); const cool = colours.accent, hot = colours.vulnerable, white = colours.text, b = rideLines, m3 = { mode: 3 };
+    drawnWays.slice().reverse().forEach((o) => {
+      const k = o.k, wide = 0.55 + 0.45 * k, end = o.L - 5;
+      if (o.go) [[15, 0.13, hot], [8, 0.28, hot], [4, 0.95, hot], [1.5, 0.95, mix(white, hot, 0.35)]].forEach(([w, op, col]) => path(b, o.go, col, { w: w * wide, op: op * k, ...m3 }, 4, o.D - 5));
+      [[13, 0.12], [6, 0.3], [2.6, 1]].forEach(([w, op]) => path(b, o.out, cool, { w: w * wide, op: op * k, ...m3 }, 9, end));
+      if (!o.pulse) return;
+      const all = o.L + (o.D || 0), size = clamp(all * 0.05, 14, 30), head = ((time - flying.get(o.w.c.id)) / WAY.lap % 1) * (all + size), tail = head - size, white4 = { w: 4, op: 1, glow: 0.7, ...m3 };        // one pulse, from the agent to the end of the path
+      if (tail < o.L) path(b, o.out, white, white4, Math.max(9, tail), Math.min(head, o.L)); if (o.go && head > o.L) path(b, o.go, white, white4, Math.max(0, tail - o.L), head - o.L);
+    });
+    b.upload(); b.mesh.visible = drawnWays.length > 0;
   }
   const findingEnd = (id) => { const f = list(model.findings).find((x) => x.id === id); return (f && (sc.epOf.get("finding:" + f.id) || endpointAt(sc.endpoints, str(f.location)))) || null; };
   const viaEnd = (v) => { const id = str(v).slice(2); return v ? (str(v)[0] === "f" ? findingEnd(id) : sc.epOf.get(id) || sc.byPoint.get(id) || null) : null; };
@@ -448,7 +517,7 @@ export function mount(root, api) {
     const was = sel ? sel.kind + sel.id : ""; sel = s; hover = null; auto = false; free = false;
     if (s) aim(); else { goal.t = home().t; if (was) goal.zoom = 1; }
     if (tell) { const e = s && s.kind === "endpoint" ? sc.epOf.get(s.id) : null, out = e && e.id === "finding:" + e.finding ? { kind: "finding", id: e.finding } : s ? { kind: s.kind, id: e ? epKey(e) : s.id } : { kind: null, id: null }; seen = JSON.stringify([out.kind, out.id]); api.select(out); }
-    touch(); save();
+    if (sc && model) { drawHud(); placeDock(); } touch(); save();
   }
   function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 250); }
   function flush() { clearTimeout(saveTimer); if (!saveTimer) return; saveTimer = 0; const c = sel ? home() : goal; pref("camera", { az: Math.round((sel ? goal.az : c.az) % TAU * 1000) / 1000, pitch: Math.round(c.pitch * 1000) / 1000, zoom: Math.round(c.zoom * 1000) / 1000, auto }); }
@@ -464,7 +533,7 @@ export function mount(root, api) {
   function buildWires() {
     wires.clear(); const c = colours.accent, hot = colours.vulnerable;
     sc.layers.forEach((l, i) => {
-      const shell = i === 0, col = l.reached && i === sc.layers.length - 1 ? hot : c, inner = sc.layers.length - 1, o = { mode: shell ? 1 : 2, w: 1, dash: !shell && i < inner ? [7, 3.6] : null }, k = shell ? 0.4 : i === inner ? 0.5 : 0.26;
+      if (i && min()) return; const shell = i === 0, col = l.reached && i === sc.layers.length - 1 ? hot : c, inner = sc.layers.length - 1, o = { mode: shell ? 1 : 2, w: 1, dash: !shell && i < inner ? [7, 3.6] : null }, k = shell ? 0.4 : i === inner ? 0.5 : 0.26;
       (shell ? [-60, -30, 0, 30, 60] : [-45, 0, 45]).forEach((d) => circle(wires, [0, l.r * Math.sin(d * DEG), 0], [0, 1, 0], l.r * Math.cos(d * DEG), col, Object.assign({}, o, { op: d ? k : k * 1.6 }), shell ? 96 : 60));
       for (let d = 0; d < 180; d += shell ? 30 : 60) circle(wires, [0, 0, 0], [Math.cos(d * DEG), 0, Math.sin(d * DEG)], l.r, col, Object.assign({}, o, { op: k }), shell ? 96 : 60);
       if (shell) { for (let lat = -75; lat <= 75; lat += 15) for (let lon = 0; lon < 360; lon += 10) if (lat % 30 || lon % 30) { const p = mul(dirOf(lon, lat), l.r), q = basis(unit(p)); [0, 1].forEach((j) => put(wires, sub(p, mul(q[j], 1.6)), add(p, mul(q[j], 1.6)), c, { mode: 1, w: 0.9, op: 0.34 })); } }
@@ -476,50 +545,60 @@ export function mount(root, api) {
   function build() {
     lines.clear(); glyphs.clear(); spots = []; calls = [];
     const F = lit(), off = F.hard ? 0.16 : 0.4, C = colours, on = live(), sleepy = cut && sc.map ? 0.55 : 1, lead = (sel || hover), chain = new Set(); if (lead && lead.kind === "agent") for (let a = sc.agentOf.get(lead.id); a; a = a.up) chain.add(a);
-    const fs = (s) => (!F.any ? 1 : !F.has(s) ? 0.2 : F.main && s.endpoint !== F.main ? 0.5 : 1), newest = Math.max(...sc.links.map((l) => Date.parse(l.touched) || 0)), age = (l) => (Date.parse(l.touched) ? (newest - Date.parse(l.touched)) / 1000 : 0);
-    const fa = (a) => (!F.any || F.A.has(a) ? 1 : chain.has(a) ? 0.55 : off), fe = (e) => (!F.any || F.E.has(e) ? 1 : off), posOf = (a) => now.get(a.id) || a.pos;
-    sc.regions.forEach((g) => circle(lines, mul(g.dir, sc.RS * Math.cos(g.rho)), g.dir, sc.RS * Math.sin(g.rho), C.text, { mode: 1, w: 1, dash: [6, 1.4], op: F.any ? (g.eps.some((e) => F.E.has(e)) ? 0.6 : 0.1) : 0.36 }, 72));
+    const P = flown(), PS = new Set(P.map((w) => w.s)), PE = new Set(P.map((w) => w.e)), PX = new Set(P.map((w) => w.x).concat((wayOf(pathState.pinned) || {}).x)), bare1 = min(), back = 1 - 0.6 * calm;        // back: what a bright path does not touch stands back a little
+    const fs = (s) => (!F.any ? (PS.has(s) ? 1 : back) : !F.has(s) ? (PS.has(s) ? 0.5 : 0.2) : F.main && s.endpoint !== F.main ? 0.5 : 1);
+    const fa = (a) => (unseen(a) && !F.A.has(a) ? 0.4 : 1) * (!F.any || F.A.has(a) ? 1 : chain.has(a) ? 0.55 : off), fe = (e) => (!F.any || F.E.has(e) ? 1 : off), posOf = (a) => now.get(a.id) || a.pos;
+    if (!bare1) sc.regions.forEach((g) => circle(lines, mul(g.dir, sc.RS * Math.cos(g.rho)), g.dir, sc.RS * Math.sin(g.rho), C.text, { mode: 1, w: 1, dash: [6, 1.4], op: F.any ? (g.eps.some((e) => F.E.has(e)) ? 0.6 : 0.1) : 0.36 }, 72));
     // the chosen layer, over its own wires
     if (lead && lead.kind === "layer") { const l = sc.layerOf.get(lead.id), col = l.reached ? C.vulnerable : C.accent, o = { mode: 2, w: 1.7, glow: 0.35 }; [-45, 0, 45].forEach((d) => circle(lines, [0, l.r * Math.sin(d * DEG), 0], [0, 1, 0], l.r * Math.cos(d * DEG), col, { ...o, op: d ? 0.6 : 1 }, 72)); for (let d = 0; d < 180; d += 60) circle(lines, [0, 0, 0], [Math.cos(d * DEG), 0, Math.sin(d * DEG)], l.r, col, { ...o, op: 0.7 }, 72); }
     // the band of what is off the map: two rails, closed at the ends
-    if (sc.belt.eps.length) { const b = sc.belt, op = F.any ? (b.eps.some((e) => F.E.has(e)) ? 0.5 : 0.1) : 0.42, a0 = b.from - 7, a1 = b.to + 7, n = Math.max(6, Math.ceil((a1 - a0) / 4)), rail = (lane, up) => Array.from({ length: n + 1 }, (_, i) => b.orbit(a0 + (a1 - a0) * i / n, lane, up)), in0 = rail(-0.8, -17), out0 = rail(b.lanes - 0.2, 17);
+    if (sc.belt.eps.length && !bare1) { const b = sc.belt, op = F.any ? (b.eps.some((e) => F.E.has(e)) ? 0.5 : 0.1) : 0.42, a0 = b.from - 7, a1 = b.to + 7, n = Math.max(6, Math.ceil((a1 - a0) / 4)), rail = (lane, up) => Array.from({ length: n + 1 }, (_, i) => b.orbit(a0 + (a1 - a0) * i / n, lane, up)), in0 = rail(-0.8, -17), out0 = rail(b.lanes - 0.2, 17);
       path(lines, in0, C.muted, { w: 1, op, dash: [10, 6], mode: 3 }); path(lines, out0, C.muted, { w: 1, op, dash: [10, 6], mode: 3 }); [0, n].forEach((i) => put(lines, in0[i], out0[i], C.muted, { w: 1.4, op, mode: 3 })); }
     // command lines
-    sc.agents.forEach((a) => { if (!a.up) return; const p = posOf(a.up), q = posOf(a), L = len(sub(q, p)), both = lead && lead.kind === "agent" && chain.has(a); path(lines, L > 40 ? tautPath(p, q, sc.RS, 1.16) : [p, q], a.up === sc.root ? C.accent : C.hue[a.hue], { w: 0.9, dash: [13, 8], op: F.any ? (both ? 0.55 : 0.07) : a.status === "running" ? 0.3 : 0.17 }, 14); });
-    // probes
+    if (!bare1) sc.agents.forEach((a) => { if (!a.up) return; const p = posOf(a.up), q = posOf(a), L = len(sub(q, p)), both = lead && lead.kind === "agent" && chain.has(a); path(lines, L > 40 ? tautPath(p, q, sc.RS, 1.16) : [p, q], a.up === sc.root ? C.accent : C.hue[a.hue], { w: 0.9, dash: [13, 8], op: F.any ? (both ? 0.55 : 0.07) : a.status === "running" ? 0.3 : 0.17 }, 14); });
+    // probes: at rest every one is a faint thin trail; those of the chosen agent or endpoint show their kind
+    trails = []; const trail = (a, e, pts) => { const op = 0.3 * (F.any ? (F.hard ? 0.3 : 0.45) : 1); path(lines, pts, e.state === "vulnerable" && !quietEnds.has(e) ? C.vulnerable : C.accent, { w: 0.9, op, mode: 3 }, 11, plen(pts) - 6); trails.push({ agent: a.id, endpoint: e.id, op }); };
+    const quietEnds = new Set([...muted].map((s) => s.endpoint).filter((e) => sc.shafts.every((s) => s.endpoint !== e || muted.has(s))));        // every finding on it is hidden
     sc.links.forEach((l) => {
-      const a = sc.agentOf.get(l.agent), e = l.endpoint, kind = probeKind(l), pts = probePath(posOf(a), e, sc.RS), L = plen(pts), mine = F.any && ((lead.kind === "agent" && lead.id === a.id) || (lead.kind === "endpoint" && F.E.has(e))), rest = kind === "flight" ? 0.42 + 0.58 * Math.exp(-age(l) / 45) : kind === "breach" ? 0.95 : 0.6, op = F.any ? (mine ? 1 : off * 0.45) : rest * (a.status === "running" ? 1 : 0.62), col = C.hue[a.hue], end = L - (kind === "breach" ? 11 : 9.5), r0 = (a.level > 1 ? 8 : 11), o = { w: mine || kind === "breach" ? 1.7 : 1.3, op, glow: mine && kind !== "flight" ? 0.5 : kind === "breach" && !F.any ? 0.35 : 0 };
-      l.kind = kind; l.end = at(pts, end);
-      if (kind === "flight") path(lines, pts, col, { w: mine ? 1.7 : 1.35, op, dash: [7, 3.2], flow: on && !reduced ? 52 : 0, mode: 3 }, r0, end + 2);        // inferred: dashed, and paler the longer ago
-      else path(lines, pts, col, o, r0, end - (kind === "tested" ? 3 : 0));
-      if (kind === "tested") glyph(l.end, "ring", 1, col, { op });
-      if (kind === "blocked") { const d = unit(sub(at(pts, L), at(pts, L - 6))), q = basis(d), k = { w: 2.4, op: Math.max(op, F.any && !mine ? 0.16 : 0.85) }; [0, 1].forEach((j) => put(lines, sub(l.end, mul(q[j], 6)), add(l.end, mul(q[j], 6)), C.blocked, k)); circle(lines, l.end, d, 6, C.blocked, { w: 1, op: k.op * 0.6 }, 20); }
+      const a = sc.agentOf.get(l.agent), e = l.endpoint, kind = l.kind = probeKind(l), pts = probePath(posOf(a), e, sc.RS), L = plen(pts), mine = lead && ((lead.kind === "agent" && lead.id === a.id) || (lead.kind !== "agent" && F.E.has(e))), col = C.hue[a.hue], end = L - (kind === "breach" ? 11 : 9.5), r0 = (a.level > 1 ? 8 : 11);
+      l.end = at(pts, end); if (bare1 || unseen(a)) return; if (!mine) { trail(a, e, pts); return; }
+      trails.push({ agent: a.id, endpoint: e.id, op: 1 });
+      if (kind === "flight") path(lines, pts, col, { w: 1.7, op: 1, dash: [7, 3.2], flow: on && !reduced ? 52 : 0, mode: 3 }, r0, end + 2);        // inferred: dashed
+      else path(lines, pts, col, { w: 1.7, op: 1, glow: 0.5 }, r0, end - (kind === "tested" ? 3 : 0));
+      if (kind === "tested") glyph(l.end, "ring", 1, col);
+      if (kind === "blocked") { const d = unit(sub(at(pts, L), at(pts, L - 6))), q = basis(d), k = { w: 2.4 }; [0, 1].forEach((j) => put(lines, sub(l.end, mul(q[j], 6)), add(l.end, mul(q[j], 6)), C.blocked, k)); circle(lines, l.end, d, 6, C.blocked, { w: 1, op: 0.6 }, 20); }
     });
+    if (!bare1) extra.forEach((x) => { if (!unseen(x.a)) trail(x.a, x.e, probePath(posOf(x.a), x.e, sc.RS)); });
     // breaches: a cracked, gapped mouth in the shell, a bore that narrows as it goes in, a ring at each layer it crosses
-    const hits = [...new Map(sc.shafts.map((s) => [s.endpoint, s])).values()].sort((a, b) => (born.get(b.id) || 0) - (born.get(a.id) || 0));
+    const hits = [...new Map(sc.shafts.filter((s) => !muted.has(s)).map((s) => [s.endpoint, s])).values()].sort((a, b) => (born.get(b.id) || 0) - (born.get(a.id) || 0));
     U.uHit.value.forEach((h, i) => { const s = hits[i]; if (s && (!F.any || F.has(s))) h.set(...s.endpoint.dir, born.has(s.id) ? born.get(s.id) : -1e3); else h.set(0, 1, 0, -1e6); });
     sc.shafts.forEach((s) => {
+      s.shown = !muted.has(s); if (!s.shown) { s.grow = 1; s.live = false; return; } const bore = !bare1 || PS.has(s) || F.any && F.has(s) && !lead;        // at the least detail a breach is its mark on the shell; only a bright path goes in
       const e = s.endpoint, t0 = born.get(s.id) || 0, grow = t0 ? clamp((time - t0) / 1.5, 0, 1) : 1, ease = 1 - Math.pow(1 - grow, 3), upTo = s.total * ease, op = fs(s), hot = C.vulnerable, rnd = seeded(s.id), hotLive = on && e.links.some((l) => { const a = sc.agentOf.get(l.agent); return a && a.status === "running"; });
       s.grow = grow; s.live = hotLive;
+      if (bore) {
       path(lines, s.path, hot, { w: 13, op: op * 0.075, mode: 3 }, 2, upTo); path(lines, s.path, hot, { w: 6, op: op * 0.13, mode: 3 }, 2, upTo);
       path(lines, s.path, hot, { w: 2.7, op, glow: 1, mode: 3, flow: hotLive && !reduced ? 64 : 0 }, 2, upTo);
       const gap = Math.max(11, Math.min(17, s.total / 6)); for (let d = gap * 0.9; d < upTo - 5; d += gap) { const p = at(s.path, d), dir = unit(sub(at(s.path, d + 1), at(s.path, d - 1))); circle(lines, p, dir, 3 + 7.5 * Math.pow(1 - d / s.total, 1.4), hot, { w: 0.9, op: op * (0.16 + 0.26 * (1 - d / s.total)), mode: 3 }, 22); }
+      }
       circle(lines, e.pos, e.dir, 15, hot, { w: 2.4, op, glow: 0.22, mode: 3 }, 64, 1.05, rnd() * TAU);
       circle(lines, mul(e.dir, sc.RS * 0.985), e.dir, 10.5, hot, { w: 1, op: op * 0.6, mode: 3 }, 28);
       for (let i = 0; i < 9; i++) { let rho = 15.5 / sc.RS, phi = i * TAU / 9 + rnd() * 0.5, p = mul(tilt(e.dir, rho, phi), sc.RS); const reach = (12 + rnd() * 24) * ease, n = 3 + Math.floor(rnd() * 2); for (let j = 0; j < n; j++) { rho += reach / n / sc.RS; phi += (rnd() - 0.5) * 0.5; const q = mul(tilt(e.dir, rho, phi), sc.RS); put(lines, p, q, hot, { w: 1.5 - 0.3 * j, op: op * (0.85 - 0.19 * j), glow: j ? 0 : 0.3, mode: 3 }); p = q; } }
-      s.rings.forEach((g) => { if (g.at <= upTo) circle(lines, g.pos, unit(sub(e.pos, g.pos)), 10, hot, { w: 2.2, op, glow: 0.3, mode: 3 }, 48, 0.9, rnd() * TAU); });
-      if (!s.asset) glyph(at(s.path, upTo), "impact", 1.1, hot, { op, glow: 1.1, keep: 0.6 });
+      if (bore) s.rings.forEach((g) => { if (g.at <= upTo) circle(lines, g.pos, unit(sub(e.pos, g.pos)), 10, hot, { w: 2.2, op, glow: 0.3, mode: 3 }, 48, 0.9, rnd() * TAU); });
+      if (!s.asset && bore) glyph(at(s.path, upTo), "impact", 1.1, hot, { op, glow: 1.1, keep: 0.6 });
     });
     // endpoints, known vulnerabilities, assets
     sc.endpoints.slice().sort((a, b) => WORST[a.state] - WORST[b.state]).forEach((e) => {
-      const v = e.state === "vulnerable", op = v ? (F.any ? (F.E.has(e) ? 1 : 0.32) : 1) : fe(e) * (F.E.has(e) ? 1 : sleepy) * 1, shaft = v && sc.shafts.find((s) => s.endpoint === e), pulse = shaft && shaft.live && !reduced ? 0.01 + (hash(e.id) % 90) / 100 : 0;
+      const bright = PE.has(e) || F.E.has(e), hid = quietEnds.has(e); e.shown = bright || (bare1 ? e.state === "vulnerable" && !hid : full() || e.state !== "untested" || e.inferred); if (!e.shown) return;
+      if (hid && !bright) { glyph(e.pos, "ring", 1, C.muted, { op: 0.5 * fe(e) }); spots.push({ kind: "endpoint", id: e.id, pos: e.pos, r: 6.5, op: 0.5 }); return; }
+      const v = e.state === "vulnerable" && !hid, op = v ? (F.any ? (F.E.has(e) ? 1 : 0.32) : PE.has(e) ? 1 : 1 - 0.3 * calm) : fe(e) * (F.E.has(e) ? 1 : sleepy) * 1, shaft = v && sc.shafts.find((s) => s.endpoint === e), pulse = shaft && shaft.live && !reduced ? 0.01 + (hash(e.id) % 90) / 100 : 0;
       const last = e.inferred && e.links.length ? sc.agentOf.get(e.links.reduce((x, y) => ((Date.parse(y.time) || 0) > (Date.parse(x.time) || 0) ? y : x)).agent) : null;        // in the colour of the agent that touched it last
-      glyph(e.pos, e.inferred ? "touched" : e.state, v ? 1.3 : e.inferred ? 1.15 + Math.min(0.45, 0.13 * Math.log2(e.touches)) : 1.2, e.inferred ? C.hue[last ? last.hue || 0 : 0] : C[e.state], { op, glow: v ? 1.5 : e.inferred ? 0.55 : 0, pulse, keep: v || F.E.has(e) ? 0.6 : 0, lift: v ? 1 : 0 });
+      glyph(e.pos, e.inferred ? "touched" : hid ? "ring" : e.state, v ? 1.3 : e.inferred ? 1.15 + Math.min(0.45, 0.13 * Math.log2(e.touches)) : 1.2, e.inferred ? C.hue[last ? last.hue || 0 : 0] : hid ? C.accent : C[e.state], { op, glow: v ? 1.5 : bright && !lead ? 1.3 : e.inferred ? 0.55 : 0, pulse, keep: v || F.E.has(e) ? 0.6 : 0, lift: v ? 1 : 0 });
       if (!e.onMap) glyph(e.pos, "extra", 1.35, C.muted, { op: op * 0.9 });
       spots.push({ kind: "endpoint", id: e.id, pos: e.pos, r: v ? 9 : 6.5, op });
     });
-    sc.markers.forEach((m) => { const op = fe(m.endpoint) * (m.state === "missed" ? 1 : 0.72) * (F.any && !F.E.has(m.endpoint) ? 0.7 : 1); glyph(m.pos, m.state, 1.05, m.state === "missed" ? C.blocked : C.vulnerable, { op }); spots.push({ kind: "endpoint", id: m.endpoint.id, pos: m.pos, r: 5, op, marker: m }); });
-    sc.assets.forEach((a) => { const s = sc.shafts.filter((x) => x.stops.includes(a)), arrived = s.some((x) => x.grow >= 1), hit = a.reached && (arrived || !s.length), me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && s.some((x) => F.has(x))), op = me ? 1 : hit ? (F.any && !mine ? 0.35 : 1) : F.any ? 0.4 : 0.85; glyph(a.pos, hit ? "assethit" : "asset", (hit ? 1.25 : 1.1) * (me ? 1.25 : 1), hit ? C.vulnerable : mine && F.any ? C.text : C.muted, { op, glow: hit ? 1.4 : me ? 0.8 : 0, keep: hit || me ? 0.6 : 0.2 }); spots.push({ kind: "asset", id: a.id, pos: a.pos, r: hit ? 10 : 8, op }); });
+    if (!bare1) sc.markers.forEach((m) => { if (!m.endpoint.shown) return; const op = fe(m.endpoint) * (m.state === "missed" ? 1 : 0.72) * (F.any && !F.E.has(m.endpoint) ? 0.7 : 1); glyph(m.pos, m.state, 1.05, m.state === "missed" ? C.blocked : C.vulnerable, { op }); spots.push({ kind: "endpoint", id: m.endpoint.id, pos: m.pos, r: 5, op, marker: m }); });
+    sc.assets.forEach((a) => { if (bare1 && !PX.has(a)) return; const s = sc.shafts.filter((x) => x.stops.includes(a) && x.shown), arrived = s.some((x) => x.grow >= 1), hit = a.reached && arrived || PX.has(a), me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && s.some((x) => F.has(x))), op = me || PX.has(a) ? 1 : hit ? (F.any && !mine ? 0.35 : back) : F.any ? 0.4 : 0.85; glyph(a.pos, hit ? "assethit" : "asset", (hit ? 1.25 : 1.1) * (me ? 1.25 : 1), hit ? C.vulnerable : mine && F.any ? C.text : C.muted, { op, glow: hit ? 1.4 : me ? 0.8 : 0, keep: hit || me ? 0.6 : 0.2 }); spots.push({ kind: "asset", id: a.id, pos: a.pos, r: hit ? 10 : 8, op }); });
     // agents
     sc.agents.forEach((a) => {
       const run = a.status === "running", p = posOf(a), busy = on && run && num(((model.figures || {})[a.id] || {}).in_flight, 0) > 0, me = sel && sel.kind === "agent" && sel.id === a.id, op = me ? 1 : fa(a) * (run ? 1 : a.status === "failed" ? 0.8 : 0.66), r = [1.4, 1.05, 0.8][Math.min(a.level || 0, 2)], col = run ? C.hue[a.hue || 0] : C[a.status];
@@ -544,7 +623,8 @@ export function mount(root, api) {
     heard.forEach((h) => { if (h.fresh) pulses.add(h.agent); if (h.error) errors.add(h.agent); h.fresh = h.error = false; });
     pulses.forEach((id) => { if (sc.agentOf.has(id) && !fx.some((f) => f.kind === "pulse" && f.agent === id && time - f.t0 < 0.2)) flash("pulse", { agent: id }); }); errors.forEach((id) => { if (sc.agentOf.has(id)) flash("error", { agent: id }); });
     // the probe comes with the plugin's data, often after the line: a line waits a few seconds for one whose time fits
-    for (const l of sc.links) { if (n >= FX_LINKS) break; const at = Date.parse(l.touched); if (!at || !agents.has(l.agent)) continue; const key = JSON.stringify([l.agent, l.endpoint.id]); if (struck.get(key) === at || !heard.some((h) => h.agent === l.agent && Math.abs(h.at - at) <= FITS_MS)) continue; struck.set(key, at); n++; flash("link", { agent: l.agent, end: l.endpoint.id }); }
+    const pathed = new Set(flown().map((w) => JSON.stringify([w.a.id, w.e.id])));        // a call path already shows it
+    for (const l of sc.links) { if (n >= FX_LINKS) break; const at = Date.parse(l.touched); if (!at || !agents.has(l.agent)) continue; const key = JSON.stringify([l.agent, l.endpoint.id]); if (min() || unseen(sc.agentOf.get(l.agent)) || pathed.has(key) || struck.get(key) === at || !heard.some((h) => h.agent === l.agent && Math.abs(h.at - at) <= FITS_MS)) continue; struck.set(key, at); n++; flash("link", { agent: l.agent, end: l.endpoint.id }); }
   }
   function drawFx() {
     fxLines.clear(); fxGlyphs.clear(); const eye = unit(camPos()), dot3 = (p, kind, r, col, o) => { const g = fxGlyphs.rows; g.ic.push(...p); g.icol.push(...col, o.op); g.ig.push(r, CELL[kind], o.glow || 0, 0); g.ih.push(1, 3); };
@@ -560,7 +640,7 @@ export function mount(root, api) {
   }
 
   /* the selected agent's last calls, as particles on an arc on its outer side */
-  let calls = [];
+  let calls = [], trails = [];
   const clock = (t) => { const m = /(\d\d:\d\d:\d\d)/.exec(str(t)); return m ? m[1] : ""; };
   function buildCalls(a, p) { const all = []; list(model.conversations).forEach((c) => { if (c.agent === a.id) list(c.calls).forEach((k) => all.push(k)); });
     const ks = all.map((k, i) => [k, i]).sort((x, y) => str(y[0].start).localeCompare(str(x[0].start)) || y[1] - x[1]).slice(0, 5).map((x) => x[0]); if (!ks.length) return;
@@ -576,22 +656,25 @@ export function mount(root, api) {
   const measure = (text, px, weight, spacing) => { const k = px + "|" + weight + "|" + text; let w = widths.get(k); if (w === undefined) { if (!measure.g) measure.g = document.createElement("canvas").getContext("2d"); measure.g.font = weight + " " + px + "px " + colours.font; w = measure.g.measureText(text).width + spacing * text.length; if (widths.size > 4000) widths.clear(); widths.set(k, w); } return w; };
   const FONT = { agent: [13, 600], quiet: [12, 600], sel: [15, 600], breach: [12.5, 600], point: [12, 400], asset: [11, 600], cap: [10, 400], region: [10, 400], call: [11, 400] };
   function wantLabels() {
+    if (min()) return [];
+    const P = drawnWays.filter((o) => o.named), PE = new Set(P.map((o) => o.w.e)), PX = new Set(P.map((o) => o.go && o.w.x).filter(Boolean)), back = 1 - 0.28 * calm, only = pathState.breachedLabelsOnly, brief = !full();
     const out = [], F = lit(), lead = sel || hover, near = !sel && cam.zoom >= MID_ZOOM, detail = near || !!sel || (cut && !!sc.map), hovered = (k, i) => hover && hover.kind === k && hover.id === i, off = project([0, 0, 0]);
     const say = (o) => { const p = o.p || project(o.pos); if (p.ok && p.x > -20 && p.y > -20 && p.x < W + 20 && p.y < H + 20) out.push(Object.assign({ sub: "", op: 1, gap: 10 }, o, { p })); };
     sc.agents.forEach((a) => {
       const me = sel && sel.kind === "agent" && sel.id === a.id; if (sel && !me && !F.A.has(a) && !(sel.kind === "agent" && (a.up && a.up.id === sel.id || sc.agentOf.get(sel.id).up === a))) return;
       const p = project(now.get(a.id) || a.pos), run = a.status === "running", fig = (model.figures || {})[a.id] || {}, r = 9.5 * [1.4, 1.05, 0.8][Math.min(a.level || 0, 2)] * p.k;
-      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 1 : 0.86) * clamp(p.b + 0.4, 0.62, 1) * (F.any ? 0.45 : 1), above: me });
+      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 1 : 0.86) * clamp(p.b + 0.4, 0.62, 1) * (F.any || unseen(a) ? 0.45 : 1), above: me });
     });
     const drawn = new Set();
     sc.shafts.forEach((s) => {
-      const e = s.endpoint, mine = F.E.has(e); if (drawn.has(e) || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e);
-      const deep = all.slice().sort((x, y) => y.depth - x.depth)[0], to = all.map((x) => (x.asset ? x.asset.label : x === deep && x.depth && sc.map ? x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.name, sub: !detail && !mine && sc.shafts.length > 8 ? "" : ["breached"].concat(deep.known ? ["depth " + (deep.depth + 1)] : [], [...new Set(to)].slice(0, 2), s.onMap || (!detail && !mine) ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine || !F.any ? 1 : 0.5 });
+      const e = s.endpoint, mine = F.E.has(e) || PE.has(e); if (drawn.has(e) || !s.shown || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e && x.shown);
+      const deep = all.slice().sort((x, y) => y.depth - x.depth)[0], to = all.map((x) => (x.asset ? x.asset.label : x === deep && x.depth && sc.map ? x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.name, sub: brief || !detail && !mine && sc.shafts.length > 8 ? "" : ["breached"].concat(deep.known ? ["depth " + (deep.depth + 1)] : [], [...new Set(to)].slice(0, 2), s.onMap || (!detail && !mine) ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine ? 1 : F.any ? 0.42 : back });
     });
-    sc.endpoints.forEach((e) => { if (drawn.has(e)) return; const mine = F.E.has(e), p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.name, sub: mine || miss || !e.onMap || e.inferred ? [e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
+    if (!only) sc.endpoints.forEach((e) => { if (drawn.has(e) || !e.shown) return; const mine = F.E.has(e) || PE.has(e); if (!mine && sc.shafts.some((s) => s.endpoint === e)) return; const p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.name, sub: brief ? "" : mine || miss || !e.onMap || e.inferred ? [e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
     const peek = !detail && hover && (hover.kind === "asset" || hover.kind === "layer");        // from afar: the one under the pointer
+    PX.forEach((a) => { const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: 13 * p.k + 4, text: a.label, cls: "breach", font: "breach", pr: 91, under: true }); });        // where a bright path ends
     if (detail || peek) {
-      sc.assets.forEach((a) => { const me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && sc.shafts.some((s) => s.stops.includes(a) && F.has(s))); if (peek && !me) return; const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: (a.reached ? 12 : 7) * p.k * (me ? 1.5 : 1) + 4, text: a.label, sub: [mine && a.kind && a.kind !== a.label ? a.kind : "", me && sel ? (F.E.size ? "reached from " + F.E.size + (F.E.size === 1 ? " endpoint" : " endpoints") : "not reached") : ""].filter(Boolean).join(" · "), cls: me ? (a.reached ? "breach" : "agent") : "asset" + (a.reached ? " hit" : ""), font: me ? (a.reached ? "breach" : "agent") : "asset", pr: me ? 100 : mine ? 88 : a.reached ? 46 : 40, op: F.any && !mine ? 0.45 : a.reached ? 1 : 0.85 }); });
+      sc.assets.forEach((a) => { if (PX.has(a)) return; const me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && sc.shafts.some((s) => s.stops.includes(a) && F.has(s))); if (peek && !me) return; const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: (a.reached ? 12 : 7) * p.k * (me ? 1.5 : 1) + 4, text: a.label, sub: [!brief && mine && a.kind && a.kind !== a.label ? a.kind : "", me && sel ? (F.E.size ? "reached from " + F.E.size + (F.E.size === 1 ? " endpoint" : " endpoints") : "not reached") : ""].filter(Boolean).join(" · "), cls: me ? (a.reached ? "breach" : "agent") : "asset" + (a.reached ? " hit" : ""), font: me ? (a.reached ? "breach" : "agent") : "asset", pr: me ? 100 : mine ? 88 : a.reached ? 46 : 40, op: F.any && !mine ? 0.45 : a.reached ? 1 : 0.85 }); });
       if (sel) sc.shafts.forEach((s) => { if (F.has(s) && sel.kind !== "agent" && (!F.main || s.endpoint === F.main)) s.rings.forEach((g, i) => say({ key: "ring:" + s.id + i, pos: g.pos, gap: 14, text: "depth " + (g.layer.index + 1) + (sc.map ? " · " + g.layer.label : ""), cls: "asset hit", font: "asset", pr: 74 })); });
       sc.layers.forEach((l, i) => { const d = U.uDc.value, r = l.r * Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (d * d))) * off.s; const me = lead && lead.kind === "layer" && lead.id === l.id; if (peek && !me) return; say({ key: "layer:" + l.id, kind: "layer", id: l.id, p: { x: off.x, y: off.y + r, k: 1, ok: true }, only: "below", around: [60, 120, 35, 145, -60, -120, -90].map((t) => [off.x + r * Math.cos(t * DEG), off.y + r * Math.sin(t * DEG)]), gap: i ? 3 : 18, text: i ? l.label : "shell · " + l.label, cls: "cap", font: "cap", pr: me ? 100 : 44 - i, op: me ? 1 : F.any ? 0.55 : 0.95 }); });
       if (!peek) sc.regions.forEach((g) => { const p = project(mul(tilt(g.dir, g.rho, Math.PI / 2), sc.RS)); if (!p.front && !cut) return; say({ key: "region:" + g.id, p, gap: 2, text: g.label + " · " + g.eps.length, cls: "region", font: "region", pr: 20 + p.b, op: 0.85 * p.b }); });
@@ -617,9 +700,10 @@ export function mount(root, api) {
   }
   function drawLabels() {
     const want = wantLabels(), taken = obstacles.map((o) => o.slice()), used = new Set(), solid = [], o0 = project([0, 0, 0]);
-    const hit = (b, set) => set.some((q) => b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3]);
+    drawRides(taken, o0); const hit = (b, set) => set.some((q) => b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3]);
     spots.forEach((s) => { if (s.kind !== "agent" && s.r < 8 && spots.length > 400) return; const p = project(s.pos); if (p.ok && s.op > 0.2) { const r = s.r * p.k; solid.push([p.x - r, p.y - r, p.x + r, p.y + r]); } });
-    sc.shafts.forEach((s) => { const n = Math.ceil(s.total / 12); for (let i = 0; i <= n; i++) { const p = project(at(s.path, s.total * i / n)); if (p.ok) solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); } });
+    drawnWays.forEach((o) => { if (o.named) [[o.out, o.L], [o.go, o.D]].forEach(([pts, L]) => { for (let i = 1; pts && i * 14 < L; i++) { const p = project(at(pts, i * 14)); if (p.ok) solid.push([p.x - 5, p.y - 5, p.x + 5, p.y + 5]); } }); });
+    if (!min()) sc.shafts.forEach((s) => { if (!s.shown) return; const n = Math.ceil(s.total / 12); for (let i = 0; i <= n; i++) { const p = project(at(s.path, s.total * i / n)); if (p.ok) solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); } });
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos); solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); });
     const F = lit(); sc.links.forEach((l) => { const a = sc.agentOf.get(l.agent); if (sc.links.length > 80 && !F.any || F.any && !(F.A.has(a) && F.E.has(l.endpoint))) return; const p = project(now.get(a.id) || a.pos), q = project(l.end || l.endpoint.pos), n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 14); for (let i = 1; i < n && n < 200; i++) { const x = p.x + (q.x - p.x) * i / n, y = p.y + (q.y - p.y) * i / n; solid.push([x - 3, y - 3, x + 3, y + 3]); } });
     want.forEach((w) => {
@@ -642,6 +726,36 @@ export function mount(root, api) {
     labels.forEach((v, k) => { if (!used.has(k)) { v.n.remove(); labels.delete(k); } });
   }
 
+  /* the marks of the bright paths: hop numbers on their nodes, and on the first part of each a slim label with the call. They take their places before the labels do */
+  const badge = (o, taken, o0) => [[o.w.a, now.get(o.w.a.id) || o.w.a.pos], [o.w.e, o.w.e.pos], [o.go && o.w.x, o.w.x && o.w.x.pos]].filter((x) => x[0]).map(([, pos], i) => {
+    const p = project(pos), k = Math.max(1, p.k), x = p.x + (p.x < o0.x + 6 ? 13 : -13) * k, y = p.y - 13 * k; if (p.ok) taken.push([x - 11, y - 11, x + 11, y + 11]); return { n: i + 1, x, y, ok: p.ok };
+  });
+  function drawRides(taken, o0) {
+    const used = new Set(), shown = drawnWays.filter((o) => o.named), free = (b, set) => b[0] >= 6 && b[1] >= 6 && b[2] <= W - 6 && b[3] <= H - 6 && !set.some((q) => b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3]);
+    shown.forEach((o) => { o.hops = badge(o, taken, o0); });
+    const bodies = spots.filter((s) => s.kind === "agent" || s.r > 8).map((s) => [project(s.pos), s.r]).filter(([p]) => p.ok).map(([p, r]) => [p.x - r * p.k, p.y - r * p.k, p.x + r * p.k, p.y + r * p.k]);
+    shown.forEach((o) => {
+      const c = o.w.c, key = str(c.id), text = str(c.text).replace(/\s+/g, " ").trim(), cut = text.length > WAY.text ? text.slice(0, WAY.text - 1) + "…" : text; used.add(key); let r = rides.get(key);
+      if (!r) {
+        const b = el("button", "cp-ride"), line = el("i"), tool = el("b", "", str(c.tool)), cmd = el("span"); b.type = "button"; b.dataset.call = key; b.append(line, tool, cmd); r = { b, line, tool, cmd, marks: [], spot: null }; rides.set(key, r);
+        Object.assign(b.style, { position: "absolute", left: 0, top: 0, display: "flex", alignItems: "center", gap: "8px", height: "24px", margin: 0, padding: "0 10px", whiteSpace: "pre", font: "12px/22px var(--tv-font)", background: "color-mix(in srgb, var(--tv-panel) 92%, transparent)", border: "1px solid var(--tv-accent)", borderRadius: "min(var(--am-radius, 4px), 6px)", color: "color-mix(in srgb, var(--tv-text) 62%, var(--tv-muted))", pointerEvents: "auto", cursor: "pointer", zIndex: 1 });
+        Object.assign(line.style, { position: "absolute", top: "11px", width: "16px", height: "1px", background: "var(--tv-accent)" }); tool.style.color = "var(--tv-accent)"; Object.assign(cmd.style, { overflow: "hidden", textOverflow: "ellipsis" }); layer.append(b);
+      }
+      if (r.cut !== cut) { r.cut = cut; r.cmd.textContent = cut; r.cmd.hidden = !cut; r.b.title = str(c.tool) + "\n" + text + "\nclick to pin this call"; r.b.setAttribute("aria-label", "Pin the call " + str(c.tool) + " " + cut); }
+      r.b.setAttribute("aria-pressed", String(!!o.pinned));
+      while (r.marks.length < o.hops.length) { const n = r.marks.length + 1, m = el("span", "cp-hop", String(n)); m.setAttribute("aria-hidden", "true"); Object.assign(m.style, { position: "absolute", left: 0, top: 0, display: "grid", placeItems: "center", width: "17px", height: "17px", borderRadius: "50%", background: n === 3 ? "var(--tv-vulnerable)" : "var(--tv-accent)", color: "var(--tv-bg)", font: "700 11px/1 var(--tv-font)", boxShadow: "0 0 0 2px var(--tv-bg)" }); layer.append(m); r.marks.push(m); }
+      while (r.marks.length > o.hops.length) r.marks.pop().remove();
+      if (!min()) r.marks.forEach((m) => { m.style.zIndex = 1; }); const op = o.k.toFixed(2);
+      o.hops.forEach((h, i) => { const m = r.marks[i].style; m.transform = "translate(" + (h.x - 8.5).toFixed(1) + "px," + (h.y - 8.5).toFixed(1) + "px)"; m.opacity = op; m.visibility = h.ok ? "visible" : "hidden"; });
+      // the first free place along the way, the leader to its right or its left; the place it has is kept while it is free
+      const w = Math.min(W - 48, Math.ceil(measure(str(c.tool), 12, 700, 0) + (cut ? 8 + measure(cut, 12, 400, 0) : 0)) + 24), all = [0.16, 0.26, 0.36, 0.46, 0.08, 0.56, 0.68, 0.8].flatMap((t) => [[t, 1], [t, -1]]), put = ([t, way]) => { const p = project(at(o.out, o.L * t)), x = way > 0 ? p.x + 17 : p.x - 17 - w; return p.ok ? [x, p.y - 12, x + w, p.y + 12] : [0, 0, 0, 0]; };
+      const at0 = (r.spot ? [r.spot] : []).concat(all), got = at0.find((q) => free(put(q), taken) && free(put(q), bodies)) || at0.find((q) => free(put(q), taken)), box = got ? put(got) : nearest(project(at(o.out, o.L * 0.16)).x, project(at(o.out, o.L * 0.16)).y, w, 24, taken); r.spot = got || null; o.box = box;
+      r.b.style.visibility = box ? "visible" : "hidden"; if (!box) return; taken.push([box[0] - 4, box[1] - 2, box[2] + 4, box[3] + 2]);
+      Object.assign(r.b.style, { transform: "translate(" + box[0].toFixed(1) + "px," + box[1].toFixed(1) + "px)", width: w + "px", opacity: op }); r.line.hidden = !got; if (got) Object.assign(r.line.style, got[1] > 0 ? { left: "-17px", right: "auto" } : { left: "auto", right: "-17px" });
+    });
+    rides.forEach((r, k) => { if (used.has(k)) return; const had = r.b === document.activeElement; r.b.remove(); r.marks.forEach((m) => m.remove()); rides.delete(k); if (had) stage.focus({ preventScroll: true }); });
+  }
+
   /* text over the stage */
   function drawHud() {
     const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = sc.endpoints, count = (s) => E.filter((e) => (e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
@@ -650,10 +764,10 @@ export function mount(root, api) {
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
-    legend.hidden = !showLegend; legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(E.map((e) => "endpoint " + (e.inferred ? "touched, not judged" : e.state)), sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))), sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
+    legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(E.map((e) => "endpoint " + (e.inferred ? "touched, not judged" : e.state)), sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
     keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
     const none = !sc.agents.length && !E.length;        // nothing to turn, size or cut open yet
-    standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl].forEach((n) => { n.hidden = none; }); dock.hidden = none || !Array.isArray(model.tool_lines);
+    standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl].forEach((n) => { n.hidden = none || n === hud && !full() || (n === hint || n === info) && min(); }); dock.hidden = none || !Array.isArray(model.tool_lines);
     if (none) { say.textContent = model.run ? "waiting for the first agent" : "no run on the wire"; sayHint.textContent = model.run ? "agents take their places as they start" : "the next run opens here by itself"; }
     cutBtn.hidden = !map; cutBtn.setAttribute("aria-pressed", String(cut)); slider.value = String(size); sizeOut.textContent = (size / 100).toFixed(2) + "x"; slider.setAttribute("aria-valuetext", sizeOut.textContent);
   }
@@ -681,11 +795,11 @@ export function mount(root, api) {
   function touch() { dirty = true; wake(); }
   function wake() { if (!raf && gl && !dead && !lost && model) { last = 0; raf = requestAnimationFrame(tick); } }
   const moving = () => sc.agents.some((a) => { const p = now.get(a.id); return p && len(sub(p, a.pos)) > 0.05; }), growing = () => sc.shafts.some((s) => born.has(s.id) && time - born.get(s.id) < 3);
-  const ambient = () => !reduced && live() && (sc.links.some((l) => !l.recorded) || sc.agents.some((a) => a.status === "running" && num(((model.figures || {})[a.id] || {}).in_flight, 0) > 0) || sc.shafts.some((s) => s.live));
+  const ambient = () => !reduced && live() && ((sel || hover) && sc.links.some((l) => !l.recorded) || sc.agents.some((a) => a.status === "running" && num(((model.figures || {})[a.id] || {}).in_flight, 0) > 0) || sc.shafts.some((s) => s.live));
   const spinning = () => auto && !reduced && !sel && !hover && !drag;
   function tick(ts) {
     raf = 0; if (dead || lost || !sc) return; const dt = last ? Math.min(0.05, (ts - last) / 1000) : 0.016; last = ts; if (!reduced) time += dt;
-    if (heard.length) strike();
+    step(); if (heard.length) strike(); const want = flying.size ? 1 : 0; if (calm !== want) { const d = dt / 0.4; calm = calm < want ? Math.min(want, calm + d) : Math.max(want, calm - d); dirty = true; }
     let ease = false; const k = reduced ? 1 : 1 - Math.exp(-dt * 5.5);
     if (spinning()) { cam.az -= dt * 0.07; goal.az -= dt * 0.07; }
     [["az", 0.0008], ["pitch", 0.0008], ["zoom", 0.0015], ["shift", 0.3]].forEach(([f, e]) => { const d = goal[f] - cam[f]; if (Math.abs(d) > e) { cam[f] += d * k; ease = true; } else cam[f] = goal[f]; });
@@ -693,14 +807,14 @@ export function mount(root, api) {
     const walk = moving(); if (walk) { sc.agents.forEach((a) => { const p = now.get(a.id); now.set(a.id, len(sub(a.pos, p)) < 0.06 ? a.pos : mix(p, a.pos, k)); }); dirty = true; }
     const grow = growing(); if (grow) dirty = true;
     if (dirty || ease || drag || walk || ts - lastDraw > 30) { lastDraw = ts; render(); }
-    if (ease || walk || grow || dirty || fx.length || spinning() || ambient()) { if (!raf) raf = requestAnimationFrame(tick); }
+    if (ease || walk || grow || dirty || fx.length || riding() || spinning() || ambient()) { if (!raf) raf = requestAnimationFrame(tick); }
   }
   function render() {
     if (!gl || lost || !sc) return; setCamera();
     if (wireDirty) { buildWires(); buildBalls(); wireDirty = false; }
     if (dirty || (sel && sel.kind === "agent")) { build(); dirty = false; }
-    if (fx.length || fxLines.mesh.visible) drawFx();
-    shade.value = sel ? 0.5 : 1; balls.forEach((b, i) => { b.material.uniforms.uDim.value = sel ? 0.62 : 1; b.material.side = i === 0 && cut && sc.map ? T.BackSide : T.FrontSide; }); gl.render(scene, camera); drawLabels(); drawCam(); frames++;
+    if (fx.length || fxLines.mesh.visible) drawFx(); drawWays();
+    shade.value = sel ? 0.5 : 1; balls.forEach((b, i) => { b.material.uniforms.uDim.value = sel ? 0.62 : 1; b.visible = !i || !min(); b.material.side = i === 0 && cut && sc.map ? T.BackSide : T.FrontSide; }); gl.render(scene, camera); drawLabels(); drawCam(); frames++;
   }
   function buildBalls() {
     balls.forEach((b) => { scene.remove(b); b.geometry.dispose(); b.material.dispose(); });
@@ -717,11 +831,11 @@ export function mount(root, api) {
     atlas = new T.CanvasTexture(drawAtlas()); atlas.colorSpace = T.NoColorSpace; atlas.flipY = false; atlas.anisotropy = 4; atlas.minFilter = T.LinearMipmapLinearFilter;
     const gm = (flag, extra) => new T.ShaderMaterial(Object.assign({ vertexShader: GLYPH_VS, fragmentShader: GLYPH_FS, uniforms: Object.assign({}, U, { uAtlas: { value: atlas }, uPre: { value: flag }, uBias: U.uDpr }), side: T.DoubleSide }, extra));
     glyphs = new Batch(T, { ic: 3, icol: 4, ig: 4, ih: 2 }, gm(0, { transparent: true, depthWrite: false, ...blend() }), [-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]); glyphs.mesh.renderOrder = 5;
-    fxLines = new Batch(T, LS, lineMat({ value: 1 }), LC); fxGlyphs = new Batch(T, glyphs.spec, gm(0, { transparent: true, depthWrite: false, ...blend() }), glyphs.corners); fxLines.mesh.renderOrder = 6; fxGlyphs.mesh.renderOrder = 7; fxLines.mesh.visible = fxGlyphs.mesh.visible = false;
+    fxLines = new Batch(T, LS, lineMat({ value: 1 }), LC); fxGlyphs = new Batch(T, glyphs.spec, gm(0, { transparent: true, depthWrite: false, ...blend() }), glyphs.corners); rideLines = new Batch(T, LS, lineMat({ value: 1 }), LC); rideLines.mesh.renderOrder = 4.5; rideLines.mesh.visible = false; fxLines.mesh.renderOrder = 6; fxGlyphs.mesh.renderOrder = 7; fxLines.mesh.visible = fxGlyphs.mesh.visible = false;
     pre = new T.Mesh(glyphs.geometry, gm(1, { colorWrite: false })); pre.frustumCulled = false; pre.renderOrder = -1; glyphs.twins = [pre];       // depth only: a glyph's body hides the lines behind it
     const tri = new T.BufferGeometry(); tri.setAttribute("position", new T.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)); backdrop = new T.Mesh(tri, new T.ShaderMaterial({ vertexShader: BACK_VS, fragmentShader: BACK_FS, uniforms: U, depthTest: false, depthWrite: false })); backdrop.frustumCulled = false; backdrop.renderOrder = -2;
     buildLimb();
-    scene.add(backdrop, pre, wires.mesh, limb.mesh, lines.mesh, glyphs.mesh, fxLines.mesh, fxGlyphs.mesh);
+    scene.add(backdrop, pre, wires.mesh, limb.mesh, lines.mesh, rideLines.mesh, glyphs.mesh, fxLines.mesh, fxGlyphs.mesh);
     gl.domElement.addEventListener("webglcontextlost", onLost); gl.domElement.addEventListener("webglcontextrestored", onBack); resize();
   }
   function buildLimb() {
@@ -744,16 +858,16 @@ export function mount(root, api) {
     if (sel && !holds(sel)) { sel = null; aim(); goal.zoom = 1; } if (hover && !holds(hover)) hover = null;
     const s = model.selection, key = JSON.stringify([s && s.kind || null, s && s.kind ? s.id : null, ...(s && s.kind && (s.via || s.step || s.focus && (s.focus.kind !== s.kind || s.focus.id !== s.id)) ? [s.focus, s.via, s.step] : [])]);
     if (key !== seen) { seen = key; const r = resolve(s); if (JSON.stringify(r) !== JSON.stringify(sel)) focus(r, false); }
-    drawHud(); bar.update(model); placeDock(); touch();
+    chart(); drawHud(); bar.update(model); placeDock(); touch();
   }
 
   /* pointer and keys */
   const pick = (x, y) => { let best = null, bd = 1e9; spots.forEach((s) => { const p = project(s.pos); if (!p.ok) return; const d = Math.hypot(p.x - x, p.y - y) + (s.kind === "asset" ? 2 : p.front || s.kind === "agent" ? 0 : 3); if (d < Math.max(s.r * p.k + 6, 11) && d < bd) { bd = d; best = s; } });
-    if (!best) sc.shafts.forEach((s) => { for (let i = 0; i <= 12; i++) { const p = project(at(s.path, s.total * i / 12)); if (Math.hypot(p.x - x, p.y - y) < 10) best = { kind: "endpoint", id: s.endpoint.id }; } }); 
-    if (!best) { const o = project([0, 0, 0]), l = sc.layers.slice(1).find((q) => Math.abs(Math.hypot(o.x - x, o.y - y) - rim(q, o)) < 4); if (l) best = { kind: "layer", id: l.id }; }        // an inner layer by its outline
+    if (!best && !min()) sc.shafts.forEach((s) => { if (s.shown) for (let i = 0; i <= 12; i++) { const p = project(at(s.path, s.total * i / 12)); if (Math.hypot(p.x - x, p.y - y) < 10) best = { kind: "endpoint", id: s.endpoint.id }; } }); 
+    if (!best && !min()) { const o = project([0, 0, 0]), l = sc.layers.slice(1).find((q) => Math.abs(Math.hypot(o.x - x, o.y - y) - rim(q, o)) < 4); if (l) best = { kind: "layer", id: l.id }; }        // an inner layer by its outline
     return best ? { kind: best.kind, id: best.id } : null; };
   const rim = (l, o) => l.r * o.s / Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (U.uDc.value * U.uDc.value)));
-  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => ctl.contains(e.target) || dock.contains(e.target), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
+  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => ctl.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
   const same = (a, b) => (a ? a.kind + a.id : "") === (b ? b.kind + b.id : "");
   const zoomBy = (f) => { auto = false; goal.zoom = clamp(goal.zoom * f, 0.6, 3.6); wake(); save(); };
   const on = [], listen = (n, k, f, o) => { n.addEventListener(k, f, o); on.push(() => n.removeEventListener(k, f, o)); };
@@ -767,8 +881,11 @@ export function mount(root, api) {
   listen(stage, "pointercancel", () => { drag = null; stage.classList.remove("is-drag"); wake(); });
   listen(stage, "pointerleave", () => { if (hover) { hover = null; stage.classList.remove("is-hover"); touch(); } });
   listen(stage, "wheel", (e) => { if (dock.contains(e.target)) return; e.preventDefault(); free = true; zoomBy(Math.exp(-clamp(e.deltaY, -240, 240) * 0.0015)); }, { passive: false });
-  listen(layer, "click", (e) => { const n = e.target.closest("button.tv-label"); if (n && e.detail === 0) { const h = { kind: n.dataset.kind, id: n.dataset.id }; focus(same(h, sel) ? null : h, true); } });     // from the keyboard; the pointer goes through pointerup
+  listen(layer, "click", (e) => { const ride = e.target.closest(".cp-ride"), id = ride && [...ways.keys()].find((k) => str(k) === ride.dataset.call); if (ride) { if (id !== undefined) setPath({ pinned: id }); return; } const n = e.target.closest("button.tv-label"); if (n && e.detail === 0) { const h = { kind: n.dataset.kind, id: n.dataset.id }; focus(same(h, sel) ? null : h, true); } });     // from the keyboard; the pointer goes through pointerup
   listen(stage, "keydown", (e) => { if (inCtl(e) || !sc) return; const t = { ArrowLeft: [0.12, 0], ArrowRight: [-0.12, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key]; if (t) { auto = false; free = true; goal.az += t[0]; goal.pitch = clamp(goal.pitch + t[1], -1.35, 1.35); wake(); save(); } else if (e.key === "+" || e.key === "=") zoomBy(1.25); else if (e.key === "-") zoomBy(0.8); else if (e.key === "Escape" && sel) focus(null, true); else return; e.preventDefault(); });
+  // the parts beside the view share this state: what is pinned or pointed at, the filters, how much is shown
+  let levelWas = pathState.level;
+  on.push(onPathState(() => { if (dead || !sc || !gl) return; if (levelWas !== pathState.level) { levelWas = pathState.level; wireDirty = true; } if (pathState.pinned !== null && !ways.size) charted = []; chart(); hush(); step(true); drawHud(); placeDock(); touch(); }));
   script.onLine(onLine); listen(dock, "click", () => { placeDock(); touch(); });        // folded or opened
   const setSize = (v) => { size = clamp(v, 60, 160); if (sc) { apply(); if (sel) aim(); if (gl) render(); } };
   listen(slider, "input", () => { auto = false; setSize(Number(slider.value)); pref("size", size); save(); });
@@ -777,7 +894,7 @@ export function mount(root, api) {
     if (a === "in") zoomBy(1.25); else if (a === "out") zoomBy(0.8); else if (a === "cut") { cut = !cut; pref("cut", cut); drawHud(); touch(); } else if (a === "legend") { showLegend = !showLegend; pref("legend", showLegend); drawHud(); resize(); }
     else { const had = sel; setSize(100); pref("size", 100); if (had) focus(null, true); Object.assign(goal, home()); goal.az = cam.az - (((cam.az % TAU) + TAU + Math.PI) % TAU - Math.PI); auto = true; touch(); save(); }
   });
-  listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; } touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) wake(); else { fx = []; heard = []; } });
+  listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; fading.clear(); } step(true); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) { step(true); wake(); } else { fx = []; heard = []; } });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
 
   const three = (n = 0) => import(THREE_URL + (n ? "?try=" + n : "")).catch((e) => (n < 2 && !dead ? three(n + 1) : Promise.reject(e)));     // a reply can be lost
@@ -789,24 +906,25 @@ export function mount(root, api) {
   return {
     ready,
     update(m) {
-      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
+      if (dead) return; const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
     },
     debug(x, y) {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel && { kind: sel.kind, id: sel.id }, focus: (sel && sel.focus) || null, goal: { ...goal }, fx: { live: fx.length, max: FX_MAX, made: { ...fxMade }, waiting: heard.length }, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
       render(); const xy = (p) => { const q = project(p); return { x: q.x, y: q.y, visible: q.ok && q.x >= 0 && q.y >= 0 && q.x <= W && q.y <= H, front: q.front }; }, F = lit();
       base.agents = sc.agents.map((a) => { const p = now.get(a.id) || a.pos; return { id: a.id, status: a.status, level: a.level, pos: a.pos, lit: !F.any || F.A.has(a), radius: len(p), gap: len(p) - sc.RS, ...xy(p) }; });
-      base.endpoints = sc.endpoints.map((e) => ({ id: e.id, point: e.point, label: e.label, region: e.region, state: e.state, onMap: e.onMap, inferred: e.inferred, touches: e.touches, belt: !!e.belt, lit: !F.any || F.E.has(e), radius: len(e.pos), ...xy(e.pos) }));
+      base.endpoints = sc.endpoints.map((e) => ({ id: e.id, point: e.point, label: e.label, region: e.region, state: e.state, onMap: e.onMap, inferred: e.inferred, touches: e.touches, belt: !!e.belt, shown: !!e.shown, lit: !F.any || F.E.has(e), radius: len(e.pos), ...xy(e.pos) }));
       base.probes = sc.links.map((l) => ({ agent: l.agent, point: l.point, endpoint: l.endpoint.id, kind: l.kind, count: l.count, end: xy(l.end) }));
-      base.shafts = sc.shafts.map((s) => { const end = s.path[s.path.length - 1]; return { id: s.id, lit: !F.any || F.has(s), endpoint: s.endpoint.id, onMap: s.onMap, depth: s.depth, known: s.known, layer: s.layer.id, asset: s.asset ? s.asset.id : null, crosses: s.rings.map((g) => g.layer.id), endRadius: len(end), live: s.live, mid: xy(at(s.path, s.total * 0.5)), end: xy(end), ...xy(s.path[0]) }; });
+      base.shafts = sc.shafts.map((s) => { const end = s.path[s.path.length - 1]; return { id: s.id, shown: s.shown, lit: !F.any || F.has(s), endpoint: s.endpoint.id, onMap: s.onMap, depth: s.depth, known: s.known, layer: s.layer.id, asset: s.asset ? s.asset.id : null, crosses: s.rings.map((g) => g.layer.id), endRadius: len(end), live: s.live, mid: xy(at(s.path, s.total * 0.5)), end: xy(end), ...xy(s.path[0]) }; });
       base.markers = sc.markers.map((m) => ({ id: m.id, endpoint: m.endpoint.id, state: m.state, ...xy(m.pos) })).concat(sc.shafts.filter((s) => s.onMap && sc.map).map((s) => ({ id: s.id, endpoint: s.endpoint.id, state: "found", ...xy(s.endpoint.pos) })));
       base.layers = sc.layers.map((l) => ({ id: l.id, radius: l.r, reached: l.reached, rim: rim(l, project([0, 0, 0])) })); base.assets = sc.assets.map((a) => ({ id: a.id, layer: a.layer, radius: len(a.pos), reached: a.reached, ...xy(a.pos) }));
       base.origin = xy([0, 0, 0]); if (x !== undefined) base.pick = pick(x, y);
-      base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box })); base.colours = colours; return base;
+      base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box, op: Number(v.op) })); base.colours = colours;
+      base.paths = drawnWays.map((o) => ({ id: o.w.c.id, k: o.k, live: flying.has(o.w.c.id), fading: !!o.fade, pinned: !!o.pinned, pulse: o.pulse, named: o.named, end: o.go ? "asset" : "endpoint", hops: o.named ? o.hops : [], box: o.box || null, mid: xy(at(o.out, o.L * 0.5)), deep: o.go ? xy(at(o.go, o.D * 0.6)) : null })); base.trails = trails; base.calm = calm; return base;
     },
     destroy() {
-      if (dead) return; script.destroy(); if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
-      if (gl) { gl.domElement.removeEventListener("webglcontextlost", onLost); gl.domElement.removeEventListener("webglcontextrestored", onBack); [wires, limb, lines, glyphs, fxLines, fxGlyphs].forEach((b) => b && b.dispose()); if (pre) pre.material.dispose(); balls.forEach((b) => { b.geometry.dispose(); b.material.dispose(); }); if (backdrop) { backdrop.geometry.dispose(); backdrop.material.dispose(); } if (atlas) atlas.dispose(); gl.dispose(); gl.forceContextLoss(); gl.domElement.remove(); gl = null; }
-      labels.clear(); top.remove();
+      if (dead) return; script.destroy(); clearTimeout(stepTimer); stepTimer = 0; if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
+      if (gl) { gl.domElement.removeEventListener("webglcontextlost", onLost); gl.domElement.removeEventListener("webglcontextrestored", onBack); [wires, limb, lines, rideLines, glyphs, fxLines, fxGlyphs].forEach((b) => b && b.dispose()); if (pre) pre.material.dispose(); balls.forEach((b) => { b.geometry.dispose(); b.material.dispose(); }); if (backdrop) { backdrop.geometry.dispose(); backdrop.material.dispose(); } if (atlas) atlas.dispose(); gl.dispose(); gl.forceContextLoss(); gl.domElement.remove(); gl = null; }
+      labels.clear(); rides.clear(); top.remove();
     },
   };
 }

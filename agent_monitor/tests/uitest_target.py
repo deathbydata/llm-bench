@@ -117,6 +117,25 @@ def line(i, time, status="ok", who=None):
     return {"id": "l%d" % i, "span_id": "s%d" % i, "time": time, "conversation": "c-" + who, "agent": who, "tool": ("shell", "send_request", "read_page")[i % 3], "text": "command: made-up step %d --path /made-up/%d" % (i, i), "status": status}
 
 
+SHOP = "http://shop.test:3001"
+
+
+def ways_model():
+    """Three agents on the shipped map, four breaches, trails from two of the agents, and no call yet. Every path of the map is known by its address."""
+    m = busy_model()
+    m["agents"] = [agent("w0", "goals", None, "done"), agent("w1", "worker", "w0", "running"), agent("w2", "planner", "w0", "running")]
+    m["branch"] = {"w0": 0, "w1": 1, "w2": 2}
+    m["conversations"] = []
+    m["findings"] = [{"id": "h-" + e, "rule": rule, "level": "error", "title": "made-up %s finding" % rule, "location": "/vulnerabilities/%s/" % e, "agent": "w1", "time": None}
+                     for e, rule in (("upload", "file-upload"), ("sqli", "sqli"), ("xss_r", "xss"), ("exec", "command-injection"))]
+    on = ["/vulnerabilities/%s/" % e for e in ("fi", "csrf", "brute", "sqli_blind", "exec", "sqli", "upload")] + ["/phpinfo.php"]
+    m["surface"] = {"points": [{"id": p, "label": p, "state": "untested", "inferred": True} for p in on], "path_points": {SHOP + p: p for p in on}, "touches_dropped": 0,
+                    "links": [{"agent": "w2" if p.endswith(("brute/", "csrf/")) else "w1", "point": p, "recorded": False, "time": None, "count": 2, "tool": "shell"} for p in on if "blind" not in p]}
+    m["map"] = annotate(m)
+    m["tool_lines"] = []
+    return m
+
+
 def odd_models():
     """Models with holes in them, and big ones: name -> model."""
     out = {}
@@ -366,11 +385,15 @@ def checks(ws, url, shots):
     ok(not near, "no two agents sit on each other", near)
     text = lambda s: js("[...document.querySelectorAll(%s)].filter(e=>e.offsetParent).map(e=>e.textContent).join('|')" % json.dumps(s))
     ok("LIVE" in text(".al-head") and "9 agents · 4 running · 2 in flight" in text(".al-head") and "32 endpoints · 3 breached" in text(".al-head"), "the LIVE line counts agents, endpoints and breaches", text(".al-head"))
+    ok("inferred" not in text(".tv-legend [data-key]") and "missed" in text(".tv-legend [data-key]"), "the legend at rest: no kinds of probe, as every line is a plain trail")
+    picked = {"kind": "agent", "id": "a1", "focus": {"kind": "agent", "id": "a1"}}
+    js("view.update(%s)" % json.dumps({**m, "selection": picked}))
     ok("inferred" in text(".tv-legend [data-key]") and "missed" in text(".tv-legend [data-key]"), "the legend has what this run shows")
     plain = copy.deepcopy(m)
     plain["surface"]["links"] = [k for k in plain["surface"]["links"] if k["recorded"] and k["point"] not in ("auth2", "info2")]
-    js("view.update(%s)" % json.dumps(plain))
+    js("view.update(%s)" % json.dumps({**plain, "selection": picked}))
     ok("inferred" not in text(".tv-legend [data-key]") and "tested" in text(".tv-legend [data-key]"), "the legend leaves out what this run does not show", text(".tv-legend [data-key]"))
+    js("view.update(%s); settle()" % json.dumps(plain))
     # another plugin's colours reach the scene
     js("document.documentElement.style.setProperty('--am-pt-vulnerable', 'rgb(40, 80, 255)'); view.update({...model, look: 7}); settle()")
     d = dbg()
@@ -742,6 +765,114 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     js("view.update(%s)" % json.dumps(other)); time.sleep(0.2)
     ok(js("view.debug().fx.made") == made and js("document.querySelector('[data-fig=commands]').textContent").startswith("30"), "another run: its lines are not news")
     ok(js("errors") == [], "live: no page, shader or CSP errors", js("errors"))
+    js("view.destroy()")
+
+    fresh(ways_model(), 1500, 860, 50, 60)
+    js("prefs = {camera: {az: 2.7, pitch: .3, zoom: 1, auto: false}}; view.update({...model, run: {...model.run, id: 'ways'}}); settle()")
+    ways(js, click, dbg, shot, motion, until, by)
+
+
+def ways(js, click, dbg, shot, motion, until, by):
+    """The call paths in the sphere: what is bright, what it leaves behind, the pin, the filters and the levels."""
+    # a made-up call: seconds from now at which it began and ended
+    js("""window.P = null; import('/static/paths-model.js').then((m) => { window.P = m; });
+      window.call = (id, agent, path, from, to, text) => ({id, span_id: id, agent, conversation: 'c-' + agent, tool: 'shell', status: to === null ? 'running' : 'ok', time: new Date(Date.now() + from * 1000).toISOString(),
+        started: new Date(Date.now() + from * 1000).toISOString(), ...(to === null ? {} : {ended: new Date(Date.now() + to * 1000).toISOString()}), text: text || 'curl -s -d "ip=127.0.0.1;id&Submit=Submit" ' + path + ' -o made-up.html', ...(path ? {paths: [path]} : {})});
+      window.lines = (...add) => { window.model = {...model, tool_lines: [...model.tool_lines, ...add]}; view.update(model); };
+      window.finish = (id) => { window.model = {...model, tool_lines: model.tool_lines.map((l) => (l.id === id ? {...l, status: 'ok', ended: new Date().toISOString()} : l))}; view.update(model); };""")
+    ok(until("!!window.P"), "call paths: the shared state loads")
+    paths = lambda: {p["id"]: p for p in dbg()["paths"]}
+    label = lambda d, k: next((x for x in d["labels"] if x["key"] == k and x["visible"]), None)
+    way = lambda p: SHOP + "/vulnerabilities/%s/" % p
+    d = dbg()
+    ok(not d["paths"] and len(d["trails"]) == 7 and all(t["op"] <= 0.3 for t in d["trails"]), "at rest: every agent-to-endpoint line is a faint trail, no path is bright", [d["paths"], d["trails"]])
+    ok(until("(view.debug(), !view.debug().paths.length)") and js("document.querySelectorAll('.cp-ride, .cp-hop').length") == 0, "at rest: no hop marks and no label")
+
+    # a call in flight that goes on to an asset
+    js("lines(call('c1', 'w1', '%s', 0, null))" % way("exec")); time.sleep(0.6)
+    d = dbg(); p = paths().get("c1")
+    ok(p and p["live"] and p["pulse"] and p["end"] == "asset", "a call in flight: its path is bright, has a pulse and goes on to the asset", d["paths"])
+    ok([h["n"] for h in p["hops"]] == [1, 2, 3] and js("[...document.querySelectorAll('.cp-hop')].map((n) => n.textContent).join('')") == "123", "an asset call has three hop marks", p["hops"])
+    said = js("document.querySelector('.cp-ride').innerText.replace(/\\s+/g, ' ')"); cut = js("document.querySelector('.cp-ride span').textContent")
+    ok("shell" in said and cut.startswith("curl -s -d") and len(cut) == 60 and cut.endswith("…"), "its label has the tool and the command cut to 60 characters", [said, cut])
+    ok(label(d, "ep:exec") and label(d, "ep:exec")["op"] == 1 and any(x["key"].startswith("asset:") and x["visible"] for x in d["labels"]) and label(d, "ep:sqli")["op"] < 0.8, "the ends of the path are named, the other breaches stand back", [x for x in d["labels"] if x["visible"]])
+    a, b = js("pixel(%f, %f, 2)" % (p["mid"]["x"], p["mid"]["y"])), js("pixel(%f, %f, 2)" % (p["deep"]["x"], p["deep"]["y"]))
+    ok(a[1] > a[0] + 40 and b[0] > b[1] + 25 and b[0] > 150, "the first part is in the accent, the part inside in the breach colour", [a, b])
+    shot("ways-live")
+    js("finish('c1')")
+    ok(until("view.debug().paths.some((p) => p.id === 'c1' && p.fading)", 2), "a call that ends: its path fades")
+    ok(until("!view.debug().paths.length", 3) and any(t["agent"] == "w1" and t["endpoint"] == "exec" and t["op"] <= 0.3 for t in dbg()["trails"]) and js("document.querySelectorAll('.cp-ride, .cp-hop').length") == 0, "then only its trail is left")
+
+    # calls that come in already ended, more than three at once, one that touches nothing and one from long ago
+    js("lines(...['sqli', 'csrf', 'fi', 'brute'].map((p, i) => call('q' + i, 'w1', '%s'.replace('X', p), -1 - i / 10, -1)), call('none', 'w2', null, 0, null, 'text: a note'), call('old', 'w1', '%s', -900, null))" % (way("X"), way("upload"))); time.sleep(0.3)
+    p = paths()
+    ok(sum(x["pulse"] for x in p.values()) == 3 and "none" not in p and "old" not in p, "at most three play at once; a call that touches nothing and one ten minutes old draw none", p)
+    ok(until("view.debug().paths.some((p) => p.id.startsWith('q') && !%s.includes(p.id))" % json.dumps(list(p)), 4), "the fourth plays after them")
+    ok(any(t["agent"] == "w1" and t["endpoint"] == "csrf" for t in dbg()["trails"]), "a call whose touch is not among the links leaves a trail too")
+    ok(until("!view.debug().paths.length", 6), "all are over")
+    js("lines(call('gone', 'w1', '%s', 0, null))" % way("sqli")); time.sleep(0.2)
+    ok("gone" in paths(), "one more is in flight")
+    js("(() => { window.model = {...model, agents: model.agents.map((a) => (a.id === 'w1' ? {...a, status: 'done'} : a))}; view.update(model); })()")
+    ok(until("!view.debug().paths.length", 3), "its agent is done: the call without an end is over")
+    js("(() => { window.model = {...model, agents: model.agents.map((a) => (a.id === 'w1' ? {...a, status: 'running'} : a)), tool_lines: model.tool_lines.filter((l) => l.id !== 'gone' && l.id !== 'old')}; view.update(model); })()")
+
+    # the label pins its call
+    js("lines(call('p1', 'w1', '%s', 0, null))" % way("sqli")); time.sleep(0.3)
+    box = paths()["p1"]["box"]
+    click({"x": box[0] + 40, "y": box[1] + 12})
+    ok(js("P.pathState.pinned") == "p1" and js("P.pathState.follow") is False and dbg()["selected"] is None, "a click on the label pins the call and chooses nothing else", js("P.pathState"))
+    js("finish('p1')"); time.sleep(0.9)
+    js("lines(call('p2', 'w2', '%s', 0, null))" % way("brute")); time.sleep(0.5)
+    d, p = dbg(), paths()
+    ok(p["p1"]["k"] == 1 and not p["p1"]["pulse"] and len(p["p1"]["hops"]) == 3 and p["p2"]["k"] < 0.5 and not p["p2"]["pulse"] and not p["p2"]["named"], "pinned and ended: lit without a pulse, a call in flight stands far back", p)
+    lit = {s["endpoint"]: s["lit"] for s in d["shafts"]}
+    ok(lit["sqli"] and not lit["exec"] and not lit["upload"] and all(t["op"] < 0.2 for t in d["trails"]) and label(d, "ep:exec")["op"] < 0.5 and label(d, "ep:sqli")["op"] == 1, "a pin dims every other breach, trail and label", [lit, d["trails"][:2]])
+    js("finish('p2')"); time.sleep(0.9)
+    shot("ways-pinned")
+    x = by(dbg()["endpoints"], "upload")
+    click(x)
+    ok(dbg()["selected"] == {"kind": "endpoint", "id": "upload"} and paths()["p1"]["k"] == 1, "an endpoint can still be clicked, and the pinned path stays", dbg()["selected"])
+    js("pickSel(null); P.setPath({pinned: 'none'})"); d = dbg()
+    ok(not d["paths"] and [a["id"] for a in d["agents"] if a["lit"]] == ["w2"], "a pinned call that touched nothing: no path, its agent is lit", [d["paths"], d["agents"]])
+    js("P.setPath({follow: true, hover: 'p1'})")
+    ok(0 < paths()["p1"]["k"] < 0.6 and not paths()["p1"]["named"], "the call under the pointer has a lighter preview", paths())
+    js("P.setPath({hover: null})")
+
+    # one agent
+    js("P.setPath({agents: ['w1']}); lines(call('a1', 'w1', '%s', 0, null), call('a2', 'w2', '%s', 0, null))" % (way("sqli_blind"), way("csrf"))); time.sleep(0.6)
+    d, p = dbg(), paths()
+    ok(list(p) == ["a1"] and {t["agent"] for t in d["trails"]} == {"w1"} and len(p["a1"]["hops"]) == 2, "one agent chosen: no path and no trail of another", [p, d["trails"]])
+    shot("ways-filtered")
+    js("P.setPath({agents: []})")
+    ok(until("view.debug().paths.length === 2", 3), "all agents again: the other call shows")
+    js("finish('a2')"); js("P.setPath({hideKinds: ['xss']})"); d = dbg()
+    ok(not by(d["shafts"], next(s["id"] for s in d["shafts"] if s["endpoint"] == "xss_r"))["shown"] and not label(d, "ep:xss_r") and label(d, "ep:upload"), "a hidden kind of finding: its breach and its name are gone, the others stay", d["shafts"])
+    js("P.setPath({hideKinds: [], breachedLabelsOnly: true})"); d = dbg()
+    ok(not label(d, "ep:sqli_blind") and label(d, "ep:upload"), "labels of breached endpoints only")
+    js("P.setPath({breachedLabelsOnly: false})")
+    ok(label(dbg(), "ep:sqli_blind"), "and all of them again")
+
+    # the levels
+    seen = lambda s: js("[...document.querySelectorAll('%s')].some((n) => n.offsetParent)" % s)
+    js("P.setPath({level: 'less'})"); time.sleep(0.3); d = dbg()
+    ok(not seen(".tv-hud.tl") and not seen(".tv-legend") and all(not x["sub"] for x in d["labels"] if x["key"].startswith("ep:")) and not any(e["shown"] for e in d["endpoints"] if e["state"] == "untested" and not e["inferred"]), "less: no facts, no legend, no second line, no untested endpoint", d["labels"])
+    ok(d["trails"] and "a1" in paths() and label(d, "ep:upload") and label(d, "agent:w1"), "less: trails, paths, breached names and agents stay")
+    js("P.setPath({level: 'min'})"); time.sleep(0.4); d = dbg()
+    ok(not d["trails"] and not any(x["visible"] for x in d["labels"]) and {e["id"] for e in d["endpoints"] if e["shown"]} == {"sqli", "upload", "xss_r", "exec", "sqli_blind"}, "min: only the breached endpoints and the end of the path, no label", [e["id"] for e in d["endpoints"] if e["shown"]])
+    ok(paths()["a1"]["pulse"] and seen(".cp-ride"), "min: the call in flight keeps its path and its label")
+    js("finish('a1'); lines(call('m1', 'w1', '%s', 0, null))" % way("exec")); time.sleep(0.9)
+    shot("ways-min")
+    js("P.setPath({level: 'full'})"); time.sleep(0.2)
+    ok(seen(".tv-hud.tl") and seen(".tv-legend") and dbg()["trails"], "full: everything is back")
+
+    # reduced motion
+    motion("reduce"); time.sleep(0.2); p = paths()
+    ok("m1" in p and p["m1"]["k"] == 1 and not p["m1"]["pulse"], "reduced motion: the path is bright without a pulse", p)
+    ok(until("!view.debug().running && pending() === 0", 3), "reduced motion: no frame loop for it")
+    js("finish('m1')")
+    ok(until("!document.querySelector('.cp-ride')", 3), "reduced motion: a finished path goes at once, without a frame loop")
+    motion("no-preference")
+    ok(js("errors") == [], "call paths: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
 
 
