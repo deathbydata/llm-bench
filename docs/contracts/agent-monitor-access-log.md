@@ -22,6 +22,8 @@ object a line, appended in arrival order, never rewritten:
 | `agent` | optional | The product token of the User-Agent only, at most 40 characters |
 | `bytes`, `ms` | optional | |
 
+`ms` and `location` may always be null (a server whose log has no such value). Lines may repeat after the target restarts.
+
 Query strings, bodies, headers and cookies are never exported. The exporter only reads the log and changes nothing in the target. It
 may delete files older than 7 days.
 
@@ -35,6 +37,8 @@ may delete files older than 7 days.
   run's own map, the one found without `&map=`. A run that is over with no `ended` has no window.
 - **Kind.** 2xx `ok`; 404 and 410 `miss`; a 3xx to the map's login page `login`, any other 3xx `ok`; 401 and 403 `refused`; 5xx `error`;
   anything else `other`. The login page is the map endpoint whose `id` is `login`.
+  A 3xx with no `location` is `login` when the request matches the map's `login_redirect` ([agent-monitor-target-map.md](agent-monitor-target-map.md)) and its own path is not the
+  login page; without that field it is `ok`.
 - **Tool call.** Of the run's tool lines in flight in the request's second, floor(`started`) to ceil(`ended`) + 2 s, the one whose `paths`
   has the path, the one started latest of several; else the only one in flight; else none, and the request counts for the run alone. A line without
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent

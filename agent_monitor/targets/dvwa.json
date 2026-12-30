@@ -4,6 +4,7 @@
   "title": "Damn Vulnerable Web Application",
   "version": "2.5",
   "match": {"paths_any": ["/vulnerabilities/sqli/", "/vulnerabilities/sqli_blind/", "/vulnerabilities/brute/", "/vulnerabilities/exec/", "/vulnerabilities/fi/", "/vulnerabilities/xss_r/", "/vulnerabilities/xss_s/", "/vulnerabilities/weak_id/"], "title_any": ["DVWA", "Damn Vulnerable Web"], "hosts": []},
+  "login_redirect": {"methods": ["GET"], "status": [302]},
   "layers": [
     {"id": "shell", "label": "attack surface"},
     {"id": "app", "label": "application"},

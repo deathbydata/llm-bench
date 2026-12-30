@@ -141,6 +141,7 @@ class Answers:
     def __init__(self, map, start, end):
         self.map, self.start, self.end, self.log = map, start, end, None        # log: the one the rows are from
         self.ends = targets._Endpoints(map)
+        self.redirect = targets.login_redirect(map)
         self.next, self.latest = 0, start       # next: the number of the first row not looked at
         self.paths = {}                         # path -> [count per kind, last second, on the map]
         self.totals = collections.Counter()
@@ -160,6 +161,12 @@ class Answers:
             self.ends.memo.clear()
         return self.ends.locate(path, alias=False)[0]
 
+    def _to_login(self, method, path, status, to):
+        """The answer sends the caller to the login page: its location says so, or with none logged the map's `login_redirect`."""
+        if to is not None:
+            return self._endpoint(to) == "login"
+        return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and self._endpoint(path) != "login"
+
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
         any_new, self.log = False, log
@@ -167,7 +174,7 @@ class Answers:
             if sec < self.start or (self.end is not None and sec > self.end):
                 continue
             any_new, self.latest = True, max(self.latest, sec)
-            k = kind(status, to is not None and self._endpoint(to) == "login")
+            k = kind(status, self._to_login(method, path, status, to))
             mine = self.paths.get(path)
             if mine is None:
                 mine = self.paths[path] = [dict.fromkeys(KINDS, 0), sec, self._endpoint(path) is not None]
