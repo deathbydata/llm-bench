@@ -307,11 +307,14 @@ def _call_id(p):
 
 
 class _Line:
-    __slots__ = ("id", "span", "conversation", "time", "tool", "text", "status", "call", "order", "seq", "size")
+    __slots__ = ("id", "span", "conversation", "time", "tool", "text", "status", "call", "order", "seq", "size",
+                 "place",       # (message of the reply, tool call in it): the same in the reply as held, where a cut may cost later ones
+                 "ended",       # when the call that brought the result began
+                 "paths")       # what the tool call named on the target, for a subclass that knows it
 
 
 def _line_size(x):
-    return 512 + sum(_size(v) for v in (x.id, x.conversation, x.tool, x.text, x.call) if v)
+    return 512 + sum(_size(v) for v in (x.id, x.conversation, x.tool, x.text, x.call, x.ended, x.paths) if v)
 
 
 # ---------------------------------------------------------------- calls and conversations
@@ -500,11 +503,14 @@ class Store:
                 x = same.pop() if same else None
                 if x and x.status == "running":
                     x.status, x.seq = "error" if p.get("is_error") is True else "ok", self.seq
+                    x.ended = c.info["start_time"] or c.info["end_time"] or x.time
+                    self._resize(x)
         # the tool calls of a broken reply were not made
-        made = [] if c.open or c.info["status"] == "error" else _parts(output, "tool_call")
+        made = [] if c.open or c.info["status"] == "error" else [
+            ((m, k), p) for m, said in enumerate(output if isinstance(output, list) else ()) for k, p in enumerate(_parts([said], "tool_call"))]
         had = {k: x for k, x in self.lines.items() if x.span == span}
         self._drop_lines(had)       # its lines go last again, as in the copy a page keeps
-        for n, p in list(enumerate(made))[-MAX_LINES:]:
+        for n, (place, p) in list(enumerate(made))[-MAX_LINES:]:
             x = _Line()
             x.id, x.span, x.conversation, x.order, x.seq = f"{span}/{n}", span, cid, c.order, self.seq
             x.time = c.info["end_time"] or c.info["start_time"]
@@ -512,7 +518,9 @@ class Store:
             x.text = arg_text(p.get("arguments"))
             x.call = _call_id(p)
             was = had.get(x.id)
-            x.status = was.status if was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call) else "running"
+            same = was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call)
+            x.status, x.ended, x.paths = (was.status, was.ended, was.paths) if same else ("running", None, None)
+            x.place = place
             x.size = _line_size(x)
             self.bytes += x.size
             self.lines[x.id] = x
@@ -521,6 +529,11 @@ class Store:
     def _drop_lines(self, ids):
         for k in ids:
             self.bytes -= self.lines.pop(k).size
+
+    def _resize(self, x):
+        size = _line_size(x)
+        self.bytes += size - x.size
+        x.size = size
 
     def _shown(self, x):
         return {"id": x.id, "span_id": x.span, "time": x.time, "conversation": x.conversation, "agent": self.agents.get(x.conversation),
