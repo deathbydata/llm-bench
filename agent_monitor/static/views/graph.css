@@ -9,6 +9,7 @@
 .am-gv .gv-legend:hover .gv-legend-panel,.am-gv .gv-legend:focus-within .gv-legend-panel{opacity:1;visibility:visible}
 .am-gv .gv-key.running,.am-gv .gv-key.flight{color:var(--am-st-running)}
 .am-gv .gv-key.failed{color:var(--am-st-failed)}
+.am-gv .gv-key.critical{color:var(--am-lv-critical);font-weight:700}
 .am-gv .gv-key.error{color:var(--am-lv-error)}
 .am-gv .gv-key.warning{color:var(--am-lv-warning)}
 .am-gv .gv-canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:move}
@@ -36,16 +37,20 @@
 .am-gv .gv-last .err{fill:var(--am-st-failed)}
 .am-gv .gv-blink{animation:gv-blink 1.1s steps(2,start) infinite}
 .am-gv .gv-finding{--lv:var(--am-lv-note)}
+.am-gv .gv-finding.critical{--lv:var(--am-lv-critical)}
 .am-gv .gv-finding.error{--lv:var(--am-lv-error)}
 .am-gv .gv-finding.warning{--lv:var(--am-lv-warning)}
 .am-gv .gv-diamond{fill:var(--lv);stroke:var(--lv);stroke-width:1.2}
 .am-gv .gv-rule{font-size:12px;font-weight:600}
 .am-gv .gv-loc{font-size:10.5px}
 .am-gv .gv-loc .lv{fill:var(--lv)}
+.am-gv .gv-finding.critical .gv-rule{fill:var(--lv)}
+.am-gv .gv-finding.critical .gv-loc .lv{font-weight:700}
 .am-gv .gv-corner{position:absolute;left:14px;bottom:14px;display:flex;align-items:flex-end;gap:8px}
 .am-gv .gv-mm-edge{stroke:var(--hue,var(--am-accent));stroke-opacity:.55;stroke-width:1;vector-effect:non-scaling-stroke}
 .am-gv .gv-mm-dot{fill:var(--hue,var(--am-accent))}
 .am-gv .gv-mm-dot.failed,.am-gv .gv-mm-dot.error{fill:var(--am-st-failed)}
+.am-gv .gv-mm-dot.critical{fill:var(--am-lv-critical)}
 .am-gv .gv-mm-dot.warning{fill:var(--am-lv-warning)}
 .am-gv .gv-mm-dot.note,.am-gv .gv-mm-dot.done,.am-gv .gv-mm-dot.waiting,.am-gv .gv-mm-dot.stopped{fill:var(--am-muted)}
 .am-gv .gv-mm-view{fill:var(--am-accent);fill-opacity:.05;stroke:var(--am-accent);vector-effect:non-scaling-stroke}
@@ -72,6 +77,7 @@
 .am-gv .gv-burst.late{animation-delay:.42s}
 .am-gv .gv-node.born{animation:gv-born .5s ease-out 1}
 .am-gv .gv-lvhalo{fill:var(--lv);fill-opacity:.16}
+.am-gv .gv-lvring{fill:var(--lv);fill-opacity:.2;stroke:var(--lv);stroke-width:1.6}
 .am-gv .gv-name{font-size:13px;font-weight:600;fill:var(--am-text)}
 .am-gv .gv-node:is(.st-waiting,.st-done,.st-stopped) .gv-name{fill:color-mix(in srgb,var(--am-text) 60%,var(--am-muted))}
 .am-gv .gv-node:is(.st-waiting,.st-done,.st-stopped) .gv-last{opacity:.75}
@@ -97,6 +103,7 @@
 .am-gv .gv-edge.running{stroke-opacity:.6;stroke-width:1.2}
 .am-gv .gv-edge.inflight{stroke-opacity:.2;stroke-width:7;stroke-linecap:round}
 .am-gv .gv-edge.finding{stroke:var(--am-lv-note);stroke-dasharray:2 4;stroke-opacity:.75}
+.am-gv .gv-edge.finding.critical{stroke:var(--am-lv-critical);stroke-width:1.8;stroke-opacity:1}
 .am-gv .gv-edge.finding.error{stroke:var(--am-lv-error)}
 .am-gv .gv-edge.finding.warning{stroke:var(--am-lv-warning)}
 .am-gv .gv-edge.lit{stroke-opacity:1;stroke-width:1.8}

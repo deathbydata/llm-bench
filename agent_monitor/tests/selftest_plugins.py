@@ -87,6 +87,8 @@ def test_manifests(ok, tmp):
     write(os.path.join(folder, "raises", "plugin.json"), manifest("raises", **withcaps))
     write(os.path.join(folder, "raises", "adapter.py"),
           "def runs(root): return []\ndef match(run, c): return None\ndef tree(run): raise KeyError('secret')\n")
+    write(os.path.join(folder, "levels", "plugin.json"), manifest("levels", capabilities=["findings"], runs_setting="x_dir"))
+    write(os.path.join(folder, "levels", "adapter.py"), "def runs(root): return []\ndef match(run, c): return None\ndef findings(run): return run\n")
     listed = {p["name"]: p for p in plugins.plugins(folder)}
     ok(listed["broken"]["error"] and listed["junk"]["error"] and not listed["raises"]["error"], "broken plugin listed and skipped")
     ok(plugins.for_caller("broken", folder) == "stream" and plugins.for_caller("raises", folder) == "raises", "broken plugin claims nothing")
@@ -95,6 +97,18 @@ def test_manifests(ok, tmp):
     ok("KeyError" in err and "secret" not in err, "error recorded without content")
     ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
     ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
+
+    evil = "<img src=x onerror=1>"
+    got = lambda *rows: [(f.get("id"), f["level"], f.get("raw")) for f in plugins.call("levels", "findings", list(rows), folder=folder)]
+    row = lambda i, level, **more: {"id": i, "level": level, **more}
+    table(ok, "finding levels", [
+        ("critical is accepted and comes first, the rest by level and else in the adapter's order",
+         got(row(1, "note"), row(2, "error"), row(3, "critical"), row(4, "warning"), row(5, "error"), row(6, "critical"))
+         == [(3, "critical", None), (6, "critical", None), (2, "error", None), (5, "error", None), (4, "warning", None), (1, "note", None)]),
+        ("an unknown level is refused: a note, its word kept", got(row(1, "Critical"), row(2, "error"), row(3, evil)) == [(2, "error", None), (1, "note", "Critical"), (3, "note", evil)]),
+        ("no level, or one that is no word", got(row(1, None), {"id": 2}, row(3, ["critical"]), row(4, 9)) == [(i, "note", None) for i in (1, 2, 3, 4)]),
+        ("the framework's own word goes through as it is", got(row(1, "critical", raw=evil), row(2, "odd", raw="P1")) == [(1, "critical", evil), (2, "note", "P1")]),
+        ("what is no finding is left out", got("x", None, row(1, "error")) == [(1, "error", None)] and plugins.call("levels", "findings", None, folder=folder) == [])])
 
     looks = os.path.join(tmp, "looks")
     write(os.path.join(looks, "old", "plugin.json"), manifest("old", views=["orbit", "target", "feed"], default_view="orbit"))
@@ -138,11 +152,11 @@ def test_shapes(ok, tmp):
         ("plan extras", p["extras"] == [{"title": "Threat model: target", "rows": [{"label": "summary", "value": "s"},
                                                                                     {"label": "assets", "value": '["a"]'}]}])])
     f = get("findings")
-    ok([x["rule"] for x in f] == ["R1", "R2", "R4"], "a result without a real level is not a finding")
+    ok([x["rule"] for x in f] == ["R1", "R4", "R2"], "a result without a real level is not a finding, and the worst level is first")
     table(ok, "findings shape", [
         ("findings shape", f[0] == {"id": "R1:0", "rule": "R1", "level": "error", "title": "about R1", "location": "/login", "agent": C}),
-        ("a finding recorded under an agent's name gets its id", len(f) > 1 and f[1].get("agent") == B),
-        ("a finding without Strix properties", f[-1]["location"] == "app.py:4" and "agent" not in f[-1])])
+        ("a finding recorded under an agent's name gets its id", f[-1].get("agent") == B),
+        ("a finding without Strix properties", f[1]["location"] == "app.py:4" and "agent" not in f[1])])
     s = get("surface")
     table(ok, "surface shape", [
         ("one point a surface, outcomes mapped", [(x["label"], x["state"]) for x in s["points"]] == [

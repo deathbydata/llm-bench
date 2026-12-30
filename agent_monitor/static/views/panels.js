@@ -1,5 +1,5 @@
 // The Panels view: lanes and Grafana on top, then tree, feed, wiki, findings and plan.
-import { h, add, kf, clock, GLYPH } from "../model.js";
+import { h, add, kf, clock, GLYPH, levelWord, criticals } from "../model.js";
 import { paint, khead, treePanel, feedPanel, feedState, reaching, mark } from "./feed.js";
 
 export const id = "panels";
@@ -66,13 +66,13 @@ function plan(box, m, api) {
   const has = c => m.plugin.capabilities.includes(c);
   const hit = new Set(reaching(m).map(x => x.finding?.id));
   paint(box, [m.findings, m.plan, m.agents.map(a => [a.id, a.name]), m.plugin.capabilities, [...hit]], () => {
-    const out = [khead("findings and plan", has("findings") ? `${m.findings.length} results` : "")];
+    const out = [khead("findings and plan", has("findings") ? `${m.findings.length} results${criticals(m.findings)}` : "")];
     const sec = (label, note) => add(h("div", "sec"), h("span", "lab", label), h("span", "note", note));
     if (has("findings")) {
-      out.push(sec("findings", `${m.findings.length} results`));
+      out.push(sec("findings", `${m.findings.length} results${criticals(m.findings)}`));
       if (!m.findings.length) out.push(h("div", "empty mono", "none yet"));
       for (const f of m.findings) {
-        const b = add(h("button", "item"), add(h("span", "line mono"), h("span", "lv-" + f.level, f.level), h("span", "name", f.rule)),
+        const b = add(h("button", "item"), add(h("span", "line mono"), h("span", "word lv-" + f.level, levelWord(f)), h("span", "name", f.rule)),
           h("span", "sub mono", f.location), h("span", "content", f.title));
         b.dataset.finding = b.dataset.key = f.id;
         b.onclick = () => api.select({ kind: "finding", id: f.id });

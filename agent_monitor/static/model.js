@@ -13,6 +13,12 @@ export const kf = v => v == null ? "" : v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : 
 export const clock = t => { const d = new Date(t || NaN); return isNaN(d) ? "" : d.toISOString().slice(11, 19); };
 export const GLYPH = { running: "[>]", waiting: "[..]", done: "[ok]", failed: "[!!]", stopped: "[--]", ok: "[ok]", error: "[!!]",
   unfinished: "[--]", todo: "[..]", active: "[>]", ended: "[ok]", interrupted: "[!!]" };
+// A finding's level in words: the framework's own word when it gave one, on one line without control characters, else the level.
+export function levelWord(f) {
+  const own = [...(typeof f.raw === "string" ? f.raw.replace(/[\s\p{C}]+/gu, " ").trim() : "")];
+  return own.length > 24 ? own.slice(0, 23).join("") + "…" : own.join("") || f.level || "note";
+}
+export const criticals = findings => { const n = findings.filter(f => f.level === "critical").length; return n ? ` · ${n} critical` : ""; };
 export const firstLine = s => String(s || "").split("\n")[0];
 // "3 s ago", for a time in ms or ISO; "" for no time
 export function ago(t, now = Date.now()) {

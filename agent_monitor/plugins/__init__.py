@@ -23,6 +23,7 @@ EMPTY = {
     "usage": {},
     "sequence": {"steps": [], "current": None},
 }
+LEVELS = ("critical", "error", "warning", "note")       # of a finding, the worst first
 _ALWAYS = {"runs": [], "match": None}
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _cache = {}             # plugins folder -> {name: record}
@@ -152,6 +153,20 @@ def hook(plugin, function, folder=None):
     return safe if callable(found) else None
 
 
+def _findings(rows):
+    """An adapter's findings, the worst level first and else in its own order.  A level that is not one of LEVELS counts as
+    `note`; the word stays in `raw`, unless the adapter gave one."""
+    out = []
+    for r in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(r, dict):
+            continue
+        level = r.get("level")
+        if level not in LEVELS:
+            r = {**r, "level": "note", **({"raw": level} if isinstance(level, str) and level and not r.get("raw") else {})}
+        out.append(r)
+    return sorted(out, key=lambda r: LEVELS.index(r["level"]))
+
+
 def call(plugin, capability, run, *args, folder=None):
     """One adapter function.  `run` is an item of the plugin's runs() (for "runs": the run folder;
     "match" also takes the conversation).  Gives the empty value when the plugin cannot."""
@@ -161,7 +176,8 @@ def call(plugin, capability, run, *args, folder=None):
     r = _registry(folder).get(plugin)
     if r and r["module"] and not r["error"] and (capability in _ALWAYS or capability in r["manifest"]["capabilities"]):
         try:
-            return getattr(r["module"], capability)(run, *args)
+            out = getattr(r["module"], capability)(run, *args)
+            return _findings(out) if capability == "findings" else out
         except (Exception, SystemExit) as e:
             r["errors"][capability] = _where(e)
     return copy.deepcopy(empty[capability])

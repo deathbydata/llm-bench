@@ -16,6 +16,7 @@
 .al-glyph { color: var(--am-st-done); } .al-glyph.s-running { color: var(--am-st-running); } .al-glyph.s-error { color: var(--am-st-failed); } .al-glyph.s-unfinished { color: var(--am-st-stopped); }
 .al-who { font-weight: 600; }
 .al-event.error .al-what, .al-event.error .s-finding, .al-event.error .s-finding ~ .al-who { color: var(--am-lv-error); }
+.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); } .al-event.critical .s-finding, .al-event.critical .s-finding ~ .al-who { color: var(--am-lv-critical); }
 .al-event.warning .s-finding, .al-event.warning .s-finding ~ .al-who { color: var(--am-lv-warning); }
 .al-event.error .s-finding ~ .al-what { color: var(--am-text); }
 .al-event.fresh { animation: al-in .5s cubic-bezier(.2, .8, .2, 1) both; }

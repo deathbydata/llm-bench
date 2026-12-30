@@ -1,5 +1,5 @@
 /* Graph view of the agent live monitor: target, root agent, agents by depth, finding diamonds, the paths touched. See the view module contract. */
-import { stylesheet, branches, branchVar, exploitsAt } from "../model.js";
+import { stylesheet, branches, branchVar, exploitsAt, levelWord, criticals } from "../model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
 import { drawEmblem } from "../look.js";
@@ -10,7 +10,7 @@ const NS = "http://www.w3.org/2000/svg";
 const R = 9, WIDE = { root: 440, first: 230 }, TIGHT = { root: 352, first: 176 }, COL = 320, COL_MAX = 430, GAP = 6, H_FULL = 88, ROOT_W = 312, H_MINI = 36, H_FIND = 44;
 const PROBE_W = 244, PROBE_H = 20, PROBE_COL = PROBE_W + 16, SHOWN = 9, SHOWN_ALL = 60;      /* the paths under the target: a row, a column, rows of a group at rest and opened */
 const FX_MAX = 32, FIT_MS = 2000, WAIT_MS = 6000;       /* effects alive at once; how far a touch may lie from its line; how long a line waits for its touch */
-const LEVELS = { error: 1, warning: 0.3, note: 0 };
+const LEVELS = { critical: 1, error: 1, warning: 0.3, note: 0 };
 
 const cut = (s, n) => { s = String(s == null ? "" : s).split("\n")[0]; return s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s; };
 const tail = (s, n) => (s.length > n ? "…" + s.slice(1 - n) : s);          /* paths differ at their end */
@@ -215,7 +215,7 @@ export function mount(root, api) {
   const sheet = new CSSStyleSheet(); sheet.replaceSync(CSS); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   const bar = liveBar(box, null, (m) => {
     const n = (m.findings || []).length, on = surface.rows.filter((r) => r.touched && r.on).length, off = surface.rows.filter((r) => r.touched && !r.on).length;
-    return [...(n ? [n + (n === 1 ? " finding" : " findings")] : []), ...(on + off ? [m.map ? on + " on map, " + off + " off map" : on + (on === 1 ? " path" : " paths") + " touched"] : [])];
+    return [...(n ? [n + (n === 1 ? " finding" : " findings") + criticals(m.findings)] : []), ...(on + off ? [m.map ? on + " on map, " + off + " off map" : on + (on === 1 ? " path" : " paths") + " touched"] : [])];
   }), tools = bar.tools;
   /* the transcript opens where the ticker is; its own fold button and preference say which of the two is there */
   const logBox = html("div", "gv-log", box), logBtn = button("gv-chip gv-logbtn", tools, "", "Transcript of the agents' commands", () => fold());
@@ -235,7 +235,7 @@ export function mount(root, api) {
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
   for (const [cls, text] of [["running", "[>] running, in its branch's colour"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[!!] failed"], ["stopped", "[--] stopped"],
-    ["flight", "- - call in flight"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
+    ["flight", "- - call in flight"], ["critical", "◆ critical, in a ring"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
   const stage = html("div", "gv-stage am-ground", box), empty = html("div", "gv-empty", stage);
   empty.hidden = true;
   const canvas = svg("svg", { class: "gv-canvas", role: "group", "aria-label": "Agent graph" }, stage);
@@ -401,15 +401,16 @@ export function mount(root, api) {
   }
 
   function drawFinding(g, f) {
-    const level = f.level in LEVELS ? f.level : "note", loc = String(f.location || "").replace(/^https?:\/\/[^/]+/, "");
-    const rule = cut(f.rule || f.title || f.id, 26), where_ = cut(loc, 30 - level.length);
-    svg("rect", { class: "hit", x: -14, y: -14, width: Math.max(rule.length * 7.3, (level.length + where_.length + 3) * 6.4) + 34, height: 40, rx: 3 }, g);
+    const level = f.level in LEVELS ? f.level : "note", word = levelWord(f), loc = String(f.location || "").replace(/^https?:\/\/[^/]+/, "");
+    const rule = cut(f.rule || f.title || f.id, 26), where_ = cut(loc, 30 - word.length);
+    svg("rect", { class: "hit", x: -14, y: -14, width: Math.max(rule.length * 7.3, (word.length + where_.length + 3) * 6.4) + 34, height: 40, rx: 3 }, g);
     if (g.dataset.born) { svg("path", { class: "gv-burst", d: "M0 -7 L7 0 L0 7 L-7 0 Z" }, g); svg("path", { class: "gv-burst late", d: "M0 -7 L7 0 L0 7 L-7 0 Z" }, g); delete g.dataset.born; }
+    if (level === "critical") svg("path", { class: "gv-lvring", d: "M0 -13 L13 0 L0 13 L-13 0 Z" }, g);
     if (level === "error") svg("path", { class: "gv-lvhalo", d: "M0 -11 L11 0 L0 11 L-11 0 Z" }, g);
     svg("path", { class: "gv-diamond", d: "M0 -7 L7 0 L0 7 L-7 0 Z", "fill-opacity": LEVELS[level] }, g);
     svg("text", { class: "gv-rule", x: 16, y: 4 }, g, rule);
     const text = svg("text", { class: "gv-loc", x: 16, y: 19 }, g);
-    svg("tspan", { class: "lv" }, text, level); svg("tspan", {}, text, where_ ? " · " + where_ : "");
+    svg("tspan", { class: "lv" }, text, word); svg("tspan", {}, text, where_ ? " · " + where_ : "");
   }
 
   function drawTarget(g) {
@@ -634,7 +635,7 @@ export function mount(root, api) {
       let x = a.x + R + 3;
       if (e.from === "target") x = a.x + 18; else if (t.depth.get(e.from) > 0) x = a.x + (mini ? Math.min(port(), 60 + cut(t.agents.get(e.from).name || e.from, 25).length * 7.9) : port() + 3);
       else if (model.emblem) x = a.x + 18;
-      const d = route(edgeStyle, x, a.y, b.x - (e.kind === "finding" ? 11 : e.kind === "target" && model.emblem ? 18 : R + 3), b.y);
+      const d = route(edgeStyle, x, a.y, b.x - (e.kind === "finding" ? (e.level === "critical" ? 14 : 11) : e.kind === "target" && model.emblem ? 18 : R + 3), b.y);
       attr(e.path, "d", d); if (e.flow) { attr(e.flow, "d", d); attr(e.comet, "d", d); }
     }
     drawMap();
@@ -775,8 +776,8 @@ export function mount(root, api) {
       const sig = JSON.stringify([a.name, a.status, a.task, a.pending, a.error, (model.figures || {})[a.id], todos(a.id).map((x) => x.status), d, ports, t.branch.get(a.id), mini, a.chips, a.line, ended(), d ? 0 : model.emblem]);
       want.set(a.id, { kind: "agent", ref: a.id, sig, tone: a.status || "waiting", draw: (g) => { g.dataset.ports = ports; drawAgent(g, a, d); }, label: (a.name || a.id) + ", " + a.status, status: a.status, root: d === 0 });
     }
-    for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
-      draw: (g) => drawFinding(g, f), label: f.level + " finding " + (f.rule || f.id), agent: f.agent });
+    for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.raw, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
+      draw: (g) => drawFinding(g, f), label: levelWord(f) + " finding " + (f.rule || f.id), agent: f.agent });
     for (const b of bands) for (const r of b.rows) want.set(r.key, { kind: "endpoint", ref: r.ref, sig: JSON.stringify([r, r.agents.map((a) => t.branch.get(a.agent))]), tone: r.state === "vulnerable" ? "failed" : "", agents: r.agents.map((a) => a.agent), row: r,
       draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? r.state : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
 

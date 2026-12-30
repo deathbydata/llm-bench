@@ -102,6 +102,9 @@ chosen; one that does not load is asked for twice more, then a notice says to re
   map every endpoint, layer and asset is there from the start, and a breach goes as deep as the map says it reaches; without
   one the endpoints appear as they are found and a breach stops just inside the shell.
 - **Panels:** lanes (from the stream), the Grafana frame, agent tree, feed, wiki, findings and plan.
+- **Finding levels:** `critical`, `error`, `warning`, `note`, listed in that order. `critical` is a stronger red than `error`: a filled tag
+  in the panel and on the card, a ringed diamond in the Graph, a tinted line in the ticker, and a count of its own beside the number of
+  findings in Panels and the Graph. Where a framework has its own word for the level (`high`, `P1`), that word is shown in the level's colour.
 - **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
 - Over the Graph and the Target view: a LIVE line with the counts, and the newest events. Each branch under the root has its own
   colour, the same in the Graph, the Target view, the tree and the feed.
