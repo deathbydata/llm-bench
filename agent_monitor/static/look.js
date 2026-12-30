@@ -7,7 +7,7 @@ const colour = v => CSS.supports("color", v), one = (...words) => v => words.inc
 const font = v => CSS.supports("font-family", v), length = v => /^\d{1,2}(\.\d+)?px$/.test(v), shadow = v => CSS.supports("box-shadow", v);
 export const TOKENS = {
   ...Object.fromEntries(["accent", "accent-dim", "bg", "panel", "line", "text", "muted", "st-running", "st-waiting", "st-done", "st-failed", "st-stopped",
-    "lv-error", "lv-warning", "lv-note", "pt-untested", "pt-clean", "pt-vulnerable", "pt-blocked", "branch-1", "branch-2", "branch-3", "branch-4", "branch-5", "branch-6",
+    "lv-critical", "lv-error", "lv-warning", "lv-note", "pt-untested", "pt-clean", "pt-vulnerable", "pt-blocked", "branch-1", "branch-2", "branch-3", "branch-4", "branch-5", "branch-6",
     "lane-a", "lane-b", "lane-c", "lane-d"].map(k => ["--am-" + k, colour])),
   "--am-font-data": font, "--am-font-ui": font, "--am-glow": shadow, "--am-radius": length,
   "--am-node-shape": one("circle", "hex", "square"), "--am-edge-style": one("curve", "elbow", "straight"), "--am-texture": one("dots", "grid", "scan", "none"),

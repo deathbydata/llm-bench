@@ -98,7 +98,10 @@ flag     {key, label, level: info|warn|stop}
 note     {id, title, text, category, tags[], agent, created, updated}
 todo     {id, agent, title, priority, status, updated}
 section  {title, rows: [{label, value}]}            free-form plan extras (threat model, ...)
-finding  {id, rule, level: error|warning|note, title, location, agent, time}
+finding  {id, rule, level: critical|error|warning|note, raw?, title, location, agent, time}
+         critical is above error; the base lists the worst level first and else keeps the adapter's order
+         raw: the framework's own word for the level (`high`, `P1`), shown in place of the level: as text, at most 24 characters
+         any other level counts as `note`, and its word is kept in `raw`
 point    {id, label, kind, state: untested|clean|vulnerable|blocked, depth?, evidence?, inferred?}
          one attack-surface item; depth only if the framework records it (base draws
          vulnerable = through the shell, nothing deeper, when absent)
@@ -173,7 +176,7 @@ Another plugin's page never sees it. Every token is optional.
 | `--am-bg`, `--am-panel`, `--am-line`, `--am-text`, `--am-muted` | Colours of the page, its panels, lines and text |
 | `--am-accent`, `--am-accent-dim` | What is chosen or live; a quiet fill of the same colour |
 | `--am-st-running`, `-waiting`, `-done`, `-failed`, `-stopped` | Agent states |
-| `--am-lv-error`, `-warning`, `-note` | Finding and event levels |
+| `--am-lv-critical`, `-error`, `-warning`, `-note` | Finding and event levels; `-critical` is for findings alone and has to be louder than `-error` |
 | `--am-pt-untested`, `-clean`, `-vulnerable`, `-blocked` | Attack-surface points; `-vulnerable` is also the breach |
 | `--am-branch-1` to `--am-branch-6` | The branches under the root, in turn |
 | `--am-lane-a` to `--am-lane-d` | Model lanes |
@@ -259,3 +262,4 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-29: `theme.css`, `view.js`, `views` and `default_view` take effect. View `orbit` is now `target`. New tokens (points, branches,
   lanes, `--am-font-ui`, `--am-radius`, `--am-texture`), hook `emblem`, what each hook may give, dropping, section 8.
 - 2026-12-29: touches: `point.inferred`, `link.count` and `link.tool`, `touches_dropped`, and the optional `addresses` and `touch_args`. No plugin has to change.
+- 2026-12-30: finding level `critical` above `error`, `finding.raw`, the token `--am-lv-critical`, findings listed worst first. No plugin has to change.

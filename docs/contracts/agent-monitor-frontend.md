@@ -52,7 +52,7 @@ model = {
   details:  {<conversation id>: the reply of /api/conversation/<id>},      // the 12 newest, and those asked for
   notes:    [{id, title, text, category, tags[], agent, created, updated, changed}],
   plan:     {todos: [{id, agent, title, priority, status, raw, updated}], extras: [{title, rows: [{label, value}]}]},
-  findings: [{id, rule, level, title, location, agent, time}],
+  findings: [{id, rule, level, raw?, title, location, agent, time}],
   surface:  {points: [{id, label, kind, state, raw, depth?, evidence?, inferred?, short?}],
              links: [{agent, point, recorded, time, count?, tool?}], touches_dropped},
   map:      null | the annotated map, as agent-monitor-target-map.md, "Annotated map",
@@ -72,7 +72,7 @@ model = {
 - What a plugin lacks is an empty list or `null`; a view hides what is empty. A field a framework lacks is missing, not empty.
 - `last_tool` is `{name, args}` or `null`: the latest call with a tool call. `args` and a call's `tool_args` are one short line
   (`command: ls, timeout: 30`) and empty until the conversation's messages are loaded.
-- `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`).
+- `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`). A finding's level is written with `levelWord(finding)` of `model.js`: `raw` when there is one, else the level.
 - Times are ISO 8601 strings in UTC.
 - Without the `tree` capability there is one agent per conversation, with the conversation's id.
 - A link with `recorded: false` was inferred from tool calls: `count` of them, the latest at `time` with `tool`. An agent can have a
@@ -86,7 +86,7 @@ model = {
 
 Fixed words: run `running|ended|failed|interrupted`; agent `running|waiting|done|failed|stopped`; call
 `running|ok|error|unfinished`; conversation `running|idle`; todo `todo|active|done`; point `untested|clean|vulnerable|blocked`;
-known vulnerability `unfound|found|missed`; finding and event level `error|warning|note`; flag level `info|warn|stop`.
+known vulnerability `unfound|found|missed`; finding level `critical|error|warning|note`, findings listed in that order; event level the same, `critical` only for a finding; flag level `info|warn|stop`.
 
 `onPath(location, path)` in `model.js` says how well a finding's location lies on an endpoint: 0 for not, more for a longer
 path. It compares whole path segments (`/login2` is not on `/login`), lets `{id}` stand for any segment, and allows one or two
@@ -102,7 +102,7 @@ The view: the one chosen, or in the hash, while the plugin offers it; else the p
 ## 5. Tokens (`base.css`, on `:root`, overridable per plugin under `[data-plugin]`)
 `--am-bg --am-panel --am-line --am-text --am-muted --am-accent --am-accent-dim`
 `--am-st-running --am-st-waiting --am-st-done --am-st-failed --am-st-stopped`
-`--am-lv-error --am-lv-warning --am-lv-note`
+`--am-lv-critical --am-lv-error --am-lv-warning --am-lv-note`
 `--am-pt-untested --am-pt-clean --am-pt-vulnerable --am-pt-blocked`
 `--am-branch-1` to `--am-branch-6`, `--am-lane-a` to `--am-lane-d`
 `--am-font-data --am-font-ui --am-glow --am-radius --am-node-shape --am-edge-style --am-texture`

@@ -1,5 +1,5 @@
 // The shell: header, view switch, drawer and URL hash.  Views are loaded on demand; one that fails leaves the others working.
-import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt } from "./model.js";
+import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 
@@ -270,7 +270,7 @@ function drawer() {
   };
   const vulnRow = v => row({ found: "found", missed: "missed" }[v.state] || "not yet", v.title || v.id, "wide " + (v.state === "found" ? "pt-vulnerable" : v.state === "missed" ? "pt-blocked" : "dimmed"));
   const found = list => count("findings", list.length, "result");
-  const foundRow = f => add(h("div", "found"), add(h("div", "mono"), h("span", "lv-" + f.level, f.level + " "), h("b", "", f.rule || "")), h("div", "body", f.title || ""));
+  const foundRow = f => add(h("div", "found"), add(h("div", "mono"), h("span", "word lv-" + f.level, levelWord(f)), " ", h("b", "", f.rule || "")), h("div", "body", f.title || ""));
   if (agent) {
     const f = m.figures[agent.id] || {}, parent = m.agents.find(a => a.id === agent.parent);
     out.push(head(GLYPH[agent.status] || "[--]", "st-" + agent.status, agent.name, `${agent.id} · ${agent.raw || agent.status}${parent ? " · child of " + parent.name : ""}`));
@@ -337,7 +337,8 @@ function drawer() {
     if (hot) out.push(sec(who.length ? count("agents that got here", who.length, "agent") : "agents that got here", ...(who.length ? who.map(id => whoRow(id, "")) : [h("div", "note", "not recorded")])));
     out.push(sec("still unreached", ...(inside.open.length ? inside.open.map(v => add(h("div"), vulnRow(v), h("div", "sub under mono", v.path))) : [h("div", "note", inside.known ? "every known way here was found" : "the map knows no way here")])));
   } else {
-    out.push(head("◆", "lv-" + finding.level, finding.rule, `${finding.level} · ${finding.location || ""}`));
+    out.push(head("◆", "lv-" + finding.level, finding.rule));
+    add(out.at(-1).querySelector(".sub"), h("span", "word lv-" + finding.level, levelWord(finding)), ` · ${finding.location || ""}`);
     out.push(sec("finding", h("div", "body", finding.title)));
     const who = m.agents.find(a => a.id === finding.agent);
     if (here[0]?.vulns.length) out.push(sec("on the map", ...here[0].vulns.map(v => add(h("div"), vulnRow(v), h("div", "sub under mono", [v.class, v.severity].filter(Boolean).join(" · "))))));

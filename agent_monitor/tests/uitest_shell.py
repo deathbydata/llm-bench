@@ -25,7 +25,7 @@ from agent_monitor.server import TYPES, static_path
 from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
-MODE = {"plugin": False, "status": "running", "note": "first text", "grafana": False, "busy": False,
+MODE = {"plugin": False, "levels": None, "status": "running", "note": "first text", "grafana": False, "busy": False,
         "looks": {}, "order": False, "views": None, "default_view": None, "sequence": None, "map": False}      # what the demo plugin brings to the page
 LOSE, GONE, ASKED = set(), set(), []         # files whose next request fails, files that always do, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
@@ -86,6 +86,8 @@ NAV = {"findings": [{"id": "f-boss", "rule": "odd", "level": "error", "title": "
 def capability(cap):
     if MODE["map"] and cap in NAV:
         return NAV[cap]
+    if cap == "findings" and MODE["levels"]:        # as the server gives them: the worst first
+        return [{"id": "f-" + level, "rule": "rule-" + level, "level": level, "title": "t", "location": "/x", "agent": "a1", "time": T % 9, **({"raw": raw} if raw else {})} for level, raw in MODE["levels"]]
     return {"tree": {"agents": [{"id": "a1", "parent": None, "name": "Root Agent", "status": "running", "task": "demo root task\nsecond line", "skills": ["demo_skill"], "pending": 2, "error": None},
                                 {"id": "a2", "parent": "a1", "name": "Child Agent " + EVIL, "status": "failed", "task": "demo child task", "skills": [], "pending": 0, "error": "demo agent error"},
                                 *[{"id": "a3", "parent": "a1", "name": "Second Child", "status": "done", "task": "", "skills": [], "pending": 0, "error": None}] * MODE["order"]],
@@ -360,6 +362,22 @@ def drive(ws, base, shots=None):
     click("[data-finding=f1]")
     has("#drawer", "demo finding", "finding drawer")
 
+    # ---- finding levels: the framework's own word, as text, and critical louder than error
+    MODE["levels"] = [("critical", EVIL), ("error", "high\u202e\n risk"), ("warning", None)]
+    go("#view=panels&run=r1&sel=finding%3Af-critical")
+    has("#drawer .dhead .word", EVIL[:23] + "…", "levels: the card's head has the framework's word, cut at 24 characters")
+    words = lambda sel: js(f"[...document.querySelectorAll('{sel}')].map(e=>e.textContent)")
+    seen = lambda sel: js(f"(s=>[s.color,s.backgroundColor])(getComputedStyle(document.querySelector('{sel}')))")
+    ok(words(".found .word") == [EVIL[:23] + "…", "high risk", "warning"], "levels: the panel has raw, or the level", words(".found .word"))
+    ok(js("!document.querySelector('.found img, #drawer img') && !window.__pwn"), "levels: a hostile word is text")
+    has(".found", "3 results · 1 critical", "levels: the count names the critical ones")
+    ok(seen(".found .word.lv-critical") == ["rgb(10, 14, 13)", "rgb(255, 77, 61)"] and seen(".found .word.lv-error") == ["rgb(255, 138, 122)", "rgba(0, 0, 0, 0)"],
+       "levels: critical is a filled tag in its own colour, error is not", [seen(".found .word.lv-critical"), seen(".found .word.lv-error")])
+    go("#view=panels&run=r1&sel=agent%3Aa1")
+    ok(wait("document.querySelectorAll('#drawer .found .word').length===3") and words("#drawer .found .word")[0] == EVIL[:23] + "…", "levels: an agent's card has them as well", words("#drawer .found .word"))
+    MODE["levels"] = None
+    go("#view=panels")
+
     navigation(ws, js, wait, text, click, has, holds, has_all, go, shots)
 
     # ---- pref keys per run, and a view name that is not one
@@ -379,11 +397,11 @@ def drive(ws, base, shots=None):
     go("#view=panels")
     ok(wait("[...document.querySelectorAll('#rail .step')].map(e=>e.textContent).join()==='one,two,extra'"), "phase rail: the adapter's own steps without a view.js")
     MODE["looks"] = {
-        "theme.css": """@import url("/evil.css"); [data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-node-shape: hex; --am-bg: url(/evil.png); --am-text: var(--x); --am-muted: inherit; --am-line: attr(title); --other: 1; color: red; } body { display: none; } [data-plugin="stream"] { --am-accent: red; }""",
+        "theme.css": """@import url("/evil.css"); [data-plugin="demo"] { --am-accent: rgb(9, 8, 7); --am-node-shape: hex; --am-lv-critical: rgb(6, 5, 4); --am-bg: url(/evil.png); --am-text: var(--x); --am-muted: inherit; --am-line: attr(title); --other: 1; color: red; } body { display: none; } [data-plugin="stream"] { --am-accent: red; }""",
         "view.js": """AM.plugin("demo", { sequence: [{ id: "two", label: "Second <img src=x>" }, { id: "one", label: "First" }], agentOrder: (a, b) => 0, nodeChips: () => ["x"],
             panels: () => [{ id: "own", title: "own panel", render: d => ({ rows: d.agents.map(a => ({ label: a.name, value: a.status })) }) }] });""", }
     go("#view=panels")
-    ok(wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim()==='rgb(9, 8, 7)'") and token("node-shape") == "hex", "theme: the documented tokens are set")
+    ok(wait("getComputedStyle(document.documentElement).getPropertyValue('--am-accent').trim()==='rgb(9, 8, 7)'") and token("node-shape") == "hex" and token("lv-critical") == "rgb(6, 5, 4)", "theme: the documented tokens are set")
     ok(js("getComputedStyle(document.body).display!=='none' && getComputedStyle(document.documentElement).color!=='rgb(255, 0, 0)'") and "url" not in token("bg") and "var" not in token("text") and token("-other") == "" and [token("muted"), token("line")] == [base_muted, base_line], "theme: nothing else gets through", [token("muted"), token("line")])
     has("#looknote", "theme.css has", "theme: what was left out is said")
     ok(not any("evil" in x for x in js("performance.getEntriesByType('resource').map(e=>e.name)")), "theme: it asks for no file")

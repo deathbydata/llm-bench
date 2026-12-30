@@ -288,6 +288,21 @@ def main():
 
         check("reduced motion", ev("getComputedStyle(document.querySelector('.gv-flow')).animationName") == "none")
 
+        # ---- finding levels
+        ev("store = {}; remount()")
+        m = nine()
+        m["findings"] = [{"id": i, "rule": "r", "level": i, "title": "t", "location": "/a/long/path/to/something", "agent": "a1", "time": 0, **({"raw": raw} if raw else {})}
+                         for i, raw in (("critical", EVIL), ("error", "high"), ("warning", None))]
+        show(m)
+        ev("for (const [k, v] of [['--am-lv-critical', 'rgb(1, 1, 1)'], ['--am-lv-error', 'rgb(2, 2, 2)']]) document.documentElement.style.setProperty(k, v)")
+        of = lambda i, q, k: ev(f"getComputedStyle(document.querySelector('[data-finding={i}] {q}')).{k}")
+        words = ev("[...document.querySelectorAll('[data-finding] .lv')].map(e=>e.textContent)")
+        check("levels: the framework's word as text, else the level", words == [EVIL[:23] + "…", "high", "warning"] and ev("!document.querySelector('#root img') && !window.pwned"), words)
+        check("levels: critical has its own colour and a ring", (of("critical", ".gv-diamond", "fill"), of("error", ".gv-diamond", "fill")) == ("rgb(1, 1, 1)", "rgb(2, 2, 2)")
+              and ev("[...document.querySelectorAll('.gv-lvring')].map(e=>e.closest('[data-finding]').dataset.finding)") == ["critical"])
+        check("levels: its edge, its dot on the small map and its count", ev("getComputedStyle(document.querySelector('path[data-edge=finding].critical')).stroke") == "rgb(1, 1, 1)"
+              and ev("!!document.querySelector('.gv-mm-dot.critical')") and "3 findings · 1 critical" in ev("document.querySelector('.al-counts').textContent"))
+
         # ---- the branch colours, the ticker and the depth headers
         ev("store = {}; remount()")
         m = nine()

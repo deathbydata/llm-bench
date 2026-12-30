@@ -317,6 +317,14 @@ def checks(ws, url, shots):
     js("view.destroy()")
 
     # a host with a map
+    # the ticker has a finding in its level's colour
+    m2 = base_model()
+    m2["events"] = [{"time": "2026-01-01T10:00:0%dZ" % i, "text": "x", "level": level, "state": "finding", "agent": None, "who": level, "what": "/x"} for i, level in enumerate(("critical", "error"))]
+    js("open3d(%s)" % json.dumps(m2))
+    js("for (const [k, v] of [['--am-lv-critical', 'rgb(1, 1, 1)'], ['--am-lv-error', 'rgb(2, 2, 2)']]) document.documentElement.style.setProperty(k, v)")
+    got = js("['critical', 'error'].map((l) => getComputedStyle(document.querySelector('.al-event.' + l + ' .al-who')).color)")
+    ok(got == ["rgb(1, 1, 1)", "rgb(2, 2, 2)"], "ticker: a critical finding is not in the colour of an error", got)
+    js("view.destroy(); for (const k of ['--am-lv-critical', '--am-lv-error']) document.documentElement.style.removeProperty(k)")
     js("prefs = {camera: {az: 0, pitch: .3, zoom: 1, auto: false}}; selected.length = 0")
     m = map_model()
     ok(js("open3d(%s)" % json.dumps(m)) is True, "known host: the view starts", js("errors"))
