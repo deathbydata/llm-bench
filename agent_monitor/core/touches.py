@@ -15,6 +15,7 @@ MAX_FOUND = 2000            # paths worked out of one text, repeats included
 MAX_LOOPS, MAX_LIST = 50, 8000
 MAX_PATHS = 2000            # distinct paths kept of one run
 MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 600
+MAX_LINE_PATHS, MAX_LINE_PATH = 8, 200      # paths sent with one tool line, and the characters of one
 MAX_VARS = 5                # variables looked at in one path
 
 PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
@@ -230,19 +231,27 @@ def _strings(v):
 
 
 def of_call(output, where, reshape=None):
-    """[(tool name, paths)] of the tool calls in a finished call's reply.  `reshape(name, arguments)`: the plugin's own hook."""
+    """[(tool name, paths, its place: which message, which tool call in it)] of the tool calls in a finished call's reply.
+    `reshape(name, arguments)`: the plugin's own hook."""
     out = []
-    for m in output or ():
+    for at, m in enumerate(output or ()):
+        n = -1
         for p in m["parts"] if isinstance(m, dict) and isinstance(m.get("parts"), list) else ():
             if not isinstance(p, dict) or p.get("type") != "tool_call":
                 continue
+            n += 1
             name, args = p["name"][:MAX_LABEL] if isinstance(p.get("name"), str) else "", p.get("arguments")
             if reshape:
                 args = reshape(name, args)
             hit = set().union(*(paths(t, where) for t in _strings(args)))
             if hit:
-                out.append((name, hit))
+                out.append((name, hit, (at, n)))
     return out
+
+
+def of_line(hit):
+    """The paths a tool line carries, of all its call named.  A longer path is left out, not cut: a part of it is another path."""
+    return sorted(p for p in hit if len(p) <= MAX_LINE_PATH)[:MAX_LINE_PATHS]
 
 
 # ---------------------------------------------------------------- the touches of one run
@@ -254,7 +263,7 @@ class Touched:
         self.paths, self.dropped, self.version = {}, 0, 0
 
     def add(self, agent, time, calls):
-        for tool, hit in calls:
+        for tool, hit, _ in calls:
             self.version += 1
             for path in hit:
                 mine = self.paths.setdefault(path, {}).setdefault(agent, ["", 0, ""])

@@ -164,20 +164,41 @@ class LiveStore(Store):
                             self._to_read(c, where)
 
     def take_finished(self, plugin):
-        """[(run id, agent, time, reply, addresses or None)] of the calls that finished since the last time, oldest first."""
+        """[(run id, agent, time, reply, addresses or None, span id)] of the calls that finished since the last time, oldest first."""
         with self.changed:
             out = []
             for span, where in self.finished.pop(plugin, ()):
                 c = self.calls.get(span)
                 cid = c and c.info["conversation"]
                 if cid in self.homes and cid in self.agents:
-                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where))
+                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where, span))
             return sorted(out, key=lambda t: t[2])
 
     def run_event(self, name):
         with self.changed:
             self._event("run", None)
             self.events[-1]["run"] = name
+
+    def _shown(self, x):
+        out = super()._shown(x)
+        out.update({k: v for k, v in (("started", x.time), ("ended", x.ended), ("paths", x.paths)) if v})
+        return out
+
+    def add_paths(self, found):
+        """found: {(span id, place in its reply): paths}, new or more of them.  Each line that changes is sent again, with an event of its
+        conversation; the conversation itself is as it was."""
+        with self.changed:
+            changed = {}
+            for x in self.lines.values():
+                paths = touches.of_line({*found.get((x.span, x.place), ()), *(x.paths or ())})
+                if paths != (x.paths or []):
+                    x.paths = paths
+                    self._resize(x)
+                    changed.setdefault(x.conversation, []).append(x)
+            for cid, lines in changed.items():
+                self._event("conversation", cid)
+                for x in lines:
+                    x.seq = self.seq
 
     def state(self, after=0):
         with self.changed:
@@ -278,7 +299,7 @@ def _keep_good(old, new):
 
 def with_touches(surface, touched):
     """The surface Strix or another framework recorded, with the touches added: nothing recorded is changed.  A touch is on the recorded
-    point whose label names the same path, the worst when there are several, else on a point of its own."""
+    point whose label names the same path, the worst when there are several, else on a point of its own.  `path_points`: which point each touched path is on."""
     points, own, ids = targets._rows(surface.get("points")), {}, set()
     key = lambda segs: tuple("{" if s[0] in "{:<" else s for s in segs)
     for p in sorted(points, key=lambda p: -targets.RANK.get(targets._text(p.get("state")), 0)):
@@ -287,18 +308,20 @@ def with_touches(surface, touched):
             for segs, whole, _ in targets._paths(p.get("label"))[0]:
                 if whole:
                     own.setdefault(key(segs), p["id"])
-    new, links = [], {}
+    new, links, on = [], {}, {}
     for path, by in touched.paths.items():
         pid = path if path in ids else own.get(key(targets._segs(path)), path)
         if pid == path and path not in ids:
             new.append({"id": path, "label": path, "state": "untested", "inferred": True})
+        on[path] = pid
         for agent, (at, count, tool) in by.items():
             had = links.get((agent, pid))
             if had:                     # two paths on one recorded point
                 count += had["count"]
                 at, tool = max((had["time"], had["tool"]), (at, tool))
             links[agent, pid] = {"agent": agent, "point": pid, "recorded": False, "time": at, "count": count, "tool": tool}
-    return {**surface, "points": [*surface["points"], *new], "links": [*surface["links"], *links.values()], "touches_dropped": touched.dropped}
+    return {**surface, "points": [*surface["points"], *new], "links": [*surface["links"], *links.values()], "touches_dropped": touched.dropped,
+            "path_points": on}
 
 
 class Busy(Exception):
@@ -483,14 +506,16 @@ class Runs:
                     self.store.read_again((name, rid), now - had)
             calls = self.store.take_finished(name)
             for at in range(0, len(calls), TOUCH_BATCH):
-                found = {}
-                for rid, agent, when, output, where in calls[at:at + TOUCH_BATCH]:
+                found, named = {}, {}
+                for rid, agent, when, output, where, span in calls[at:at + TOUCH_BATCH]:
                     try:
                         hit = touches.of_call(output, self.where.get(rid, ()) if where is None else where, reshape)
                     except Exception:           # one call's text must not cost the others theirs
                         continue
                     if hit:
                         found.setdefault(rid, []).append((agent, when, hit))
+                    for _, paths, place in hit:
+                        named.setdefault((span, place), set()).update(paths)
                 with self.lock:
                     for rid, rows in found.items():
                         touched = self.touched.setdefault(rid, touches.Touched())
@@ -499,6 +524,8 @@ class Runs:
                         touched.trim()
                 for rid in found:
                     self.store.run_event(f"{name}/{rid}/surface")
+                if named:
+                    self.store.add_paths(named)
 
     def match(self):
         """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often,
