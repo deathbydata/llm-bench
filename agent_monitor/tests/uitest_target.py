@@ -136,6 +136,20 @@ def ways_model():
     return m
 
 
+def log_model():
+    """ways_model with what an access log adds: a touched and an untouched path off the map that answer, a path that only led to the login page, an old error, rates."""
+    m = ways_model()
+    m["surface"]["points"].append({"id": "/made-up/readme.php", "label": "/made-up/readme.php", "state": "untested", "inferred": True})
+    m["surface"]["links"].append({"agent": "w1", "point": "/made-up/readme.php", "recorded": False, "time": None, "count": 1, "tool": "shell"})
+    m["map"] = annotate(m)
+    said = lambda on, **k: {"ok": 0, "miss": 0, "login": 0, "refused": 0, "error": 0, "last": "2026-01-01T10:00:00Z", "on_map": on, **k}
+    m["surface"]["path_status"] = {"/made-up/info.php": said(False, ok=2), "/made-up/readme.php": said(False, ok=1), "/vulnerabilities/csrf/": said(True, login=3), "/vulnerabilities/fi/": said(True, ok=1, login=1),
+                                   "/vulnerabilities/sqli/": said(True, ok=9, error=4), "/made-up/gone.php": said(False, miss=1)}
+    m["surface"]["run_requests"] = {"total": 412, "ok": 351, "miss": 38, "login": 19, "refused": 0, "error": 4, "discovered": 2}
+    m["agents"] = [{**a, **{"w1": {"requests": 200, "misses": 18}, "w2": {"requests": 40, "misses": 0}}.get(a["id"], {})} for a in m["agents"]]
+    return m
+
+
 def odd_models():
     """Models with holes in them, and big ones: name -> model."""
     out = {}
@@ -770,6 +784,8 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     fresh(ways_model(), 1500, 860, 50, 60)
     js("prefs = {camera: {az: 2.7, pitch: .3, zoom: 1, auto: false}}; view.update({...model, run: {...model.run, id: 'ways'}}); settle()")
     ways(js, click, dbg, shot, motion, until, by)
+    fresh(ways_model(), 1500, 860, 50, 60)
+    access_log(js, dbg, motion, until, by, overlap)
 
 
 def ways(js, click, dbg, shot, motion, until, by):
@@ -875,6 +891,86 @@ def ways(js, click, dbg, shot, motion, until, by):
     ok(until("!document.querySelector('.cp-ride')", 3), "reduced motion: a finished path goes at once, without a frame loop")
     motion("no-preference")
     ok(js("errors") == [], "call paths: no page, shader or CSP errors", js("errors"))
+    js("view.destroy()")
+
+
+def access_log(js, dbg, motion, until, by, overlap):
+    """What the target answered: discovered and blocked marks, the miss spark, the error flash, the facts; none of it without the log's fields."""
+    js("""window.P = null; import('/static/paths-model.js').then((m) => { window.P = m; }); window.plain = model;
+      window.look = () => { const d = view.debug(); return JSON.stringify([document.querySelector('.tv-hud.tl').outerHTML, document.querySelector('.tv-legend').innerHTML, !!document.querySelector('.al-log, .al-rate, .al-disc, .al-login, .al-miss, .al-err, [class^=al-c-]'), 'answers' in d,
+        d.endpoints.map((e) => [e.id, e.state, e.shown, 'mark' in e]), d.labels.map((l) => l.text + '|' + l.sub).sort()]); };
+      window.put = (m) => { window.model = m; view.update(m); };
+      window.miss = (id, path, more) => put({...model, tool_lines: [...model.tool_lines, {id, span_id: id, agent: 'w1', conversation: 'c-w1', tool: 'shell', text: 'made-up', status: 'ok', time: new Date().toISOString(), started: new Date().toISOString(), ended: new Date().toISOString(), requests: [{path, status: 404, kind: 'miss', method: 'GET'}], ...more}]});
+      window.said = (path) => [...document.querySelectorAll('.tv-label')].some((n) => n.style.visibility === 'visible' && n.textContent.startsWith(path));
+      window.fig = (k) => { const n = document.querySelector('[data-fig=' + k + ']'); return n && !n.parentNode.hidden ? n.textContent : null; };""")
+    ok(until("!!window.P"), "access log: the shared state loads")
+    before = js("look()")
+    ok(json.loads(before)[2:4] == [False, False] and not any(e[3] for e in json.loads(before)[4]) and js("fig('requests')") is None, "without a log: no mark, fact, rate or legend entry of it", json.loads(before)[2:5])
+    shell = js("fig('shell')")
+
+    js("put(%s)" % json.dumps(log_model()))
+    d = dbg(); marks = {e["id"]: e.get("mark") for e in d["endpoints"] if e.get("mark")}
+    ok(marks == {"/made-up/info.php": "discovered", "/made-up/readme.php": "discovered", "csrf": "login"}, "a path off the map that answers is discovered, one that only led to the login page is blocked, one that also answered is neither", marks)
+    ok(until("said('/made-up/info.php') && said('/made-up/readme.php') && said('/vulnerabilities/csrf/')", 5), "the new marks are named at rest", [x for x in dbg()["labels"]])
+    subs = {x["key"]: x["sub"] for x in dbg()["labels"]}
+    ok(subs.get("ep:/made-up/info.php") == "discovered · not on the map" and subs.get("ep:csrf") == "blocked by login", "their second lines", subs)
+    ok(js("fig('requests')") == "412 · 351 ok · 38 missed · 19 to login · 4 errors" and js("fig('discovered')") == "2 not on the map", "the facts: requests and discovered", [js("fig('requests')"), js("fig('discovered')")])
+    ok(js("fig('shell')").split(" · ")[0] == shell.split(" · ")[0] and " · 1 blocked" in js("fig('shell')"), "SHELL counts the blocked one and leaves the discovered out", [shell, js("fig('shell')")])
+    names = js("Object.fromEntries([...document.querySelectorAll('.tv-label.agent')].map((n) => [n.dataset.id, n.firstChild.textContent]))")
+    ok(names == {"w0": "goals", "w1": "worker · 9% missed", "w2": "planner · 0% missed"}, "agents carry their miss rate, one without requests none", names)
+    keys = js("[...document.querySelectorAll('.tv-legend [data-key]')].filter((n) => n.offsetParent).map((n) => n.dataset.key)")
+    ok({"endpoint discovered", "endpoint blocked by login", "request miss"} <= set(keys) and "known not on the map" not in keys, "the legend has the three new entries", keys)
+    ok(not overlap(dbg()), "no label overlaps another", overlap(dbg()))
+    wide = js("(() => { const l = document.querySelector('.tv-legend'), was = l.offsetHeight; document.getElementById('root').style.width = '700px'; const b = l.getBoundingClientRect(), r = [was, l.offsetHeight, [...l.querySelectorAll('[data-key]')].filter((n) => n.offsetParent).every((n) => n.getBoundingClientRect().right <= b.right)]; document.getElementById('root').style.width = innerWidth - 50 + 'px'; return r; })()")
+    ok(wide[1] > wide[0] and wide[2], "a narrow legend goes on in another row, no entry is cut", wide)
+    at = js("(() => { const e = view.debug().endpoints.find((x) => x.id === '/made-up/info.php'); return [e.radius, e.belt]; })()")
+    where = "JSON.stringify(sceneOf())"
+    js("window.sceneOf = () => { const d = view.debug(); return d.endpoints.filter((e) => e.belt).map((e) => [e.id, Math.round(e.radius * 100)]).sort(); }")
+    was = js(where)
+    js("put({...model, surface: {...model.surface, path_status: Object.fromEntries(Object.entries(model.surface.path_status).reverse())}})")
+    ok(at[1] and js(where) == was, "discovered paths stand beside the shell and keep their places when the list comes in another order", [was, js(where)])
+
+    # errors
+    ok(not dbg()["answers"]["flashes"], "errors from before the page looked do not flash")
+    more = "put({...model, tool_lines: [...model.tool_lines, {id: 'e%d', agent: 'w1', conversation: 'c-w1', tool: 'shell', text: 'x', status: 'ok', time: new Date().toISOString(), requests: [{path: '/vulnerabilities/sqli/', status: 503, kind: 'error', method: 'GET'}]}], surface: {...model.surface, path_status: {...model.surface.path_status, '/vulnerabilities/sqli/': {...model.surface.path_status['/vulnerabilities/sqli/'], error: %d}}}})"
+    js(more % (1, 5)); d = dbg(); sqli = by(d["endpoints"], "sqli")
+    ok([f["path"] for f in d["answers"]["flashes"]] == ["/vulnerabilities/sqli/"] and abs(d["answers"]["flashes"][0]["x"] - sqli["x"]) < 1 and d["answers"]["strokes"] > 0, "a new error flashes on its endpoint", d["answers"])
+    ok(js("said('503')"), "with its status as label")
+    ok(until("!view.debug().answers.flashes.length && !said('503')", 5), "and is over")
+    js("put({...model, surface: {...model.surface, run_requests: {...model.surface.run_requests, total: 413}}})")
+    ok(not dbg()["answers"]["flashes"], "the same error does not flash again")
+
+    # misses
+    js("miss('g1', '/made-up/gone.php')"); d = dbg()
+    ok([s["path"] for s in d["answers"]["sparks"]] == ["/made-up/gone.php"] and d["answers"]["strokes"] >= 12 and js("said('404 /made-up/gone.php')"), "a miss sparks off the shell, with its status and path", d["answers"])
+    ok(not any(e["id"] == "/made-up/gone.php" for e in d["endpoints"]), "a path that is only missed has no place in the scene")
+    ok(until("(() => { const a = view.debug().answers; return !a.sparks.length && !a.strokes && !document.querySelector('.al-miss'); })()", 5), "the spark is over")
+    js("P.setPath({pinned: 'g1'})"); d = dbg()
+    ok([s["path"] for s in d["answers"]["spent"]] == ["/made-up/gone.php"] and d["answers"]["strokes"] >= 12 and not js("!!document.querySelector('.al-miss')"), "a pinned call shows its misses as spent sparks", d["answers"])
+    js("P.setPath({pinned: null, follow: true})")
+    ok(not dbg()["answers"]["strokes"], "without the pin they are gone")
+
+    # the levels
+    js("P.setPath({level: 'less'}); miss('g2', '/made-up/gone2.php')"); d = dbg()
+    ok(d["answers"]["strokes"] >= 12 and not js("said('404')") and js("document.querySelector('[data-fig=requests]').offsetParent === null") and by(d["endpoints"], "/made-up/info.php")["shown"], "less: the spark without its label, no facts, the marks stay", d["answers"])
+    js("P.setPath({level: 'min'}); miss('g3', '/made-up/gone3.php')"); d = dbg()
+    ok(not d["answers"]["sparks"] and not d["answers"]["strokes"] and not any(e["shown"] for e in d["endpoints"] if e.get("mark")), "min: no spark and none of the new marks", d["answers"])
+    js(more % (2, 6)); d = dbg()
+    ok(len(d["answers"]["flashes"]) == 1 and d["answers"]["strokes"] > 0 and js("said('503')"), "min: an error still flashes", d["answers"])
+    js("P.setPath({level: 'full'})")
+    ok(until("(() => { const a = view.debug().answers; return !a.sparks.length && !a.flashes.length; })()", 6), "all are over")
+
+    # reduced motion
+    motion("reduce")
+    ok(until("matchMedia('(prefers-reduced-motion: reduce)').matches && !view.debug().running && pending() === 0", 5), "reduced motion: the scene is at rest")
+    js("miss('g4', '/made-up/gone4.php')"); d = dbg()
+    ok(js("said('404 /made-up/gone4.php')") and d["answers"]["strokes"] == 0 and d["answers"]["sparks"][0]["still"], "reduced motion: the label alone", d["answers"])
+    ok(until("!document.querySelector('.al-miss')", 5) and until("!view.debug().running && pending() === 0", 3), "and it goes by itself, without a frame loop")
+
+    js("put(plain)")
+    ok(js("look()") == before, "the log's fields gone: facts, legend, labels and endpoints are as before it", [before, js("look()")])
+    motion("no-preference")
+    ok(js("errors") == [], "access log: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
 
 

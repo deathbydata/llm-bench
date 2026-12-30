@@ -28,6 +28,17 @@
 .cp-hp b { display: block; font-size: 13px; line-height: 20px; }
 .cp-hp.cp-p3 b { color: var(--am-pt-vulnerable); }
 .cp-hp div > span, .cp-none { color: var(--am-muted); }
+.al-reqs { list-style: none; margin: 0; padding: 0; }
+.al-reqs li { display: grid; grid-template-columns: 96px 40px minmax(0, 1fr); align-items: center; height: 25px; border-bottom: 1px solid var(--am-line); }
+.al-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.al-method, .al-total { color: var(--am-muted); }
+.al-total { margin-top: 8px; }
+.al-code { justify-self: start; padding: 0 7px; line-height: 17px; font-size: 11px; border: 1px solid currentColor; border-radius: 4px; }
+.al-ok { color: var(--am-branch-3); }
+.al-miss { color: var(--am-muted); border-style: dashed; }
+.al-login { color: var(--am-pt-blocked); }
+.al-err { color: var(--am-lv-error); }
+.al-other { color: var(--am-muted); }
 .cp-opts { margin: 18px 16px 0; border-top: 1px solid var(--am-line); }
 .cp-card .cp-tgl { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px; border-bottom: 1px solid var(--am-line); }
 .cp-tgl i { position: relative; width: 34px; height: 18px; box-sizing: border-box; border: 1px solid var(--am-muted); border-radius: 9px; }

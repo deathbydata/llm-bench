@@ -14,6 +14,7 @@ const PATHS = {
   none: ["no target", [["path", { d: "M2 7h7", stroke: "var(--am-muted)", opacity: ".65" }]]],
   endpoint: ["hit an endpoint", [["circle", { cx: 3, cy: 7, r: 1.8, fill: "var(--am-accent)" }], ["path", { d: "M5 7h7", stroke: "var(--am-accent)" }], ["path", { d: "M15 3.6l3.4 3.4-3.4 3.4L11.6 7z", fill: "var(--am-accent)" }]]],
   asset: ["reached an asset", [["circle", { cx: 3, cy: 7, r: 1.8, fill: "var(--am-pt-vulnerable)" }], ["path", { d: "M5 7h20", stroke: "var(--am-pt-vulnerable)" }], ["path", { d: "M15 3.6l3.4 3.4-3.4 3.4L11.6 7z", fill: "var(--am-pt-vulnerable)" }], ["path", { d: "M25 3.8h6.4v6.4H25z", fill: "var(--am-pt-vulnerable)" }]]],
+  missed: ["missed", [["circle", { cx: 3, cy: 7, r: 1.8, fill: "var(--am-muted)" }], ["path", { d: "M5 7h5", stroke: "var(--am-muted)", "stroke-dasharray": "2 2" }], ["path", { d: "M16 1.5v3M16 9.5v3M10.5 7h3M18.5 7h3M12.3 3.3l1.7 1.7M19.7 3.3L18 5M12.3 10.7L14 9M19.7 10.7L18 9", stroke: "var(--am-muted)" }]]],
 };
 function drawPath(svg, reach) {
   svg.toggleAttribute("hidden", !reach);
@@ -88,10 +89,10 @@ export function transcript(parent, api, options = {}) {
   }
 
   function fill(row, e) {
-    const { line, agent, name, hue, state } = e, chosen = agent != null && agent === picked && all, call = reaches ? line.id ?? null : null, reach = call != null ? reaches.get(call) || "none" : null, pin = call != null && call === pinned(), sig = JSON.stringify([e.key, state, agent, name, hue, chosen, call, reach, pin]);
+    const { line, agent, name, hue, state } = e, chosen = agent != null && agent === picked && all, call = reaches ? line.id ?? null : null, reach = call != null ? reaches.get(call) || "none" : null, pin = call != null && call === pinned(), lost = !!line.requests?.length && !line.requests_more && line.requests.every((r) => r.kind === "miss"), sig = JSON.stringify([e.key, state, agent, name, hue, chosen, call, reach, pin, lost]);
     if (row.sig === sig) return;
     row.sig = sig; row.agent = agent; row.call = call;
-    drawPath(row.path, reach);
+    drawPath(row.path, reach && lost ? "missed" : reach);
     row.box.classList.toggle("pinned", pin); row.main.setAttribute("aria-current", String(pin));
     row.draw({ time: line.time, state, who: name, hue, tool: line.tool, text: line.text });
     row.box.style.setProperty("--hue", hue || "var(--am-muted)");

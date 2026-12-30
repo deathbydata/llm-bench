@@ -45,6 +45,12 @@ def body(ev, check, shot, until):
     check("follow live lets the pin go", ev("[P.pathState.follow, P.pathState.pinned]") == [True, None] and ev(hidden))
     ev("P.setPath({pinned: 'l3'}); $('[data-key=close]').click()")
     check("close follows live again", ev("[P.pathState.follow, P.pathState.pinned]") == [True, None] and ev(hidden))
+    reqs = [{"path": p, "status": s, "kind": k, "method": "GET"} for p, s, k in (("/a", 200, "ok"), ("/b", 404, "miss"), ("/c", 302, "login"), ("/d", 403, "refused"), ("/e", 500, "error"))]
+    ev("P.setPath({pinned: 'l4'})")
+    check("no requests section without the fields", ev("!!$('.cp-card .cp-hops') && !$('.al-sec') && !$('.al-reqs')"))
+    ev(f"card.update({json.dumps(dict(model, tool_lines=model['tool_lines'][:3] + [dict(model['tool_lines'][3], requests=reqs, requests_more=2)]))})")
+    check("requests: chips by kind", ev("$$('.al-code').map(e => e.textContent + '|' + e.classList[1])") == ["200 ok|al-ok", "404 missed|al-miss", "302 login|al-login", "403 refused|al-login", "500 error|al-err"])
+    check("requests: the rows after the hops and the total", text(".al-reqs li:first-child span") == ["200 ok", "GET", "/a"] and text(".al-total") == ["5 requests · 1 missed · +2 more"] and ev("$('.al-sec').previousElementSibling.querySelector('.cp-hops') !== null"))
     ev("card.destroy()")
     check("destroy leaves nothing", ev("!$('.cp-card')"))
 
