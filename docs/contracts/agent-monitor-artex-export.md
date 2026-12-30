@@ -28,7 +28,7 @@ A file ARTEX has nothing for is left out; the monitor shows nothing for it. The 
 The words are the monitor's own; the exporter maps ARTEX's words onto them and passes the original in `raw`.
 ```
 task.json      {"schema": 1, "id", "name", "target", "status": "running|ended|failed|interrupted", "started", "ended",
-                "exported": time of this write, "raw"?}
+                "exported": time of this write, "raw"?, "addresses"?: ["scheme://host:port"]}
 agents.json    {"agents": [{"id", "name", "role", "status": "running|waiting|done|failed|stopped",
                 "task" (at most 300 characters), "error", "raw"?}]}
 findings.json  {"findings": [{"id", "rule", "level": "critical|error|warning|note", "raw", "title" (at most 200),
@@ -46,6 +46,7 @@ Times are ISO 8601 UTC. `depth` only if ARTEX records how far a breach went. A t
 |---|---|---|
 | task.json | `tasks` (`created_at`, `first_run_at`, `run_segment_started_at`, `active_run_seconds`, `completed_at`, `paused`) | |
 | task.json `target` | `task_scope.domain` | The first root domain |
+| task.json `addresses` | the distinct scheme://host:port of the task's `assets` URLs | Optional. Without it only a target written with its port is matched |
 | task.json `status` | derived | `tasks.status` can say "created" for a task that runs, so it is not used. `running`: a model call in the last 3 minutes, or an open run segment. `ended`: `completed_at` is set. Otherwise `interrupted` once it has calls; a task without calls is left out |
 | agents.json | the distinct `llm_usage.worker` values; `agents` where it adds a name | One agent per role (`goals`, `planner`, `worker`), no parent. Two workers at once are both `worker` |
 | findings.json | `findings`, and `finding_cases` where it holds the severity | |
@@ -83,3 +84,6 @@ What the rule cannot see:
 - Where the export folder is, and that the monitor's machine can read it.
 - The read-only database role.
 - Whether a conversation in the prompt stream stays within one ARTEX role.
+
+## 7. Changes
+- Optional `addresses` in task.json; the schema stays 1.

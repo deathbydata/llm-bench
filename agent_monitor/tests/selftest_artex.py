@@ -8,6 +8,8 @@ import tempfile
 import traceback
 
 from .. import plugins
+from ..core import touches
+from .selftest_touches import named
 
 DAY = "2026-01-02T"
 CAPS = ("tree", "findings", "surface", "usage", "plan")
@@ -137,6 +139,28 @@ def matching(ok, new):
     ok(all(ask(two(task=t, calls=c)) is None for t in ("{", task(schema=2)) for c in ("{", {"calls": [{**row(), "time": "?"}]})), "nor one whose calls cannot tell")
 
 
+def touching(ok, root):
+    origin = "http://shop.test:3001"
+
+    def read(**more):
+        write(root, "t1", task=task(**more))
+        return plugins.call("artex", "runs", root)[0]
+
+    addresses, touch_args = plugins.hook("artex", "addresses"), plugins.hook("artex", "touch_args")
+    run = read(addresses=[origin, 7, None, ["x"], origin, "http://" + "a" * 200, "http://b.test"])
+    ok(addresses(run) == (origin, "http://b.test") and "addresses" not in run, "addresses: strings only, no repeats, none over-long, kept off the run that is sent")
+    many = [f"http://h{i}.test" for i in range(20)]
+    ok(addresses(read(addresses=many)) == tuple(many[:16]), "addresses: at most 16, in order")
+    ok(all(addresses(read(addresses=v)) == () for v in (origin, {origin: 1}, 5, None)) and addresses(read()) == () == addresses({}), "addresses: not a list, or none")
+    args = {"command": f"curl {origin}/a/b"}
+    ok(touch_args("Bash", args) is args, "Bash acts on the target")
+    ok(all(touch_args(n, args) is None for n in ("report_finding", "unknown_tool", "bash", "Bash\n", None, 5)), "a report, an unknown name and no name give nothing")
+    for more, want in (({"addresses": [origin]}, ["/a/b"]), ({}, [])):
+        run = read(**more)
+        where = touches.site([run.get("target"), *addresses(run)])
+        ok(named(args, where, "Bash", touch_args) == want, f"a touch through the base, task.json {sorted(more)}")
+
+
 def looks(ok):
     """The theme sets only the contract's tokens and is not Strix's; view.js gives the two hooks."""
     def read(*path):
@@ -165,7 +189,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         def new():
             return tempfile.mkdtemp(dir=tmp)
-        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new), lambda: looks(ok)):
+        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new), lambda: touching(ok, new()), lambda: looks(ok)):
             try:
                 part()
             except Exception:
