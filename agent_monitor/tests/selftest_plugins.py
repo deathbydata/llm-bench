@@ -5,6 +5,7 @@ import shutil
 import os
 import sys
 import tempfile
+import time
 import traceback
 from unittest import mock
 
@@ -132,6 +133,13 @@ def test_shapes(ok, tmp):
         ("run target", runs[1]["target"] == "target.example"),
         ("run shape, no folder in it", set(runs[1]) == {"id", "name", "target", "mode", "status", "raw", "started", "ended"})])
     ok([r["status"] for r in runs] == ["running", "ended"] and runs[1]["raw"] == "completed", "run status mapping")
+    old = time.time() - 1800 - 60
+    for name in os.listdir(runs[0].folder):
+        os.utime(os.path.join(runs[0].folder, name), (old, old))
+    cut = plugins.call("strix", "runs", root)[0]
+    ok(cut["status"] == "interrupted" and cut["raw"] == "running" and cut.get("ended"), "a running run with no write for half an hour is interrupted")
+    for name in os.listdir(runs[0].folder):
+        os.utime(os.path.join(runs[0].folder, name))
     run = runs[0]
     get = lambda cap: plugins.call("strix", cap, run)
 
