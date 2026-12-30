@@ -21,6 +21,7 @@ const api = { select: s => picks.push(s), openFeed: a => feeds.push(a), pref: (k
 let t;
 window.remount = () => { t?.destroy(); heard.length = 0; t = transcript(document.getElementById("root"), api); window.off = t.onLine(l => heard.push(l.text + "/" + l.status)); };
 window.show = m => t.update(m);
+import * as P from "/static/paths-model.js"; window.P = P;
 window.$ = s => document.querySelector(s); window.$$ = s => [...document.querySelectorAll(s)];
 window.bottom = () => { const s = $(".tr-scroll"); return s.scrollHeight - s.clientHeight - s.scrollTop < 2; };
 window.texts = () => $$(".tr-row .al-what").map(e => e.textContent);
@@ -248,6 +249,42 @@ def main():
         show(model(busy, run="busy")); time.sleep(0.2)
         check("busy: paused with the count", ev("$('.tr-count').textContent") == "7 new lines")
         shot("transcript-paused.png")
+
+        # ---- call paths: the drawing, hover and pin, the filters, the minimised panel
+        base = "http://shop.test:3001"
+        surface = {"points": [{"id": "p-login", "label": "/login", "state": "vulnerable"}, {"id": "p-about", "label": "/about", "state": "untested"}], "links": [],
+                   "path_points": {base + "/login": "p-login", base + "/about": "p-about"}}
+        target = {"layers": [{"id": "shell"}, {"id": "data"}], "assets": [{"id": "db", "layer": "data"}], "endpoints": [{"id": "e", "path": "/login", "points": ["p-login"]}],
+                  "vulns": [{"id": "v", "endpoint": "e", "state": "found", "title": "injection", "reaches": ["db"]}]}
+        calls = [dict(line(i, a), id=f"l{i}", **({"paths": [base + p]} if p else {})) for i, a, p in ((1, "a2", None), (2, "a2", "/about"), (3, "a1", "/login"))]
+        pm = model(calls, run="paths", surface=surface, map=target, findings=[])
+        ev("remount(); picks.length = 0"); point("#away"); show(pm)
+        glyphs = "$$('.tr-path').map(g => g.hasAttribute('hidden') ? null : [g.getAttribute('aria-label'), g.children.length])"
+        check("a path drawing per reach", ev(glyphs) == [["no target", 1], ["hit an endpoint", 3], ["reached an asset", 4]], ev(glyphs))
+        point(".tr-row:nth-child(2) .tr-main")
+        check("hover is told", until("P.pathState.hover === 'l2'", 5))
+        point("#away")
+        check("and taken back", until("P.pathState.hover === null", 5))
+        ev("$$('.tr-main')[1].click()")
+        check("a click pins the call, the selection stays", ev("[P.pathState.pinned, P.pathState.follow, picks.length]") == ["l2", False, 0])
+        check("the pinned row is marked", ev("$$('.tr-row').map(r => r.classList.contains('pinned'))") == [False, True, False])
+        check("the footer says PINNED with the time and a way back", ev("[$('.tr-pause b').textContent, $('.tr-count').textContent, $('.tr-live').textContent, $('.tr-live').hidden]") == ["PINNED", "03:00:02", "follow live", False])
+        shot("transcript-pinned.png")
+        ev("$('.tr-live').click()")
+        check("follow live lets go", ev("[P.pathState.pinned, P.pathState.follow]") == [None, True] and ev("!$('.tr').classList.contains('paused') && !$('.tr-row.pinned')"))
+        ev("P.setPath({targetOnly: true})")
+        check("target calls only filters the rows", ev("texts()") == ["n2", "n3"] and ev("$('.tr-scope').textContent") == "all agents · target calls only")
+        ev("P.setPath({agents: ['a1']})")
+        check("the agents filter too", ev("texts()") == ["n3"] and ev("$('.tr-scope').textContent") == "Recon · target calls only")
+        ev("P.setPath({agents: [], targetOnly: false})")
+        check("filters off: all rows", ev("texts()") == ["n1", "n2", "n3"])
+        ev("$('.tr-fold').click()")
+        check("minimised to a small tab", ev("P.pathState.transcript") == "min" and ev("$('.tr').classList.contains('min') && $('.tr-body').hidden && $('.tr').offsetWidth < 200 && $('.tr').offsetHeight < 40"), ev("[$('.tr').offsetWidth, $('.tr').offsetHeight]"))
+        shot("transcript-min.png")
+        ev("$('.tr-fold').click()")
+        check("the tab opens it again", ev("P.pathState.transcript") == "open" and ev("!$('.tr').classList.contains('min') && !$('.tr-body').hidden && texts().length === 3"))
+        show(model(calls, run="old"))
+        check("without path data the rows are as before", ev(glyphs) == [None, None, None] and ev("!$('.tr').classList.contains('paths')"))
 
         ev("remount()")
         with open(os.path.join(APP, "static", "views", "transcript.js"), encoding="utf-8") as f:
