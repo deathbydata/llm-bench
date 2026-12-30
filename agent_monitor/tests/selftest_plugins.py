@@ -3,6 +3,7 @@ import datetime
 import json
 import shutil
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -350,6 +351,103 @@ def test_match(ok, tmp):
        "a run that started since the listing counts")
 
 
+def write_db(folder, sessions, calls, tables=True):
+    """agents.db as Strix writes it, in WAL mode.  calls: (session, tool, arguments, output)."""
+    path = os.path.join(folder, ".state", "agents.db")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE other (x)")
+    if tables:
+        con.execute("CREATE TABLE agent_sessions (session_id TEXT PRIMARY KEY, created_at TIMESTAMP, updated_at TIMESTAMP)")
+        con.execute("CREATE TABLE agent_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, message_data TEXT, created_at TIMESTAMP)")
+        con.executemany("INSERT INTO agent_sessions VALUES (?, ?, ?)", [(s, f"2026-01-02 03:00:{i:02}", "2026-01-02 03:09:00") for i, s in enumerate(sessions)])
+        rows = [(sessions[0], '{"type": "function_call", "name": "create_agent", "argu'), (sessions[0], json.dumps({"role": "user", "content": "create_agent"}))]
+        for i, (session, tool, args, output) in enumerate(calls):
+            rows += [(session, json.dumps({"type": "function_call", "name": tool, "arguments": json.dumps(args), "call_id": f"call_{i}", "id": "x", "provider_data": {}})),
+                     (session, json.dumps({"type": "function_call_output", "call_id": f"call_{i}", "output": json.dumps(output)}))]
+        con.executemany("INSERT INTO agent_messages (session_id, message_data, created_at) VALUES (?, ?, '2026-01-02 03:00:01')", rows)
+    con.commit()
+    con.close()
+    return path
+
+
+def test_agents_db(ok, tmp):
+    """A live run whose agents.json is not written yet."""
+    root = os.path.join(tmp, "with a space #1 %41")
+    folder = make_run(root, "live")
+    listed = os.path.join(folder, ".state", "agents.json")
+    os.remove(listed)
+
+    def created(by, aid, name, task, success=True):
+        return (by, "create_agent", {"name": name, "task": task, "inherit_context": False, "skills": ["xss"]},
+                {"success": success, "agent_id": aid, "name": name, "parent_id": by, "message": "m"})
+
+    def stopped(aid, cascade, success=True):
+        return (A, "stop_agent", {"target_agent_id": aid, "cascade": cascade, "reason": "r"},
+                {"success": success, "target_agent_id": aid, "cascade": cascade, "reason": "r", "note": "n"})
+
+    def tree():
+        return {a["id"]: a for a in plugins.call("strix", "tree", plugins.call("strix", "runs", root)[0])["agents"]}
+
+    def states():
+        return {i: a["status"] for i, a in tree().items()}
+
+    family = [created(A, B, "two", "look at the login"), created(A, C, "three", "try the form"), created(A, F, "no", "no", success=False)]
+    path = write_db(folder, [A, B, C], family)
+    before = sorted(os.listdir(os.path.dirname(path)))
+    got = tree()
+    ok(got == {A: {"id": A, "name": "Root Agent", "status": "running", "raw": "running"},
+               B: {"id": B, "parent": A, "name": "two", "status": "running", "raw": "running", "task": "look at the login", "skills": ["xss"]},
+               C: {"id": C, "parent": A, "name": "three", "status": "running", "raw": "running", "task": "try the form", "skills": ["xss"]}},
+       "agents.db: root and children")
+    ok(sorted(os.listdir(os.path.dirname(path))) == before, "agents.db: no file made beside it")
+    with mock.patch("sqlite3.connect", side_effect=AssertionError("read again")):
+        ok(tree() == got, "agents.db: unchanged, not read again")
+    said = [{"role": "user", "parts": [{"type": "text", "content": f"You are agent two ({B}).\nAbove you: {A}\nYour task:\nlook at the login"}]}]
+    ok(plugins.call("strix", "match", plugins.call("strix", "runs", root)[0],
+                    {"id": "c", "caller": "strix", "first_time": "2026-01-02T03:00:02Z", "first_record": {"system": [], "messages": said}}) == B,
+       "agents.db: a conversation is matched to its agent")
+
+    family.append(created(B, D, "four", "deeper"))
+    write_db(folder, [A, B, C, D], family + [stopped(B, False), stopped(C, True, success=False)])
+    ok(states() == {A: "running", B: "stopped", C: "running", D: "running"}, "agents.db: a stopped agent; a failed stop does nothing")
+    write_db(folder, [A, B, C, D], family + [stopped(B, True)])
+    ok(states() == {A: "running", B: "stopped", C: "running", D: "stopped"}, "agents.db: a cascading stop")
+    write_db(folder, [A, B, C, D, E], family)
+    got = tree()
+    ok(got[A].get("name") == "Root Agent" and "name" not in got[E] and "parent" not in got[E], "agents.db: a later agent without a creator so far is not the root")
+
+    meta = os.path.join(folder, "run.json")
+    with open(meta, encoding="utf-8") as f:
+        data = json.load(f)
+    write(meta, {**data, "status": "completed"})
+    ok(set(states().values()) == {"done"} and len(states()) == 5, "agents.db: the agents of a run that ended are done")
+    write(meta, data)
+
+    write(listed, {"statuses": {F: "running"}})
+    ok(list(tree()) == [F], "agents.json wins over agents.db")
+    write(listed, '{"statuses": ')
+    ok(len(tree()) == 5, "agents.db stands in for a half-written agents.json")
+    os.remove(listed)
+
+    rows = []
+    with mock.patch("os.path.islink", lambda p: os.path.basename(p) == "agents.db"):
+        rows.append(("a link", tree() == {}))
+    with open(path, "ab") as f:
+        f.truncate(20 * 1024 * 1024 + 1)
+    rows.append(("too large", tree() == {}))
+    write_db(folder, [], [], tables=False)
+    rows.append(("no tables", tree() == {}))
+    for label, content in (("empty", ""), ("not a database", "x" * 9000), ("header only", "SQLite format 3\0" + "x" * 9000)):
+        write(path, content)
+        rows.append((label, tree() == {}))
+    rows.append(("no adapter errors", not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"]))
+    table(ok, "agents.db: unusable gives no agents", rows)
+
+
 def test_surface(ok, tmp):
     root = os.path.join(tmp, "surface")
     make_run(root, "cov_1")
@@ -376,7 +474,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_manifests, test_shapes, test_match, test_surface):
+        for test in (test_manifests, test_shapes, test_match, test_agents_db, test_surface):
             try:
                 test(ok, tmp)
             except Exception as e:

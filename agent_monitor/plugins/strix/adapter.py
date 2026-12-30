@@ -1,9 +1,12 @@
 """Strix run folders in the contract's shapes.  Read-only; a missing or half-written file gives the empty value."""
+import contextlib
 import datetime
 import json
 import os
 import re
+import sqlite3
 import time
+import urllib.parse
 
 MAX_BYTES = 20 * 1024 * 1024
 STALE = 1800            # seconds without a write in its folder after which a run that says "running" was cut off
@@ -59,16 +62,22 @@ def _str(v):
         return None
 
 
-def _load(folder, *parts):
+def _path(folder, *parts):
+    """The path of a file of the run; None when it is missing, too large or behind a link."""
     if not folder:
         return None
+    path = folder
+    for part in ("", *parts):           # a link could lead out of the run folder
+        path = os.path.join(path, part) if part else path
+        if os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path):   # new in 3.12
+            return None
+    return path if os.path.isfile(path) and os.path.getsize(path) <= MAX_BYTES else None
+
+
+def _load(folder, *parts):
     try:
-        path = folder
-        for part in ("", *parts):           # a link could lead out of the run folder
-            path = os.path.join(path, part) if part else path
-            if os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path):   # new in 3.12
-                return None
-        if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
+        path = _path(folder, *parts)
+        if path is None:
             return None
         with open(path, "rb") as f:
             return json.loads(f.read(MAX_BYTES).decode("utf-8-sig"))
@@ -78,6 +87,80 @@ def _load(folder, *parts):
 
 def _state(run, name):
     return _dict(_load(getattr(run, "folder", None), ".state", name))
+
+
+def _parsed(v):
+    try:
+        return _dict(json.loads(v))
+    except (TypeError, ValueError, RecursionError):
+        return {}
+
+
+def _read_db(path):
+    """(session ids, the oldest first; {agent: its create_agent call and output}; [(stopped agent, cascade)])"""
+    path = os.path.abspath(path).replace(os.sep, "/")
+    # `immutable`: no lock and no -shm file.  Three slashes before a drive, four before a UNC host: SQLite takes no host in a URI.
+    uri = "file://" + ("" if path.startswith("/") else "/") + urllib.parse.quote(path) + "?mode=ro&immutable=1"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+        con.text_factory = lambda b: b.decode("utf-8", "replace")
+        sessions = [s for s, in con.execute("SELECT session_id FROM agent_sessions ORDER BY created_at, rowid") if isinstance(s, str) and s]
+        rows = con.execute("SELECT session_id, message_data FROM agent_messages WHERE message_data LIKE '%function_call%' AND (message_data LIKE"
+                           " '%create_agent%' OR message_data LIKE '%stop_agent%' OR message_data LIKE '%agent_id%') ORDER BY id").fetchall()
+    calls, created, stops = {}, {}, []
+    for session, text in rows:              # an output does not name its tool: its call does
+        m = _parsed(text)
+        key = session, _str(m.get("call_id"))
+        if m.get("type") == "function_call":
+            calls[key] = m.get("name"), _parsed(m.get("arguments"))
+        elif m.get("type") == "function_call_output" and key in calls:
+            (tool, args), out = calls[key], _parsed(m.get("output"))
+            if out.get("success") is not True:
+                continue
+            if tool == "create_agent" and _str(out.get("agent_id")):
+                created[_str(out["agent_id"])] = args, out
+            elif tool == "stop_agent" and _str(out.get("target_agent_id")):
+                stops.append((_str(out["target_agent_id"]), out.get("cascade") is True))
+    return sessions, created, stops
+
+
+_DB = {}        # run folder: ((size, mtime) of its agents.db, what _read_db gave)
+
+
+def _agents(run):
+    """agents.json; until Strix has written it, the same shape from agents.db."""
+    folder = getattr(run, "folder", None)
+    data = _load(folder, ".state", "agents.json")
+    if isinstance(data, dict):
+        return data
+    try:
+        path = _path(folder, ".state", "agents.db")
+        if path is None:
+            return {}
+        stat = os.stat(path)
+        seen, kept = (stat.st_size, stat.st_mtime_ns), _DB.get(folder)
+        if not kept or kept[0] != seen:
+            kept = _DB[folder] = seen, _read_db(path)
+    except (OSError, ValueError, sqlite3.Error):
+        return {}
+    sessions, created, stops = kept[1]
+    names = {aid: _str(out.get("name")) for aid, (_, out) in created.items()}
+    parents = {aid: _str(out.get("parent_id")) for aid, (_, out) in created.items()}
+    root = next((s for s in sessions if s not in created), None)
+    if root:
+        names[root] = "Root Agent"
+    running = run.get("status") == "running"
+    statuses = dict.fromkeys([*sessions, *created], "running" if running else "completed")
+    todo, done = list(stops) if running else [], set()
+    while todo:
+        aid, cascade = item = todo.pop()
+        if item not in done:
+            done.add(item)
+            if aid in statuses:
+                statuses[aid] = "stopped"
+            if cascade:
+                todo += [(child, True) for child, parent in parents.items() if parent == aid]
+    return {"statuses": statuses, "names": names, "parent_of": parents,
+            "metadata": {aid: {k: args[k] for k in ("task", "skills") if k in args} for aid, (args, _) in created.items()}}
 
 
 def _epoch(v):
@@ -287,7 +370,7 @@ def match(run, conversation):
 
 
 def tree(run):
-    data = _state(run, "agents.json")
+    data = _agents(run)
     statuses, names, parents, meta, pending, errors, waits = (
         _dict(data.get(k)) for k in ("statuses", "names", "parent_of", "metadata", "pending_counts", "errors", "wait_kinds"))
     agents = []
