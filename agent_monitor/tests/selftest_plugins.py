@@ -427,10 +427,25 @@ def test_agents_db(ok, tmp):
     ok(set(states().values()) == {"done"} and len(states()) == 5, "agents.db: the agents of a run that ended are done")
     write(meta, data)
 
-    write(listed, {"statuses": {F: "running"}})
-    ok(list(tree()) == [F], "agents.json wins over agents.db")
     write(listed, '{"statuses": ')
     ok(len(tree()) == 5, "agents.db stands in for a half-written agents.json")
+    os.remove(listed)
+
+    write_db(folder, [A, B, C], family[:3])
+    write(listed, {"statuses": {A: "running", B: "waiting"}, "names": {A: "Root Agent", B: "from the file"}, "parent_of": {B: A},
+                   "metadata": {B: {"task": "the file's task"}}})
+    got = tree()
+    ok(sorted(got) == sorted([A, B, C]) and got[C] == {"id": C, "parent": A, "name": "three", "status": "running", "raw": "running", "task": "try the form", "skills": ["xss"]},
+       "agents.json and agents.db: a running run also lists the agent only the database has")
+    ok((got[B].get("name"), got[B].get("raw"), got[B].get("task"), got[B].get("skills")) == ("from the file", "waiting", "the file's task", None),
+       "agents.json and agents.db: the file's agent is not changed by the database")
+    said = [{"role": "user", "parts": [{"type": "text", "content": f"You are agent three ({C}).\nAbove you: {A}\nYour task:\ntry the form"}]}]
+    ok(plugins.call("strix", "match", plugins.call("strix", "runs", root)[0],
+                    {"id": "c3", "caller": "strix", "first_time": "2026-01-02T03:00:02Z", "first_record": {"system": [], "messages": said}}) == C,
+       "agents.json and agents.db: a conversation is matched to the database-only agent")
+    write(meta, {**data, "status": "completed"})
+    ok(sorted(tree()) == sorted([A, B]), "agents.json and agents.db: a run that ended has the file's agents alone")
+    write(meta, data)
     os.remove(listed)
 
     rows = []

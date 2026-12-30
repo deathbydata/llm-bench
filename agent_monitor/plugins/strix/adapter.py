@@ -127,11 +127,23 @@ _DB = {}        # run folder: ((size, mtime) of its agents.db, what _read_db gav
 
 
 def _agents(run):
-    """agents.json; until Strix has written it, the same shape from agents.db."""
+    """agents.json; until Strix has written it, the same shape from agents.db.  While the run is running, agents.db also
+    gives the agents the file does not list yet (Strix rewrites it late)."""
     folder = getattr(run, "folder", None)
     data = _load(folder, ".state", "agents.json")
-    if isinstance(data, dict):
+    if not isinstance(data, dict):
+        return _db_agents(run)
+    if run.get("status") != "running":
         return data
+    db, have = _db_agents(run, root_name=False), _dict(data.get("statuses"))
+    new = [aid for aid in db.get("statuses", ()) if aid not in have]
+    if not new:
+        return data
+    return {**data, **{part: {**_dict(data.get(part)), **{aid: db[part][aid] for aid in new if aid in db[part]}} for part in db}}
+
+
+def _db_agents(run, root_name=True):
+    folder = getattr(run, "folder", None)
     try:
         path = _path(folder, ".state", "agents.db")
         if path is None:
@@ -146,7 +158,7 @@ def _agents(run):
     names = {aid: _str(out.get("name")) for aid, (_, out) in created.items()}
     parents = {aid: _str(out.get("parent_id")) for aid, (_, out) in created.items()}
     root = next((s for s in sessions if s not in created), None)
-    if root:
+    if root and root_name:
         names[root] = "Root Agent"
     running = run.get("status") == "running"
     statuses = dict.fromkeys([*sessions, *created], "running" if running else "completed")

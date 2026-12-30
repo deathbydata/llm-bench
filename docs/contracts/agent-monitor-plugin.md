@@ -75,7 +75,7 @@ absent as long as the stream has not given both counts (it does so when the call
 conversation still without an agent is asked about again once they are known.
 
 The Strix adapter reads a run's agents from `.state/agents.json`. While that file is missing or unreadable (Strix may write it late), they come
-from `.state/agents.db`, opened read-only: its sessions and the `create_agent` and `stop_agent` calls in it; the root then has no task.
+from `.state/agents.db`, opened read-only: its sessions and the `create_agent` and `stop_agent` calls in it; the root then has no task. While the run is running, agents the file does not list yet are added from the database too; an agent the file has is taken from the file alone.
 
 The Strix adapter takes only a conversation that began within the run, and reads its first user message:
 - A sub-agent: the message ends in its identity block, which is its own id, its parent's id, perhaps
