@@ -283,6 +283,12 @@ def main():
         shot("transcript-min.png")
         ev("$('.tr-fold').click()")
         check("the tab opens it again", ev("P.pathState.transcript") == "open" and ev("!$('.tr').classList.contains('min') && !$('.tr-body').hidden && texts().length === 3"))
+        gone, hit = {"kind": "miss"}, {"kind": "ok"}
+        asked = [dict(calls[0]), dict(calls[1], requests=[gone, gone]), dict(calls[2], requests=[gone, hit])]
+        show(model(asked, run="paths", surface=surface, map=target, findings=[]))
+        check("all requests missed: the missed glyph, a mixed line keeps its path", ev("$$('.tr-path').map(g => g.getAttribute('aria-label'))") == ["no target", "missed", "reached an asset"], ev(glyphs))
+        show(model(calls, run="paths", surface=surface, map=target, findings=[]))
+        check("no missed glyph without the fields", ev(glyphs) == [["no target", 1], ["hit an endpoint", 3], ["reached an asset", 4]], ev(glyphs))
         show(model(calls, run="old"))
         check("without path data the rows are as before", ev(glyphs) == [None, None, None] and ev("!$('.tr').classList.contains('paths')"))
 

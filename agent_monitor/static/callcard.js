@@ -1,6 +1,9 @@
 // The CALL card: what the pinned call was and how far it got, hop by hop.  It draws nothing without a pin.
 import { h, add, clock, stylesheet, branchVar, levelWord } from "./model.js";
 import { callPaths, visibleCalls, pathState, setPath, onPath } from "./paths-model.js";
+import { callRequests } from "./requests-model.js";
+
+const CHIP = { ok: ["ok", "ok"], miss: ["missed", "miss"], login: ["login", "login"], refused: ["refused", "login"], error: ["error", "err"] };   // kind: word, colour
 
 export function callCard(parent) {
   const box = h("aside", "panel cp-card");
@@ -31,7 +34,8 @@ export function callCard(parent) {
     const agent = (model.agents || []).find(a => a.id === c.agent), name = agent?.name || c.agent || "?";
     const point = (model.surface?.points || []).find(p => p.id === c.point), asset = (model.map?.assets || []).find(a => a.id === c.asset);
     const only = pathState.agents.length === 1 && pathState.agents[0] === c.agent;
-    const state = [c, at, calls.length, prev?.id, next?.id, name, point?.label, asset?.label, model.branch, pathState.follow, only, full];
+    const requests = callRequests(model, c.id), extra = (model.tool_lines || []).find(l => l.id === c.id)?.requests_more || 0;
+    const state = [requests, extra, c, at, calls.length, prev?.id, next?.id, name, point?.label, asset?.label, model.branch, pathState.follow, only, full];
     if (JSON.stringify(state) === sig) return;
     sig = JSON.stringify(state);
     const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -59,6 +63,17 @@ export function callCard(parent) {
       hops.append(list);
     }
 
+    let asked = null;
+    if (requests.length) {
+      const rows = add(h("ol", "al-reqs"), ...requests.map(r => {
+        const [word, tone] = CHIP[r.kind] || ["", "other"], path = h("span", "al-path", r.path);
+        path.title = r.path;
+        return add(h("li"), h("span", "al-code al-" + tone, `${r.status ?? ""} ${word}`.trim()), h("span", "al-method", r.method || ""), path);
+      }));
+      const missed = requests.filter(r => r.kind === "miss").length, total = `${requests.length} ${requests.length === 1 ? "request" : "requests"} · ${missed} missed`;
+      asked = add(h("div", "cp-sec al-sec"), h("div", "cp-lab", "REQUESTS"), rows, h("div", "al-total", total + (extra > 0 ? ` · +${extra} more` : "")));
+    }
+
     const toggle = (key, label, on, click) => {
       const b = add(button("cp-tgl", key, null, null, click), h("span", "", label), h("i"));
       b.setAttribute("role", "switch");
@@ -68,7 +83,7 @@ export function callCard(parent) {
     const options = add(h("div", "cp-opts"), toggle("follow", "follow live", pathState.follow, () => setPath({ follow: true })),
       toggle("only", "only this agent", only, () => setPath({ agents: only ? [] : [c.agent] })));
 
-    box.replaceChildren(top, kv, command, hops, options);
+    box.replaceChildren(...[top, kv, command, hops, asked, options].filter(Boolean));
     // nothing to unfold in a command that already fits
     more.hidden = !full && box.offsetParent != null && text.scrollHeight <= text.clientHeight + 1;
     if (held) [...box.querySelectorAll("[data-key]")].find(e => e.dataset.key === held)?.focus({ preventScroll: true });

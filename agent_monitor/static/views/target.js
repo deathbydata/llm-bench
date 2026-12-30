@@ -2,6 +2,7 @@
 // layoutScene() turns the model into plain positions, Batch objects hold what the GPU draws, and labels are DOM elements.
 import { onPath, stylesheet, branches, exploits } from "../model.js";
 import { callPaths, visibleCalls, flights, pathState, setPath, onPath as onPathState } from "../paths-model.js";
+import { answers, callRequests, sparks, missRate } from "../requests-model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
 import { pathsStrip } from "./paths.js";
@@ -14,6 +15,7 @@ const DEG = Math.PI / 180, TAU = Math.PI * 2, FOV = 42, BASE = 990, STAGE = 760,
 const FX_MAX = 36, FX_LINKS = 12, FX_LIFE = { pulse: 1.1, link: 1.9, land: 1.5, error: 1.3 }, HEARD_MS = 8000, FITS_MS = 1500;       // live effects: how many, how long (s), how long a line waits for its probe, how far apart their times may be
 // call paths: how many are bright at once, ms a finished one takes to fade, s its pulse takes from end to end (a replay's shortest time), ms after which a call that never ended is a trail
 const WAY = { max: 3, fade: 600, lap: 1.5, stale: 600000, text: 60, step: 100 }, OVER = ["done", "failed", "stopped"];
+const ANSWER = { life: 1500, named: 3, text: 60, step: 100 };        // what the target answered: ms a spark or a flash lasts, how many new marks of a kind are named at rest, the longest path on a spark
 const BELT = { slots: 36, step: 8.4, lon: -70, gap: 46, lane: 13 };        // where probes off the map go: an arc beside the shell
 const CSS_URL = new URL("./target.css", import.meta.url).href, THREE_URL = "../vendor/three.module.min.js";
 
@@ -42,7 +44,16 @@ const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of
 /* the endpoint a finding's location lies on, the longest path first; whole path segments, so /login2 is not on /login */
 const endpointAt = (endpoints, loc) => endpoints.map((e) => [onPath(loc, e.label), e]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).map((x) => x[1])[0] || null;
 
-function readSurface(model) {
+/* what the access log adds: a path that answers and is not on the map gets a place beside the shell, one that only led to the login page a mark. What the framework recorded wins */
+function readAnswers(A, endpoints, make) {
+  const byId = new Map(endpoints.map((e) => [e.id, e])), mapped = endpoints.filter((e) => e.onMap), last = (p) => Date.parse((A.byPath.get(p) || {}).last) || 0;
+  A.discovered.forEach((p) => { const e = byId.get(p) || make({ id: p, label: p, region: EXTRA, onMap: false, inferred: false, touches: 0, loose: true }); if (e.state === "untested" && !e.onMap) { e.disc = true; e.last = last(p); } });
+  if (!A.blocked.length) return; const only = new Set(A.blocked), open = new Set(), shut = new Map();
+  A.byPath.forEach((s, p) => { if (!only.has(p) && !s.ok) return; const e = s.on_map ? endpointAt(mapped, p) : byId.get(p); if (!e) return; if (s.ok) open.add(e); else shut.set(e, Math.max(shut.get(e) || 0, last(p))); });
+  shut.forEach((t, e) => { if (e.state === "untested" && !open.has(e)) { e.login = true; e.last = t; } });
+}
+
+function readSurface(model, A) {
   const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
   const make = (o) => { const e = Object.assign({ point: null, name: o.label, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
   if (!map) {
@@ -83,6 +94,7 @@ function readSurface(model) {
   // touched and not judged: only tool calls speak for it. Anything the framework recorded wins over this mark
   const guessed = new Set(points.filter((p) => p.inferred === true).map((p) => byPoint.get(p.id)));
   endpoints.forEach((e) => { e.inferred = e.state === "untested" && !e.links.some((l) => l.recorded) && (e.links.length > 0 || guessed.has(e)); e.touches = e.touches || (e.inferred ? 1 : 0); });
+  if (A && A.has) readAnswers(A, endpoints, make);
   if (!map) endpoints.forEach((e) => { if (e.state === "vulnerable") { e.found = true; vulns.push({ id: e.id, endpoint: e, state: "found", title: "", reaches: [], onMap: true, deep: e.deep }); } });
   return { map, endpoints, byPoint, vulns, links };
 }
@@ -91,8 +103,9 @@ function readSurface(model) {
 const SPOTS = [[-62, 6], [62, -14], [128, 20], [-128, -16], [0, -46], [8, 44], [180, -6], [-60, 56], [70, 56], [150, -52], [-150, 60], [-60, -58]];
 const NAMED = { injection: 0, "client-side": 1, file: 2, auth: 3, info: 4 };
 
-function layoutScene(model, size) {
-  const S = readSurface(model), RS = 200 * size, OUT = RS, map = S.map;
+// A: what the access log says; seats: with a log, the place each path beside the shell got first, so that it keeps it whatever order they come in
+function layoutScene(model, size, A, seats) {
+  const S = readSurface(model, A), RS = 200 * size, OUT = RS, map = S.map;
   // layers, outside in; an unknown host has the shell only
   const inner = map ? 0 : Math.max(0, ...S.vulns.map((v) => v.deep || 0));       // no map: as many layers as the framework itself says it went through
   const raw = map && list(map.layers).length ? map.layers : [{ id: "shell", label: "attack surface" }, ...Array.from({ length: inner }, (_, i) => ({ id: "depth-" + (i + 2), label: "layer " + (i + 2) }))], n = raw.length;
@@ -103,10 +116,11 @@ function layoutScene(model, size) {
   if (map) names.push(EXTRA);
   const used = new Set(), regions = [];
   // off the map: an arc beside the shell, filled from its middle to both ends, so that a new one never moves the others. A breach there is on the shell
-  const off = S.endpoints.filter((e) => !e.onMap), slots = off.length <= BELT.slots * 4 ? BELT.slots : Math.pow(2, Math.ceil(Math.log2(off.length / 4))), pace = slots === BELT.slots ? BELT.step : 302 / slots;
+  const off = S.endpoints.filter((e) => !e.onMap); if (seats) off.forEach((e) => { if (!seats.has(e.id)) seats.set(e.id, seats.size); });
+  const places = seats ? seats.size : off.length, slots = places <= BELT.slots * 4 ? BELT.slots : Math.pow(2, Math.ceil(Math.log2(places / 4))), pace = slots === BELT.slots ? BELT.step : 302 / slots;
   const orbit = (lon, lane, up) => [Math.sin(lon * DEG) * (OUT + BELT.gap + lane * BELT.lane), -0.16 * RS + up, Math.cos(lon * DEG) * (OUT + BELT.gap + lane * BELT.lane)], belt = { eps: [], from: 0, to: 0, lanes: 0, orbit };
-  off.forEach((e, i) => {
-    if (e.state === "vulnerable") return; const k = i % slots, lane = Math.floor(i / slots), j = (k % 2 ? 1 : -1) * Math.ceil(k / 2), lon = BELT.lon + j * pace;
+  off.forEach((e, n) => {
+    if (e.state === "vulnerable") return; const i = seats ? seats.get(e.id) : n, k = i % slots, lane = Math.floor(i / slots), j = (k % 2 ? 1 : -1) * Math.ceil(k / 2), lon = BELT.lon + j * pace;
     e.belt = true; e.pos = orbit(lon, lane, j % 2 ? 7 : -7); e.dir = unit(e.pos); e.step = pace * DEG; belt.from = belt.eps.length ? Math.min(belt.from, lon) : lon; belt.to = belt.eps.length ? Math.max(belt.to, lon) : lon; belt.lanes = Math.max(belt.lanes, lane + 1); belt.eps.push(e);
   });
   names.forEach((name, i) => {
@@ -264,7 +278,7 @@ const BACK_VS = `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = 
 const BACK_FS = `uniform vec3 uBg; uniform vec3 uAcc; uniform vec2 uRes; varying vec2 vQ; void main() { float r = length(vQ * vec2(uRes.x / uRes.y, 1.)); float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5; gl_FragColor = vec4(uBg * mix(1.25, .7, smoothstep(.2, 1.7, r)) + uAcc * .03 * exp(-r * r * 2.2) + n / 255., 1.); }`;
 
 /* one atlas for every glyph: red is the stroke (takes the item's colour), green the dark body */
-const CELLS = ["run", "waiting", "done", "failed", "stopped", "root", "untested", "clean", "vulnerable", "blocked", "asset", "assethit", "unfound", "missed", "extra", "ring", "callrun", "callok", "callerr", "focus", "impact", "touched"];
+const CELLS = ["run", "waiting", "done", "failed", "stopped", "root", "untested", "clean", "vulnerable", "blocked", "asset", "assethit", "unfound", "missed", "extra", "ring", "callrun", "callok", "callerr", "focus", "impact", "touched", "discovered", "login"];
 const CELL = Object.fromEntries(CELLS.map((k, i) => [k, i]));
 function drawAtlas() {
   const px = 176, c = document.createElement("canvas"); c.width = px * 6; c.height = px * 4;
@@ -283,6 +297,7 @@ function drawAtlas() {
     unfound() { poly(diamond(4.2), 0.9, G, false, [1.2, 1.9]); }, missed() { poly(diamond(5.4), 1.5, G); }, extra() { poly(box(8.6), 0.8, null, false, [1.6, 2.4]); },
     ring() { circle(3, 1.1, null, G); }, callrun() { circle(3.6, 0, null, R); }, callok() { circle(3.6, 1.4, null, G); circle(1.4, 0, null, R); }, callerr() { circle(4.6, 0, null, G); poly([[-3.2, -3.2], [3.2, 3.2]], 1.6, null, true); poly([[3.2, -3.2], [-3.2, 3.2]], 1.6, null, true); },
     focus() { [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach((s) => poly([[s[0] * 11.6, s[1] * 7.6], [s[0] * 11.6, s[1] * 11.6], [s[0] * 7.6, s[1] * 11.6]], 0.8, null, true)); }, impact() { poly(diamond(4.6), 0, R); }, touched() { circle(5, 1.3, [2.9, 2.336], G); circle(1.7, 0, null, R); },
+    discovered() { circle(5, 1.3, null, G); poly([[-2.2, 0], [2.2, 0]], 1.3, null, true); poly([[0, -2.2], [0, 2.2]], 1.3, null, true); }, login() { circle(5, 1.3, null, G); poly([[-2.4, 0], [2.4, 0]], 1.5, null, true); },
   };
   CELLS.forEach((k, i) => { g.save(); g.translate((i % 6 + 0.5) * px, (Math.floor(i / 6) + 0.5) * px); g.scale(px / 26, px / 26); draw[k](); g.restore(); });
   return c;
@@ -323,6 +338,11 @@ const LEGEND = [
   ["breach", [["c-vuln", '<path d="M4 1v12" opacity=".5"/><path d="M4 7h14" stroke-width="2"/><path class="fill" d="M20 4l3 3-3 3-3-3z"/>', "through the shell", 26]]],
   ["known", [["c-vuln", '<path d="M7 3l4 4-4 4-4-4z" stroke-dasharray="1.2 1.6" opacity=".7"/>', "not found"], ["c-vuln", '<path d="M1 7h14" stroke-width="2"/><path class="fill" d="M20 2.5l4 2.2v4.6l-4 2.2-4-2.2V4.7z"/>', "reached an asset", 26], ["c-block", '<path d="M7 2l5 5-5 5-5-5z"/>', "missed"], ["c-mute", '<path d="M2 2h10v10H2z" stroke-dasharray="1.6 2.2"/>', "not on the map"]]],
 ];
+// the entries only a run with an access log has
+const LOG_LEGEND = [
+  ["endpoint", [["al-c-disc", '<circle cx="7" cy="7" r="5"/><path d="M7 4.6v4.8M4.6 7h4.8"/>', "discovered"], ["al-c-login", '<circle cx="7" cy="7" r="5"/><path d="M4.4 7h5.2"/>', "blocked by login"]]],
+  ["request", [["al-c-miss", '<path d="M7 1.5v3M7 9.5v3M1.5 7h3M9.5 7h3M3.3 3.3l1.7 1.7M10.7 3.3L9 5M3.3 10.7L5 9M10.7 10.7L9 9"/>', "miss"]]],
+];
 
 /* ---------------------------------------------------------------- the view */
 export function mount(root, api) {
@@ -332,12 +352,22 @@ export function mount(root, api) {
   stage.setAttribute("role", "group"); stage.setAttribute("aria-label", "Target in 3D: its attack surface is the outer shell, agents are around it"); stage.tabIndex = 0;
   standby.hidden = true; standby.append(say, sayHint);
   for (let i = 0; i < 4; i++) frame.append(el("i")); notice.hidden = true;
-  const keys = LEGEND.map(([name, items]) => { const h = el("div", "tv-group"); h.append(el("b", "", name)); legend.append(h); return { h, items: items.map(([cls, body, text, w]) => { const n = el("span"); n.dataset.key = name + " " + text; n.append(mark(cls, body, w), text); h.append(n); return { n, key: name + " " + text }; }) }; });
+  const entry = (h, name, [cls, body, text, w]) => { const n = el("span"); n.dataset.key = name + " " + text; n.append(mark(cls, body, w), text); h.append(n); return { n, key: name + " " + text }; }, group = (name) => { const h = el("div", "tv-group"); h.append(el("b", "", name)); legend.append(h); return h; };
+  const keys = LEGEND.map(([name, items]) => { const h = group(name); return { name, h, items: items.map((x) => entry(h, name, x)) }; });
   const styled = stylesheet(CSS_URL, top), ground = el("div", "tv-ground");
-  const bar = liveBar(top, null, () => (sc ? [sc.endpoints.length + (sc.endpoints.length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : []), ...(sc.map && probed().some(Boolean) ? [probed()[0] + " on map", probed()[1] + " off map"] : [])] : []));
-  const probed = () => { const hit = sc.endpoints.filter((e) => e.links.length || e.inferred); return [hit.filter((e) => e.onMap).length, hit.filter((e) => !e.onMap).length]; };
+  const bar = liveBar(top, null, () => (sc ? [known().length + (known().length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : []), ...(sc.map && probed().some(Boolean) ? [probed()[0] + " on map", probed()[1] + " off map"] : [])] : []));
+  const probed = () => { const hit = known().filter((e) => e.links.length || e.inferred); return [hit.filter((e) => e.onMap).length, hit.filter((e) => !e.onMap).length]; };
+  const known = () => sc.endpoints.filter((e) => !e.disc);        // a discovered path is counted on its own
   const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud br", "drag to turn · wheel to zoom · click a call, an agent or an endpoint"), info = el("div", "tv-hud br"), rows = {};
   [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
+  // the facts and legend entries of the access log: there only while there is one
+  let logged = null;
+  function dressLog(on) {
+    if (on === !!logged) return; hud.classList.toggle("al-log", on);
+    if (!on) { logged.forEach((n) => n.remove()); logged = null; delete rows.requests; delete rows.discovered; for (let i = keys.length - 1; i >= 0; i--) { keys[i].items = keys[i].items.filter((x) => x.n.isConnected); if (!keys[i].h.isConnected) keys.splice(i, 1); } return; }
+    logged = [["requests", "REQUESTS"], ["discovered", "DISCOVERED"]].map(([k, name]) => { const d = el("div"), v = el("span"); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; return d; });
+    LOG_LEGEND.forEach(([name, items]) => { let g = keys.find((k) => k.name === name); if (!g) { g = { name, h: group(name), items: [] }; keys.push(g); logged.push(g.h); } items.forEach((x) => { const e = entry(g.h, name, x); g.items.push(e); logged.push(e.n); }); });
+  }
   const lod = el("div"), camText = el("div"); const count = el("div"), counted = el("span", "strong"); counted.dataset.fig = "commands"; count.append("COMMANDS ", counted); rows.commands = counted; info.append(lod, camText, count);
   const ctl = el("div", "tv-ctl"), sizeBox = el("label", "", "target size"), slider = el("input"), sizeOut = el("output");
   Object.assign(slider, { type: "range", min: "60", max: "160", step: "1" }); slider.dataset.act = "size"; sizeBox.append(slider, sizeOut);
@@ -360,7 +390,7 @@ export function mount(root, api) {
   const home = () => ({ az: 0, pitch: 0.3, zoom: 1, t: [0, bare ? 0 : LOOK_UP, 0] }), cam = { ...home(), shift: 0 }, goal = { ...home(), shift: 0 };        // shift: px the scene stands left of the middle, to be clear of the transcript
   let auto = true, size = 100, cut = false, showLegend = true, prefRun, reduced = mq.matches;
   function loadPrefs() {        // the shell keeps them per run
-    const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; free = false; born.clear(); now.clear(); fx = []; heard = []; struck.clear(); had = undefined; flying.clear(); fading.clear(); calm = 0; charted = [];
+    const c = pref("camera") || {}; clearTimeout(saveTimer); saveTimer = 0; sel = hover = drag = null; seen = ""; first = true; free = false; born.clear(); now.clear(); fx = []; heard = []; struck.clear(); had = undefined; flying.clear(); fading.clear(); calm = 0; charted = []; hushAnswers(); sparkHad = undefined; errs = null; seats.clear();
     Object.assign(cam, home(), { az: num(c.az, 0), pitch: clamp(num(c.pitch, 0.3), -1.35, 1.35), zoom: clamp(num(c.zoom, 1), 0.6, 3.2) }); Object.assign(goal, cam, { t: home().t });
     auto = c.auto !== false; size = clamp(num(pref("size"), 100), 60, 160); cut = pref("cut") === true; showLegend = pref("legend") !== false;
   }
@@ -372,6 +402,8 @@ export function mount(root, api) {
   // the call paths: `ways` every call by its id, `had` what flights() keeps, `flying` the bright ones (id -> when it began), `fading` those just over, `calm` how far the rest stands back for them (0 to 1)
   let ways = new Map(), had, flying = new Map(), fading = new Map(), calm = 0, stepped = 0, stepTimer = 0, extra = [], muted = new Set(), charted = [], rideLines = null, drawnWays = [];
   const rides = new Map();
+  // the access log: `A` what it says, `hits` the misses that spark now, `sparkHad` what sparks() keeps, `bangs` the errors that flash now, `errs` how many errors each path had (null before the first look), `seats` the places beside the shell
+  let A = answers({}), hits = [], sparkHad, bangs = [], errs = null, struckAt = 0, hitTimer = 0, strokes = 0; const seats = new Map();
   const now = new Map(), born = new Map(), labels = new Map(), widths = new Map();
   const live = () => !!model && model.live !== false && !!model.run && model.run.status === "running";
 
@@ -380,6 +412,7 @@ export function mount(root, api) {
     const cs = getComputedStyle(top), c = document.createElement("canvas"); c.width = c.height = 1; const g = c.getContext("2d", { willReadFrequently: true });
     const get = (k) => { g.clearRect(0, 0, 1, 1); g.fillStyle = "#888"; g.fillStyle = cs.getPropertyValue("--tv-" + k).trim(); g.fillRect(0, 0, 1, 1); const d = g.getImageData(0, 0, 1, 1).data; return [d[0] / 255, d[1] / 255, d[2] / 255]; };
     colours = {}; ["bg", "text", "muted", "accent", "waiting", "done", "failed", "stopped", "untested", "clean", "vulnerable", "blocked"].forEach((k) => { colours[k] = get(k); });
+    colours.error = get("error"); colours.login = mix(colours.blocked, colours.muted, 0.22);
     colours.hue = [colours.accent, 1, 2, 3, 4, 5, 6].map((k) => (Array.isArray(k) ? k : get("hue-" + k))); colours.font = cs.getPropertyValue("--tv-font"); widths.clear();
   }
 
@@ -597,13 +630,15 @@ export function mount(root, api) {
     });
     // endpoints, known vulnerabilities, assets
     sc.endpoints.slice().sort((a, b) => WORST[a.state] - WORST[b.state]).forEach((e) => {
-      const bright = PE.has(e) || F.E.has(e), hid = quietEnds.has(e); e.shown = bright || (bare1 ? e.state === "vulnerable" && !hid : full() || e.state !== "untested" || e.inferred); if (!e.shown) return;
+      const bright = PE.has(e) || F.E.has(e), hid = quietEnds.has(e); e.shown = bright || (bare1 ? e.state === "vulnerable" && !hid : full() || e.state !== "untested" || e.inferred || !!(e.disc || e.login)); if (!e.shown) return;
       if (hid && !bright) { glyph(e.pos, "ring", 1, C.muted, { op: 0.5 * fe(e) }); spots.push({ kind: "endpoint", id: e.id, pos: e.pos, r: 6.5, op: 0.5 }); return; }
       const v = e.state === "vulnerable" && !hid, op = v ? (F.any ? (F.E.has(e) ? 1 : 0.32) : PE.has(e) ? 1 : 1 - 0.3 * calm) : fe(e) * (F.E.has(e) ? 1 : sleepy) * 1, shaft = v && sc.shafts.find((s) => s.endpoint === e), pulse = shaft && shaft.live && !reduced ? 0.01 + (hash(e.id) % 90) / 100 : 0;
       const last = e.inferred && e.links.length ? sc.agentOf.get(e.links.reduce((x, y) => ((Date.parse(y.time) || 0) > (Date.parse(x.time) || 0) ? y : x)).agent) : null;        // in the colour of the agent that touched it last
-      glyph(e.pos, e.inferred ? "touched" : hid ? "ring" : e.state, v ? 1.3 : e.inferred ? 1.15 + Math.min(0.45, 0.13 * Math.log2(e.touches)) : 1.2, e.inferred ? C.hue[last ? last.hue || 0 : 0] : hid ? C.accent : C[e.state], { op, glow: v ? 1.5 : bright && !lead ? 1.3 : e.inferred ? 0.55 : 0, pulse, keep: v || F.E.has(e) ? 0.6 : 0, lift: v ? 1 : 0 });
-      if (!e.onMap) glyph(e.pos, "extra", 1.35, C.muted, { op: op * 0.9 });
-      spots.push({ kind: "endpoint", id: e.id, pos: e.pos, r: v ? 9 : 6.5, op });
+      const told = bare1 ? "" : e.disc ? "discovered" : e.login ? "login" : "";        // the access log's own marks
+      if (told) glyph(e.pos, told, 1.25, e.disc ? C.hue[3] : C.login, { op, glow: bright && !lead ? 1.3 : 0.35, keep: F.E.has(e) ? 0.6 : 0 });
+      else glyph(e.pos, e.inferred ? "touched" : hid ? "ring" : e.state, v ? 1.3 : e.inferred ? 1.15 + Math.min(0.45, 0.13 * Math.log2(e.touches)) : 1.2, e.inferred ? C.hue[last ? last.hue || 0 : 0] : hid ? C.accent : C[e.state], { op, glow: v ? 1.5 : bright && !lead ? 1.3 : e.inferred ? 0.55 : 0, pulse, keep: v || F.E.has(e) ? 0.6 : 0, lift: v ? 1 : 0 });
+      if (!e.onMap && !(told && e.disc)) glyph(e.pos, "extra", 1.35, C.muted, { op: op * 0.9 });
+      if (!e.loose) spots.push({ kind: "endpoint", id: e.id, pos: e.pos, r: v ? 9 : 6.5, op });        // no agent's call named a loose one: there is nothing to open
     });
     if (!bare1) sc.markers.forEach((m) => { if (!m.endpoint.shown) return; const op = fe(m.endpoint) * (m.state === "missed" ? 1 : 0.72) * (F.any && !F.E.has(m.endpoint) ? 0.7 : 1); glyph(m.pos, m.state, 1.05, m.state === "missed" ? C.blocked : C.vulnerable, { op }); spots.push({ kind: "endpoint", id: m.endpoint.id, pos: m.pos, r: 5, op, marker: m }); });
     sc.assets.forEach((a) => { if (bare1 && !PX.has(a)) return; const s = sc.shafts.filter((x) => x.stops.includes(a) && x.shown), arrived = s.some((x) => x.grow >= 1), hit = a.reached && arrived || PX.has(a), me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && s.some((x) => F.has(x))), op = me || PX.has(a) ? 1 : hit ? (F.any && !mine ? 0.35 : back) : F.any ? 0.4 : 0.85; glyph(a.pos, hit ? "assethit" : "asset", (hit ? 1.25 : 1.1) * (me ? 1.25 : 1), hit ? C.vulnerable : mine && F.any ? C.text : C.muted, { op, glow: hit ? 1.4 : me ? 0.8 : 0, keep: hit || me ? 0.6 : 0.2 }); spots.push({ kind: "asset", id: a.id, pos: a.pos, r: hit ? 10 : 8, op }); });
@@ -644,8 +679,51 @@ export function mount(root, api) {
       if (f.kind === "link" && a && e) { const pts = probePath(p, e, sc.RS), L = plen(pts), go = clamp(u / 0.42, 0, 1), head = 11 + (L - 20) * (1 - Math.pow(1 - go, 2)); path(fxLines, pts, col, { w: 2, op: 0.75 * fade, glow: 0.45 * fade, mode: 3 }, 11, head); if (go < 1) { path(fxLines, pts, colours.text, { w: 3, op: 0.95, glow: 0.8, mode: 3 }, Math.max(11, head - 26), head); dot3(at(pts, head), "impact", 0.75, colours.text, { op: 1, glow: 1.6 }); } else if (!f.landed) { f.landed = true; flash("land", { end: f.end, agent: f.agent }); } }
       if (f.kind === "land" && e) { const wide = e.onMap ? 1 : 1.5, face = e.belt ? eye : e.dir; [0, 0.22].forEach((lag) => { const v = clamp(u - lag, 0, 1); if (v > 0 || !lag) circle(fxLines, e.pos, face, (6 + 24 * v) * wide, col, { w: 2, op: Math.pow(1 - v, 2), glow: 0.5 * (1 - v), mode: 3 }, 32); }); dot3(e.pos, "touched", 1.5 * wide, colours.text, { op: fade, glow: 2 * fade }); }
     });
-    [fxLines, fxGlyphs].forEach((b) => { b.upload(); b.mesh.visible = fx.length > 0; });
+    const others = fxLines.rows.ia.length; if (A.has) drawAnswers(eye, dot3); strokes = (fxLines.rows.ia.length - others) / 3;
+    [fxLines, fxGlyphs].forEach((b) => { b.upload(); b.mesh.visible = b.geometry.instanceCount > 0; });
   }
+
+  /* the access log in the scene: a miss sparks off the shell, a server error flashes on its endpoint. Both go by the wall clock: `time` stands still with reduced motion */
+  function hushAnswers() { clearTimeout(hitTimer); hitTimer = 0; hits = []; bangs = []; }
+  const lively = () => hits.length + bangs.length > 0, pathEnd = (path) => { const s = A.byPath.get(path); return s && s.on_map ? endpointAt(sc.endpoints.filter((e) => e.onMap), path) : sc.epOf.get(path) || null; };
+  function noteErrors() {        // a new error is one more than the last look counted; what was there at the first look is not news
+    if (!A.has) return; const t = Date.now(), old = errs; errs = new Map(old || []);
+    A.byPath.forEach((s, path) => { const n = num(s.error, 0); if (old && n > (old.get(path) || 0) && !document.hidden) bangs = bangs.filter((b) => b.path !== path).concat({ path, at: t }); errs.set(path, n); });
+  }
+  function strikeAnswers(force) {
+    const t = Date.now(); if (!sc || !A.has) { if (lively()) dirty = true; hushAnswers(); return; } if (!force && t - struckAt < ANSWER.step) return; struckAt = t; clearTimeout(hitTimer); hitTimer = 0;
+    const key = () => hits.map((h) => h.id).concat(bangs.map((b) => b.path + b.at)).join("\n"), was = key(), out = sparks(model, t, sparkHad); sparkHad = out.had; hits = out.live; bangs = bangs.filter((b) => t - b.at < ANSWER.life);
+    if (key() !== was) dirty = true; if (lively()) hitTimer = setTimeout(() => { strikeAnswers(true); if (dirty) wake(); }, reduced ? 200 : 1000);        // reduced motion, or a tab whose frames stand still: the clock goes on
+  }
+  // where a miss meets the shell: on the side its agent is on, the same place each time for the same path
+  function missAt(agent, path) {
+    const e = pathEnd(path), a = sc.agentOf.get(agent), h = hash(path); if (e) return e.pos;
+    return mul(a ? tilt(unit(a.pos), 0.3 + (h >>> 9) % 100 / 300, h % 628 / 100) : dirOf(h % 360, (h >>> 9) % 100 - 40), sc.RS);
+  }
+  const seenHits = () => (min() ? [] : hits.filter((h) => !(sc.agentOf.has(h.agent) && unseen(sc.agentOf.get(h.agent))))), bangAt = (b) => (pathEnd(b.path) || { pos: missAt(null, b.path) }).pos;
+  function spent() {        // the misses of the pinned call, one a path
+    const pin = pathState.pinned; if (!A.has || pin === null || min()) return []; const c = ways.get(pin), paths = new Set(callRequests(model, pin).filter((q) => q.kind === "miss").map((q) => q.path));
+    return [...paths].filter((q) => !hits.some((h) => h.path === q && c && h.agent === c.agent)).map((path) => ({ path, agent: c ? c.agent : null }));
+  }
+  function drawSpark(agent, pos, u, op, eye, dot3, still) {
+    const a = sc.agentOf.get(agent), white = colours.text, [q0, q1] = basis(eye), n = unit(pos), m3 = { mode: 3 }, from = a && (now.get(a.id) || a.pos), pts = from && tautPath(from, pos, sc.RS, 1.045);
+    if (pts) path(fxLines, pts, colours.accent, { w: still ? 1 : 1.6, op: op * 0.8, dash: [10, 5], ...m3 }, 11, plen(pts) - 5);
+    for (let i = 0; i < 8; i++) { const w = i * TAU / 8 + 0.2, d = add(mul(q0, Math.cos(w)), mul(q1, Math.sin(w))), r = (i % 2 ? 14 : 9) + 4 * u; put(fxLines, add(pos, mul(d, 4 + 3 * u)), add(pos, mul(d, r)), white, { w: 1.6, op, ...m3 }); }
+    dot3(pos, "callrun", 0.66, white, { op });
+    const come = pts ? unit(sub(pos, pts[pts.length - 2])) : mul(n, -1), off = unit(sub(come, mul(n, 2 * dot(come, n))));        // it bounces off the shell
+    [[1.8, 1], [1.5, 0.65], [1.2, 0.4]].forEach(([w, k], i) => { const d = 14 + 12 * i + 16 * u; put(fxLines, add(pos, mul(off, d)), add(pos, mul(off, d + 8)), white, { w, op: op * k, ...m3 }); });
+  }
+  function drawAnswers(eye, dot3) {
+    const t = Date.now(), far = pathState.pinned !== null ? 0.4 : 1;
+    spent().forEach((h) => drawSpark(h.agent, missAt(h.agent, h.path), 0, 0.4, eye, dot3, true));
+    if (!reduced) seenHits().forEach((h) => { const u = clamp((t - h.at) / ANSWER.life, 0, 1); drawSpark(h.agent, missAt(h.agent, h.path), u, (1 - u) * far, eye, dot3); });
+    bangs.forEach((b) => { const u = reduced ? 0 : clamp((t - b.at) / ANSWER.life, 0, 1), pos = bangAt(b); [[13, 2.4, 1], [20, 1.3, 0.55], [27, 1, 0.25]].forEach(([r, w, op]) => circle(fxLines, pos, eye, r * (1 + 0.3 * u), colours.error, { w, op: op * (1 - u), glow: 0.4 * (1 - u), mode: 3 }, 40)); });
+  }
+  // their labels; the status of an error is the one its latest request had
+  const statusOf = (path) => { const q = list(model.tool_lines).flatMap((l) => list(l.requests)).filter((x) => x.path === path && x.kind === "error").pop(); return q ? str(q.status) : "5xx"; };
+  const bangLabels = () => bangs.map((b) => { const p = project(bangAt(b)); return { key: "al-err:" + b.path, p, sub: "", op: 1, gap: 20 * p.k, text: statusOf(b.path), cls: "al-err", font: "breach", pr: 96, above: true }; }).filter((o) => o.p.ok);
+  const missLabels = () => (!full() ? [] : seenHits().map((h) => { const p = project(missAt(h.agent, h.path)), path = str(h.path); return { key: "al-miss:" + h.id, p, sub: "", op: pathState.pinned !== null ? 0.4 : 1, gap: 17 * p.k, head: str(h.status), text: " " + (path.length > ANSWER.text ? path.slice(0, ANSWER.text - 1) + "…" : path), cls: "al-miss", font: "point", pr: 85, above: true }; }).filter((o) => o.p.ok));
+  const rateOf = (a) => { const v = A.has ? missRate(a.ref) : null; return v === null ? "" : " · " + (v > 0 && v < 0.005 ? "<1" : Math.round(v * 100)) + "% missed"; };
 
   /* the selected agent's last calls, as particles on an arc on its outer side */
   let calls = [], trails = [];
@@ -664,21 +742,22 @@ export function mount(root, api) {
   const measure = (text, px, weight, spacing) => { const k = px + "|" + weight + "|" + text; let w = widths.get(k); if (w === undefined) { if (!measure.g) measure.g = document.createElement("canvas").getContext("2d"); measure.g.font = weight + " " + px + "px " + colours.font; w = measure.g.measureText(text).width + spacing * text.length; if (widths.size > 4000) widths.clear(); widths.set(k, w); } return w; };
   const FONT = { agent: [13, 600], quiet: [12, 600], sel: [15, 600], breach: [12.5, 600], point: [12, 400], asset: [11, 600], cap: [10, 400], region: [10, 400], call: [11, 400] };
   function wantLabels() {
-    if (min()) return [];
+    if (min()) return bangLabels();
     const P = drawnWays.filter((o) => o.named), PE = new Set(P.map((o) => o.w.e)), PX = new Set(P.map((o) => o.go && o.w.x).filter(Boolean)), back = 1 - 0.28 * calm, only = pathState.breachedLabelsOnly, brief = !full();
     const out = [], F = lit(), lead = sel || hover, near = !sel && cam.zoom >= MID_ZOOM, detail = near || !!sel || (cut && !!sc.map), hovered = (k, i) => hover && hover.kind === k && hover.id === i, off = project([0, 0, 0]);
     const say = (o) => { const p = o.p || project(o.pos); if (p.ok && p.x > -20 && p.y > -20 && p.x < W + 20 && p.y < H + 20) out.push(Object.assign({ sub: "", op: 1, gap: 10 }, o, { p })); };
     sc.agents.forEach((a) => {
       const me = sel && sel.kind === "agent" && sel.id === a.id; if (sel && !me && !F.A.has(a) && !(sel.kind === "agent" && (a.up && a.up.id === sel.id || sc.agentOf.get(sel.id).up === a))) return;
       const p = project(now.get(a.id) || a.pos), run = a.status === "running", fig = (model.figures || {})[a.id] || {}, r = 9.5 * [1.4, 1.05, 0.8][Math.min(a.level || 0, 2)] * p.k;
-      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 1 : 0.86) * clamp(p.b + 0.4, 0.62, 1) * (F.any || unseen(a) ? 0.45 : 1), above: me });
+      say({ key: "agent:" + a.id, kind: "agent", id: a.id, p, gap: me ? Math.max(r + 16, ...calls.map((c) => p.y - project(c.pos).y + 16)) : r + 7, text: a.name, tail: rateOf(a), sub: me ? [a.status, fig.last_lane ? "lane " + fig.last_lane : "", num(fig.in_flight, 0) > 0 ? "call in flight" : ""].filter(Boolean).join(" · ") : "", cls: "agent" + (me ? " sel" : a.status === "failed" ? " failed" : run ? "" : " quiet"), font: me ? "sel" : run || a.status === "failed" ? "agent" : "quiet", pr: me ? 100 : hovered("agent", a.id) ? 95 : F.A.has(a) ? 78 : (a === sc.root ? 64 : run ? 62 : 50) + p.b, op: me || F.A.has(a) ? 1 : (run ? 1 : 0.86) * clamp(p.b + 0.4, 0.62, 1) * (F.any || unseen(a) ? 0.45 : 1), above: me });
     });
     const drawn = new Set();
     sc.shafts.forEach((s) => {
       const e = s.endpoint, mine = F.E.has(e) || PE.has(e); if (drawn.has(e) || !s.shown || (sel && !mine)) return; drawn.add(e); const p = project(e.pos), all = sc.shafts.filter((x) => x.endpoint === e && x.shown);
       const deep = all.slice().sort((x, y) => y.depth - x.depth)[0], to = all.map((x) => (x.asset ? x.asset.label : x === deep && x.depth && sc.map ? x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.name, sub: brief || !detail && !mine && sc.shafts.length > 8 ? "" : ["breached"].concat(deep.known ? ["depth " + (deep.depth + 1)] : [], [...new Set(to)].slice(0, 2), s.onMap || (!detail && !mine) ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine ? 1 : F.any ? 0.42 : back });
     });
-    if (!only) sc.endpoints.forEach((e) => { if (drawn.has(e) || !e.shown) return; const mine = F.E.has(e) || PE.has(e); if (!mine && sc.shafts.some((s) => s.endpoint === e)) return; const p = project(e.pos); if (!mine && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 9 * p.k + 3, text: e.name, sub: brief ? "" : mine || miss || !e.onMap || e.inferred ? [e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : ""), font: "point", pr: mine ? 80 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : p.b * 0.9 }); });
+    const fresh = new Set(!A.has || only || sel ? [] : ["disc", "login"].flatMap((k) => sc.endpoints.filter((e) => e[k]).sort((a, b) => b.last - a.last || (a.id < b.id ? -1 : 1)).slice(0, ANSWER.named)));        // the newest of the access log's marks are named at rest
+    if (!only) sc.endpoints.forEach((e) => { if (drawn.has(e) || !e.shown) return; const mine = F.E.has(e) || PE.has(e); if (!mine && sc.shafts.some((s) => s.endpoint === e)) return; const p = project(e.pos); if (!mine && !fresh.has(e) && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, ...(e.loose ? {} : { kind: "endpoint", id: e.id }), p, gap: 9 * p.k + 3, text: e.name, sub: brief ? "" : mine || miss || !e.onMap || e.inferred || e.login ? [e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : "") + (e.disc ? " al-disc" : e.login ? " al-login" : ""), font: "point", pr: mine ? 80 : fresh.has(e) ? 60 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : fresh.has(e) ? (F.any ? 0.42 : back * clamp(p.b + 0.3, 0.6, 1)) : p.b * 0.9 }); });
     const peek = !detail && hover && (hover.kind === "asset" || hover.kind === "layer");        // from afar: the one under the pointer
     PX.forEach((a) => { const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: 13 * p.k + 4, text: a.label, cls: "breach", font: "breach", pr: 91, under: true }); });        // where a bright path ends
     if (detail || peek) {
@@ -689,6 +768,7 @@ export function mount(root, api) {
     }
     if (sc.belt.eps.length && (!sel || sc.belt.eps.some((e) => F.E.has(e)))) { const b = sc.belt, mid = (b.from + b.to) / 2, p = [b.from - 7, (b.from + mid) / 2, mid, (b.to + mid) / 2, b.to + 7].map((lon) => project(b.orbit(lon, b.lanes - 0.2, -24))).sort((x, y) => x.z - y.z)[0]; say({ key: "belt", p, under: true, gap: 8, text: "off the map · " + b.eps.length, cls: "cap", font: "cap", pr: 61, op: F.any && !sel ? 0.5 : 0.95 }); }
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos), x = Math.cos(c.th); say({ key: c.key, p, gap: 4.5 * p.k + 6, text: c.text + (c.sub ? " " + c.sub : ""), cls: c.cls, font: "call", pr: 92, only: x > 0.25 ? "right" : x < -0.25 ? "left" : Math.sin(c.th) > 0 ? "above" : "below" }); });
+    if (lively()) out.push(...bangLabels(), ...missLabels());
     return out.sort((a, b) => b.pr - a.pr).slice(0, MAX_LABELS);
   }
   // the free place for a w x h box that is nearest to a point: on each line of the stage, the first gap to its left and right
@@ -715,7 +795,7 @@ export function mount(root, api) {
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos); solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); });
     const F = lit(); sc.links.forEach((l) => { const a = sc.agentOf.get(l.agent); if (sc.links.length > 80 && !F.any || F.any && !(F.A.has(a) && F.E.has(l.endpoint))) return; const p = project(now.get(a.id) || a.pos), q = project(l.end || l.endpoint.pos), n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 14); for (let i = 1; i < n && n < 200; i++) { const x = p.x + (q.x - p.x) * i / n, y = p.y + (q.y - p.y) * i / n; solid.push([x - 3, y - 3, x + 3, y + 3]); } });
     want.forEach((w) => {
-      const f = FONT[w.font], sp = w.font === "cap" || w.font === "region" ? 1.4 : 0, up = sp ? w.text.toUpperCase() : w.text, full = Math.ceil(Math.max(measure(up, f[0], f[1], sp), w.sub ? measure(w.sub, 10.5, 400, 0) : 0)) + 2, lh = f[0] > 14 ? 18 : 14, h = w.sub ? lh * 2 : lh, g = w.gap, x = w.p.x, y = w.p.y; let bw = w.kind === "agent" ? Math.min(full, NAME_MAX) : full;
+      const f = FONT[w.font], sp = w.font === "cap" || w.font === "region" ? 1.4 : 0, up = sp ? w.text.toUpperCase() : w.text, full = Math.ceil(Math.max(measure(up, f[0], f[1], sp) + (w.head ? measure(w.head, f[0], 600, 0) : 0) + (w.tail ? measure(w.tail, 11, 400, 0) : 0), w.sub ? measure(w.sub, 10.5, 400, 0) : 0)) + 2, lh = f[0] > 14 ? 18 : 14, h = w.sub ? lh * 2 : lh, g = w.gap, x = w.p.x, y = w.p.y; let bw = w.kind === "agent" ? Math.min(full, NAME_MAX) : full;
       const all = { right: [x + g, y - lh / 2], left: [x - g - bw, y - lh / 2], above: [x - bw / 2, y - g - h], below: [x - bw / 2, y + g], ru: [x + g * 0.8, y - h - 5], rd: [x + g * 0.8, y + 6], lu: [x - g * 0.8 - bw, y - h - 5], ld: [x - g * 0.8 - bw, y + 6], ru2: [x + g * 0.7, y - h - 20], rd2: [x + g * 0.7, y + 21], lu2: [x - g * 0.7 - bw, y - h - 20], ld2: [x - g * 0.7 - bw, y + 21] };
       if (w.around) w.around.forEach((q, i) => { all["n" + i] = [q[0] - bw / 2, q[1] + g]; });        // the same under another part of its outline
       const far = w.kind === "agent" ? ["ru3", "rd3", "lu3", "ld3"] : []; if (far.length) Object.assign(all, { ru3: [x + g, y - h - 38], rd3: [x + g, y + 38], lu3: [x - g - bw, y - h - 38], ld3: [x - g - bw, y + 38] });        // an agent in a crowd is still named
@@ -725,7 +805,8 @@ export function mount(root, api) {
       if (!got && w.kind === "agent") { bw = Math.min(bw, NAME_SHORT); box = nearest(x, y, bw, h, taken); if (box) got = box[2] <= x ? "left" : box[0] >= x ? "right" : "above"; }
       if (!item) { const n = el(w.kind ? "button" : "div", ""); if (w.kind) { n.type = "button"; n.dataset.kind = w.kind; n.dataset.id = w.id; } n.append(el("span", "tv-main"), el("span", "tv-sub")); n.dataset.key = w.key; if (w.kind === "agent") Object.assign(n.firstChild.style, { overflow: "hidden", textOverflow: "ellipsis" }); layer.append(n); item = { n, text: null, sub: null }; labels.set(w.key, item); }
       used.add(w.key); item.shown = !!got; item.box = box; item.at = got || item.at;
-      if (item.text !== w.text) { item.n.firstChild.textContent = w.text; item.text = w.text; if (w.kind === "agent") item.n.title = w.text; } if (item.sub !== w.sub) { item.n.lastChild.textContent = w.sub; item.n.lastChild.hidden = !w.sub; item.sub = w.sub; }
+      const whole = (w.head || "") + w.text + (w.tail || "");
+      if (item.text !== whole) { if (w.head || w.tail) item.n.firstChild.replaceChildren(...(w.head ? [el("b", "", w.head)] : []), w.text, ...(w.tail ? [el("em", "al-rate", w.tail)] : [])); else item.n.firstChild.textContent = w.text; item.text = whole; if (w.kind === "agent") item.n.title = w.text; } if (item.sub !== w.sub) { item.n.lastChild.textContent = w.sub; item.n.lastChild.hidden = !w.sub; item.sub = w.sub; }
       if (!got) { if (item.vis !== "hidden") item.n.style.visibility = item.vis = "hidden"; return; }
       taken.push([box[0] - 4, box[1] - 1, box[2] + 4, box[3] + 1]);
       const cls = "tv-label " + w.cls + (got[0] === "l" ? " right" : got === "above" || got === "below" || got[0] === "n" ? " mid" : ""); if (item.cls !== cls) item.n.className = item.cls = cls;
@@ -766,15 +847,16 @@ export function mount(root, api) {
 
   /* text over the stage */
   function drawHud() {
-    const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = sc.endpoints, count = (s) => E.filter((e) => (e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
+    dressLog(A.has); const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = known(), count = (s) => E.filter((e) => (e.login ? "blocked" : e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
     set("target", str((model.run || {}).target)); set("map", map ? str(map.title || map.name) + (map.version ? " · " + map.version : "") : "");
-    set("shell", E.length ? plural(E.length, "endpoint") + ["vulnerable", "blocked", "clean", "touched", "untested"].map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (guess ? " · " + guess + " inferred" : "") : ""); drawTold();
+    set("shell", E.length ? plural(E.length, "endpoint") + (A.has ? ["vulnerable", "clean", "touched", "blocked", "untested"] : ["vulnerable", "blocked", "clean", "touched", "untested"]).map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (guess ? " · " + guess + " inferred" : "") : ""); drawTold();
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
-    legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(E.map((e) => "endpoint " + (e.inferred ? "touched, not judged" : e.state)), sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
+    if (A.has) { const q = A.totals, n = (k) => num(q[k], 0), found = q ? n("discovered") : A.discovered.length; set("requests", q ? [n("total"), n("ok") + " ok", n("miss") + " missed", n("login") + " to login", plural(n("error"), "error")].join(" · ") : ""); set("discovered", found ? found + " " + EXTRA : ""); }
+    legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(sc.endpoints.map((e) => "endpoint " + (e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? "touched, not judged" : e.state)), A.totals && A.totals.miss > 0 ? ["request miss"] : [], sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
     keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
-    const none = !sc.agents.length && !E.length;        // nothing to turn, size or cut open yet
+    const none = !sc.agents.length && !sc.endpoints.length;        // nothing to turn, size or cut open yet
     standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl, finds].forEach((n) => { n.hidden = none || n === hud && !full() || (n === hint || n === info) && min(); }); dock.hidden = none || !Array.isArray(model.tool_lines);
     if (none) { say.textContent = model.run ? "waiting for the first agent" : "no run on the wire"; sayHint.textContent = model.run ? "agents take their places as they start" : "the next run opens here by itself"; }
     cutBtn.hidden = !map; cutBtn.setAttribute("aria-pressed", String(cut)); slider.value = String(size); sizeOut.textContent = (size / 100).toFixed(2) + "x"; slider.setAttribute("aria-valuetext", sizeOut.textContent);
@@ -807,7 +889,7 @@ export function mount(root, api) {
   const spinning = () => auto && !reduced && !sel && !hover && !drag;
   function tick(ts) {
     raf = 0; if (dead || lost || !sc) return; const dt = last ? Math.min(0.05, (ts - last) / 1000) : 0.016; last = ts; if (!reduced) time += dt;
-    step(); if (heard.length) strike(); const want = flying.size ? 1 : 0; if (calm !== want) { const d = dt / 0.4; calm = calm < want ? Math.min(want, calm + d) : Math.max(want, calm - d); dirty = true; }
+    step(); if (A.has) strikeAnswers(); if (heard.length) strike(); const want = flying.size ? 1 : 0; if (calm !== want) { const d = dt / 0.4; calm = calm < want ? Math.min(want, calm + d) : Math.max(want, calm - d); dirty = true; }
     let ease = false; const k = reduced ? 1 : 1 - Math.exp(-dt * 5.5);
     if (spinning()) { cam.az -= dt * 0.07; goal.az -= dt * 0.07; }
     [["az", 0.0008], ["pitch", 0.0008], ["zoom", 0.0015], ["shift", 0.3]].forEach(([f, e]) => { const d = goal[f] - cam[f]; if (Math.abs(d) > e) { cam[f] += d * k; ease = true; } else cam[f] = goal[f]; });
@@ -815,13 +897,13 @@ export function mount(root, api) {
     const walk = moving(); if (walk) { sc.agents.forEach((a) => { const p = now.get(a.id); now.set(a.id, len(sub(a.pos, p)) < 0.06 ? a.pos : mix(p, a.pos, k)); }); dirty = true; }
     const grow = growing(); if (grow) dirty = true;
     if (dirty || ease || drag || walk || ts - lastDraw > 30) { lastDraw = ts; render(); }
-    if (ease || walk || grow || dirty || fx.length || riding() || spinning() || ambient()) { if (!raf) raf = requestAnimationFrame(tick); }
+    if (ease || walk || grow || dirty || fx.length || lively() && !reduced || riding() || spinning() || ambient()) { if (!raf) raf = requestAnimationFrame(tick); }
   }
   function render() {
     if (!gl || lost || !sc) return; setCamera();
     if (wireDirty) { buildWires(); buildBalls(); wireDirty = false; }
     if (dirty || (sel && sel.kind === "agent")) { build(); dirty = false; }
-    if (fx.length || fxLines.mesh.visible) drawFx(); drawWays();
+    if (fx.length || fxLines.mesh.visible || lively() || A.has && pathState.pinned !== null) drawFx(); drawWays();
     shade.value = sel ? 0.5 : 1; balls.forEach((b, i) => { b.material.uniforms.uDim.value = sel ? 0.62 : 1; b.visible = !i || !min(); b.material.side = i === 0 && cut && sc.map ? T.BackSide : T.FrontSide; }); gl.render(scene, camera); drawLabels(); drawCam(); frames++;
   }
   function buildBalls() {
@@ -859,14 +941,14 @@ export function mount(root, api) {
   function apply() {
     if (!gl || !model) return;
     const worn = str((model.plugin || {}).name) + " " + (model.look || 0); if (theme !== null && theme !== worn) dress(); theme = worn;
-    const old = sc; sc = layoutScene(model, size / 100);
+    const old = sc; A = answers(model); sc = layoutScene(model, size / 100, A, A.has ? seats : null);
     const shape = (s) => JSON.stringify([s.RS, s.layers.map((l) => [l.id, l.r, l.reached])]); if (!old || shape(old) !== shape(sc)) wireDirty = true;
     const snap = reduced || first || (old && old.RS !== sc.RS), ids = new Set(); sc.agents.forEach((a) => { ids.add(a.id); if (snap) now.set(a.id, a.pos); else if (!now.has(a.id)) now.set(a.id, a.up ? now.get(a.up.id) || a.up.pos : a.pos); }); now.forEach((v, k) => { if (!ids.has(k)) now.delete(k); });
     sc.shafts.forEach((s) => { if (!born.has(s.id)) born.set(s.id, first || reduced ? -1e3 : time); }); first = false;
     if (sel && !holds(sel)) { sel = null; aim(); goal.zoom = 1; } if (hover && !holds(hover)) hover = null;
     const s = model.selection, key = JSON.stringify([s && s.kind || null, s && s.kind ? s.id : null, ...(s && s.kind && (s.via || s.step || s.focus && (s.focus.kind !== s.kind || s.focus.id !== s.id)) ? [s.focus, s.via, s.step] : [])]);
     if (key !== seen) { seen = key; const r = resolve(s); if (JSON.stringify(r) !== JSON.stringify(sel)) focus(r, false); }
-    chart(); drawHud(); bar.update(model); placeDock(); touch();
+    chart(); noteErrors(); strikeAnswers(true); drawHud(); bar.update(model); placeDock(); touch();
   }
 
   /* pointer and keys */
@@ -902,7 +984,7 @@ export function mount(root, api) {
     if (a === "in") zoomBy(1.25); else if (a === "out") zoomBy(0.8); else if (a === "cut") { cut = !cut; pref("cut", cut); drawHud(); touch(); } else if (a === "legend") { showLegend = !showLegend; pref("legend", showLegend); drawHud(); resize(); }
     else { const had = sel; setSize(100); pref("size", 100); if (had) focus(null, true); Object.assign(goal, home()); goal.az = cam.az - (((cam.az % TAU) + TAU + Math.PI) % TAU - Math.PI); auto = true; touch(); save(); }
   });
-  listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; fading.clear(); } step(true); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) { step(true); wake(); } else { fx = []; heard = []; } });
+  listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; fading.clear(); } step(true); strikeAnswers(true); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) { step(true); wake(); } else { fx = []; heard = []; } });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
 
   const three = (n = 0) => import(THREE_URL + (n ? "?try=" + n : "")).catch((e) => (n < 2 && !dead ? three(n + 1) : Promise.reject(e)));     // a reply can be lost
@@ -914,23 +996,25 @@ export function mount(root, api) {
   return {
     ready,
     update(m) {
-      if (dead) return; parts.forEach((p) => p.update(m)); const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
+      if (dead) return; parts.forEach((p) => p.update(m)); const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); strikeAnswers(true); if (lively() || dirty) wake(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
     },
     debug(x, y) {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel && { kind: sel.kind, id: sel.id }, focus: (sel && sel.focus) || null, goal: { ...goal }, fx: { live: fx.length, max: FX_MAX, made: { ...fxMade }, waiting: heard.length }, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
       render(); const xy = (p) => { const q = project(p); return { x: q.x, y: q.y, visible: q.ok && q.x >= 0 && q.y >= 0 && q.x <= W && q.y <= H, front: q.front }; }, F = lit();
       base.agents = sc.agents.map((a) => { const p = now.get(a.id) || a.pos; return { id: a.id, status: a.status, level: a.level, pos: a.pos, lit: !F.any || F.A.has(a), radius: len(p), gap: len(p) - sc.RS, ...xy(p) }; });
-      base.endpoints = sc.endpoints.map((e) => ({ id: e.id, point: e.point, label: e.label, region: e.region, state: e.state, onMap: e.onMap, inferred: e.inferred, touches: e.touches, belt: !!e.belt, shown: !!e.shown, lit: !F.any || F.E.has(e), radius: len(e.pos), ...xy(e.pos) }));
+      base.endpoints = sc.endpoints.map((e) => ({ id: e.id, point: e.point, label: e.label, region: e.region, state: e.state, onMap: e.onMap, inferred: e.inferred, touches: e.touches, ...(e.disc ? { mark: "discovered" } : e.login ? { mark: "login" } : {}), belt: !!e.belt, shown: !!e.shown, lit: !F.any || F.E.has(e), radius: len(e.pos), ...xy(e.pos) }));
       base.probes = sc.links.map((l) => ({ agent: l.agent, point: l.point, endpoint: l.endpoint.id, kind: l.kind, count: l.count, end: xy(l.end) }));
       base.shafts = sc.shafts.map((s) => { const end = s.path[s.path.length - 1]; return { id: s.id, shown: s.shown, lit: !F.any || F.has(s), endpoint: s.endpoint.id, onMap: s.onMap, depth: s.depth, known: s.known, layer: s.layer.id, asset: s.asset ? s.asset.id : null, crosses: s.rings.map((g) => g.layer.id), endRadius: len(end), live: s.live, mid: xy(at(s.path, s.total * 0.5)), end: xy(end), ...xy(s.path[0]) }; });
       base.markers = sc.markers.map((m) => ({ id: m.id, endpoint: m.endpoint.id, state: m.state, ...xy(m.pos) })).concat(sc.shafts.filter((s) => s.onMap && sc.map).map((s) => ({ id: s.id, endpoint: s.endpoint.id, state: "found", ...xy(s.endpoint.pos) })));
       base.layers = sc.layers.map((l) => ({ id: l.id, radius: l.r, reached: l.reached, rim: rim(l, project([0, 0, 0])) })); base.assets = sc.assets.map((a) => ({ id: a.id, layer: a.layer, radius: len(a.pos), reached: a.reached, ...xy(a.pos) }));
       base.origin = xy([0, 0, 0]); if (x !== undefined) base.pick = pick(x, y);
       base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box, op: Number(v.op) })); base.colours = colours;
-      base.paths = drawnWays.map((o) => ({ id: o.w.c.id, k: o.k, live: flying.has(o.w.c.id), fading: !!o.fade, pinned: !!o.pinned, pulse: o.pulse, named: o.named, end: o.go ? "asset" : "endpoint", hops: o.named ? o.hops : [], box: o.box || null, mid: xy(at(o.out, o.L * 0.5)), deep: o.go ? xy(at(o.go, o.D * 0.6)) : null })); base.trails = trails; base.calm = calm; return base;
+      base.paths = drawnWays.map((o) => ({ id: o.w.c.id, k: o.k, live: flying.has(o.w.c.id), fading: !!o.fade, pinned: !!o.pinned, pulse: o.pulse, named: o.named, end: o.go ? "asset" : "endpoint", hops: o.named ? o.hops : [], box: o.box || null, mid: xy(at(o.out, o.L * 0.5)), deep: o.go ? xy(at(o.go, o.D * 0.6)) : null })); base.trails = trails; base.calm = calm;
+      if (A.has) base.answers = { sparks: seenHits().map((h) => ({ id: h.id, agent: h.agent, path: h.path, still: reduced, ...xy(missAt(h.agent, h.path)) })), spent: spent().map((h) => ({ ...h, ...xy(missAt(h.agent, h.path)) })), flashes: bangs.map((b) => ({ path: b.path, ...xy(bangAt(b)) })), strokes: fxLines.mesh.visible ? strokes : 0 };
+      return base;
     },
     destroy() {
-      if (dead) return; script.destroy(); parts.forEach((p) => p.destroy()); clearTimeout(stepTimer); stepTimer = 0; if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
+      if (dead) return; script.destroy(); parts.forEach((p) => p.destroy()); clearTimeout(stepTimer); stepTimer = 0; hushAnswers(); if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
       if (gl) { gl.domElement.removeEventListener("webglcontextlost", onLost); gl.domElement.removeEventListener("webglcontextrestored", onBack); [wires, limb, lines, rideLines, glyphs, fxLines, fxGlyphs].forEach((b) => b && b.dispose()); if (pre) pre.material.dispose(); balls.forEach((b) => { b.geometry.dispose(); b.material.dispose(); }); if (backdrop) { backdrop.geometry.dispose(); backdrop.material.dispose(); } if (atlas) atlas.dispose(); gl.dispose(); gl.forceContextLoss(); gl.domElement.remove(); gl = null; }
       labels.clear(); rides.clear(); top.remove();
     },
