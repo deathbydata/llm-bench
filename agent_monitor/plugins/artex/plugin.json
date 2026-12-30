@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "artex",
+  "title": "ARTEX",
+  "callers": ["artex"],
+  "runs_setting": "artex_runs_dir",
+  "capabilities": ["tree", "findings", "surface", "usage", "plan"],
+  "views": ["graph", "target", "panels", "feed"],
+  "default_view": "graph"
+}
