@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -136,6 +137,20 @@ def matching(ok, new):
     ok(all(ask(two(task=t, calls=c)) is None for t in ("{", task(schema=2)) for c in ("{", {"calls": [{**row(), "time": "?"}]})), "nor one whose calls cannot tell")
 
 
+def looks(ok):
+    """The theme sets only the contract's tokens and is not Strix's; view.js gives the two hooks."""
+    def read(*path):
+        with open(os.path.join(os.path.dirname(__file__), "..", "plugins", *path), encoding="utf-8") as f:
+            return f.read()
+    mine, strix = (dict(re.findall(r"(--am-[a-z0-9-]+):\s*([^;]+);", read(name, "theme.css"))) for name in ("artex", "strix"))
+    base = read("..", "static", "base.css")
+    ok(mine and all(k + ":" in base or k in strix for k in mine) and "--am-lv-critical" not in mine, "theme: the contract's tokens only")
+    ok(all(mine[k] != strix[k] for k in ("--am-accent", "--am-bg", "--am-radius")), "theme: an accent, a ground and a radius of its own")
+    ok(mine["--am-lv-error"] == mine["--am-pt-vulnerable"] == mine["--am-st-failed"] != mine["--am-accent"], "theme: errors and breaches in one loud colour")
+    view = read("artex", "view.js")
+    ok('AM.plugin("artex"' in view and "nodeLine(agent, figures)" in view and "surfaceLabel(point)" in view, "view.js: the node line and the surface label")
+
+
 def run():
     passed = failed = 0
 
@@ -150,7 +165,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         def new():
             return tempfile.mkdtemp(dir=tmp)
-        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new)):
+        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new), lambda: looks(ok)):
             try:
                 part()
             except Exception:
