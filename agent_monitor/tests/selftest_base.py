@@ -11,9 +11,12 @@ import tempfile
 import threading
 import time
 import traceback
+from unittest import mock
 
+from .. import plugins
 from ..core import stream
 from ..server import app as server
+from .selftest_plugins import B, make_run
 
 T0 = 1767323045.0       # 2026-01-02T03:04:05Z
 
@@ -618,6 +621,49 @@ def test_app(ok, tmp):
         app.server.server_close()       # shutdown() would wait for a serve_forever that never ran
 
 
+def test_first_usage(ok, tmp):
+    """The first call's token counts in the record an adapter's match gets."""
+    root = os.path.join(tmp, "usage")
+    make_run(root, "r1")
+    store = server.LiveStore()
+    runs = server.Runs(store, {"strix_runs_dir": root}, None, "strix")
+    runs.poll()
+
+    def asked(*recs, answer=None):
+        """The records match is given after these lines."""
+        for r in recs:
+            store.feed(line(r))
+        with mock.patch.object(plugins, "call", return_value=answer) as call:
+            runs.match()
+        return [c.args[3] for c in call.call_args_list]
+
+    def call(span, conv, text="hello", **kw):
+        return rec(span, conv, lab__caller="strix", gen_ai__input__messages=[msg(text)], **kw)
+
+    got = asked(call("u1", "given"))
+    ok(len(got) == 1 and got[0]["first_usage"] == {"input_tokens": 10, "output_tokens": 2}, "first_usage: the first call's counts")
+    ok(set(got[0]) == {"id", "caller", "first_record", "first_time", "first_usage"}, "first_usage: nothing else in the record changed")
+    ok(asked(call("u2", "given", base=1, gen_ai__usage__input_tokens=99)) == [], "first_usage: a later call's counts ask nothing")
+    for name, more in (("none", {"gen_ai__usage__input_tokens": None, "gen_ai__usage__output_tokens": None}), ("one", {"gen_ai__usage__output_tokens": None}), ("text", {"gen_ai__usage__input_tokens": "10"})):
+        got = asked(call("u-" + name, name, **more))
+        ok(len(got) == 1 and "first_usage" not in got[0], f"first_usage: absent when a count is missing or no number ({name})")
+    got = asked(call("u-zero", "zero", gen_ai__usage__output_tokens=0))
+    ok(len(got) == 1 and got[0]["first_usage"] == {"input_tokens": 10, "output_tokens": 0}, "first_usage: a zero of the stream is kept")
+
+    got = asked(call("u3", "late", status="started"))
+    ok(len(got) == 1 and "first_usage" not in got[0], "first_usage: absent while the first call runs")
+    ok(asked() == [], "first_usage: not asked again when nothing changed")
+    got = asked(call("u3", "late"), answer="a1")
+    ok([(c["id"], c.get("first_usage")) for c in got] == [("late", {"input_tokens": 10, "output_tokens": 2})], "first_usage: asked again at once when the counts arrive late")
+    ok(store.agents == {"late": "a1"} and asked() == [], "first_usage: the late answer is taken, and a matched conversation is not asked about")
+
+    text = f"you are agent {B}, look"
+    for e in (call("s1", "with", text, start="2026-01-02T03:04:05Z"), call("s2", "without", text, start="2026-01-02T03:04:05Z", gen_ai__usage__input_tokens=None)):
+        store.feed(line(e))
+    runs.match()
+    ok(store.agents == {"late": "a1", "with": B, "without": B}, f"first_usage: Strix matches the same with and without it ({store.agents})")
+
+
 def test_server(ok, tmp):
     d = os.path.join(tmp, "stream")
     os.mkdir(d)
@@ -848,7 +894,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:
