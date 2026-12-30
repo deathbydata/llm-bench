@@ -213,11 +213,16 @@ class Answers:
             spans.append((start, n, math.floor(start), math.inf if end is None else math.ceil(end) + SLACK_S, x))
         spans.sort(key=lambda s: s[:2], reverse=True)
         held, first = {x.id for x in lines}, min((s[2] for s in spans), default=math.inf)
-        flying = functools.cache(lambda sec: [x for _, _, a, b, x in spans if a <= sec <= b])
+        flying, now, later = {}, [], spans[:]       # second -> the lines in flight, the one started latest first
+        for sec in sorted({row[0] for row in self.recent if row[0] >= first}):
+            while later and later[-1][2] <= sec:
+                now.append(later.pop())
+            now = [s for s in now if s[3] >= sec]
+            flying[sec] = [s[4] for s in reversed(now)]
         agents, said = {a: list(v) for a, v in self.agents.items()}, {k: [list(v[0]), v[1]] for k, v in self.lines.items() if k in held}
         for row in self.recent:
             if row[0] >= first and (row[3] is None or row[3] in held):
-                there = flying(row[0])
+                there = flying[row[0]]
                 x = next((x for x in there if row[1] in x.paths), there[0] if len(there) == 1 else None)
                 row[3:] = (x.id, x.agent) if x else (None, None)
             self._count(row, agents, said)

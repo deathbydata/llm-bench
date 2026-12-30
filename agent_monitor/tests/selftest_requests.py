@@ -126,6 +126,26 @@ def test_join(ok, tmp):
     ok(got.join([first._replace(paths=()), second._replace(started=first.started, paths=())])[0].agents == {"one": (1, 1)}, "a join is made again when the lines change")
 
 
+def test_join_cost(ok, tmp):
+    """Many seconds and many lines: each second must not go through every line."""
+    asked = [0]
+
+    class Second(int):
+        def __le__(self, other):
+            asked[0] += 1
+            return int(self) <= other
+
+        def __ge__(self, other):
+            asked[0] += 1
+            return int(self) >= other
+    got, _, _ = answers(tmp, "cost", *(entry("/a", at=f"03:{n // 60:02}:{n % 60:02}") for n in range(1000)))
+    for row in got.recent:
+        row[0] = Second(row[0])
+    lines = [tool(f"t{n}", f"03:{n // 60:02}:{n % 60:02}", f"03:{n // 60:02}:{n % 60:02}", "/a") for n in range(1000)]
+    said = got.join(lines)[1]
+    ok(len(said) == 1000 and asked[0] < 20000, f"1000 seconds and 1000 lines: {asked[0]} comparisons")
+
+
 def test_caps(ok, tmp):
     got, _, _ = answers(tmp, "caps", *(entry(f"/p{n}", 404, at=f"03:{n // 60 % 60:02}:{n % 60:02}") for n in range(600)), *(entry("/a", at="03:00:01") for _ in range(14)))
     shot, said = got.join([tool("t1", "03:00:00", "03:00:01", "/a", "/p1")])
@@ -207,7 +227,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_bad, test_replaced, test_window, test_join, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_bad, test_replaced, test_window, test_join, test_join_cost, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:
