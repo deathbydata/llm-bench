@@ -331,7 +331,7 @@ class _Conversation:
 
     def __init__(self, cid, stream, began):
         self.id, self.stream, self.began = cid, stream, began       # began: the order of the call that made it
-        self.opening, self.grown = None, False      # of the dropped calls: what the first one began with, whether one had more messages
+        self.opening, self.grown = None, False      # of the dropped calls: what the first full list was, whether a later one had more messages
         self.calls = []             # by the order of each call's first line
         self.dropped = 0
         self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
@@ -363,14 +363,19 @@ def _opening(messages):
 def _restarts(conv, call):
     """Whether the call begins again at the conversation's opening, after an earlier call had gone past it.  A writer that still
     knows the earlier run marks such a call as rewritten too: then every message must be the opening's, which a compaction's are not."""
-    if call.base or not call.input or call.order <= (conv.began if conv.dropped else conv.calls[0].order):
+    if call.base or not call.input or call.order <= conv.began:
         return False
-    first = None if conv.dropped else conv.calls[0]
-    opening = conv.opening if not first else None if first.base or not first.input else _opening(first.input)
-    if not opening or opening[0] != len(call.input):
+    first, grown, count = None, conv.grown, conv.opening and conv.opening[0]
+    for c in conv.calls:
+        if grown or c.order >= call.order:
+            break
+        if count:
+            grown = _count(c) > count
+        elif c.input and not c.base:        # the first full list: the opening itself may be from before the lines read
+            first, count = c, len(c.input)
+    if not grown or count != len(call.input):
         return False
-    if not conv.grown and not any(c.order < call.order and _count(c) > opening[0] for c in conv.calls):
-        return False
+    opening = conv.opening or _opening(first.input)
     _, user, whole = _opening(call.input)
     return whole == opening[2] if call.info["rewritten"] else user is not None and user == opening[1]
 
@@ -624,7 +629,7 @@ class Store:
 
     def _drop_call(self, conv):
         call = conv.calls.pop(0)
-        if not conv.dropped and call.input and not call.base:
+        if not conv.opening and call.input and not call.base:
             conv.opening = _opening(call.input)
         conv.grown = conv.grown or bool(conv.opening) and _count(call) > conv.opening[0]
         missing, messages = conv.prefix
