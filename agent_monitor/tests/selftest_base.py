@@ -712,6 +712,14 @@ def test_returned(ok):
         feed("q", "p0", base=1)
         ok(shown("p0")["agent"] is None and shown("p0")["returned"] is False, "returned: a forgotten one starts anew")
 
+    with mock.patch.object(stream, "MAX_GONE", 3):
+        s = server.LiveStore(max_conversations=1)
+        for i in range(8):
+            feed(f"p{i}", f"p{i}", reply="r")
+            s.set_agent(f"p{i}", "x", ("strix", "r1"))
+        kept = [span for v in s.past.values() for span in v.counted]
+        ok(list(s.evicted) == kept == ["p4", "p5", "p6"], f"returned: a forgotten call leaves no span id behind ({kept})")
+
 
 def test_health(ok, tmp):
     """/api/state says whether the stream is alive."""

@@ -697,9 +697,9 @@ class Store:
         conv.dropped += 1
 
     def _set_gone(self, span, what):
+        """Remembers a dropped call.  Returns the oldest one, (span id, what), when that is forgotten for it."""
         self.evicted[span] = what
-        if len(self.evicted) > MAX_GONE:
-            self.evicted.popitem(last=False)
+        return self.evicted.popitem(last=False) if len(self.evicted) > MAX_GONE else None
 
     def _take_back(self, span):
         """A call dropped with its whole conversation is here again: that one, if it is known, no longer counts it as dropped."""

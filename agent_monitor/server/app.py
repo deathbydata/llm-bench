@@ -157,6 +157,13 @@ class LiveStore(Store):
         conv.place = self.agents.pop(conv.id, None), self.homes.pop(conv.id, None)
         self.tried.pop(conv.id, None)
 
+    def _set_gone(self, span, what):
+        old = super()._set_gone(span, what)
+        conv = old and (self.past.get(old[1][0]) or self.conversations.get(old[1][0]))
+        if conv and conv.began == old[1][1]:        # else `past` would hold the span ids of all its calls, without a bound
+            _counted(conv).discard(old[0])
+        return old
+
     def _recall(self, cid):
         conv = super()._recall(cid)
         if conv and None not in conv.place:
