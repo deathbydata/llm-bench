@@ -150,6 +150,10 @@ through it. A call that names nothing on the target has no path, but it has a ti
 
 The detail level, the filters of findings and labels, and the minimised transcript are kept in the browser; a pin and the chips are not.
 
+**SHOW**, at the far right of the LIVE row, has five toggles, all on at first: legend (the legend row), ticker (the event ticker), paths (the
+PATHS strip), labels (endpoint, asset and region names in the scene; markers, rings and lines stay) and calls (call labels and hop numbers). The
+Graph has only a legend and a ticker of these. The choice is kept in the browser and applies to both views.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|
