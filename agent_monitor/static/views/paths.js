@@ -23,7 +23,7 @@ export function pathsStrip(parent) {
     const live = model.live !== false && model.run?.status === "running", end = live ? Math.max(Date.now(), last) : last;
     const over = new Set(agents.filter(a => OVER.includes(a.status)).map(a => a.id));
     const running = c => live && !c.ended && !!c.started && !over.has(c.agent);
-    const utc = t => M.utc?.(t) ?? "";
+    const utc = t => M.utc(t);
     const shown = new Set(visibleCalls(calls, pathState).map(c => c.id)), newest = calls.at(-1).id;
     const ticks = calls.map(c => ({ c, x: 100 * (1 - (end - Date.parse(c.started || c.time)) / SPAN), run: running(c) }))
       .filter(t => t.x >= 0 || t.run).map(t => ({ ...t, x: Math.max(0, t.x) }));      // a running call that began before the window stays, at the left edge
@@ -36,7 +36,7 @@ export function pathsStrip(parent) {
 
     names.replaceChildren(h("span", "cp-lab", "PATHS"));
     const axis = h("div", "cp-axis");
-    axis.append(h("span", "cp-window", `last ${SPAN / 60000} min · ${M.zone?.() ?? "UTC"}`));
+    axis.append(h("span", "cp-window", `last ${SPAN / 60000} min · ${M.zone()}`));
     for (const at of [6, 4, 2]) {
       const mark = h("span", "", clock(end - at * 60000).slice(0, 5));
       mark.style.left = (100 - at * 10) + "%";

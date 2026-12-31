@@ -31,7 +31,7 @@ export function drawLine(host) {
   return ({ time: at, state, who: name, hue, tool: used, text }) => {
     const bare = name == null, lead = clock(at);
     say(time, lead && lead + " ");
-    const utc = M.utc?.(at) ?? "";
+    const utc = M.utc(at);
     if (utc) time.title = utc; else time.removeAttribute("title");
     glyph.className = bare ? "" : "al-glyph s-" + state;
     say(glyph, bare ? "" : (state === "finding" ? "◆" : state === "returned" ? "[<-]" : GLYPH[state] || "[--]") + " ");       // returned: a result came back, not that it worked
@@ -56,7 +56,7 @@ export function transcript(parent, api, options = {}) {
   const linesOf = options.lines || ((m) => m.tool_lines);
   const el = make("section", "tr", parent); el.setAttribute("aria-label", "Transcript of agent commands");
   const head = make("header", "tr-head", el), fold = make("button", "tr-fold", head), caret = make("span", "tr-caret", fold), title = make("span", "tr-title", fold, "TRANSCRIPT");
-  make("span", "tr-zone", head, M.zone?.() ?? "UTC").title = "times are in this zone";
+  make("span", "tr-zone", head, M.zone()).title = "times are in this zone";
   const busy = make("span", "tr-busy", head), scope = make("span", "tr-scope", head), scopeBtn = make("button", "tr-btn tr-all", head);
   const body = make("div", "tr-body", el), scroller = make("div", "tr-scroll", body), clip = make("div", "tr-clip", scroller), list = make("div", "tr-rows", clip), empty = make("div", "tr-empty", body);
   const foot = make("footer", "tr-foot", body), prompt = make("span", "tr-prompt", foot, "$ tail -f commands"), pause = make("span", "tr-pause", foot), count = make("span", "tr-count", foot), liveBtn = make("button", "tr-btn tr-live", foot, "live ↓");
@@ -197,7 +197,7 @@ export function transcript(parent, api, options = {}) {
     say(pauseWord, pin != null ? "PINNED" : "PAUSED");
     say(liveBtn, pin != null ? "follow live" : "live ↓");
     const at = pin != null ? entries.find((e) => e.line.id === pin)?.line.time : null;
-    count.title = (at && M.utc?.(at)) || "";
+    count.title = M.utc(at);
     if (pin != null) say(count, clock(at));
     else say(count, missed ? plural(missed, "new line") : "no new lines");
     count.classList.toggle("some", pin == null && missed > 0);

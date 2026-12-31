@@ -1,9 +1,10 @@
 // The shell: header, view switch, drawer and URL hash.  Views are loaded on demand; one that fails leaves the others working.
-import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
+import { createModel, h, add, kf, clock, utc, zone, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 import { callCard } from "./callcard.js";
-import { callSection, endpointCalls, isOpened, sceneState } from "./endpoint-calls.js";
+import { callSection, endpointCalls, isOpened } from "./endpoint-calls.js";
+import { sceneState } from "./surface-model.js";
 import { reveal } from "./views/transcript.js";
 import { pathState, setPath, onPath as onPathState } from "./paths-model.js";
 
@@ -193,7 +194,7 @@ function header(force) {
   status.id = "status";
   add(title, name, status);
   if (m.run) add(title, m.run.mode && h("span", "tag", "mode " + m.run.mode), m.run.target && h("span", "mono target", m.run.target),
-    m.run.started && h("span", "note", `started ${clock(m.run.started)} UTC`));
+    m.run.started && Object.assign(h("span", "note", `started ${clock(m.run.started)} ${zone()}`), { title: utc(m.run.started) }));
   const totals = h("div", "totals mono");
   totals.id = "totals";
   const fig = (label, value, id) => { const d = add(h("div"), h("div", "lab", label), h("div", "big", value)); if (id) d.lastChild.id = id; return d; };
@@ -306,7 +307,7 @@ function drawer() {
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
     const all = convs.flatMap(c => c.calls).sort((a, b) => String(b.start).localeCompare(String(a.start))), last = all.slice(0, 5);
     out.push(part("calls", sec(all.length ? `last calls · ${last.length} of ${all.length}` : "last calls", ...(last.length ? last.map(k => add(h("div", "last"),
-      add(h("div", "row mono"), h("span", "k", clock(k.start)), h("span", "st-" + k.state, GLYPH[k.state] || ""), h("span", "v"),
+      add(h("div", "row mono"), Object.assign(h("span", "k", clock(k.tool_names[0] ? k.tool_time : k.start)), { title: utc(k.tool_names[0] ? k.tool_time : k.start) }), h("span", "st-" + k.state, GLYPH[k.state] || ""), h("span", "v"),
         h("span", "r sub", [k.tokens_in != null && `in ${kf(k.tokens_in)}`, k.tokens_out != null && `out ${kf(k.tokens_out)}`, k.duration_ms != null && (k.duration_ms / 1000).toFixed(1) + " s", k.lane && "lane " + k.lane].filter(Boolean).join(" · "))),
       add(h("div", "mono what " + (k.state === "error" ? "fail" : k.state === "running" ? "note" : "")), k.tool_names[0] ? h("b", "", k.tool_names[0] + " ") : null,
         h("span", "", k.tool_names[0] ? k.tool_args : k.error_type || (k.state === "running" ? "in flight, no output yet" : "text reply"))))) : [h("div", "note warn", "no calls seen")]))));

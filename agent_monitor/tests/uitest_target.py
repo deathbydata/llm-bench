@@ -398,7 +398,7 @@ def checks(ws, url, shots):
     near = [(a["id"], b["id"], round(gap(a, b))) for i, a in enumerate(d["agents"]) for b in d["agents"][i + 1:] if gap(a, b) < (90 if "a0" in (a["id"], b["id"]) else 45)]
     ok(not near, "no two agents sit on each other", near)
     text = lambda s: js("[...document.querySelectorAll(%s)].filter(e=>e.offsetParent).map(e=>e.textContent).join('|')" % json.dumps(s))
-    ok("LIVE" in text(".al-head") and "9 agents · 4 running · 2 in flight" in text(".al-head") and "32 endpoints · 3 breached" in text(".al-head"), "the LIVE line counts agents, endpoints and breaches", text(".al-head"))
+    ok("LIVE" in text(".al-head") and "9 agents, 4 running · 2 waiting on the model" in text(".al-head") and "32 endpoints · 3 breached" in text(".al-head"), "the LIVE line counts agents, endpoints and breaches", text(".al-head"))
     ok("judged clean" in text(".tv-legend [data-key]") and " judged clean" in text(".tv-hud [data-fig=shell]"), "the legend and SHELL say judged clean", text(".tv-legend [data-key]"))
     ok("inferred" not in text(".tv-legend [data-key]") and "missed" in text(".tv-legend [data-key]"), "the legend at rest: no kinds of probe, as every line is a plain trail")
     picked = {"kind": "agent", "id": "a1", "focus": {"kind": "agent", "id": "a1"}}

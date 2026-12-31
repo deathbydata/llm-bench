@@ -3,6 +3,7 @@
 .al-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--am-accent); box-shadow: var(--am-glow); animation: al-live 1.8s ease-in-out infinite; }
 .al-live { margin-left: -4px; font-weight: 600; letter-spacing: .14em; color: var(--am-accent); }
 .al-events { padding-right: 14px; border-right: 1px solid var(--am-line); color: var(--am-text); }
+.al-counts { flex: 1 1 0; min-width: 44ch; line-height: 14px; }
 .al-head.off .al-dot { background: var(--am-muted); box-shadow: none; animation: none; }
 .al-head.off .al-live { color: var(--am-muted); }
 /* the header's right-hand controls stay clear of the selection panel */

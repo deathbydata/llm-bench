@@ -223,7 +223,7 @@ def main():
         text = ev("document.querySelector('[data-node=a0]').textContent")
         check("node text", all(s in text for s in ("Agent a0 with", "task of a0", "CALLS 3", "TOK 124.2k", "TODO 1/2", "> tool_a0 arg: a0", "A")), text)
         check("no calls seen", "no calls seen" in ev("document.querySelector('[data-node=a2]').textContent"))
-        check("head", ev("document.querySelector('.al-live').textContent") == "LIVE" and "1 event" in ev("document.querySelector('.al-head').textContent") and "call started" in ev("document.querySelector('.al-ticker').textContent"))
+        check("head", ev("document.querySelector('.al-live').textContent") == "LIVE" and "1 model call" in ev("document.querySelector('.al-head').textContent") and "call started" in ev("document.querySelector('.al-ticker').textContent"))
         check("finding edge only when it names an agent", ev("[...document.querySelectorAll('path[data-edge=finding]')].map(p=>p.dataset.to)") == ["f:f1"] and ev("document.querySelectorAll('[data-finding]').length") == 2)
         check("legend collapsed", ev("getComputedStyle(document.querySelector('.gv-legend-panel')).visibility") == "hidden")
         check("legend expands on focus", ev("new Promise(r=>{document.querySelector('.gv-legend button').focus();setTimeout(()=>r(getComputedStyle(document.querySelector('.gv-legend-panel')).visibility),300)})") == "visible")

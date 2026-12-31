@@ -73,7 +73,9 @@ model = {
 - `last_tool` is `{name, args}` or `null`: the latest call with a tool call. `args` and a call's `tool_args` are one short line
   (`command: ls, timeout: 30`) and empty until the conversation's messages are loaded.
 - `raw` is the framework's own word beside the fixed one (`state: "untested", raw: "needs_follow_up"`). A finding's level is written with `levelWord(finding)` of `model.js`: `raw` when there is one, else the level.
-- Times are ISO 8601 strings in UTC.
+- Times are ISO 8601 strings in UTC. A view prints them with `clock` (local time), names the zone with `zone()` and titles them `utc(t)`.
+- Views may rely on `in_flight`, `call_count` (model calls held) and `calls_total` (held and dropped), and per call `tools_more` and
+  `tool_time` (when its tools were asked for).
 - Without the `tree` capability there is one agent per conversation, with the conversation's id.
 - A link with `recorded: false` was inferred from tool calls: `count` of them, the latest at `time` with `tool`. An agent can have a
   recorded link to the same point as well. A point with `inferred: true` is a path that tool calls named and the framework did not
@@ -156,6 +158,7 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status, paths?
 - `status`: `running` until a later call of the conversation brings the tool's result, then `ok`, or `error` when the result part has
   `is_error: true`. **The recorder writes no such mark today, so a failed tool reads `ok`.** Results without an id go to the
   newest tool calls without one. With no result seen it stays `running`: so does the last tool call of an agent that stopped.
+  On the page `ok` reads returned (`[<-]`), and `running` in a run or agent that is over reads unfinished.
 - `/api/state` gives those changed after `after`; with `reset: true` all of them, oldest first. An event of `/api/events` (`call` or `conversation`)
   has `tool_lines` when it changed any and no later event changed them again.
 - To keep a copy: on `reset` empty it; drop the lines of each conversation in `removed_conversations`, and those whose `span_id` is

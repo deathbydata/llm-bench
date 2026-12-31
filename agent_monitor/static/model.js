@@ -370,7 +370,7 @@ export function createModel(onChange, dress = m => m) {
         summed.input_tokens += k.tokens_in || 0; summed.output_tokens += k.tokens_out || 0; summed.cached_tokens += k.cached || 0;
         const time = k.tool_time || "", more = k.tools_more ? ` +${k.tools_more}` : "", who = agents.find(a => a.id === c.agent)?.name || c.caller || c.id;
         const what = k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]}${more} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished");
-        events.push({ time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
+        events.push({ time: k.tool_names[0] ? time : k.start || time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
         if (time > lastEvent) lastEvent = time;
         if (!f) continue;
         f.calls++; f.tokens_in += k.tokens_in || 0; f.tokens_out += k.tokens_out || 0;

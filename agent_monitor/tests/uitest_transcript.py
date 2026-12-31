@@ -59,11 +59,6 @@ def main():
     edge = srv = None
     try:
         shutil.copytree(os.path.join(APP, "static"), os.path.join(tmp, "static"))
-        with open(os.path.join(tmp, "static", "model.js"), "r+", encoding="utf-8") as f:      # stand-ins until model.js has the two time helpers
-            src = f.read()
-            for name, body in (("zone", '() => "UTC"'), ("utc", 't => new Date(t).toISOString().slice(11, 19) + " UTC"')):
-                if not re.search(rf"export (const|function) {name}\b", src):
-                    f.write(f"\nexport const {name} = {body};\n")
         with open(os.path.join(tmp, "index.html"), "w", encoding="utf-8") as f:
             f.write(PAGE)
 

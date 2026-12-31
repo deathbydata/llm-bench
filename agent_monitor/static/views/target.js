@@ -3,6 +3,7 @@
 import { onPath, stylesheet, branches, exploits } from "../model.js";
 import { callPaths, visibleCalls, flights, pathState, setPath, onPath as onPathState } from "../paths-model.js";
 import { answers, callRequests, sparks, missRate } from "../requests-model.js";
+import { WORST, EXTRA, SHORT, endpointAt, readSurface, said } from "../surface-model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
 import { pathsStrip } from "./paths.js";
@@ -33,71 +34,6 @@ const str = (v) => (v === null || v === undefined ? "" : String(v));
 const hash = (s) => { let h = 2166136261; for (const c of str(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 const seeded = (s) => { let h = hash(s) || 1; return () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return (h >>> 0) / 4294967296; }; };
 
-/* ---------------------------------------------------------------- the model as endpoints, vulnerabilities and assets */
-const WORST = { untested: 0, clean: 1, blocked: 2, vulnerable: 3 };
-const EXTRA = "not on the map";
-// the depth the framework itself recorded, as a layer index (0 the shell); null when it says nothing
-const deepOf = (p) => (p.state === "vulnerable" && Number.isInteger(p.depth) && p.depth > 0 ? Math.min(p.depth, 6) - 1 : null);
-const stateOf = (o) => (Object.hasOwn(WORST, str(o.state)) ? o.state : "untested");
-const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of the shell radius
-
-/* the endpoint a finding's location lies on, the longest path first; whole path segments, so /login2 is not on /login */
-const endpointAt = (endpoints, loc) => endpoints.map((e) => [onPath(loc, e.label), e]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).map((x) => x[1])[0] || null;
-
-/* what the access log adds: a path that answers and is not on the map gets a place beside the shell, one that only led to the login page a mark. What the framework recorded wins */
-function readAnswers(A, endpoints, make) {
-  const byId = new Map(endpoints.map((e) => [e.id, e])), mapped = endpoints.filter((e) => e.onMap), last = (p) => Date.parse((A.byPath.get(p) || {}).last) || 0;
-  A.discovered.forEach((p) => { const e = byId.get(p) || make({ id: p, label: p, region: EXTRA, onMap: false, inferred: false, touches: 0, loose: true }); if (e.state === "untested" && !e.onMap) { e.disc = true; e.last = last(p); } });
-  if (!A.blocked.length) return; const only = new Set(A.blocked), open = new Set(), shut = new Map();
-  A.byPath.forEach((s, p) => { if (!only.has(p) && !s.ok) return; const e = s.on_map ? endpointAt(mapped, p) : byId.get(p); if (!e) return; if (s.ok) open.add(e); else shut.set(e, Math.max(shut.get(e) || 0, last(p))); });
-  shut.forEach((t, e) => { if (e.state === "untested" && !open.has(e)) { e.login = true; e.last = t; } });
-}
-
-function readSurface(model, A) {
-  const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
-  const make = (o) => { const e = Object.assign({ point: null, name: o.label, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
-  if (!map) {
-    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: str(p.kind) || "surface", state: stateOf(p), deep: deepOf(p) })));
-  } else {
-    const byId = new Map(), extras = map.extras || {}, offPoints = new Set(list(extras.points)), offFindings = new Set(list(extras.findings));
-    list(map.endpoints).forEach((e) => {
-      const o = make({ id: e.id, point: e.point || null, label: str(e.path || e.label || e.id), region: str(e.region) || "surface", state: stateOf(e) });
-      byId.set(e.id, o); list(e.points).forEach((k) => byPoint.set(k, o));
-    });
-    points.forEach((p) => { if (offPoints.has(p.id) && !byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: EXTRA, state: stateOf(p), onMap: false, deep: deepOf(p) })); });
-    list(map.vulns).forEach((v) => {
-      const e = byId.get(v.endpoint); if (!e) return;
-      const state = v.state === "found" || v.state === "missed" ? v.state : "unfound";
-      if (state === "found") { e.found = true; e.state = "vulnerable"; }
-      vulns.push({ id: v.id, endpoint: e, state, title: str(v.title || v.id), reaches: list(v.reaches), onMap: true });
-    });
-    const stray = new Map();
-    list(model.findings).forEach((f) => {
-      if (!offFindings.has(f.id)) return;
-      const loc = str(f.location), at = endpointAt(endpoints, loc);
-      const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false, finding: f.id });
-      if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
-    });
-    points.forEach((p) => { const e = p.state === "vulnerable" && offPoints.has(p.id) && byPoint.get(p.id); if (e && !stray.has(e)) stray.set(e, { id: "point:" + p.id, title: "" }); });
-    stray.forEach((s, e) => { e.state = "vulnerable"; vulns.push({ id: s.id, endpoint: e, state: "found", title: s.title, reaches: [], onMap: false, deep: e.deep }); });
-  }
-  // one line per agent and endpoint: a recorded link stands for the inferred ones beside it, inferred ones to several paths of one endpoint are added up
-  const links = [], drawn = new Map(), when = (k) => Date.parse(k.time) || 0;
-  list(surface.links).forEach((l) => {
-    const e = byPoint.get(l.point); if (!e) return; const recorded = l.recorded !== false, times = recorded ? 0 : Math.max(1, num(l.count, 1)), key = JSON.stringify([l.agent, e.id]), had = drawn.get(key); e.touches = (e.touches || 0) + times;
-    const k = { agent: l.agent, point: l.point, endpoint: e, recorded, time: l.time, touched: recorded ? null : l.time, count: times, said: recorded ? 1 : 0, guessed: recorded ? 0 : 1 };
-    if (!had) { drawn.set(key, k); e.links.push(k); links.push(k); return; }
-    const touched = [had, k].filter((x) => x.touched).sort((a, b) => Date.parse(b.touched) - Date.parse(a.touched))[0], count = had.count + k.count, said = had.said + k.said, inferred = had.guessed + k.guessed;
-    if (recorded && !had.recorded || recorded === had.recorded && when(k) > when(had)) Object.assign(had, k);
-    had.touched = touched ? touched.touched : null; had.count = count; had.said = said; had.guessed = inferred;
-  });
-  // touched and not judged: only tool calls speak for it. Anything the framework recorded wins over this mark
-  const guessed = new Set(points.filter((p) => p.inferred === true).map((p) => byPoint.get(p.id)));
-  endpoints.forEach((e) => { e.inferred = e.state === "untested" && !e.links.some((l) => l.recorded) && (e.links.length > 0 || guessed.has(e)); e.touches = e.touches || (e.inferred ? 1 : 0); });
-  if (A && A.has) readAnswers(A, endpoints, make);
-  if (!map) endpoints.forEach((e) => { if (e.state === "vulnerable") { e.found = true; vulns.push({ id: e.id, endpoint: e, state: "found", title: "", reaches: [], onMap: true, deep: e.deep }); } });
-  return { map, endpoints, byPoint, vulns, links };
-}
 
 /* ---------------------------------------------------------------- world layout */
 const SPOTS = [[-62, 6], [62, -14], [128, 20], [-128, -16], [0, -46], [8, 44], [180, -6], [-60, 56], [70, 56], [150, -52], [-150, 60], [-60, -58]];
@@ -734,7 +670,7 @@ export function mount(root, api) {
     ks.forEach((k, i) => {
       const th = out - (ks.length === 1 ? 0 : (i / (ks.length - 1) - 0.5) * 2.1), dir = add(mul(right, Math.cos(th)), mul(up, Math.sin(th))), pos = add(p, mul(dir, R)), run = k.state === "running", err = k.state === "error" || k.state === "unfinished", col = err ? colours.failed : run ? colours.accent : colours.hue[a.hue || 0];
       put(lines, add(p, mul(dir, 11)), add(p, mul(dir, R - 4)), col, { w: 1, op: 0.55, mode: 3 }); glyph(pos, run ? "callrun" : err ? "callerr" : "callok", 0.8, col, { glow: run ? 1.2 : 0, keep: 1, lift: 2 });
-      calls.push({ key: "call:" + (k.span || i), pos, th, text: run ? "call in flight" : str(list(k.tool_names)[0]) || (err ? "error" : "reply"), sub: clock(k.start), cls: "call" + (run ? " run" : err ? " err" : "") });
+      calls.push({ key: "call:" + (k.span || i), pos, th, text: run ? "call in flight" : str(list(k.tool_names)[0]) || (err ? "error" : "reply"), sub: clock(list(k.tool_names)[0] ? k.tool_time : k.start), cls: "call" + (run ? " run" : err ? " err" : "") });
     });
   }
 
@@ -846,7 +782,6 @@ export function mount(root, api) {
   }
 
   /* text over the stage */
-  const said = (state) => (state === "clean" ? "judged clean" : state);        // clean is the agent's verdict
   function drawHud() {
     dressLog(A.has); const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = known(), count = (s) => E.filter((e) => (e.login ? "blocked" : e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
     set("target", str((model.run || {}).target)); set("map", map ? str(map.title || map.name) + (map.version ? " · " + map.version : "") : "");

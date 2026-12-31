@@ -510,11 +510,20 @@ def drive(ws, base, shots=None):
     js("window.__s?.destroy()")
 
     # ---- local time: the viewer's zone on the page, UTC one hover away
+    ws.call("Emulation.setTimezoneOverride", timezoneId="")          # off before another zone can be set
     ws.call("Emulation.setTimezoneOverride", timezoneId="Pacific/Auckland")
     got = js("(t=>[__M.clock(t), __M.utc?.(t), __M.zone?.(t), __M.clock(''), __M.utc?.('')])('2026-01-02T03:04:05.000Z')")
     ok(bool(got) and got[:2] == ["16:04:05", "03:04:05 UTC"] and got[2] in ("NZDT", "UTC+13") and got[3:] == ["", ""], "clock is local, utc() is UTC, zone() names the zone", got)
     ws.call("Emulation.setTimezoneOverride", timezoneId="")
+    ws.call("Emulation.setTimezoneOverride", timezoneId="UTC")
     CALLS[:], CONVS[0]["calls_dropped"] = kept
+    ws.call("Emulation.setTimezoneOverride", timezoneId="Pacific/Auckland")
+    go("#view=feed")
+    wait("!!document.querySelector('#view-feed [data-span=s1] .note')")
+    got = js("(e=>e?[e.textContent, e.title, document.querySelector('#view-feed').textContent.match(/newest first \u00b7 (NZDT|UTC\\+13)/)?.[1]||'']:null)(document.querySelector('#view-feed [data-span=s1] .note'))")
+    ok(bool(got) and got[0] in ("16:04:05", "16:04:07") and got[1] == got[0].replace("16:", "03:", 1) + " UTC" and got[2] != "", "the page prints a UTC instant 13 hours on, names the zone, and its title holds the UTC value", got)
+    ws.call("Emulation.setTimezoneOverride", timezoneId="")
+    ws.call("Emulation.setTimezoneOverride", timezoneId="UTC")
 
     # ---- a hash with another plugin, a watched run that ends, and nothing running
     go("#view=panels")

@@ -108,7 +108,10 @@ chosen; one that does not load is asked for twice more, then a notice says to re
   findings in Panels and the Graph. Where a framework has its own word for the level (`high`, `P1`), that word is shown in the level's colour.
 - **Feed:** the tree and the feed, with a caller filter; calls expand to new messages, reasoning, content and tool calls.
 - Over the Graph and the Target view: a LIVE line with the counts, and the newest events. Each branch under the root has its own
-  colour, the same in the Graph, the Target view, the tree and the feed.
+  colour, the same in the Graph, the Target view, the tree and the feed. The counts read "5 model calls · 1 finding" ("6 of 11 model
+  calls" when some were dropped) and "2 agents, 1 running · 1 waiting on the model". A verdict of clean reads "judged clean".
+- Times are the viewer's local time, with the zone named; the UTC value is in the time's title, one hover away, to match the logs.
+  `[<-]` marks a tool call whose result came back, which does not say the tool worked. A row that names a tool shows when it was asked for.
 - A framework that works in phases gets a phase rail under the totals.
 - A click on an agent, an endpoint or a finding opens the drawer, which slides in from the right over the view (the view keeps its width; its button or Esc closes it).
 - The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
@@ -129,7 +132,7 @@ through it. A call that names nothing on the target has no path, but it has a ti
 - **In flight and after:** while a call runs its path is bright, with a moving pulse, hop numbers 1 to 3 and a label with the
   command, at most three at once. Then it fades to a faint trail. A call whose start and end arrive together is played for
   its real duration, at least 1.5 seconds. With reduced motion there is no pulse.
-- **The strip** (Target view, over the sphere): a row per agent, a tick per call of the last ten minutes. A short tick touched
+- **The strip** (Target view, over the sphere): a row per agent, a tick per call of the last ten minutes; its axis names that window and the zone. A short tick touched
   nothing, a longer one an endpoint, the longest an asset. With many agents the strip scrolls. The chips filter by agent and to
   "target calls only": the strip dims the rest, the transcript and the sphere leave it out.
 - **Pinning:** click a tick, a transcript row or the label of a path. The path stays lit without a pulse, the rest stands

@@ -57,8 +57,8 @@ export function callCard(parent, nav) {       // nav: {endpoint(id), history(age
     const who = h("b", "", name);
     if (model.branch && c.agent in model.branch) who.style.color = branchVar(model.branch[c.agent]);
     const time = clock(c.started || c.time);
-    const when = h("b", "", time ? `${time} ${M.zone?.() ?? "UTC"}` : "unknown");
-    if (time) when.title = M.utc?.(c.started || c.time) ?? "";
+    const when = h("b", "", time ? `${time} ${M.zone()}` : "unknown");
+    if (time) when.title = M.utc(c.started || c.time);
     const kv = add(h("div", "cp-kv"), h("span", "", "agent"), who, h("span", "", "time"), when, h("span", "", "tool"), h("b", "", c.tool || "?"));
 
     const links = [];

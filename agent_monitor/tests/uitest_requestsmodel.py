@@ -115,7 +115,8 @@ def main():
         check("older than 30 s: never", ids(one, 31, False) == [] and ids(one, 31.1) == [])
         check("within 30 s", ids(one, 30, False) == ["l1:0"])
         flying = [line("f", [req("/x")], None)]
-        check("a line in flight sparks, however long", ids(flying, 500, False) == ["f:0"])
+        ev(f"window.had = R.sparks({json.dumps({'tool_lines': []})}, {T}, null).had")       # a prior look: the line is new since then
+        check("a line in flight sparks, however long", ids(flying, 500) == ["f:0"])
         check("an agent that is over has no line in flight", ids(flying, 500, False, "done") == [])
         six = [line("m", [req(f"/{n}") for n in range(6)])]
         got = [ids(six, 1, False), ids(six, 2), ids(six, 2.5), ids(six, 40)]
