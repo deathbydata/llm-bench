@@ -201,6 +201,10 @@ def test_acting(ok, tmp):
     shot = answers(tmp, "acting3", *scan)[0].join([wait])[0]
     ok(not shot.agents and shot.run_requests["unassigned"] == 290 and "frozen" not in shot.run_requests, "a wait alone never claims one")
     ok(answers(tmp, "acting4", entry("/a"))[0].join([tool("n", "03:04:00", None, "/a", acts=False)])[0].agents == {"one": (1, 0, 0, 0, 0)}, "a line that named the path may, whatever its tool")
+    got, _, _ = answers(tmp, "acting5", entry("/a", 404))
+    got.join([other])
+    shot, said = got.join([other._replace(tool="wait_for_message", acts=False)])
+    ok(not shot.agents and not said and shot.run_requests["unassigned"] == 1, f"a line that turns out to be a wait gives back what it had {shot.agents}")
 
 
 def test_many_paths(ok, tmp):

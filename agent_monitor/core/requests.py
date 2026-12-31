@@ -169,7 +169,7 @@ class Answers:
         self.recent = collections.deque()       # [second, path, what is sent, line id, agent, None before its first join or "", "ambiguous", "guessed"], file order
         self.agents, self.lines = {}, {}        # what left `recent`: agent -> its AGENT_COUNTS, line id -> [first requests, count, ambiguous, guessed]
         self.unassigned = collections.Counter()     # and per kind what of it has no line
-        self.spans = {}                         # line id -> Span of the lines held at the last look
+        self.spans, self.held = {}, frozenset()     # line id -> Span of the acting lines held at the last look; the ids of all held then
         self.past = {**old.past, **{k: old._closed(s) for k, s in old.spans.items()}} if old else {}        # of those held no more, oldest first
         self.settled, self.turn = (old.settled, old.turn) if old else (-math.inf, 0)        # settled: the last second of a line not even in `past`
         self.over, self.joined = frozenset(), None      # over: agents that make no call any more; joined: the lines of the last join
@@ -266,7 +266,7 @@ class Answers:
             if end is None and x.agent in self.over:    # its result is never seen: it must not hold every later second
                 end = start
             spans[x.id] = Span((start, self.turn, n), math.floor(start), math.inf if end is None else math.ceil(end) + SLACK_S, x, frozenset(x.paths))
-        held = {x.id for x in lines}
+        held = self.held = frozenset(x.id for x in lines)
         for k, span in self.spans.items():
             if k not in held:
                 self.past[k] = self._closed(span)
@@ -281,7 +281,7 @@ class Answers:
     def _assign(self):
         """Gives each recent request its line.  It starts again every time, since a line gains its end, its paths and its agent later; only a
         request of a line forgotten altogether, or of a time when one was in flight, stays as it is."""
-        known = self.past.keys() | self.spans.keys()
+        known = self.past.keys() | self.held
         rows = [r for r in self.recent if (r[3] is None or r[3] in known) and (r[5] is None or r[0] > self.settled)]
         later = sorted((*self.past.values(), *self.spans.values()), key=lambda s: s.order, reverse=True)
         flying, now = {}, []                        # second -> the lines in flight, the one started latest first
