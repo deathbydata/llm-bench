@@ -1,6 +1,7 @@
 """Engine self-tests: hold between requests, end test and force end (moved from bench_fit.py)."""
 import _engine
 from _engine import bf, state
+import engine.request
 import json
 import os
 import recorder
@@ -8,9 +9,11 @@ import sast_cases
 import scan_test
 import scanplus_test
 import scenario_hard
+import struct
 import sys
 import threading
 import time
+import types
 from engine_chat_faults import _drive_faults
 
 def selftest_endtest():
@@ -210,6 +213,20 @@ def selftest_endtest():
             hj = json.load(f)
         chk(hj.get("force_ended") is True and hj.get("skipped") is True and "turns" in hj and "result" in hj,
             f"kill in flight: the hard file is marked force_ended, the rest kept: {sorted(hj)}")
+        # 6a) the linger option _abandon packs: two u_shorts on Windows (4 bytes), two ints elsewhere (8), here and faked
+        def linger(name=None):
+            got, real = [], engine.request.os
+            sock = types.SimpleNamespace(setsockopt=lambda level, opt, v: got.append(v), shutdown=lambda how: None)
+            try:
+                if name:
+                    engine.request.os = types.SimpleNamespace(name=name)
+                engine.request._abandon({"conn": types.SimpleNamespace(sock=sock, close=lambda: None)})
+            finally:
+                engine.request.os = real
+            return got
+        packed = (linger(), linger("nt"), linger("posix"))
+        chk(packed == ([struct.pack("hh" if os.name == "nt" else "ii", 1, 0)], [struct.pack("hh", 1, 0)], [struct.pack("ii", 1, 0)])
+            and [len(v[0]) for v in packed] == [4 if os.name == "nt" else 8, 4, 8], f"_abandon linger packing (here, nt, posix): {packed}")
         # 6b) an empty .kill (a writer not done yet) is left in place, no effect; rewritten naming hard, it force-ends hard
         jl = new_run("k3")
         on_send[2] = lambda box: open(os.path.join(live, "k3.kill"), "w").close()
