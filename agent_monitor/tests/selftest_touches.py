@@ -8,7 +8,7 @@ import traceback
 from unittest import mock
 
 from .. import plugins
-from ..core import stream, touches
+from ..core import requests, stream, touches
 from ..server import app as server
 from .selftest_base import append, line, rec, until
 from .selftest_wireup import A, B, Site, make_run, write
@@ -81,7 +81,7 @@ def test_extract(ok, tmp):
         "other.example?u=shop.example:3000/in", f"/go?to={SHOP}/in", f"other.example/go/{SHOP}/in", "http://shop.example:3000.other.example/in", "http://other.example/shop.example:3000/in",
         "http://shop.example:30001/in", "file://shop.example:3000/in", "javascript://shop.example:3000/in")])
     same({"command": f"curl {SHOP}/%72est/products/1%27%20OR%201=1--/reviews"}, ["/rest/products/{id}/reviews"], "percent-encoding; a payload is a value")
-    same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/ftp", "/ftp/{id}"], "a traversal ends the path")
+    same({"command": f"curl --path-as-is {SHOP}/ftp/../../etc/passwd {SHOP}/ftp/%2e%2e%2fsecret"}, ["/etc/passwd", "/ftp/{id}"], "a traversal is resolved")
     same({"command": f"curl {SHOP}/reset/{'ab1' * 12} {SHOP}/x/eyJ{'aB3' * 30}"}, ["/reset/{id}", "/x/{id}"], "a token in a path is a value")
     table(ok, "looks like a secret", [row({"command": f"curl {SHOP}/reset/{value}/done"}, ["/reset/{id}/done"], value) for value in (
         "deadbeefdeadbeef0123", "aGVsbG9Xb3JsZDEyMzQ1", "admin:hunter2", "bob@shop.example", "bob%40shop.example", "eyJhbGciOiJub25l.eyJzdWIi.c2ln", "550e8400-e29b-41d4-a716-446655440000", "abcdefgh" * 5)])
@@ -180,6 +180,18 @@ def test_hook(ok, tmp):
     fails = plugins.hook("odd", "touch_args", folder)
     ok(fails("exec_command", "secret") is None and plugins.plugins(folder)[0]["errors"] == {"touch_args": "ValueError at adapter.py:4"}, "a hook that fails gives None, noted without its text")
     ok(plugins.hook("odd", "addresses", folder) is None is plugins.hook("odd", "none", folder) and plugins.hook("nobody", "addresses", folder) is None, "no such hook, no such plugin")
+
+
+def test_log_form(ok, tmp):
+    """A path a command names and the same one in the target's log compare equal; the server joins on all a call named."""
+    table(ok, "dot segments and params", [(f"{p}: {touches.path_of(p)}", touches.path_of(p) == want and (want is None or requests.path_of(p) == want)) for p, want in (
+        ("/a/../login.php", "/login.php"), ("/a/./b/", "/a/b"), ("/a/%2e%2e/b", "/b"), ("/../../x", "/x"), ("/login.php;jsessionid=1?q=/../y", "/login.php"),
+        ("/a;v=1/b", "/a/b"), ("/a/..", "/"), ("/x/FUZZ/../y", "/x/y"), ("/a/../{x}", None), ("/" + "s/" * 19 + "u/../t/v", "/" + "s/" * 19 + "t"))])
+    ok(touches.path_of("/a/../#/b/../c") == "/#/c", "also in a route")
+    hit = {f"/p{n:03}" for n in range(300)} | {"/" + "/".join(["some-long-name"] * 15)}
+    ok(len(touches.of_join(hit)) == touches.MAX_CALL_PATHS == 200 and len(touches.of_line(hit)) == 8, "both lists are bounded")
+    few = set(sorted(hit)[-30:]) | {max(hit, key=len)}
+    ok(touches.of_join(few) == few, "all of a call's paths for the server, a long one too")
 
 
 def test_touched(ok, tmp):
@@ -424,7 +436,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_extract, test_asked, test_site, test_strix, test_hook, test_touched, test_merge, test_lines, test_live, test_params):
+        for test in (test_extract, test_asked, test_site, test_strix, test_hook, test_log_form, test_touched, test_merge, test_lines, test_live, test_params):
             try:
                 test(ok, tmp)
             except Exception as e:
