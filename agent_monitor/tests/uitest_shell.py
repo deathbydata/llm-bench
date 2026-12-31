@@ -518,10 +518,11 @@ def drive(ws, base, shots=None):
     ws.call("Emulation.setTimezoneOverride", timezoneId="UTC")
     CALLS[:], CONVS[0]["calls_dropped"] = kept
     ws.call("Emulation.setTimezoneOverride", timezoneId="Pacific/Auckland")
-    go("#view=feed")
-    wait("!!document.querySelector('#view-feed [data-span=s1] .note')")
+    js("localStorage.removeItem('am.feed.r1.caller')")       # an earlier check left the Feed filtered to another caller
+    go("#view=feed&run=r1")
+    wait("(e=>!!e&&e.textContent.startsWith('16:'))(document.querySelector('#view-feed [data-span=s1] .note'))")      # the next redraw, in the new zone
     got = js("(e=>e?[e.textContent, e.title, document.querySelector('#view-feed').textContent.match(/newest first \u00b7 (NZDT|UTC\\+13)/)?.[1]||'']:null)(document.querySelector('#view-feed [data-span=s1] .note'))")
-    ok(bool(got) and got[0] in ("16:04:05", "16:04:07") and got[1] == got[0].replace("16:", "03:", 1) + " UTC" and got[2] != "", "the page prints a UTC instant 13 hours on, names the zone, and its title holds the UTC value", got)
+    ok(bool(got) and got[0] in ("16:04:05", "16:04:07") and got[1] == got[0].replace("16:", "03:", 1) + " UTC" and got[2] != "", "the page prints a UTC instant 13 hours on, names the zone, and its title holds the UTC value", got or js("[location.hash, (document.querySelector('#view-feed')||{}).textContent?.slice(0,160)]"))
     ws.call("Emulation.setTimezoneOverride", timezoneId="")
     ws.call("Emulation.setTimezoneOverride", timezoneId="UTC")
 
