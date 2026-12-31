@@ -92,7 +92,10 @@ model = {
   3. `run` is `null`: count it only when it lies in the run's time, `started <= first_start` and `last_start <= ended`, with `started`
      rounded down and `ended` up to whole seconds. A run with status `running` has no end. Leave it out when a time is `null`, when the run has no
      `started`, or when it is over without an `ended`. Compare instants, not text; a time without an offset is UTC.
-  "Leave out" means its calls, `calls_dropped`, tokens, events and tool lines, everywhere. The number left out by rule 3 is shown as "N unmatched".
+  "Leave out" means its calls, `calls_dropped`, tokens, events and tool lines, everywhere. "N unmatched" is how many conversations (not calls)
+  rule 3 leaves out; those it counts, and those left out by rules 1 and 2, are not in N.
+  `(no conversation)`, the calls whose record names none, goes by the same rules as one conversation. It is never placed, its `plugin` is that of
+  its latest caller, and it spans every such call since the monitor started, so rule 3 mostly leaves it out, as 1 of N.
   A conversation is sent again when it is placed; it then has `run` and no longer the two times, so replace the whole entry.
   Apply the rules again when the run shown changes or ends. The page does not do this yet: it still sets `other_run` by agent id alone.
 - `usage` is summed from the stream when the plugin gives none.

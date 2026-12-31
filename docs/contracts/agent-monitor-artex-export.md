@@ -64,19 +64,21 @@ ARTEX's word in `raw`.
 ## 5. Matching conversations to roles
 The prompt stream carries the caller `artex` and a conversation id, but no task and no role. `llm_usage` has every call with its
 time, task, role and token counts. The plugin's `match` places a conversation on a role only when all of this holds:
-- its caller is `artex`, and the stream gives the token counts of its first call (`first_usage`), which are not 0 and 0;
-- its first call began within the task's span: from `started` to `ended`; for a running task to now; for a task that stopped
+- its caller is `artex`, and the stream gives the token counts of a call (`first_usage`), which are not 0 and 0. The first such call
+  decides; those before it ended without counts (they failed, mostly);
+- its first call and the deciding one both began within the task's span: from `started` to `ended`; for a running task to now; for a task that stopped
   without an `ended`, to `exported`;
-- exactly one row of the task's calls.json has the same input and output counts and a time within 120 seconds of it, and
+- exactly one row of the task's calls.json has the same input and output counts and a time within 120 seconds of the deciding call's, and
   agents.json lists that row's role;
-- no other task could claim it.
+- no other task could claim the deciding call.
 
 Everything else is no match, and the page shows the conversation without a role. That includes every doubt: a row with the same
 counts whose time cannot be read or whose counts are not whole numbers (`"500"`), a full calls.json (2,000 rows) that may have lost an older row, and another task that was on at
 the time and has such a row, or whose calls.json is missing or cannot be read.
 
 What the rule cannot see:
-- Only the first call decides. A conversation whose later calls belong to another role stays with the first one's.
+- Only the first call with counts decides. A conversation whose later calls belong to another role stays with that one's; if a call
+  without counts before it was another role's, that does not show.
 - It decides on the rows written so far. A second row with the same counts that is exported later does not undo a match.
 - The rule assumes that the stream and `llm_usage` count tokens alike. No self-test can show that; a real run does.
 
@@ -87,3 +89,4 @@ What the rule cannot see:
 
 ## 7. Changes
 - Optional `addresses` in task.json; the schema stays 1.
+- 2026-12-31: a conversation whose first call failed is matched by its first call with token counts.
