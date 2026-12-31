@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import alerts                    # the bell's alerts and updates (GET /api/alerts, POST /api/alerts/dismiss); stdlib only
 import prompts_store             # saved system prompts (GET /api/prompts, POST /api/control/prompts/<op>); stdlib only
 import modules_store             # uploaded test modules (GET /api/modules, POST /api/control/modules/<op>); stdlib only, not imported into the harness
+import runnames                  # each run's own name, display only; stdlib only
 import repo_paths                # modules/ and scripts/ on sys.path, for the flat imports below (docs/contracts/repo-layout.md)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -620,6 +621,7 @@ class Results:
         self._tap_dirs = {}     # log folder -> (time listed, {id: path}, problem or None)
         self._taps_lock = threading.Lock()
         self.scoring_file = None     # None = scoring.json next to this script (see scores.py)
+        self.run_names = runnames.Names(self.folder, os.path.join(HERE, ".run-names.json"))     # display only
         self._scoring = (None, None, "")     # (file signature, config, error)
         self._lock = threading.Lock()
 
@@ -739,6 +741,15 @@ class Results:
         return rows, index
 
     # -- summary scores (scores.py): attached to every row of /api/runs, never stored
+    def add_run_names(self, rows, key):
+        """Put each row's own name (runnames.py) on it as "run_name"; the stamp is the start of row[key].  Display only."""
+        names = self.run_names.names()
+        for r in rows:
+            n = names.get(str(r.get(key, ""))[:15])
+            if n:
+                r["run_name"] = n
+        return rows
+
     def scoring(self):
         """(config, error) from scoring.json, re-read when the file changes."""
         import scores
@@ -4061,11 +4072,15 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json(d, 200, head) if d else self._json({"error": "not found"}, 404, head)
             if path == "/api/runs":
                 import scores
-                if self._cached(path, "", head):
+                locked = not is_loopback_addr(self._client()) and not self._remote_ok()     # a locked remote device: no run names
+                if self._cached(path, "locked" if locked else repr(results.run_names.signature()), head):
                     return
                 rows, _ = results.snapshot()
                 cfg, err = results.scoring()
-                return self._json({"rows": results.with_scores(rows), "metrics": results.registry(rows),
+                metrics = results.registry(rows)
+                if not locked:
+                    results.add_run_names(rows, "id")
+                return self._json({"rows": results.with_scores(rows), "metrics": metrics,
                                    "modules": MODULE_LABELS, "module_order": MODULE_ORDER, "scoring": scores.public_config(cfg, err),
                                    "results_dir": results.folder, "generated": time.time()}, 200, head)
             if path in ("/api/configs", "/api/config-cases", "/api/ranks", "/api/leaderboard"):
@@ -4145,7 +4160,10 @@ def make_handler(results, ctl, lan=False, auth=None):
                 return self._json({"module": module, "runs": results.cases_for(set(ids), module)}, 200, head)
             parts = [urllib.parse.unquote(p) for p in path.split("/")[1:]]
             if parts == ["api", "live"]:
-                return self._json({"files": results.live_list(), "now": time.time()}, 200, head)
+                files = results.live_list()
+                if is_loopback_addr(self._client()) or self._remote_ok():     # a locked remote device: no run names
+                    results.add_run_names(files, "id")
+                return self._json({"files": files, "now": time.time()}, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "live"] and parts[3] == "fill":
                 try:
                     d = results.live_fill(parts[2]) if LIVE_ID_RE.match(parts[2]) else None
@@ -4574,6 +4592,7 @@ def make_server(results_dir, port, host="127.0.0.1", ctl=None, lan=False, _bind=
     srv.alerts = alert_monitor(results, ctl)
     srv.agent_monitor = AgentMonitor()
     srv.auth = auth
+    srv.results = results
     srv.daemon_threads = True
     srv.ctl = ctl
     return srv
@@ -6910,6 +6929,52 @@ def selftest_tap(ok):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_runnames(ok):
+    """run_name (runnames.py) on /api/runs and /api/live: finished and running joins, the override file, a locked remote device."""
+    import tempfile, shutil, urllib.request
+    tmp = tempfile.mkdtemp(prefix="dash-runnames-")
+    res = os.path.join(tmp, "res"); live = os.path.join(res, "live"); os.makedirs(live)
+    now = time.time()
+    done, ra, rb, rc = "20260101-000001", "20260101-000002", "20260101-000003", "20260101-000004"
+    start = lambda cid, model, text, t: {"ev": "call_start", "id": cid, "t": t, "argv": ["--models", model, "--tests", "gen"], "text": text}
+    with open(os.path.join(res, "calls.jsonl"), "w") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in (start("c1", "lane-a", "Done <b>one</b>\x07", now - 90), {"ev": "call_end", "id": "c1", "t": now - 80, "stamps": [done]},
+                                                       start("c2", "lane-a", "Running A", now - 60), start("c3", "lane-b", "Running B", now - 50))))
+    with open(os.path.join(res, done + ".json"), "w") as f:
+        json.dump({"meta": {}, "rows": [{"model": "lane-a", "ctx": 4096}]}, f)
+    for stamp, model in ((ra, "lane-a"), (rb, "lane-b"), (rc, "lane-c")):
+        with open(os.path.join(live, f"{stamp}_{model}_4096.jsonl"), "w") as f:
+            f.write(json.dumps({"ev": "run_start", "t": now - 40, "stamp": stamp, "model": model}) + "\n")
+    srv = make_server(res, 0, ctl=Control(res, False), lan=True, _bind="127.0.0.1")
+    over = srv.results.run_names.override = os.path.join(tmp, ".run-names.json")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def names():
+        out = []
+        for path, key in (("/api/runs", "rows"), ("/api/live", "files")):
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}{path}", timeout=30) as r:
+                out.append({x["id"][:15]: x.get("run_name") for x in json.loads(r.read())[key]})
+        return out
+    try:
+        runs, files = names()
+        ok(runs == {done: "Done <b>one</b>"}, f"run names: a finished run is named by its call's text, as plain text without control characters ({runs})")
+        ok(files == {ra: "Running A", rb: "Running B", rc: None}, f"run names: two running lanes each get their own name, a run with no matching call none ({files})")
+        with open(over, "w") as f:
+            json.dump({done: "Override", ra: "Override A"}, f)
+        runs, files = names()
+        ok(runs == {done: "Override"} and files[ra] == "Override A" and files[rb] == "Running B", f"run names: .run-names.json wins over the note ({runs} {files})")
+        with open(over, "w") as f:
+            f.write("{broken")
+        runs, files = names()
+        ok(runs == {done: "Done <b>one</b>"} and files[ra] == "Running A", f"run names: a broken override file is ignored ({runs} {files})")
+        srv._test_client = "192.168.0.50"
+        runs, files = names()
+        ok(list(runs) == [done] and len(files) == 3 and not any([*runs.values(), *files.values()]), f"run names: a locked remote device gets none from /api/runs or /api/live ({runs} {files})")
+    finally:
+        srv.shutdown(); srv.server_close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_kb(ok):
     """GET /api/kb/<id>: the contract's keys, the id checks, the same gating as /api/live/<id>, the cache; the page is listed and served."""
     import shutil, tempfile, urllib.request, urllib.error
@@ -9223,6 +9288,7 @@ def selftest():
     selftest_parallel(ok)
     selftest_queue(ok)
     selftest_hold(ok)
+    selftest_runnames(ok)
     selftest_testcmd(ok)
     selftest_fork(ok)
     selftest_prompts(ok)

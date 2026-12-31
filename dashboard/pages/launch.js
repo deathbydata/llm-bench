@@ -308,7 +308,7 @@
       if (!r) { msg.textContent = 'run ' + id + ' not found'; return; }
       const c = B.cmdFromRun(r, info.models);
       box.value = ''; skipBox.checked = false; suiteSel = ''; cmd.value = c.cmd; understood.replaceChildren(); ignored.textContent = ''; notes.textContent = c.notes.join('  |  ');
-      setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + B.shown(r) + ')');
+      setFrom('run ' + fmtTime(String(r.ts || '')).slice(0, 16) + ' (' + B.runText(r, B.shown(r)) + ')');
       B.S.rerun = ''; B.saveHash(); refreshButtons();
     }
     api('/api/suites').then((r) => { if (r.ok) { suites = (r.j.suites || []); fillSuites(); } }).catch(() => {}); fillSuites();

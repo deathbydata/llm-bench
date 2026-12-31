@@ -117,7 +117,7 @@
     const line = (cls, text) => out.push(h('div', { class: cls }, text));
     line('note', f.ok.length + ' run' + (f.ok.length === 1 ? '' : 's') + ' compared' + (f.sel ? ' (limited to the ' + S.sel.length + ' selected on the Runs page)' : '') + '. ' +
       (f.bad.length ? f.bad.length + ' error / cancelled run' + (f.bad.length === 1 ? '' : 's') + ' match the filters and ' + (f.bad.length === 1 ? 'is' : 'are') + ' excluded from every score: ' +
-        trunc(f.bad.map((r) => B.shown(r) + ' @ ' + r.ctx + ' ' + fmtTime(r.ts) + ' (' + r.status + ')').join('; '), 400) : 'No error or cancelled run matches the filters.'));
+        trunc(f.bad.map((r) => B.runText(r, B.shown(r) + ' @ ' + r.ctx + ' ' + fmtTime(r.ts)) + ' (' + r.status + ')').join('; '), 400) : 'No error or cancelled run matches the filters.'));
     if (f.changed.length) line('near', 'Left out of every score because the lane\'s model changed during the run: ' + trunc(f.changed.map((r) => r.served_name + ' \u2192 ' + r.served_end + ' (lane ' + r.model + ', ' + fmtTime(r.ts) + ')').join('; '), 400));
     const mm = fpMismatch(f.ok);
     if (mm.length) line('near', 'Not strictly comparable: ' + mm.map((x) => x.module + ' was run with ' + x.n + ' different test versions').join('; ') + ' (the test content or scoring changed between these runs; see the module fingerprints on the Details tab).');
@@ -170,7 +170,7 @@
     if (runs.length < 2) return emptyState('The Details tab compares 2 to 6 individual runs side by side: tick them on the Runs page (checkboxes), then press "Compare selected". Selected so far: ' + runs.length + '.');
     const cols = runs.length;
     const thead = h('tr', {}, h('th', {}, 'Metric'), runs.map((r, i) => h('th', { class: 'num wrap' }, (i === 0 ? 'A (base) ' : String.fromCharCode(65 + i) + ' '),
-      h('span', { class: 'sub' }, B.shown(r) + ' @ ' + r.ctx, ...B.rowBadges(r)), h('span', { class: 'sub' }, fmtTime(r.ts)))));
+      h('span', { class: 'sub' }, ...B.runTitle(r, B.shown(r) + ' @ ' + r.ctx), ...B.rowBadges(r)), h('span', { class: 'sub' }, fmtTime(r.ts)))));
     const body = [];
     // summary scores first (error / cancelled runs have none)
     const okRuns = runs.filter((r) => r.status === 'ok'), sc = scoresFor(okRuns), of = (r) => (sc.map && r.status === 'ok' ? sc.map.get(r.id) : null);

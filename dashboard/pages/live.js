@@ -252,7 +252,7 @@
           const s = seen.get(x.id), st = x.run_start || {}, q = running.find((r) => r.pid && r.pid === st.pid);
           const ports = ((q && q.lanes) || []).map((l) => String(l).split(':').pop()).join(', ');
           s.btn.dataset.run = x.id;
-          s.btn.textContent = [st.model || '?', ports ? 'port ' + ports : '', s.cur || '-', s.t0 ? mmss(Date.now() / 1000 - s.t0) : '-'].filter(Boolean).join(' · ');
+          s.btn.title = B.runName(x); s.btn.textContent = [B.runText(x, st.served_name || st.model || '?'), ports ? 'port ' + ports : '', s.cur || '-', s.t0 ? mmss(Date.now() / 1000 - s.t0) : '-'].filter(Boolean).join(' · ');
         }
         mark();
       } finally { stripBusy = false; }
@@ -682,7 +682,7 @@
       const ids = f.files.map((x) => x.id + (x.active ? '*' : '')).join(',');
       if (ids !== sig) {
         sig = ids; picker.textContent = '';
-        for (const x of f.files) picker.appendChild(h('option', { value: x.id, selected: x.id === f.id }, x.id + (x.active ? '  [LIVE]' : x.ended ? '  (finished)' : '')));
+        for (const x of f.files) picker.appendChild(h('option', { value: x.id, selected: x.id === f.id }, B.runText(x, x.id) + (x.active ? '  [LIVE]' : x.ended ? '  (finished)' : '')));
         picker.value = f.id; stepSync();
       }
       if (f.err) { painted = false; hero.textContent = ''; hero.appendChild(emptyState('Could not read /api/live: ' + f.err)); return; }
@@ -896,7 +896,7 @@
       hero.textContent = '';
       hero.className = 'hero';
       hero.appendChild(h('div', {}, h('div', { class: 'label' }, 'run ' + (st.stamp || f.id) + '  ' + (!follow ? '[<] REPLAY' : active ? (f.file.waiting ? '[>] LIVE (waiting on model)' : '[>] LIVE') : m.end ? '[x] FINISHED (' + (m.end.status || '') + ')' : '[ ] STALE (no events for 2+ min)')),
-        h('h1', {}, (st.model || '?') + ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
+        h('h1', {}, ...B.runTitle(f.file, st.served_name || st.model || '?'), ' ', h('span', { class: 'dim' }, 'ctx ' + (st.ctx ?? '?'))),
         h('div', { class: 'meta' }, 'temp ' + (st.temperature ?? '-') + (B.samplingText(st.sampling, true) ? ', ' + B.samplingText(st.sampling, true) : '') +
           (B.prefixText(st) ? '  system prefix ' + B.prefixText(st) + (st.profile ? '  [model profile]' : '') : '') + '  seed ' + (st.seed ?? '-') + '  fp ' + (st.config_fp || '-') + '  ' + trunc((st.server_args || []).join(' '), 140))));
       hero.appendChild(h('div', { class: 'meta' }, h('button', { class: 'badge ok', type: 'button', title: 'Open the Launch page filled with this run\'s models and settings', on: { click: () => dupRun(st) } }, 'RELAUNCH')));

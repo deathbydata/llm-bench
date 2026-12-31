@@ -186,13 +186,13 @@
         ticks[n]();
         st.modEl = h('span', { class: 'k-muted', id: n ? false : 'qmod' }, st.cur ? 'now: ' + st.cur : '');
         st.aEl = it.call_id ? h('a', { class: 'k-act k-pri', id: n ? false : 'qlive', href: '#tab=live' + (st.id ? '&lf=' + encodeURIComponent(st.id) : '') }, 'Open in Live monitor') : null;
-        const box = h('div', { class: 'qrun' },
+        const box = h('div', { class: 'qrun' }, it.note ? h('b', { class: 'k-bright run-name', title: it.note }, it.note) : null,
           h('div', { class: 'qrunrow' },
-            h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
+            h('div', { class: 'k-line' }, glyph('running'), p ? [h('b', { class: it.note ? 'run-model' : 'k-bright' }, p.models), h('span', { class: 'k-tag' }, p.suite), h('span', { class: 'k-dim' }, 'ctx ' + p.ctx), tags(tagsOf(p))] : h('span', { class: 'k-dim' }, HIDDEN),
               st.modEl, r.scan && typeof r.scan_block === 'number' ? h('span', { class: 'k-dim' }, 'port block ' + r.scan_block) : null, it.attempts > 1 ? h('span', { class: 'k-dim' }, 'attempt ' + it.attempts) : null, r.adopted ? h('span', { class: 'k-dim' }, 'adopted after restart') : null),
             h('div', { class: 'k-acts' }, st.aEl,
               linkBtn('Duplicate', fillArgs, '', it.args ? '' : HIDDEN), btn('Cancel running item', () => { if (window.confirm('Cancel the running item?')) post('cancel', { id: it.id }); }, 'link'))),
-          it.note ? h('div', { class: 'note' }, it.note) : null, h('div', { class: 'k-bar' }, barEl), lineEl);
+          h('div', { class: 'k-bar' }, barEl), lineEl);
         box.dataset.item = it.id;
         return box;
       }));
@@ -214,8 +214,8 @@
         }
         const tg = tagsOf(p); if (it.min_free_ram_gb != null) tg.push('ram ' + it.min_free_ram_gb + ' GB');
         return h('div', { class: 'k-row qrow qwait' }, h('span', { class: 'k-dim' }, String(idx + 1)),
-          h('div', { class: 'k-line' }, h('b', { class: 'k-bright' }, p ? p.models : HIDDEN), p ? h('span', { class: 'k-tag' }, p.suite) : null, idx === 0 ? h('span', { class: 'k-tag' }, 'next') : null,
-            it.attempts > 0 ? h('span', { class: 'k-tag k-warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null, it.note ? h('div', { class: 'note' }, it.note) : null),
+          h('div', { class: 'k-line' }, it.note ? h('b', { class: 'k-bright run-name run-head', title: it.note }, it.note) : null, h('b', { class: it.note ? 'run-model' : 'k-bright' }, p ? p.models : HIDDEN), p ? h('span', { class: 'k-tag' }, p.suite) : null, idx === 0 ? h('span', { class: 'k-tag' }, 'next') : null,
+            it.attempts > 0 ? h('span', { class: 'k-tag k-warn', title: [it.reason, it.error].filter(Boolean).join(' / ') || (p ? '' : HIDDEN) }, 'retry, attempt ' + it.attempts) : null),
           h('span', { class: 'k-dim' }, p ? p.ctx : ''), tags(tg), h('span', { class: 'k-dim', title: it.time_limit_min ? it.time_limit_min + ' min' : '' }, lim(it.time_limit_min)),
           h('span', { class: 'k-acts' }, btn('up', () => post('move', { id: it.id, position: idx - 1 }), 'link', idx ? '' : 'already first'), btn('down', () => post('move', { id: it.id, position: idx + 1 }), 'link', idx < ws.length - 1 ? '' : 'already last'),
             btn('to top', () => post('move', { id: it.id, position: 0 }), 'link', idx ? '' : 'already first'), btn('edit', () => { editId = it.id; paint(true); }, 'link', p ? '' : HIDDEN),

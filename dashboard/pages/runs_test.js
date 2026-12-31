@@ -84,7 +84,7 @@
   const C_TS = { id: 'ts', key: 'time', label: 'Started', tip: 'When the run started.', sort: (r) => r.ts,
     cell: (r) => h('button', { class: 'k-act st', type: 'button', title: 'open this run', on: { click: () => go('detail', { run: r.id }) } }, fmtTime(r.ts)) };
   const C_MODEL = { id: 'model', key: 'model', label: 'Model', tip: 'The model that was tested.', fixed: 1, sort: (r) => shown(r), cls: 'm',
-    cell: (r) => [h('b', { class: 'k-bright', title: shown(r) }, shown(r)), ' ', h('span', { class: 'k-tags' }, ...rowBadges(r),
+    cell: (r) => [B.runName(r) ? B.runTitle(r, shown(r)) : h('b', { class: 'k-bright', title: shown(r) }, shown(r)), ' ', h('span', { class: 'k-tags' }, ...rowBadges(r),
       r.status === 'cancelled' ? h('span', { class: 'k-tag k-warn' }, 'stopped') : null,
       r.status === 'error' ? h('span', { class: 'k-fail rsn', title: r.error || false }, trunc(r.error || 'error', 40)) : null)] };
   const C_CTX = { id: 'ctx', key: 'ctx', label: 'Ctx', tip: 'The context window, in tokens, the model was loaded with.', num: 1, sort: (r) => r.ctx, cell: (r) => h('span', { class: 'k-dim' }, String(r.ctx)) };

@@ -151,7 +151,7 @@
     const num = (v, l) => h('div', {}, h('div', { class: 'kbs-val' }, String(v)), h('div', { class: 'label' }, l));
     const run = c.data.run, avg = all.avgWait(at1);
     return h('section', { class: 'panel kbs-side-' + name, 'aria-label': 'Run ' + name },
-      h('div', { class: 'kbs-head' }, h('span', { class: 'kbs-tag' }, name), h('span', { class: 'kbs-pack' }, B.kb.pill(c)), h('span', { class: 'kbs-mono' }, [run.stamp, run.model, run.context].filter(Boolean).join('  '), run.lane ? h('span', { class: 'badge lane', title: 'lane' }, run.lane) : null), h('span', { class: 'kbs-mono' }, 'turn ' + c.pos + ' of ' + c.end)),
+      h('div', { class: 'kbs-head' }, h('span', { class: 'kbs-tag' }, name), h('span', { class: 'kbs-pack' }, B.kb.pill(c)), h('span', { class: 'kbs-mono' }, [run.stamp, B.runText(run, run.model), run.context].filter(Boolean).join('  '), run.lane ? h('span', { class: 'badge lane', title: 'lane' }, run.lane) : null), h('span', { class: 'kbs-mono' }, 'turn ' + c.pos + ' of ' + c.end)),
       scope(c, t, scopeGroups(c, t), fpsOf(c, t), many ? { W: 420, H: 420, R: 190, off: 0, labels: false, live: false } : { W: 560, H: 480, R: 148, off: 30, labels: true, live: false, kind: 'kbs-narrow' }),
       h('div', { class: 'kbs-nums' }, num(avg === null ? '-' : avg, 'average wait'), num(m.n, 'most waiting'), num(hard ? n.seen + ' / ' + n.seen_of : n.seen + ' / ' + flags.length, hard ? 'flags seen' : 'seen'),
         num(n.verified + ' / ' + n.verified_of, n.provisional ? 'verified, provisional' : 'verified'), num(all.end, 'turns'), num(B.kb.mmss(all.time), 'time')));

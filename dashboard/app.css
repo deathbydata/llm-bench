@@ -1148,3 +1148,6 @@ table.queue td.qact button:disabled { opacity: .4; cursor: default; }
 .mon-body > .empty { margin: 20px 24px; }
 .mon-body .btn { margin-left: 12px; }
 .mon-frame { flex: 1 1 0; width: 100%; min-height: 0; border: 0; background: var(--ground); }
+.run-name { overflow-wrap: anywhere; white-space: normal; }
+.run-model { color: var(--dim); font-weight: 400; font-size: .85em; }
+.run-head { flex-basis: 100%; }
