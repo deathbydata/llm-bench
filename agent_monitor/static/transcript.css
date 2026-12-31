@@ -31,6 +31,7 @@ section.tr .tr-main { display: grid; grid-template-columns: 8ch 4ch 13ch fit-con
 section.tr .tr-main:disabled { cursor: default; }
 .tr-main > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tr-main .al-time { font-variant-numeric: tabular-nums; opacity: .8; }
+.tr-main .al-glyph.s-returned { color: color-mix(in srgb, var(--am-accent) 55%, var(--am-muted)); }
 .tr-main .al-tool { color: var(--tr-bright); }
 .tr-main .al-what { color: var(--tr-soft); }
 .tr-run { width: 7px; height: 13px; background: var(--hue); visibility: hidden; }
