@@ -116,9 +116,10 @@ finding  {id, rule, level: critical|error|warning|note, raw?, title, location, a
          critical is above error; the base lists the worst level first and else keeps the adapter's order
          raw: the framework's own word for the level (`high`, `P1`), shown in place of the level: as text, at most 24 characters
          any other level counts as `note`, and its word is kept in `raw`
-point    {id, label, kind, state: untested|clean|vulnerable|blocked, depth?, evidence?, inferred?}
+point    {id, label, kind, state: untested|follow_up|clean|vulnerable|blocked, depth?, evidence?, inferred?}
          one attack-surface item; depth only if the framework records it (base draws
          vulnerable = through the shell, nothing deeper, when absent)
+         follow_up: recorded by the framework and left open; a reader that does not know it shows untested
          inferred: true is set by the base alone: a path only touched, not recorded by the framework
 link     {agent, point, recorded: true|false, time, count?, tool?}  false = inferred from tool calls; the base
          adds it, with the number of tool calls and the name of the latest one's tool
@@ -126,6 +127,8 @@ step     {id, label, state: todo|active|done}
 ```
 Statuses, levels and states are the base's fixed words: the adapter maps its framework's own
 words onto them and may pass the original in `raw` for display.
+A run that is not running has `ended`: the framework's own, else the last write or export the adapter knows of. None of its
+agents is `running` or `waiting`: the Strix adapter reports those as `stopped`, the framework's word kept in `raw`.
 
 ## 4. What the base supplies
 - Conversations and calls from the prompt stream, already rebuilt and already matched to agents

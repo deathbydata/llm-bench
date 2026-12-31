@@ -139,6 +139,15 @@ def test_shapes(ok, tmp):
         os.utime(os.path.join(runs[0].folder, name), (old, old))
     cut = plugins.call("strix", "runs", root)[0]
     ok(cut["status"] == "interrupted" and cut["raw"] == "running" and cut.get("ended"), "a running run with no write for half an hour is interrupted")
+    dead = {a["id"]: a for a in plugins.call("strix", "tree", cut)["agents"]}
+    ok([(dead[i]["status"], dead[i]["raw"]) for i in (A, D, B)] == [("stopped", "running"), ("stopped", "running"), ("done", "completed")],
+       "an interrupted run's running and waiting agents read stopped")
+    over = os.path.join(tmp, "no-end")
+    make_run(over, "done_1", status="completed")
+    write(os.path.join(over, "artex", "task_1", "task.json"), {"schema": 1, "status": "ended", "exported": "2026-01-02T04:00:00Z"})
+    ok(plugins.call("strix", "runs", over)[0].get("ended"), "an ended Strix run without an end time gets one")
+    ok(plugins.call("artex", "runs", os.path.join(over, "artex"))[0].get("ended") == "2026-01-02T04:00:00Z",
+       "an ended ARTEX run without an end time gets its last export")
     for name in os.listdir(runs[0].folder):
         os.utime(os.path.join(runs[0].folder, name))
     run = runs[0]
@@ -169,7 +178,7 @@ def test_shapes(ok, tmp):
     s = get("surface")
     table(ok, "surface shape", [
         ("one point a surface, outcomes mapped", [(x["label"], x["state"]) for x in s["points"]] == [
-            ("/login", "vulnerable"), ("/search", "untested"), ("/help", "clean"), ("/about", "clean")]),
+            ("/login", "vulnerable"), ("/search", "follow_up"), ("/help", "clean"), ("/about", "clean")]),
         ("the outcome word is kept", s["points"][1]["raw"] == "needs_follow_up"),
         ("point shape", s["points"][0]["evidence"] == "e2" and "depth" not in s["points"][0]),
         ("a link a row", len(s["links"]) == 5 and s["links"][0] == {"agent": B, "point": "/login", "recorded": True, "time": "c1"})])
@@ -472,7 +481,7 @@ def test_surface(ok, tmp):
     run = plugins.call("strix", "runs", root)[0]
     got = {p["label"]: (p["state"], p.get("raw")) for p in plugins.call("strix", "surface", run)["points"]}
     table(ok, "outcomes on one surface", [
-        *((f"a follow-up beats clean: {label}", got.get(label) == ("untested", "needs_follow_up")) for label in ("/a", "/b")),
+        *((f"a follow-up beats clean: {label}", got.get(label) == ("follow_up", "needs_follow_up")) for label in ("/a", "/b")),
         ("vulnerable beats a follow-up", got.get("/c") == ("vulnerable", "reported")),
         ("every point carries the outcome word", got.get("/d") == ("clean", "no_issue_found"))])
     with mock.patch.dict(os.path.__dict__):     # Python below 3.12
