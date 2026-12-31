@@ -6,6 +6,11 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: the selection panel slides in over the view instead of taking its own column; a selected endpoint lists the agent calls that touched it, and the CALL card links back to the endpoint and into the agent's history.
+- Agent monitor: a conversation that restarts from its opening is a new conversation, so each run's root agent gets its own calls.
+- Agent monitor: a live Strix run's agents are read from its database while Strix has not written, or not yet updated, agents.json.
+- Agent monitor: blocked-by-login is recognised from the target map when the access log has no Location.
+- Agent monitor: a Strix run that stopped writing without a final status shows as interrupted after 30 minutes.
 - Agent monitor: with an access log the Target view shows what the target answered: sparks for misses, marks for discovered and blocked-by-login paths, a flash on errors, each call's requests in the CALL card, and miss rates.
 - Agent monitor: with `access_log_dir` the server reads the target's access log, joins its requests to runs and tool calls, and no longer counts a path that only gave 404 as touched (data for the views).
 - Rules: wave build as a fourth build tier; in a wave build CI runs once per wave on a combined branch.

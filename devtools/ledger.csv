@@ -563,3 +563,20 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-30,am,call paths sphere CP-V1,build,opus,225000,27,ok,PR #329; check was the integrator's diff read
 2026-12-30,am,call paths wire-up CP-W1,build,opus,285000,51,ok,PR #330; check was the integrator's diff read
 2026-12-30,am,call paths wire-up fix,fix,sonnet,62000,9,ok,PR #330; CI test fixes
+2026-12-30,am,strix stale run check,check,sonnet,42000,10,ok,PR #334; build by the integrator
+2026-12-30,am,access log mock-up,page,opus,174000,20,ok,issue #335
+2026-12-30,am,access log server AL-S1,build,opus,185000,23,ok,PR #336
+2026-12-30,am,access log server check,check,opus,89000,10,ok,PR #336; fixed 4 faults in the check
+2026-12-30,am,access log model AL-M1,build,sonnet,77000,7,ok,PR #337
+2026-12-30,am,access log scene AL-V1,build,opus,211000,27,ok,PR #340 (wave 1)
+2026-12-30,am,access log panels AL-P1,build,sonnet,123000,11,ok,PR #340 (wave 1)
+2026-12-30,am,access log login rule AL-S2,build,sonnet,75000,7,ok,PR #341
+2026-12-30,am,access log wire-up AL-W1,build,sonnet,124000,30,ok,PR #342
+2026-12-30,am,strix agents from db ST1,build,opus,97000,7,ok,PR #343
+2026-12-30,am,strix agents merge ST2,fix,sonnet,75000,8,ok,"PR #344; the first cut in ST1's brief was wrong (integrator's fault), so a second unit was needed"
+2026-12-31,am,conversation restart split RS1,build,opus,130000,12,ok,PR #345
+2026-12-31,am,conversation restart split check,check,opus,83000,10,ok,PR #345; fixed 3 faults in the check
+2026-12-31,am,selection panel slide-in SP-S1,build,sonnet,111000,19,ok,PR #348 (wave 1)
+2026-12-31,am,selection panel endpoint calls SP-S2,build,sonnet,174000,70,ok,"PR #348; over its 30-call budget (test lock waits, page stub)"
+2026-12-31,am,selection panel overlays SP-S3,fix,sonnet,107000,17,ok,PR #348; found in the integrator's screenshot read
+2026-12-31,am,selection panel screenshots,test,sonnet,95000,13,ok,"PR #348; made-up data, for the integrator's look"
