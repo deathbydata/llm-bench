@@ -121,6 +121,9 @@ def touch_args(name, args):
 
 def runs(root):
     found = [r for r in (_run(*f) for f in _folders(root)) if r is not None]
+    for r in found:     # over without saying when: it ends at its last export
+        if r.get("status") != "running" and not r.get("ended") and _str(r.exported):
+            r["ended"] = r.exported
     return sorted(found, key=lambda r: (_epoch(r.get("started")) or 0, r["id"]), reverse=True)
 
 

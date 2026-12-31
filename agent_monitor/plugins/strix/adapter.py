@@ -20,7 +20,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"
 RUN_STATUS = {"running": "running", "completed": "ended", "interrupted": "interrupted", "failed": "failed"}
 AGENT_STATUS = {"running": "running", "completed": "done", "stopped": "stopped", "failed": "failed", "crashed": "failed"}
 TODO_STATE = {"pending": "todo", "in_progress": "active", "done": "done"}
-OUTCOMES = {"reported": "vulnerable", "no_issue_found": "clean", "ruled_out": "clean", "needs_follow_up": "untested"}
+OUTCOMES = {"reported": "vulnerable", "no_issue_found": "clean", "ruled_out": "clean", "needs_follow_up": "follow_up"}
 WORST_FIRST = ("vulnerable", "follow_up", "clean", "untested")      # a surface tried several times shows the first of these
 # the tools that execute or browse, by their whole name: any other makes no touch (docs/contracts/agent-monitor-plugin.md, "Touches")
 ACTS = re.compile(r"(?:terminal|shell|bash|python|browser)(?:_(?:execute|exec|run|action|command))?|(?:execute|exec|run)_(?:terminal|shell|bash|python|code|command)"
@@ -242,6 +242,9 @@ def runs(root):
             last = _last_write(entry.path)
             if last is not None and time.time() - last > STALE:
                 run["status"] = "interrupted"
+        if run["status"] != "running" and not run.get("ended"):     # over without saying when: the last write in the folder
+            last = _last_write(entry.path)
+            if last is not None:
                 run["ended"] = datetime.datetime.fromtimestamp(last, datetime.timezone.utc).isoformat(timespec="seconds")
         began = _epoch(run.get("started"))
         if began is None:
@@ -395,6 +398,8 @@ def tree(run):
         status = AGENT_STATUS.get(_key(raw), "waiting")
         if status == "running" and waits.get(aid):          # Strix has no word for waiting
             status = "waiting"
+        if run.get("status") != "running" and status in ("running", "waiting"):     # nothing runs in a run that is over
+            status = "stopped"
         agents.append(_keep(id=aid, parent=_str(parents.get(aid)), name=_str(names.get(aid)),
                             status=status, raw=raw, task=_str(m.get("task")),
                             skills=skills, pending=pending.get(aid), error=_str(errors.get(aid))))
@@ -438,7 +443,7 @@ def surface(run):
             continue
         raw = _str(row.get("outcome"))
         state = OUTCOMES.get(_key(raw), "untested")
-        rank = WORST_FIRST.index("follow_up" if _key(raw) == "needs_follow_up" else state)    # an open follow-up beats clean
+        rank = WORST_FIRST.index(state)    # an open follow-up beats clean
         if label not in points or rank < ranks[label]:
             ranks[label] = rank
             points[label] = _keep(id=label, label=label, kind=_str(row.get("risk_area")), state=state, raw=raw,
