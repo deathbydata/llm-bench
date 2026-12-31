@@ -135,6 +135,8 @@ through it. A call that names nothing on the target has no path, but it has a ti
 - **Pinning:** click a tick, a transcript row or the label of a path. The path stays lit without a pulse, the rest stands
   back, and the CALL card takes the drawer's place: agent, time, tool, command and hops, and previous and next through the
   calls the filters leave. "Follow live" or closing the card lets go; so does choosing an agent, an endpoint or a finding, or another run.
+- **Calls of an endpoint:** its panel lists the calls that touched it by agent, newest first (20, then "show all"); a row pins the call.
+  The CALL card links back to that endpoint and on to the call's line in its agent's history.
 - **Detail** (in the view's header): `full` is everything. `less` hides the facts, the legend, the second line of the labels and untested
   endpoints. `min` leaves the shell, the agents, the breached endpoints and the live path, without the strip. The transcript
   stays at every level; its own button minimises it to a tab. The levels change the Target view only.

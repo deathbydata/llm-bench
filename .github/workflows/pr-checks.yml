@@ -151,6 +151,8 @@ jobs:
             path: agent_monitor/tests/uitest_paths.py
           - test: uitest_callcard
             path: agent_monitor/tests/uitest_callcard.py
+          - test: uitest_endpointcalls
+            path: agent_monitor/tests/uitest_endpointcalls.py
           - test: uitest_ticker
             path: agent_monitor/tests/uitest_ticker.py
           - test: uitest_viewctl
