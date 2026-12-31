@@ -137,7 +137,7 @@ class LiveStore(Store):
         self.plugins_dir = plugins_dir
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
-        self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all)] not read for touches yet
+        self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all, whether counted before)] not read for touches yet
         self.answers = {}               # tool line id -> (its requests in the target's log, how many more)
 
     def _link(self, c, old):
@@ -147,13 +147,16 @@ class LiveStore(Store):
             self._to_read(c)
 
     def _drop_call(self, conv):
+        _counted(conv).discard(conv.calls[0].info["span_id"])
         conv.starts = _starts(conv)         # the calls let go still count, so when they began must stay known
         super()._drop_call(conv)
 
     def _to_read(self, c, where=None):
         home = self.homes.get(c.info["conversation"])
         if home and c.output and c.info["status"] != "error":       # the tool calls of a broken reply were not made
-            self.finished.setdefault(home[0], []).append((c.info["span_id"], where))
+            span, counted = c.info["span_id"], _counted(self.conversations[c.info["conversation"]])
+            self.finished.setdefault(home[0], []).append((span, where, where is None and span in counted))
+            counted.add(span)
 
     def homed(self, plugin):
         """The ids of the plugin's runs that a conversation was matched to."""
@@ -163,7 +166,7 @@ class LiveStore(Store):
     def read_again(self, home, where):
         """The run's target got more addresses: every call held is read for those."""
         with self.changed:
-            waiting = {span for span, _ in self.finished.get(home[0], ())}
+            waiting = {span for span, *_ in self.finished.get(home[0], ())}
             for cid, conv in self.conversations.items():
                 if self.homes.get(cid) == home:
                     for c in conv.calls:
@@ -171,14 +174,15 @@ class LiveStore(Store):
                             self._to_read(c, where)
 
     def take_finished(self, plugin):
-        """[(run id, agent, time, reply, addresses or None, span id)] of the calls that finished since the last time, oldest first."""
+        """[(run id, agent, time, reply, addresses or None, span id, whether its touches were counted before)] of the calls that
+        finished since the last time, oldest first.  A log read again from its start brings a retried call's two end lines again."""
         with self.changed:
             out = []
-            for span, where in self.finished.pop(plugin, ()):
+            for span, where, *again in self.finished.pop(plugin, ()):
                 c = self.calls.get(span)
                 cid = c and c.info["conversation"]
                 if cid in self.homes and cid in self.agents:
-                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where, span))
+                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where, span, any(again)))
             return sorted(out, key=lambda t: t[2])
 
     def run_event(self, name):
@@ -288,6 +292,11 @@ def _usage(call):
     """(input, output) tokens of a call, or None when the stream does not give both."""
     counts = call.info["input_tokens"], call.info["output_tokens"]
     return counts if all(isinstance(n, int) for n in counts) else None
+
+
+def _counted(conv):
+    """The span ids of the conversation's calls that were given to be read for touches."""
+    return conv.__dict__.setdefault("counted", set())
 
 
 def _starts(conv):
@@ -585,12 +594,12 @@ class Runs:
             calls = self.store.take_finished(name)
             for at in range(0, len(calls), TOUCH_BATCH):
                 found, named = {}, {}
-                for rid, agent, when, output, where, span in calls[at:at + TOUCH_BATCH]:
+                for rid, agent, when, output, where, span, again in calls[at:at + TOUCH_BATCH]:
                     try:
                         hit = touches.of_call(output, self.where.get(rid, ()) if where is None else where, reshape)
                     except Exception:           # one call's text must not cost the others theirs
                         continue
-                    if hit:
+                    if hit and not again:       # its lines are new and need their paths all the same
                         found.setdefault(rid, []).append((agent, when, hit))
                     for _, paths, place in hit:
                         named.setdefault((span, place), set()).update(paths)

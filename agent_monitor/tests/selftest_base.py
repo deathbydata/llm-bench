@@ -809,6 +809,12 @@ def test_right_run(ok, tmp):
     ok(paths() == [["/retried"]], f"retry: the second end line's tool calls get their paths ({paths()})")
     feed("p2", "placed", base=1, gen_ai__output__messages=said)
     ok(store.take_finished("strix") == [], "retry: an end line read again is still no second call")
+    count = lambda: [n for agents in runs.touched["r1"].paths.values() for _, n, _ in agents.values()]
+    had = count()
+    for status in ("error", "ok"):
+        feed("p2", "placed", base=1, status=status, gen_ai__output__messages=said)
+    runs.touch()
+    ok(had == [1] and count() == had and paths() == [["/retried"]], f"retry: a log read again from its start counts no touch twice and keeps the paths ({had}, {count()}, {paths()})")
 
 
 def test_server(ok, tmp):
