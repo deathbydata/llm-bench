@@ -50,7 +50,7 @@ may delete files older than 7 days.
   A 3xx with no `location` is `login` when the request matches the map's `login_redirect` ([agent-monitor-target-map.md](agent-monitor-target-map.md);
   `GET` there covers `HEAD`), except a POST 302, which may be a form's normal answer. Always `redirect`: a redirect of the login page itself
   (a failed login), one whose `location` only adds or removes a trailing slash, and a login-class answer on a path in the map's optional `login_exempt` (a list of paths, e.g.
-  `["/logout.php"]`).
+  `["/logout.php"]`; as for map paths, case does not matter and the app may be mounted under one or two base segments).
 - **Tool call.** Of the run's tool lines in flight in the request's second, floor(`started`) to ceil(`ended`) + 2 s, the one whose `paths`
   has the path, the one started latest of several; else the only one in flight; else none, and the request counts for the run alone. A line without
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent

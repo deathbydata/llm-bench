@@ -162,7 +162,7 @@ class Answers:
         self.map, self.start, self.end, self.log = map, start, end, None        # log: the one the rows are from
         self.ends = targets._Endpoints(map)
         self.redirect = targets.login_redirect(map)
-        self.exempt = frozenset(path_of(p[:MAX_PATH]) for p in targets.login_exempt(map))
+        self.exempt = frozenset(targets._segs(p) for p in targets.login_exempt(map))
         self.found = set()                      # discovered paths; kept when `paths` is cut
         self.next, self.latest = 0, start       # next: the number of the first row not looked at
         self.paths = {}                         # path -> [count per kind, last second, on the map]
@@ -192,6 +192,11 @@ class Answers:
             return self._endpoint(to) == "login"
         return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and (method, status) != ("POST", 302)
 
+    def _exempt(self, path):
+        """The path is in the map's `login_exempt`, also under a base path, as map paths are."""
+        segs = targets._segs(path)
+        return segs in self.exempt or any(segs[n:] in self.exempt for n in range(1, min(len(segs), targets.MAX_BASE + 1)))
+
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
         any_new, self.log = False, log
@@ -200,7 +205,7 @@ class Answers:
                 continue
             any_new, self.latest = True, max(self.latest, sec)
             k = kind(status, self._to_login(method, path, status, to))
-            if k == "login" and path in self.exempt:
+            if k == "login" and self._exempt(path):
                 k = "redirect"
             mine = self.paths.get(path)
             if mine is None:

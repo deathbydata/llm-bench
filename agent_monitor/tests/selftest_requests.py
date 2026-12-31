@@ -83,6 +83,8 @@ def test_classes(ok, tmp):
     ok(q["other"] == 2 and q["total"] == 13 == sum(q[k] for k in requests.KINDS), f"the parts add up {q}")
     ok(q["discovered"] == q["discovered_shown"] == 1, f"only robots.txt is discovered: no css, no 301 then 403 {q}")
     ok(shot.agents == {"one": (13, 0, 4)}, f"redirects per agent {shot.agents}")
+    got, _, _ = answers(tmp, "base", entry("/DVWA/logout.php", 302), entry("/logout.php/", 302), entry("/DVWA/about.php", 302), entry("/a/b/c/logout.php", 302), map=dvwa)
+    ok([r[2]["kind"] for r in got.recent] == ["redirect", "redirect", "login", "login"], "an exempt path under a base path, as map paths are found")
     q = answers(tmp, "same", entry("/seen.php", 304), entry("/new.php"))[0].join([])[0].run_requests
     ok((q["ok"], q["redirect"], q["discovered"]) == (2, 0, 1), f"a 304 is ok, but only a 2xx discovers a path {q}")
     old = requests.MAX_PATHS, requests.MAX_SHOWN
