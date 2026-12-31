@@ -48,7 +48,7 @@ and calls again only on a change.
 | Function | Capability | Returns |
 |---|---|---|
 | `runs(root)` | always | `[run]`, newest first |
-| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, `first_user_tail` when it was cut, and `first_usage` when known |
+| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, `first_user_tail` when it was cut, `first_usage` when known, and `first_usage_time` when that is of a later call |
 | `tree(run)` | `tree` | `{agents: [agent], flags: [flag]}` |
 | `notes(run)` | `notes` | `[note]` |
 | `plan(run)` | `plan` | `{todos: [todo], extras: [section]}` |
@@ -74,9 +74,11 @@ The first keeps the stream's `gen_ai.conversation.id`; a later one is `<stream i
 of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
 32 KB as text (`""` when that is not known: the message holds more than text, say). The text between
 the two is not given.
-`first_usage` is `{input_tokens, output_tokens}` of that same call, as the stream gives them. The key is
-absent as long as the stream has not given both counts (it does so when the call ends); none is made up. A
-conversation still without an agent is asked about again once they are known.
+`first_usage` is `{input_tokens, output_tokens}` of the first call for which the stream gives both, not 0 and 0. Calls before it
+ended without them (they failed, mostly); one that still runs is waited for. When it is not the conversation's first call,
+`first_usage_time` is when it began (`None` when not known); otherwise the key is absent and `first_time` holds. `first_record` and
+`first_time` are always the first call's. With no such call, `first_usage` is the first call's own counts (0 and 0, say), and
+absent when the stream does not give both; none is made up. A conversation still without an agent is asked about again once they change.
 
 The Strix adapter reads a run's agents from `.state/agents.json`. While that file is missing or unreadable (Strix may write it late), they come
 from `.state/agents.db`, opened read-only: its sessions and the `create_agent` and `stop_agent` calls in it; the root then has no task. While the run is running, agents the file does not list yet are added from the database too; an agent the file has is taken from the file alone.
@@ -288,4 +290,5 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-30: finding level `critical` above `error`, `finding.raw`, the token `--am-lv-critical`, findings listed worst first. No plugin has to change.
 - 2026-12-30: `match` gets optional `first_usage`, the first call's token counts. No plugin has to change.
 - 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface. No plugin has to change.
+- 2026-12-31: `match`: `first_usage` may be a later call's when those before it ended without counts; optional `first_usage_time`. No plugin has to change.
 - 2026-12-30: the target's access log: `requests`, `requests_more`, `misses`, `path_status`, `run_requests`, set by the base. No plugin has to change.
