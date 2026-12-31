@@ -134,6 +134,7 @@
     {"match": "scripts/tune.py", "tests": ["engine-tune"]},
     {"match": "runqueue.py", "tests": ["runqueue", "dashboard"]},
     {"match": "prompts_store.py", "tests": ["prompts", "dashboard"]},
+    {"match": "runnames.py", "tests": ["dashboard", "results"]},
     {"match": "modules_store.py", "tests": ["modules", "dashboard"]},
     {"match": "dashboard/app.js", "tests": ["syntax", "ui-render", "ui-columns"]},
     {"match": "dashboard/app.css", "tests": ["syntax", "ui-render", "ui-columns"]},

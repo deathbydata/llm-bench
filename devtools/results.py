@@ -10,6 +10,8 @@ Usage: results.py [--dir PATH] [--json] list [-n N] [--model SUBSTR]
        results.py --selftest
 It reads <stamp>.json and the <stamp>_<model>_<ctx>_<module>[_rN].json detail files in --dir
 (default: <repo>/results) and never writes there. It does not import the harness.
+list and show name a run as the dashboard does (runnames.py: the queue note, or .run-names.json beside the folder) and print
+the model that was served rather than the lane.
 """
 import argparse
 import contextlib
@@ -22,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import runnames     # noqa: E402  (standard library only)
 STAMP = re.compile(r"^(\d{8}-\d{6})\.json$")
 SETTINGS = ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature", "top_p", "top_k", "min_p", "repeat_penalty",
             "reasoning_budget", "system_prefix_fp", "profile")
@@ -129,8 +133,18 @@ def out(a, doc, text):
     return 0
 
 
+def run_names(d):
+    return runnames.Names(str(d), str(Path(d).resolve().parent / ".run-names.json")).names()
+
+
+def titled(name, model):
+    """'"name" model' for a run with its own name, else the model."""
+    return (f'"{name}" ' if name else "") + fmt(model)
+
+
 def cmd_list(d, a):
     runs, text = [], []
+    names = run_names(d)
     for s in reversed(stamps(d)):
         if len(runs) >= a.n:
             break
@@ -148,10 +162,12 @@ def cmd_list(d, a):
             sm.append({"model": r.get("model"), "ctx": r.get("ctx"), "suite": r.get("suite"), "suite_v": r.get("suite_v"),
                        "send_reasoning": bool(r.get("send_reasoning")), "effort": r.get("effort") or "", "repeat": rep(r), "headlines": h, "error": r.get("error") or ""})
             x = sm[-1]
-            text.append(" ".join([s, fmt(x["model"]), fmt(x["ctx"]), f"{fmt(x['suite'])}:{fmt(x['suite_v'])}"] + (["sr"] if x["send_reasoning"] else [])
+            if r.get("served_name"):
+                x["served_name"] = r["served_name"]
+            text.append(" ".join([s, titled(names.get(s), r.get("served_name") or x["model"]), fmt(x["ctx"]), f"{fmt(x['suite'])}:{fmt(x['suite_v'])}"] + (["sr"] if x["send_reasoning"] else [])
                                  + ([f"ef:{x['effort']}"] if x["effort"] else [])
                                  + [f"r{x['repeat']}"] + list(h.values()) + ([f"ERROR: {x['error']}"] if x["error"] else [])))
-        runs.append({"stamp": s, "rows": sm})
+        runs.append({"stamp": s, **({"name": names[s]} if s in names else {}), "rows": sm})
     return out(a, {"runs": runs}, text)
 
 
@@ -165,7 +181,7 @@ def show_row(r):
         if len_:
             mods[m]["lenient"] = len_
         mods[m].update({k: r[f"{m}_{k}"] for k in ("submits", "submit_invalid", "text_final") if r.get(f"{m}_{k}") is not None})
-    return {"repeat": rep(r), "model": r.get("model"), "settings": {k: r.get(k) for k in ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature", "top_p",
+    return {"repeat": rep(r), "model": r.get("model"), **({"served_name": r["served_name"]} if r.get("served_name") else {}), "settings": {k: r.get(k) for k in ("ctx", "suite", "suite_v", "send_reasoning", "effort", "temperature", "top_p",
             "top_k", "min_p", "repeat_penalty", "reasoning_budget", "profile", "tests")}, "error": r.get("error") or "", "modules": mods}
 
 
@@ -173,8 +189,9 @@ def cmd_show(d, a):
     s, n = resolve(d, a.stamp)
     rows = [show_row(r) for r in sel_rows(d, s, a.repeat if a.repeat is not None else n)]
     text = []
+    name = run_names(d).get(s)
     for x in rows:
-        text.append(f"{s} {fmt(x['model'])} r{x['repeat']}: " + " ".join(f"{k}={fmt(v)}" for k, v in x["settings"].items()))
+        text.append(f"{s} {titled(name, x.get('served_name') or x['model'])} r{x['repeat']}: " + " ".join(f"{k}={fmt(v)}" for k, v in x["settings"].items()))
         if x["error"]:
             text.append(f"  ERROR: {x['error']}")
         for m in x["modules"].values():
@@ -184,7 +201,7 @@ def cmd_show(d, a):
                         + (f", submits={fmt(m['submits'])}" if "submits" in m else "")
                         + (f", submit_invalid={fmt(m['submit_invalid'])}" if "submit_invalid" in m else "")
                         + (f", text final: {'yes' if m['text_final'] else 'no'}" if "text_final" in m else ""))
-    return out(a, {"stamp": s, "rows": rows}, text)
+    return out(a, {"stamp": s, **({"name": name} if name else {}), "rows": rows}, text)
 
 
 def detail(d, stamp, r, m):
@@ -294,6 +311,8 @@ def parser():
 
 def main(argv=None):
     a = parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")     # a name can hold characters the console cannot print
     try:
         return a.f(a.dir, a) or 0
     except RErr as e:
@@ -443,6 +462,20 @@ def selftest():
         ok(d["hard"].get("score_lenient") == [9, 7] and d["scanplus"].get("verified_lenient") == [16, 8] and d["scan"].get("found_lenient") == [7, 6], "compare --json: lenient values")
         ok(head({"hard_score": 7, "hard_score_lenient": 6}, "hard") == "hard 7|6/10", "head: lenient below strict is still shown")
         ok("lenient" not in run3("compare", C + ":3", C + ":3")[1], "compare: no lenient rows when no row has them")
+    with tempfile.TemporaryDirectory() as td4:
+        res = Path(td4, "results")
+        res.mkdir()
+        Path(res, f"{A}.json").write_text(json.dumps({"meta": {}, "rows": [{"model": "lane-a", "served_name": "real-model", "ctx": 1000}]}), encoding="utf-8")
+        Path(res, "calls.jsonl").write_text(json.dumps({"ev": "call_start", "id": "c1", "t": 1, "argv": ["--models", "lane-a"], "text": "My <b> run"}) + "\n"
+                                            + json.dumps({"ev": "call_end", "id": "c1", "t": 2, "stamps": [A]}) + "\n", encoding="utf-8")
+
+        def run4(*args):
+            o, e = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+                main(["--dir", str(res), *args])
+            return o.getvalue()
+
+        ok(all(x.startswith(f'{A} "My <b> run" real-model ') and "lane-a" not in x for x in (run4("list"), run4("show", A))), "list and show: the run's own name and the served model")
     print(f"results selftest: {n[0] - n[1]}/{n[0]} checks passed")
     return 1 if n[1] else 0
 

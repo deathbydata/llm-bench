@@ -160,7 +160,7 @@
     const num = (v, label, cls) => h('div', {}, h('div', { class: 'kbl-num ' + (cls || '') }, String(v)), h('div', { class: 'label' }, label));
     const missed = states.filter((s) => s.st === 'missed').length;
     return h('section', { class: 'panel', 'aria-label': 'Run ' + name },
-      h('div', { class: 'kbl-nums' }, h('div', { class: 'kbl-grow' }, h('div', { class: 'kbl-pack' }, name + '  ', K.pill(c)), h('div', { class: 'kbl-mono' }, stampOf(c.run.stamp))),
+      h('div', { class: 'kbl-nums' }, h('div', { class: 'kbl-grow' }, h('div', { class: 'kbl-pack' }, name + '  ', K.pill(c)), h('div', { class: 'kbl-mono' }, B.runText(c.run, stampOf(c.run.stamp)))),
         num(n.seen, 'seen'), num(n.recorded, 'recorded', 'kbl-a'), num(states.filter((s) => s.updates.length).length, 'updated'), num(n.verified, n.provisional ? 'verified, provisional' : 'verified', 'kbl-a'), num(missed, 'missed', missed ? 'kbl-f' : '')),
       t.groups.map((g) => {
         const og = other && other.groups.find((x) => x.id === g.id), N = Math.max(1, g.turns.count, og ? og.turns.count : 0);

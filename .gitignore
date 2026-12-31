@@ -10,6 +10,7 @@ models.opt.json
 *.bak
 devtools/.test.lock
 .run-queue.json*
+.run-names.json
 models.backups/
 settings.json
 agent_monitor/settings.json

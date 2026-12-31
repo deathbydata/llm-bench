@@ -140,6 +140,10 @@
   function suiteTag(r) { return r && r.suite && r.suite !== 'baseline' ? r.suite + (r.suite_v ? ' ' + r.suite_v : '') + (r.suite_dev ? ' dev' : '') : ''; }
   // a lane's run (#254) is named by the model it served and grouped by the server's own key, whatever lane ran it
   const shown = (x) => x.shown_model || x.model;
+  // a run's own name (run_name, display only) is its title, with the model muted beside it; runText is the plain-text form
+  const runName = (x) => (x && typeof x.run_name === 'string' ? x.run_name : '');
+  const runTitle = (x, rest) => (runName(x) ? [h('span', { class: 'run-name', title: runName(x) }, runName(x)), ' ', h('span', { class: 'run-model' }, rest)] : [rest]);
+  const runText = (x, rest) => (runName(x) ? runName(x) + ' (' + rest + ')' : rest);
   const baseKey = (r) => (r.lane_key ? r.lane_key.split('|s:')[0] : r.model + '|' + r.ctx);
   function laneNames(e) {      // the lane entries behind a configuration or leaderboard entry; [] when it is no lane's
     if (shown(e) === e.model) return [];
@@ -849,6 +853,6 @@
     return want.length;
   }
   window.Bench = { h, glyph, tags, resultText, rowActions, dayLabel, filterChips, keyedList, scoreTone, budgetLines, cmdFromRun, cmdFromStart, sv, add, S, num, isBool, fmt, mlabel, modLabel, modOrder, cfgKey, cfgLabel, cfgLabelKey, suiteTag, suitePill, fmtTime, trunc, cmp, emptyState, HINT, hintFor,
-    statusBadge, rowBadges, shown, baseKey, laneNames, laneBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
+    statusBadge, rowBadges, shown, runName, runTitle, runText, baseKey, laneNames, laneBadges, modsOf, configs, go, update, saveHash, getJSON, lazy, lazyRows, lazySection, nearEnd, pre, kvList, valText, fmtDur, ordinal, reload: async () => { await load(); render(); }, pct1, domLabel, coverageText, SAMPLING, samplingText, prefixText, liveFeed, clipText, reasoningNode, msgNode, mark, register, onLeave, ctl };
   window.addEventListener('DOMContentLoaded', start);
 })();
