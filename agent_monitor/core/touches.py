@@ -38,6 +38,7 @@ NOT_ASKED = re.compile(r"""(?:(?i:(?<![\w-])(?:referer|origin)(?:["']?\s{0,3}:|[
                        r"""|(?<![^\s])(?:--referer|--output(?:-document)?|-[sSkLfvi]{0,6}o|(?<!echo )-[sSkLfvi]{0,6}e)(?=[\s=])[\s=]{1,4})\s{0,3}["']?[^\s"']{0,200}\Z""")
 HEADERS = ("referer", "origin")
 SHELL = re.compile(r"""\\\r?\n|\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
+NOTE = re.compile(r"^[ \t]*#[^\n\"']*", re.M)        # a comment line, also in a quoted script: up to a quote, which may end the script
 COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
 # what follows the end of a printed text that is then requested or run: a pipe, after other pipes or the end of its loop, into one of these
 PIPED = re.compile(r"(?:(?<=\|)(?!\|)|\s{0,8}(?:done|\})[ \t]{0,8}\|(?!\|))(?:[^;&|\n]{0,200}\|(?!\|)){0,3}[\s\\]{0,8}(?:sudo[ \t]{1,4})?"
@@ -186,7 +187,7 @@ def _asked(text):
     for start, end in cut:
         out += text[last:start], " " * (end - start)
         last = end
-    return "".join(out) + text[last:]
+    return NOTE.sub(lambda m: " " * len(m.group()), "".join(out) + text[last:])
 
 
 def paths(text, where):

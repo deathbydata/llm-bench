@@ -131,6 +131,8 @@ def test_asked(ok, tmp):
     ok(named({"origin": SHOP + "/ran"}) == ["/ran"], "an argument of the tool named origin is no header")
     table(ok, "the short and long options too", rows([], f"curl -e {SHOP}/ref {u}", f"curl -se '{SHOP}/ref' {u}", f"wget --output-document=shop.example:3000/f {u}"))
     ok(named({"command": f"echo -e {SHOP}/ran | xargs curl"}) == ["/ran"], "echo -e is no Referer")
+    table(ok, "a comment line in a quoted script", rows(["/ran"], f'bash -c "\n# curl {SHOP}/later\ncurl {SHOP}/ran"', f"python3 -c '\n  # old {SHOP}/later\nget(\"{SHOP}/ran\")'",
+        f'bash -c "\n# note" {SHOP}/ran'))
     table(ok, "an output file name is no touch", rows([], f"curl -o shop.example:3000/file {u}", f"curl --output=shop.example:3000/file {u}"))
     table(ok, "after -o - or -so file the URL is asked", rows(["/ran"], f"curl -o - {SHOP}/ran", f"curl -so /dev/null {SHOP}/ran"))
     table(ok, "a placeholder segment is {id}", rows(["/api/{id}"], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "§x§", "{}", "{{id}}", "$ID", "${ID}"))))
