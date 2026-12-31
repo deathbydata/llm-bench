@@ -69,10 +69,10 @@ misses and `redirect` answers among them. On a tool line (`/api/state`, `/api/ev
 ```
 requests: [{path, status, kind, method}],  requests_more: <how many were left out>
 ```
-- `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are only in `total`.
+- `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are not in it, only in `run_requests`.
 - The seven kinds of `run_requests` add up to `total`.
 - `discovered`: paths with a 2xx (a 304 alone is not enough) that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
-  .ico .woff .woff2 .ttf`. It is the full count, also when `paths` or `path_status` is cut; `discovered_shown` is how many of them
+  .ico .woff .woff2 .ttf`. It is the full count (to 100,000), also when the paths kept or `path_status` are cut; `discovered_shown` is how many of them
   `path_status` has.
 - `requests`: the first 8, in log order. `requests_more` is absent when none was left out.
 - A change is a `run` event for `surface` or `tree`; a tool line that changed is sent again with a `conversation` event.
