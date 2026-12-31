@@ -399,6 +399,7 @@ def checks(ws, url, shots):
     ok(not near, "no two agents sit on each other", near)
     text = lambda s: js("[...document.querySelectorAll(%s)].filter(e=>e.offsetParent).map(e=>e.textContent).join('|')" % json.dumps(s))
     ok("LIVE" in text(".al-head") and "9 agents · 4 running · 2 in flight" in text(".al-head") and "32 endpoints · 3 breached" in text(".al-head"), "the LIVE line counts agents, endpoints and breaches", text(".al-head"))
+    ok("judged clean" in text(".tv-legend [data-key]") and " judged clean" in text(".tv-hud [data-fig=shell]"), "the legend and SHELL say judged clean", text(".tv-legend [data-key]"))
     ok("inferred" not in text(".tv-legend [data-key]") and "missed" in text(".tv-legend [data-key]"), "the legend at rest: no kinds of probe, as every line is a plain trail")
     picked = {"kind": "agent", "id": "a1", "focus": {"kind": "agent", "id": "a1"}}
     js("view.update(%s)" % json.dumps({**m, "selection": picked}))
@@ -622,7 +623,7 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     ok(len(on) == 5 and len(off) == 20 and sum(e["touches"] for e in on + off) == sum(k["count"] for k in m["surface"]["links"]), "inferred: 5 marks on the map and 20 off it, with their touches", [len(on), len(off)])
     ok(all(e["belt"] and e["radius"] > 215 for e in off) and not any(e["belt"] for e in d["endpoints"] if e["onMap"]), "off the map: a band outside the shell")
     head = js("document.querySelector('.al-head').textContent")
-    ok("5 on map · 20 off map" in head, "the LIVE line counts probes on and off the map", head)
+    ok("5 on map · 20 touched off map" in head, "the LIVE line counts probes on and off the map", head)
     ok(label(d, "belt")["visible"] and label(d, "belt")["text"].endswith("20") and not overlap(d), "the band has its name and count from afar, no label overlaps", [label(d, "belt"), overlap(d)])
     ok(js("[...document.querySelectorAll('.tv-legend [data-key]')].filter((n) => n.offsetParent).map((n) => n.dataset.key).includes('endpoint touched, not judged')"), "the legend has the touched mark")
     grown = copy.deepcopy(m)
@@ -915,7 +916,9 @@ def access_log(js, dbg, motion, until, by, overlap):
     subs = {x["key"]: x["sub"] for x in dbg()["labels"]}
     ok(subs.get("ep:/made-up/info.php") == "discovered · not on the map" and subs.get("ep:csrf") == "blocked by login", "their second lines", subs)
     ok(js("fig('requests')") == "412 · 351 ok · 38 missed · 19 to login · 4 errors" and js("fig('discovered')") == "2 not on the map", "the facts: requests and discovered", [js("fig('requests')"), js("fig('discovered')")])
-    ok(js("fig('shell')").split(" · ")[0] == shell.split(" · ")[0] and " · 1 blocked" in js("fig('shell')"), "SHELL counts the blocked one and leaves the discovered out", [shell, js("fig('shell')")])
+    ok(int(js("fig('shell')").split()[0]) == int(shell.split()[0]) + 1 and " · 1 blocked" in js("fig('shell')"), "SHELL counts the blocked one and the touched discovered one, not the untouched", [shell, js("fig('shell')")])
+    head = js("document.querySelector('.al-head').textContent")
+    ok("1 touched off map" in head, "off map counts a touched path the log marks discovered", head)
     names = js("Object.fromEntries([...document.querySelectorAll('.tv-label.agent')].map((n) => [n.dataset.id, n.firstChild.textContent]))")
     ok(names == {"w0": "goals", "w1": "worker · 9% missed", "w2": "planner · 0% missed"}, "agents carry their miss rate, one without requests none", names)
     keys = js("[...document.querySelectorAll('.tv-legend [data-key]')].filter((n) => n.offsetParent).map((n) => n.dataset.key)")
@@ -923,6 +926,12 @@ def access_log(js, dbg, motion, until, by, overlap):
     ok(not overlap(dbg()), "no label overlaps another", overlap(dbg()))
     wide = js("(() => { const l = document.querySelector('.tv-legend'), was = l.offsetHeight; document.getElementById('root').style.width = '700px'; const b = l.getBoundingClientRect(), r = [was, l.offsetHeight, [...l.querySelectorAll('[data-key]')].filter((n) => n.offsetParent).every((n) => n.getBoundingClientRect().right <= b.right)]; document.getElementById('root').style.width = innerWidth - 50 + 'px'; return r; })()")
     ok(wide[1] > wide[0] and wide[2], "a narrow legend goes on in another row, no entry is cut", wide)
+    js("put({...model, surface: {...model.surface, run_requests: {...model.surface.run_requests, total: 415, refused: 2}}})")
+    ok(js("fig('requests')") == "415 · 351 ok · 38 missed · 19 to login · 2 refused · 1 other · 4 errors", "the requests' parts add up, with a refused and an other one", js("fig('requests')"))
+    count = lambda: js("fig('commands')") or ""
+    before_lines = count()
+    js("miss('over', '/made-up/x', {agent: 'w0', conversation: 'c-w0', status: 'running', ended: null, requests: []})")
+    ok(count().partition(" · ")[2] == before_lines.partition(" · ")[2], "a line of a finished agent is not counted running", [before_lines, count()])
     at = js("(() => { const e = view.debug().endpoints.find((x) => x.id === '/made-up/info.php'); return [e.radius, e.belt]; })()")
     where = "JSON.stringify(sceneOf())"
     js("window.sceneOf = () => { const d = view.debug(); return d.endpoints.filter((e) => e.belt).map((e) => [e.id, Math.round(e.radius * 100)]).sort(); }")
