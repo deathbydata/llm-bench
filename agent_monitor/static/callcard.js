@@ -5,7 +5,7 @@ import { callPaths, visibleCalls, pathState, setPath, onPath } from "./paths-mod
 import { callRequests } from "./requests-model.js";
 import { origin, onlyPoints } from "./endpoint-calls.js";
 
-const CHIP = { ok: ["ok", "ok"], miss: ["missed", "miss"], login: ["login", "login"], refused: ["refused", "login"], error: ["error", "err"] };   // kind: word, colour
+const CHIP = { ok: ["ok", "ok"], redirect: ["redirect", "redir"], miss: ["missed", "miss"], login: ["login", "login"], refused: ["refused", "login"], error: ["error", "err"] };   // kind: word, colour
 
 export function callCard(parent, nav) {       // nav: {endpoint(id), history(agent, callId)}; without it there are no links
   const box = h("aside", "panel cp-card");
@@ -84,9 +84,11 @@ export function callCard(parent, nav) {       // nav: {endpoint(id), history(age
       const rows = add(h("ol", "al-reqs"), ...requests.map(r => {
         const [word, tone] = CHIP[r.kind] || ["", "other"], path = h("span", "al-path", r.path);
         path.title = r.path;
-        return add(h("li"), h("span", "al-code al-" + tone, `${r.status ?? ""} ${word}`.trim()), h("span", "al-method", r.method || ""), path);
+        const mark = r.ambiguous ? "ambiguous" : r.guessed ? "guessed" : "";
+        return add(h("li"), h("span", "al-code al-" + tone, `${r.status ?? ""} ${word}`.trim()), h("span", "al-method", r.method || ""), path, mark ? h("span", "al-amb", mark) : null);
       }));
-      const missed = requests.filter(r => r.kind === "miss").length, total = `${requests.length} ${requests.length === 1 ? "request" : "requests"} · ${missed} missed`;
+      const missed = requests.filter(r => r.kind === "miss").length, redirected = requests.filter(r => r.kind === "redirect").length;
+      const total = `${requests.length} ${requests.length === 1 ? "request" : "requests"} · ${missed} missed` + (redirected ? ` · ${redirected} redirect` : "");
       asked = add(h("div", "cp-sec al-sec"), h("div", "cp-lab", "REQUESTS"), rows, h("div", "al-total", total + (extra > 0 ? ` · +${extra} more` : "")));
     }
 

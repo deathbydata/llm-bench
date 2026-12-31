@@ -241,6 +241,11 @@ Without a log the Target view is as described above. With one:
 - **Errors.** A new server error flashes on its endpoint.
 - **Counts.** REQUESTS and DISCOVERED are with the figures, each agent's name carries its miss rate, and the CALL card lists the call's requests.
 
+**What the figures count.** REQUESTS is the total and its parts by answer (ok, redirect, missed, to login, refused, other, errors), with the requests
+no tool call has on a line of their own ("unassigned") and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
+newest paths are drawn. The CALL card marks a request joined to it on a guess ("ambiguous", "guessed"), and an agent name's title counts them.
+An endpoint the agent left open for later is "follow-up", with a mark of its own in the Target and the Graph view.
+
 ## The live Graph
 - **Paths touched.** Under the target are the paths that the agents touched, in two groups: on the target map and off it, with the counts also in the
   LIVE line. A ring is a path on the map, a square one off it; dashed means that only tool calls name it, solid that the run recorded it, in the colour
