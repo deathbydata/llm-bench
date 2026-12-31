@@ -39,7 +39,9 @@ NOT_ASKED = re.compile(r"""(?:(?i:(?<![\w-])(?:referer|origin)(?:["']?\s{0,3}:|[
 HEADERS = ("referer", "origin")
 SHELL = re.compile(r"""\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
 COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
-PIPED = re.compile(r"[ \t]{0,8}(?:xargs|sh|bash)(?![\w.-])")
+# what follows the end of a printed text that is then requested or run: a pipe, after other pipes or the end of its loop, into one of these
+PIPED = re.compile(r"(?:(?<=\|)(?!\|)|\s{0,8}(?:done|\})[ \t]{0,8}\|(?!\|))(?:[^;&|\n]{0,200}\|(?!\|)){0,3}[\s\\]{0,8}(?:sudo[ \t]{1,4})?"
+                   r"(?:(?:xargs|parallel|while|sh|bash|zsh|nc|ncat|httpx|nuclei|katana|hakrawler)(?![\w.-])|python3?(?![\w.-]|[ \t]{1,4}-[mc]))")
 
 
 # ---------------------------------------------------------------- the target
@@ -142,7 +144,7 @@ def _loops(text):
 
 def _asked(text):
     """The text with shell comments and what `echo` and `printf` only print blanked out, every place kept.  What is run inside
-    them (`$(...)`, backticks) stays, and so does all of an `echo` piped into a shell or xargs."""
+    them (`$(...)`, backticks) stays, and so does all of an `echo` piped into what requests or runs it (PIPED)."""
     if not ("#" in text or "echo" in text or "printf" in text):
         return text
     cut, stack, quoted, said, at = [], [], False, None, 0      # said: where the printed words began
@@ -174,7 +176,7 @@ def _asked(text):
                 at = len(text) if at < 0 else at
                 cut.append((s, at))
         elif t in (";", "&", "|", "\n"):
-            if not (t == "|" and PIPED.match(text, at)):
+            if t == "&" or said is not None and not PIPED.match(text, at):
                 drop(s)
             said = None
         elif t in ("echo", "printf") and COMMAND.search(text, max(0, s - 16), s):
