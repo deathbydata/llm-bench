@@ -88,7 +88,7 @@ seconds (a slow folder, an adapter that hangs). Ask again later; the page keeps 
   `Last-Event-ID` the events begin at the connection, so load `/api/state` once it is open.
 - `earlier_missing`: earlier turns not loaded (the log holds fewer than `lab.messages.base` messages). It clears at the next
   call that sends the full list. `messages_missing` says how many.
-- Status is the record's own, plus `unfinished`: no end line, and the day file it started in has had no new line for over 30 minutes (the contract's rule). A late end line replaces it.
+- Status is the record's own, plus `unfinished`: no end line, and either a later call of its conversation has ended and 5 minutes have passed since (not in `(no conversation)`), or the day file it started in has had no new line for over 30 minutes (the contract's rule). A late end line replaces it.
 
 ## The page
 `static/index.html` with `app.js` (header, view switch, drawer, URL hash), `model.js` (the model of every view) and `base.css`

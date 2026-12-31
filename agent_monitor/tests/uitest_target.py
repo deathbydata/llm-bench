@@ -815,7 +815,9 @@ def ways(js, click, dbg, shot, motion, until, by):
     said = js("document.querySelector('.cp-ride').innerText.replace(/\\s+/g, ' ')"); cut = js("document.querySelector('.cp-ride span').textContent")
     ok("shell" in said and cut.startswith("curl -s -d") and len(cut) == 60 and cut.endswith("…"), "its label has the tool and the command cut to 60 characters", [said, cut])
     ok(label(d, "ep:exec") and label(d, "ep:exec")["op"] == 1 and any(x["key"].startswith("asset:") and x["visible"] for x in d["labels"]) and label(d, "ep:sqli")["op"] < 0.8, "the ends of the path are named, the other breaches stand back", [x for x in d["labels"] if x["visible"]])
-    a, b = js("pixel(%f, %f, 2)" % (p["mid"]["x"], p["mid"]["y"])), js("pixel(%f, %f, 2)" % (p["deep"]["x"], p["deep"]["y"]))
+    both = lambda: (time.sleep(0.12), [js("pixel(%f, %f, 2)" % (p[k]["x"], p[k]["y"])) for k in ("mid", "deep")])[1]
+    seen = [both() for _ in range(6)]    # the pulse passes over a point: judge each by its clearest sample
+    a, b = max((s[0] for s in seen), key=lambda c: c[1] - c[0]), max((s[1] for s in seen), key=lambda c: c[0] - c[1])
     ok(a[1] > a[0] + 40 and b[0] > b[1] + 25 and b[0] > 150, "the first part is in the accent, the part inside in the breach colour", [a, b])
     shot("ways-live")
     js("finish('c1')")

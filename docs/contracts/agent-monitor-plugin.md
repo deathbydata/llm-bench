@@ -62,11 +62,13 @@ Two more functions are optional and belong to no capability; the base uses them 
 | Function | Returns |
 |---|---|
 | `addresses(run)` | Every spelling of the address of the run's target, when the framework rewrites it (Strix does for a loopback target). Without it: `target` alone |
-| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts |
+| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts. Also asked with `{}` as the arguments, to learn whether the tool acts at all: decide by the name |
 A hook that fails gives None: no touch, and its error is in `/api/plugins`. The server reaches both through `plugins.hook(name, function)`.
 
 A conversation is one run of calls under a stream id. When a call begins again at the opening after the conversation had gone past it
 (a framework's root agent opens every run with the same text), it starts a new conversation, with its own first call, first time and tail.
+So it does when the conversation never went past its opening, if its latest call began more than 10 minutes before, or if its only call ended
+in an error and began at least 60 seconds before. Sooner than that it is a retry and stays in the conversation.
 The first keeps the stream's `gen_ai.conversation.id`; a later one is `<stream id>~<span id of its first call>`, the same whenever the lines are read again.
 
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
@@ -114,9 +116,10 @@ finding  {id, rule, level: critical|error|warning|note, raw?, title, location, a
          critical is above error; the base lists the worst level first and else keeps the adapter's order
          raw: the framework's own word for the level (`high`, `P1`), shown in place of the level: as text, at most 24 characters
          any other level counts as `note`, and its word is kept in `raw`
-point    {id, label, kind, state: untested|clean|vulnerable|blocked, depth?, evidence?, inferred?}
+point    {id, label, kind, state: untested|follow_up|clean|vulnerable|blocked, depth?, evidence?, inferred?}
          one attack-surface item; depth only if the framework records it (base draws
          vulnerable = through the shell, nothing deeper, when absent)
+         follow_up: recorded by the framework and left open; a reader that does not know it shows untested
          inferred: true is set by the base alone: a path only touched, not recorded by the framework
 link     {agent, point, recorded: true|false, time, count?, tool?}  false = inferred from tool calls; the base
          adds it, with the number of tool calls and the name of the latest one's tool
@@ -124,6 +127,8 @@ step     {id, label, state: todo|active|done}
 ```
 Statuses, levels and states are the base's fixed words: the adapter maps its framework's own
 words onto them and may pass the original in `raw` for display.
+A run that is not running has `ended`: the framework's own, else the last write or export the adapter knows of. None of its
+agents is `running` or `waiting`: the Strix adapter reports those as `stopped`, the framework's word kept in `raw`.
 
 ## 4. What the base supplies
 - Conversations and calls from the prompt stream, already rebuilt and already matched to agents
@@ -169,8 +174,9 @@ path, the time of the call and the tool's name.
   the loop variable stands in one of these. Any other relative path is not taken.
 - **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
   payload, a value, a placeholder such as a variable left open, `{i}`, `$(...)`, `FUZZ` or `§x§`) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
-  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
-  at `..`. A path with `{id}` that matches no recorded point gets a point of its own like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
+  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none. `.` and `..`
+  segments are resolved and `;params` dropped, as in the target's log. A path with `{id}` that is on no recorded point and on no endpoint of the run's
+  own target map gets no point and no link, but still joins requests in the log; for a run without a map it gets a point like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their

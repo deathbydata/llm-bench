@@ -34,7 +34,7 @@ may delete files older than 7 days.
 - **Paths** are put in the form touches have ([agent-monitor-plugin.md](agent-monitor-plugin.md), "Touches"): no trailing `/`, and a value
   or what looks like a secret is `{id}`; `.` and `..` segments are resolved and `;params` dropped first. Paths are compared whole in that form: a request for `/users/5` is not one for a touched `/users/{id}`.
 - **Run.** A request belongs to a run when its second is inside the run's `started` to `ended` (open while it runs) and the target is the
-  run's own map, the one found without `&map=`. A run that is over with no `ended` has no window.
+  run's own map, the one found without `&map=`. A run that is over with no `ended` has no window; with one its window is always closed.
 - **Kind.**
 
   | Kind | Answer |
@@ -51,10 +51,15 @@ may delete files older than 7 days.
   `GET` there covers `HEAD`), except a POST 302, which may be a form's normal answer. Always `redirect`: a redirect of the login page itself
   (a failed login), one whose `location` only adds or removes a trailing slash, and a login-class answer on a path in the map's optional `login_exempt` (a list of paths, e.g.
   `["/logout.php"]`; as for map paths, case does not matter and the app may be mounted under one or two base segments).
-- **Tool call.** Of the run's tool lines in flight in the request's second, floor(`started`) to ceil(`ended`) + 2 s, the one whose `paths`
-  has the path, the one started latest of several; else the only one in flight; else none, and the request counts for the run alone. A line without
+- **Tool call.** Only an acting tool line can have a request: one whose tool the plugin's `touch_args` lets through (asked with the tool's
+  name and empty arguments; without the hook every tool), or that named a path. A wait, a to-do or a note never has one. Of the run's acting lines in flight in the
+  request's second, floor(`started`) to ceil(`ended`) + 2 s, it goes to the one whose call named the path (all it named, to 200, not only the 8 sent as `paths`).
+  When several did, the one started latest has it and it is **ambiguous**. When none did, the only acting line in flight has it and it is **guessed**.
+  Else it is **unassigned**: no command in flight named the path, and more than one or no acting command was in flight. A line without
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent
   has no result to see. The join is made again as lines gain their paths and ends.
+- **Lines no longer held.** The monitor holds the last 400 tool lines of all runs. The join remembers a run's lines after that (2,000, with 20,000 paths), so
+  its figures stay as last computed, also when the log is counted anew; lines let go before the first join, as after a restart, are not known to it.
 - **Touch rule.** A touched path whose every answer is a `miss` has no point, no link and no place in `path_points`, and is not counted as
   touched. It comes back with its first other answer. A path with no answer in the log stays as it is.
 
@@ -62,15 +67,21 @@ may delete files older than 7 days.
 On `surface` of a run (`/api/run/<plugin>/<run>/surface`):
 ```
 path_status:  {<path>: {ok, redirect, miss, login, refused, error, last: ISO time, on_map: true|false}}
-run_requests: {total, ok, redirect, miss, login, refused, error, other, discovered, discovered_shown}
+run_requests: {total, ok, redirect, miss, login, refused, error, other, discovered, discovered_shown,
+               unassigned, unassigned_miss, unassigned_redirect, frozen: true}
 ```
-On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests`, `misses` and `redirects`, the requests joined to its tool calls and the
-misses and `redirect` answers among them. On a tool line (`/api/state`, `/api/events`), absent for none:
+On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests`, `misses`, `redirects`, `ambiguous` and `guessed`: the requests joined to its tool calls, and how many
+of them are misses, `redirect` answers, ambiguous and guessed. On a tool line (`/api/state`, `/api/events`), absent for none:
 ```
-requests: [{path, status, kind, method}],  requests_more: <how many were left out>
+requests: [{path, status, kind, method, ambiguous: true, guessed: true}],  requests_more: <how many were left out>,
+requests_ambiguous: <how many of all its requests>,  requests_guessed: <the same>
 ```
 - `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are not in it, only in `run_requests`.
 - The seven kinds of `run_requests` add up to `total`.
+- `unassigned`, and the misses and `redirect` answers among them: `total` is the `requests` of all agents and `unassigned` together, and so for `miss` and `redirect`.
+- `frozen`: none of the run's tool lines is held any more, so what the agents have is as last computed. Absent otherwise, also when no agent has a request (after a restart that found no
+  tool line, all are `unassigned`).
+- `ambiguous` and `guessed` on a request are there only when true, and never both; the two counts of a line are absent for none.
 - `discovered`: paths with a 2xx (a 304 alone is not enough) that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
   .ico .woff .woff2 .ttf`. It is the full count (to 100,000), also when the paths kept or `path_status` are cut; `discovered_shown` is how many of them
   `path_status` has.

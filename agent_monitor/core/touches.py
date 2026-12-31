@@ -16,6 +16,7 @@ MAX_LOOPS, MAX_LIST = 50, 8000
 MAX_PATHS = 2000            # distinct paths kept of one run
 MAX_LABEL, MAX_SEGMENTS, MAX_TAIL = 300, 20, 600
 MAX_LINE_PATHS, MAX_LINE_PATH = 8, 200      # paths sent with one tool line, and the characters of one
+MAX_CALL_PATHS = 200        # paths of one tool call kept for the join with the target's log
 MAX_VARS = 5                # variables looked at in one path
 
 PORTS = {"https": 443, "http": 80, "wss": 443, "ws": 80}
@@ -83,27 +84,30 @@ def site(targets, aliases=()):
 
 # ---------------------------------------------------------------- paths out of text
 
-def _segments(text):
-    """(the segments of a path, whether it was cut at a `..`).  What is not a plain name (an id left open, a value, a payload,
-    a token) is `{id}`, which the target map's matcher takes for any id."""
+def resolved(text):
+    """The segments of a path as written, `.` and `..` resolved and `;params` dropped."""
     out = []
     for s in text.split("/"):
-        s = urllib.parse.unquote(s)
-        if s == "..":
-            return out, True
-        if s and s != ".":
-            plain = PLAIN.fullmatch(s) and "FUZZ" not in s and not SECRET.fullmatch(s)
-            out.append(s if plain else "{id}")
-        if len(out) == MAX_SEGMENTS:
-            break
-    return out, False
+        s = s.split(";")[0]
+        name = urllib.parse.unquote(s)
+        if name == "..":
+            del out[-1:]
+        elif name not in ("", "."):
+            out.append(s)
+    return out
+
+
+def _segments(text):
+    """The segments of a path.  What is not a plain name (an id left open, a value, a payload, a token) is `{id}`, which the
+    target map's matcher takes for any id."""
+    names = [urllib.parse.unquote(s) for s in resolved(text)[:MAX_SEGMENTS]]
+    return [s if PLAIN.fullmatch(s) and "FUZZ" not in s and not SECRET.fullmatch(s) else "{id}" for s in names]
 
 
 def path_of(tail):
     """The path of what follows the host in a URL: no query, no fragment but a `#/route`.  None when it names none."""
     head, _, route = tail[:MAX_TAIL].partition("#/")
-    head, cut = _segments(re.split(r"[?#]", head, maxsplit=1)[0])
-    route = [] if cut else _segments(re.split(r"[?#]", route, maxsplit=1)[0])[0]
+    head, route = (_segments(re.split(r"[?#]", t, maxsplit=1)[0]) for t in (head, route))
     if (head or route) and set(head + route) == {"{id}"}:
         return None                     # nothing but a value: it says nothing
     while len("/".join(head + route)) > MAX_LABEL - 4:
@@ -310,8 +314,13 @@ def of_call(output, where, reshape=None):
     return out
 
 
+def of_join(hit):
+    """The paths of a tool call that a request in the target's log may be for: all, up to the bound."""
+    return frozenset(hit if len(hit) <= MAX_CALL_PATHS else sorted(hit)[:MAX_CALL_PATHS])
+
+
 def of_line(hit):
-    """The paths a tool line carries, of all its call named.  A longer path is left out, not cut: a part of it is another path."""
+    """The paths a tool line is sent with, of all its call named.  A longer path is left out, not cut: a part of it is another path."""
     return sorted(p for p in hit if len(p) <= MAX_LINE_PATH)[:MAX_LINE_PATHS]
 
 
