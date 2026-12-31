@@ -794,6 +794,10 @@ def test_right_run(ok, tmp):
     c = shown()["dropped"]
     ok(c["calls_dropped"] == 2 and c["first_time"] == "2026-01-02T03:02:00Z" and (c["first_start"], c["last_start"]) == ("2026-01-02T02:59:00Z", "2026-01-02T03:03:00Z"),
        "first_start: that of a call let go stays known")
+    for n, at in enumerate(("03:09:00", "03:01:00", "03:02:00")):
+        feed(f"o{n}", "out of order", base=n, start=f"2026-01-02T{at}Z")
+    c = shown()["out of order"]
+    ok((c["calls_dropped"], c["first_start"], c["last_start"]) == (1, "2026-01-02T03:01:00Z", "2026-01-02T03:09:00Z"), "last_start: that of a call let go stays known too")
 
     said = [{"role": "assistant", "parts": [{"type": "tool_call", "id": "t1", "name": "exec_command", "arguments": {"cmd": "curl http://target.example/retried"}}]}]
     paths = lambda: [x.get("paths") for x in store.state()["tool_lines"] if x["span_id"] == "p2"]

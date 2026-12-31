@@ -147,7 +147,7 @@ class LiveStore(Store):
             self._to_read(c)
 
     def _drop_call(self, conv):
-        conv.first_start = _starts(conv)[0]         # the calls let go still count, so when they began must stay known
+        conv.starts = _starts(conv)         # the calls let go still count, so when they began must stay known
         super()._drop_call(conv)
 
     def _to_read(self, c, where=None):
@@ -292,10 +292,11 @@ def _usage(call):
 
 def _starts(conv):
     """The start times of the conversation's earliest and latest call, those let go included; None and None when one is not known."""
-    times = [c.info["start_time"] for c in conv.calls] + ([getattr(conv, "first_start", None)] if conv.dropped else [])
-    if not times or any(requests.epoch(t) is None for t in times):
+    times = [c.info["start_time"] for c in conv.calls] + list(conv.starts if conv.dropped else ())
+    at = [(requests.epoch(t), t) for t in times]
+    if not at or any(e is None for e, _ in at):
         return None, None
-    return min(times, key=requests.epoch), max(times, key=requests.epoch)
+    return min(at)[1], max(at)[1]
 
 
 def tool_names(output):
