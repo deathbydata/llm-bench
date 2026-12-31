@@ -82,7 +82,8 @@ class Names:
                                 if isinstance(s, str) and calls[cid]["name"]:
                                     done[s] = calls[cid]["name"]
             except OSError:
-                pass
+                if sig is not None:      # there but not readable now: keep the last names and try again next time
+                    return self._calls[1], self._calls[2]
             self._calls = (sig, sorted(calls.values(), key=lambda c: c["t"]), done)
         return self._calls[1], self._calls[2]
 
@@ -92,7 +93,11 @@ class Names:
             try:
                 with open(self.override, encoding="utf-8-sig") as f:
                     d = json.load(f)
-            except (OSError, ValueError, RecursionError):
+            except OSError:
+                if sig is not None:
+                    return self._over[1]
+                d = None
+            except (ValueError, RecursionError):
                 d = None
             self._over = (sig, {k: clean(v) for k, v in d.items() if clean(v)} if isinstance(d, dict) else {})
         return self._over[1]

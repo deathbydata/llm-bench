@@ -6971,6 +6971,16 @@ def selftest_runnames(ok):
             f.write("{broken")
         runs, files = names()
         ok(runs == {done: "Done <b>one</b>"} and files[ra] == "Running A", f"run names: a broken override file is ignored ({runs} {files})")
+        with open(over, "w") as f:
+            json.dump({done: "Override 2"}, f)
+        def refuse(*_a, **_k):
+            raise PermissionError("in use")
+        runnames.open = refuse          # another program holds the file for a moment
+        try:
+            held = srv.results.run_names.names().get(done)
+        finally:
+            del runnames.open
+        ok((held, srv.results.run_names.names().get(done)) == ("Done <b>one</b>", "Override 2"), "run names: a file that could not be opened keeps the last names and is read again")
         srv._test_client = "192.168.0.50"
         runs, files = names()
         ok(list(runs) == [done] and len(files) == 5 and not any([*runs.values(), *files.values()]), f"run names: a locked remote device gets none from /api/runs or /api/live ({runs} {files})")
