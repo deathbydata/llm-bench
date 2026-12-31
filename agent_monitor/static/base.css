@@ -96,6 +96,7 @@ body:has(#view-graph) #main, body:has(#view-target) #main { flex: 1 1 0; min-hei
 #main { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-height: 70vh; }
 #main > * { grid-area: 1 / 1; min-width: 0; }
 #main > #drawer, #main > .cp-card { position: sticky; top: 0; z-index: 35; justify-self: end; align-self: stretch; contain: size; width: 384px; max-width: 92vw; max-height: 100vh; margin: 0 -24px 0 0; border-width: 0 0 0 1px; border-radius: 0; box-shadow: -18px 0 50px #000A; animation: slidein .18s ease-out; }
+#main.cp-expanded > #drawer, #main.cp-expanded > .cp-card { margin-right: 0; }       /* expanded: no page padding to cross */
 @keyframes slidein { from { transform: translateX(100%); } }
 /* how much of the view's right side the panel covers: the Graph and Target overlays anchored there move by it */
 @property --am-over { syntax: "<length>"; inherits: true; initial-value: 0px; }
