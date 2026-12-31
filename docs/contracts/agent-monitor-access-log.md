@@ -32,13 +32,25 @@ may delete files older than 7 days.
   `tail_mb` for the first load. A file that was replaced or cut has the target's log read and counted anew. A bad line, or one over 16 KB, is skipped. With no setting, no map for the run, no readable folder for its target or no known
   time window, every field below is absent and touches are as without a log. A folder that is not there does not stop the start.
 - **Paths** are put in the form touches have ([agent-monitor-plugin.md](agent-monitor-plugin.md), "Touches"): no trailing `/`, and a value
-  or what looks like a secret is `{id}`. Paths are compared whole in that form: a request for `/users/5` is not one for a touched `/users/{id}`.
+  or what looks like a secret is `{id}`; `.` and `..` segments are resolved and `;params` dropped first. Paths are compared whole in that form: a request for `/users/5` is not one for a touched `/users/{id}`.
 - **Run.** A request belongs to a run when its second is inside the run's `started` to `ended` (open while it runs) and the target is the
   run's own map, the one found without `&map=`. A run that is over with no `ended` has no window.
-- **Kind.** 2xx `ok`; 404 and 410 `miss`; a 3xx to the map's login page `login`, any other 3xx `ok`; 401 and 403 `refused`; 5xx `error`;
-  anything else `other`. The login page is the map endpoint whose `id` is `login`.
-  A 3xx with no `location` is `login` when the request matches the map's `login_redirect` ([agent-monitor-target-map.md](agent-monitor-target-map.md)) and its own path is not the
-  login page; without that field it is `ok`.
+- **Kind.**
+
+  | Kind | Answer |
+  |---|---|
+  | `ok` | 2xx |
+  | `redirect` | a 3xx that is not `login`. It does not make a path discovered and does not clear "blocked by login" |
+  | `login` | a 3xx to the map's login page, the map endpoint whose `id` is `login` |
+  | `miss` | 404, 410 |
+  | `refused` | 401, 403 |
+  | `error` | 5xx |
+  | `other` | anything else |
+
+  A 3xx with no `location` is `login` when the request matches the map's `login_redirect` ([agent-monitor-target-map.md](agent-monitor-target-map.md);
+  `GET` there covers `HEAD`) and its own path is not the login page. Always `redirect`: a POST 302 (ambiguous), a redirect that only adds
+  or removes a trailing slash, and a login-class answer on a path in the map's optional `login_exempt` (a list of paths, e.g.
+  `["/logout.php"]`).
 - **Tool call.** Of the run's tool lines in flight in the request's second, floor(`started`) to ceil(`ended`) + 2 s, the one whose `paths`
   has the path, the one started latest of several; else the only one in flight; else none, and the request counts for the run alone. A line without
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent
@@ -49,8 +61,8 @@ may delete files older than 7 days.
 ## 3. What it adds
 On `surface` of a run (`/api/run/<plugin>/<run>/surface`):
 ```
-path_status:  {<path>: {ok, miss, login, refused, error, last: ISO time, on_map: true|false}}
-run_requests: {total, ok, miss, login, refused, error, discovered}
+path_status:  {<path>: {ok, redirect, miss, login, refused, error, last: ISO time, on_map: true|false}}
+run_requests: {total, ok, redirect, miss, login, refused, error, other, discovered, discovered_shown}
 ```
 On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests` and `misses`, the requests joined to its tool calls and the misses among
 them. On a tool line (`/api/state`, `/api/events`), absent for none:
@@ -58,7 +70,10 @@ them. On a tool line (`/api/state`, `/api/events`), absent for none:
 requests: [{path, status, kind, method}],  requests_more: <how many were left out>
 ```
 - `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are only in `total`.
-- `discovered`: paths with an `ok` that are not on the map.
+- The seven kinds of `run_requests` add up to `total`.
+- `discovered`: paths with an `ok` that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
+  .ico .woff .woff2 .ttf`. It is the full count, also when `paths` or `path_status` is cut; `discovered_shown` is how many of them
+  `path_status` has.
 - `requests`: the first 8, in log order. `requests_more` is absent when none was left out.
 - A change is a `run` event for `surface` or `tree`; a tool line that changed is sent again with a `conversation` event.
 - Bounds: 100,000 requests a target, 5,000 paths a run (the paths with only misses go first), and the last 20,000 requests of a run can still change their tool line.
