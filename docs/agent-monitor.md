@@ -110,7 +110,7 @@ chosen; one that does not load is asked for twice more, then a notice says to re
 - Over the Graph and the Target view: a LIVE line with the counts, and the newest events. Each branch under the root has its own
   colour, the same in the Graph, the Target view, the tree and the feed.
 - A framework that works in phases gets a phase rail under the totals.
-- A click on an agent, an endpoint or a finding opens the drawer beside the view.
+- A click on an agent, an endpoint or a finding opens the drawer, which slides in from the right over the view (the view keeps its width; its button or Esc closes it).
 - The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
   the run list.
 - The views offered, and the one the page opens with, are the plugin's; a view you chose stays while the plugin has it.

@@ -241,6 +241,7 @@ function drawer() {
   const item = callBox.hidden && (agent || point || finding || asset || layer);
   const was = box.hidden;
   box.hidden = !item;
+  document.documentElement.toggleAttribute("data-selection", !!item || !callBox.hidden);       // the panel is over the view
   if (!item) { box.replaceChildren(); drawerSig = turned = ""; trail = card = null; return; }
   const convs = agent ? m.conversations.filter(c => c.agent === agent.id) : [];
   const todos = agent ? m.plan.todos.filter(t => t.agent === agent.id) : [];
