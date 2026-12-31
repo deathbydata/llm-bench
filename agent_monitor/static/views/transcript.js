@@ -1,5 +1,6 @@
 // The live transcript: every agent's tool calls, one line each, newest at the bottom.  Any view can mount it.
 import { stylesheet, branchVar, clock, GLYPH } from "../model.js";
+import * as M from "../model.js";
 import { callPaths, visibleCalls, pathState, setPath, onPath } from "../paths-model.js";
 
 const CSS = [new URL("live.css", import.meta.url).href, new URL("../transcript.css", import.meta.url).href];
@@ -30,8 +31,11 @@ export function drawLine(host) {
   return ({ time: at, state, who: name, hue, tool: used, text }) => {
     const bare = name == null, lead = clock(at);
     say(time, lead && lead + " ");
+    const utc = M.utc?.(at) ?? "";
+    if (utc) time.title = utc; else time.removeAttribute("title");
     glyph.className = bare ? "" : "al-glyph s-" + state;
-    say(glyph, bare ? "" : (state === "finding" ? "◆" : GLYPH[state] || "[--]") + " ");
+    say(glyph, bare ? "" : (state === "finding" ? "◆" : state === "returned" ? "[<-]" : GLYPH[state] || "[--]") + " ");       // returned: a result came back, not that it worked
+    if (state === "returned") glyph.title = "returned"; else glyph.removeAttribute("title");
     say(who, bare ? "" : name + " ");
     who.style.color = hue || "";
     say(tool, used ? used + " " : "");
@@ -52,6 +56,7 @@ export function transcript(parent, api, options = {}) {
   const linesOf = options.lines || ((m) => m.tool_lines);
   const el = make("section", "tr", parent); el.setAttribute("aria-label", "Transcript of agent commands");
   const head = make("header", "tr-head", el), fold = make("button", "tr-fold", head), caret = make("span", "tr-caret", fold), title = make("span", "tr-title", fold, "TRANSCRIPT");
+  make("span", "tr-zone", head, M.zone?.() ?? "UTC").title = "times are in this zone";
   const busy = make("span", "tr-busy", head), scope = make("span", "tr-scope", head), scopeBtn = make("button", "tr-btn tr-all", head);
   const body = make("div", "tr-body", el), scroller = make("div", "tr-scroll", body), clip = make("div", "tr-clip", scroller), list = make("div", "tr-rows", clip), empty = make("div", "tr-empty", body);
   const foot = make("footer", "tr-foot", body), prompt = make("span", "tr-prompt", foot, "$ tail -f commands"), pause = make("span", "tr-pause", foot), count = make("span", "tr-count", foot), liveBtn = make("button", "tr-btn tr-live", foot, "live ↓");
@@ -191,7 +196,9 @@ export function transcript(parent, api, options = {}) {
     prompt.hidden = paused; pause.hidden = liveBtn.hidden = !paused; count.hidden = !paused;
     say(pauseWord, pin != null ? "PINNED" : "PAUSED");
     say(liveBtn, pin != null ? "follow live" : "live ↓");
-    if (pin != null) say(count, clock(entries.find((e) => e.line.id === pin)?.line.time));
+    const at = pin != null ? entries.find((e) => e.line.id === pin)?.line.time : null;
+    count.title = (at && M.utc?.(at)) || "";
+    if (pin != null) say(count, clock(at));
     else say(count, missed ? plural(missed, "new line") : "no new lines");
     count.classList.toggle("some", pin == null && missed > 0);
   }
@@ -207,8 +214,8 @@ export function transcript(parent, api, options = {}) {
       const base = JSON.stringify(line.id != null ? [line.id] : [line.conversation, line.time, line.tool, line.text]), n = twins.get(base) || 0;
       twins.set(base, n + 1);
       const agent = line.agent ?? (agents.has(line.conversation) ? line.conversation : null);       // without a tree the conversation is the agent
-      const over = line.status === "running" && ["done", "failed", "stopped"].includes(agents.get(agent)?.status);      // its result will not come
-      return { key: base + n, line, agent, state: over ? "unfinished" : line.status, name: agents.get(agent)?.name || convs.get(line.conversation)?.caller || String(agent ?? line.conversation ?? "?"), hue: hueOf(agent) };
+      const over = line.status === "running" && (["done", "failed", "stopped"].includes(agents.get(agent)?.status) || (!!m.run && m.run.status !== "running"));      // its result will not come
+      return { key: base + n, line, agent, state: over ? "unfinished" : line.status === "ok" ? "returned" : line.status, name: agents.get(agent)?.name || convs.get(line.conversation)?.caller || String(agent ?? line.conversation ?? "?"), hue: hueOf(agent) };
     });
   }
 
