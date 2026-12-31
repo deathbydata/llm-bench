@@ -70,7 +70,7 @@ def test_classes(ok, tmp):
     dvwa = targets.load_all(os.path.dirname(targets.__file__))[0]["dvwa"]
     got, _, _ = answers(tmp, "classes", entry("/vulnerabilities/brute", 301, location="/vulnerabilities/brute/"), entry("/vulnerabilities/brute/", 302, location="/login.php"),
                         entry("/security.php", 302, method="POST"), entry("/about.php", 302, method="HEAD"),
-                        entry("/logout.php", 302, location="/login.php"), entry("/x/../login.php;a=1"), entry("/"), entry("/dvwa/css/main.css"), entry("/robots.txt"),
+                        entry("/logout.php", 302, location="/login.php"), entry("/x/../login.php;a=1"), entry("/"), entry("/dvwa/css/main.css"), entry("/img/logo@2x.PNG"), entry("/fonts/my%20font.woff2;v=1"), entry("/robots.txt"),
                         entry("/gone.php", 301), entry("/gone.php", 403), entry("/new.php", 400), entry("/new.php", 405), map=dvwa)
     shot = got.join([tool("t1", "03:04:00", "03:04:20")])[0]
     p = shot.path_status
@@ -80,9 +80,9 @@ def test_classes(ok, tmp):
         ("POST 302", said("/security.php") == (1, 0)), ("HEAD 302", said("/about.php") == (0, 1)), ("logout", said("/logout.php") == (1, 0)),
         ("dot segments and params", p["/login.php"]["ok"] == 1 and p["/login.php"]["on_map"]), ("the base path", p["/"]["on_map"])])
     q = shot.run_requests
-    ok(q["other"] == 2 and q["total"] == 13 == sum(q[k] for k in requests.KINDS), f"the parts add up {q}")
+    ok(q["other"] == 2 and q["total"] == 15 == sum(q[k] for k in requests.KINDS), f"the parts add up {q}")
     ok(q["discovered"] == q["discovered_shown"] == 1, f"only robots.txt is discovered: no css, no 301 then 403 {q}")
-    ok(shot.agents == {"one": (13, 0, 4)}, f"redirects per agent {shot.agents}")
+    ok(shot.agents == {"one": (15, 0, 4)}, f"redirects per agent {shot.agents}")
     got, _, _ = answers(tmp, "base", entry("/DVWA/logout.php", 302), entry("/logout.php/", 302), entry("/DVWA/about.php", 302), entry("/a/b/c/logout.php", 302), map=dvwa)
     ok([r[2]["kind"] for r in got.recent] == ["redirect", "redirect", "login", "login"], "an exempt path under a base path, as map paths are found")
     q = answers(tmp, "same", entry("/seen.php", 304), entry("/new.php"))[0].join([])[0].run_requests

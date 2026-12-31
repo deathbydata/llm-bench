@@ -49,10 +49,8 @@ def window(run):
     return math.floor(start), None if end is None else math.ceil(end)
 
 
-@functools.lru_cache(4096)
-def path_of(path):
-    """A logged path in the form touches have, so that the two compare; `.` and `..` resolved and `;params` dropped first."""
-    head = re.split(r"[?#]", path, maxsplit=1)[0]
+def _resolved(head):
+    """The segments of a path as logged, `.` and `..` resolved and `;params` dropped."""
     out = []
     for s in head.split("/"):
         s = s.split(";")[0]
@@ -61,16 +59,25 @@ def path_of(path):
             del out[-1:]
         elif name not in ("", "."):
             out.append(s)
-    return touches.path_of("/" + "/".join(out) + path[len(head):]) or "/{id}"
+    return out
 
 
+@functools.lru_cache(4096)
+def path_of(path):
+    """A logged path in the form touches have, so that the two compare."""
+    head = re.split(r"[?#]", path, maxsplit=1)[0]
+    return touches.path_of("/" + "/".join(_resolved(head)) + path[len(head):]) or "/{id}"
+
+
+@functools.lru_cache(4096)
 def static(path):
-    name = path.rsplit("/", 1)[-1]
+    """A path as logged is a static file's; asked before path_of, which may make its name `{id}`."""
+    name = urllib.parse.unquote((_resolved(re.split(r"[?#]", path, maxsplit=1)[0]) or [""])[-1])
     return "." in name and name.rsplit(".", 1)[1].lower() in STATIC
 
 
 def parse(line):
-    """(second, method, path, status, to) of one log line, None for a bad one.  to: the path of a redirect, None when none is logged,
+    """(second, method, path, status, to, static file) of one log line, None for a bad one.  to: the path of a redirect, None when none is logged,
     False when it only adds or removes a trailing slash."""
     if len(line) > MAX_LINE:
         return None
@@ -96,7 +103,7 @@ def parse(line):
                 to = False
         except ValueError:
             to = None
-    return math.floor(at), method.upper(), path_of(path[:MAX_PATH]), status, to
+    return math.floor(at), method.upper(), path_of(path[:MAX_PATH]), status, to, static(path[:MAX_PATH])
 
 
 def kind(status, login=False):
@@ -200,7 +207,7 @@ class Answers:
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
         any_new, self.log = False, log
-        for sec, method, path, status, to in log.rows[max(0, self.next - log.first):]:
+        for sec, method, path, status, to, asset in log.rows[max(0, self.next - log.first):]:
             if sec < self.start or (self.end is not None and sec > self.end):
                 continue
             any_new, self.latest = True, max(self.latest, sec)
@@ -213,7 +220,7 @@ class Answers:
                 if len(self.paths) > MAX_PATHS * 1.1:
                     self.paths = dict(self._ranked()[:MAX_PATHS])
             mine[0][k] += 1
-            if 200 <= status < 300 and not mine[2] and not static(path) and len(self.found) < MAX_HELD:
+            if 200 <= status < 300 and not mine[2] and not asset and len(self.found) < MAX_HELD:
                 self.found.add(path)
             mine[1] = max(mine[1], sec)
             self.totals[k] += 1
