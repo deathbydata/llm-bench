@@ -139,6 +139,35 @@ def matching(ok, new):
     ok(all(ask(two(task=t, calls=c)) is None for t in ("{", task(schema=2)) for c in ("{", {"calls": [{**row(), "time": "?"}]})), "nor one whose calls cannot tell")
 
 
+def two_tasks(ok, root):
+    """Through the server: the same roles in two tasks, and an agent whose first call failed."""
+    from ..server import app as server
+    from .selftest_base import line, rec
+    write(root, "t1", task=task(), agents=ROLES, calls={"calls": [row(), row("03:20:35Z", "planner", (700, 70))]})
+    write(root, "t2", task=task(started=DAY + "05:00:00Z", ended=DAY + "06:00:00Z"), agents=ROLES, calls={"calls": [row("05:10:05Z")]})
+    store = server.LiveStore()
+    runs = server.Runs(store, {"artex_runs_dir": root}, None, "artex")
+    runs.poll()
+
+    def feed(span, conv, at, used, **more):
+        store.feed(line(rec(span, conv, start=DAY + at, new=[conv], lab__caller="artex", gen_ai__usage__input_tokens=used[0], gen_ai__usage__output_tokens=used[1], **more)))
+
+    def placed():
+        runs.match()
+        return {c["id"]: (c["agent"], c["run"] and c["run"]["id"]) for c in store.state()["conversations"]}
+
+    feed("a", "one", "03:10:00Z", (500, 40))
+    feed("b", "two", "05:10:00Z", (500, 40))
+    feed("c", "retry", "03:16:00Z", (None, None), status="error")
+    ok(placed() == {"one": ("worker", "t1"), "two": ("worker", "t2"), "retry": (None, None)}, "two tasks with the same roles: each call's run is its own")
+    feed("d", "retry", "03:20:30Z", (700, 70), base=1)
+    ok(placed()["retry"] == ("planner", "t1"), "an agent whose first call failed is placed by its second")
+    later = {"when": DAY + "03:01:00Z", "first_usage_time": DAY + "03:10:00Z"}
+    ok(ask(root, **later) == "worker" and ask(root, **{**later, "first_usage_time": None}) is None, "the row is looked for at the time of the call with the counts")
+    write(root, "t3", task=task(started=DAY + "03:05:00Z"), agents=ROLES, calls={"calls": [row()]})
+    ok(ask(root, **later) is None, "a task that was on by then, with such a row, is a rival")
+
+
 def touching(ok, root):
     origin = "http://shop.test:3001"
 
@@ -190,7 +219,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp:
         def new():
             return tempfile.mkdtemp(dir=tmp)
-        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new), lambda: touching(ok, new()), lambda: looks(ok)):
+        for part in (lambda: shapes(ok, new()), lambda: matching(ok, new), lambda: two_tasks(ok, new()), lambda: touching(ok, new()), lambda: looks(ok)):
             try:
                 part()
             except Exception:
