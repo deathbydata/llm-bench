@@ -35,7 +35,7 @@ LIST_NAME = re.compile(r"[\"']?\$?\{?" + NAME)
 CLOSES = {"[": "]", "(": ")", '"': '"', "'": "'"}
 # what stands before a URL that is not asked for: a Referer or Origin header, the name of an output file
 NOT_ASKED = re.compile(r"""(?:(?i:(?<![\w-])(?:referer|origin)(?:["']?\s{0,3}:|["']\]\s{0,3}=))\s{0,3}[rbfu]{0,2}"""
-                       r"""|(?<![^\s])(?:--referer|--output|-[sSkLfvi]{0,6}o)(?=[\s=])[\s=]{1,4})\s{0,3}["']?[^\s"']{0,200}\Z""")
+                       r"""|(?<![^\s])(?:--referer|--output(?:-document)?|-[sSkLfvi]{0,6}o|(?<!echo )-[sSkLfvi]{0,6}e)(?=[\s=])[\s=]{1,4})\s{0,3}["']?[^\s"']{0,200}\Z""")
 HEADERS = ("referer", "origin")
 SHELL = re.compile(r"""\\\r?\n|\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
 COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
