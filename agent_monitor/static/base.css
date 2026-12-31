@@ -90,12 +90,15 @@ nav.views button[aria-current] { background: var(--am-accent); color: var(--am-b
 
 /* layout and drawer; Graph and Target fill what the window has left */
 body:has(#view-graph), body:has(#view-target) { display: flex; flex-direction: column; height: 100vh; min-height: 640px; padding-bottom: 20px; }
-body:has(#view-graph) #main, body:has(#view-target) #main { flex: 1 1 0; min-height: 0; align-items: stretch; }
+body:has(#view-graph) #main, body:has(#view-target) #main { flex: 1 1 0; min-height: 0; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
 #view-graph, #view-target { height: 100%; border: 1px solid var(--am-line); border-radius: var(--am-radius); overflow: hidden; }
-body:has(#view-graph) #drawer, body:has(#view-target) #drawer { max-height: none; }
-#main { display: flex; gap: 12px; align-items: flex-start; }
-#view { flex: 1 1 0; min-width: 0; }
-#drawer { flex: 0 0 384px; width: 384px; background: color-mix(in srgb, var(--am-panel) 70%, var(--am-bg)); max-height: 90vh; overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 14px; }
+/* the selection panel (and the CALL card in its place) lies over the view, in the same cell: the view never re-flows */
+#main { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-height: 70vh; }
+#main > * { grid-area: 1 / 1; min-width: 0; }
+#main > #drawer, #main > .cp-card { position: sticky; top: 0; z-index: 35; justify-self: end; align-self: stretch; contain: size; width: 384px; max-width: 92vw; max-height: 100vh; margin: 0 -24px 0 0; border-width: 0 0 0 1px; border-radius: 0; box-shadow: -18px 0 50px #000A; animation: slidein .18s ease-out; }
+@keyframes slidein { from { transform: translateX(100%); } }
+html[data-selection] { overflow-x: clip; }
+#drawer { background: color-mix(in srgb, var(--am-panel) 70%, var(--am-bg)); overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 14px; }
 #drawer.in > * { animation: drawer .24s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes drawer { from { opacity: 0; transform: translateX(14px); } }
 .dtop { position: sticky; top: 0; z-index: 1; background: color-mix(in srgb, var(--am-panel) 70%, var(--am-bg)); border-bottom: 1px solid var(--rule); }
@@ -188,6 +191,5 @@ button.item > span { display: block; } button.item > .line { display: flex; }
 .t thead th { font-size: 11px; letter-spacing: .12em; color: var(--am-muted); }
 .frame { display: block; width: calc(100% - 28px); height: 180px; margin: 12px 14px 14px; border: 1px dashed var(--rule); border-radius: 6px; }
 @media (max-width: 1180px) { .topbar > .lab { display: none; } .topbar { gap: 8px 12px; } #lastevent { min-width: 0; } }
-@media (max-width: 900px) { #main { flex-wrap: wrap; } #drawer { flex: 1 1 100%; width: auto; } }
 @media (max-height: 880px) { body { padding-top: 14px; } .topbar, .titlebar { margin-bottom: 8px; } .totals { padding: 8px 16px; margin-bottom: 12px; } body:has(#view-graph), body:has(#view-target) { padding-bottom: 14px; } #rail { margin-bottom: 12px; padding: 8px 16px 6px; } }
-@media (prefers-reduced-motion: reduce) { #drawer.in > *, #drawer.turn > *, #drawer.turn > :not(.dtop), .step.active.here::after { animation: none; } .nav .sq { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #drawer.in > *, #drawer.turn > *, #drawer.turn > :not(.dtop), .step.active.here::after, #main > #drawer, #main > .cp-card { animation: none; } .nav .sq { transition: none; } }
