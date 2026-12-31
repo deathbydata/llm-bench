@@ -37,7 +37,7 @@ CLOSES = {"[": "]", "(": ")", '"': '"', "'": "'"}
 NOT_ASKED = re.compile(r"""(?:(?i:(?<![\w-])(?:referer|origin)(?:["']?\s{0,3}:|["']\]\s{0,3}=))\s{0,3}[rbfu]{0,2}"""
                        r"""|(?<![^\s])(?:--referer|--output|-[sSkLfvi]{0,6}o)(?=[\s=])[\s=]{1,4})\s{0,3}["']?[^\s"']{0,200}\Z""")
 HEADERS = ("referer", "origin")
-SHELL = re.compile(r"""\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
+SHELL = re.compile(r"""\\\r?\n|\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
 COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
 # what follows the end of a printed text that is then requested or run: a pipe, after other pipes or the end of its loop, into one of these
 PIPED = re.compile(r"(?:(?<=\|)(?!\|)|\s{0,8}(?:done|\})[ \t]{0,8}\|(?!\|))(?:[^;&|\n]{0,200}\|(?!\|)){0,3}[\s\\]{0,8}(?:sudo[ \t]{1,4})?"
@@ -198,7 +198,7 @@ def paths(text, where):
     low = text.lower()
     if not any(host in low for host in {h for h, _ in where}):
         return set()
-    text = _asked(re.sub(r"\\\r?\n", " ", text))
+    text = re.sub(r"\\\r?\n", " ", _asked(text))
     names = {f"{h}:{p}" for h, p in where} | {h for h, p in where if p in (80, 443) and "." in h}
     loops, found, bases, used, left = _loops(text), set(), {}, set(), MAX_FOUND
 
