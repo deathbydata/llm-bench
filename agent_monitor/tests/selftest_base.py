@@ -151,7 +151,7 @@ def test_store(ok):
     # the 30-minute rule
     s.feed(line(rec("d1", "c3", "started")), "day1")
     clock.now += 1799
-    s.feed(line(rec("d2", "c3", new=["x"])), "day1")
+    s.feed(line(rec("d2", "c7", new=["x"])), "day1")       # another conversation: its end says nothing about d1
     clock.now += 1799
     s.sweep()
     before = s.calls["d1"].info["status"]
@@ -493,13 +493,13 @@ def test_segments(ok):
     ok(list(where(s)) == ["c1", "c1~b1", "c1~c1"], "segments: a third run is a third one")
 
     a = run("a", 2)
-    for name, more in (("a retry of the first call", [rec("x", new=[task, "go"])]), ("a rewritten retry of it", [rec("x", new=[task, "go"], **again_)])):
+    for name, more in (("a retry of the first call", [rec("x", new=[task, "go"], start="2026-01-02T00:05:00Z")]), ("a rewritten retry of it", [rec("x", new=[task, "go"], start="2026-01-02T00:05:00Z", **again_)])):
         ok(list(where(play(a[0], *more, a[1]))) == ["c1"], f"segments: {name} does not split")
     for name, x in (("a compaction", rec("x", new=[task, "a summary"], **again_)), ("a compaction that keeps the first message", rec("x", new=[task, "go", "a summary"], **again_)),
                     ("the full list again", rec("x", new=[task, "go", "r1a", "o1a", "r2a", "new"])), ("another first message", rec("x", new=["sys", "other"])),
                     ("a call whose history is at the server", rec("x", new=[task, "go"], lab__previous_response_id="p"))):
         ok(list(where(play(*a, x))) == ["c1"], f"segments: {name} does not split")
-    late = rec("x", new=[task, "go"])
+    late = rec("x", new=[task, "go"], start="2026-01-02T00:05:00Z")
     ok(list(where(play(a[0], rec("x", status="started"), *a[1:], late))) == ["c1"], "segments: a retry that ends after the conversation went on does not split")
 
     for name, conv in (("without a conversation id", None), ("without messages", "c1")):
@@ -526,12 +526,208 @@ def test_segments(ok):
     for limits in ({}, {"max_calls": 2}):
         s = play(*a[1:], *lines[3:], *run("c", 4, **again_), **limits)
         ok(list(where(s)) == ["c1", "c1~c1"] and where(s)["c1~c1"][-1] == "c3", f"segments: when the first opening was not read, the next one counts {limits} ({where(s)})")
-    ok(list(where(play(a[1], a[2], a[0], rec("x", new=[task, "go"], **again_)))) == ["c1"], "segments: a retry of that one does not split")
+    ok(list(where(play(a[1], a[2], a[0], rec("x", new=[task, "go"], start="2026-01-02T00:05:00Z", **again_)))) == ["c1"], "segments: a retry of that one does not split")
     s = play(*a, rec("b1", status="started"), *run("b", 3), max_calls=1)
     ok(where(s) == {"c1": [], "c1~b1": ["b3"]} and s.bytes == held(s), f"segments: so is one whose start line was the only call left ({where(s)})")
     s = play(rec("n", None, "started"), *a, rec("m", status="started"), rec("m", "c2", new=["x"]), max_calls=1)
     s.feed(line(rec("n", new=[task, "go"])))
     ok(where(s) == {"c1": ["n"], "c2": ["m"]} and s.bytes == held(s), f"segments: a call may join a conversation that has only dropped ones ({where(s)})")
+
+
+def test_reruns(ok):
+    """The opening again when the conversation never went past it: a new run after an error or after ten minutes, else a retry."""
+    def ids(*recs, **limits):
+        s = stream.Store(**limits)
+        for r in recs:
+            s.feed(line(r))
+        return list(s.conversations)
+
+    def first(span, minute, status="ok", new=("task", "go"), **more):
+        return rec(span, status=status, new=new, start=f"2026-01-02T03:{minute:02}:00Z", **more)
+
+    ok(ids(first("a", 0), first("b", 11)) == ["c1", "c1~b"], "rerun: the opening again after more than ten minutes is a new run")
+    ok(ids(first("a", 0, "error"), first("b", 1)) == ["c1", "c1~b"], "rerun: so it is when the only call ended in an error")
+    ok(ids(first("a", 0), first("b", 11, lab__messages__rewritten=True)) == ["c1", "c1~b"], "rerun: also marked rewritten")
+    ok(ids(first("a", 0), rec("b", status="started", start="2026-01-02T03:11:00Z"), first("b", 11)) == ["c1", "c1~b"], "rerun: a bare start line first changes nothing")
+    ok(ids(first("a", 0), first("b", 10)) == ["c1"], "rerun: a retry within ten minutes does not split")
+    ok(ids(first("a", 0), first("b", 8), first("c", 16)) == ["c1"], "rerun: retries one after the other do not split")
+    ok(ids(first("a", 0), first("b", 1, "error"), first("c", 2)) == ["c1"], "rerun: an error that is not of the only call does not split")
+    ok(ids(first("a", 0), first("b", 11, new=("task", "other", "more"))) == ["c1"], "rerun: another list does not split")
+    ok(ids(first("a", 0), first("b", 1), first("c", 12), max_calls=1) == ["c1", "c1~c"], "rerun: the start of a call let go counts")
+
+
+def test_overtaken(ok):
+    """A lost end line in a log that goes on."""
+    clock = Clock()
+    s = stream.Store(max_calls=2, clock=clock)
+    status = lambda span: s.calls[span].info["status"] if span in s.calls else None
+
+    def feed(*a, **kw):
+        s.feed(line(rec(*a, **kw)), "day")
+
+    feed("lost", status="started")
+    feed("n1", None, "started")
+    feed("n2", None)
+    for i in range(3):
+        feed(f"a{i}", base=1, new=[f"m{i}"])
+    feed("busy", status="started", base=2)
+    clock.now += 299
+    feed("z", "c2", new=["x"])
+    s.sweep()
+    ok(status("lost") == "started" and len(s.conversations["c1"].calls) == 5, "overtaken: a running call waits for five minutes after a later one ended")
+    clock.now += 1
+    feed("z2", "c2", base=1, new=["x"])
+    s.sweep()
+    ok(status("lost") is None and [c.info["span_id"] for c in s.conversations["c1"].calls] == ["a2", "busy"], "overtaken: then it is unfinished and no longer holds back max_calls")
+    ok(status("busy") == "started" and status("n1") == "started", "overtaken: not the latest call, nor one without a conversation")
+    s = stream.Store(clock=clock)
+    feed("lost", status="started")
+    feed("a", base=1, new=["m"])
+    clock.now += 200
+    feed("a", base=1, new=["m"])
+    clock.now += 100
+    s.sweep()
+    ok(status("lost") == "unfinished", "overtaken: an end line read again does not start the time again")
+    feed("lost", new=["x"])
+    ok(status("lost") == "ok" and s.state()["conversations"][0]["unfinished"] == 0, "overtaken: a late end line still replaces the mark")
+
+
+def test_totals(ok):
+    """total_*: over all calls, whatever was dropped."""
+    keys = ("total_input_tokens", "total_output_tokens", "total_cache_read_tokens", "total_errors")
+    more = {"gen_ai__usage__cache_read__input_tokens": 5}
+
+    def total(s):
+        c = {c["id"]: c for c in s.state()["conversations"]}["c1"]
+        return tuple(c.get(k) for k in keys), c["calls"] + c["calls_dropped"]
+
+    s = stream.Store(max_conversations=2, max_calls=2)
+    lines = [x for i in range(5) for x in (rec(f"a{i}", status="started", base=i), rec(f"a{i}", base=i, new=["x"], status="error" if i == 1 else "ok", **more))]
+    for x in lines:
+        s.feed(line(x))
+    want = (50, 10, 25, 1), 5
+    ok(total(s) == want and s.state()["conversations"][0]["input_tokens"] == 20, f"totals: calls let go still count, the held-only sum stays beside them ({total(s)})")
+    s.feed(line(rec("a4", base=4, new=["x"], **more)))
+    s.feed(line(rec("a4", base=4, new=["x"], **more)))
+    ok(total(s) == want, "totals: a second end line counts once")
+    for x in lines:
+        s.feed(line(x))
+    ok(total(s) == want and s.bytes == held(s), f"totals: a log read again counts nothing twice ({total(s)})")
+    s.feed(line(rec("r", base=5, new=["x"], status="error", gen_ai__usage__input_tokens=None, gen_ai__usage__output_tokens=None)))
+    s.feed(line(rec("r", base=5, new=["x"], **more)))
+    want = (60, 12, 30, 1), 6
+    ok(total(s) == want, f"totals: a retry that worked replaces its failed attempt ({total(s)})")
+    s.feed(line(rec("y", "c2", new=["x"])))
+    s.feed(line(rec("z", "c3", new=["x"])))
+    gone = "c1" not in s.conversations
+    s.feed(line(rec("b", base=6, new=["x"], **more)))
+    want = (70, 14, 35, 1), 7
+    ok(gone and total(s) == want, f"totals: they survive the conversation being dropped whole ({total(s)})")
+    for x in lines + [rec("r", status="started", base=5), rec("r", base=5, new=["x"], **more)]:
+        s.feed(line(x))
+        if total(s) != want:
+            break
+    ok(total(s) == want and list(s.conversations)[-1] == "c1" and s.bytes == held(s), f"totals: and a log read again after that ({total(s)})")
+    ok(sum(c["id"].startswith("c1") for c in s.state()["conversations"]) == 1, "totals: its first call read again is no new run")
+
+
+def test_returned(ok):
+    """A conversation dropped whole keeps its place, and says that it was away."""
+    s = server.LiveStore(max_conversations=2)
+
+    def feed(span, conv, **kw):
+        s.feed(line(rec(span, conv, **{"new": ["x"], **kw})))
+
+    def shown(cid):
+        return {c["id"]: c for c in s.state()["conversations"]}.get(cid)
+
+    feed("a1", "root")
+    feed("a2", "root", base=1)
+    s.set_agent("root", "agent-0", ("strix", "r1"))
+    ok(s.state().get("conversations_dropped") == 0 and shown("root").get("returned") is False, "returned: nothing dropped yet")
+    feed("b", "k1")
+    feed("c", "k2")
+    s.unmatched()       # it forgets the agents of conversations that are gone
+    ok(shown("root") is None and s.state().get("conversations_dropped") == 1 and "root" not in s.agents, "returned: a dropped conversation is counted")
+    seq = s.seq
+    feed("a3", "root", base=2)
+    c = shown("root")
+    ok((c["agent"], c["run"]) == ("agent-0", {"plugin": "strix", "id": "r1"}) and "root" not in [u[0] for u in s.unmatched()], f"returned: it is placed again without matching ({c['agent']})")
+    ok(c.get("returned") is True and c["earlier_missing"] and c["messages"] == 3 and c["calls_dropped"] == 2 and s.bytes == held(s), "returned: it says so, with the calls and messages that are gone")
+    ok("root" in [x["id"] for x in s.state(seq)["conversations"]] and s.state()["conversations_dropped"] == 1, "returned: it is off the count, the one that made room is on it")
+
+    s = server.LiveStore(max_conversations=2)
+    feed("a1", "root")
+    s.set_agent("root", "agent-0", ("strix", "r1"))
+    feed("a2", "root", base=1, status="started")
+    feed("b", "k1")
+    feed("c", "k2")
+    ok(list(s.conversations) == ["root", "k2"], f"returned: one with a running call is dropped last ({list(s.conversations)})")
+    feed("d", "k3", status="started")
+    feed("e", "k4")
+    ok(list(s.conversations) == ["k3", "k4"], f"returned: when all others run, the oldest goes, never the newest ({list(s.conversations)})")
+    feed("a2", "root", base=1)
+    c = shown("root")
+    ok(c["agent"] == "agent-0" and c["calls"] + c["calls_dropped"] == 2, "returned: the end line of a call that ran brings it back, counted once")
+
+    # segments: the later run is the one that goes on, and a new run gets no old place
+    s = server.LiveStore(max_conversations=2)
+    for n in "ab":
+        feed(f"{n}1", "id", new=["task"], start=f"2026-01-0{2 if n == 'a' else 3}T00:00:00Z")
+        feed(f"{n}2", "id", base=1)
+        s.set_agent("id" if n == "a" else "id~b1", n, ("strix", n))
+    feed("k", "k1")
+    feed("l", "k2")
+    feed("b3", "id", base=2)
+    ok(shown("id~b1") and shown("id~b1")["agent"] == "b" and shown("id") is None, "returned: a call joins the later run of its stream id")
+    feed("c1", "id", new=["task"], start="2026-01-04T00:00:00Z")
+    ok(shown("id~c1") and shown("id~c1")["agent"] is None and "id~c1" in [u[0] for u in s.unmatched()], "returned: a new run is matched for itself")
+
+    with mock.patch.object(stream, "MAX_PAST", 3, create=True):
+        s = server.LiveStore(max_conversations=1)
+        for i in range(8):
+            feed(f"p{i}", f"p{i}")
+            s.set_agent(f"p{i}", "x", ("strix", "r1"))
+        ok(list(s.past) == ["p4", "p5", "p6"] == list(s.past_segments) and s.state()["conversations_dropped"] == 7, "returned: the map is bounded, the oldest is forgotten first")
+        feed("q", "p0", base=1)
+        ok(shown("p0")["agent"] is None and shown("p0")["returned"] is False, "returned: a forgotten one starts anew")
+
+
+def test_health(ok, tmp):
+    """/api/state says whether the stream is alive."""
+    d = os.path.join(tmp, "health")
+    os.mkdir(d)
+    log = os.path.join(d, "2026-01-02.jsonl")
+    append(log, rec("a1", new=["x"]), b"{bad\n")
+    os.utime(log, (T0, T0))
+    port = free_port()
+    app = server.App({**server.DEFAULTS, "port": port, "prompt_stream_dir": d})
+    app.store.clock = clock = Clock()
+    clock.now += 90
+    threading.Thread(target=app.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    def health():
+        def ask():
+            c = http.client.HTTPConnection("127.0.0.1", port)
+            try:
+                c.sock = dial(port)
+                c.request("GET", "/api/state")
+                return json.loads(c.getresponse().read()).get("stream")
+            finally:
+                c.close()
+        return again(ask)
+
+    try:
+        before = health()
+        app._read_stream()
+        ok(before == {"state": "folder not found", "readable": False, "last_line_age_s": None, "bad_lines": 0}, f"health: before the first read ({before})")
+        ok(health() == {"state": "ok", "readable": True, "last_line_age_s": 90, "bad_lines": 1}, "health: the age is that of the log's last line, not of the reading")
+        os.rename(d, d + "-away")
+        clock.now += 60
+        app._read_stream()
+        ok(health() == {"state": "folder not found", "readable": False, "last_line_age_s": 150, "bad_lines": 1}, "health: the folder is gone, the age goes on")
+    finally:
+        app.close()
 
 
 def test_tail(ok, tmp):
@@ -1047,7 +1243,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_right_run, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_reruns, ()), (test_overtaken, ()), (test_totals, ()), (test_returned, ()), (test_health, (tmp,)), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_right_run, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:

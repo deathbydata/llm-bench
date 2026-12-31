@@ -151,6 +151,18 @@ class LiveStore(Store):
         conv.starts = _starts(conv)         # the calls let go still count, so when they began must stay known
         super()._drop_call(conv)
 
+    def _leaving(self, conv):
+        """Its agent goes with it into `past`: it cannot be matched again when it comes back, as its first call is not held then."""
+        conv.starts = _starts(conv)
+        conv.place = self.agents.pop(conv.id, None), self.homes.pop(conv.id, None)
+        self.tried.pop(conv.id, None)
+
+    def _recall(self, cid):
+        conv = super()._recall(cid)
+        if conv and None not in conv.place:
+            self.agents[cid], self.homes[cid] = conv.place
+        return conv
+
     def _to_read(self, c, where=None):
         home = self.homes.get(c.info["conversation"])
         if home and c.output and c.info["status"] != "error":       # the tool calls of a broken reply were not made
@@ -277,6 +289,8 @@ class LiveStore(Store):
 
     def set_agent(self, cid, agent, home):
         with self.changed:
+            if cid in self.past:        # dropped while the plugin was asked
+                self.past[cid].place = agent, home
             if cid in self.conversations:
                 self.agents[cid], self.homes[cid] = agent, home
                 for c in self.conversations[cid].calls:
@@ -793,7 +807,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             after = args.get("after", "0")
             if not re.fullmatch(r"[0-9]{1,16}", after):
                 return self._send(400, {"error": "after must be a sequence number"})
-            return self._send(200, app.store.state(int(after)))
+            return self._send(200, {**app.store.state(int(after)), "stream": app.stream_health()})
         elif path.startswith("/api/conversation/"):
             c = app.store.conversation(urllib.parse.unquote(path[len("/api/conversation/"):]))
             if c is not None:
@@ -908,6 +922,12 @@ class App:
 
     def stream_state(self):
         return "not set" if self.tail is None else "ok" if self.tail.ok else "folder not found"
+
+    def stream_health(self):
+        """For /api/state: whether the feed is alive.  The age is that of the newest line: a log read late was last written earlier."""
+        at = self.store.last_line
+        return {"state": self.stream_state(), "readable": bool(self.tail and self.tail.ok),
+                "last_line_age_s": None if at is None else max(0, int(self.store.clock() - at)), "bad_lines": self.store.bad}
 
     def info(self):
         return {"version": __version__, "settings": self.keys, "settings_present": self.present, "stream": self.stream_state(),
