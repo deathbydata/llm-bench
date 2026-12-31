@@ -453,8 +453,8 @@ class Store:
         self.agents = {}            # conversation id -> agent id, for a subclass that knows them
         self.heard = {}             # log -> when it got its last line
         self.last_line = None       # when the latest line of any log came
-        # span id of a dropped call -> None: a late line must not bring it back; or, dropped with its whole conversation,
-        # (that one's id and began, its figures in the totals there, whether it had ended): its end line may
+        # span id of a dropped call -> (its conversation's id and began, its figures in the totals there, whether a start line is
+        # refused, whether it was dropped alone): then a late end line only corrects the totals, else it brings the call back
         self.evicted = collections.OrderedDict()
         self.order = 0
         self.bad = 0
@@ -498,9 +498,9 @@ class Store:
         with self.changed:
             old = self.calls.get(span)
             gone = self.evicted.get(span)
-            if (span in self.evicted and (gone is None or is_open and gone[3])) or (old and is_open and not old.open):
+            if is_open and (gone and gone[3] or old and not old.open):
                 return False        # dropped, or a start line read again after its end line
-            home = self._take_back(span) if gone else None
+            home = self._take_back(span) if gone and not gone[4] else None
             c = _Call()
             if old:
                 c.order, c.log = old.order, old.log
@@ -530,6 +530,8 @@ class Store:
                 "partial": a.get("lab.partial") is True, "rewritten": a.get("lab.messages.rewritten") is True,
                 "messages_base": c.base, "messages_total": _num(a.get("lab.messages.total")),
                 "system_hash": _text(a.get("lab.system.hash"), 64), "tools_hash": _text(a.get("lab.tools.hash"), 64)}
+            if gone and gone[4]:
+                return self._recount(span, _figures(c))
             sid = _text(a.get("gen_ai.conversation.id"), 256)
             if sid and home and home.stream == sid:
                 cid = home.id       # where it was
@@ -701,7 +703,7 @@ class Store:
 
     def _take_back(self, span):
         """A call dropped with its whole conversation is here again: that one, if it is known, no longer counts it as dropped."""
-        cid, began, figures, _ = self.evicted.pop(span)
+        cid, began, figures, *_ = self.evicted.pop(span)
         conv = self.conversations.get(cid) or self.past.get(cid)
         if conv is None or conv.began != began:         # forgotten, with its totals
             return None
@@ -711,6 +713,19 @@ class Store:
             self._event("conversation", cid)            # the call may turn up in another one
             conv.seq = self.seq
         return conv
+
+    def _recount(self, span, figures):
+        """An end line of a call that was dropped alone: its figures replace those in the totals.  True if they differ."""
+        cid, began, had, *rest = self.evicted[span]
+        conv = self.conversations.get(cid) or self.past.get(cid)
+        if conv is None or conv.began != began or figures == had:
+            return False
+        conv.totals = [a - b + c for a, b, c in zip(conv.totals, had, figures)]
+        self.evicted[span] = cid, began, figures, *rest
+        if cid in self.conversations:
+            self._event("conversation", cid)
+            conv.seq = self.seq
+        return True
 
     def _leaving(self, conv):
         """The conversation is about to be dropped whole: for a subclass that keeps more of it."""
@@ -751,7 +766,7 @@ class Store:
             size = call.weight
         self._set_prefix(conv, _fold(missing, messages, call), size)
         self._forget(call)
-        self._set_gone(call.info["span_id"], None)
+        self._set_gone(call.info["span_id"], (conv.id, conv.began, _figures(call), True, True))
         self._event("call_removed", conv.id, call.info["span_id"])
         conv.seq = self.seq
 
@@ -773,7 +788,7 @@ class Store:
             if call.moved:      # a reader that missed the move does not know it was in this conversation
                 self._event("call_removed", gone, call.info["span_id"])
             self._note(conv, call)
-            self._set_gone(call.info["span_id"], (gone, conv.began, _figures(call), not call.open))
+            self._set_gone(call.info["span_id"], (gone, conv.began, _figures(call), not call.open, False))
         conv.calls = []
         self._remember(conv)
         self._event("removed", gone)

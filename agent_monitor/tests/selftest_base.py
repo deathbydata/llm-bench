@@ -634,6 +634,22 @@ def test_totals(ok):
     ok(total(s) == want and list(s.conversations)[-1] == "c1" and s.bytes == held(s), f"totals: and a log read again after that ({total(s)})")
     ok(sum(c["id"].startswith("c1") for c in s.state()["conversations"]) == 1, "totals: its first call read again is no new run")
 
+    clock = Clock()
+    s = stream.Store(max_calls=1, clock=clock)
+    s.feed(line(rec("slow", status="started")))
+    s.feed(line(rec("f", new=["x"], status="error", gen_ai__usage__input_tokens=None, gen_ai__usage__output_tokens=None)))
+    s.feed(line(rec("g", base=1, new=["x"], **more)))
+    clock.now += 300
+    s.sweep()
+    seq = s.seq
+    before = total(s), list(s.calls)
+    for _ in range(2):
+        s.feed(line(rec("slow", new=["x"], **more)))
+        s.feed(line(rec("f", new=["x"], **more)))
+    ok(before == (((10, 2, 5, 1), 3), ["g"]) and total(s) == ((30, 6, 15, 0), 3) and list(s.calls) == ["g"] and s.bytes == held(s),
+       f"totals: a late end line and a retry of calls let go by max_calls still count, once ({before}, {total(s)})")
+    ok([c["id"] for c in s.state(seq)["conversations"]] == ["c1"] and s.seq == seq + 2, "totals: the conversation is sent again only when they change")
+
 
 def test_returned(ok):
     """A conversation dropped whole keeps its place, and says that it was away."""
