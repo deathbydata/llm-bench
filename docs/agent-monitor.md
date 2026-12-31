@@ -150,6 +150,10 @@ through it. A call that names nothing on the target has no path, but it has a ti
 
 The detail level, the filters of findings and labels, and the minimised transcript are kept in the browser; a pin and the chips are not.
 
+The run shown has only its own traffic: a conversation placed on another run is left out, one not placed counts only inside the run's time, and
+the LIVE line says how many were "unmatched". When the stream is not readable, or a running run has had no line for over two minutes, the header
+says STREAM LOST with the age of the last line, and the figures are muted. Tokens and errors are totals over all calls, held or not.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|

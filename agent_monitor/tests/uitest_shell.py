@@ -26,7 +26,7 @@ from agent_monitor.tests import drop_lock, take_lock
 
 STATIC = os.path.join(APP, "static")
 MODE = {"plugin": False, "levels": None, "status": "running", "note": "first text", "grafana": False, "busy": False,
-        "looks": {}, "order": False, "views": None, "default_view": None, "sequence": None, "map": False}      # what the demo plugin brings to the page
+        "looks": {}, "stream": None, "dropped": 0, "two": False, "order": False, "views": None, "default_view": None, "sequence": None, "map": False}      # what the demo plugin brings to the page
 LOSE, GONE, ASKED = set(), set(), []         # files whose next request fails, files that always do, and every file asked for
 EVIL = "<img src=x onerror=window.__pwn=1>"
 T = "2026-01-02T03:04:%02d.000Z"
@@ -47,7 +47,8 @@ CALLS = [call("s1", "c1", 5), call("s2", "c1", 10, "started", input_tokens=None,
 
 def conv(cid, agent, caller, running=0, errors=0, earlier=False):
     return {"id": cid, "seq": 5, "agent": agent, "plugin": "demo" if caller == "tool-x" else "stream", "caller": caller, "lane": "A", "model": "demo-model", "calls": 1, "calls_dropped": 0,
-            "running": running, "errors": errors, "earlier_missing": earlier, "messages": 4}
+            "running": running, "errors": errors, "earlier_missing": earlier, "messages": 4,
+            **({"run": {"plugin": "demo", "id": "r1"}} if agent else {"run": None, "first_start": T % 7, "last_start": T % 7})}
 
 
 CONVS = [conv("c1", "a1", "tool-x", running=1, earlier=True), conv("c2", None, "tool-x", errors=1), conv("c3", None, "other")]
@@ -61,7 +62,7 @@ DETAIL = {"conversation": conv("c1", "a1", "tool-x"), "messages": [], "seq": 5,
 
 def runs():
     return [{"id": "r1", "name": "demo-run", "target": "demo target", "mode": "quick", "status": MODE["status"], "started": T % 0,
-             "ended": None if MODE["status"] == "running" else T % 50}]
+             "ended": None if MODE["status"] == "running" else T % 50}] + [{"id": "r2", "name": "second-task", "status": "running", "started": T % 0, "ended": None}] * MODE["two"]
 
 
 # a map with two layers and three assets; three findings, listed out of order; the first one found reaches two assets
@@ -108,7 +109,8 @@ def answer(path, query, grafana):
     if path == "/api/state":
         after = int(urllib.parse.parse_qs(query).get("after", ["0"])[0])
         new = after != 5
-        return {"seq": 5, "reset": after == 0, "removed_conversations": [], "removed_calls": [], "conversations": CONVS if new else [], "calls": CALLS if new else []}
+        return {"seq": 5, "reset": after == 0, "removed_conversations": [], "removed_calls": [], "conversations": CONVS if new else [], "calls": CALLS if new else [],
+                "conversations_dropped": MODE["dropped"], **({"stream": MODE["stream"]} if MODE["stream"] else {})}
     if path.startswith("/api/conversation/"):
         cid = path.rsplit("/", 1)[1]
         return DETAIL if cid == "c1" else {"calls": [], "system": {}, "tools": {}, "conversation": {"id": cid}}
@@ -382,8 +384,8 @@ def drive(ws, base, shots=None):
 
     # ---- pref keys per run, and a view name that is not one
     go("#view=feed&run=r1")
-    click("[data-caller=other]")
-    ok(js("localStorage.getItem('am.feed.r1.caller')") == '"other"', "pref key holds the selected run")
+    click("[data-caller=tool-x]")
+    ok(js("localStorage.getItem('am.feed.r1.caller')") == '"tool-x"', "pref key holds the selected run")
     go("#view=constructor")
     ok(wait("!!document.querySelector('#view-panels .node')"), "an inherited name opens the default view")
     js("location.hash='view=toString'")
@@ -525,6 +527,51 @@ def drive(ws, base, shots=None):
     ok(bool(got) and got[0] in ("16:04:05", "16:04:07") and got[1] == got[0].replace("16:", "03:", 1) + " UTC" and got[2] != "", "the page prints a UTC instant 13 hours on, names the zone, and its title holds the UTC value", got or js("[location.hash, (document.querySelector('#view-feed')||{}).textContent?.slice(0,160)]"))
     ws.call("Emulation.setTimezoneOverride", timezoneId="")
     ws.call("Emulation.setTimezoneOverride", timezoneId="UTC")
+
+    # ---- whose traffic: the run shown only; what is unplaced, only inside its time
+    kept = list(CALLS), list(CONVS)
+    away = conv("c4", None, "tool-x")
+    away.update(first_start="2026-01-01T00:00:00.000Z", last_start="2026-01-01T00:00:01.000Z")
+    CONVS.append(away)
+    CALLS.append(call("s8", "c4", 4))
+    MODE.update(two=True, dropped=2)
+    js("localStorage.removeItem('am.feed.r2.caller')")
+    go("#view=feed&run=r2")
+    has("#runname", "second-task", "a second task with the same agent ids")
+    ok(wait("!!document.querySelector('#view-feed [data-conversation=c2]')") and js("!document.querySelector('[data-conversation=c1]') && !document.querySelector('[data-conversation=c4]')"),
+       "the second task shows none of the first's calls, nor an unplaced conversation from before it")
+    go("#view=target&run=r2")
+    has("#view-target .al-counts", "1 unmatched", "the unplaced conversation outside the window is counted")
+    has("#view-target .al-counts", "2 conversations not held", "dropped conversations are said")
+    has("#view-target .al-events", "1 model call", "tokens and calls of the first task are left out")
+    CALLS[:], CONVS[:] = kept
+    MODE.update(two=False, dropped=0)
+
+    # ---- totals are over all calls, held or not; a returned tool call
+    first = dict(CONVS[0])
+    CONVS[0].update(total_input_tokens=41200000, total_output_tokens=163000, total_cache_read_tokens=5, total_errors=6, calls_dropped=112, returned=True)
+    js("localStorage.removeItem('am.feed.r1.caller')")
+    go("#view=feed&run=r1")
+    for want in ("114 calls", "in 41.20M", "out 163.0k", "6 errors", "112 earlier calls not held", "returned"):
+        has("[data-conversation=c1] .ghead", want, "conversation head: " + want)
+    go("#view=target&run=r1&sel=agent%3Aa1")
+    has("#drawer .facts", "in 41.20M \u00b7 out 163.0k", "an agent's tokens are the totals")
+    has("#view-target .al-ticker", "[<-]", "a returned call in the ticker")
+    CONVS[0] = first
+
+    # ---- stream health
+    good = {"state": "ok", "readable": True, "last_line_age_s": 3, "bad_lines": 0}
+    for why, bad in (("no folder", {"state": "folder not found"}), ("unreadable", {"readable": False}), ("quiet too long", {"last_line_age_s": 252})):
+        MODE["stream"] = {**good, "last_line_age_s": 252, **bad}
+        go("#view=target&run=r1")
+        has("#view-target .al-live", "STREAM LOST", "stream lost: " + why)
+        has("#view-target .al-last", "last line 4m 12s ago", "stream lost, the age: " + why)
+        has("#live", "stream lost", "stream lost at the top: " + why)
+        MODE["stream"] = {**good, "bad_lines": 3}
+        ok(wait("document.querySelector('#view-target .al-live')?.textContent==='LIVE' && !document.querySelector('.al-head.lost, #head.lost')"), "back to LIVE: " + why,
+           js("[document.querySelector('#view-target .al-live')?.textContent, document.querySelector('#live')?.textContent, window.__errs.join()]"))
+    ok(js("document.querySelector('#view-target .al-live').title") == "3 bad lines skipped", "bad lines are counted in the title")
+    MODE["stream"] = None
 
     # ---- a hash with another plugin, a watched run that ends, and nothing running
     go("#view=panels")

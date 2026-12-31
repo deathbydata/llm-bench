@@ -39,3 +39,13 @@ button.al-event { margin: 0; border-width: 0 0 0 1px; border-style: solid; borde
 .al-ticker button.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); }
 .al-ticker button.al-event.critical:hover { background: color-mix(in srgb, var(--am-lv-critical) 30%, transparent); }
 button.al-event:focus-visible { outline: 1px solid var(--am-accent); outline-offset: -1px; }
+.al-glyph.s-returned { color: color-mix(in srgb, var(--am-accent) 55%, var(--am-muted)); }
+/* the stream is lost: said in the warning tone, and nothing on the stage reads as live */
+.al-last { color: var(--am-lv-warning); }
+.al-head.lost { border-bottom-color: var(--am-lv-warning); background: color-mix(in srgb, var(--am-lv-warning) 9%, var(--am-panel)); }
+.al-head.lost .al-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--am-lv-warning); }
+.al-head.lost .al-live { color: var(--am-lv-warning); }
+.al-head.lost .al-events, .al-ticker.lost, .al-ticker.lost .al-prompt { color: var(--am-muted); }
+.al-ticker.lost .al-cursor { animation: none; background: var(--am-muted); }
+.am-target:has(.al-head.lost) :is(.tv-hud .strong, .tv-hud .hot, .al-un) { color: var(--am-muted); }
+:is(.am-target, .am-gv):has(.al-head.lost) :is(.tv-labels, .tr, .cp-strip, canvas, .gv-canvas, .gv-map) { filter: grayscale(.85); opacity: .6; }
