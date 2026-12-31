@@ -1,5 +1,5 @@
 // The shell: header, view switch, drawer and URL hash.  Views are loaded on demand; one that fails leaves the others working.
-import { createModel, h, add, kf, clock, utc, zone, ago, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
+import { createModel, h, add, kf, clock, utc, zone, ago, lostLine, GLYPH, onPath, branchVar, breachDepth, steps, stepAt, sequence, exploitsAt, levelWord } from "./model.js";
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 import { callCard } from "./callcard.js";
@@ -134,7 +134,7 @@ function lookNote(m) {
   return b;
 }
 
-const lastText = m => !m.contacted ? "connecting" : !m.live ? "not answering" : m.last_event ? "last event " + ago(m.last_event) : "no events yet";
+const lastText = m => !m.contacted ? "connecting" : !m.live ? "not answering" : m.lost ? lostLine(m.lost) : m.last_event ? "last event " + ago(m.last_event) : "no events yet";
 function lastEvent() {
   const el = $("lastevent"), m = store.model;
   if (el && m && el.textContent !== lastText(m)) el.textContent = lastText(m);
@@ -143,7 +143,7 @@ function lastEvent() {
 function header(force) {
   const m = store.model;
   if (!m || !m.settled) return;
-  const sig = JSON.stringify([view, menu, m.run, m.runs, m.plugin, m.plugins, m.usage, m.flags, m.live, m.contacted, m.busy, m.emblem, m.look_notes, idle(m)]);
+  const sig = JSON.stringify([view, menu, m.run, m.runs, m.plugin, m.plugins, m.usage, m.flags, m.live, m.contacted, m.busy, m.emblem, m.look_notes, idle(m), !!m.lost, m.bad_lines]);
   const el = $("elapsed");
   if (el && m.run) el.textContent = elapsed(m.run);
   lastEvent();
@@ -174,7 +174,10 @@ function header(force) {
     b.onclick = () => { choice = id; if (id !== view) show(id); else writeHash(); };
     nav.append(b);
   }
-  const live = add(h("span", "note live " + (m.live ? "on" : "off")), h("span", "dot"), h("span", "", "stream "), h("b", "", m.live ? "live" : m.contacted ? "stale" : "…"), h("span", "", " · "));
+  const lost = m.live && !!m.lost;
+  const live = add(h("span", "note live " + (lost ? "lost" : m.live ? "on" : "off")), h("span", "dot"), h("span", "", "stream "), h("b", "", lost ? "lost" : m.live ? "live" : m.contacted ? "stale" : "…"), h("span", "", " · "));
+  if (m.bad_lines) live.title = `${m.bad_lines} bad line${m.bad_lines === 1 ? "" : "s"} skipped`;
+  $("head").classList.toggle("lost", lost);
   live.id = "live";
   const lastBox = h("span", "", lastText(m));
   lastBox.id = "lastevent";
@@ -398,6 +401,7 @@ function render() {
   header();
   rail();
   call.update(m);
+  document.dispatchEvent(new CustomEvent("am:model", { detail: m }));
   drawer();
   if (mounted) {
     try { mounted.handle.update(store.model); } catch (e) { const id = mounted.id; mounted = null; notice($("view-" + id), id, e); }

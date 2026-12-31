@@ -99,7 +99,7 @@ model = {
   `(no conversation)`, the calls whose record names none, goes by the same rules as one conversation. It is never placed, its `plugin` is that of
   its latest caller, and it spans every such call since the monitor started, so rule 3 mostly leaves it out, as 1 of N.
   A conversation is sent again when it is placed; it then has `run` and no longer the two times, so replace the whole entry.
-  Apply the rules again when the run shown changes or ends. The page does not do this yet: it still sets `other_run` by agent id alone.
+  Apply the rules again when the run shown changes or ends. The page does this in `model.js`: what is left out is not in the model.
 - **What the server let go.** The server holds a bounded number of calls and conversations. In `/api/state`:
   - Per conversation, `calls`, `errors`, `unfinished`, `input_tokens` and `output_tokens` are of the calls **held only**, and fall when old ones are dropped.
     `total_input_tokens`, `total_output_tokens`, `total_cache_read_tokens` and `total_errors` are over **all** its calls the monitor has read; how many

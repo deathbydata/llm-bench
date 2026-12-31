@@ -87,16 +87,22 @@ def honest(ev, check, until):
     two = lambda i, paths, asked, **more: call(i, "a1", paths=[BASE + p for p in paths], requests=[{"path": p, "status": s, "kind": k, "method": "GET"} for p, s, k in asked], **more)
     lines = [two(1, ["/aaa", "/vuln"], [("/aaa", 404, "miss"), ("/vuln", 200, "ok")]), two(2, ["/vuln"], [("/aaa", 200, "ok")]),
              two(3, ["/vuln"], [], status="running", ended=None)]
+    lines[0]["requests"][1]["ambiguous"] = True
+    lines.append(two(4, ["/vuln"], [("/vuln", 200, "ok")]))
+    lines[-1]["requests"][0]["guessed"] = True
     points = [{"id": "p-aaa", "label": "/aaa", "state": "untested"}, {"id": "p-vuln", "label": "/vuln", "state": "untested"}]
     surface = {"points": points, "links": [{"agent": "a1", "point": "p-vuln", "recorded": False, "count": 3, "time": "2026-01-02T03:03:00.000Z"}], "touches_dropped": 0,
                "path_points": {BASE + "/aaa": "p-aaa", BASE + "/vuln": "p-vuln", "/aaa": "p-aaa", "/vuln": "p-vuln"}}
     ev(f"S.put({json.dumps(dict(MODEL, run={'id': 'r', 'status': 'stopped'}, tool_lines=lines, surface=surface))})")
     ev("S.select({kind: 'endpoint', id: 'p-vuln'})")
-    until("$$('.ec-call').length === 3")
+    until("$$('.ec-call').length === 4")
     answer = lambda i: ev(f"$('.ec-call[data-call=l{i}] .ec-answer')?.textContent ?? ''")
     check("the answer is this endpoint's, not the call's first", answer(1) == "200", answer(1))
     check("no request to this endpoint: no answer", answer(2) == "", answer(2))
     check("the run is over: a call with no result is unfinished", ev("!!$('.ec-call[data-call=l3] .ec-unfinished')"))
+    check("and says the word", ev("$('.ec-call[data-call=l3] .ec-word')?.textContent") == "unfinished")
+    marks = ev("$$('.ec-call').map(b => b.dataset.call + ':' + [...b.querySelectorAll('.ec-amb, .ec-guess')].map(e => e.textContent).join())")
+    check("an ambiguous row is tagged, a guessed one marked", sorted(marks) == ["l1:ambiguous", "l2:", "l3:", "l4:guessed"], marks)
     tag = ev("$('#drawer .tag').textContent")
     check("touched only: the tag reads as the scene's", tag == "touched, not judged", tag)
     ev("$('.ec-call[data-call=l1]').click()")

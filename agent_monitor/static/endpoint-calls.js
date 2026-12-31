@@ -29,7 +29,7 @@ export function endpointCalls(model, points) {
     const l = lines.get(c.id), over = l.status === "running" && (stopped || OVER.includes((model.agents || []).find(a => a.id === c.agent)?.status));
     const mine = callRequests(model, c.id).filter(here), first = mine[0];
     return { id: c.id, agent: c.agent, tool: c.tool, text: c.text, time: c.started || c.time, status: over ? "unfinished" : l.status,
-      answer: !first ? "" : first.kind === "miss" ? "missed" : String(first.status ?? ""), more: first ? mine.length - 1 : 0, unlisted: l.requests_more || 0 };
+      answer: !first ? "" : first.kind === "miss" ? "missed" : String(first.status ?? ""), more: first ? mine.length - 1 : 0, ambiguous: mine.some(r => r.ambiguous), guessed: mine.some(r => r.guessed), unlisted: l.requests_more || 0 };
   });
 }
 
@@ -64,7 +64,8 @@ function callRow(c, ep) {
   const at = h("span", "ec-time", clock(c.time));
   at.title = M.utc(c.time);
   const b = add(h("button", "ec-call mono"), at, h("span", "ec-glyph ec-" + c.status, GLYPH[c.status] || "[--]"),
-    h("span", "ec-tool", c.tool || "?"), h("span", "ec-text", (c.text || "").split("\n")[0]),
+    c.status === "unfinished" ? h("span", "ec-word", "unfinished") : null, h("span", "ec-tool", c.tool || "?"), h("span", "ec-text", (c.text || "").split("\n")[0]),
+    c.ambiguous ? h("span", "ec-amb", "ambiguous") : null, c.guessed ? h("span", "ec-guess", "guessed") : null,
     c.answer ? h("span", "ec-answer" + (c.answer === "missed" ? " ec-missed" : ""), c.answer + (c.more > 0 ? ` +${c.more}` : "")) : null);
   b.type = "button";
   b.dataset.call = c.id;
