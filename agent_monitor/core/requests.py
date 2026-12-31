@@ -99,12 +99,12 @@ def parse(line):
     return math.floor(at), method.upper(), path_of(path[:MAX_PATH]), status, to
 
 
-def kind(status, login=False, method="GET"):
-    """login: the answer sends the caller to the map's login page.  A POST 302 may be a form's normal answer: never `login`."""
+def kind(status, login=False):
+    """login: the answer sends the caller to the map's login page."""
     if 200 <= status < 300:
         return "ok"
     if 300 <= status < 400:
-        return "login" if login and not (method == "POST" and status == 302) else "redirect"
+        return "login" if login else "redirect"
     if status in (404, 410):
         return "miss"
     if status in (401, 403):
@@ -184,12 +184,13 @@ class Answers:
         return self.ends.locate(path, alias=False)[0]
 
     def _to_login(self, method, path, status, to):
-        """The answer sends the caller to the login page: its location says so, or with none logged the map's `login_redirect`."""
-        if to is False:
+        """The answer sends the caller to the login page: its location says so, or with none logged the map's `login_redirect`.
+        Never for the login page itself (a failed login), nor for a POST 302 with none logged: that may be a form's normal answer."""
+        if to is False or self._endpoint(path) == "login":
             return False
         if to is not None:
             return self._endpoint(to) == "login"
-        return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and self._endpoint(path) != "login"
+        return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and (method, status) != ("POST", 302)
 
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
@@ -198,7 +199,7 @@ class Answers:
             if sec < self.start or (self.end is not None and sec > self.end):
                 continue
             any_new, self.latest = True, max(self.latest, sec)
-            k = kind(status, self._to_login(method, path, status, to), method)
+            k = kind(status, self._to_login(method, path, status, to))
             if k == "login" and path in self.exempt:
                 k = "redirect"
             mine = self.paths.get(path)

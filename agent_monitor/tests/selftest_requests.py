@@ -54,10 +54,11 @@ def test_login_redirect(ok, tmp):
     rule = {"methods": ["GET"], "status": [302]}
     to = dict(MAP, login_redirect=rule)
     got, _, _ = answers(tmp, "redirect", entry("/a", 302, location=None), entry("/a", 302), entry("/b/1", 302, method="POST"), entry("/login.php", 302),
-                        entry("/b/2", 301), entry("/b/3", 302, location="/b/1"), entry("/b/4", 302, location="/login.php", method="POST"), map=to)
+                        entry("/b/2", 301), entry("/b/3", 302, location="/b/1"), entry("/b/4", 302, location="/login.php", method="POST"),
+                        entry("/login.php", 302, location="login.php", method="POST"), map=to)
     said = {p: (v["login"], v["redirect"]) for p, v in got.join([])[0].path_status.items()}
     table(ok, "a redirect with no location logged", [(f"{p} {said.get(p)}", said.get(p) == want) for p, want in (
-        ("/a", (2, 0)), ("/b/1", (0, 1)), ("/b/2", (0, 1)), ("/b/3", (0, 1)), ("/b/4", (0, 1)), ("/login.php", (0, 1)))])
+        ("/a", (2, 0)), ("/b/1", (0, 1)), ("/b/2", (0, 1)), ("/b/3", (0, 1)), ("/b/4", (1, 0)), ("/login.php", (0, 2)))])
     for n, bad in enumerate((None, True, {}, {"methods": "GET", "status": [302]}, {"methods": ["GET"], "status": ["302"]})):
         got, _, _ = answers(tmp, f"redirect{n}", entry("/a", 302), map=dict(MAP, login_redirect=bad) if bad is not None else MAP)
         ok(got.totals["redirect"] == 1 and not got.totals["login"], f"no usable field, a plain redirect: {bad}")
@@ -68,7 +69,7 @@ def test_login_redirect(ok, tmp):
 def test_classes(ok, tmp):
     dvwa = targets.load_all(os.path.dirname(targets.__file__))[0]["dvwa"]
     got, _, _ = answers(tmp, "classes", entry("/vulnerabilities/brute", 301, location="/vulnerabilities/brute/"), entry("/vulnerabilities/brute/", 302, location="/login.php"),
-                        entry("/security.php", 302, method="POST", location="/login.php"), entry("/about.php", 302, method="HEAD"),
+                        entry("/security.php", 302, method="POST"), entry("/about.php", 302, method="HEAD"),
                         entry("/logout.php", 302, location="/login.php"), entry("/x/../login.php;a=1"), entry("/"), entry("/dvwa/css/main.css"), entry("/robots.txt"),
                         entry("/gone.php", 301), entry("/gone.php", 403), entry("/new.php", 400), entry("/new.php", 405), map=dvwa)
     shot = got.join([tool("t1", "03:04:00", "03:04:20")])[0]
