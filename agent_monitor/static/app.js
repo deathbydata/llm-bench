@@ -3,6 +3,8 @@ import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDe
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 import { callCard } from "./callcard.js";
+import { callSection, endpointCalls, isOpened } from "./endpoint-calls.js";
+import { reveal } from "./views/transcript.js";
 import { pathState, setPath, onPath as onPathState } from "./paths-model.js";
 
 const VIEWS = { graph: "Graph", target: "Target", panels: "Panels", feed: "Feed" };
@@ -32,10 +34,18 @@ function writeHash() {
 
 let trail = null, turned = "";       // the exploit the open card is on: a selection made elsewhere stays on it when it can; the selection shown last
 // The card of a pinned call stands in the drawer's place.  To choose something else lets the call go, so that its own card shows.
-const call = callCard($("main")), callBox = $("main").lastElementChild;
+const call = callCard($("main"), { endpoint: id => go({ kind: "endpoint", id }), history: (agent, id) => inHistory(agent, id) }), callBox = $("main").lastElementChild;
 onPathState(() => { if (store.model?.settled) drawer(); });
 const choose = s => { if (s?.kind && pathState.pinned != null) setPath({ follow: true }); store.select(s); };
 const go = s => { choose(s?.kind && !s.via && trail ? { ...s, via: trail } : s); writeHash(); };
+
+// the agent's own history with the call marked in it; only the Target and Graph views carry a transcript
+function inHistory(agent, id) {
+  go({ kind: "agent", id: agent });       // lets the pin go, and narrows the transcript to the agent
+  if (view !== "target" && view !== "graph") { choice = viewsOf(store.model).find(v => v === "target" || v === "graph") || choice; show(viewFor(store.model)); writeHash(); }
+  setPath({ agents: [], targetOnly: false, transcript: "open", pinned: id });
+  reveal();
+}
 
 const api = id => ({
   select: go,
@@ -253,7 +263,8 @@ function drawer() {
   trail = way[at]?.select.via || null;
   card = { steps: way, sequence: seq, at };
   const inside = asset || layer ? reachOf(m, here, asset, layer) : null;
-  const sig = JSON.stringify([sel, way, seq, inside, asset || layer ? here : 0, asset || layer ? m.agents.map(a => [a.id, a.name, a.status]) : 0, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
+  const touches = point ? endpointCalls(m, [point.id, ...(mapped?.points || [])]) : [];
+  const sig = JSON.stringify([touches, point && isOpened(point.id), sel, way, seq, inside, asset || layer ? here : 0, asset || layer ? m.agents.map(a => [a.id, a.name, a.status]) : 0, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
   if (sig === drawerSig) return;
   drawerSig = sig;
   const close = h("button", "sq", "x");
@@ -319,8 +330,8 @@ function drawer() {
     }
     if (vulns.length) out.push(part("vuln", sec("known vulnerabilities", ...vulns.map(vulnRow))));
     if (point.evidence) out.push(part("evidence", sec("evidence", h("div", "well mono body", evidenceText(point.evidence)))));
-    out.push(sec(links.length ? count("touched by", new Set(links.map(l => l.agent)).size, "agent") : "touched by", ...(links.length ? links.map(l => whoRow(l.agent, l.recorded ? `recorded ${clock(l.time)}` : "inferred from a tool call"))
-      : [h("div", "note", "none yet")])));
+    const calls = callSection(touches, links, whoRow, { key: point.id, id: sel.id, path: mapped?.path || point.short || point.label }, () => drawer());
+    out.push(sec(calls.label, ...calls.kids));
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
   } else if (asset || layer) {
     const all = m.map.layers, depth = all.findIndex(l => l.id === (layer ? layer.id : asset.layer)), name = layer ? layer.label || layer.id : asset.label || asset.id, hot = here.length > 0;

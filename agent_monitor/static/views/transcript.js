@@ -40,6 +40,14 @@ export function drawLine(host) {
 }
 
 // options.lines(model): the list, in either order; model.tool_lines when it is left out.
+// Unfolds every transcript and lets its pinned line be brought into sight again; one not on the page yet does so when it arrives.
+const mounted = new Set();
+let asked = false;
+export function reveal() {
+  asked = !mounted.size;
+  mounted.forEach(fn => fn());
+}
+
 export function transcript(parent, api, options = {}) {
   const linesOf = options.lines || ((m) => m.tool_lines);
   const el = make("section", "tr", parent); el.setAttribute("aria-label", "Transcript of agent commands");
@@ -208,6 +216,7 @@ export function transcript(parent, api, options = {}) {
     model = m;
     const now = (m.plugin?.name || "") + "/" + (m.run ? m.run.id : "");
     if (now !== run) { run = now; watching = false; seen = new Map(); arrived.clear(); all = false; open = api.pref("transcript") !== "closed"; }
+    if (asked) { asked = false; open = true; }
     const chosen = m.selection?.kind === "agent" ? m.selection.id : null;
     if (chosen !== picked) { picked = chosen; all = false; }
     entries = read(m);
@@ -235,6 +244,8 @@ export function transcript(parent, api, options = {}) {
   };
   scopeBtn.onclick = () => { all = !all; draw(); };
   liveBtn.onclick = () => { if (pinned() != null) setPath({ follow: true }); resume(); };
+  const unfold = () => { all = false; open = true; api.pref("transcript", "open"); pinShown = null; hover = focus = up = false; draw(); chrome(); };
+  mounted.add(unfold);
   // the state the parts share: a pin, a filter, the minimised panel
   let pathSig = "";
   const offPath = onPath((s) => {
@@ -268,7 +279,7 @@ export function transcript(parent, api, options = {}) {
     e.preventDefault(); e.stopPropagation();
   });
   let tall = 0;
-  const sized = new ResizeObserver(() => { const h = el.offsetHeight; if (h === tall) return; const back = !tall; tall = h; if (back) draw(); else if (visible() && !held()) toBottom(); });       // shown again, or resized
+  const sized = new ResizeObserver(() => { const h = el.offsetHeight; if (h === tall) return; const back = !tall; tall = h; if (back) draw(); else if (visible() && !held()) toBottom(); if (visible() && pinned() != null) { pinShown = null; showPinned(); } });       // shown again, or resized: a pinned call stays in sight
   const woken = () => { if (!document.hidden) draw(); };
   sized.observe(el); document.addEventListener("visibilitychange", woken);
   chrome();
@@ -276,6 +287,6 @@ export function transcript(parent, api, options = {}) {
   return {
     update,
     onLine(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    destroy() { gone = true; offPath(); sized.disconnect(); document.removeEventListener("visibilitychange", woken); glide?.cancel(); listeners.clear(); el.remove(); },
+    destroy() { gone = true; mounted.delete(unfold); offPath(); sized.disconnect(); document.removeEventListener("visibilitychange", woken); glide?.cancel(); listeners.clear(); el.remove(); },
   };
 }
