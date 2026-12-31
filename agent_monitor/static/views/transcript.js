@@ -207,7 +207,7 @@ export function transcript(parent, api, options = {}) {
   // ---- the model's lines, oldest first, with whose they are
   function read(m) {
     const agents = new Map((m.agents || []).map((a) => [a.id, a])), convs = new Map((m.conversations || []).map((c) => [c.id, c])), twins = new Map();
-    let raw = (linesOf(m) || []);
+    let raw = (linesOf(m) || []).filter((l) => !convs.get(l.conversation)?.other_run);
     if (raw.length > 1 && raw[0].time > raw[raw.length - 1].time) raw = raw.slice().reverse();
     let last = "";
     return raw.map((line) => [line, last = line.time ?? last]).sort(([, a], [, b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([line]) => {      // no time: beside the line before it
