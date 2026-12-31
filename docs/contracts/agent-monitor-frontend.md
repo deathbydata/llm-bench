@@ -82,6 +82,22 @@ model = {
 - A running call names no endpoint, so a view shows it at its agent only.
 - `other_run: true` marks a conversation whose agent is not in the run shown. The figures, the events and the feed leave it out;
   the lane table counts it.
+- **Whose traffic a conversation is.** Each conversation of `/api/state` has `run`: `{plugin, id}` of the run it was placed on, or `null`
+  while it is not placed. An agent id alone does not tell: in ARTEX it is a role, the same in every task. An unplaced one also has
+  `first_start` and `last_start`: when its earliest and its latest call began, those counted in `calls_dropped` included (ISO; both `null` when one is not known).
+  For the run shown, of a plugin with the `tree` capability, the page must go by these, in this order:
+  1. `plugin` is not the plugin shown: leave the conversation out.
+  2. `run` is set: count it only when `run.plugin` and `run.id` are those of the run shown. Any other is `other_run`, also when its
+     `agent` is in the tree shown.
+  3. `run` is `null`: count it only when it lies in the run's time, `started <= first_start` and `last_start <= ended`, with `started`
+     rounded down and `ended` up to whole seconds. A run with status `running` has no end. Leave it out when a time is `null`, when the run has no
+     `started`, or when it is over without an `ended`. Compare instants, not text; a time without an offset is UTC.
+  "Leave out" means its calls, `calls_dropped`, tokens, events and tool lines, everywhere. "N unmatched" is how many conversations (not calls)
+  rule 3 leaves out; those it counts, and those left out by rules 1 and 2, are not in N.
+  `(no conversation)`, the calls whose record names none, goes by the same rules as one conversation. It is never placed, its `plugin` is that of
+  its latest caller, and it spans every such call since the monitor started, so rule 3 mostly leaves it out, as 1 of N.
+  A conversation is sent again when it is placed; it then has `run` and no longer the two times, so replace the whole entry.
+  Apply the rules again when the run shown changes or ends. The page does not do this yet: it still sets `other_run` by agent id alone.
 - `usage` is summed from the stream when the plugin gives none.
 
 Fixed words: run `running|ended|failed|interrupted`; agent `running|waiting|done|failed|stopped`; call
@@ -122,6 +138,7 @@ server, and the made-up plugin in `tests/breakwater/` from its files to the page
   `contacted`, `settled`; events say who and what; tokens for branches, lanes, radius and texture.
 - 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.
 - 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface.
+- 2026-12-31: `/api/state`: `run` per conversation, and `first_start` and `last_start` on one that is not placed.
 
 ## Tool lines: one line per tool call
 ```

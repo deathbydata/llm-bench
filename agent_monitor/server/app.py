@@ -137,18 +137,26 @@ class LiveStore(Store):
         self.plugins_dir = plugins_dir
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
-        self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all)] not read for touches yet
+        self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all, whether counted before)] not read for touches yet
         self.answers = {}               # tool line id -> (its requests in the target's log, how many more)
 
     def _link(self, c, old):
         super()._link(c, old)
-        if not c.open and not (old and not old.open and old.info["status"] != "unfinished"):    # an end line read again is no second call
+        # an end line read again is no second call; one after a failed attempt's is the retry, whose tool calls were made
+        if not c.open and not (old and not old.open and old.info["status"] not in ("unfinished", "error")):
             self._to_read(c)
+
+    def _drop_call(self, conv):
+        _counted(conv).discard(conv.calls[0].info["span_id"])
+        conv.starts = _starts(conv)         # the calls let go still count, so when they began must stay known
+        super()._drop_call(conv)
 
     def _to_read(self, c, where=None):
         home = self.homes.get(c.info["conversation"])
         if home and c.output and c.info["status"] != "error":       # the tool calls of a broken reply were not made
-            self.finished.setdefault(home[0], []).append((c.info["span_id"], where))
+            span, counted = c.info["span_id"], _counted(self.conversations[c.info["conversation"]])
+            self.finished.setdefault(home[0], []).append((span, where, where is None and span in counted))
+            counted.add(span)
 
     def homed(self, plugin):
         """The ids of the plugin's runs that a conversation was matched to."""
@@ -158,7 +166,7 @@ class LiveStore(Store):
     def read_again(self, home, where):
         """The run's target got more addresses: every call held is read for those."""
         with self.changed:
-            waiting = {span for span, _ in self.finished.get(home[0], ())}
+            waiting = {span for span, *_ in self.finished.get(home[0], ())}
             for cid, conv in self.conversations.items():
                 if self.homes.get(cid) == home:
                     for c in conv.calls:
@@ -166,14 +174,15 @@ class LiveStore(Store):
                             self._to_read(c, where)
 
     def take_finished(self, plugin):
-        """[(run id, agent, time, reply, addresses or None, span id)] of the calls that finished since the last time, oldest first."""
+        """[(run id, agent, time, reply, addresses or None, span id, whether its touches were counted before)] of the calls that
+        finished since the last time, oldest first.  A log read again from its start brings a retried call's two end lines again."""
         with self.changed:
             out = []
-            for span, where in self.finished.pop(plugin, ()):
+            for span, where, *again in self.finished.pop(plugin, ()):
                 c = self.calls.get(span)
                 cid = c and c.info["conversation"]
                 if cid in self.homes and cid in self.agents:
-                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where, span))
+                    out.append((self.homes[cid][1], self.agents[cid], c.info["end_time"] or c.info["start_time"] or "", c.output, where, span, any(again)))
             return sorted(out, key=lambda t: t[2])
 
     def run_event(self, name):
@@ -236,13 +245,18 @@ class LiveStore(Store):
             out = super().state(after)
             for c in out["conversations"]:
                 c["plugin"], c["agent"] = plugins.for_caller(c["caller"], self.plugins_dir), self.agents.get(c["id"])
+                home = self.homes.get(c["id"])
+                c["run"] = home and {"plugin": home[0], "id": home[1]}
+                if not home:            # the page counts it for a run only when it lies in the run's time
+                    c["first_start"], c["last_start"] = _starts(self.conversations[c["id"]])
             for k in out["calls"]:
                 k["tool_names"] = tool_names(self.calls[k["span_id"]].output)
             return out
 
     def unmatched(self):
         """[(id, caller, first span, first record, first time, the end of its first user message if that was cut,
-        the first call's token counts if the stream gives both)] of the conversations with no agent yet.
+        the token counts, and the start, of the first call for which the stream gives both)] of the conversations with no agent yet.
+        Calls that ended without counts, or with 0 and 0, failed: the next one may speak for them.  One still running is waited for.
         One whose beginning was not read is left out: a later message may name other agents."""
         with self.changed:
             for d in (self.agents, self.tried, self.homes):
@@ -255,9 +269,10 @@ class LiveStore(Store):
                     continue
                 caller = next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), None)
                 record = {"system": self.defs["system"].get(first.info["system_hash"]), "messages": first.input}
-                usage = {k: first.info[k] for k in ("input_tokens", "output_tokens")}
-                usage = usage if all(isinstance(n, int) for n in usage.values()) else None
-                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail, usage))
+                ended = itertools.takewhile(lambda c: not c.open, conv.calls)
+                used = next((c for c in ended if any(_usage(c) or ())), first)
+                usage = _usage(used) and dict(zip(("input_tokens", "output_tokens"), _usage(used)))
+                out.append((cid, caller, first.info["span_id"], record, first.info["start_time"], first.tail, usage, used.info["start_time"]))
             return out
 
     def set_agent(self, cid, agent, home):
@@ -271,6 +286,26 @@ class LiveStore(Store):
                 for x in self.lines.values():
                     if x.conversation == cid:
                         x.seq = self.seq
+
+
+def _usage(call):
+    """(input, output) tokens of a call, or None when the stream does not give both."""
+    counts = call.info["input_tokens"], call.info["output_tokens"]
+    return counts if all(isinstance(n, int) for n in counts) else None
+
+
+def _counted(conv):
+    """The span ids of the conversation's calls that were given to be read for touches."""
+    return conv.__dict__.setdefault("counted", set())
+
+
+def _starts(conv):
+    """The start times of the conversation's earliest and latest call, those let go included; None and None when one is not known."""
+    times = [c.info["start_time"] for c in conv.calls] + list(conv.starts if conv.dropped else ())
+    at = [(requests.epoch(t), t) for t in times]
+    if not at or any(e is None for e, _ in at):
+        return None, None
+    return min(at)[1], max(at)[1]
 
 
 def tool_names(output):
@@ -508,7 +543,7 @@ class Runs:
                 surface = {**surface, "path_status": shot.path_status, "run_requests": shot.run_requests}
                 if "tree" in caps:
                     tree = caps["tree"][0]
-                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses"), shot.agents.get(targets._text(a.get("id")), (0, 0))))}
+                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses", "redirects"), shot.agents.get(targets._text(a.get("id")), (0, 0, 0))))}
                                                for a in targets._rows(tree.get("agents"))]}
                     new["tree"] = tree, json_bytes(tree)
             new["surface"] = surface, json_bytes(surface)
@@ -559,12 +594,12 @@ class Runs:
             calls = self.store.take_finished(name)
             for at in range(0, len(calls), TOUCH_BATCH):
                 found, named = {}, {}
-                for rid, agent, when, output, where, span in calls[at:at + TOUCH_BATCH]:
+                for rid, agent, when, output, where, span, again in calls[at:at + TOUCH_BATCH]:
                     try:
                         hit = touches.of_call(output, self.where.get(rid, ()) if where is None else where, reshape)
                     except Exception:           # one call's text must not cost the others theirs
                         continue
-                    if hit:
+                    if hit and not again:       # its lines are new and need their paths all the same
                         found.setdefault(rid, []).append((agent, when, hit))
                     for _, paths, place in hit:
                         named.setdefault((span, place), set()).update(paths)
@@ -632,9 +667,9 @@ class Runs:
 
     def match(self):
         """Asks the plugins which agent each conversation without one belongs to; again when their runs change, ever less often,
-        and at once when its first call or that call's token counts do."""
+        and at once when its first call or the first token counts do."""
         now = time.monotonic()
-        for cid, caller, span, record, first_time, tail, usage in self.store.unmatched():
+        for cid, caller, span, record, first_time, tail, usage, used_at in self.store.unmatched():
             name = plugins.for_caller(caller, self.folder)
             what, tries, at = self.store.tried.get(cid, (None, 0, 0))
             if what and what[:3] != (span, usage, name):
@@ -649,6 +684,8 @@ class Runs:
                     conversation["first_user_tail"] = tail
                 if usage is not None:
                     conversation["first_usage"] = dict(usage)      # its own: `tried` holds the other
+                    if used_at != first_time:                      # the counts are of a later call
+                        conversation["first_usage_time"] = used_at
                 agent, rid = next(((a, r["id"]) for r in self.runs[name] for a in [plugins.call(name, "match", r, conversation, folder=self.folder)]
                                    if isinstance(a, str)), (None, None))
             if agent is not None:

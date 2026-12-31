@@ -727,6 +727,14 @@ def test_first_usage(ok, tmp):
     got = asked(call("u-zero", "zero", gen_ai__usage__output_tokens=0))
     ok(len(got) == 1 and got[0]["first_usage"] == {"input_tokens": 10, "output_tokens": 0}, "first_usage: a zero of the stream is kept")
 
+    failed = {"status": "error", "gen_ai__usage__input_tokens": 0, "gen_ai__usage__output_tokens": 0}
+    asked(call("w1", "failed", **failed))
+    got = asked(call("w2", "failed", base=1, status="started"))
+    ok(got == [], "first_usage: a second call still running asks nothing")
+    got = asked(call("w2", "failed", base=1, start="2026-01-02T03:04:30Z"))
+    ok([(c["first_usage"], c["first_usage_time"], c["first_time"]) for c in got] == [({"input_tokens": 10, "output_tokens": 2}, "2026-01-02T03:04:30Z", "2026-01-02T03:04:05.000Z")],
+       f"first_usage: the second call's counts and time when the first failed ({got})")
+
     got = asked(call("u3", "late", status="started"))
     ok(len(got) == 1 and "first_usage" not in got[0], "first_usage: absent while the first call runs")
     ok(asked() == [], "first_usage: not asked again when nothing changed")
@@ -744,6 +752,69 @@ def test_first_usage(ok, tmp):
         store.feed(line(e))
     runs.match()
     ok(store.agents == {"late": "a1", "with": B, "without": B}, f"first_usage: Strix matches the same with and without it ({store.agents})")
+
+
+def test_right_run(ok, tmp):
+    """Each conversation says its run; an unplaced one says when it was; a retried call is read for touches."""
+    root = os.path.join(tmp, "right")
+    make_run(root, "r1", status="completed", start="2026-01-02T03:00:00+00:00", end="2026-01-02T03:10:00+00:00")
+    store = server.LiveStore(max_calls=2)
+    runs = server.Runs(store, {"strix_runs_dir": root}, None, "strix")
+    runs.poll()
+    window = server.requests.window(runs.runs["strix"][0])
+
+    def feed(span, conv, text="hello", **kw):
+        store.feed(line(rec(span, conv, lab__caller="strix", gen_ai__input__messages=[msg(text)], **kw)))
+
+    def shown(after=0):
+        return {c["id"]: c for c in store.state(after)["conversations"]}
+
+    def counted(c):
+        """Rule 3 of the contract, "Whose traffic a conversation is"."""
+        first, last = (server.requests.epoch(c[k]) for k in ("first_start", "last_start"))
+        return None not in (first, last) and window[0] <= first and last <= window[1]
+
+    feed("p1", "placed", f"you are agent {B}, look")
+    feed("i1", "inside", start="2026-01-02T03:04:05Z")
+    feed("b1", "before", start="2026-01-02T02:59:59Z")
+    feed("a1", "after", start="2026-01-02T03:10:02Z")
+    feed("s1", "across", start="2026-01-02T03:09:00Z")
+    feed("s2", "across", base=1, start="2026-01-02T03:11:00Z", status="started")
+    feed("n1", "no time", start=None)
+    seq = store.seq
+    ok(shown()["placed"]["run"] is None and "first_start" in shown()["placed"], "run: null until the conversation is placed")
+    runs.match()
+    got = shown()
+    ok(got["placed"]["run"] == {"plugin": "strix", "id": "r1"} and got["placed"]["agent"] == B and "first_start" not in got["placed"], "run: the plugin and run it was placed on")
+    ok(shown(seq)["placed"]["run"] == {"plugin": "strix", "id": "r1"}, "run: sent again once it is placed")
+    ok({k: counted(c) for k, c in got.items() if c["run"] is None} == {"inside": True, "before": False, "after": False, "across": False, "no time": False},
+       "an unplaced conversation counts only when all its calls lie in the run's time")
+    for n, at in enumerate(("02:59:00", "03:01:00", "03:02:00", "03:03:00")):
+        feed(f"d{n}", "dropped", base=n, start=f"2026-01-02T{at}Z")
+    c = shown()["dropped"]
+    ok(c["calls_dropped"] == 2 and c["first_time"] == "2026-01-02T03:02:00Z" and (c["first_start"], c["last_start"]) == ("2026-01-02T02:59:00Z", "2026-01-02T03:03:00Z"),
+       "first_start: that of a call let go stays known")
+    for n, at in enumerate(("03:09:00", "03:01:00", "03:02:00")):
+        feed(f"o{n}", "out of order", base=n, start=f"2026-01-02T{at}Z")
+    c = shown()["out of order"]
+    ok((c["calls_dropped"], c["first_start"], c["last_start"]) == (1, "2026-01-02T03:01:00Z", "2026-01-02T03:09:00Z"), "last_start: that of a call let go stays known too")
+
+    said = [{"role": "assistant", "parts": [{"type": "tool_call", "id": "t1", "name": "exec_command", "arguments": {"cmd": "curl http://target.example/retried"}}]}]
+    paths = lambda: [x.get("paths") for x in store.state()["tool_lines"] if x["span_id"] == "p2"]
+    feed("p2", "placed", base=1, status="error", gen_ai__output__messages=said)
+    runs.touch()
+    ok(paths() == [], "retry: a failed attempt has no tool lines")
+    feed("p2", "placed", base=1, gen_ai__output__messages=said)
+    runs.touch()
+    ok(paths() == [["/retried"]], f"retry: the second end line's tool calls get their paths ({paths()})")
+    feed("p2", "placed", base=1, gen_ai__output__messages=said)
+    ok(store.take_finished("strix") == [], "retry: an end line read again is still no second call")
+    count = lambda: [n for agents in runs.touched["r1"].paths.values() for _, n, _ in agents.values()]
+    had = count()
+    for status in ("error", "ok"):
+        feed("p2", "placed", base=1, status=status, gen_ai__output__messages=said)
+    runs.touch()
+    ok(had == [1] and count() == had and paths() == [["/retried"]], f"retry: a log read again from its start counts no touch twice and keeps the paths ({had}, {count()}, {paths()})")
 
 
 def test_server(ok, tmp):
@@ -976,7 +1047,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_right_run, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:

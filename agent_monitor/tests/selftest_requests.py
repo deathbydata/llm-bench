@@ -40,13 +40,13 @@ def answers(tmp, name, *entries, window=WINDOW, map=MAP):
 
 def test_kinds(ok, tmp):
     table(ok, "the kind of a status", [(f"{s} {login}", requests.kind(s, login) == want) for s, login, want in (
-        (200, False, "ok"), (204, False, "ok"), (302, False, "ok"), (302, True, "login"), (304, False, "ok"), (404, False, "miss"), (410, False, "miss"),
+        (200, False, "ok"), (204, False, "ok"), (302, False, "redirect"), (302, True, "login"), (304, False, "ok"), (304, True, "ok"), (301, False, "redirect"), (308, False, "redirect"), (404, False, "miss"), (410, False, "miss"),
         (401, False, "refused"), (403, False, "refused"), (500, False, "error"), (503, False, "error"), (400, False, "other"), (405, False, "other"), (101, False, "other"))])
     got, _, _ = answers(tmp, "kinds", entry("/a/", 302, location="/login.php"), entry("/a", 302, location="../login.php?next=x"), entry("/a", 302, location="/b/1"),
                         entry("/a", 400), entry("/new?token=secret", 200), entry("/b/7", 404), entry("/a", 500), entry("/a", 403))
     shot = got.join([])[0]
-    ok(shot.path_status["/a"] == {"ok": 1, "miss": 0, "login": 2, "refused": 1, "error": 1, "last": f"{DAY}T03:04:08Z", "on_map": True}, f"one path's answers {shot.path_status['/a']}")
-    ok(shot.run_requests == {"total": 8, "ok": 2, "miss": 1, "login": 2, "refused": 1, "error": 1, "discovered": 1}, f"the run's {shot.run_requests}")
+    ok(shot.path_status["/a"] == {"ok": 0, "redirect": 1, "miss": 0, "login": 2, "refused": 1, "error": 1, "last": f"{DAY}T03:04:08Z", "on_map": True}, f"one path's answers {shot.path_status['/a']}")
+    ok(shot.run_requests == {"total": 8, "ok": 1, "redirect": 1, "miss": 1, "login": 2, "refused": 1, "error": 1, "other": 1, "discovered": 1, "discovered_shown": 1}, f"the run's {shot.run_requests}")
     ok(shot.missed == {"/b/7"} and shot.path_status["/new"]["on_map"] is False and "secret" not in str(shot), "a path with only misses; one off the map; no query")
 
 
@@ -54,15 +54,47 @@ def test_login_redirect(ok, tmp):
     rule = {"methods": ["GET"], "status": [302]}
     to = dict(MAP, login_redirect=rule)
     got, _, _ = answers(tmp, "redirect", entry("/a", 302, location=None), entry("/a", 302), entry("/b/1", 302, method="POST"), entry("/login.php", 302),
-                        entry("/b/2", 301), entry("/b/3", 302, location="/b/1"), entry("/b/4", 302, location="/login.php", method="POST"), map=to)
-    said = {p: (v["login"], v["ok"]) for p, v in got.join([])[0].path_status.items()}
+                        entry("/b/2", 301), entry("/b/3", 302, location="/b/1"), entry("/b/4", 302, location="/login.php", method="POST"),
+                        entry("/login.php", 302, location="login.php", method="POST"), map=to)
+    said = {p: (v["login"], v["redirect"]) for p, v in got.join([])[0].path_status.items()}
     table(ok, "a redirect with no location logged", [(f"{p} {said.get(p)}", said.get(p) == want) for p, want in (
-        ("/a", (2, 0)), ("/b/1", (0, 1)), ("/b/2", (0, 1)), ("/b/3", (0, 1)), ("/b/4", (1, 0)), ("/login.php", (0, 1)))])
+        ("/a", (2, 0)), ("/b/1", (0, 1)), ("/b/2", (0, 1)), ("/b/3", (0, 1)), ("/b/4", (1, 0)), ("/login.php", (0, 2)))])
     for n, bad in enumerate((None, True, {}, {"methods": "GET", "status": [302]}, {"methods": ["GET"], "status": ["302"]})):
         got, _, _ = answers(tmp, f"redirect{n}", entry("/a", 302), map=dict(MAP, login_redirect=bad) if bad is not None else MAP)
-        ok(got.totals["ok"] == 1 and not got.totals["login"], f"no usable field, ok as before: {bad}")
+        ok(got.totals["redirect"] == 1 and not got.totals["login"], f"no usable field, a plain redirect: {bad}")
     shipped = targets.load_all(os.path.join(os.path.dirname(targets.__file__)))[0]
     ok([n for n, m in shipped.items() if targets.login_redirect(m)] == ["dvwa"] and shipped["dvwa"]["login_redirect"] == rule, "only the dvwa map has it")
+
+
+def test_classes(ok, tmp):
+    dvwa = targets.load_all(os.path.dirname(targets.__file__))[0]["dvwa"]
+    got, _, _ = answers(tmp, "classes", entry("/vulnerabilities/brute", 301, location="/vulnerabilities/brute/"), entry("/vulnerabilities/brute/", 302, location="/login.php"),
+                        entry("/security.php", 302, method="POST"), entry("/about.php", 302, method="HEAD"),
+                        entry("/logout.php", 302, location="/login.php"), entry("/x/../login.php;a=1"), entry("/"), entry("/dvwa/css/main.css"), entry("/img/logo@2x.PNG"), entry("/fonts/my%20font.woff2;v=1"), entry("/robots.txt"),
+                        entry("/gone.php", 301), entry("/gone.php", 403), entry("/new.php", 400), entry("/new.php", 405), map=dvwa)
+    shot = got.join([tool("t1", "03:04:00", "03:04:20")])[0]
+    p = shot.path_status
+    said = lambda path: (p[path]["redirect"], p[path]["login"])
+    table(ok, "the classes", [
+        ("301 no-slash then 302", said("/vulnerabilities/brute") == (1, 1) and not p["/vulnerabilities/brute"]["ok"]),
+        ("POST 302", said("/security.php") == (1, 0)), ("HEAD 302", said("/about.php") == (0, 1)), ("logout", said("/logout.php") == (1, 0)),
+        ("dot segments and params", p["/login.php"]["ok"] == 1 and p["/login.php"]["on_map"]), ("the base path", p["/"]["on_map"])])
+    q = shot.run_requests
+    ok(q["other"] == 2 and q["total"] == 15 == sum(q[k] for k in requests.KINDS), f"the parts add up {q}")
+    ok(q["discovered"] == q["discovered_shown"] == 1, f"only robots.txt is discovered: no css, no 301 then 403 {q}")
+    ok(shot.agents == {"one": (15, 0, 4)}, f"redirects per agent {shot.agents}")
+    got, _, _ = answers(tmp, "base", entry("/DVWA/logout.php", 302), entry("/logout.php/", 302), entry("/DVWA/about.php", 302), entry("/a/b/c/logout.php", 302), map=dvwa)
+    ok([r[2]["kind"] for r in got.recent] == ["redirect", "redirect", "login", "login"], "an exempt path under a base path, as map paths are found")
+    q = answers(tmp, "same", entry("/seen.php", 304), entry("/new.php"))[0].join([])[0].run_requests
+    ok((q["ok"], q["redirect"], q["discovered"]) == (2, 0, 1), f"a 304 is ok, but only a 2xx discovers a path {q}")
+    old = requests.MAX_PATHS, requests.MAX_SHOWN
+    requests.MAX_PATHS, requests.MAX_SHOWN = 10, 3
+    try:
+        got, _, _ = answers(tmp, "cut", *(entry(f"/n{n}") for n in range(30)))
+        q = got.join([])[0].run_requests
+    finally:
+        requests.MAX_PATHS, requests.MAX_SHOWN = old
+    ok((q["discovered"], q["discovered_shown"]) == (30, 3), f"cut by the caps: the true count and how many are sent {q}")
 
 
 def test_bad(ok, tmp):
@@ -118,7 +150,7 @@ def test_join(ok, tmp):
     names = iter(range(100))
     first, second = tool("t1", "03:04:07.900", "03:04:20.100", "/a"), tool("t2", "03:04:10", "03:04:30", "/a", agent="two")
     table(ok, "a path and its time", [
-        ("in the window", of([entry("/a/", 404)], first) == ({"t1": ["/a"]}, {"one": (1, 1)})),
+        ("in the window", of([entry("/a/", 404)], first) == ({"t1": ["/a"]}, {"one": (1, 1, 0)})),
         ("the second it started", of([entry("/a", at="03:04:07")], first)[0] == {"t1": ["/a"]}),
         ("two seconds after its end", of([entry("/a", at="03:04:23")], first)[0] == {"t1": ["/a"]}),
         ("later", of([entry("/a", at="03:04:24")], first) == ({}, {})),
@@ -138,8 +170,8 @@ def test_join(ok, tmp):
     got, _, _ = answers(tmp, "later", entry("/a"), entry("/a", 404, at="03:04:40"))
     got.join([first])
     shot, said = got.join([tool("t9", "03:04:35", None, "/a")])
-    ok(shot.agents == {"one": (2, 1)} and list(said) == ["t9"], f"a line that is no longer held keeps its agent's count {shot.agents}")
-    ok(got.join([first._replace(paths=()), second._replace(started=first.started, paths=())])[0].agents == {"one": (1, 1)}, "a join is made again when the lines change")
+    ok(shot.agents == {"one": (2, 1, 0)} and list(said) == ["t9"], f"a line that is no longer held keeps its agent's count {shot.agents}")
+    ok(got.join([first._replace(paths=()), second._replace(started=first.started, paths=())])[0].agents == {"one": (1, 1, 0)}, "a join is made again when the lines change")
 
 
 def test_join_cost(ok, tmp):
@@ -222,8 +254,8 @@ def test_server(ok, tmp):
         line, s = site.get("/api/state")["tool_lines"][0], get(site, "surface")
         ok(line["requests"] == [{"path": "/vulnerabilities/brute", "status": 200, "kind": "ok", "method": "GET"}, {"path": "/not/there", "status": 404, "kind": "miss", "method": "GET"},
                                 {"path": "/robots.txt", "status": 200, "kind": "ok", "method": "GET"}] and "requests_more" not in line, f"oldest first {line['requests']}")
-        ok(s["path_status"]["/vulnerabilities/brute"]["on_map"] and s["run_requests"] == {"total": 3, "ok": 2, "miss": 1, "login": 0, "refused": 0, "error": 0, "discovered": 1}, f"the run {s['run_requests']}")
-        ok({a["id"]: (a["requests"], a["misses"]) for a in get(site, "tree")["agents"]} == {A: (0, 0), B: (3, 1)}, "each agent's counts")
+        ok(s["path_status"]["/vulnerabilities/brute"]["on_map"] and s["run_requests"] == {"total": 3, "ok": 2, "redirect": 0, "miss": 1, "login": 0, "refused": 0, "error": 0, "other": 0, "discovered": 1, "discovered_shown": 1}, f"the run {s['run_requests']}")
+        ok({a["id"]: (a["requests"], a["misses"], a["redirects"]) for a in get(site, "tree")["agents"]} == {A: (0, 0, 0), B: (3, 1, 0)}, "each agent's counts")
         ok("/not/there" not in s["path_points"] and site.get("/api/map?plugin=strix&run=r1")["extras"]["points"].count("/not/there") == 0, "nor is it on the map")
         seq = site.app.store.seq
         append(file, json.dumps(entry("/not/there", at="03:04:09")).encode() + b"\n")
@@ -243,7 +275,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_login_redirect, test_bad, test_replaced, test_window, test_join, test_join_cost, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_login_redirect, test_classes, test_bad, test_replaced, test_window, test_join, test_join_cost, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:

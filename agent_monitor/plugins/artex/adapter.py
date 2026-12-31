@@ -178,7 +178,8 @@ def _rival(name, folder, first, counts):
 
 
 def match(run, conversation):
-    """The role whose row in calls.json is the conversation's first call: equal token counts, close in time, the only one.  No guess: else None."""
+    """The role whose row in calls.json is the conversation's first call with token counts (those before it failed): equal counts, close in
+    time, the only one.  No guess: else None."""
     conversation = _dict(conversation)
     folder, caller, used = getattr(run, "folder", None), conversation.get("caller"), _dict(conversation.get("first_usage"))
     counts = {k: used.get(k) for k in ("input_tokens", "output_tokens")}
@@ -187,16 +188,17 @@ def match(run, conversation):
     if any(type(n) is not int or n < 0 for n in counts.values()) or not any(counts.values()):       # 0 and 0 is a failed call
         return None
     first, (began, end) = _epoch(conversation.get("first_time")), _span(run)
-    if None in (first, began, end) or not began <= first <= end:
+    used_at = _epoch(conversation["first_usage_time"]) if "first_usage_time" in conversation else first
+    if None in (first, used_at, began, end) or not (began <= first <= end and began <= used_at <= end):
         return None
-    rows = _candidates(folder, first, counts)
+    rows = _candidates(folder, used_at, counts)
     if rows is None or len(rows) != 1:
         return None
     agent = _str(rows[0].get("agent"))
     if agent not in {a["id"] for a in tree(run)["agents"]}:
         return None
     mine = os.path.basename(folder)
-    if any(_rival(name, path, first, counts) for name, path in _folders(os.path.dirname(folder)) if name != mine):
+    if any(_rival(name, path, used_at, counts) for name, path in _folders(os.path.dirname(folder)) if name != mine):
         return None
     return agent
 

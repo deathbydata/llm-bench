@@ -109,6 +109,40 @@ def test_extract(ok, tmp):
     ok(touches.of_call([None, 5, {"parts": 5}, {"parts": [None, {"type": "tool_call"}]}], WHERE) == [] == touches.of_call(None, WHERE), "odd replies")
 
 
+def test_asked(ok, tmp):
+    """Only what a command asks the target for."""
+    def rows(want, *commands):
+        return [(f"{c}: {named({'command': c})}", named({"command": c}) == sorted(want)) for c in commands]
+
+    u = "http://other.example/a"
+    table(ok, "a Referer or Origin header is no touch", rows([], f"curl -H 'Referer: {SHOP}/ref' {u}", f'curl -H "Origin: {SHOP}" {u}',
+        f"curl --referer {SHOP}/ref {u}", f"T={SHOP}; curl -H \"Referer: $T/ref\" {u}", f"r.get(u, headers={{'Referer': '{SHOP}/ref'}})", f"h['Origin'] = '{SHOP}'"))
+    ok(named({"url": SHOP + "/asked", "headers": {"Referer": SHOP + "/ref", "origin": SHOP}}) == ["/asked"], "a header given as a field")
+    table(ok, "printed or commented on is no touch", rows([], f"echo {SHOP}/said", f"echo 'see {SHOP}/said'", f'printf "%s\\n" "{SHOP}/said" > urls.txt',
+        f"ls # then {SHOP}/later", f"# {SHOP}/later", f"echo done # {SHOP}/later"))
+    table(ok, "but what runs is", rows(["/ran"], f"echo {SHOP}/said; curl {SHOP}/ran # {SHOP}/later", f'echo "got $(curl -s "{SHOP}/ran")"',
+        f"echo `curl {SHOP}/ran`", f"echo {SHOP}/ran | xargs curl", f"# don't\ncurl '{SHOP}/ran'", f"curl -d 'a # b' {SHOP}/ran"))
+    table(ok, "printed into what requests it is asked", rows(["/ran"], *(f"echo {SHOP}/ran {rest}" for rest in ("| httpx -silent", "| sort -u | xargs curl",
+        "|\n  xargs curl", "| while read u; do curl $u; done", "| sudo bash")), f"for p in ran; do echo {SHOP}/$p; done | xargs -n1 curl",
+        f"printf 'GET {SHOP}/ran HTTP/1.1\\r\\n\\r\\n' | nc shop.example 3000", f"echo \"requests.get('{SHOP}/ran')\" | python3 -"))
+    table(ok, "printed into anything else is not", rows([], f"echo {SHOP}/said | tee f | base64", f"echo {SHOP}/said || bash x.sh", f"echo {SHOP}/said | python3 -m json.tool",
+        f"for p in said; do echo {SHOP}/$p; done; bash x.sh"))
+    table(ok, "a comment ends with its line", rows(["/ran"], f"# try \\\ncurl {SHOP}/ran", f"echo a \\\n {SHOP}/said\ncurl {SHOP}/ran"))
+    ok(named({"origin": SHOP + "/ran"}) == ["/ran"], "an argument of the tool named origin is no header")
+    table(ok, "the short and long options too", rows([], f"curl -e {SHOP}/ref {u}", f"curl -se '{SHOP}/ref' {u}", f"wget --output-document=shop.example:3000/f {u}"))
+    ok(named({"command": f"echo -e {SHOP}/ran | xargs curl"}) == ["/ran"], "echo -e is no Referer")
+    table(ok, "a comment line in a quoted script", rows(["/ran"], f'bash -c "\n# curl {SHOP}/later\ncurl {SHOP}/ran"', f"python3 -c '\n  # old {SHOP}/later\nget(\"{SHOP}/ran\")'",
+        f'bash -c "\n# note" {SHOP}/ran'))
+    table(ok, "an output file name is no touch", rows([], f"curl -o shop.example:3000/file {u}", f"curl --output=shop.example:3000/file {u}"))
+    table(ok, "after -o - or -so file the URL is asked", rows(["/ran"], f"curl -o - {SHOP}/ran", f"curl -so /dev/null {SHOP}/ran"))
+    table(ok, "a placeholder segment is {id}", rows(["/api/{id}"], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "§x§", "{}", "{{id}}", "{i}", "$ID", "${ID}", "$(seq 1 9)"))))
+    table(ok, "a placeholder in the query leaves the path", rows(["/s"], f"ffuf -u '{SHOP}/s?q=FUZZ'"))
+    table(ok, "found right: queries, fragments, a variable", rows(["/x"], f"curl '{SHOP}/x?a=1#top'", "T=http://shop.example:3000; curl $T/x"))
+    table(ok, "found right: another host", rows([], "curl http://other.example/x"))
+    table(ok, "found right: notes, reports, todos", [(tool, named({"content": SHOP + "/x"}, tool=tool, reshape=plugins.hook("strix", "touch_args")) == [])
+          for tool in ("create_note", "create_vulnerability_report", "create_todo")])
+
+
 def test_site(ok, tmp):
     ok(touches.site(["http://192.0.2.7:3000/app?x=1"], ["shop.example", "other.example:81"]) == {("192.0.2.7", 3000), ("shop.example", 3000), ("other.example", 81)},
        "the target by address, a name on its port, a name with its own")
@@ -390,7 +424,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_extract, test_site, test_strix, test_hook, test_touched, test_merge, test_lines, test_live, test_params):
+        for test in (test_extract, test_asked, test_site, test_strix, test_hook, test_touched, test_merge, test_lines, test_live, test_params):
             try:
                 test(ok, tmp)
             except Exception as e:

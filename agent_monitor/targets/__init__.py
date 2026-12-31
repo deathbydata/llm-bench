@@ -136,7 +136,14 @@ def login_redirect(m):
     if not (isinstance(methods, list) and methods and all(isinstance(x, str) for x in methods)
             and isinstance(status, list) and status and all(type(x) is int for x in status)):
         return None
-    return frozenset(x.upper() for x in methods), frozenset(status)
+    methods = frozenset(x.upper() for x in methods)
+    return methods | {"HEAD"} if "GET" in methods else methods, frozenset(status)     # HEAD is answered as GET
+
+
+def login_exempt(m):
+    """The map's `login_exempt`: paths whose redirect to the login page is their normal answer."""
+    v = m.get("login_exempt")
+    return tuple(x for x in v if isinstance(x, str)) if isinstance(v, list) else ()
 
 
 def _load(path):

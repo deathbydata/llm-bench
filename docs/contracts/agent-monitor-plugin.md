@@ -48,7 +48,7 @@ and calls again only on a change.
 | Function | Capability | Returns |
 |---|---|---|
 | `runs(root)` | always | `[run]`, newest first |
-| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, `first_user_tail` when it was cut, and `first_usage` when known |
+| `match(run, conversation)` | always | agent id or `None`; `conversation` = `{id, caller, first_record, first_time}`, `first_user_tail` when it was cut, `first_usage` when known, and `first_usage_time` when that is of a later call |
 | `tree(run)` | `tree` | `{agents: [agent], flags: [flag]}` |
 | `notes(run)` | `notes` | `[note]` |
 | `plan(run)` | `plan` | `{todos: [todo], extras: [section]}` |
@@ -74,9 +74,11 @@ The first keeps the stream's `gen_ai.conversation.id`; a later one is `<stream i
 of a message; `first_user_tail` is there only when the first user message was cut, and holds its last
 32 KB as text (`""` when that is not known: the message holds more than text, say). The text between
 the two is not given.
-`first_usage` is `{input_tokens, output_tokens}` of that same call, as the stream gives them. The key is
-absent as long as the stream has not given both counts (it does so when the call ends); none is made up. A
-conversation still without an agent is asked about again once they are known.
+`first_usage` is `{input_tokens, output_tokens}` of the first call for which the stream gives both, not 0 and 0. Calls before it
+ended without them (they failed, mostly); one that still runs is waited for. When it is not the conversation's first call,
+`first_usage_time` is when it began (`None` when not known); otherwise the key is absent and `first_time` holds. `first_record` and
+`first_time` are always the first call's. With no such call, `first_usage` is the first call's own counts (0 and 0, say), and
+absent when the stream does not give both; none is made up. A conversation still without an agent is asked about again once they change.
 
 The Strix adapter reads a run's agents from `.state/agents.json`. While that file is missing or unreadable (Strix may write it late), they come
 from `.state/agents.db`, opened read-only: its sessions and the `create_agent` and `stop_agent` calls in it; the root then has no task. While the run is running, agents the file does not list yet are added from the database too; an agent the file has is taken from the file alone.
@@ -156,8 +158,11 @@ path, the time of the call and the tool's name.
   only whole tool names on an allow-list, `ACTS` in `plugins/strix/adapter.py`: terminal, shell and command execution
   (`exec_command`, `terminal_execute`, `write_stdin`), Python execution (`python_action`), browser actions (`browser_action`,
   `browser_navigate`) and requests (`send_request`, `repeat_request`). Notes, to-dos, creating and messaging agents, reports,
-  finishing, thinking, reading the proxy's history and any tool not known make none. What a command does with a URL is not
-  known: one it only prints or sends as a header counts.
+  finishing, thinking, reading the proxy's history and any tool not known make none. A Referer or Origin header value, text
+  that `echo` or `printf` only prints, a `#` comment and an output file name (`-o`, `--output`) make no touch. Text piped into
+  what requests or runs it (`xargs`, a shell, `while`, `python3`, `nc`, `httpx` and a few more) counts. It is a scan, not a shell:
+  text printed to a file that a later command reads is missed, and a `//` comment, a comment behind code in a quoted script, an
+  `echo` in one and Python's `print` still count.
   ARTEX lets through `Bash` only.
 - **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
   of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
@@ -166,9 +171,9 @@ path, the time of the call and the tool's name.
   such a URL in the same text (`$T/rest/x`, `BASE + "/rest/x"`), and each value of a `for` loop over a list written in the text when
   the loop variable stands in one of these. Any other relative path is not taken.
 - **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
-  payload, a value, a variable left open) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
+  payload, a value, a placeholder such as a variable left open, `{i}`, `$(...)`, `FUZZ` or `§x§`) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
   more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
-  at `..`. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
+  at `..`. A path with `{id}` that matches no recorded point gets a point of its own like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their
@@ -182,7 +187,7 @@ path, the time of the call and the tool's name.
   messages are read; a call whose result is never seen has none. A line that gains paths is sent again with a `conversation` event, right after the
   `run` event for `surface`. A path dropped over the 2,000 is no longer in `path_points`, though an old line may still name it.
 - **With the target's access log** ([agent-monitor-access-log.md](agent-monitor-access-log.md)) a line can also have `requests` and `requests_more`, the
-  surface `path_status` and `run_requests`, and each agent of the tree `requests` and `misses`. A touched path the target only ever answered with
+  surface `path_status` and `run_requests`, and each agent of the tree `requests`, `misses` and `redirects`. A touched path the target only ever answered with
   404 or 410 then has no point, no link and no `path_points` entry. An adapter gives none of these.
 - **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
   them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536
@@ -291,4 +296,5 @@ part of this contract, served by the browser test. Copy from it.
 - 2026-12-30: finding level `critical` above `error`, `finding.raw`, the token `--am-lv-critical`, findings listed worst first. No plugin has to change.
 - 2026-12-30: `match` gets optional `first_usage`, the first call's token counts. No plugin has to change.
 - 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface. No plugin has to change.
+- 2026-12-31: `match`: `first_usage` may be a later call's when those before it ended without counts; optional `first_usage_time`. No plugin has to change.
 - 2026-12-30: the target's access log: `requests`, `requests_more`, `misses`, `path_status`, `run_requests`, set by the base. No plugin has to change.
