@@ -5,6 +5,9 @@ import { askCall } from "./feed.js";
 
 const CSS = new URL("live.css", import.meta.url).href;
 const SHOWN = 8;
+// One listener for every LIVE line there is: a line whose view is gone is forgotten at the next model, and no mount adds a listener.
+const LINES = new Set();
+document.addEventListener("am:model", (event) => LINES.forEach((l) => (l[0].isConnected ? l[1](event.detail) : LINES.delete(l))));
 const make = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); parent?.append(e); return e; };
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
@@ -58,10 +61,7 @@ export function liveBar(parent, hidden, counts = () => []) {
     head, tools, ticker,
     update: function update(m) {
       model = m;
-      if (!heard) {       // a view redraws only for what it draws itself: the line hears every model
-        heard = (event) => (head.isConnected ? update(event.detail) : document.removeEventListener("am:model", heard));
-        document.addEventListener("am:model", heard);
-      }
+      if (!heard) { heard = [head, update]; LINES.add(heard); }       // a view redraws only for what it draws itself: the line hears every model
       const live = m.live !== false, over = live && m.run && m.run.status !== "running", agents = m.agents || [], n = m.event_count ?? (m.events || []).length;
       const lost = live && m.lost;
       const say = !live ? "STALE" : lost ? "STREAM LOST" : over ? String(m.run.status).toUpperCase() : m.run || agents.length || n ? "LIVE" : "STANDBY";

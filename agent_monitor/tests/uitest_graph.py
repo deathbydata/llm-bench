@@ -107,7 +107,7 @@ OVERLAPS = """(() => { const b = [...document.querySelectorAll('.gv-node')].map(
 # model.js on made-up replies: plugin p with the runs A and B, plugin q beside it; the agents of a run come 300 ms late
 MODEL = """(async () => {
   const { createModel } = await import('/static/model.js'), { transcript } = await import('/static/views/transcript.js');
-  const conv = (id, agent, plugin) => ({ id, agent, plugin, caller: plugin, seq: 1 }), l = (id, conversation, span) => ({ id, span_id: span || 's' + id, conversation, agent: null, time: '2026-01-02T03:04:0' + id.slice(1) + '.000Z', tool: 'shell', text: id, status: 'ok' });
+  const conv = (id, agent, plugin) => ({ id, agent, plugin, caller: plugin, seq: 1, run: { plugin, id: agent[0] } }), l = (id, conversation, span) => ({ id, span_id: span || 's' + id, conversation, agent: null, time: '2026-01-02T03:04:0' + id.slice(1) + '.000Z', tool: 'shell', text: id, status: 'ok' });
   let state = { seq: 5, reset: true, conversations: [conv('ca', 'A1', 'p'), conv('cb', 'B1', 'p'), conv('cq', 'B1', 'q')], calls: [], tool_lines: [l('a1', 'ca'), l('b1', 'cb'), l('b2', 'cb'), l('q1', 'cq')] };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms)), was = [window.fetch, window.EventSource];
   let say = () => {};
