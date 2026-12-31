@@ -97,7 +97,11 @@ body:has(#view-graph) #main, body:has(#view-target) #main { flex: 1 1 0; min-hei
 #main > * { grid-area: 1 / 1; min-width: 0; }
 #main > #drawer, #main > .cp-card { position: sticky; top: 0; z-index: 35; justify-self: end; align-self: stretch; contain: size; width: 384px; max-width: 92vw; max-height: 100vh; margin: 0 -24px 0 0; border-width: 0 0 0 1px; border-radius: 0; box-shadow: -18px 0 50px #000A; animation: slidein .18s ease-out; }
 @keyframes slidein { from { transform: translateX(100%); } }
-html[data-selection] { overflow-x: clip; }
+/* how much of the view's right side the panel covers: the Graph and Target overlays anchored there move by it */
+@property --am-over { syntax: "<length>"; inherits: true; initial-value: 0px; }
+html { transition: --am-over .18s ease-out; }
+html[data-selection] { overflow-x: clip; --am-over: min(384px, 92vw); }
+@media (prefers-reduced-motion: reduce) { html { transition: none; } }
 #drawer { background: color-mix(in srgb, var(--am-panel) 70%, var(--am-bg)); overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 14px; }
 #drawer.in > * { animation: drawer .24s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes drawer { from { opacity: 0; transform: translateX(14px); } }

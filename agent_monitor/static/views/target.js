@@ -870,7 +870,8 @@ export function mount(root, api) {
   function drawTold() { const n = list(model.tool_lines).length || told, v = rows.commands, t = n ? told + (told0 ? "+" : "") + (open.size ? " · " + open.size + " running" : "") : "", was = v.textContent; v.parentNode.hidden = !t; if (was === t) return; v.textContent = t; if (was && t && !reduced && !document.hidden) v.animate([{ color: "var(--tv-accent)" }, {}], { duration: 700, easing: "ease-out" }); }
   /* the transcript's place: the bottom right corner, beside the controls, or above them where the stage is narrow */
   function placeDock() {
-    if (!W || !H) return; const slim = W < 700, w = slim ? W - 48 : Math.round(clamp(W * 0.4, 340, 640)), on = !dock.hidden; ctl.style.maxWidth = on ? (slim ? W - 48 : W - w - 60) + "px" : ""; Object.assign(finds.style, { maxWidth: ctl.style.maxWidth, bottom: 28 + ctl.offsetHeight + "px" });
+    if (!W || !H) return; const slim = W < 700, w = slim ? W - 48 : Math.round(clamp(W * 0.4, 340, 640)), on = !dock.hidden; const beside = W >= 900; dock.style.right = beside ? "calc(24px + var(--am-over, 0px))" : "24px";        // clear of the selection panel
+    ctl.style.maxWidth = !on ? "" : slim ? W - 48 + "px" : beside ? "max(260px, " + (W - w - 60) + "px - var(--am-over, 0px))" : W - w - 60 + "px"; Object.assign(finds.style, { maxWidth: ctl.style.maxWidth, bottom: 28 + ctl.offsetHeight + "px" });
     Object.assign(dock.style, { width: w + "px", height: folded() ? "auto" : Math.round(clamp(H * 0.36, 120, 300)) + "px", bottom: (slim ? 30 + ctl.offsetHeight + (finds.offsetHeight && finds.offsetHeight + 8) : 20) + "px" });
     if (window.innerWidth <= 1200 || W < 1000) hint.hidden = true;
     Object.assign(info.style, { bottom: "auto", top: 20 + hint.offsetHeight + "px" }); goal.shift = on && !slim && !folded() ? Math.round(clamp(w * 0.15, 0, 90)) : 0; measureHud();
@@ -986,6 +987,9 @@ export function mount(root, api) {
   });
   listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; fading.clear(); } step(true); strikeAnswers(true); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) { step(true); wake(); } else { fx = []; heard = []; } });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
+  // the selection panel opening or closing moves the overlays: place them again, at once and when they have arrived
+  const moved = () => { placeDock(); touch(); }, panelWatch = new MutationObserver(moved); panelWatch.observe(document.documentElement, { attributeFilter: ["data-selection"] }); on.push(() => panelWatch.disconnect());
+  listen(document.documentElement, "transitionend", (e) => { if (e.propertyName === "--am-over") moved(); });
 
   const three = (n = 0) => import(THREE_URL + (n ? "?try=" + n : "")).catch((e) => (n < 2 && !dead ? three(n + 1) : Promise.reject(e)));     // a reply can be lost
   const ready = three().then((m) => { if (dead) return; T = m; try { start(); } catch (e) { giveUp(); return; } apply(); }, () => { if (!dead) giveUp(); });

@@ -166,9 +166,10 @@ function bandsOf(model, rows, all) {
 /* The rules of the paths, the effects and the transcript's place; the rest is in graph.css. */
 const CSS = `
 .am-gv .gv-log{flex:none;height:clamp(150px,30vh,250px);padding:8px 14px;border-bottom:1px solid var(--am-line)}
+@media (min-width:950px){.am-gv .gv-log{padding-right:calc(14px + var(--am-over,0px))}}
 .am-gv .gv-logbtn[aria-pressed=true]{color:var(--am-accent);border-color:var(--am-accent)}
 .am-gv .al-ticker{cursor:pointer}.am-gv.log .al-ticker{display:none}
-.am-gv.surf .gv-corner{left:auto;right:14px;flex-direction:row-reverse}
+.am-gv.surf .gv-corner{left:auto;right:calc(14px + var(--am-over,0px));flex-direction:row-reverse}
 .am-gv .gv-node.away{opacity:.34}.am-gv .gv-edge.away{stroke-opacity:.08}
 .am-gv :is(.gv-flow,.gv-comet).away{opacity:.2}
 .am-gv .gv-edge.near{stroke-opacity:.95;stroke-width:1.7}

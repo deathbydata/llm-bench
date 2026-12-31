@@ -35,8 +35,8 @@
 @container style(--am-texture: grid) { .tv-ground { display: block; opacity: .3; background-image: linear-gradient(var(--tv-line) 1px, transparent 1px), linear-gradient(90deg, var(--tv-line) 1px, transparent 1px); background-size: 32px 32px; mask-image: radial-gradient(ellipse, transparent 40%, #000); } }
 .tv-frame { position: absolute; inset: 10px; pointer-events: none; }
 .tv-frame i { position: absolute; width: 24px; height: 24px; border: 0 solid var(--tv-line); }
-.tv-frame i:nth-child(1) { left: 0; top: 0; border-width: 1px 0 0 1px; } .tv-frame i:nth-child(2) { right: 0; top: 0; border-width: 1px 1px 0 0; }
-.tv-frame i:nth-child(3) { right: 0; bottom: 0; border-width: 0 1px 1px 0; } .tv-frame i:nth-child(4) { left: 0; bottom: 0; border-width: 0 0 1px 1px; }
+.tv-frame i:nth-child(1) { left: 0; top: 0; border-width: 1px 0 0 1px; } .tv-frame i:nth-child(2) { right: var(--am-over, 0px); top: 0; border-width: 1px 1px 0 0; }
+.tv-frame i:nth-child(3) { right: var(--am-over, 0px); bottom: 0; border-width: 0 1px 1px 0; } .tv-frame i:nth-child(4) { left: 0; bottom: 0; border-width: 0 0 1px 1px; }
 
 .tv-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .tv-label { position: absolute; left: 0; top: 0; margin: 0; padding: 0; border: 0; background: none; color: var(--tv-muted); font: 11px/14px var(--tv-font); text-align: left; white-space: pre; pointer-events: none; will-change: transform;
@@ -64,7 +64,7 @@ button.tv-label:focus-visible { outline: 1px solid var(--tv-accent); outline-off
 .tv-label.call.run { color: var(--tv-accent); } .tv-label.call.err { color: var(--tv-failed); }
 
 .tv-hud { position: absolute; color: var(--tv-muted); pointer-events: none; letter-spacing: .03em; line-height: 1.7; text-shadow: 0 0 3px var(--tv-bg), 0 0 3px var(--tv-bg), 0 0 6px var(--tv-bg); }
-.tv-hud.tl { left: 24px; top: 20px; max-width: 62%; } .tv-hud.tr { right: 24px; top: 20px; text-align: right; opacity: .8; } .tv-hud.br { right: 24px; bottom: 18px; min-width: 240px; text-align: right; }
+.tv-hud.tl { left: 24px; top: 20px; max-width: 62%; } .tv-hud.tr { right: calc(24px + var(--am-over, 0px)); top: 20px; text-align: right; opacity: .8; } .tv-hud.br { right: calc(24px + var(--am-over, 0px)); bottom: 18px; min-width: 240px; text-align: right; }
 .tv-hud.tl div { display: flex; } .tv-hud.tl b { flex: 0 0 74px; font-weight: 400; letter-spacing: .14em; opacity: .75; }
 .tv-hud.al-log b { flex-basis: 92px; }
 .tv-hud .strong { color: var(--tv-text); } .tv-hud .hot { color: var(--tv-vulnerable); }
