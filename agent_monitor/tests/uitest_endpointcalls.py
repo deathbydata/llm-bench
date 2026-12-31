@@ -27,7 +27,7 @@ def call(i, agent, **more):
 LINES = [call(i, "a1" if i < 15 else "a2") for i in range(23)]
 LINES[22]["requests"] = [{"path": "/vuln", "status": 404, "kind": "miss", "method": "GET"}, {"path": "/vuln", "status": 200, "kind": "ok", "method": "GET"}]
 MODEL = {
-    "run": {"id": "r", "status": "done"}, "plugin": {"name": "x", "views": ["graph", "target"], "default_view": "graph", "capabilities": ["surface"]}, "live": True, "settled": True,
+    "run": {"id": "r", "status": "running"}, "plugin": {"name": "x", "views": ["graph", "target"], "default_view": "graph", "capabilities": ["surface"]}, "live": True, "settled": True,
     "agents": [{"id": "a1", "name": "worker", "status": "running"}, {"id": "a2", "name": "planner", "status": "done"}], "branch": {"a1": 1, "a2": 2},
     "figures": {}, "sequence": {"steps": []}, "runs": [], "plugins": [], "look_notes": [], "plan": {"todos": [], "extras": []}, "usage": {}, "conversations": [], "flags": [], "notes": [], "findings": [], "tool_lines": LINES, "selection": {"kind": "endpoint", "id": "p-vuln"},
     "surface": {"points": [{"id": "p-vuln", "label": "/vuln", "state": "untested"}, {"id": "p-none", "label": "/none", "state": "untested"}],
@@ -80,6 +80,28 @@ def body(ev, check, shot, until):
     still()
     back = ev(at)
     check("panel closed: back where they were", abs(back["dock"] - shut["dock"]) <= 2 and abs(back["tools"] - shut["tools"]) <= 2, (shut, back))
+    honest(ev, check, until)
+
+
+def honest(ev, check, until):
+    two = lambda i, paths, asked, **more: call(i, "a1", paths=[BASE + p for p in paths], requests=[{"path": p, "status": s, "kind": k, "method": "GET"} for p, s, k in asked], **more)
+    lines = [two(1, ["/aaa", "/vuln"], [("/aaa", 404, "miss"), ("/vuln", 200, "ok")]), two(2, ["/vuln"], [("/aaa", 200, "ok")]),
+             two(3, ["/vuln"], [], status="running", ended=None)]
+    points = [{"id": "p-aaa", "label": "/aaa", "state": "untested"}, {"id": "p-vuln", "label": "/vuln", "state": "untested"}]
+    surface = {"points": points, "links": [{"agent": "a1", "point": "p-vuln", "recorded": False, "count": 3, "time": "2026-01-02T03:03:00.000Z"}], "touches_dropped": 0,
+               "path_points": {BASE + "/aaa": "p-aaa", BASE + "/vuln": "p-vuln", "/aaa": "p-aaa", "/vuln": "p-vuln"}}
+    ev(f"S.put({json.dumps(dict(MODEL, run={'id': 'r', 'status': 'stopped'}, tool_lines=lines, surface=surface))})")
+    ev("S.select({kind: 'endpoint', id: 'p-vuln'})")
+    until("$$('.ec-call').length === 3")
+    answer = lambda i: ev(f"$('.ec-call[data-call=l{i}] .ec-answer')?.textContent ?? ''")
+    check("the answer is this endpoint's, not the call's first", answer(1) == "200", answer(1))
+    check("no request to this endpoint: no answer", answer(2) == "", answer(2))
+    check("the run is over: a call with no result is unfinished", ev("!!$('.ec-call[data-call=l3] .ec-unfinished')"))
+    tag = ev("$('#drawer .tag').textContent")
+    check("touched only: the tag reads as the scene's", tag == "touched, not judged", tag)
+    ev("$('.ec-call[data-call=l1]').click()")
+    hops = ev("$$('.cp-hp').map(e => e.textContent)")
+    check("the card names the endpoint it was opened from", len(hops) > 1 and "/vuln" in hops[1] and "+1 more endpoint" in hops[1], hops)
 
 
 if __name__ == "__main__":

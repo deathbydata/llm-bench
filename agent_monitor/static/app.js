@@ -3,7 +3,7 @@ import { createModel, h, add, kf, clock, ago, GLYPH, onPath, branchVar, breachDe
 import { nav, navKeys } from "./nav.js";
 import { createLook, drawEmblem } from "./look.js";
 import { callCard } from "./callcard.js";
-import { callSection, endpointCalls, isOpened } from "./endpoint-calls.js";
+import { callSection, endpointCalls, isOpened, sceneState } from "./endpoint-calls.js";
 import { reveal } from "./views/transcript.js";
 import { pathState, setPath, onPath as onPathState } from "./paths-model.js";
 
@@ -258,14 +258,14 @@ function drawer() {
   const links = m.surface.links.filter(l => agent ? l.agent === agent.id : point && (l.point === point.id || mapped?.points.includes(l.point)));
   const related = point ? m.findings.filter(f => onPath(f.location, point.label) || (mapped && onPath(f.location, mapped.path))) : agent ? m.findings.filter(f => f.agent === agent.id) : [];
   const vulns = mapped ? m.map.vulns.filter(v => v.endpoint === mapped.id) : [];
-  const state = mapped?.state === "vulnerable" ? "vulnerable" : point?.state;
+  const shown = point ? sceneState(m, point, mapped) : null, state = shown?.state;
   const depth = point ? breachDepth(m, point, mapped) : null;
   const way = steps(m, sel), seq = sequence(m, sel), at = stepAt(way, sel), here = exploitsAt(m, sel);
   trail = way[at]?.select.via || null;
   card = { steps: way, sequence: seq, at };
   const inside = asset || layer ? reachOf(m, here, asset, layer) : null;
   const touches = point ? endpointCalls(m, [point.id, ...(mapped?.points || [])]) : [];
-  const sig = JSON.stringify([touches, point && isOpened(point.id), sel, way, seq, inside, asset || layer ? here : 0, asset || layer ? m.agents.map(a => [a.id, a.name, a.status]) : 0, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
+  const sig = JSON.stringify([touches, shown, point && isOpened(point.id), sel, way, seq, inside, asset || layer ? here : 0, asset || layer ? m.agents.map(a => [a.id, a.name, a.status]) : 0, item, convs, todos, links, related, vulns, depth, m.surface.points, m.branch, m.look]);
   if (sig === drawerSig) return;
   drawerSig = sig;
   const close = h("button", "sq", "x");
@@ -317,7 +317,7 @@ function drawer() {
   } else if (point) {
     const flying = links.some(l => m.figures[l.agent]?.in_flight);
     out.push(head({ vulnerable: "[!!]", clean: "[ok]", blocked: "[--]" }[state] || "[..]", "pt-" + state, mapped?.path || point.short || point.label, [point.kind || "endpoint", mapped && point.label !== mapped.path ? point.label : "", point.raw && point.raw !== point.state ? point.raw : ""].filter(Boolean).join(" · ")));
-    out.push(add(h("div", "facts"), h("span", "tag pt-" + state + " line", state), depth ? h("span", "tag pt-vulnerable line", `depth ${depth.depth} of ${depth.of}`) : null, flying ? h("span", "tag accent", "agent has a call in flight") : null));
+    out.push(add(h("div", "facts"), h("span", "tag pt-" + state + " line", shown.word), depth ? h("span", "tag pt-vulnerable line", `depth ${depth.depth} of ${depth.of}`) : null, flying ? h("span", "tag accent", "agent has a call in flight") : null));
     if (state === "vulnerable") {
       const first = links.map(l => l.time).filter(Boolean).sort()[0];
       const ladder = h("ol", "ladder");
@@ -331,7 +331,7 @@ function drawer() {
     }
     if (vulns.length) out.push(part("vuln", sec("known vulnerabilities", ...vulns.map(vulnRow))));
     if (point.evidence) out.push(part("evidence", sec("evidence", h("div", "well mono body", evidenceText(point.evidence)))));
-    const calls = callSection(touches, links, whoRow, { key: point.id, id: sel.id, path: mapped?.path || point.short || point.label }, () => drawer());
+    const calls = callSection(touches, links, whoRow, { key: point.id, id: sel.id, path: mapped?.path || point.short || point.label, points: [point.id, ...(mapped?.points || [])] }, () => drawer());
     out.push(sec(calls.label, ...calls.kids));
     if (related.length) out.push(sec(found(related), ...related.map(foundRow)));
   } else if (asset || layer) {
