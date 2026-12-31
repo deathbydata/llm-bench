@@ -154,7 +154,10 @@ path, the time of the call and the tool's name.
   (`exec_command`, `terminal_execute`, `write_stdin`), Python execution (`python_action`), browser actions (`browser_action`,
   `browser_navigate`) and requests (`send_request`, `repeat_request`). Notes, to-dos, creating and messaging agents, reports,
   finishing, thinking, reading the proxy's history and any tool not known make none. A Referer or Origin header value, text
-  that `echo` or `printf` only prints, a shell comment and an output file name make no touch.
+  that `echo` or `printf` only prints, a `#` comment and an output file name (`-o`, `--output`) make no touch. Text piped into
+  what requests or runs it (`xargs`, a shell, `while`, `python3`, `nc`, `httpx` and a few more) counts. It is a scan, not a shell:
+  text printed to a file that a later command reads is missed, and a `//` comment, a comment behind code in a quoted script, an
+  `echo` in one and Python's `print` still count.
   ARTEX lets through `Bash` only.
 - **Which addresses.** A URL with the host and port of the run's `target` (or another spelling from `addresses`), or of a `hosts` entry
   of the run's target map; an entry without a port goes with the target's own. `localhost` and `127.0.0.1` are two hosts unless both are named so.
@@ -163,10 +166,9 @@ path, the time of the call and the tool's name.
   such a URL in the same text (`$T/rest/x`, `BASE + "/rest/x"`), and each value of a `for` loop over a list written in the text when
   the loop variable stands in one of these. Any other relative path is not taken.
 - **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
-  payload, a value, a placeholder such as a variable left
-  open, `{i}`, `$(...)`, `FUZZ` or `§x§`) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
+  payload, a value, a placeholder such as a variable left open, `{i}`, `$(...)`, `FUZZ` or `§x§`) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
   more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
-  at `..`. A path with a placeholder that matches no mapped endpoint is dropped by the server, not drawn as a new endpoint. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
+  at `..`. A path with `{id}` that matches no recorded point gets a point of its own like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their

@@ -135,7 +135,7 @@ def test_asked(ok, tmp):
         f'bash -c "\n# note" {SHOP}/ran'))
     table(ok, "an output file name is no touch", rows([], f"curl -o shop.example:3000/file {u}", f"curl --output=shop.example:3000/file {u}"))
     table(ok, "after -o - or -so file the URL is asked", rows(["/ran"], f"curl -o - {SHOP}/ran", f"curl -so /dev/null {SHOP}/ran"))
-    table(ok, "a placeholder segment is {id}", rows(["/api/{id}"], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "§x§", "{}", "{{id}}", "$ID", "${ID}"))))
+    table(ok, "a placeholder segment is {id}", rows(["/api/{id}"], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "§x§", "{}", "{{id}}", "{i}", "$ID", "${ID}", "$(seq 1 9)"))))
     table(ok, "a placeholder in the query leaves the path", rows(["/s"], f"ffuf -u '{SHOP}/s?q=FUZZ'"))
     table(ok, "found right: queries, fragments, a variable", rows(["/x"], f"curl '{SHOP}/x?a=1#top'", "T=http://shop.example:3000; curl $T/x"))
     table(ok, "found right: another host", rows([], "curl http://other.example/x"))
