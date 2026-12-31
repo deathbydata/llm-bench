@@ -4,6 +4,7 @@ Tail follows the day files of one folder and yields complete lines; Store turns 
 Everything stays in memory: nothing is written to disk, and no text from the stream is printed."""
 import bisect
 import collections
+import hashlib
 import itertools
 import json
 import math
@@ -322,12 +323,15 @@ def _line_size(x):
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
-    __slots__ = ("info", "input", "output", "tail", "base", "order", "open", "log", "seq", "size", "weight", "moved")
+    __slots__ = ("info", "input", "output", "tail", "base", "order", "open", "log", "seq", "size", "weight", "moved", "stream")
 
 
 class _Conversation:
-    def __init__(self, cid):
-        self.id = cid
+    """One segment of a stream id's calls: from a call that begins at the opening to the next one that does so again."""
+
+    def __init__(self, cid, stream, began):
+        self.id, self.stream, self.began = cid, stream, began       # began: the order of the call that made it
+        self.opening, self.grown = None, False      # of the dropped calls: what the first full list was, whether a later one had more messages
         self.calls = []             # by the order of each call's first line
         self.dropped = 0
         self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
@@ -342,6 +346,38 @@ def _fold(missing, messages, call):
     if missing < call.base <= missing + len(messages):
         return missing, messages[:call.base - missing] + call.input
     return call.base, call.input
+
+
+def _count(call):
+    """How many messages the call's request had."""
+    return (call.info["messages_total"] or 0) if call.input is None else call.base + len(call.input)
+
+
+def _opening(messages):
+    """(count, digest of the first user message or None, digest of them all)"""
+    digest = lambda v: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).digest()
+    user = next((m for m in messages if m.get("role") == "user"), None)
+    return len(messages), user and digest(user), digest(messages)
+
+
+def _restarts(conv, call):
+    """Whether the call begins again at the conversation's opening, after an earlier call had gone past it.  A writer that still
+    knows the earlier run marks such a call as rewritten too: then every message must be the opening's, which a compaction's are not."""
+    if call.base or not call.input or call.order <= conv.began:
+        return False
+    first, grown, count = None, conv.grown, conv.opening and conv.opening[0]
+    for c in conv.calls:
+        if grown or c.order >= call.order:
+            break
+        if count:
+            grown = _count(c) > count
+        elif c.input and not c.base:        # the first full list: the opening itself may be from before the lines read
+            first, count = c, len(c.input)
+    if not grown or count != len(call.input):
+        return False
+    opening = conv.opening or _opening(first.input)
+    _, user, whole = _opening(call.input)
+    return whole == opening[2] if call.info["rewritten"] else user is not None and user == opening[1]
 
 
 def _walk(conv):
@@ -366,6 +402,7 @@ class Store:
         self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes, the defs and the tool lines held, about
         self.changed = threading.Condition(threading.RLock())
         self.conversations = collections.OrderedDict()      # least recently changed first
+        self.segments = {}          # stream id -> its conversations
         self.calls = {}             # span_id -> _Call
         self.open = {}              # the calls that still run
         self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
@@ -430,17 +467,8 @@ class Store:
             c.weight = _weight(c.input)     # of the input alone: what it adds to a prefix
             c.size = 2048 + c.weight + _weight(c.output)
             reasons = a.get("gen_ai.response.finish_reasons")
-            cid = _text(a.get("gen_ai.conversation.id"), 256) or (old.info["conversation"] if old else NO_CONVERSATION)
-            # The end of a cut first user message: "" when there is none to give.  In `size` alone: a prefix does not take it over.
-            c.tail = _first_user(a["gen_ai.input.messages"], c.input) if c.input and not c.base else None
-            if c.tail is not None:
-                conv = self.conversations.get(cid)
-                first = not conv or not conv.dropped and (not conv.calls or c.order <= conv.calls[0].order)
-                c.tail = c.tail[-MAX_TAIL:].encode("utf-8")[-MAX_TAIL:].decode("utf-8", "ignore") if first else ""
-                c.size += _size(c.tail)
-            c.moved = bool(old) and (old.moved or old.info["conversation"] != cid)     # a reader may hold it under another one
             c.info = {
-                "span_id": span, "conversation": cid, "status": status,
+                "span_id": span, "conversation": None, "status": status,
                 "start_time": _text(e.get("start_time"), 40), "end_time": _text(e.get("end_time"), 40),
                 "operation": _text(a.get("gen_ai.operation.name")), "source": _text(a.get("lab.source")),
                 "lane": _text(a.get("lab.lane")), "route": _text(a.get("lab.route")), "caller": _text(a.get("lab.caller")),
@@ -453,6 +481,17 @@ class Store:
                 "partial": a.get("lab.partial") is True, "rewritten": a.get("lab.messages.rewritten") is True,
                 "messages_base": c.base, "messages_total": _num(a.get("lab.messages.total")),
                 "system_hash": _text(a.get("lab.system.hash"), 64), "tools_hash": _text(a.get("lab.tools.hash"), 64)}
+            sid = _text(a.get("gen_ai.conversation.id"), 256)
+            cid = self._segment(sid, c, old, "lab.previous_response_id" in a) if sid else old.info["conversation"] if old else NO_CONVERSATION
+            c.info["conversation"], c.stream = cid, sid or cid
+            # The end of a cut first user message: "" when there is none to give.  In `size` alone: a prefix does not take it over.
+            c.tail = _first_user(a["gen_ai.input.messages"], c.input) if c.input and not c.base else None
+            if c.tail is not None:
+                conv = self.conversations.get(cid)
+                first = not conv or not conv.dropped and (not conv.calls or c.order <= conv.calls[0].order)
+                c.tail = c.tail[-MAX_TAIL:].encode("utf-8")[-MAX_TAIL:].decode("utf-8", "ignore") if first else ""
+                c.size += _size(c.tail)
+            c.moved = bool(old) and (old.moved or old.info["conversation"] != cid)     # a reader may hold it under another one
             self._link(c, old)
             self._follow_tools(c, a.get("gen_ai.output.messages"), a.get("gen_ai.input.messages"))
             for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
@@ -462,6 +501,40 @@ class Store:
                     self.bytes += _size(a[key])
             self._limit(cid)
         return True
+
+    def _segment(self, sid, c, old, partial):
+        """The id of the conversation, among those of the stream id, that the call belongs to; a new one when it restarts.
+        partial: the server holds the history, so the call's messages are not all there are."""
+        convs = self.segments.get(sid)
+        if not convs:
+            return sid
+        if old and (old.input is not None or c.input is None) and self.conversations[old.info["conversation"]].stream == sid:
+            return old.info["conversation"]     # nothing new to tell it by
+        convs = [v for v in convs if v.began < c.order] or convs
+        conv = max(convs, key=lambda v: v.began)
+        if not partial and _restarts(conv, c):
+            return f"{sid}~{c.info['span_id']}"
+        if len(convs) > 1 and (c.base or c.input):      # two runs at once: the one whose messages it continues
+            def fit(v):
+                if c.base:          # it builds on the last call the writer saw
+                    last = next((k for k in reversed(v.calls) if k.order < c.order), None)
+                    return bool(last) and _count(last) == c.base, last.order if last else 0
+                missing, messages = v.prefix
+                for k in v.calls:
+                    if k.order < c.order:
+                        missing, messages = _fold(missing, messages, k)
+                same = 0 if missing else next((i for i, (m, n) in enumerate(zip(messages, c.input)) if m != n), min(len(messages), len(c.input)))
+                return same, v.began
+            best = max(convs, key=fit)
+            if not c.base or fit(best)[0]:
+                conv = best
+        return conv.id
+
+    def _unlist(self, conv):
+        left = self.segments[conv.stream]
+        left.remove(conv)
+        if not left:
+            del self.segments[conv.stream]
 
     def _link(self, c, old):
         span, cid = c.info["span_id"], c.info["conversation"]
@@ -476,10 +549,12 @@ class Store:
                     self._trim(was)     # the call that left may be the running one that held the others
                 else:
                     del self.conversations[was.id]
+                    self._unlist(was)
                     self._event("removed", was.id)
         conv = self.conversations.get(cid)
         if conv is None:
-            conv = self.conversations[cid] = _Conversation(cid)
+            conv = self.conversations[cid] = _Conversation(cid, c.stream, c.order)
+            self.segments.setdefault(c.stream, []).append(conv)
         bisect.insort(conv.calls, c, key=lambda x: x.order)
         self.calls[span] = c
         self.bytes += c.size
@@ -554,6 +629,9 @@ class Store:
 
     def _drop_call(self, conv):
         call = conv.calls.pop(0)
+        if not conv.opening and call.input and not call.base:
+            conv.opening = _opening(call.input)
+        conv.grown = conv.grown or bool(conv.opening) and _count(call) > conv.opening[0]
         missing, messages = conv.prefix
         if call.input is None:
             size = conv.prefix_size
@@ -572,6 +650,7 @@ class Store:
 
     def _drop_conversation(self):
         gone, conv = self.conversations.popitem(last=False)
+        self._unlist(conv)
         self.bytes -= conv.prefix_size
         self._drop_lines([k for k, x in self.lines.items() if x.conversation == gone])
         for call in conv.calls:
