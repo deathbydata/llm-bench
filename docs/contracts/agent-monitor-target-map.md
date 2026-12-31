@@ -51,7 +51,8 @@ with the same `name`). Data only: no code, no HTML, no URLs that are fetched.
 | `assets` | Things inside, each on a layer other than the shell |
 | `endpoints` | The attack surface. `path` is matched as a prefix on whole segments; a segment `{id}`, `:id` or `<id>` stands for any id; `aliases` help match free-text surface names from a framework |
 | `vulns` | Known vulnerabilities. `reaches` is the ordered path of a breach: layer ids and asset ids, outside in. It decides the depth of the shaft |
-| `login_redirect` | Optional: `{"methods": ["GET"], "status": [302]}`. On this target, an answer with one of these statuses to one of these methods, on any endpoint other than the one with id `login` itself, sends the caller to the login page. Used only where the access log gives no `location` ([agent-monitor-access-log.md](agent-monitor-access-log.md)). Both lists non-empty; any other shape is ignored, not an error |
+| `login_redirect` | Optional: `{"methods": ["GET"], "status": [302]}`. On this target, an answer with one of these statuses to one of these methods, on any endpoint other than the one with id `login` itself, sends the caller to the login page. Used only where the access log gives no `location` ([agent-monitor-access-log.md](agent-monitor-access-log.md)). Both lists non-empty; any other shape is ignored, not an error. `GET` covers `HEAD`; a POST 302 is never taken for one |
+| `login_exempt` | Optional: a list of paths whose normal answer is a redirect to the login page, e.g. `["/logout.php"]`. Such an answer there is a plain `redirect`, so the path is not "blocked by login". Anything but a list, and an entry that is not text, is ignored, not an error |
 | `vulns[].match` | How a framework's finding or vulnerable coverage row is recognised as this vulnerability: rule ids and text fragments, any of |
 
 Limits: 2 MB a file, 2,000 endpoints, 5,000 vulns, strings 300 characters, nesting

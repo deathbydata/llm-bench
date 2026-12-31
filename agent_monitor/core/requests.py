@@ -16,7 +16,9 @@ from .. import targets
 from . import touches
 from .stream import Tail
 
-KINDS = ("ok", "miss", "login", "refused", "error", "other")
+KINDS = ("ok", "redirect", "miss", "login", "refused", "error", "other")
+# a file with one of these endings is not a "discovered" path (txt is not here: robots.txt and the like say something)
+STATIC = frozenset("css js map png jpg jpeg gif svg ico woff woff2 ttf".split())
 MAX_HELD = 100_000          # requests kept of one target
 MAX_RECENT = 20_000         # requests of one run that can still change their tool line
 MAX_PATHS = 5000            # paths counted in one run
@@ -47,14 +49,36 @@ def window(run):
     return math.floor(start), None if end is None else math.ceil(end)
 
 
+def _resolved(head):
+    """The segments of a path as logged, `.` and `..` resolved and `;params` dropped."""
+    out = []
+    for s in head.split("/"):
+        s = s.split(";")[0]
+        name = urllib.parse.unquote(s)
+        if name == "..":
+            del out[-1:]
+        elif name not in ("", "."):
+            out.append(s)
+    return out
+
+
 @functools.lru_cache(4096)
 def path_of(path):
     """A logged path in the form touches have, so that the two compare."""
-    return touches.path_of(path) or "/{id}"
+    head = re.split(r"[?#]", path, maxsplit=1)[0]
+    return touches.path_of("/" + "/".join(_resolved(head)) + path[len(head):]) or "/{id}"
+
+
+@functools.lru_cache(4096)
+def static(path):
+    """A path as logged is a static file's; asked before path_of, which may make its name `{id}`."""
+    name = urllib.parse.unquote((_resolved(re.split(r"[?#]", path, maxsplit=1)[0]) or [""])[-1])
+    return "." in name and name.rsplit(".", 1)[1].lower() in STATIC
 
 
 def parse(line):
-    """(second, method, path, status, the path of a redirect or None) of one log line, None for a bad one."""
+    """(second, method, path, status, to, static file) of one log line, None for a bad one.  to: the path of a redirect, None when none is logged,
+    False when it only adds or removes a trailing slash."""
     if len(line) > MAX_LINE:
         return None
     try:
@@ -74,17 +98,20 @@ def parse(line):
     if to is not None:
         try:                        # a server may send a relative one
             to = urllib.parse.urlsplit(urllib.parse.urljoin(path[:MAX_PATH], to[:MAX_PATH])).path
+            raw = path[:MAX_PATH].split("?")[0]
+            if to != raw and to.rstrip("/") == raw.rstrip("/"):
+                to = False
         except ValueError:
             to = None
-    return math.floor(at), method.upper(), path_of(path[:MAX_PATH]), status, to
+    return math.floor(at), method.upper(), path_of(path[:MAX_PATH]), status, to, static(path[:MAX_PATH])
 
 
 def kind(status, login=False):
     """login: the answer sends the caller to the map's login page."""
-    if 200 <= status < 300:
+    if 200 <= status < 300 or status == 304:        # 304: the caller has the content already
         return "ok"
     if 300 <= status < 400:
-        return "login" if login else "ok"
+        return "login" if login else "redirect"
     if status in (404, 410):
         return "miss"
     if status in (401, 403):
@@ -131,7 +158,7 @@ class Logs:
 
 # (id, agent, started, ended or None, paths) of a tool line, as the store gives it
 Line = collections.namedtuple("Line", "id agent started ended paths")
-# path_status and run_requests as sent; agents: {agent: (requests, misses)}; missed: the paths whose every answer was a miss
+# path_status and run_requests as sent; agents: {agent: (requests, misses, redirects)}; missed: the paths whose every answer was a miss
 Shot = collections.namedtuple("Shot", "path_status run_requests agents missed")
 
 
@@ -142,11 +169,13 @@ class Answers:
         self.map, self.start, self.end, self.log = map, start, end, None        # log: the one the rows are from
         self.ends = targets._Endpoints(map)
         self.redirect = targets.login_redirect(map)
+        self.exempt = frozenset(targets._segs(p) for p in targets.login_exempt(map))
+        self.found = set()                      # discovered paths; kept when `paths` is cut
         self.next, self.latest = 0, start       # next: the number of the first row not looked at
         self.paths = {}                         # path -> [count per kind, last second, on the map]
         self.totals = collections.Counter()
         self.recent = collections.deque()       # [second, path, what is sent, line id, agent], file order
-        self.agents, self.lines = {}, {}        # what left `recent`: agent -> [requests, misses], line id -> [first requests, count]
+        self.agents, self.lines = {}, {}        # what left `recent`: agent -> [requests, misses, redirects], line id -> [first requests, count]
         self.over, self.joined = frozenset(), None      # over: agents that make no call any more; joined: the lines of the last join
 
     def fits(self, map, start, end):
@@ -162,25 +191,37 @@ class Answers:
         return self.ends.locate(path, alias=False)[0]
 
     def _to_login(self, method, path, status, to):
-        """The answer sends the caller to the login page: its location says so, or with none logged the map's `login_redirect`."""
+        """The answer sends the caller to the login page: its location says so, or with none logged the map's `login_redirect`.
+        Never for the login page itself (a failed login), nor for a POST 302 with none logged: that may be a form's normal answer."""
+        if to is False or self._endpoint(path) == "login":
+            return False
         if to is not None:
             return self._endpoint(to) == "login"
-        return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and self._endpoint(path) != "login"
+        return bool(self.redirect) and method in self.redirect[0] and status in self.redirect[1] and (method, status) != ("POST", 302)
+
+    def _exempt(self, path):
+        """The path is in the map's `login_exempt`, also under a base path, as map paths are."""
+        segs = targets._segs(path)
+        return segs in self.exempt or any(segs[n:] in self.exempt for n in range(1, min(len(segs), targets.MAX_BASE + 1)))
 
     def take(self, log):
         """Counts the rows not looked at yet; whether any was in the window."""
         any_new, self.log = False, log
-        for sec, method, path, status, to in log.rows[max(0, self.next - log.first):]:
+        for sec, method, path, status, to, asset in log.rows[max(0, self.next - log.first):]:
             if sec < self.start or (self.end is not None and sec > self.end):
                 continue
             any_new, self.latest = True, max(self.latest, sec)
             k = kind(status, self._to_login(method, path, status, to))
+            if k == "login" and self._exempt(path):
+                k = "redirect"
             mine = self.paths.get(path)
             if mine is None:
-                mine = self.paths[path] = [dict.fromkeys(KINDS, 0), sec, self._endpoint(path) is not None]
+                mine = self.paths[path] = [dict.fromkeys(KINDS, 0), sec, path == "/" or self._endpoint(path) is not None]
                 if len(self.paths) > MAX_PATHS * 1.1:
                     self.paths = dict(self._ranked()[:MAX_PATHS])
             mine[0][k] += 1
+            if 200 <= status < 300 and not mine[2] and not asset and len(self.found) < MAX_HELD:
+                self.found.add(path)
             mine[1] = max(mine[1], sec)
             self.totals[k] += 1
             self.recent.append([sec, path, {"path": path, "status": status, "kind": k, "method": method}, None, None])
@@ -198,9 +239,10 @@ class Answers:
         _, _, sent, line, agent = row
         if line is None:
             return
-        mine = agents.setdefault(agent, [0, 0])
+        mine = agents.setdefault(agent, [0, 0, 0])
         mine[0] += 1
         mine[1] += sent["kind"] == "miss"
+        mine[2] += sent["kind"] == "redirect"
         said = lines.setdefault(line, [[], 0])
         said[1] += 1
         if len(said[0]) < MAX_LINE_REQUESTS:
@@ -239,7 +281,7 @@ class Answers:
     def _shot(self, agents):
         status = {path: {**{k: n[k] for k in KINDS if k != "other"}, "last": datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                          "on_map": on} for path, (n, sec, on) in self._ranked()[:MAX_SHOWN]}
-        totals = {"total": self.totals.total(), **{k: self.totals[k] for k in KINDS if k != "other"},
-                  "discovered": sum(n["ok"] > 0 and not on for n, _, on in self.paths.values())}
+        totals = {"total": self.totals.total(), **{k: self.totals[k] for k in KINDS},
+                  "discovered": len(self.found), "discovered_shown": sum(p in self.found for p in status)}
         return Shot(status, totals, {a: tuple(v) for a, v in agents.items()},
                     frozenset(p for p, (n, _, _) in self.paths.items() if n["miss"] == sum(n.values())))

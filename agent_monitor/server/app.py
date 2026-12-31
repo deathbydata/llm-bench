@@ -543,7 +543,7 @@ class Runs:
                 surface = {**surface, "path_status": shot.path_status, "run_requests": shot.run_requests}
                 if "tree" in caps:
                     tree = caps["tree"][0]
-                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses"), shot.agents.get(targets._text(a.get("id")), (0, 0))))}
+                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses", "redirects"), shot.agents.get(targets._text(a.get("id")), (0, 0, 0))))}
                                                for a in targets._rows(tree.get("agents"))]}
                     new["tree"] = tree, json_bytes(tree)
             new["surface"] = surface, json_bytes(surface)
