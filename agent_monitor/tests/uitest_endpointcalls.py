@@ -27,7 +27,7 @@ def call(i, agent, **more):
 LINES = [call(i, "a1" if i < 15 else "a2") for i in range(23)]
 LINES[22]["requests"] = [{"path": "/vuln", "status": 404, "kind": "miss", "method": "GET"}, {"path": "/vuln", "status": 200, "kind": "ok", "method": "GET"}]
 MODEL = {
-    "run": {"id": "r", "status": "done"}, "plugin": {"name": "x", "views": ["graph"], "default_view": "graph", "capabilities": ["surface"]}, "live": True, "settled": True,
+    "run": {"id": "r", "status": "done"}, "plugin": {"name": "x", "views": ["graph", "target"], "default_view": "graph", "capabilities": ["surface"]}, "live": True, "settled": True,
     "agents": [{"id": "a1", "name": "worker", "status": "running"}, {"id": "a2", "name": "planner", "status": "done"}], "branch": {"a1": 1, "a2": 2},
     "figures": {}, "sequence": {"steps": []}, "runs": [], "plugins": [], "look_notes": [], "plan": {"todos": [], "extras": []}, "usage": {}, "conversations": [], "flags": [], "notes": [], "findings": [], "tool_lines": LINES, "selection": {"kind": "endpoint", "id": "p-vuln"},
     "surface": {"points": [{"id": "p-vuln", "label": "/vuln", "state": "untested"}, {"id": "p-none", "label": "/none", "state": "untested"}],
@@ -64,6 +64,22 @@ def body(ev, check, shot, until):
         const a = p[0].getBoundingClientRect(), b = $('.tr-scroll').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1; })()"""))
     ev("$('[data-key=close]').click(); S.select({kind: 'endpoint', id: 'p-none'})")
     check("no touches: none yet", until("$('#drawer').textContent.includes('none yet') && !$('.ec-call')"), ev("$('#drawer').textContent"))
+    # the Target view: what is anchored to its right edge moves clear of the panel
+    ev("S.select(null); $('[data-view=target]').click()")
+    until("!!$('.tv-dock') && !$('.tv-dock').hidden && !!$('#view-target canvas')")
+    at = "(() => ({ dock: $('.tv-dock').getBoundingClientRect().right, tools: $('#view-target .al-tools').getBoundingClientRect().right, canvas: [$('#view-target canvas').clientWidth, $('#view-target canvas').clientHeight] }))()"
+    still = lambda: until("!document.documentElement.getAnimations().length")
+    still()
+    shut = ev(at)
+    ev("S.select({kind: 'endpoint', id: 'p-vuln'})")
+    still()
+    over, left = ev(at), ev("$('#drawer').getBoundingClientRect().left")
+    check("panel open: the transcript and the controls are clear of it", over["dock"] <= left and over["tools"] <= left, (over, left))
+    check("panel open: the canvas keeps its size", over["canvas"] == shut["canvas"], (shut, over))
+    ev("S.select(null)")
+    still()
+    back = ev(at)
+    check("panel closed: back where they were", abs(back["dock"] - shut["dock"]) <= 2 and abs(back["tools"] - shut["tools"]) <= 2, (shut, back))
 
 
 if __name__ == "__main__":
