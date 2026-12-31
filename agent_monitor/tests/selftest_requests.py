@@ -250,7 +250,7 @@ def test_server(ok, tmp):
         ok(line["requests"] == [{"path": "/vulnerabilities/brute", "status": 200, "kind": "ok", "method": "GET"}, {"path": "/not/there", "status": 404, "kind": "miss", "method": "GET"},
                                 {"path": "/robots.txt", "status": 200, "kind": "ok", "method": "GET"}] and "requests_more" not in line, f"oldest first {line['requests']}")
         ok(s["path_status"]["/vulnerabilities/brute"]["on_map"] and s["run_requests"] == {"total": 3, "ok": 2, "redirect": 0, "miss": 1, "login": 0, "refused": 0, "error": 0, "other": 0, "discovered": 1, "discovered_shown": 1}, f"the run {s['run_requests']}")
-        ok({a["id"]: (a["requests"], a["misses"]) for a in get(site, "tree")["agents"]} == {A: (0, 0), B: (3, 1)}, "each agent's counts")
+        ok({a["id"]: (a["requests"], a["misses"], a["redirects"]) for a in get(site, "tree")["agents"]} == {A: (0, 0, 0), B: (3, 1, 0)}, "each agent's counts")
         ok("/not/there" not in s["path_points"] and site.get("/api/map?plugin=strix&run=r1")["extras"]["points"].count("/not/there") == 0, "nor is it on the map")
         seq = site.app.store.seq
         append(file, json.dumps(entry("/not/there", at="03:04:09")).encode() + b"\n")

@@ -179,7 +179,7 @@ path, the time of the call and the tool's name.
   messages are read; a call whose result is never seen has none. A line that gains paths is sent again with a `conversation` event, right after the
   `run` event for `surface`. A path dropped over the 2,000 is no longer in `path_points`, though an old line may still name it.
 - **With the target's access log** ([agent-monitor-access-log.md](agent-monitor-access-log.md)) a line can also have `requests` and `requests_more`, the
-  surface `path_status` and `run_requests`, and each agent of the tree `requests` and `misses`. A touched path the target only ever answered with
+  surface `path_status` and `run_requests`, and each agent of the tree `requests`, `misses` and `redirects`. A touched path the target only ever answered with
   404 or 410 then has no point, no link and no `path_points` entry. An adapter gives none of these.
 - **Bounds.** 2,000 distinct paths a run; over it those untouched for longest go, and `touches_dropped` beside `points` and `links` counts
   them (one that comes back and goes again counts twice). `touches_dropped` is there only once there is a touch. The first 65,536

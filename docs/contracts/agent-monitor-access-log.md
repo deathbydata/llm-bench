@@ -64,8 +64,8 @@ On `surface` of a run (`/api/run/<plugin>/<run>/surface`):
 path_status:  {<path>: {ok, redirect, miss, login, refused, error, last: ISO time, on_map: true|false}}
 run_requests: {total, ok, redirect, miss, login, refused, error, other, discovered, discovered_shown}
 ```
-On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests` and `misses`, the requests joined to its tool calls and the misses among
-them. On a tool line (`/api/state`, `/api/events`), absent for none:
+On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests`, `misses` and `redirects`, the requests joined to its tool calls and the
+misses and `redirect` answers among them. On a tool line (`/api/state`, `/api/events`), absent for none:
 ```
 requests: [{path, status, kind, method}],  requests_more: <how many were left out>
 ```
