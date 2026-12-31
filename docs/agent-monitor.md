@@ -110,7 +110,7 @@ chosen; one that does not load is asked for twice more, then a notice says to re
 - Over the Graph and the Target view: a LIVE line with the counts, and the newest events. Each branch under the root has its own
   colour, the same in the Graph, the Target view, the tree and the feed.
 - A framework that works in phases gets a phase rail under the totals.
-- A click on an agent, an endpoint or a finding opens the drawer beside the view.
+- A click on an agent, an endpoint or a finding opens the drawer, which slides in from the right over the view (the view keeps its width; its button or Esc closes it).
 - The page opens on the newest running run of a plugin that has one, and keeps it when it ends. A finished run is picked from
   the run list.
 - The views offered, and the one the page opens with, are the plugin's; a view you chose stays while the plugin has it.
@@ -135,6 +135,8 @@ through it. A call that names nothing on the target has no path, but it has a ti
 - **Pinning:** click a tick, a transcript row or the label of a path. The path stays lit without a pulse, the rest stands
   back, and the CALL card takes the drawer's place: agent, time, tool, command and hops, and previous and next through the
   calls the filters leave. "Follow live" or closing the card lets go; so does choosing an agent, an endpoint or a finding, or another run.
+- **Calls of an endpoint:** its panel lists the calls that touched it by agent, newest first (20, then "show all"); a row pins the call.
+  The CALL card links back to that endpoint and on to the call's line in its agent's history.
 - **Detail** (in the view's header): `full` is everything. `less` hides the facts, the legend, the second line of the labels and untested
   endpoints. `min` leaves the shell, the agents, the breached endpoints and the live path, without the strip. The transcript
   stays at every level; its own button minimises it to a tab. The levels change the Target view only.

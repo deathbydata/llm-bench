@@ -639,6 +639,26 @@ def navigation(ws, js, wait, text, click, has, holds, has_all, go, shots):
     key("Escape")
     ok(wait("document.querySelector('#drawer').hidden", 5) and "sel=" not in js("location.hash"), "Escape closes the card")
 
+    # the panel lies over the view: the view keeps its width, clicks beside the panel reach it
+    for v in ("panels", "feed"):
+        go("#view=" + v)
+        wait(f"!!document.querySelector('#view-{v}')")
+        wide = "document.querySelector('#view').getBoundingClientRect().width"
+        before = js(wide)
+        go("#view=" + v + "&sel=endpoint%3Ap-find")
+        wait("!document.querySelector('#drawer').hidden")
+        ok(js(wide) == before and js("document.documentElement.hasAttribute('data-selection')"), v + ": the view is as wide with the panel open", (before, js(wide)))
+        ok(wait("Math.abs(document.querySelector('#drawer').getBoundingClientRect().right-document.documentElement.clientWidth)<1", 5), v + ": the panel's right edge is the page's")
+        key("Escape")
+        ok(wait("document.querySelector('#drawer').hidden", 5) and js(wide) == before and not js("document.documentElement.hasAttribute('data-selection')"), v + ": Esc closes the panel")
+    go("#view=panels&sel=endpoint%3Ap-find")
+    wait("!document.querySelector('#drawer').hidden && !!document.querySelector('.tree [data-agent=a1]')")
+    spot = js("(()=>{const e=document.querySelector('.tree [data-agent=a1]');e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return [r.left+10,r.top+r.height/2]})()")
+    for kind in ("mousePressed", "mouseReleased"):
+        ws.call("Input.dispatchMouseEvent", type=kind, x=spot[0], y=spot[1], button="left", clickCount=1)
+    has("#drawer", "demo root task", "a click on the uncovered part of the view still selects")
+    click("#close")
+
     go("#view=panels&sel=endpoint%3Ap-quiet")
     has("#drawer", "/quiet", "an endpoint with no exploit: its card")
     ok(js("!document.querySelector('.track') && !document.querySelector('.nav')"), "an endpoint with no exploit: no step row")

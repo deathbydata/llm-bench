@@ -5,6 +5,8 @@
 .al-events { padding-right: 14px; border-right: 1px solid var(--am-line); color: var(--am-text); }
 .al-head.off .al-dot { background: var(--am-muted); box-shadow: none; animation: none; }
 .al-head.off .al-live { color: var(--am-muted); }
+/* the header's right-hand controls stay clear of the selection panel */
+.al-head { padding-right: calc(14px + var(--am-over, 0px)); }
 .al-tools { display: flex; gap: 8px; align-items: center; margin-left: auto; }
 .al-ticker { display: flex; flex: none; align-items: center; height: 31px; padding: 0 14px; overflow: hidden; white-space: pre; background: var(--am-bg); border-bottom: 1px solid var(--am-line); color: var(--am-text); font: 12px/1 var(--am-font-data);
   mask-image: linear-gradient(90deg, #000 calc(100% - 90px), transparent); }
