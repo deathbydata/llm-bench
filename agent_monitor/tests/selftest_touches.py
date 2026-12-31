@@ -54,7 +54,7 @@ def test_extract(ok, tmp):
         row({"command": f"curl {SHOP}/a; curl {SHOP}/b/c && curl {SHOP}/a|head"}, ["/a", "/b/c"], "several in one command")])
     table(ok, "the host and the path as written", [
         row({"command": f"curl {SHOP}/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"}, ["/rest/continue-code-findIt/2fa/SqlInjectionAdvanced"], "plain names stay"),
-        row({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, [], "a placeholder or an open variable"),
+        row({"command": f"ffuf -u {SHOP}/FUZZ; curl {SHOP}/api/Users/$ID {SHOP}/$P"}, ["/api/Users/{id}"], "what is left open"),
         row({"command": f"curl {SHOP.upper()}/API/x."}, ["/API/x"], "the host in capitals, a full stop")])
     table(ok, "how the arguments arrive", [
         row({"a": {"b": [{"c": SHOP + "/deep"}, 5, None]}}, ["/deep"], "nested arguments"),
@@ -64,11 +64,11 @@ def test_extract(ok, tmp):
         row({"command": f"T={SHOP}\n" + "curl $T/rest/a; curl \"${T}/rest/b?x=1\"; curl \"$T\"/rest/c; cat /etc/hosts"}, ["/rest/a", "/rest/b", "/rest/c"], "after a shell variable with the address"),
         row({"command": f"U={SHOP}/alone"}, ["/alone"], "a variable that is not used counts itself")])
     table(ok, "through a Python variable", [
-        row({"code": f"BASE = '{SHOP}/api'\nrequests.get(BASE + '/a')\nrequests.get(f'{{BASE}}/b/{{i}}')"}, ["/api/a"], "after a Python one"),
+        row({"code": f"BASE = '{SHOP}/api'\nrequests.get(BASE + '/a')\nrequests.get(f'{{BASE}}/b/{{i}}')"}, ["/api/a", "/api/b/{id}"], "after a Python one"),
         row({"code": f"B='{SHOP}'\nfor p in ['/a', '/b']:\n  get(B + p)\nps = ['/c']\nfor p in ps:\n  get(f'{{B}}{{p}}')"}, ["/a", "/b", "/c"], "and of Python ones")])
     table(ok, "loops", [
         row({"command": f"for p in /a /b/c '/d?x=secret'; do curl {SHOP}$p; done"}, ["/a", "/b/c", "/d"], "each path of a shell loop"),
-        row({"command": f"for i in $(seq 1 9); do curl {SHOP}/api/Users/$i; done"}, [], "a loop over no list")])
+        row({"command": f"for i in $(seq 1 9); do curl {SHOP}/api/Users/$i; done"}, ["/api/Users/{id}"], "a loop over no list")])
     ok(touches.of_call(reply(("t", {}))[:1], WHERE) == [], "a URL in what the agent says is no touch")
 
     table(ok, "another host or no URL", [
@@ -124,7 +124,7 @@ def test_asked(ok, tmp):
         f"echo `curl {SHOP}/ran`", f"echo {SHOP}/ran | xargs curl", f"# don't\ncurl '{SHOP}/ran'", f"curl -d 'a # b' {SHOP}/ran"))
     table(ok, "an output file name is no touch", rows([], f"curl -o shop.example:3000/file {u}", f"curl --output=shop.example:3000/file {u}"))
     table(ok, "after -o - or -so file the URL is asked", rows(["/ran"], f"curl -o - {SHOP}/ran", f"curl -so /dev/null {SHOP}/ran"))
-    table(ok, "a fuzz placeholder makes no endpoint", rows([], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "{}", "{{id}}", "§1§", "$ID", "${ID}", "v1.FUZZ/x"))))
+    table(ok, "a placeholder segment is {id}", rows(["/api/{id}"], *(f"ffuf -u '{SHOP}/api/{x}'" for x in ("FUZZ", "§x§", "{}", "{{id}}", "$ID", "${ID}"))))
     table(ok, "a placeholder in the query leaves the path", rows(["/s"], f"ffuf -u '{SHOP}/s?q=FUZZ'"))
     table(ok, "found right: queries, fragments, a variable", rows(["/x"], f"curl '{SHOP}/x?a=1#top'", "T=http://shop.example:3000; curl $T/x"))
     table(ok, "found right: another host", rows([], "curl http://other.example/x"))

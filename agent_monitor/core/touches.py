@@ -40,7 +40,6 @@ HEADERS = ("referer", "origin")
 SHELL = re.compile(r"""\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
 COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
 PIPED = re.compile(r"[ \t]{0,8}(?:xargs|sh|bash)(?![\w.-])")
-OPEN = re.compile(r"FUZZ|[{$§]")        # a place a fuzzer or an unknown variable fills
 
 
 # ---------------------------------------------------------------- the target
@@ -217,9 +216,8 @@ def paths(text, where):
             if left <= 0:
                 return
             left -= 1
-            full = tail[:m.start()] + v + tail[m.end():] if m else tail
-            if "://" not in v and not OPEN.search(re.split(r"\?|#(?!/)", full, maxsplit=1)[0]):
-                found.add(path_of(full))
+            if "://" not in v:
+                found.add(path_of(tail[:m.start()] + v + tail[m.end():] if m else tail))
 
     inside, last = False, 0
     for m in WORD.finditer(text):
