@@ -25,6 +25,7 @@ CUT = " [cut by the monitor]"
 UNFINISHED_S = 30 * 60              # a running call is given up when its log had no new line for this long,
 OVERTAKEN_S = 5 * 60                # or this long after a later call of its conversation ended
 RERUN_S = 10 * 60                   # the same opening again, after more than this: a new run, not a retry
+RETRY_S = 60                        # so it is from this on when the only call before ended in an error
 MAX_PAST = 2000                     # conversations dropped whole that are remembered, without their calls
 MAX_GONE = 50_000                   # dropped calls that are remembered by span id
 MAX_EVENTS = 2000
@@ -406,14 +407,16 @@ def _restarts(conv, call):
 
 
 def _rerun(conv, call):
-    """Whether the opening again is a new run although the conversation never went past it: its only call ended in an error, or
-    the latest one began more than RERUN_S before.  Anything else is a retry."""
+    """Whether the opening again is a new run although the conversation never went past it: the latest call began more than
+    RERUN_S before, or RETRY_S when it is the only one and ended in an error.  Anything else is a retry."""
     prior = [c for c in conv.calls if c.order < call.order]
-    if conv.dropped + len(prior) == 1 and (prior[0].info["status"] if prior else conv.last and conv.last[2]) == "error":
-        return True
+    failed = conv.dropped + len(prior) == 1 and (prior[0].info["status"] if prior else conv.last and conv.last[2]) == "error"
     starts = [t for t in (conv.last_start, *(_seconds(c.info["start_time"]) for c in prior)) if t is not None]
     at = _seconds(call.info["start_time"])
-    return bool(starts) and at is not None and at - max(starts) > RERUN_S
+    if not starts or at is None:
+        return False
+    gap = at - max(starts)
+    return gap > RERUN_S or failed and gap >= RETRY_S
 
 
 def _walk(conv):

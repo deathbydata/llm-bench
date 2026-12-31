@@ -535,18 +535,22 @@ def test_segments(ok):
 
 
 def test_reruns(ok):
-    """The opening again when the conversation never went past it: a new run after an error or after ten minutes, else a retry."""
+    """The opening again when the conversation never went past it: a new run a minute after an error or after ten minutes, else a retry."""
     def ids(*recs, **limits):
         s = stream.Store(**limits)
         for r in recs:
             s.feed(line(r))
         return list(s.conversations)
 
-    def first(span, minute, status="ok", new=("task", "go"), **more):
-        return rec(span, status=status, new=new, start=f"2026-01-02T03:{minute:02}:00Z", **more)
+    def first(span, minute, status="ok", new=("task", "go"), second=0, **more):
+        return rec(span, status=status, new=new, start=f"2026-01-02T03:{minute:02}:{second:02}Z", **more)
 
     ok(ids(first("a", 0), first("b", 11)) == ["c1", "c1~b"], "rerun: the opening again after more than ten minutes is a new run")
-    ok(ids(first("a", 0, "error"), first("b", 1)) == ["c1", "c1~b"], "rerun: so it is when the only call ended in an error")
+    ok(ids(first("a", 0, "error"), first("b", 1)) == ["c1", "c1~b"], "rerun: so it is a minute after the only call began, when that ended in an error")
+    ok(ids(first("a", 0, "error"), first("b", 0, second=59)) == ["c1"], "rerun: a retry of a failed first call within a minute does not split")
+    ok(ids(first("a", 0, "error"), first("b", 0, "error", second=5), first("c", 0, "error", second=15), first("d", 2)) == ["c1"], "rerun: nor do several of them")
+    ok(ids(first("a", 0, "error"), first("k", 0, conv="k"), first("b", 0, second=59), max_conversations=1) == ["c1"]
+       and ids(first("a", 0, "error"), first("k", 0, conv="k"), first("b", 1), max_conversations=1) == ["c1~b"], "rerun: the same when the failed call was let go")
     ok(ids(first("a", 0), first("b", 11, lab__messages__rewritten=True)) == ["c1", "c1~b"], "rerun: also marked rewritten")
     ok(ids(first("a", 0), rec("b", status="started", start="2026-01-02T03:11:00Z"), first("b", 11)) == ["c1", "c1~b"], "rerun: a bare start line first changes nothing")
     ok(ids(first("a", 0), first("b", 10)) == ["c1"], "rerun: a retry within ten minutes does not split")

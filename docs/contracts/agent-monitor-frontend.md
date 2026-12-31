@@ -110,8 +110,8 @@ model = {
   - After a **monitor restart** nothing is remembered: a conversation whose opening lies before the part of the log that is read is not placed.
 - **Unfinished.** A call without an end line is `unfinished` once a later call of its conversation has ended and 5 minutes have passed since
   (not in `(no conversation)`), or once its log has had no new line for over 30 minutes. A late end line replaces it.
-- **The same opening again** starts a new conversation (`<stream id>~<span id>`) when the earlier one had gone past it, when the earlier one's only call ended
-  in an error, or when its latest call began more than 10 minutes before. Otherwise it is a retry and stays.
+- **The same opening again** starts a new conversation (`<stream id>~<span id>`) when the earlier one had gone past it, when its latest call began more
+  than 10 minutes before, or when its only call ended in an error and began at least 60 seconds before. Otherwise it is a retry and stays.
 - **The stream's health** is `stream` in every reply of `/api/state`: `{state, readable, last_line_age_s, bad_lines}`. `state` is `ok`, `not set` or
   `folder not found`, as in `/api/info`; `readable` is whether the folder could be listed at the last look (about once a second);
   `last_line_age_s` the whole seconds since the newest line read was written, by its file's time, `null` before the first one; `bad_lines` the
