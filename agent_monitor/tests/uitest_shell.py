@@ -490,6 +490,32 @@ def drive(ws, base, shots=None):
     ok(wait("!!document.querySelector('#view-panels .node')"), "the user's own choice of view wins")
     MODE.update(views=None, default_view=None)
 
+    # ---- the LIVE line counts model calls, not agents; a call's tools and the time they were asked for
+    kept = list(CALLS), CONVS[0]["calls_dropped"]
+    CALLS.extend([call("s5", "c1", 12, "started"), call("s6", "c1", 8, tool_names=["demo_tool", "second_tool", "third_tool"])])
+    go("#view=target")
+    has("#view-target .al-counts", "2 waiting on the model", "two calls in flight on one agent read 2")
+    has("#view-target .al-counts", "2 agents, 1 running", "the framework's running agents are called agents")
+    has("#view-target .al-events", "5 model calls \u00b7 1 finding", "model calls and findings are counted apart")
+    CALLS.append(call("s7", "c2", 11, "started"))
+    CONVS[0]["calls_dropped"] = 5
+    go("#view=target")
+    has("#view-target .al-counts", "3 waiting on the model", "a call with no agent is counted in flight")
+    has("#view-target .al-events", "6 of 11 model calls", "dropped calls: the held count is said to be a part")
+    has("#view-target .al-ticker", "demo_tool +2", "the ticker says how many more tools a call asked for")
+    js("window.__s=null; import('/static/model.js').then(M=>{window.__M=M; window.__s=M.createModel(m=>{window.__m=m}); window.__s.start()})")
+    ok(wait("!!window.__m?.conversations.find(c=>c.id==='c1')?.calls.some(k=>k.span==='s6')"), "a second model for the fields")
+    got = js("(k=>[k.tool_names.length, k.tools_more, k.tool_time])(window.__m.conversations.find(c=>c.id==='c1').calls.find(k=>k.span==='s6'))")
+    ok(got == [3, 2, T % 10], "a call with three tools: tools_more, and its tools' time is the call's end", got)
+    js("window.__s?.destroy()")
+
+    # ---- local time: the viewer's zone on the page, UTC one hover away
+    ws.call("Emulation.setTimezoneOverride", timezoneId="Pacific/Auckland")
+    got = js("(t=>[__M.clock(t), __M.utc?.(t), __M.zone?.(t), __M.clock(''), __M.utc?.('')])('2026-01-02T03:04:05.000Z')")
+    ok(bool(got) and got[:2] == ["16:04:05", "03:04:05 UTC"] and got[2] in ("NZDT", "UTC+13") and got[3:] == ["", ""], "clock is local, utc() is UTC, zone() names the zone", got)
+    ws.call("Emulation.setTimezoneOverride", timezoneId="")
+    CALLS[:], CONVS[0]["calls_dropped"] = kept
+
     # ---- a hash with another plugin, a watched run that ends, and nothing running
     go("#view=panels")
     has("#runname", "demo-run", "a running run is picked")
