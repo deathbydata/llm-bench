@@ -6935,14 +6935,17 @@ def selftest_runnames(ok):
     tmp = tempfile.mkdtemp(prefix="dash-runnames-")
     res = os.path.join(tmp, "res"); live = os.path.join(res, "live"); os.makedirs(live)
     now = time.time()
-    done, ra, rb, rc = "20260101-000001", "20260101-000002", "20260101-000003", "20260101-000004"
+    at = lambda ago: time.strftime("%Y%m%d-%H%M%S", time.localtime(now - ago))      # a stamp is the local second its call reserved it
+    done, ra, rb, rc, rd, re_ = "20260101-000001", at(58), at(48), at(45), at(300), at(200)
     start = lambda cid, model, text, t: {"ev": "call_start", "id": cid, "t": t, "argv": ["--models", model, "--tests", "gen"], "text": text}
     with open(os.path.join(res, "calls.jsonl"), "w") as f:
         f.write("".join(json.dumps(e) + "\n" for e in (start("c1", "lane-a", "Done <b>one</b>\x07", now - 90), {"ev": "call_end", "id": "c1", "t": now - 80, "stamps": [done]},
-                                                       start("c2", "lane-a", "Running A", now - 60), start("c3", "lane-b", "Running B", now - 50))))
+                                                       start("c2", "lane-a", "Running A", now - 60), start("c3", "lane-b", "Running B", now - 50),
+                                                       start("c4", "lane-d", "First D", now - 302), start("c5", "lane-d", "Later D", now - 100),
+                                                       start("c6", "lane-e", "First E", now - 204), start("c7", "lane-e", "Second E", now - 202))))
     with open(os.path.join(res, done + ".json"), "w") as f:
         json.dump({"meta": {}, "rows": [{"model": "lane-a", "ctx": 4096}]}, f)
-    for stamp, model in ((ra, "lane-a"), (rb, "lane-b"), (rc, "lane-c")):
+    for stamp, model in ((ra, "lane-a"), (rb, "lane-b"), (rc, "lane-c"), (rd, "lane-d"), (re_, "lane-e")):
         with open(os.path.join(live, f"{stamp}_{model}_4096.jsonl"), "w") as f:
             f.write(json.dumps({"ev": "run_start", "t": now - 40, "stamp": stamp, "model": model}) + "\n")
     srv = make_server(res, 0, ctl=Control(res, False), lan=True, _bind="127.0.0.1")
@@ -6958,6 +6961,7 @@ def selftest_runnames(ok):
     try:
         runs, files = names()
         ok(runs == {done: "Done <b>one</b>"}, f"run names: a finished run is named by its call's text, as plain text without control characters ({runs})")
+        ok((files.pop(rd), files.pop(re_)) == ("First D", None), "run names: a recording begun after a later call for its model keeps its own call's name; two calls seconds apart give none")
         ok(files == {ra: "Running A", rb: "Running B", rc: None}, f"run names: two running lanes each get their own name, a run with no matching call none ({files})")
         with open(over, "w") as f:
             json.dump({done: "Override", ra: "Override A"}, f)
@@ -6969,7 +6973,7 @@ def selftest_runnames(ok):
         ok(runs == {done: "Done <b>one</b>"} and files[ra] == "Running A", f"run names: a broken override file is ignored ({runs} {files})")
         srv._test_client = "192.168.0.50"
         runs, files = names()
-        ok(list(runs) == [done] and len(files) == 3 and not any([*runs.values(), *files.values()]), f"run names: a locked remote device gets none from /api/runs or /api/live ({runs} {files})")
+        ok(list(runs) == [done] and len(files) == 5 and not any([*runs.values(), *files.values()]), f"run names: a locked remote device gets none from /api/runs or /api/live ({runs} {files})")
     finally:
         srv.shutdown(); srv.server_close()
         shutil.rmtree(tmp, ignore_errors=True)

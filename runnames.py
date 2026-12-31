@@ -1,6 +1,6 @@
 """Each run's own name, {stamp: name}, for display only (the dashboard and devtools/results.py): never stored in results and
 never part of a fingerprint, grouping or score.  The name is the queue note: results/calls.jsonl call_start "text", joined to
-a finished run by call_end "stamps" and to a running one by the recording's run_start.  An optional .run-names.json
+a finished run by call_end "stamps" and to a running one by its stamp's time and the model in the recording's run_start.  An optional .run-names.json
 ({stamp: name}) overrides it.  Read only; standard library only."""
 import json
 import os
@@ -11,6 +11,7 @@ import unicodedata
 
 NAME_MAX = 200
 FRESH_S = 600      # an unended recording written this recently counts as a second run of the same model
+APART_S = 30       # two overlapping calls of one model started closer than this cannot be told apart by a stamp
 STAMP = re.compile(r"^\d{8}-\d{6}")
 
 
@@ -74,9 +75,9 @@ class Names:
                             continue
                         if e.get("ev") == "call_start" and isinstance(e.get("argv"), list) and isinstance(e.get("t"), (int, float)):
                             if e.get("kind") != "tune":
-                                calls[cid] = {"t": e["t"], "models": _models(e["argv"]), "name": clean(e.get("text")), "ended": False}
+                                calls[cid] = {"t": e["t"], "models": _models(e["argv"]), "name": clean(e.get("text")), "end": None}
                         elif e.get("ev") == "call_end" and cid in calls:
-                            calls[cid]["ended"] = True
+                            calls[cid]["end"] = e["t"] if isinstance(e.get("t"), (int, float)) else calls[cid]["t"]
                             for s in e.get("stamps") if isinstance(e.get("stamps"), list) else []:
                                 if isinstance(s, str) and calls[cid]["name"]:
                                     done[s] = calls[cid]["name"]
@@ -97,7 +98,8 @@ class Names:
         return self._over[1]
 
     def _running(self, calls, done):
-        """Names of recordings whose call has not ended: the latest call_start naming the model at or before run_start."""
+        """Names of recordings whose call has not ended: the latest call_start naming the model at or before the
+        stamp.  Not run_start: a call's later recordings (next context, model or repeat) can begin after another call has."""
         live = os.path.join(self.results, "live")
         try:
             with os.scandir(live) as it:
@@ -118,15 +120,20 @@ class Names:
                 rs = _event(line)
                 if line.endswith(b"\n"):
                     self._starts[path] = rs
-            stamp, model, t = rs.get("stamp"), rs.get("model"), rs.get("t")
-            if rs.get("ev") != "run_start" or not (isinstance(stamp, str) and isinstance(model, str) and isinstance(t, (int, float))) or stamp in done:
+            stamp, model = rs.get("stamp"), rs.get("model")
+            if rs.get("ev") != "run_start" or not (isinstance(stamp, str) and isinstance(model, str)) or stamp in done:
+                continue
+            try:
+                t = time.mktime(time.strptime(stamp, "%Y%m%d-%H%M%S")) + 1      # the stamp is cut to the second
+            except (ValueError, OverflowError):
                 continue
             if now - mtime < FRESH_S and not self._ended(path):
                 fresh.setdefault(model, set()).add(stamp)
-            before = [c for c in calls if c["t"] <= t and (c["models"] is None or model in c["models"])]
-            if not before or before[-1]["ended"] or before[-1]["models"] is None or not before[-1]["name"]:
+            before = [c for c in calls if c["t"] < t and (c["models"] is None or model in c["models"])]
+            if not before or before[-1]["end"] is not None or before[-1]["models"] is None or not before[-1]["name"]:
                 continue
-            if len(before) > 1 and before[-2]["t"] == before[-1]["t"]:
+            last = before[-1]
+            if any(last["t"] - c["t"] < APART_S and (c["end"] is None or c["end"] > last["t"]) for c in before[:-1]):
                 continue
             found[stamp] = (model, before[-1]["name"])
         # two runs of one model writing at once cannot be told apart: neither gets a name
