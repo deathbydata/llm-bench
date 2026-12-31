@@ -33,6 +33,14 @@ LOOP = re.compile(r"\bfor\s{1,4}" + NAME + r"\s{1,4}in\s{1,4}")
 LISTED = re.compile(r"\b" + NAME + r"\s{0,3}=\s{0,3}([\[(\"'])")
 LIST_NAME = re.compile(r"[\"']?\$?\{?" + NAME)
 CLOSES = {"[": "]", "(": ")", '"': '"', "'": "'"}
+# what stands before a URL that is not asked for: a Referer or Origin header, the name of an output file
+NOT_ASKED = re.compile(r"""(?:(?i:(?<![\w-])(?:referer|origin)(?:["']?\s{0,3}:|["']\]\s{0,3}=))\s{0,3}[rbfu]{0,2}"""
+                       r"""|(?<![^\s])(?:--referer|--output|-[sSkLfvi]{0,6}o)(?=[\s=])[\s=]{1,4})\s{0,3}["']?[^\s"']{0,200}\Z""")
+HEADERS = ("referer", "origin")
+SHELL = re.compile(r"""\\.|\$\(|["'`();&|\n#]|(?<![\w./-])(?:echo|printf)(?![\w.-])""")
+COMMAND = re.compile(r"(?:^|[;&|\n(`]|(?<![\w-])(?:do|then|else))[ \t]{0,8}\Z")      # what stands before a command's name
+PIPED = re.compile(r"[ \t]{0,8}(?:xargs|sh|bash)(?![\w.-])")
+OPEN = re.compile(r"FUZZ|[{$§]")        # a place a fuzzer or an unknown variable fills
 
 
 # ---------------------------------------------------------------- the target
@@ -133,6 +141,53 @@ def _loops(text):
     return out
 
 
+def _asked(text):
+    """The text with shell comments and what `echo` and `printf` only print blanked out, every place kept.  What is run inside
+    them (`$(...)`, backticks) stays, and so does all of an `echo` piped into a shell or xargs."""
+    if not ("#" in text or "echo" in text or "printf" in text):
+        return text
+    cut, stack, quoted, said, at = [], [], False, None, 0      # said: where the printed words began
+
+    def drop(end):
+        if said is not None:
+            cut.append((said, end))
+
+    while m := SHELL.search(text, at):
+        t, s, at = m.group(), m.start(), m.end()
+        if stack and t == stack[-1][0] and not quoted:
+            drop(s)
+            _, quoted, printing = stack.pop()
+            said = at if printing else None
+        elif t in ("$(", "`") or t == "(" and not quoted:
+            drop(s)
+            stack.append(("`" if t == "`" else ")", quoted, said is not None))
+            quoted, said = False, None
+        elif t == '"':
+            quoted = not quoted
+        elif quoted or t[0] == "\\":
+            continue
+        elif t == "'":
+            at = text.find("'", at) + 1 or at
+        elif t == "#":
+            if not s or text[s - 1] in " \t\n;&|()":
+                drop(s)
+                said, at = None, text.find("\n", s)
+                at = len(text) if at < 0 else at
+                cut.append((s, at))
+        elif t in (";", "&", "|", "\n"):
+            if not (t == "|" and PIPED.match(text, at)):
+                drop(s)
+            said = None
+        elif t in ("echo", "printf") and COMMAND.search(text, max(0, s - 16), s):
+            said = at
+    drop(len(text))
+    out, last = [], 0
+    for start, end in cut:
+        out += text[last:start], " " * (end - start)
+        last = end
+    return "".join(out) + text[last:]
+
+
 def paths(text, where):
     """The paths on the target `where` (as site() gives it) that this text names: in URLs, in `host:port/path`, after a variable
     that was given such a URL in the same text, and for a loop variable in either, each value of its list."""
@@ -142,12 +197,14 @@ def paths(text, where):
     low = text.lower()
     if not any(host in low for host in {h for h, _ in where}):
         return set()
-    text = re.sub(r"\\\r?\n", " ", text)
+    text = _asked(re.sub(r"\\\r?\n", " ", text))
     names = {f"{h}:{p}" for h, p in where} | {h for h, p in where if p in (80, 443) and "." in h}
     loops, found, bases, used, left = _loops(text), set(), {}, set(), MAX_FOUND
 
     def add(tail, at):
         nonlocal left
+        if NOT_ASKED.search(text, max(0, at - 300), at):
+            return
         tail = tail[:MAX_TAIL]
         end = re.search(r"[?#]", tail)
         for m in itertools.islice(VAR.finditer(tail, 0, end.start() if end else len(tail)), MAX_VARS):
@@ -160,8 +217,9 @@ def paths(text, where):
             if left <= 0:
                 return
             left -= 1
-            if "://" not in v:
-                found.add(path_of(tail[:m.start()] + v + tail[m.end():] if m else tail))
+            full = tail[:m.start()] + v + tail[m.end():] if m else tail
+            if "://" not in v and not OPEN.search(re.split(r"\?|#(?!/)", full, maxsplit=1)[0]):
+                found.add(path_of(full))
 
     inside, last = False, 0
     for m in WORD.finditer(text):
@@ -193,7 +251,7 @@ def paths(text, where):
             head, _, tail = word.lstrip("/").partition("/")
             head = head.rpartition("=")[2].lower()
             if head in names and not (":" not in head and re.fullmatch(r"\d{1,2}", tail)):     # 192.0.2.0/24 is a network
-                add("/" + tail, start)
+                add("/" + tail, start + word.partition("/")[0].rfind("=") + 1)
     for m in USED.finditer(text) if bases else ():
         name = m.group(1) or m.group(2) or m.group(3)
         if name not in bases or left <= 0:
@@ -226,7 +284,9 @@ def _strings(v):
             out.append(v if len(v) <= left else v[:left] + CUT)
             left -= len(v)
         elif isinstance(v, (dict, list)) and depth < MAX_DEPTH:
-            stack += [(x, depth + 1) for x in reversed(list(v.values()) if isinstance(v, dict) else v)]
+            if isinstance(v, dict):         # a header given as a field of its own
+                v = [x for k, x in v.items() if not (isinstance(x, str) and str(k).lower() in HEADERS)]
+            stack += [(x, depth + 1) for x in reversed(v)]
     return out
 
 
