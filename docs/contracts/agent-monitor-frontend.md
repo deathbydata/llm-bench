@@ -98,6 +98,24 @@ model = {
   its latest caller, and it spans every such call since the monitor started, so rule 3 mostly leaves it out, as 1 of N.
   A conversation is sent again when it is placed; it then has `run` and no longer the two times, so replace the whole entry.
   Apply the rules again when the run shown changes or ends. The page does not do this yet: it still sets `other_run` by agent id alone.
+- **What the server let go.** The server holds a bounded number of calls and conversations. In `/api/state`:
+  - Per conversation, `calls`, `errors`, `unfinished`, `input_tokens` and `output_tokens` are of the calls **held only**, and fall when old ones are dropped.
+    `total_input_tokens`, `total_output_tokens`, `total_cache_read_tokens` and `total_errors` are over **all** its calls the monitor has read; how many
+    those are is `calls + calls_dropped`. Each call counts once, by its last line, also when a log is read again: so a failed attempt whose
+    retry worked under the same `span_id` is no error any more, the one case in which a total falls. This memory goes back 50,000 dropped calls.
+  - `conversations_dropped` (top level): how many conversations were dropped whole to stay within the limits and have not come back. One
+    with a running call is dropped only when all the others have one too.
+  - A conversation that comes back keeps its id, its `run` and `agent`, its totals and its `calls_dropped`, and has `returned: true`. Its earlier
+    messages are gone: `earlier_missing` is `true` until a call brings the full list. The newest 2,000 dropped ones are remembered so; an older one starts anew.
+  - After a **monitor restart** nothing is remembered: a conversation whose opening lies before the part of the log that is read is not placed.
+- **Unfinished.** A call without an end line is `unfinished` once a later call of its conversation has ended and 5 minutes have passed since
+  (not in `(no conversation)`), or once its log has had no new line for over 30 minutes. A late end line replaces it.
+- **The same opening again** starts a new conversation (`<stream id>~<span id>`) when the earlier one had gone past it, when its latest call began more
+  than 10 minutes before, or when its only call ended in an error and began at least 60 seconds before. Otherwise it is a retry and stays.
+- **The stream's health** is `stream` in every reply of `/api/state`: `{state, readable, last_line_age_s, bad_lines}`. `state` is `ok`, `not set` or
+  `folder not found`, as in `/api/info`; `readable` is whether the folder could be listed at the last look (about once a second);
+  `last_line_age_s` the whole seconds since the newest line read was written, by its file's time, `null` before the first one; `bad_lines` the
+  lines skipped since the start. A high age alone is no fault: nobody may be calling. No event is sent when these change: ask `/api/state` also when no event comes.
 - `usage` is summed from the stream when the plugin gives none.
 
 Fixed words: run `running|ended|failed|interrupted`; agent `running|waiting|done|failed|stopped`; call
@@ -139,6 +157,7 @@ server, and the made-up plugin in `tests/breakwater/` from its files to the page
 - 2026-12-29: touches: `inferred`, `count`, `tool`, `touches_dropped`, and the two figures.
 - 2026-12-30: call paths: `paths`, `started` and `ended` on the tool lines, `path_points` on the surface.
 - 2026-12-31: `/api/state`: `run` per conversation, and `first_start` and `last_start` on one that is not placed.
+- 2026-12-31: `/api/state`: `stream`, `conversations_dropped`, and per conversation `total_*` and `returned`; the 5-minute rule for `unfinished`.
 
 ## Tool lines: one line per tool call
 ```

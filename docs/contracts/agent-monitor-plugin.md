@@ -67,6 +67,8 @@ A hook that fails gives None: no touch, and its error is in `/api/plugins`. The 
 
 A conversation is one run of calls under a stream id. When a call begins again at the opening after the conversation had gone past it
 (a framework's root agent opens every run with the same text), it starts a new conversation, with its own first call, first time and tail.
+So it does when the conversation never went past its opening, if its latest call began more than 10 minutes before, or if its only call ended
+in an error and began at least 60 seconds before. Sooner than that it is a retry and stays in the conversation.
 The first keeps the stream's `gen_ai.conversation.id`; a later one is `<stream id>~<span id of its first call>`, the same whenever the lines are read again.
 
 `match` never guesses: a conversation it cannot place stays without an agent and is shown so.
