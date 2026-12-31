@@ -1,6 +1,6 @@
 """The live transcript of the agent live monitor alone: a small page with made-up lines in ONE headless Edge, under the shared test lock.
 --shots <folder> also saves two screenshots there (following, paused)."""
-import base64, functools, http.server, json, os, shutil, sys, tempfile, threading, time
+import base64, functools, http.server, json, os, re, shutil, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -21,6 +21,7 @@ const api = { select: s => picks.push(s), openFeed: a => feeds.push(a), pref: (k
 let t;
 window.remount = () => { t?.destroy(); heard.length = 0; t = transcript(document.getElementById("root"), api); window.off = t.onLine(l => heard.push(l.text + "/" + l.status)); };
 window.show = m => t.update(m);
+import * as M from "/static/model.js"; window.M = M;
 import * as P from "/static/paths-model.js"; window.P = P;
 window.$ = s => document.querySelector(s); window.$$ = s => [...document.querySelectorAll(s)];
 window.bottom = () => { const s = $(".tr-scroll"); return s.scrollHeight - s.clientHeight - s.scrollTop < 2; };
@@ -119,7 +120,7 @@ def main():
         check("nothing yet is said", ev("!$('.tr-empty').hidden && $('.tr-empty').textContent") == "no commands yet")
         show(model(first))
         check("rows are in order, newest last", ev("texts()") == ["one", "two", EVIL], ev("texts()"))
-        check("a row has time, state, agent, tool and command", ev("$('.tr-row .tr-main').textContent") == "03:00:01 [ok] Recon shell one", ev("$('.tr-row .tr-main').textContent"))
+        check("a row has time, state, agent, tool and command", ev("$('.tr-row .tr-main').textContent") == ev("M.clock('2026-01-02T03:00:01.000Z')") + " [<-] Recon shell one", ev("$('.tr-row .tr-main').textContent"))
         check("the agent has its branch's colour", ev("$('.tr-row .al-who').style.color") == "var(--am-branch-1)")
         check("markup is text", ev("!$('#root img') && !window.pwned"))
         check("a running and an error line are marked", ev("$$('.tr-row').map(r => [r.classList.contains('running'), r.classList.contains('error')])") == [[False, False], [True, False], [False, True]])
@@ -127,7 +128,10 @@ def main():
         ev("window.two = $$('.tr-row')[1]")
         first[1]["status"] = "ok"
         show(model(first))
-        check("a line that ends keeps its row and loses the mark", ev("$$('.tr-row')[1] === two && !two.classList.contains('running') && two.querySelector('.al-glyph').textContent") == "[ok] ")
+        check("a line that ends keeps its row and loses the mark", ev("$$('.tr-row')[1] === two && !two.classList.contains('running') && two.querySelector('.al-glyph').textContent") == "[<-] ")
+        check("an ok line says returned, not ok", ev("[two.querySelector('.al-glyph').textContent, two.querySelector('.al-glyph').title]") == ["[<-] ", "returned"])
+        check("the head says the zone once", ev("$$('.tr-zone').map(e => e.textContent)") == [ev("M.zone()")])
+        check("a time cell's title holds the UTC value", ev("two.querySelector('.al-time').title") == "03:00:02 UTC", ev("two.querySelector('.al-time').title"))
         check("the end of a line is told once", ev("heard") == ["two/ok"], ev("heard"))
         first += [line(4, text="four"), line(4, text="four")]
         show(model(first)); show(model(first)); show(model(first[::-1]))
@@ -146,6 +150,9 @@ def main():
         check("a line with an id is known by it, one without a time keeps its place", ev("two === $('.tr-row') && texts()") == ["b2", "c"] and ev("heard") == ["b2/ok"], ev("[texts(), heard]"))
         ev("remount()"); m = model([line(1, status="running")]); m["agents"][1]["status"] = "stopped"; show(m)
         check("an open line of an agent that stopped is not live", ev("$('.al-glyph').textContent") == "[--] " and ev("$$('.tr-row.running').length") == 0 and ev("$('.tr-busy').textContent") == "")
+
+        ev("remount()"); m = model([line(1, status="running")]); m["run"]["status"] = "interrupted"; show(m)
+        check("an open line of a run that is not running reads unfinished", ev("$('.al-glyph').textContent") == "[--] " and ev("$$('.tr-row.running').length") == 0 and ev("$('.tr-busy').textContent") == "")
 
         # ---- limits and reuse
         ev("remount()")
@@ -268,7 +275,7 @@ def main():
         ev("$$('.tr-main')[1].click()")
         check("a click pins the call, the selection stays", ev("[P.pathState.pinned, P.pathState.follow, picks.length]") == ["l2", False, 0])
         check("the pinned row is marked", ev("$$('.tr-row').map(r => r.classList.contains('pinned'))") == [False, True, False])
-        check("the footer says PINNED with the time and a way back", ev("[$('.tr-pause b').textContent, $('.tr-count').textContent, $('.tr-live').textContent, $('.tr-live').hidden]") == ["PINNED", "03:00:02", "follow live", False])
+        check("the footer says PINNED with the time and a way back", ev("[$('.tr-pause b').textContent, $('.tr-count').textContent, $('.tr-live').textContent, $('.tr-live').hidden]") == ["PINNED", ev("M.clock('2026-01-02T03:00:02.000Z')"), "follow live", False])
         shot("transcript-pinned.png")
         ev("$('.tr-live').click()")
         check("follow live lets go", ev("[P.pathState.pinned, P.pathState.follow]") == [None, True] and ev("!$('.tr').classList.contains('paused') && !$('.tr-row.pinned')"))

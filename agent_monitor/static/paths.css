@@ -7,6 +7,8 @@
 .cp-axis { position: relative; height: 18px; font-size: 11px; line-height: 16px; }
 .cp-axis span { position: absolute; transform: translateX(-50%); }
 .cp-axis .cp-live { right: 0; transform: none; color: var(--am-accent); }
+.cp-axis .cp-last { right: 0; transform: none; }
+.cp-axis .cp-window { left: 0; transform: none; white-space: nowrap; }
 .cp-lanes { position: relative; min-width: 0; }
 .cp-lane { position: relative; height: 20px; }
 .cp-lane::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 1px; background: var(--am-line); }
@@ -16,6 +18,8 @@
 .cp-tk.cp-endpoint::before { top: 4px; height: 13px; background: var(--am-accent); opacity: 1; }
 .cp-tk.cp-asset::before { left: 2px; width: 3px; top: 2px; height: 17px; background: var(--am-pt-vulnerable); opacity: 1; }
 .cp-tk.cp-now::before { box-shadow: 0 0 8px var(--am-accent); }
+.cp-tk.cp-run { min-width: 7px; transform: none; }
+.cp-tk.cp-run::before { left: 0; width: 100%; opacity: .55; }
 .cp-tk.cp-pin { z-index: 2; }
 .cp-tk.cp-pin::after { content: ""; position: absolute; left: -3.5px; top: -1px; width: 14px; height: 23px; box-sizing: border-box; border: 1.5px solid var(--am-text); border-radius: 5px; background: color-mix(in srgb, var(--am-accent) 22%, transparent); box-shadow: 0 0 10px var(--am-accent); }
 .cp-strip .cp-dim { opacity: .28; }

@@ -121,8 +121,8 @@ def main():
         quick = [call("q", 10, 10)]
         got = [fly(quick, 11, False), fly(quick, 12.4), fly(quick, 12.6), fly(quick, 13)]
         check("a quick call replays 1.5 s", got == [["q"], ["q"], [], []], got)
-        slow = [call("s", 0, 4)]
-        got = [fly(slow, 5, False), fly(slow, 8.9), fly(slow, 9.1)]
+        slow = [call("s", 0, 2)]
+        got = [fly(slow, 5, False), fly(slow, 6.9), fly(slow, 7.1)]
         check("a longer call replays its real duration", got == [["s"], ["s"], []], got)
         check("first seen older than 30 s: never", fly([call("o", 0, 1)], 31.5, False) == [] and fly([call("o", 0, 1)], 31.6) == [])
         check("first seen within 30 s: replayed", fly([call("y", 0, 1)], 30.9, False) == ["y"])
@@ -130,7 +130,14 @@ def main():
         got = [fly(five, 6, False), fly(five, 7), fly(five, 7.6), fly(five, 9.2), fly(five, 40)]
         check("three at once, the rest queued in order", got == [["a", "b", "c"], ["a", "b", "c"], ["d", "e"], [], []], got)
         got = [fly(five, 6, False), fly(five, 40)]
-        check("a queued call keeps its turn after 30 s", got[1] == ["d", "e"], got)
+        check("a queued replay older than 30 s is dropped", got[1] == [] and fly(five, 41) == [], got)
+        long = [call("t", 0, 600)]
+        got = [fly(long, 620, False), fly(long, 622.9), fly(long, 623.1)]
+        check("a 10-minute call that ended 20 s ago replays at most 3 s", got == [["t"], ["t"], []], got)
+        old = {"tool_lines": [{"id": "m", "agent": "a1", "started": call("m")["started"], "ended": None,
+                               "requests": [{"kind": "miss", "path": "/x", "status": 404}]}]}
+        got = ev(f"import('/static/requests-model.js').then(R => {{ const m = {json.dumps(old)}; return [R.sparks(m, {T + 60000}).live.length, R.sparks(m, {T + 60000}, {{seen: {{}}, queue: []}}).live.length]; }})")
+        check("an old miss of a call in flight does not spark on the first look", got == [0, 1], got)
         fly(five, 6, False)
         check("in flight does not take a replay's place", fly(five + [call("r", 6)], 6.1) == ["a", "b", "c", "r"])
         check("had is not changed", ev(f"(() => {{ const h = P.flights({json.dumps(five)}, {T + 6000}).had, s = JSON.stringify(h); P.flights({json.dumps(five)}, {T + 9000}, h); return JSON.stringify(h) === s; }})()"))

@@ -31,7 +31,7 @@ export function visibleCalls(calls, state) {
   return calls.filter(c => (!agents.length || agents.includes(c.agent)) && (!state.targetOnly || c.reach !== "none"));
 }
 
-const MIN_REPLAY = 1500, AT_ONCE = 3, TOO_OLD = 30000;
+const MIN_REPLAY = 1500, MAX_REPLAY = 3000, AT_ONCE = 3, TOO_OLD = 30000;
 
 // Which calls show as live at `now` (ms).  `had` is what the last answer gave back (nothing at first); it is not changed.
 export function flights(calls, now, had) {
@@ -42,8 +42,9 @@ export function flights(calls, now, had) {
     if (!c.ended) { if (c.started) s = "flight"; }
     else if (s === undefined) {
       if (now - end > TOO_OLD) s = "done";
-      else { s = { ms: Math.max(MIN_REPLAY, end - Date.parse(c.started) || 0), until: null }; queue.push(c.id); }
+      else { s = { ms: Math.min(MAX_REPLAY, Math.max(MIN_REPLAY, end - Date.parse(c.started) || 0)), until: null }; queue.push(c.id); }
     } else if (s === "flight") s = "done";
+    else if (typeof s === "object" && s.until == null && now - end > TOO_OLD) s = "done";      // queued too long: not played late
     if (s !== undefined) seen.set(c.id, typeof s === "object" && s.until != null && s.until <= now ? "done" : s);
   }
   const playing = s => typeof s === "object" && s.until != null;

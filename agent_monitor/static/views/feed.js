@@ -1,5 +1,6 @@
 // The Feed view, and the agent tree and call feed that the Panels view shares.
 import { h, add, kf, clock, GLYPH, firstLine, branchVar, exploitsAt } from "../model.js";
+import * as M from "../model.js";
 
 export const id = "feed";
 export const title = "Feed";
@@ -93,12 +94,19 @@ function callRow(m, c, k, state, redraw, api) {
   const open = state.open.has(k.span);
   const full = m.details[c.id]?.calls.find(x => x.span_id === k.span);
   const parts = (full?.output || []).flatMap(x => x.parts || []);
-  const summary = k.state === "running" ? "in flight, no output yet" : k.state === "error" ? k.error_type || "error"
-    : k.tool_names[0] ? `${k.tool_names[0]}  ${k.tool_args}` : firstLine(parts.find(p => p.type === "text")?.content) || k.state;
+  const more = k.tools_more ?? (k.tool_names?.length || 1) - 1;
+  const returned = k.state === "ok" && !!k.tool_names[0];       // a result came back, not that the tool worked
+  const over = k.state === "running" && !!m.run && m.run.status !== "running", shownState = over ? "unfinished" : k.state;       // the run is over: no result is coming
+  const at = k.tool_names[0] ? k.tool_time : k.start;       // a row that names a tool: when the tool was asked for
+  const summary = over ? "unfinished" : k.state === "running" ? "in flight, no output yet" : k.state === "error" ? k.error_type || "error"
+    : k.tool_names[0] ? `${k.tool_names[0]}${more > 0 ? ` +${more}` : ""}  ${k.tool_args}` : firstLine(parts.find(p => p.type === "text")?.content) || k.state;
   const right = [k.tokens_in != null && `in ${kf(k.tokens_in)} · out ${kf(k.tokens_out)}`, k.duration_ms != null && `${(k.duration_ms / 1000).toFixed(1)} s`,
     k.lane && "lane " + k.lane].filter(Boolean).join(" · ");
-  const b = add(h("button", "call mono st-" + k.state), h("span", "caret", open ? "▾" : "▸"), h("span", "note", clock(k.start)),
-    h("span", "g st-" + k.state, GLYPH[k.state] || "[--]"), h("span", "one sum", summary), h("span", "sub", right));
+  const when = h("span", "note", clock(at)), glyph = h("span", "g st-" + (returned ? "returned" : shownState), returned ? "[<-]" : GLYPH[shownState] || "[--]");
+  when.title = M.utc(at);
+  if (returned) { glyph.title = "returned"; glyph.style.color = "color-mix(in srgb, var(--am-accent) 55%, var(--am-muted))"; }
+  const b = add(h("button", "call mono st-" + shownState), h("span", "caret", open ? "▾" : "▸"), when,
+    glyph, h("span", "one sum", summary), h("span", "sub", right));
   b.dataset.span = b.dataset.key = k.span;
   b.setAttribute("aria-expanded", String(open));
   b.onclick = () => {
@@ -153,7 +161,7 @@ export function feedPanel(box, m, api, state, extra) {
       return b;
     }), extra ? extra() : null);
     const who = sel === "unmatched" ? "unmatched" : sel ? m.agents.find(a => a.id === sel)?.name || sel : "all agents";
-    const out = [khead("feed", who + " · newest first", chips)];
+    const out = [khead("feed", who + " · newest first · " + (M.zone()), chips)];
     if (!shown.length) out.push(h("div", "empty mono", chosen === "all" || !all.length ? "no calls seen" : "no calls from this caller"));
     const old = state.groups;
     state.groups = new Map();

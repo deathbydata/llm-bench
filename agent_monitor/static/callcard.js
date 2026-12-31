@@ -1,8 +1,9 @@
 // The CALL card: what the pinned call was and how far it got, hop by hop.  It draws nothing without a pin.
+import * as M from "./model.js";
 import { h, add, clock, stylesheet, branchVar, levelWord } from "./model.js";
 import { callPaths, visibleCalls, pathState, setPath, onPath } from "./paths-model.js";
 import { callRequests } from "./requests-model.js";
-import { origin } from "./endpoint-calls.js";
+import { origin, onlyPoints } from "./endpoint-calls.js";
 
 const CHIP = { ok: ["ok", "ok"], miss: ["missed", "miss"], login: ["login", "login"], refused: ["refused", "login"], error: ["error", "err"] };   // kind: word, colour
 
@@ -33,10 +34,15 @@ export function callCard(parent, nav) {       // nav: {endpoint(id), history(age
     const seen = new Set(visibleCalls(calls, pathState).map(x => x.id));
     const prev = calls.slice(0, at).filter(x => seen.has(x.id)).at(-1), next = calls.slice(at + 1).find(x => seen.has(x.id));
     const agent = (model.agents || []).find(a => a.id === c.agent), name = agent?.name || c.agent || "?";
-    const point = (model.surface?.points || []).find(p => p.id === c.point), asset = (model.map?.assets || []).find(a => a.id === c.asset);
+    // opened from an endpoint's list: the hops are about that endpoint, when the call touched it
+    const from = origin.call === c.id && callPaths(onlyPoints(model, origin.points)).find(x => x.id === c.id && x.point != null), way = from || c;
+    const point = (model.surface?.points || []).find(p => p.id === way.point), asset = (model.map?.assets || []).find(a => a.id === way.asset);
+    const endpoint = p => (model.map?.endpoints || []).find(e => e.points.includes(p))?.id ?? p;
+    const paths = (model.tool_lines || []).find(l => l.id === c.id)?.paths || [], known = model.surface?.path_points || {};
+    const others = new Set(paths.filter(p => Object.hasOwn(known, p)).map(p => endpoint(known[p]))).size - 1;
     const only = pathState.agents.length === 1 && pathState.agents[0] === c.agent;
     const requests = callRequests(model, c.id), extra = (model.tool_lines || []).find(l => l.id === c.id)?.requests_more || 0;
-    const state = [requests, extra, c, at, calls.length, prev?.id, next?.id, name, point?.label, asset?.label, model.branch, pathState.follow, only, full, origin.call === c.id && origin.path];
+    const state = [requests, extra, c, at, calls.length, prev?.id, next?.id, name, point?.label, asset?.label, way.point, way.touched, others, model.branch, pathState.follow, only, full, origin.call === c.id && origin.path];
     if (JSON.stringify(state) === sig) return;
     sig = JSON.stringify(state);
     const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -51,7 +57,9 @@ export function callCard(parent, nav) {       // nav: {endpoint(id), history(age
     const who = h("b", "", name);
     if (model.branch && c.agent in model.branch) who.style.color = branchVar(model.branch[c.agent]);
     const time = clock(c.started || c.time);
-    const kv = add(h("div", "cp-kv"), h("span", "", "agent"), who, h("span", "", "time"), h("b", "", time ? time + " UTC" : "unknown"), h("span", "", "tool"), h("b", "", c.tool || "?"));
+    const when = h("b", "", time ? `${time} ${M.zone()}` : "unknown");
+    if (time) when.title = M.utc(c.started || c.time);
+    const kv = add(h("div", "cp-kv"), h("span", "", "agent"), who, h("span", "", "time"), when, h("span", "", "tool"), h("b", "", c.tool || "?"));
 
     const links = [];
     if (nav && origin.call === c.id) links.push(button("ec-back", "back", `<- endpoint ${origin.path}`, null, () => nav.endpoint(origin.id)));
@@ -65,8 +73,9 @@ export function callCard(parent, nav) {       // nav: {endpoint(id), history(age
     const hops = add(h("div", "cp-sec"), h("div", "cp-lab", "HOPS"));
     if (c.reach === "none") hops.append(h("div", "cp-none", "did not act on the target"));
     else {
-      const list = add(h("ol", "cp-hops"), hop(1, name, c.tool), hop(2, point?.label || String(c.point), `touched ${c.touched} ${c.touched === 1 ? "time" : "times"}`));
-      if (c.reach === "asset") list.append(hop(3, asset?.label || asset?.title || String(c.asset), c.finding && `${c.finding.title} · ${levelWord(c.finding)}`));
+      const list = add(h("ol", "cp-hops"), hop(1, name, c.tool), hop(2, (from && origin.path) || point?.label || String(way.point), `touched ${way.touched} ${way.touched === 1 ? "time" : "times"}`
+        + (others > 0 ? ` · +${others} more ${others === 1 ? "endpoint" : "endpoints"}` : "")));
+      if (way.reach === "asset") list.append(hop(3, asset?.label || asset?.title || String(way.asset), way.finding && `${way.finding.title} · ${levelWord(way.finding)}`));
       hops.append(list);
     }
 

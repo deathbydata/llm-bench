@@ -237,7 +237,7 @@ export function mount(root, api) {
   button("gv-chip", legend, "legend", "").setAttribute("aria-describedby", "gv-legend-panel");
   const panel = html("div", "gv-legend-panel", legend); panel.id = "gv-legend-panel";
   for (const [cls, text] of [["running", "[>] running, in its branch's colour"], ["waiting", "[..] waiting"], ["done", "[ok] done"], ["failed", "[!!] failed"], ["stopped", "[--] stopped"],
-    ["flight", "- - call in flight"], ["critical", "◆ critical, in a ring"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
+    ["flight", "- - waiting on the model"], ["critical", "◆ critical, in a ring"], ["error", "◆ error"], ["warning", "◈ warning"], ["note", "◇ note"], ["touched", "● path the run recorded"], ["inferred", "◌ path inferred from tool calls"], ["offmap", "⬚ path off the map"], ["lane", "A B C D  model lane"]]) html("span", "gv-key " + cls, panel, text);
   const controls = viewControls(tools, api, { target: root.closest("#main") || box });       /* with the card beside the view */
   const stage = html("div", "gv-stage am-ground", box), empty = html("div", "gv-empty", stage);
   empty.hidden = true;
@@ -440,7 +440,7 @@ export function mount(root, api) {
   /* a path: a ring for one on the map, a square for one off it; dashed when only tool calls name it, solid when the run recorded it */
   function drawProbe(g, row) {
     const shape_ = row.on ? "M-4.5 0A4.5 4.5 0 1 1 4.5 0A4.5 4.5 0 1 1 -4.5 0Z" : "M-4 -4H4V4H-4Z", count = row.count ? "×" + kf(row.count) : "", right = PROBE_W - 8;
-    svg("title", {}, g, row.name + "\n" + (row.recorded ? row.state + ", recorded" : row.touched ? "inferred from tool calls, not judged" : "untested") + (row.on ? "" : ", not on the map"));
+    svg("title", {}, g, row.name + "\n" + (row.recorded ? (row.state === "clean" ? "judged clean" : row.state) + ", recorded" : row.touched ? "inferred from tool calls, not judged" : "untested") + (row.on ? "" : ", not on the map"));
     svg("rect", { class: "hit", x: 0, y: -9, width: PROBE_W, height: 18, rx: 2 }, g);
     svg("path", { class: "gv-sel", d: "M6 -9H0V9H6 M" + (PROBE_W - 6) + " -9H" + PROBE_W + "V9H" + (PROBE_W - 6) }, g);
     const mark = svg("g", { transform: "translate(13 0)" }, g);
@@ -782,7 +782,7 @@ export function mount(root, api) {
     for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.raw, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
       draw: (g) => drawFinding(g, f), label: levelWord(f) + " finding " + (f.rule || f.id), agent: f.agent });
     for (const b of bands) for (const r of b.rows) want.set(r.key, { kind: "endpoint", ref: r.ref, sig: JSON.stringify([r, r.agents.map((a) => t.branch.get(a.agent))]), tone: r.state === "vulnerable" ? "failed" : "", agents: r.agents.map((a) => a.agent), row: r,
-      draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? r.state : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
+      draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? (r.state === "clean" ? "judged clean" : r.state) : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
 
     let changed = false;
     for (const [key, n] of nodes) if (!want.has(key)) { n.g.remove(); nodes.delete(key); changed = true; }

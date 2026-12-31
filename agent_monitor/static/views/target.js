@@ -3,6 +3,7 @@
 import { onPath, stylesheet, branches, exploits } from "../model.js";
 import { callPaths, visibleCalls, flights, pathState, setPath, onPath as onPathState } from "../paths-model.js";
 import { answers, callRequests, sparks, missRate } from "../requests-model.js";
+import { WORST, EXTRA, SHORT, endpointAt, readSurface, said } from "../surface-model.js";
 import { liveBar } from "./live.js";
 import { transcript } from "./transcript.js";
 import { pathsStrip } from "./paths.js";
@@ -33,71 +34,6 @@ const str = (v) => (v === null || v === undefined ? "" : String(v));
 const hash = (s) => { let h = 2166136261; for (const c of str(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 const seeded = (s) => { let h = hash(s) || 1; return () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return (h >>> 0) / 4294967296; }; };
 
-/* ---------------------------------------------------------------- the model as endpoints, vulnerabilities and assets */
-const WORST = { untested: 0, clean: 1, blocked: 2, vulnerable: 3 };
-const EXTRA = "not on the map";
-// the depth the framework itself recorded, as a layer index (0 the shell); null when it says nothing
-const deepOf = (p) => (p.state === "vulnerable" && Number.isInteger(p.depth) && p.depth > 0 ? Math.min(p.depth, 6) - 1 : null);
-const stateOf = (o) => (Object.hasOwn(WORST, str(o.state)) ? o.state : "untested");
-const SHORT = 0.88;        // a breach of unknown depth stops here, as a part of the shell radius
-
-/* the endpoint a finding's location lies on, the longest path first; whole path segments, so /login2 is not on /login */
-const endpointAt = (endpoints, loc) => endpoints.map((e) => [onPath(loc, e.label), e]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).map((x) => x[1])[0] || null;
-
-/* what the access log adds: a path that answers and is not on the map gets a place beside the shell, one that only led to the login page a mark. What the framework recorded wins */
-function readAnswers(A, endpoints, make) {
-  const byId = new Map(endpoints.map((e) => [e.id, e])), mapped = endpoints.filter((e) => e.onMap), last = (p) => Date.parse((A.byPath.get(p) || {}).last) || 0;
-  A.discovered.forEach((p) => { const e = byId.get(p) || make({ id: p, label: p, region: EXTRA, onMap: false, inferred: false, touches: 0, loose: true }); if (e.state === "untested" && !e.onMap) { e.disc = true; e.last = last(p); } });
-  if (!A.blocked.length) return; const only = new Set(A.blocked), open = new Set(), shut = new Map();
-  A.byPath.forEach((s, p) => { if (!only.has(p) && !s.ok) return; const e = s.on_map ? endpointAt(mapped, p) : byId.get(p); if (!e) return; if (s.ok) open.add(e); else shut.set(e, Math.max(shut.get(e) || 0, last(p))); });
-  shut.forEach((t, e) => { if (e.state === "untested" && !open.has(e)) { e.login = true; e.last = t; } });
-}
-
-function readSurface(model, A) {
-  const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];
-  const make = (o) => { const e = Object.assign({ point: null, name: o.label, onMap: true, state: "untested", links: [], found: false }, o); endpoints.push(e); return e; };
-  if (!map) {
-    points.forEach((p) => byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: str(p.kind) || "surface", state: stateOf(p), deep: deepOf(p) })));
-  } else {
-    const byId = new Map(), extras = map.extras || {}, offPoints = new Set(list(extras.points)), offFindings = new Set(list(extras.findings));
-    list(map.endpoints).forEach((e) => {
-      const o = make({ id: e.id, point: e.point || null, label: str(e.path || e.label || e.id), region: str(e.region) || "surface", state: stateOf(e) });
-      byId.set(e.id, o); list(e.points).forEach((k) => byPoint.set(k, o));
-    });
-    points.forEach((p) => { if (offPoints.has(p.id) && !byPoint.has(p.id)) byPoint.set(p.id, make({ id: p.id, point: p.id, label: str(p.label || p.id), name: str(p.short || p.label || p.id), region: EXTRA, state: stateOf(p), onMap: false, deep: deepOf(p) })); });
-    list(map.vulns).forEach((v) => {
-      const e = byId.get(v.endpoint); if (!e) return;
-      const state = v.state === "found" || v.state === "missed" ? v.state : "unfound";
-      if (state === "found") { e.found = true; e.state = "vulnerable"; }
-      vulns.push({ id: v.id, endpoint: e, state, title: str(v.title || v.id), reaches: list(v.reaches), onMap: true });
-    });
-    const stray = new Map();
-    list(model.findings).forEach((f) => {
-      if (!offFindings.has(f.id)) return;
-      const loc = str(f.location), at = endpointAt(endpoints, loc);
-      const key = at || make({ id: "finding:" + f.id, label: loc || str(f.title || f.id), region: EXTRA, state: "vulnerable", onMap: false, finding: f.id });
-      if (!stray.has(key)) stray.set(key, { id: "finding:" + f.id, title: str(f.title || f.rule) });
-    });
-    points.forEach((p) => { const e = p.state === "vulnerable" && offPoints.has(p.id) && byPoint.get(p.id); if (e && !stray.has(e)) stray.set(e, { id: "point:" + p.id, title: "" }); });
-    stray.forEach((s, e) => { e.state = "vulnerable"; vulns.push({ id: s.id, endpoint: e, state: "found", title: s.title, reaches: [], onMap: false, deep: e.deep }); });
-  }
-  // one line per agent and endpoint: a recorded link stands for the inferred ones beside it, inferred ones to several paths of one endpoint are added up
-  const links = [], drawn = new Map(), when = (k) => Date.parse(k.time) || 0;
-  list(surface.links).forEach((l) => {
-    const e = byPoint.get(l.point); if (!e) return; const recorded = l.recorded !== false, times = recorded ? 0 : Math.max(1, num(l.count, 1)), key = JSON.stringify([l.agent, e.id]), had = drawn.get(key); e.touches = (e.touches || 0) + times;
-    const k = { agent: l.agent, point: l.point, endpoint: e, recorded, time: l.time, touched: recorded ? null : l.time, count: times, said: recorded ? 1 : 0, guessed: recorded ? 0 : 1 };
-    if (!had) { drawn.set(key, k); e.links.push(k); links.push(k); return; }
-    const touched = [had, k].filter((x) => x.touched).sort((a, b) => Date.parse(b.touched) - Date.parse(a.touched))[0], count = had.count + k.count, said = had.said + k.said, inferred = had.guessed + k.guessed;
-    if (recorded && !had.recorded || recorded === had.recorded && when(k) > when(had)) Object.assign(had, k);
-    had.touched = touched ? touched.touched : null; had.count = count; had.said = said; had.guessed = inferred;
-  });
-  // touched and not judged: only tool calls speak for it. Anything the framework recorded wins over this mark
-  const guessed = new Set(points.filter((p) => p.inferred === true).map((p) => byPoint.get(p.id)));
-  endpoints.forEach((e) => { e.inferred = e.state === "untested" && !e.links.some((l) => l.recorded) && (e.links.length > 0 || guessed.has(e)); e.touches = e.touches || (e.inferred ? 1 : 0); });
-  if (A && A.has) readAnswers(A, endpoints, make);
-  if (!map) endpoints.forEach((e) => { if (e.state === "vulnerable") { e.found = true; vulns.push({ id: e.id, endpoint: e, state: "found", title: "", reaches: [], onMap: true, deep: e.deep }); } });
-  return { map, endpoints, byPoint, vulns, links };
-}
 
 /* ---------------------------------------------------------------- world layout */
 const SPOTS = [[-62, 6], [62, -14], [128, 20], [-128, -16], [0, -46], [8, 44], [180, -6], [-60, 56], [70, 56], [150, -52], [-150, 60], [-60, -58]];
@@ -333,7 +269,7 @@ const mark = (cls, body, w = 14) => { // body: a list of self-closed tags from L
 };
 const LEGEND = [
   ["agent", [["c-accent", '<circle cx="7" cy="7" r="5.5"/><circle class="fill" cx="7" cy="7" r="1.8"/>', "running"], ["c-mute", '<circle cx="7" cy="7" r="5.5" stroke-dasharray="2 2.4"/>', "waiting"], ["c-mute", '<circle cx="7" cy="7" r="5.5"/><path d="M4.4 7l2 2 3.4-4"/>', "done"], ["c-fail", '<circle cx="7" cy="7" r="5.5"/><path d="M4.8 4.8l4.4 4.4M9.2 4.8l-4.4 4.4"/>', "failed"], ["c-mute", '<circle cx="7" cy="7" r="5.5"/><path d="M5.2 5.2h3.6v3.6h-3.6z"/>', "stopped"]]],
-  ["endpoint", [["c-mute", '<circle cx="7" cy="7" r="4" stroke-dasharray="1.6 1.8"/>', "untested"], ["c-accent", '<circle cx="7" cy="7" r="4.6" stroke-dasharray="2.6 2.2"/><circle class="fill" cx="7" cy="7" r="1.4"/>', "touched, not judged"], ["c-clean", '<circle cx="7" cy="7" r="4"/><circle class="fill" cx="7" cy="7" r="1"/>', "clean"], ["c-vuln", '<path class="fill" d="M7 2l5 5-5 5-5-5z"/>', "vulnerable"], ["c-block", '<path d="M3 3h8v8H3zM3 3l8 8M11 3l-8 8"/>', "blocked"]]],
+  ["endpoint", [["c-mute", '<circle cx="7" cy="7" r="4" stroke-dasharray="1.6 1.8"/>', "untested"], ["c-accent", '<circle cx="7" cy="7" r="4.6" stroke-dasharray="2.6 2.2"/><circle class="fill" cx="7" cy="7" r="1.4"/>', "touched, not judged"], ["c-clean", '<circle cx="7" cy="7" r="4"/><circle class="fill" cx="7" cy="7" r="1"/>', "judged clean"], ["c-vuln", '<path class="fill" d="M7 2l5 5-5 5-5-5z"/>', "vulnerable"], ["c-block", '<path d="M3 3h8v8H3zM3 3l8 8M11 3l-8 8"/>', "blocked"]]],
   ["probe", [["c-mute", '<path d="M0 7h18"/><circle cx="21.5" cy="7" r="2.6"/>', "tested", 26], ["c-accent", '<path d="M0 7h26" stroke-dasharray="3 4"/>', "inferred", 26], ["c-block", '<path d="M0 7h21M22 1.5v11"/>', "blocked", 26]]],
   ["breach", [["c-vuln", '<path d="M4 1v12" opacity=".5"/><path d="M4 7h14" stroke-width="2"/><path class="fill" d="M20 4l3 3-3 3-3-3z"/>', "through the shell", 26]]],
   ["known", [["c-vuln", '<path d="M7 3l4 4-4 4-4-4z" stroke-dasharray="1.2 1.6" opacity=".7"/>', "not found"], ["c-vuln", '<path d="M1 7h14" stroke-width="2"/><path class="fill" d="M20 2.5l4 2.2v4.6l-4 2.2-4-2.2V4.7z"/>', "reached an asset", 26], ["c-block", '<path d="M7 2l5 5-5 5-5-5z"/>', "missed"], ["c-mute", '<path d="M2 2h10v10H2z" stroke-dasharray="1.6 2.2"/>', "not on the map"]]],
@@ -355,9 +291,9 @@ export function mount(root, api) {
   const entry = (h, name, [cls, body, text, w]) => { const n = el("span"); n.dataset.key = name + " " + text; n.append(mark(cls, body, w), text); h.append(n); return { n, key: name + " " + text }; }, group = (name) => { const h = el("div", "tv-group"); h.append(el("b", "", name)); legend.append(h); return h; };
   const keys = LEGEND.map(([name, items]) => { const h = group(name); return { name, h, items: items.map((x) => entry(h, name, x)) }; });
   const styled = stylesheet(CSS_URL, top), ground = el("div", "tv-ground");
-  const bar = liveBar(top, null, () => (sc ? [known().length + (known().length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : []), ...(sc.map && probed().some(Boolean) ? [probed()[0] + " on map", probed()[1] + " off map"] : [])] : []));
+  const bar = liveBar(top, null, () => (sc ? [known().length + (known().length === 1 ? " endpoint" : " endpoints"), ...(sc.shafts.length ? [new Set(sc.shafts.map((s) => s.endpoint)).size + " breached"] : []), ...(sc.map && probed().some(Boolean) ? [probed()[0] + " on map", probed()[1] + " touched off map"] : [])] : []));
   const probed = () => { const hit = known().filter((e) => e.links.length || e.inferred); return [hit.filter((e) => e.onMap).length, hit.filter((e) => !e.onMap).length]; };
-  const known = () => sc.endpoints.filter((e) => !e.disc);        // a discovered path is counted on its own
+  const known = () => sc.endpoints.filter((e) => !e.disc || e.links.length || e.inferred);        // a discovered path no agent touched is counted only under DISCOVERED
   const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud br", "drag to turn · wheel to zoom · click a call, an agent or an endpoint"), info = el("div", "tv-hud br"), rows = {};
   [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
   // the facts and legend entries of the access log: there only while there is one
@@ -397,7 +333,7 @@ export function mount(root, api) {
   let T = null, gl = null, scene = null, camera = null, wires = null, lines = null, glyphs = null, pre = null, limb = null, balls = [], backdrop = null, atlas = null, U = null, shade = null;
   let model = null, sc = null, sel = null, seen = "", hover = null, drag = null, raf = 0, last = 0, lastDraw = 0, time = 0, dead = false, lost = false, failed = false, dirty = true, wireDirty = true, saveTimer = 0, frames = 0, first = true, colours = {}, theme = null;
   let W = 0, H = 0, dpr = 1, obstacles = [], spots = [], free = false;        // free: the user turned the scene since the last selection
-  let fx = [], fxLines = null, fxGlyphs = null, heard = [], struck = new Map(), told = 0, open = new Set(), told0 = false, caught = false, scriptRun;
+  let fx = [], fxLines = null, fxGlyphs = null, heard = [], struck = new Map(), told = 0, open = new Map(), told0 = false, caught = false, scriptRun;
   const fxMade = { pulse: 0, link: 0, land: 0, error: 0 };
   // the call paths: `ways` every call by its id, `had` what flights() keeps, `flying` the bright ones (id -> when it began), `fading` those just over, `calm` how far the rest stands back for them (0 to 1)
   let ways = new Map(), had, flying = new Map(), fading = new Map(), calm = 0, stepped = 0, stepTimer = 0, extra = [], muted = new Set(), charted = [], rideLines = null, drawnWays = [];
@@ -656,7 +592,7 @@ export function mount(root, api) {
   const flash = (kind, o) => { fx.push({ kind, t0: time, ...o }); fxMade[kind]++; if (fx.length > FX_MAX) fx.splice(0, fx.length - FX_MAX); };
   const lineKey = (l) => str(l.id ?? JSON.stringify([l.conversation, l.time, l.tool, l.text]));
   function onLine(l) {
-    const key = lineKey(l), ended = open.delete(key); if (l.status === "running") open.add(key); if (!ended) told++;
+    const key = lineKey(l), ended = open.delete(key); if (l.status === "running") open.set(key, l.agent ?? l.conversation); if (!ended) told++;
     if (reduced || document.hidden || !gl || lost || !sc) return;
     heard.push({ agent: l.agent ?? l.conversation, at: Date.parse(l.time), until: performance.now() + HEARD_MS, fresh: !ended, error: l.status === "error" }); if (heard.length > 256) heard.shift(); wake();
   }
@@ -734,7 +670,7 @@ export function mount(root, api) {
     ks.forEach((k, i) => {
       const th = out - (ks.length === 1 ? 0 : (i / (ks.length - 1) - 0.5) * 2.1), dir = add(mul(right, Math.cos(th)), mul(up, Math.sin(th))), pos = add(p, mul(dir, R)), run = k.state === "running", err = k.state === "error" || k.state === "unfinished", col = err ? colours.failed : run ? colours.accent : colours.hue[a.hue || 0];
       put(lines, add(p, mul(dir, 11)), add(p, mul(dir, R - 4)), col, { w: 1, op: 0.55, mode: 3 }); glyph(pos, run ? "callrun" : err ? "callerr" : "callok", 0.8, col, { glow: run ? 1.2 : 0, keep: 1, lift: 2 });
-      calls.push({ key: "call:" + (k.span || i), pos, th, text: run ? "call in flight" : str(list(k.tool_names)[0]) || (err ? "error" : "reply"), sub: clock(k.start), cls: "call" + (run ? " run" : err ? " err" : "") });
+      calls.push({ key: "call:" + (k.span || i), pos, th, text: run ? "call in flight" : str(list(k.tool_names)[0]) || (err ? "error" : "reply"), sub: clock(list(k.tool_names)[0] ? k.tool_time : k.start), cls: "call" + (run ? " run" : err ? " err" : "") });
     });
   }
 
@@ -757,7 +693,7 @@ export function mount(root, api) {
       const deep = all.slice().sort((x, y) => y.depth - x.depth)[0], to = all.map((x) => (x.asset ? x.asset.label : x === deep && x.depth && sc.map ? x.layer.label : "")).filter(Boolean); say({ key: "ep:" + e.id, kind: "endpoint", id: e.id, p, gap: 19 * p.k, text: e.name, sub: brief || !detail && !mine && sc.shafts.length > 8 ? "" : ["breached"].concat(deep.known ? ["depth " + (deep.depth + 1)] : [], [...new Set(to)].slice(0, 2), s.onMap || (!detail && !mine) ? [] : [EXTRA]).join(" · "), cls: "breach", font: "breach", pr: mine ? 90 : (detail ? 70 : 60) + p.b, op: mine ? 1 : F.any ? 0.42 : back });
     });
     const fresh = new Set(!A.has || only || sel ? [] : ["disc", "login"].flatMap((k) => sc.endpoints.filter((e) => e[k]).sort((a, b) => b.last - a.last || (a.id < b.id ? -1 : 1)).slice(0, ANSWER.named)));        // the newest of the access log's marks are named at rest
-    if (!only) sc.endpoints.forEach((e) => { if (drawn.has(e) || !e.shown) return; const mine = F.E.has(e) || PE.has(e); if (!mine && sc.shafts.some((s) => s.endpoint === e)) return; const p = project(e.pos); if (!mine && !fresh.has(e) && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, ...(e.loose ? {} : { kind: "endpoint", id: e.id }), p, gap: 9 * p.k + 3, text: e.name, sub: brief ? "" : mine || miss || !e.onMap || e.inferred || e.login ? [e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : e.state, miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : "") + (e.disc ? " al-disc" : e.login ? " al-login" : ""), font: "point", pr: mine ? 80 : fresh.has(e) ? 60 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : fresh.has(e) ? (F.any ? 0.42 : back * clamp(p.b + 0.3, 0.6, 1)) : p.b * 0.9 }); });
+    if (!only) sc.endpoints.forEach((e) => { if (drawn.has(e) || !e.shown) return; const mine = F.E.has(e) || PE.has(e); if (!mine && sc.shafts.some((s) => s.endpoint === e)) return; const p = project(e.pos); if (!mine && !fresh.has(e) && (sel || !(near && p.front && p.b > 0.55 && !cut))) return; const ms = sc.markers.filter((m) => m.endpoint === e), miss = ms.filter((m) => m.state === "missed").length; say({ key: "ep:" + e.id, ...(e.loose ? {} : { kind: "endpoint", id: e.id }), p, gap: 9 * p.k + 3, text: e.name, sub: brief ? "" : mine || miss || !e.onMap || e.inferred || e.login ? [e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? e.touches + (e.touches === 1 ? " touch" : " touches") + ", not judged" : said(e.state), miss ? miss + " missed" : "", e.onMap ? "" : EXTRA].filter(Boolean).join(" · ") : "", cls: "point" + (mine ? " on" : "") + (e.disc ? " al-disc" : e.login ? " al-login" : ""), font: "point", pr: mine ? 80 : fresh.has(e) ? 60 : (e.links.length ? 14 : 8) + p.b, op: mine ? 1 : fresh.has(e) ? (F.any ? 0.42 : back * clamp(p.b + 0.3, 0.6, 1)) : p.b * 0.9 }); });
     const peek = !detail && hover && (hover.kind === "asset" || hover.kind === "layer");        // from afar: the one under the pointer
     PX.forEach((a) => { const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: 13 * p.k + 4, text: a.label, cls: "breach", font: "breach", pr: 91, under: true }); });        // where a bright path ends
     if (detail || peek) {
@@ -849,12 +785,12 @@ export function mount(root, api) {
   function drawHud() {
     dressLog(A.has); const set = (k, t) => { const v = rows[k]; if (v.textContent !== t) v.textContent = t; v.parentNode.hidden = !t; }, E = known(), count = (s) => E.filter((e) => (e.login ? "blocked" : e.inferred ? "touched" : e.state) === s).length, plural = (n, w) => n + " " + w + (n === 1 ? "" : "s"), map = sc.map, rec = sc.links.reduce((n, l) => n + l.said, 0), guess = sc.links.reduce((n, l) => n + l.guessed, 0);
     set("target", str((model.run || {}).target)); set("map", map ? str(map.title || map.name) + (map.version ? " · " + map.version : "") : "");
-    set("shell", E.length ? plural(E.length, "endpoint") + (A.has ? ["vulnerable", "clean", "touched", "blocked", "untested"] : ["vulnerable", "blocked", "clean", "touched", "untested"]).map((s) => (count(s) ? " · " + count(s) + " " + s : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (guess ? " · " + guess + " inferred" : "") : ""); drawTold();
+    set("shell", E.length ? plural(E.length, "endpoint") + (A.has ? ["vulnerable", "clean", "touched", "blocked", "untested"] : ["vulnerable", "blocked", "clean", "touched", "untested"]).map((s) => (count(s) ? " · " + count(s) + " " + said(s) : "")).join("") : "no endpoints seen yet"); set("probes", sc.links.length ? rec + " recorded" + (guess ? " · " + guess + " inferred" : "") : ""); drawTold();
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
-    if (A.has) { const q = A.totals, n = (k) => num(q[k], 0), found = q ? n("discovered") : A.discovered.length; set("requests", q ? [n("total"), n("ok") + " ok", n("miss") + " missed", n("login") + " to login", plural(n("error"), "error")].join(" · ") : ""); set("discovered", found ? found + " " + EXTRA : ""); }
-    legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(sc.endpoints.map((e) => "endpoint " + (e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? "touched, not judged" : e.state)), A.totals && A.totals.miss > 0 ? ["request miss"] : [], sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap) ? ["known not on the map"] : []));
+    if (A.has) { const q = A.totals, n = (k) => num(q[k], 0), found = q ? n("discovered") : A.discovered.length, other = q ? q.other ?? Math.max(0, ["ok", "miss", "login", "refused", "error"].reduce((left, k) => left - n(k), n("total"))) : 0; set("requests", q ? [n("total"), n("ok") + " ok", n("miss") + " missed", n("login") + " to login", ...(n("refused") ? [n("refused") + " refused"] : []), ...(other ? [other + " other"] : []), plural(n("error"), "error")].join(" · ") : ""); set("discovered", found ? found + " " + EXTRA : ""); }
+    legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(sc.endpoints.map((e) => "endpoint " + (e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? "touched, not judged" : said(e.state))), A.totals && A.totals.miss > 0 ? ["request miss"] : [], sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap && !e.disc) ? ["known not on the map"] : []));
     keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
     const none = !sc.agents.length && !sc.endpoints.length;        // nothing to turn, size or cut open yet
     standby.hidden = !none; if (none !== bare) { bare = none; cam.t = home().t; goal.t = home().t; } [hud, hint, info, ctl, finds].forEach((n) => { n.hidden = none || n === hud && !full() || (n === hint || n === info) && min(); }); dock.hidden = none || !Array.isArray(model.tool_lines);
@@ -867,7 +803,8 @@ export function mount(root, api) {
   }
   function measureHud() { const b = stage.getBoundingClientRect(); obstacles = [hud, hint, info, ctl, finds, dock].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => [r.left - b.left - 6, r.top - b.top - 4, r.right - b.left + 6, r.bottom - b.top + 4]); }
 
-  function drawTold() { const n = list(model.tool_lines).length || told, v = rows.commands, t = n ? told + (told0 ? "+" : "") + (open.size ? " · " + open.size + " running" : "") : "", was = v.textContent; v.parentNode.hidden = !t; if (was === t) return; v.textContent = t; if (was && t && !reduced && !document.hidden) v.animate([{ color: "var(--tv-accent)" }, {}], { duration: 700, easing: "ease-out" }); }
+  function drawTold() { const status = new Map(list(model.agents).map((a) => [a.id, a.status])), running = [...open.values()].filter((id) => !OVER.includes(status.get(id))).length;        // as the transcript: a finished agent's result will not come
+    const n = list(model.tool_lines).length || told, v = rows.commands, t = n ? told + (told0 ? "+" : "") + (running ? " · " + running + " running" : "") : "", was = v.textContent; v.parentNode.hidden = !t; if (was === t) return; v.textContent = t; if (was && t && !reduced && !document.hidden) v.animate([{ color: "var(--tv-accent)" }, {}], { duration: 700, easing: "ease-out" }); }
   /* the transcript's place: the bottom right corner, beside the controls, or above them where the stage is narrow */
   function placeDock() {
     if (!W || !H) return; const slim = W < 700, w = slim ? W - 48 : Math.round(clamp(W * 0.4, 340, 640)), on = !dock.hidden; const beside = W >= 900; dock.style.right = beside ? "calc(24px + var(--am-over, 0px))" : "24px";        // clear of the selection panel
@@ -878,7 +815,7 @@ export function mount(root, api) {
   }
   function tell(m) {        // the transcript's own update: it says which lines are new
     const run = JSON.stringify([(m.plugin || {}).name, m.run && m.run.id]), lines = list(m.tool_lines);
-    if (run !== scriptRun || !caught) { scriptRun = run; told = lines.length; told0 = told >= 400; open = new Set(lines.filter((l) => l.status === "running").map(lineKey)); fx = []; heard = []; struck.clear(); }
+    if (run !== scriptRun || !caught) { scriptRun = run; told = lines.length; told0 = told >= 400; open = new Map(lines.filter((l) => l.status === "running").map((l) => [lineKey(l), l.agent ?? l.conversation])); fx = []; heard = []; struck.clear(); }
     caught = m.settled !== false; script.update(m); if (sc) drawTold();
   }
 

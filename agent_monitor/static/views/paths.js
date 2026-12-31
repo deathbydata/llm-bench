@@ -1,8 +1,9 @@
 // The PATHS strip: one row per agent, a tick per call of the last ten minutes, and the chips that filter the paths.
 import { h, add, clock, stylesheet, branchVar } from "../model.js";
+import * as M from "../model.js";
 import { callPaths, visibleCalls, pathState, setPath, onPath } from "../paths-model.js";
 
-const SPAN = 600000, REACH = { none: "no target", endpoint: "endpoint", asset: "asset" };
+const SPAN = 600000, REACH = { none: "no target", endpoint: "endpoint", asset: "asset" }, OVER = ["done", "failed", "stopped"];
 
 export function pathsStrip(parent) {
   const box = h("section", "cp-strip"), names = h("div", "cp-names"), lanes = h("div", "cp-lanes"), chips = h("div", "cp-chips");
@@ -19,10 +20,14 @@ export function pathsStrip(parent) {
     box.hidden = pathState.level === "min" || !calls.length;
     if (box.hidden) return;
     const last = Math.max(0, ...calls.map(c => Date.parse(c.started || c.time) || 0));
-    const end = model.live !== false && model.run?.status === "running" ? Math.max(Date.now(), last) : last;
+    const live = model.live !== false && model.run?.status === "running", end = live ? Math.max(Date.now(), last) : last;
+    const over = new Set(agents.filter(a => OVER.includes(a.status)).map(a => a.id));
+    const running = c => live && !c.ended && !!c.started && !over.has(c.agent);
+    const utc = t => M.utc(t);
     const shown = new Set(visibleCalls(calls, pathState).map(c => c.id)), newest = calls.at(-1).id;
-    const ticks = calls.map(c => ({ c, x: 100 * (1 - (end - Date.parse(c.started || c.time)) / SPAN) })).filter(t => t.x >= 0);
-    const next = JSON.stringify([ticks.map(t => [t.c.id, t.c.agent, t.c.reach, Math.round(t.x * 10), shown.has(t.c.id)]), agents.map(a => [a.id, a.name]), model.branch, pathState.pinned, pathState.agents, pathState.targetOnly, end]);
+    const ticks = calls.map(c => ({ c, x: 100 * (1 - (end - Date.parse(c.started || c.time)) / SPAN), run: running(c) }))
+      .filter(t => t.x >= 0 || t.run).map(t => ({ ...t, x: Math.max(0, t.x) }));      // a running call that began before the window stays, at the left edge
+    const next = JSON.stringify([ticks.map(t => [t.c.id, t.c.agent, t.c.reach, Math.round(t.x * 10), shown.has(t.c.id), t.run]), live, agents.map(a => [a.id, a.name]), model.branch, pathState.pinned, pathState.agents, pathState.targetOnly, end]);
     if (next === sig) return;
     sig = next;
     const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -31,12 +36,16 @@ export function pathsStrip(parent) {
 
     names.replaceChildren(h("span", "cp-lab", "PATHS"));
     const axis = h("div", "cp-axis");
-    for (const at of [8, 6, 4, 2]) {
+    axis.append(h("span", "cp-window", `last ${SPAN / 60000} min · ${M.zone()}`));
+    for (const at of [6, 4, 2]) {
       const mark = h("span", "", clock(end - at * 60000).slice(0, 5));
       mark.style.left = (100 - at * 10) + "%";
+      mark.title = utc(end - at * 60000);
       axis.append(mark);
     }
-    lanes.replaceChildren(add(axis, h("span", "cp-live", "live")));
+    const edge = h("span", live ? "cp-live" : "cp-last", live ? "live" : clock(end).slice(0, 5));
+    if (!live) edge.title = utc(end);
+    lanes.replaceChildren(add(axis, edge));
     chips.replaceChildren();
     for (const a of agents) {
       const name = h("span", "cp-name" + off(a.id), a.name || a.id);
@@ -44,12 +53,14 @@ export function pathsStrip(parent) {
       names.append(name);
       const lane = h("div", "cp-lane" + off(a.id));
       lane.dataset.agent = a.id;
-      for (const { c, x } of ticks.filter(t => t.c.agent === a.id)) {
+      for (const { c, x, run } of ticks.filter(t => t.c.agent === a.id)) {
         const tick = h("button", "cp-tk cp-" + c.reach + (c.id === newest ? " cp-now" : "") + (c.id === pathState.pinned ? " cp-pin" : "") + (shown.has(c.id) ? "" : " cp-dim"));
         tick.type = "button";
         tick.dataset.call = tick.dataset.key = c.id;
         tick.style.left = x + "%";
-        tick.title = `${clock(c.started || c.time)} ${a.name || a.id} ${c.tool || ""} (${REACH[c.reach]})`;
+        if (run) { tick.classList.add("cp-run"); tick.style.width = (100 - x) + "%"; }
+        tick.title = `${clock(c.started || c.time)} ${a.name || a.id} ${c.tool || ""} (${REACH[c.reach]})${run ? " running" : ""}`;
+        if (utc(c.started || c.time)) tick.title += " · " + utc(c.started || c.time);
         tick.setAttribute("aria-label", tick.title);
         tick.setAttribute("aria-pressed", String(c.id === pathState.pinned));
         tick.onclick = () => setPath({ pinned: c.id });

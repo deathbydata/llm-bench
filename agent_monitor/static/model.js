@@ -10,7 +10,10 @@ export function h(tag, cls, text) {
 }
 export function add(parent, ...kids) { parent.append(...kids.filter(Boolean)); return parent; }
 export const kf = v => v == null ? "" : v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1000 ? (v / 1000).toFixed(1) + "k" : String(v);
-export const clock = t => { const d = new Date(t || NaN); return isNaN(d) ? "" : d.toISOString().slice(11, 19); };
+// Times are kept and compared in UTC; they are printed in the viewer's zone, with utc() for a title and zone() for a head.
+export const clock = t => { const d = new Date(t || NaN); return isNaN(d) ? "" : d.toTimeString().slice(0, 8); };
+export const utc = t => { const d = new Date(t || NaN); return isNaN(d) ? "" : d.toISOString().slice(11, 19) + " UTC"; };
+export const zone = (t = Date.now()) => (new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(new Date(t)).find(p => p.type === "timeZoneName")?.value || "UTC").replace(/^GMT/, "UTC");
 export const GLYPH = { running: "[>]", waiting: "[..]", done: "[ok]", failed: "[!!]", stopped: "[--]", ok: "[ok]", error: "[!!]",
   unfinished: "[--]", todo: "[..]", active: "[>]", ended: "[ok]", interrupted: "[!!]" };
 // A finding's level in words: the framework's own word when it gave one, on one line without control characters, else the level.
@@ -339,7 +342,8 @@ export function createModel(onChange, dress = m => m) {
           duration_ms: x.duration_ms, tokens_in: x.input_tokens, tokens_out: x.output_tokens, cached: x.cache_read_tokens, ttft_ms: x.ttft_ms,
           lane: x.lane || "", model: x.model, base: x.messages_base, error_type: x.error_type, error_message: x.error_message,
           system_hash: x.system_hash, tools_hash: x.tools_hash,
-          tool_names: x.tool_names,
+          tool_names: x.tool_names, tools_more: Math.max(0, (x.tool_names?.length || 0) - 1),
+          tool_time: x.end_time || x.start_time,        // when its tools were asked for
           tool_args: details[c.id]?.args.get(x.span_id) || "" })) };
     });
     // without the tree capability: one node per conversation, flat
@@ -353,23 +357,25 @@ export function createModel(onChange, dress = m => m) {
     const ready = !!run && contact > 0 && (!hasPluginRoutes || noteRun === plug.name + "/" + run.id);
     const tool_lines = run && !ready ? [] : [...lines.values()].filter(l => own.has(l.conversation)).map(l => ({ ...l, agent: own.get(l.conversation).agent }));
     const events = [];
-    let lastEvent = "";
+    let lastEvent = "", inFlight = 0, held = 0;
     const summed = { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
     for (const c of conversations) {
       const f = figures[c.agent];
       if (c.other_run || (caps.includes("tree") && c.plugin !== plug.name)) continue;       // not this run's traffic
       summed.requests += c.dropped + c.calls.length;
       if (f) f.calls += c.dropped;
+      held += c.calls.length;
       for (const k of c.calls) {
+        if (k.state === "running") inFlight++;
         summed.input_tokens += k.tokens_in || 0; summed.output_tokens += k.tokens_out || 0; summed.cached_tokens += k.cached || 0;
-        const time = k.end || k.start || "", who = agents.find(a => a.id === c.agent)?.name || c.caller || c.id;
-        const what = k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished");
-        events.push({ time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
+        const time = k.tool_time || "", more = k.tools_more ? ` +${k.tools_more}` : "", who = agents.find(a => a.id === c.agent)?.name || c.caller || c.id;
+        const what = k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]}${more} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished");
+        events.push({ time: k.tool_names[0] ? time : k.start || time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
         if (time > lastEvent) lastEvent = time;
         if (!f) continue;
         f.calls++; f.tokens_in += k.tokens_in || 0; f.tokens_out += k.tokens_out || 0;
         if (k.state === "running") f.in_flight++;
-        if (!f.last_time || time >= f.last_time) { f.last_time = time; f.last_lane = k.lane; if (k.tool_names[0]) f.last_tool = { name: k.tool_names[0], args: k.tool_args }; }
+        if (!f.last_time || time >= f.last_time) { f.last_time = time; f.last_lane = k.lane; if (k.tool_names[0]) f.last_tool = { name: k.tool_names[0], args: k.tool_args, more: k.tools_more }; }
       }
     }
     const findings = data.findings || [];
@@ -381,7 +387,7 @@ export function createModel(onChange, dress = m => m) {
     if (data.notes && !noteBase) noteBase = new Map(rawNotes.map(n => [n.id, JSON.stringify([n.title, n.text])]));
     const notes = rawNotes.map(n => ({ ...n, changed: !!noteBase && noteBase.get(n.id) !== JSON.stringify([n.title, n.text]) }));
     return dress({ run: ready ? run : null, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
-      branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, last_event: lastEvent || null, contacted: contact > 0, settled,
+      branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, in_flight: inFlight, call_count: held, calls_total: summed.requests, last_event: lastEvent || null, contacted: contact > 0, settled,
       agents, figures, flags: data.tree?.flags || [], conversations, tool_lines, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,
       surface: { points: data.surface?.points || [], links: data.surface?.links || [], touches_dropped: data.surface?.touches_dropped || 0, path_points: data.surface?.path_points || {},

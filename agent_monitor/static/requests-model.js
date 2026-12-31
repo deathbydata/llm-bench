@@ -25,8 +25,8 @@ export function sparks(model, now, had) {
     const id = l.id + ":" + i;
     let s = before.get(id);
     if (s === undefined) {
-      // a line in flight is new, however long ago it started; an agent that is over has no line in flight
-      const last = l.ended || (over.has(l.agent) ? l.started || l.time : null);
+      // after the first look a line in flight is new, however long ago it started; an agent that is over has no line in flight
+      const last = l.ended || (!had || over.has(l.agent) ? l.started || l.time : null);
       s = last && now - Date.parse(last) > TOO_OLD ? "done" : "wait";
     }
     seen.set(id, typeof s === "number" && s + LIVE <= now ? "done" : s);
