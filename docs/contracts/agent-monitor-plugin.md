@@ -171,8 +171,9 @@ path, the time of the call and the tool's name.
   the loop variable stands in one of these. Any other relative path is not taken.
 - **What is dropped.** User name and password, query, body and fragment (a `#/route` stays). A segment that is not a plain name (a
   payload, a value, a placeholder such as a variable left open, `{i}`, `$(...)`, `FUZZ` or `§x§`) or looks like a secret (an e-mail address, `name:value`, a JWT, 16 or more hex digits, 20 or
-  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none; a path ends
-  at `..`. A path with `{id}` that matches no recorded point gets a point of its own like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
+  more mixed letters and digits, any 32 with a digit or without a separator) is `{id}`, as is one over 64 characters; 20 segments and 300 characters are kept; a path of nothing else is none. `.` and `..`
+  segments are resolved and `;params` dropped, as in the target's log. A path with `{id}` that is on no recorded point and on no endpoint of the run's
+  own target map gets no point and no link, but still joins requests in the log; for a run without a map it gets a point like any other. A short secret that looks like a word (`/reset/hunter2`) cannot be told from a name and stays.
 - **In the surface.** A path that a recorded point's label names is on that point (the worst one of several). Else it has a point of
   its own: `{id, label, state: "untested", inferred: true}`, both the path, without `kind`, since nobody named one. Per agent and
   point one link `{agent, point, recorded: false, time, count, tool}`, beside a recorded one if there is any. Recorded points, their

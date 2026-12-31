@@ -138,7 +138,8 @@ class LiveStore(Store):
         self.tried = {}                 # conversation id -> (what was tried, tries, when to try again)
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
         self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all, whether counted before)] not read for touches yet
-        self.answers = {}               # tool line id -> (its requests in the target's log, how many more)
+        self.answers = {}               # tool line id -> (its requests in the target's log, how many more, how many ambiguous, how many guessed)
+        self.named = {}                 # tool line id -> (its _call_of, all the paths its call named); the line itself holds those that are sent
 
     def _link(self, c, old):
         super()._link(c, old)
@@ -213,10 +214,18 @@ class LiveStore(Store):
         out = super()._shown(x)
         out.update({k: v for k, v in (("started", x.time), ("ended", x.ended), ("paths", x.paths)) if v})
         if x.id in self.answers:
-            out["requests"], more = self.answers[x.id]
-            if more:
-                out["requests_more"] = more
+            out["requests"], *counts = self.answers[x.id]
+            out.update({k: n for k, n in zip(("requests_more", "requests_ambiguous", "requests_guessed"), counts) if n})
         return out
+
+    @staticmethod
+    def _call_of(x):
+        """What tells a line made again for the same call from one of another call under its id, as the base does."""
+        return x.tool, x.text, x.call
+
+    def _named(self, x):
+        call, paths = self.named.get(x.id, (None, ()))
+        return paths if call == self._call_of(x) else frozenset(x.paths or ())
 
     def add_paths(self, found):
         """found: {(span id, place in its reply): paths}, new or more of them.  Each line that changes is sent again, with an event of its
@@ -224,11 +233,18 @@ class LiveStore(Store):
         with self.changed:
             changed = {}
             for x in self.lines.values():
-                paths = touches.of_line({*found.get((x.span, x.place), ()), *(x.paths or ())})
+                new = found.get((x.span, x.place))
+                if not new:
+                    continue
+                every = {*new, *self._named(x)}
+                self.named[x.id] = self._call_of(x), touches.of_join(every)
+                paths = touches.of_line(every)
                 if paths != (x.paths or []):
                     x.paths = paths
                     self._resize(x)
                     changed.setdefault(x.conversation, []).append(x)
+            for gone in self.named.keys() - self.lines.keys():
+                del self.named[gone]
             self._send_again(changed)
 
     def _send_again(self, changed):
@@ -241,11 +257,11 @@ class LiveStore(Store):
     def lines_of(self, home):
         """The tool lines of a run's agents, for the join with the target's log."""
         with self.changed:
-            return [requests.Line(x.id, self.agents.get(x.conversation), x.time, x.ended, tuple(x.paths or ()))
+            return [requests.Line(x.id, self.agents.get(x.conversation), x.time, x.ended, self._named(x), x.tool)
                     for x in self.lines.values() if self.homes.get(x.conversation) == home]
 
     def set_answers(self, home, found):
-        """found: {line id: (requests, how many more)}, all of the run's lines that have any.  Lines that change are sent again."""
+        """found: {line id: (requests, how many more, ambiguous, guessed)}, all of the run's lines that have any.  Lines that change are sent again."""
         with self.changed:
             changed = {}
             for x in self.lines.values():
@@ -384,10 +400,11 @@ def _keep_good(old, new):
     return new or old
 
 
-def with_touches(surface, touched, missed=()):
+def with_touches(surface, touched, missed=(), map=None):
     """The surface Strix or another framework recorded, with the touches added: nothing recorded is changed.  A touch is on the recorded
     point whose label names the same path, the worst when there are several, else on a point of its own.  `path_points`: which point each touched path is on.
-    missed: paths the target's log only has misses for: they are not there, so touching them is no touch."""
+    missed: paths the target's log only has misses for: they are not there, so touching them is no touch.
+    map: the run's target map, if any.  A path with a placeholder `{id}` that is on none of its endpoints gets no point: nobody knows what was asked for."""
     points, own, ids = targets._rows(surface.get("points")), {}, set()
     key = lambda segs: tuple("{" if s[0] in "{:<" else s for s in segs)
     for p in sorted(points, key=lambda p: -targets.RANK.get(targets._text(p.get("state")), 0)):
@@ -396,12 +413,16 @@ def with_touches(surface, touched, missed=()):
             for segs, whole, _ in targets._paths(p.get("label"))[0]:
                 if whole:
                     own.setdefault(key(segs), p["id"])
-    new, links, on = [], {}, {}
+    new, links, on, ends = [], {}, {}, None
     for path, by in touched.paths.items():
         if path in missed:
             continue
         pid = path if path in ids else own.get(key(targets._segs(path)), path)
         if pid == path and path not in ids:
+            if map and "{id}" in path.split("/"):
+                ends = ends or targets._Endpoints(map)
+                if ends.locate(path, alias=False)[0] is None:
+                    continue
             new.append({"id": path, "label": path, "state": "untested", "inferred": True})
         on[path] = pid
         for agent, (at, count, tool) in by.items():
@@ -437,7 +458,7 @@ class Runs:
         self.hosts = {}                 # run id -> (what it was made from, its target map or None)
         self.answers = {}               # run id -> what the target's log says of it; only the access log's thread uses them
         self.answered = {}              # run id -> the requests.Shot of that, as sent
-        self.merged = {}                # (plugin, run id) -> (what was read, the touches' version, all together, the log's Shot)
+        self.merged = {}                # (plugin, run id) -> (what was read, the touches' version, all together, the log's Shot, the target map)
 
     @contextlib.contextmanager
     def _asked(self):
@@ -548,27 +569,28 @@ class Runs:
             self.held.move_to_end(key)
             while len(self.held) > HELD_RUNS:
                 self.held.popitem(last=False)
-            return run, self._with_touches(key)
+            return run, self._with_touches(key, run)
 
-    def _with_touches(self, key):
+    def _with_touches(self, key, run):
         caps, touched, shot = self.held[key], self.touched.get(key[1]), self.answered.get(key[1])
         if not (touched and touched.paths) and not shot:
             return caps
         had = self.merged.pop(key, None)
         version = touched.version if touched else 0
-        if not (had and had[0] is caps and had[1] == version and had[3] is shot):
+        own = self._pick(run, caps, self.maps.load()) if self.maps else None
+        if not (had and had[0] is caps and had[1] == version and had[3] is shot and had[4] is own):
             surface, new = caps["surface"][0], dict(caps)
             if touched and touched.paths:
-                surface = with_touches(surface, touched, shot.missed if shot else ())
+                surface = with_touches(surface, touched, shot.missed if shot else (), own)
             if shot:
                 surface = {**surface, "path_status": shot.path_status, "run_requests": shot.run_requests}
                 if "tree" in caps:
                     tree = caps["tree"][0]
-                    tree = {**tree, "agents": [{**a, **dict(zip(("requests", "misses", "redirects"), shot.agents.get(targets._text(a.get("id")), (0, 0, 0))))}
+                    tree = {**tree, "agents": [{**a, **dict(zip(requests.AGENT_COUNTS, shot.agents.get(targets._text(a.get("id")), (0,) * len(requests.AGENT_COUNTS))))}
                                                for a in targets._rows(tree.get("agents"))]}
                     new["tree"] = tree, json_bytes(tree)
             new["surface"] = surface, json_bytes(surface)
-            had = caps, version, new, shot
+            had = caps, version, new, shot, own
         self.merged[key] = had
         while len(self.merged) > HELD_RUNS:
             del self.merged[next(iter(self.merged))]
@@ -589,10 +611,14 @@ class Runs:
             if had and had[0][0] is maps and had[0][2] == run and (caps is None or caps is had[0][1]):      # not held: nobody looks at the run
                 return had[1]
             self.get(name, run["id"])
-            caps = self.held[name, run["id"]]
-            found = targets.pick(maps[0], run, caps["surface"][0]["points"])
-            self.hosts[run["id"]] = (maps, caps, dict(run)), found
-            return found
+            return self._pick(run, self.held[name, run["id"]], maps)
+
+    def _pick(self, run, caps, maps):
+        """The target map for what was read of the run, looked for again only when that, the run or a map changed."""
+        had = self.hosts.get(run["id"])
+        if not (had and had[0][0] is maps and had[0][1] is caps and had[0][2] == run):
+            had = self.hosts[run["id"]] = (maps, caps, dict(run)), targets.pick(maps[0], run, caps["surface"][0]["points"])
+        return had[1]
 
     def touch(self):
         """Reads the calls that finished since the last time for touches.  Its cost is that of those calls."""
@@ -654,18 +680,22 @@ class Runs:
         found = self._own_map(name, run, self.maps.load()) if self.maps and span else None
         log = logs.of(found["name"]) if found else None
         if log is None:
-            self.answers.pop(rid, None)
+            if rid in self.answers:         # kept for the lines it knows, should the log come back
+                self.answers[rid].joined = None
             self._show_answers(name, rid, None, {})
             return
         mine = self.answers.get(rid)
         if mine is None or mine.log is not log or not mine.fits(found, *span):
-            mine = self.answers[rid] = requests.Answers(found, *span)
-        fresh = mine.take(log)
+            mine = self.answers[rid] = requests.Answers(found, *span, old=mine)
         with self.lock:
             caps = self.held.get((name, rid))
             if caps and "tree" in caps:             # not held: as it was last known
                 mine.over = frozenset(targets._text(a.get("id")) for a in targets._rows(caps["tree"][0].get("agents")) if a.get("status") in requests.OVER)
-        lines = self.store.lines_of((name, rid))
+        lines, acts = self.store.lines_of((name, rid)), plugins.hook(name, "touch_args", self.folder)
+        if acts:                                    # by its name alone, so at once: a line's paths are read a little later
+            can = {tool: acts(tool, {}) is not None for tool in {x.tool for x in lines}}
+            lines = [x._replace(acts=can[x.tool]) for x in lines]
+        fresh = mine.take(log, lines)
         if fresh or mine.joined != (lines, mine.over):
             mine.joined = lines, mine.over
             self._show_answers(name, rid, *mine.join(lines))
