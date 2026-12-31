@@ -285,7 +285,7 @@ def _strings(v):
             left -= len(v)
         elif isinstance(v, (dict, list)) and depth < MAX_DEPTH:
             if isinstance(v, dict):         # a header given as a field of its own
-                v = [x for k, x in v.items() if not (isinstance(x, str) and str(k).lower() in HEADERS)]
+                v = [x for k, x in v.items() if not (depth and isinstance(x, str) and str(k).lower() in HEADERS)]
             stack += [(x, depth + 1) for x in reversed(v)]
     return out
 
