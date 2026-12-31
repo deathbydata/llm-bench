@@ -79,7 +79,8 @@ requests_ambiguous: <how many of all its requests>,  requests_guessed: <the same
 - `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are not in it, only in `run_requests`.
 - The seven kinds of `run_requests` add up to `total`.
 - `unassigned`, and the misses and `redirect` answers among them: `total` is the `requests` of all agents and `unassigned` together, and so for `miss` and `redirect`.
-- `frozen`: none of the run's tool lines is held any more, so what the agents have is as last computed. Absent otherwise.
+- `frozen`: none of the run's tool lines is held any more, so what the agents have is as last computed. Absent otherwise, also when no agent has a request (after a restart that found no
+  tool line, all are `unassigned`).
 - `ambiguous` and `guessed` on a request are there only when true, and never both; the two counts of a line are absent for none.
 - `discovered`: paths with a 2xx (a 304 alone is not enough) that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
   .ico .woff .woff2 .ttf`. It is the full count (to 100,000), also when the paths kept or `path_status` are cut; `discovered_shown` is how many of them

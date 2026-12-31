@@ -62,7 +62,7 @@ Two more functions are optional and belong to no capability; the base uses them 
 | Function | Returns |
 |---|---|
 | `addresses(run)` | Every spelling of the address of the run's target, when the framework rewrites it (Strix does for a loopback target). Without it: `target` alone |
-| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts |
+| `touch_args(name, arguments)` | The arguments of a tool call, or None when that tool does not act on the target. Without it every tool counts. Also asked with `{}` as the arguments, to learn whether the tool acts at all: decide by the name |
 A hook that fails gives None: no touch, and its error is in `/api/plugins`. The server reaches both through `plugins.hook(name, function)`.
 
 A conversation is one run of calls under a stream id. When a call begins again at the opening after the conversation had gone past it
