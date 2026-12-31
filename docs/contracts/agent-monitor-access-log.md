@@ -39,8 +39,8 @@ may delete files older than 7 days.
 
   | Kind | Answer |
   |---|---|
-  | `ok` | 2xx |
-  | `redirect` | a 3xx that is not `login`. It does not make a path discovered and does not clear "blocked by login" |
+  | `ok` | 2xx, and 304 (not modified: the caller has the content already) |
+  | `redirect` | any other 3xx that is not `login`. It does not make a path discovered and does not clear "blocked by login" |
   | `login` | a 3xx to the map's login page, the map endpoint whose `id` is `login` |
   | `miss` | 404, 410 |
   | `refused` | 401, 403 |
@@ -71,7 +71,7 @@ requests: [{path, status, kind, method}],  requests_more: <how many were left ou
 ```
 - `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are only in `total`.
 - The seven kinds of `run_requests` add up to `total`.
-- `discovered`: paths with an `ok` that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
+- `discovered`: paths with a 2xx (a 304 alone is not enough) that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
   .ico .woff .woff2 .ttf`. It is the full count, also when `paths` or `path_status` is cut; `discovered_shown` is how many of them
   `path_status` has.
 - `requests`: the first 8, in log order. `requests_more` is absent when none was left out.

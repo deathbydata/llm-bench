@@ -40,7 +40,7 @@ def answers(tmp, name, *entries, window=WINDOW, map=MAP):
 
 def test_kinds(ok, tmp):
     table(ok, "the kind of a status", [(f"{s} {login}", requests.kind(s, login) == want) for s, login, want in (
-        (200, False, "ok"), (204, False, "ok"), (302, False, "redirect"), (302, True, "login"), (304, False, "redirect"), (404, False, "miss"), (410, False, "miss"),
+        (200, False, "ok"), (204, False, "ok"), (302, False, "redirect"), (302, True, "login"), (304, False, "ok"), (304, True, "ok"), (301, False, "redirect"), (308, False, "redirect"), (404, False, "miss"), (410, False, "miss"),
         (401, False, "refused"), (403, False, "refused"), (500, False, "error"), (503, False, "error"), (400, False, "other"), (405, False, "other"), (101, False, "other"))])
     got, _, _ = answers(tmp, "kinds", entry("/a/", 302, location="/login.php"), entry("/a", 302, location="../login.php?next=x"), entry("/a", 302, location="/b/1"),
                         entry("/a", 400), entry("/new?token=secret", 200), entry("/b/7", 404), entry("/a", 500), entry("/a", 403))
@@ -83,6 +83,8 @@ def test_classes(ok, tmp):
     ok(q["other"] == 2 and q["total"] == 13 == sum(q[k] for k in requests.KINDS), f"the parts add up {q}")
     ok(q["discovered"] == q["discovered_shown"] == 1, f"only robots.txt is discovered: no css, no 301 then 403 {q}")
     ok(shot.agents == {"one": (13, 0, 4)}, f"redirects per agent {shot.agents}")
+    q = answers(tmp, "same", entry("/seen.php", 304), entry("/new.php"))[0].join([])[0].run_requests
+    ok((q["ok"], q["redirect"], q["discovered"]) == (2, 0, 1), f"a 304 is ok, but only a 2xx discovers a path {q}")
     old = requests.MAX_PATHS, requests.MAX_SHOWN
     requests.MAX_PATHS, requests.MAX_SHOWN = 10, 3
     try:

@@ -101,7 +101,7 @@ def parse(line):
 
 def kind(status, login=False):
     """login: the answer sends the caller to the map's login page."""
-    if 200 <= status < 300:
+    if 200 <= status < 300 or status == 304:        # 304: the caller has the content already
         return "ok"
     if 300 <= status < 400:
         return "login" if login else "redirect"
@@ -208,7 +208,7 @@ class Answers:
                 if len(self.paths) > MAX_PATHS * 1.1:
                     self.paths = dict(self._ranked()[:MAX_PATHS])
             mine[0][k] += 1
-            if k == "ok" and not mine[2] and not static(path) and len(self.found) < MAX_HELD:
+            if 200 <= status < 300 and not mine[2] and not static(path) and len(self.found) < MAX_HELD:
                 self.found.add(path)
             mine[1] = max(mine[1], sec)
             self.totals[k] += 1
