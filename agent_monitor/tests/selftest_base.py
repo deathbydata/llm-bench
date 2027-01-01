@@ -410,12 +410,16 @@ def test_tool_lines(ok):
     s.feed(line(rec("l1", **tools(("1", "a", {"command": "x" * 5000}), ("2", "b\nc", "one\r\n\x00\x1b[31m\u0085\u2028two\tthree"), ("3", "c", {"k\n": {"in\x7f": "a"}}),
                                   ("4", "d", " " * 5000 + "end"), ("5", "e", "{broken"), ("6", "f", None), (7, 8, [1, "z"])))))
     got = [x["text"] for x in lines()]
-    ok(got[0] == "command: " + "x" * 191, "a 5,000-character argument gives 200 characters on one line")
+    ok(got[0] == "command: " + "x" * 1991, "a 5,000-character argument gives 2,000 characters on one line")
     ok(got[1:3] == ["one [31m two three", 'k : {"in ":"a"}'] and lines()[1]["tool"] == "b c" and all(c.isprintable() for x in lines() for c in x["text"] + x["tool"]),
        "control characters and line breaks do not survive")
     ok(got[3:] == [" end", "{broken", "", '[1,"z"]'] and lines()[-1]["tool"] == "", "long white space, text that is not JSON, none, a list, wrong types")
     s.feed(line({"span_id": "l2", "status": "ok", "attributes": {"gen_ai.output.messages": {"parts": 5}, "gen_ai.input.messages": [{"parts": [5, {"type": "tool_call_response", "id": []}]}, 7]}}))
     ok("l2" in s.calls and len(lines()) == 7, "messages of a wrong shape give no lines")
+
+    got = [stream.arg_text("a" * n) for n in (1500, 3000)]
+    s.feed(line(rec("l3", **tools(("1", "n" * 500, "a")))))
+    ok(got == ["a" * 1500, "a" * 2000] and lines()[-1]["tool"] == "n" * 200, "a command comes whole up to 2,000 characters; a tool name is still cut at 200")
 
     hidden = "\u202e\u2066\u200b\u200d\u2060\u00ad\u061c\u180e\u3164\ufeff\U000e0041"
     ok(stream.arg_text({"command": "a" + "b".join(hidden) + "z"}) == "command: a" + " b" * (len(hidden) - 1) + " z", "nor do bidi and zero-width characters")
@@ -425,7 +429,7 @@ def test_tool_lines(ok):
     got = [stream.arg_text(v) for v in ({str(i): i for i in range(300_000)}, {"a": list(range(500_000))}, json.dumps(list(range(500_000))),
                                         " " * 5000 + "a " * (2 << 20), {"a": [big, {big: 1.0}]}, {"a": {"b": [1.0, True, None, "é\""]}})]
     took = time.perf_counter() - began
-    ok(took < 0.2 and all(len(t) == 200 for t in got[:5]) and got[5] == 'a: {"b":[1,true,null,"é\\""]}', f"only the start of huge arguments is read ({took:.2f} s)")
+    ok(took < 0.2 and all(len(t) == 2000 for t in got[:4]) and len(got[4]) == 2000 and got[5] == 'a: {"b":[1,true,null,"é\\""]}', f"only the start of huge arguments is read ({took:.2f} s)")
 
     s = stream.Store()
     for span in ("o1", "o2", "o1"):

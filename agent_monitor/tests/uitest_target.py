@@ -791,17 +791,23 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     js("prefs = {camera: {az: 2.7, pitch: .3, zoom: 1, auto: false}}; view.update({...model, run: {...model.run, id: 'ways'}}); settle()")
     ways(js, click, dbg, shot, motion, until, by, act)
     fresh(ways_model(), 1500, 860, 50, 60)
+    js("prefs = {camera: {az: 2.7, pitch: .3, zoom: 1, auto: false}}; view.update({...model, run: {...model.run, id: 'boxes'}}); settle()")
+    command_boxes(js, click, dbg, until, mouse, stage)
+    fresh(ways_model(), 1500, 860, 50, 60)
     access_log(js, dbg, motion, until, by, overlap)
+
+
+# a made-up call: seconds from now at which it began and ended
+WAY_CALLS = """window.P = null; import('/static/paths-model.js').then((m) => { window.P = m; });
+      window.call = (id, agent, path, from, to, text) => ({id, span_id: id, agent, conversation: 'c-' + agent, tool: 'shell', status: to === null ? 'running' : 'ok', time: new Date(Date.now() + from * 1000).toISOString(),
+        started: new Date(Date.now() + from * 1000).toISOString(), ...(to === null ? {} : {ended: new Date(Date.now() + to * 1000).toISOString()}), text: text || 'curl -s -d "ip=127.0.0.1;id&Submit=Submit" ' + path + ' -o made-up.html', ...(path ? {paths: [path]} : {})});
+      window.lines = (...add) => { window.model = {...model, tool_lines: [...model.tool_lines, ...add]}; view.update(model); };
+      window.finish = (id) => { window.model = {...model, tool_lines: model.tool_lines.map((l) => (l.id === id ? {...l, status: 'ok', ended: new Date().toISOString()} : l))}; view.update(model); };"""
 
 
 def ways(js, click, dbg, shot, motion, until, by, act):
     """The call paths in the sphere: what is bright, what it leaves behind, the pin, the filters and the levels."""
-    # a made-up call: seconds from now at which it began and ended
-    js("""window.P = null; import('/static/paths-model.js').then((m) => { window.P = m; });
-      window.call = (id, agent, path, from, to, text) => ({id, span_id: id, agent, conversation: 'c-' + agent, tool: 'shell', status: to === null ? 'running' : 'ok', time: new Date(Date.now() + from * 1000).toISOString(),
-        started: new Date(Date.now() + from * 1000).toISOString(), ...(to === null ? {} : {ended: new Date(Date.now() + to * 1000).toISOString()}), text: text || 'curl -s -d "ip=127.0.0.1;id&Submit=Submit" ' + path + ' -o made-up.html', ...(path ? {paths: [path]} : {})});
-      window.lines = (...add) => { window.model = {...model, tool_lines: [...model.tool_lines, ...add]}; view.update(model); };
-      window.finish = (id) => { window.model = {...model, tool_lines: model.tool_lines.map((l) => (l.id === id ? {...l, status: 'ok', ended: new Date().toISOString()} : l))}; view.update(model); };""")
+    js(WAY_CALLS)
     ok(until("!!window.P"), "call paths: the shared state loads")
     paths = lambda: {p["id"]: p for p in dbg()["paths"]}
     label = lambda d, k: next((x for x in d["labels"] if x["key"] == k and x["visible"]), None)
@@ -817,8 +823,8 @@ def ways(js, click, dbg, shot, motion, until, by, act):
     d = dbg(); p = paths().get("c1")
     ok(p and p["live"] and p["pulse"] and p["end"] == "asset", "a call in flight: its path is bright, has a pulse and goes on to the asset", d["paths"])
     ok([h["n"] for h in p["hops"]] == [1, 2, 3] and js("[...document.querySelectorAll('.cp-hop')].map((n) => n.textContent).join('')") == "123", "an asset call has three hop marks", p["hops"])
-    said = js("document.querySelector('.cp-ride').innerText.replace(/\\s+/g, ' ')"); cut = js("document.querySelector('.cp-ride span').textContent")
-    ok("shell" in said and cut.startswith("curl -s -d") and len(cut) == 60 and cut.endswith("…"), "its label has the tool and the command cut to 60 characters", [said, cut])
+    said = js("document.querySelector('.cp-box b').textContent"); whole = js("document.querySelector('.cp-box span').textContent")
+    ok(said == "shell" and whole.startswith("curl -s -d") and whole.endswith("-o made-up.html") and js("!document.querySelector('.cp-ride')"), "its box has the tool and the whole command, and it has no one-line label", [said, whole])
     ok(label(d, "ep:exec") and label(d, "ep:exec")["op"] == 1 and any(x["key"].startswith("asset:") and x["visible"] for x in d["labels"]) and label(d, "ep:upload")["op"] < 0.8, "the ends of the path are named, the other breaches stand back", [x for x in d["labels"] if x["visible"]])
     both = lambda: (time.sleep(0.12), [js("pixel(%f, %f, 2)" % (p[k]["x"], p[k]["y"])) for k in ("mid", "deep")])[1]
     seen = [both() for _ in range(6)]    # the pulse passes over a point: judge each by its clearest sample
@@ -844,9 +850,10 @@ def ways(js, click, dbg, shot, motion, until, by, act):
 
     # the label pins its call
     js("lines(call('p1', 'w1', '%s', 0, null))" % way("sqli")); time.sleep(0.3)
-    box = paths()["p1"]["box"]
+    ok(until("view.debug().boxes.some((b) => b.id === 'p1')", 5), "its box is there", dbg()["boxes"])
+    box = next(b["rect"] for b in dbg()["boxes"] if b["id"] == "p1")
     click({"x": box[0] + 40, "y": box[1] + 12})
-    ok(js("P.pathState.pinned") == "p1" and js("P.pathState.follow") is False and dbg()["selected"] is None, "a click on the label pins the call and chooses nothing else", js("P.pathState"))
+    ok(js("P.pathState.pinned") == "p1" and js("P.pathState.follow") is False and dbg()["selected"] is None, "a click on the box pins the call and chooses nothing else", js("P.pathState"))
     js("finish('p1')"); time.sleep(0.9)
     js("lines(call('p2', 'w2', '%s', 0, null))" % way("brute")); time.sleep(0.5)
     d, p = dbg(), paths()
@@ -902,6 +909,63 @@ def ways(js, click, dbg, shot, motion, until, by, act):
     ok(until("!document.querySelector('.cp-ride')", 3), "reduced motion: a finished path goes at once, without a frame loop")
     motion("no-preference")
     ok(js("errors") == [], "call paths: no page, shader or CSP errors", js("errors"))
+    js("view.destroy()")
+
+
+def command_boxes(js, click, dbg, until, mouse, stage):
+    """The whole command of a call that has just become bright: its box, its own clock, the hold and the pin."""
+    js(WAY_CALLS)
+    ok(until("!!window.P"), "boxes: the shared state loads")
+    js("P.setPath({level: 'full', follow: true, pinned: null, agents: []})")
+    way = lambda p: SHOP + "/vulnerabilities/%s/" % p
+    one = lambda k: next((b for b in dbg()["boxes"] if b["id"] == k), None)
+    has = lambda k, more="true": "view.debug().boxes.some((b) => b.id === '%s' && (%s))" % (k, more)
+    middle = lambda k: (lambda r: {"x": (r[0] + r[2]) / 2, "y": r[1] + 10})(one(k)["rect"])
+
+    long = ("echo made-up " * 100)[:1000]
+    js("lines(call('long', 'w1', '%s', 0, null, %s))" % (way("sqli"), json.dumps(long)))
+    ok(until(has("long"), 5) and js("document.querySelector('.cp-box[data-call=long] span').textContent") == long and js("!document.querySelector('.cp-ride[data-call=long]')"), "a 1,000-character command is in its box whole", dbg()["boxes"])
+    js("finish('long'); P.setPath({level: 'min'}); P.setPath({level: 'full'})")
+
+    names = ["sqli", "csrf", "fi", "brute", "upload"]
+    js("lines(%s)" % ", ".join("call('f%d', 'w1', '%s', -1 - %d / 10, -1)" % (i, way(p), i) for i, p in enumerate(names)))
+    seen, most, full, crossed, end = set(), 0, 0, [], time.time() + 20
+    while len(seen) < 5 and time.time() < end:
+        if {b["id"] for b in dbg()["boxes"]} - seen:
+            time.sleep(0.2)        # a fade that has just begun still reads 1
+            boxes = dbg()["boxes"]
+            seen |= {b["id"] for b in boxes}
+            most, full = max(most, len(boxes)), max(full, sum(b["op"] == 1 for b in boxes))
+            rs = [b["rect"] for b in boxes]
+            crossed += [(a, b) for i, a in enumerate(rs) for b in rs[i + 1:] if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]]
+        time.sleep(0.05)
+    ok(len(seen) == 5 and 0 < full <= 3 and most <= 5 and not crossed, "five calls: at most three boxes at full strength, five in all, none over another", [seen, full, most, crossed])
+
+    ok(until("!view.debug().boxes.length && !view.debug().paths.length", 30), "in time every box is gone", dbg()["boxes"])
+    js("lines(call('o1', 'w1', '%s', 0, null))" % way("sqli"))
+    ok(until(has("o1"), 5), "a box for the next call", dbg()["boxes"])
+    js("finish('o1')")
+    ok(until("!view.debug().paths.length && " + has("o1"), 5), "its box outlives its path", dbg()["boxes"])
+    ok(until(has("o1", "b.op < 1"), 20), "then it fades", dbg()["boxes"])
+    ok(until("!view.debug().boxes.length && !document.querySelector('.cp-box')", 30), "and is gone", dbg()["boxes"])
+
+    js("lines(call('h1', 'w1', '%s', 0, null), call('h2', 'w2', '%s', 0, null))" % (way("sqli"), way("csrf")))
+    ok(until(has("h1") + " && " + has("h2"), 5), "two boxes", dbg()["boxes"])
+    mouse("mouseMoved", *stage(middle("h1")))
+    ok(until("!" + has("h2"), 30) and one("h1") and one("h1")["held"] and one("h1")["op"] == 1, "the pointer holds its box at full strength while the other goes", dbg()["boxes"])
+    ok(js("!!document.querySelector('.cp-ride[data-call=h2]')"), "a call still running has its one-line label again")
+    mouse("mouseMoved", 1, 1)
+    ok(until(has("h1", "!b.held && b.op < 1"), 10), "left alone, it fades", dbg()["boxes"])
+    js("finish('h1'); finish('h2')")
+
+    js("lines(call('k1', 'w1', '%s', 0, null))" % way("fi"))
+    ok(until(has("k1"), 5), "a box to click", dbg()["boxes"])
+    click(middle("k1"))
+    ok(js("P.pathState.pinned") == "k1" and dbg()["boxes"] == [] and js("!!document.querySelector('.cp-ride[data-call=k1]')"), "a click on a box pins its call; while pinned there are no boxes", js("P.pathState"))
+    js("finish('k1'); P.setPath({pinned: null, follow: true, level: 'min'}); lines(call('n1', 'w1', '%s', 0, null))" % way("exec"))
+    ok(until("view.debug().paths.some((p) => p.id === 'n1' && p.live)", 5) and dbg()["boxes"] == [] and js("!document.querySelector('.cp-box')"), "min: no box", dbg()["boxes"])
+    js("P.setPath({level: 'full'})")
+    ok(js("errors") == [], "boxes: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
 
 

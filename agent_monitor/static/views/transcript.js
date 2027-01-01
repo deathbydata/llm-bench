@@ -109,7 +109,7 @@ export function transcript(parent, api, options = {}) {
     row.box.classList.toggle("pinned", pin); row.main.setAttribute("aria-current", String(pin));
     row.draw({ time: line.time, state, who: name, hue, tool: line.tool, text: line.text });
     row.box.style.setProperty("--hue", hue || "var(--am-muted)");
-    row.main.title = `${name}\n${line.tool || ""} ${line.text || ""}`;
+    row.main.title = `${name}\n${line.tool || ""} ${String(line.text || "").slice(0, 300)}`;
     row.main.disabled = agent == null && call == null; row.feed.hidden = agent == null;
     row.feed.setAttribute("aria-label", "Open " + name + " in the Feed");
     for (const [cls, on] of [["running", state === "running"], ["error", state === "error"], ["chosen", chosen]]) row.box.classList.toggle(cls, on);

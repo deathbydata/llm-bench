@@ -9,6 +9,7 @@ import { transcript } from "./transcript.js";
 import { pathsStrip } from "./paths.js";
 import { findingsRow, kindOf } from "./findrow.js";
 import { viewControls } from "./viewctl.js";
+import { commandBoxes } from "./command-box.js";
 export const id = "target";
 export const title = "Target";
 
@@ -345,6 +346,8 @@ export function mount(root, api) {
   // the call paths: `ways` every call by its id, `had` what flights() keeps, `flying` the bright ones (id -> when it began), `fading` those just over, `calm` how far the rest stands back for them (0 to 1)
   let ways = new Map(), had, flying = new Map(), fading = new Map(), calm = 0, stepped = 0, stepTimer = 0, extra = [], muted = new Set(), charted = [], rideLines = null, drawnWays = [];
   const rides = new Map();
+  let boxes;        // the whole commands: made on first use, once the stage is there
+  const cmdBoxes = () => boxes || (boxes = commandBoxes({ layer, stage, el, calm: () => reduced }));
   // the access log: `A` what it says, `hits` the misses that spark now, `sparkHad` what sparks() keeps, `bangs` the errors that flash now, `errs` how many errors each path had (null before the first look), `seats` the places beside the shell
   let A = answers({}), hits = [], sparkHad, bangs = [], errs = null, struckAt = 0, hitTimer = 0, strokes = 0; const seats = new Map();
   const now = new Map(), born = new Map(), labels = new Map(), widths = new Map();
@@ -422,11 +425,12 @@ export function mount(root, api) {
     had = { ...out.had, seen: { ...Object.fromEntries(Object.entries(was || {}).filter(([id]) => ways.has(id))), ...out.had.seen } };        // a call the filters hide is not news when they show it again
     const newest = out.live.slice(-WAY.max), shown = new Set(seen.map((c) => c.id)); let moved = false;
     flying.forEach((t0, id) => { if (newest.includes(id)) return; flying.delete(id); moved = true; if (shown.has(id) && !reduced) fading.set(id, t); });
-    newest.forEach((id) => { if (!flying.has(id)) { flying.set(id, time); fading.delete(id); moved = true; } }); fading.forEach((t0, id) => { if (t - t0 >= WAY.fade || !shown.has(id)) { fading.delete(id); moved = true; } });
+    newest.forEach((id) => { if (!flying.has(id)) { flying.set(id, time); fading.delete(id); moved = true; cmdBoxes().born(ways.get(id)); } }); fading.forEach((t0, id) => { if (t - t0 >= WAY.fade || !shown.has(id)) { fading.delete(id); moved = true; } });
+    if (min() || pathState.pinned !== null) cmdBoxes().clear(); else cmdBoxes().keep(shown); if (cmdBoxes().tick()) moved = true;
     if (reduced) calm = flying.size ? 1 : 0; if (moved) dirty = true;
-    if (flying.size) stepTimer = setTimeout(() => { step(true); if (dirty) wake(); }, reduced ? 200 : 1000);        // reduced motion, or a tab whose frames stand still: the clock goes on
+    if (flying.size || cmdBoxes().size) stepTimer = setTimeout(() => { step(true); if (dirty) wake(); }, reduced ? 200 : 1000);        // reduced motion, or a tab whose frames stand still: the clock goes on
   }
-  const riding = () => !reduced && (flying.size > 0 || fading.size > 0 || calm > 0);
+  const riding = () => !reduced && (flying.size > 0 || fading.size > 0 || calm > 0 || cmdBoxes().size > 0);
   // the paths to draw: the pinned one as it is, the bright ones (far back behind a pin), those that fade, and a lighter one for the row under the pointer
   function waysNow() {
     const pin = pathState.pinned, out = [], push = (id, o) => { const w = wayOf(id); if (w && w.a && w.e && !out.some((q) => q.w.c.id === id)) out.push({ w, k: 1, pulse: false, named: true, ...o }); }, lone = pin !== null && ways.has(pin), t = Date.now();
@@ -780,6 +784,7 @@ export function mount(root, api) {
     const used = new Set(), shown = drawnWays.filter((o) => o.named), free = (b, set) => b[0] >= 6 && b[1] >= 6 && b[2] <= W - 6 && b[3] <= H - 6 && !set.some((q) => b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3]);
     shown.forEach((o) => { o.hops = badge(o, taken, o0); });
     const bodies = spots.filter((s) => s.kind === "agent" || s.r > 8).map((s) => [project(s.pos), s.r]).filter(([p]) => p.ok).map(([p, r]) => [p.x - r * p.k, p.y - r * p.k, p.x + r * p.k, p.y + r * p.k]);
+    cmdBoxes().draw({ taken, panels: obstacles, bodies, ways: drawnWays, W, H, project, at, nearest });
     shown.forEach((o) => {
       const c = o.w.c, key = str(c.id), text = str(c.text).replace(/\s+/g, " ").trim(), cut = text.length > WAY.text ? text.slice(0, WAY.text - 1) + "…" : text; used.add(key); let r = rides.get(key);
       if (!r) {
@@ -793,6 +798,7 @@ export function mount(root, api) {
       while (r.marks.length > o.hops.length) r.marks.pop().remove();
       if (!min()) r.marks.forEach((m) => { m.style.zIndex = 1; }); const op = o.k.toFixed(2);
       o.hops.forEach((h, i) => { const m = r.marks[i].style; m.transform = "translate(" + (h.x - 8.5).toFixed(1) + "px," + (h.y - 8.5).toFixed(1) + "px)"; m.opacity = op; m.visibility = h.ok ? "visible" : "hidden"; });
+      if (cmdBoxes().has(c.id)) { r.b.remove(); o.box = null; return; } if (!r.b.isConnected) layer.append(r.b);        // its box says it
       // the first free place along the way, the leader to its right or its left; the place it has is kept while it is free
       const w = Math.min(W - 48, Math.ceil(measure(str(c.tool), 12, 700, 0) + (cut ? 8 + measure(cut, 12, 400, 0) : 0)) + 24), all = [0.16, 0.26, 0.36, 0.46, 0.08, 0.56, 0.68, 0.8].flatMap((t) => [[t, 1], [t, -1]]), put = ([t, way]) => { const p = project(at(o.out, o.L * t)), x = way > 0 ? p.x + 17 : p.x - 17 - w; return p.ok ? [x, p.y - 12, x + w, p.y + 12] : [0, 0, 0, 0]; };
       const at0 = (r.spot ? [r.spot] : []).concat(all), got = at0.find((q) => free(put(q), taken) && free(put(q), bodies)) || at0.find((q) => free(put(q), taken)), box = got ? put(got) : nearest(project(at(o.out, o.L * 0.16)).x, project(at(o.out, o.L * 0.16)).y, w, 24, taken); r.spot = got || null; o.box = box;
@@ -922,7 +928,7 @@ export function mount(root, api) {
     if (!best && !min()) { const o = project([0, 0, 0]), l = sc.layers.slice(1).find((q) => Math.abs(Math.hypot(o.x - x, o.y - y) - rim(q, o)) < 4); if (l) best = { kind: "layer", id: l.id }; }        // an inner layer by its outline
     return best ? { kind: best.kind, id: best.id } : null; };
   const rim = (l, o) => l.r * o.s / Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (U.uDc.value * U.uDc.value)));
-  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => e.target === detailBtn || ctl.contains(e.target) || finds.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
+  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => e.target === detailBtn || ctl.contains(e.target) || finds.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride, .cp-box")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
   const same = (a, b) => (a ? a.kind + a.id : "") === (b ? b.kind + b.id : "");
   const zoomBy = (f) => { auto = false; goal.zoom = clamp(goal.zoom * f, 0.6, 3.6); wake(); save(); };
   const on = [], listen = (n, k, f, o) => { n.addEventListener(k, f, o); on.push(() => n.removeEventListener(k, f, o)); };
@@ -936,7 +942,7 @@ export function mount(root, api) {
   listen(stage, "pointercancel", () => { drag = null; stage.classList.remove("is-drag"); wake(); });
   listen(stage, "pointerleave", () => { if (hover) { hover = null; stage.classList.remove("is-hover"); touch(); } });
   listen(stage, "wheel", (e) => { if (dock.contains(e.target)) return; e.preventDefault(); free = true; zoomBy(Math.exp(-clamp(e.deltaY, -240, 240) * 0.0015)); }, { passive: false });
-  listen(layer, "click", (e) => { const ride = e.target.closest(".cp-ride"), id = ride && [...ways.keys()].find((k) => str(k) === ride.dataset.call); if (ride) { if (id !== undefined) setPath({ pinned: id }); return; } const n = e.target.closest("button.tv-label"); if (n && e.detail === 0) { const h = { kind: n.dataset.kind, id: n.dataset.id }; focus(same(h, sel) ? null : h, true); } });     // from the keyboard; the pointer goes through pointerup
+  listen(layer, "click", (e) => { const ride = e.target.closest(".cp-ride, .cp-box"), id = ride && [...ways.keys()].find((k) => str(k) === ride.dataset.call); if (ride) { if (id !== undefined) setPath({ pinned: id }); return; } const n = e.target.closest("button.tv-label"); if (n && e.detail === 0) { const h = { kind: n.dataset.kind, id: n.dataset.id }; focus(same(h, sel) ? null : h, true); } });     // from the keyboard; the pointer goes through pointerup
   listen(stage, "keydown", (e) => { if (inCtl(e) || !sc) return; const t = { ArrowLeft: [0.12, 0], ArrowRight: [-0.12, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key]; if (t) { auto = false; free = true; goal.az += t[0]; goal.pitch = clamp(goal.pitch + t[1], -1.35, 1.35); wake(); save(); } else if (e.key === "+" || e.key === "=") zoomBy(1.25); else if (e.key === "-") zoomBy(0.8); else if (e.key === "Escape" && sel) focus(null, true); else return; e.preventDefault(); });
   // the parts beside the view share this state: what is pinned or pointed at, the filters, how much is shown
   let levelWas = pathState.level;
@@ -965,7 +971,7 @@ export function mount(root, api) {
   return {
     ready,
     update(m) {
-      if (dead) return; parts.forEach((p) => p.update(m)); const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); strikeAnswers(true); if (lively() || dirty) wake(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; loadPrefs(); } model = m; tell(m); apply();
+      if (dead) return; parts.forEach((p) => p.update(m)); const s = JSON.stringify([m.run, m.plugin, m.agents, m.figures, m.findings, m.surface, m.map, m.selection, m.live, m.look, m.branch, m.events, Array.isArray(m.tool_lines), sel && sel.kind === "agent" ? m.conversations : 0]); if (s === sig && model) { model = m; tell(m); chart(); strikeAnswers(true); if (lively() || dirty) wake(); return; } sig = s; const run = m.run ? m.run.id : null; if (run !== prefRun) { prefRun = run; cmdBoxes().clear(); loadPrefs(); } model = m; tell(m); apply();
     },
     debug(x, y) {
       const base = { ready: !!sc && !!gl, failed, lost, running: raf !== 0, frames, camera: Object.assign({}, cam), auto, size, cut, selected: sel && { kind: sel.kind, id: sel.id }, focus: (sel && sel.focus) || null, goal: { ...goal }, fx: { live: fx.length, max: FX_MAX, made: { ...fxMade }, waiting: heard.length }, agents: [], endpoints: [], probes: [], shafts: [], markers: [], layers: [], assets: [], labels: [] }; if (!base.ready || lost) return base;
@@ -980,12 +986,13 @@ export function mount(root, api) {
       base.labels = [...labels].map(([k, v]) => ({ key: k, text: v.text, sub: v.sub, visible: v.shown, box: v.box, op: Number(v.op) })); base.colours = colours;
       base.paths = drawnWays.map((o) => ({ id: o.w.c.id, k: o.k, live: flying.has(o.w.c.id), fading: !!o.fade, pinned: !!o.pinned, pulse: o.pulse, named: o.named, end: o.go ? "asset" : "endpoint", hops: o.named ? o.hops : [], box: o.box || null, mid: xy(at(o.out, o.L * 0.5)), deep: o.go ? xy(at(o.go, o.D * 0.6)) : null })); base.trails = trails; base.calm = calm;
       if (A.has) base.answers = { sparks: seenHits().map((h) => ({ id: h.id, agent: h.agent, path: h.path, still: reduced, ...xy(missAt(h.agent, h.path)) })), spent: spent().map((h) => ({ ...h, ...xy(missAt(h.agent, h.path)) })), flashes: bangs.map((b) => ({ path: b.path, ...xy(bangAt(b)) })), strokes: fxLines.mesh.visible ? strokes : 0 };
+      base.boxes = cmdBoxes().state();
       return base;
     },
     destroy() {
       if (dead) return; script.destroy(); parts.forEach((p) => p.destroy()); clearTimeout(stepTimer); stepTimer = 0; hushAnswers(); if (saveTimer) flush(); dead = true; cancelAnimationFrame(raf); raf = 0; ro.disconnect(); on.forEach((f) => f());
       if (gl) { gl.domElement.removeEventListener("webglcontextlost", onLost); gl.domElement.removeEventListener("webglcontextrestored", onBack); [wires, limb, lines, rideLines, glyphs, fxLines, fxGlyphs].forEach((b) => b && b.dispose()); if (pre) pre.material.dispose(); balls.forEach((b) => { b.geometry.dispose(); b.material.dispose(); }); if (backdrop) { backdrop.geometry.dispose(); backdrop.material.dispose(); } if (atlas) atlas.dispose(); gl.dispose(); gl.forceContextLoss(); gl.domElement.remove(); gl = null; }
-      labels.clear(); rides.clear(); top.remove();
+      cmdBoxes().clear(); labels.clear(); rides.clear(); top.remove();
     },
   };
 }

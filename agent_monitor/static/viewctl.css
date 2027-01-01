@@ -19,7 +19,7 @@
 [data-hide-ticker] .al-ticker { display: none !important; }
 [data-hide-paths] .cp-strip { display: none !important; }
 [data-hide-labels] :is(.tv-label:not(.call, .agent), .tv-label[data-kind="asset"]) { display: none !important; }
-[data-hide-calls] :is(.tv-label.call, .cp-ride, .cp-hop) { display: none !important; }
+[data-hide-calls] :is(.tv-label.call, .cp-ride, .cp-box, .cp-hop) { display: none !important; }
 /* Compact: a row too narrow for the full controls on its line (the selection panel's padding narrows it) keeps its height.
    The group words stay for screen readers; the counts may take two of their short lines. */
 .al-head { container: al-head / inline-size; }
