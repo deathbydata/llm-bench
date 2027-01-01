@@ -1,6 +1,7 @@
 // The boxes of the Target view: the whole command of each call that has just become bright, shown briefly and fading on a
 // clock of its own. target.js says which calls are born and which may stay, and has them drawn; the rest is here.
 
+// A box that finds no free place waits, unseen, for up to `hold`; its clock starts when it is first placed.
 // times in ms; `still` is the whole life with reduced motion (no fade); `end` is kept clear round each end of a path, for its name
 export const BOX = { hold: 4000, fade: 6000, still: 10000, full: 3, max: 5, chars: 64, lines: 12, line: 18, margin: 48, end: [180, 68] };
 
@@ -12,7 +13,8 @@ export function commandBoxes({ layer, stage, el, calm }) {
   const held = (x) => x.over || x.focus;
   const opacity = (x, t) => (held(x) || calm() ? 1 : Math.max(0, Math.min(1, 1 - (t - x.from) / BOX.fade)));
   const full = (x, t) => held(x) || calm() || t < x.from;
-  const gone = (x, t) => !held(x) && (calm() ? t - x.since >= BOX.still : t - x.from >= BOX.fade);
+  const over_ = (x, t) => (calm() ? t - x.since >= BOX.still : t - x.from >= BOX.fade);
+  const gone = (x, t) => !held(x) && (x.rect ? over_(x, t) : t - x.wait >= BOX.hold || (x.placed && over_(x, t)));
   function drop(id) {
     const x = all.get(id); if (!x) return; all.delete(id);
     const had = x.b.contains(document.activeElement); x.b.remove(); if (had) stage.focus({ preventScroll: true });
@@ -25,7 +27,7 @@ export function commandBoxes({ layer, stage, el, calm }) {
   function born(c) {
     if (!c || all.has(c.id)) return;
     const tool = String(c.tool ?? ""), b = el("button", "cp-box"), ptr = el("i"), name = el("b", "", tool), cmd = el("span", "", String(c.text ?? "")), more = el("em", "", "… click for all");
-    const t = Date.now(), x = { b, ptr, cmd, more, since: t, from: t + BOX.hold, over: false, focus: false, rect: null };
+    const t = Date.now(), x = { b, ptr, cmd, more, since: t, from: t + BOX.hold, over: false, focus: false, rect: null, last: null, placed: false, wait: t };
     b.type = "button"; b.dataset.call = String(c.id); b.setAttribute("aria-label", "Pin the call " + tool + " " + cmd.textContent.slice(0, 300)); more.hidden = true;
     Object.assign(b.style, { position: "absolute", left: 0, top: 0, visibility: "hidden", boxSizing: "border-box", width: "max-content", margin: 0, padding: "2px 10px", textAlign: "left", font: "12px/" + BOX.line + "px var(--tv-font)", background: "color-mix(in srgb, var(--tv-panel) 92%, transparent)", border: "1px solid var(--tv-accent)", borderRadius: "min(var(--am-radius, 4px), 6px)", color: "color-mix(in srgb, var(--tv-text) 62%, var(--tv-muted))", pointerEvents: "auto", cursor: "pointer", zIndex: 2 });
     Object.assign(ptr.style, { position: "absolute", left: 0, top: 0, height: "1px", background: "var(--tv-accent)", transformOrigin: "0 0", pointerEvents: "none" });
@@ -48,9 +50,9 @@ export function commandBoxes({ layer, stage, el, calm }) {
       x.more.hidden = x.cmd.scrollHeight <= x.cmd.clientHeight + 1; return [x.b.offsetWidth, x.b.offsetHeight];
     };
     const put = (x, o) => {
-      const [w, h] = size(x), mid = o && project(at(o.out, o.L * 0.5)), [px, py] = mid ? [mid.x, mid.y] : [(x.rect[0] + x.rect[2]) / 2, (x.rect[1] + x.rect[3]) / 2];
+      const [w, h] = size(x), mid = o && project(at(o.out, o.L * 0.5)), [px, py] = mid ? [mid.x, mid.y] : [(x.last[0] + x.last[2]) / 2, (x.last[1] + x.last[3]) / 2];
       const ends = o ? [at(o.out, 0), o.go ? at(o.go, o.D) : at(o.out, o.L)].map((pos) => project(pos)).filter((p) => p.ok).map((p) => [p.x - BOX.end[0] / 2, p.y - BOX.end[1] / 2, p.x + BOX.end[0] / 2, p.y + BOX.end[1] / 2]) : [];
-      return nearest(px, py, w, h, taken.concat(bodies, ends));
+      return nearest(px, py, w, h, taken.concat(bodies, ends)) || nearest(px, py, w, h, taken);        // ends and agents: kept free if there is room
     };
     // those that have a place stay there, unless the stage or a panel took it
     const again = [];
@@ -58,12 +60,17 @@ export function commandBoxes({ layer, stage, el, calm }) {
       if (!x.rect) return; const [w, h] = size(x), r = [x.rect[0], x.rect[1], x.rect[0] + w, x.rect[1] + h];
       x.rect = r; if (r[0] < 4 || r[1] < 4 || r[2] > W - 4 || r[3] > H - 4 || panels.some((p) => over(r, p))) again.push([x, id]); else taken.push(grown(r));
     });
-    again.forEach(([x, id]) => { const r = put(x, byId.get(id)); if (r) { x.rect = r; taken.push(grown(r)); } else drop(id); });
+    again.forEach(([x, id]) => {
+      x.last = x.rect; const r = put(x, byId.get(id)); x.rect = r; if (r) { taken.push(grown(r)); return; }
+      x.wait = t; x.b.style.visibility = "hidden"; if (x.b.contains(document.activeElement)) stage.focus({ preventScroll: true });
+      hold(x, "over", false); hold(x, "focus", false);
+    });
     const placed = () => [...all].filter(([, x]) => x.rect), oldest = (list) => list.find(([, x]) => !held(x));
     all.forEach((x, id) => {
-      const o = byId.get(id); if (x.rect || !o) return;
+      const o = byId.get(id); if (x.rect || (!o && !x.last)) return;
+      const r = put(x, o); if (!r) return;
       if (placed().length >= BOX.max) { const old = oldest(placed()); if (old) drop(old[0]); }
-      const r = put(x, o); if (!r) { drop(id); return; }
+      if (!x.placed) { x.placed = true; x.since = t; x.from = t + BOX.hold; }
       x.rect = r; taken.push(grown(r)); x.b.style.visibility = "visible";
       for (let list = placed().filter(([, y]) => full(y, t)); list.length > BOX.full; list = placed().filter(([, y]) => full(y, t))) {
         const old = oldest(list); if (!old) break; if (calm()) drop(old[0]); else old[1].from = t;

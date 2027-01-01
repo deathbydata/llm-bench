@@ -927,6 +927,20 @@ def command_boxes(js, click, dbg, until, mouse, stage):
     ok(until(has("long"), 5) and js("document.querySelector('.cp-box[data-call=long] span').textContent") == long and js("!document.querySelector('.cp-ride[data-call=long]')"), "a 1,000-character command is in its box whole", dbg()["boxes"])
     js("finish('long'); P.setPath({level: 'min'}); P.setPath({level: 'full'})")
 
+    # no free place: the stage is too low for any box, then it has its height again
+    js("window.high = document.getElementById('root').style.height; document.getElementById('root').style.height = '200px'")
+    time.sleep(0.5)
+    born = time.time()
+    js("lines(call('wait', 'w1', '%s', 0, null, %s))" % (way("sqli"), json.dumps(long)))
+    time.sleep(1.5)
+    none = not one("wait")
+    js("document.getElementById('root').style.height = window.high")
+    came = until(has("wait"), 3)
+    time.sleep(max(0, born + 4.6 - time.time()))
+    it = one("wait")        # read once: each read takes time on a slow machine
+    ok(none and came and it and it["op"] == 1, "a box with no free place comes when there is one, with its full 4 s from then", [none, came, it])
+    js("finish('wait'); P.setPath({level: 'min'}); P.setPath({level: 'full'})")
+
     names = ["sqli", "csrf", "fi", "brute", "upload"]
     js("lines(%s)" % ", ".join("call('f%d', 'w1', '%s', -1 - %d / 10, -1)" % (i, way(p), i) for i, p in enumerate(names)))
     seen, most, full, crossed, end = set(), 0, 0, [], time.time() + 20
