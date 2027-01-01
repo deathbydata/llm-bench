@@ -154,6 +154,10 @@ The run shown has only its own traffic: a conversation placed on another run is 
 the LIVE line says how many were "unmatched". When the stream is not readable, or a running run has had no line for over two minutes, the header
 says STREAM LOST with the age of the last line, and the figures are muted. Tokens and errors are totals over all calls, held or not.
 
+**SHOW**, at the far right of the LIVE row, has five toggles, all on at first: legend (the legend row), ticker (the event ticker), paths (the
+PATHS strip), labels (endpoint, asset and region names in the scene; markers, rings and lines stay) and calls (call labels and hop numbers). The
+Graph has only a legend and a ticker of these. The choice is kept in the browser and applies to both views.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|
