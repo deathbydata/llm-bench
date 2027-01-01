@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 9,330 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 9,410 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
 | `runqueue.py` | 3,020 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 1,000 / 780 |
@@ -54,7 +54,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/engine_profile.py`, `tests/engine_rbudget.py`, `tests/engine_runedit.py`, `tests/engine_fork.py`, `tests/engine_empty_retry.py`, `tests/engine_runcontrol.py`, `tests/engine_continue.py` | 2,270 / 840 / 770 / 710 / 840 / 540 / 530 |
 | `devtools/select_tests.py`, `devtools/uitest/uitest_live.py` | 610 / 1,070 |
 | `scripts/tune.py`, `scripts/forkplay.py` | 460 / 520 |
-| `dashboard/pages/live.js`, `dashboard/app.js` | 1,020 / 850 (very long lines) |
+| `dashboard/pages/live.js`, `dashboard/app.js` | 1,020 / 860 (very long lines) |
 | `dashboard/pages/configedit.js` | 420 (very long lines) |
 | `tests/engine_suites.py` | 1,240 |
 | `tests/engine_final_reask.py` | 610 |
@@ -66,17 +66,18 @@ Read these by line range only. Find the range with `grep -n`.
 | `devtools/uitest/uitest_render.py` | 740 |
 | `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
-| `agent_monitor/core/stream.py` | 770 |
-| `agent_monitor/server/app.py` | 980 |
+| `agent_monitor/core/stream.py` | 1,000 |
+| `agent_monitor/server/app.py` | 1,140 |
 | `agent_monitor/static/views/graph.js` | 850 |
-| `agent_monitor/static/views/target.js` | 1,030 |
-| `agent_monitor/tests/selftest_base.py` | 990 |
-| `agent_monitor/tests/uitest_all.py` | 820 |
-| `agent_monitor/tests/uitest_shell.py` | 720 |
-| `agent_monitor/tests/uitest_target.py` | 990 |
+| `agent_monitor/static/views/target.js` | 990 |
+| `agent_monitor/tests/selftest_base.py` | 1,280 |
+| `agent_monitor/tests/uitest_all.py` | 830 |
+| `agent_monitor/tests/uitest_shell.py` | 800 |
+| `agent_monitor/tests/uitest_target.py` | 1,070 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
-| `agent_monitor/tests/selftest_plugins.py` | 500 |
+| `agent_monitor/tests/selftest_plugins.py` | 510 |
+| `agent_monitor/tests/selftest_requests.py` | 610 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 
