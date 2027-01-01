@@ -937,7 +937,8 @@ def command_boxes(js, click, dbg, until, mouse, stage):
     js("document.getElementById('root').style.height = window.high")
     came = until(has("wait"), 3)
     time.sleep(max(0, born + 4.6 - time.time()))
-    ok(none and came and one("wait") and one("wait")["op"] == 1, "a box with no free place comes when there is one, with its full 4 s from then", [none, came, dbg()["boxes"]])
+    it = one("wait")        # read once: each read takes time on a slow machine
+    ok(none and came and it and it["op"] == 1, "a box with no free place comes when there is one, with its full 4 s from then", [none, came, it])
     js("finish('wait'); P.setPath({level: 'min'}); P.setPath({level: 'full'})")
 
     names = ["sqli", "csrf", "fi", "brute", "upload"]
