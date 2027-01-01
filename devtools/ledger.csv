@@ -617,3 +617,9 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2027-01-01,run-names,run names check,check,opus,108350,21,ok,PR #364; 2 faults fixed
 2027-01-01,access,calls privacy gate AC1,build,opus,94575,14,ok,PR #371; console route and run ids added by the integrator
 2027-01-01,access,calls privacy gate check,check,opus,154193,28,ok,"PR #371; full check, 1 fault fixed in the check"
+2027-01-01,favicon,browser tab icon check,check,sonnet,29594,6,ok,PR #374
+2027-01-01,rules,sensitive-information rule check,check,sonnet,65392,9,ok,PR #375; with the playbook change
+2027-01-02,command-box,whole commands on the Target view LC1,page,sonnet,155190,41,ok,PR #376; over the estimate: browser checks and the long lines of target.js
+2027-01-02,command-box,command box waits for a place LC2,fix,sonnet,100267,10,ok,"PR #378; a fault of LC1 that the integrator's read missed, found by CI"
+2027-01-02,command-box,time limit on a run's agent database RL1,build,sonnet,70982,12,ok,PR #377
+2027-01-02,command-box,caller with a place in front CP1,build,sonnet,68550,10,ok,PR #379
