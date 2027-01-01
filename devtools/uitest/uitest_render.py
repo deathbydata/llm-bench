@@ -340,6 +340,28 @@ def lane_pages(tmp, ws, ev, until, goto):
     ok(locked == {"lanes": None} and "lane-key-123" not in info + api("/api/lanes") and '"lane": true' in info.replace('"lane":true', '"lane": true'),
        f"lane/launch: nothing for a locked LAN client, info carries the flag and never the key ({locked})")
     done("launch")
+    # a remote device that is not signed in: the console route answers 403, so each page asks once, goes on drawing, and asks again once signed in
+    os.makedirs(os.path.join(res, "tune"), exist_ok=True)
+    with open(os.path.join(res, "tune", "20260109-100000_lane-a_8192.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ev": "tune_start", "t": 1, "model": "lane-a", "ctx": 8192, "params": [], "call_id": "c-locked"}) + "\n")
+    with open(os.path.join(res, "calls.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ev": "call_start", "id": "c-locked", "t": 1, "argv": ["--tests", "gen"], "text": "hidden note"}) + "\n")
+    os.makedirs(os.path.join(res, "calls"), exist_ok=True)
+    with open(os.path.join(res, "calls", "c-locked.log"), "w", encoding="utf-8") as fh:
+        fh.write("console text\n")
+    info0 = ctl.info
+    ctl.info = lambda: dict(info0(), active="c-locked")
+    asked = lambda part: f"performance.getEntriesByType('resource').filter((e) => e.name.includes('{part}')).length"
+    for name, hashq in (("launch", "#tab=launch"), ("tune", "#tab=tune")):
+        srv._test_client = "192.168.0.50"
+        page(name + " locked", hashq, asked("/output?") + " >= 1")
+        n = ev(asked("/control/info"))
+        until(asked("/control/info") + f" >= {n + 3}")
+        got = [ev(asked("/output?")), "poll failed" in (ev(text) or ""), "hidden note" in (ev(text) or "")]
+        ok(got == [1, False, False], f"lane/{name}: a locked device asks for the console once and the page goes on ({got})")
+        srv._test_client = None
+        ok(until("/console text/.test(" + text + ")"), f"lane/{name}: the console is read again once the device is signed in")
+        done(name + " locked")
     srv.shutdown(); stub.shutdown()
 
 

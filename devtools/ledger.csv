@@ -613,3 +613,7 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2027-01-01,am,view controls row wrap fix VC1,fix,sonnet,78000,14,ok,PR #368; CI found the row wrapping with the panel open
 2027-01-01,am,view controls far-label check fixes VC2,fix,sonnet,127000,17,ok,PR #368; older checks expected far-side labels
 2027-01-01,am,request join after a restart check,check,opus,141000,25,ok,PR #368; fixed 4 faults in the check
+2027-01-01,run-names,run names RN1,build,sonnet,201658,48,ok,PR #364
+2027-01-01,run-names,run names check,check,opus,108350,21,ok,PR #364; 2 faults fixed
+2027-01-01,access,calls privacy gate AC1,build,opus,94575,14,ok,PR #371; console route and run ids added by the integrator
+2027-01-01,access,calls privacy gate check,check,opus,154193,28,ok,"PR #371; full check, 1 fault fixed in the check"

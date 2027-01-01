@@ -26,7 +26,7 @@
   const storeDraft = (d) => { draft = d; try { sessionStorage.setItem('launchDraft', JSON.stringify(d)); } catch (e) { /* ignore */ } };
 
   function view() {
-    let info = null, calls = [], cur = '', off = 0, timer = null, busy = false, sig = '', msig = '', trans = 0;
+    let info = null, calls = [], cur = '', off = 0, refused = null, timer = null, busy = false, sig = '', msig = '', trans = 0;
     const box = h('input', { type: 'text', class: 'wide', placeholder: 'e.g. run the hard test on qwen at 64k, skip what is already run   (or paste a command)', 'aria-label': 'request' });
     const cmd = h('input', { type: 'text', class: 'wide mono', 'aria-label': 'llmbench command (editable)' });
     const skipBox = h('input', { type: 'checkbox', id: 'skipdone' });
@@ -277,8 +277,9 @@
         }
         const c = await api('/api/calls');
         if (c.ok) { calls = c.j.calls || []; paintHistory(); }
-        if (cur) {
+        if (cur && refused !== ctl.token) {
           const o = await api('/api/call/' + encodeURIComponent(cur) + '/output?from=' + off);
+          if (o.status === 403) refused = ctl.token;      // a remote device that is not signed in: ask again only once its token changes
           if (o.ok && o.j.text) {
             const bottom = con.scrollTop + con.clientHeight >= con.scrollHeight - 8;
             con.appendChild(document.createTextNode(o.j.text)); off = o.j.next;

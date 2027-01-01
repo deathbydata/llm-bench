@@ -6,6 +6,8 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Dashboard: with `--lan`, a device that is not signed in no longer gets run notes, launch arguments or console text from `/api/calls` and `/api/call/<id>/output`; it sees only each call's id, times, run ids and status. (PR #371)
+- Every run shows its own name (the queue note) on the Live, Queue, Runs and detail pages and in `devtools/results.py`; `.run-names.json` can name older runs. (PR #364)
 - Agent monitor: after a restart, older runs get their target requests back per agent; requests from calls no longer held are counted separately, not as unassigned. (PR #368)
 - Agent monitor: SHOW toggles for the legend, ticker, paths, labels and calls; the Target view hides the labels of objects on the far side of the sphere, and its facts block has three levels of detail. (PR #368)
 - Agent monitor: the pages show redirects, unassigned and frozen requests, guessed or ambiguous matches, a "follow-up" endpoint state, STREAM LOST, whole-run totals and only the shown run's traffic. (PR #363)
