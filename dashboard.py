@@ -104,7 +104,8 @@ MAX_TEXT = 400_000
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/index.html": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/app.css": ("app.css", "text/css; charset=utf-8")}
+          "/app.css": ("app.css", "text/css; charset=utf-8"),
+          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 PAGE_RE = re.compile(r"^/pages/([a-z0-9_-]+)\.js$")
 PAGE_FILES = {n[:-3]: os.path.join(STATIC_DIR, "pages", n) for n in os.listdir(os.path.join(STATIC_DIR, "pages"))
               if re.fullmatch(r"[a-z0-9_-]+\.js", n)}   # built once at startup; the route looks the name up here and never builds a path from the request
@@ -9322,7 +9323,7 @@ def selftest():
         ok(code == 403, "foreign Host header rejected")
         code, _, _ = get("/api/runs", method="POST")
         ok(code == 405, "POST rejected")
-        for p, ct in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"), ("/pages/live.js", "text/javascript"),
+        for p, ct in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"), ("/favicon.svg", "image/svg+xml"), ("/pages/live.js", "text/javascript"),
                       ("/pages/inspect.js", "text/javascript")):
             code, hdr, body = get(p)
             ok(code == 200 and hdr["Content-Type"].startswith(ct) and hdr.get("Content-Security-Policy") == "default-src 'self'",
