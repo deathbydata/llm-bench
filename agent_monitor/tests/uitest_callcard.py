@@ -51,6 +51,11 @@ def body(ev, check, shot, until):
     ev(f"card.update({json.dumps(dict(model, tool_lines=model['tool_lines'][:3] + [dict(model['tool_lines'][3], requests=reqs, requests_more=2)]))})")
     check("requests: chips by kind", ev("$$('.al-code').map(e => e.textContent + '|' + e.classList[1])") == ["200 ok|al-ok", "404 missed|al-miss", "302 login|al-login", "403 refused|al-login", "500 error|al-err"])
     check("requests: the rows after the hops and the total", text(".al-reqs li:first-child span") == ["200 ok", "GET", "/a"] and text(".al-total") == ["5 requests · 1 missed · +2 more"] and ev("$('.al-sec').previousElementSibling.querySelector('.cp-hops') !== null"))
+    more = [{"path": "/r", "status": 301, "kind": "redirect", "method": "GET"}, {"path": "/m", "status": 200, "kind": "ok", "method": "GET", "ambiguous": True},
+            {"path": "/g", "status": 200, "kind": "ok", "method": "GET", "guessed": True}]
+    ev(f"card.update({json.dumps(dict(model, tool_lines=model['tool_lines'][:3] + [dict(model['tool_lines'][3], requests=more)]))})")
+    check("a redirect has its chip and count", ev("$$('.al-code').map(e => e.textContent + '|' + e.classList[1])")[0] == "301 redirect|al-redir" and text(".al-total") == ["3 requests · 0 missed · 1 redirect"], text(".al-code, .al-total"))
+    check("ambiguous and guessed rows carry the mark", ev("$$('.al-reqs li').map(e => e.querySelector('.al-amb')?.textContent ?? null)") == [None, "ambiguous", "guessed"])
     ev("card.destroy()")
     check("destroy leaves nothing", ev("!$('.cp-card')"))
 

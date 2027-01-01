@@ -413,7 +413,13 @@ def drive(p, runs, stream, maps, shots):
     p.click("[data-span=q1]")
     p.shot(os.path.join(shots, "feed.png"))
     p.click("[data-caller=all]")
-    has("[data-conversation=conv-other]", "plugin stream", "feed: an unknown caller goes to the stream plugin")
+    ok(js("!document.querySelector('[data-conversation=conv-other]')"), "feed: an unknown caller is not the run's, with all callers too")
+    p.click("#plugin")
+    p.click("[data-pick=stream]")
+    has("[data-conversation=conv-other]", "other-tool", "feed: an unknown caller goes to the stream plugin")
+    p.click("#plugin")
+    p.click("[data-pick=strix]")
+    has("#runname", "demo-dvwa", "feed: back on the run")
     ok(js("__same===1"), "all that in one page load")
 
     # ---- a new stream line and a changed run file, without a reload
@@ -455,7 +461,7 @@ def drive(p, runs, stream, maps, shots):
     has(".feed .khead", "all agents", "another run: the feed is not filtered to an agent of the last one")
     ok("sel=" not in js("location.hash"), "another run: the selection is gone", js("location.hash"))
     p.click("[data-caller=all]")
-    ok(p.wait("!!document.querySelector('[data-conversation=conv-other]') && !document.querySelector('[data-conversation=conv-sqli]')"), "feed: the other run's conversations are kept out")
+    ok(p.wait("!document.querySelector('[data-conversation=conv-other]') && !document.querySelector('[data-conversation=conv-sqli]')"), "feed: the other run's conversations are kept out")
 
     # ---- hostile text: a run that turns up while the page is open
     make_evil(runs, maps, stream)
@@ -468,11 +474,14 @@ def drive(p, runs, stream, maps, shots):
     of = lambda sel, *names: [(sel, lit(x)) for x in names]
 
     def open_feed():
+        ok(p.wait("!!document.querySelector('[data-caller=strix][aria-pressed=true]')"), "another run: the caller filter is that run's own")
         p.click("[data-span=e1]")
         p.click("[data-conversation*=conv-id] [data-once=system]")
 
-    def other_caller():
-        ok(p.wait("!!document.querySelector('[data-caller=strix][aria-pressed=true]')"), "another run: the caller filter is that run's own")
+    def other_caller():         # an unknown caller is no run's traffic: only the stream plugin shows it
+        p.click("#plugin")
+        p.click("[data-pick=stream]")
+        p.view("feed")
         p.click("[data-caller*=caller]")
         p.click("[data-caller=all]")
 
@@ -483,8 +492,7 @@ def drive(p, runs, stream, maps, shots):
     rows = [
         ("header", None, of("#head", "run-name", "target", "mode"), "true"),
         ("feed tree", None, of(".tree", "agent-name", "agent-task", "agent-error", "agent-status", "agent-id", "agent-three"), "true"),
-        ("feed", open_feed, of(".feed", "message", "reasoning", "tool-name", "arg-name", "arg-value", "tool-result", "error-type", "error-message", "system", "lane", "model", "conv-id", "caller"), "true"),
-        ("feed, another caller picked", other_caller, of(".feed", "caller"), "true"),
+        ("feed", open_feed, of(".feed", "message", "reasoning", "tool-name", "arg-name", "arg-value", "tool-result", "error-type", "error-message", "system", "lane", "model", "conv-id"), "true"),
         ("panels", lambda: p.view("panels"), of(".wiki", "note-title", "note-text", "note-category")
          + of(".found", "rule", "finding-title", "finding-location", "todo-title", "todo-priority", "model-target", "model-key", "model-value") + of(".lanes", "lane", "model"), "true"),
         ("graph labels", lambda: p.view("graph"), [("[data-node=e0000001]", "<img class=evil")], same("graph", three)),
@@ -495,6 +503,7 @@ def drive(p, runs, stream, maps, shots):
         ("agent card", drawer("agent:e0000001"), of("#drawer", "agent-name", "agent-task", "agent-skill", "todo-title"), "true"),
         ("endpoint card", drawer("endpoint:page"), of("#drawer", "point-label", "evidence", "vuln-title", "layer-core", "rule"), "true"),
         ("finding card", drawer("finding:evil-f0"), of("#drawer", "rule", "finding-title", "finding-location"), "true"),
+        ("feed, another caller picked", other_caller, of(".feed", "caller"), "true"),
     ]
     for label, open_it, wants, also in rows:
         if open_it:
@@ -694,7 +703,7 @@ def drive_log(p, stream, folder, shots):
     log(gone, 404)
     say("a miss sparks, with its status and path", f"[...document.querySelectorAll('.al-miss')].some(e => e.textContent.includes('404 {gone}'))")
     p.shot(os.path.join(shots, "al_live.png"))
-    say("it shows in the count", f"{fig('requests')} === '3 · 1 ok · 1 missed · 1 to login · 0 errors' && {fig('discovered')} === '1 not on the map'")
+    say("it shows in the count", f"{fig('requests')} === '3 · 1 ok · 1 missed · 1 to login' && {fig('discovered')} === '1 not on the map'")
     js("fetch('/api/run/strix/demo-dvwa/surface').then(r => r.json()).then(s => { window.__surface = s; })")
     say("and makes no ring point", f"(s => !!s && s.points.every(x => x.label !== '{gone}') && s.points.some(x => x.label === '{info}') && !s.path_points['{gone}'] && s.path_status['{gone}'].miss === 1)(window.__surface)")
     js("fetch('/api/state').then(r => r.json()).then(s => { window.__id = s.tool_lines.find(l => l.span_id === 'al1')?.id; })")

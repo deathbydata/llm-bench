@@ -185,7 +185,9 @@ const CSS = `
 .am-gv .gv-endpoint{--pt:var(--am-pt-untested);cursor:pointer}
 .am-gv .gv-endpoint.clean{--pt:var(--am-pt-clean)}.am-gv .gv-endpoint.blocked{--pt:var(--am-pt-blocked)}.am-gv .gv-endpoint.vulnerable{--pt:var(--am-pt-vulnerable)}
 .am-gv .gv-dot{fill:var(--pt);stroke:var(--pt);stroke-width:1.3}
-.am-gv .gv-endpoint.untested .gv-dot{fill:none}
+.am-gv .gv-endpoint.follow_up{--pt:var(--am-text)}
+.am-gv .gv-endpoint.untested .gv-dot,.am-gv .gv-endpoint.follow_up .gv-dot{fill:none}
+.am-gv .gv-back{fill:var(--pt)}
 .am-gv .gv-endpoint.inferred .gv-dot{fill:none;stroke:var(--am-accent);stroke-dasharray:2 1.7}
 .am-gv .gv-pip{fill:var(--am-accent)}
 .am-gv .gv-ptglow{fill:var(--pt);fill-opacity:.2}
@@ -440,13 +442,14 @@ export function mount(root, api) {
   /* a path: a ring for one on the map, a square for one off it; dashed when only tool calls name it, solid when the run recorded it */
   function drawProbe(g, row) {
     const shape_ = row.on ? "M-4.5 0A4.5 4.5 0 1 1 4.5 0A4.5 4.5 0 1 1 -4.5 0Z" : "M-4 -4H4V4H-4Z", count = row.count ? "×" + kf(row.count) : "", right = PROBE_W - 8;
-    svg("title", {}, g, row.name + "\n" + (row.recorded ? (row.state === "clean" ? "judged clean" : row.state) + ", recorded" : row.touched ? "inferred from tool calls, not judged" : "untested") + (row.on ? "" : ", not on the map"));
+    svg("title", {}, g, row.name + "\n" + (row.recorded ? (row.state === "clean" ? "judged clean" : row.state === "follow_up" ? "follow-up" : row.state) + ", recorded" : row.touched ? "inferred from tool calls, not judged" : "untested") + (row.on ? "" : ", not on the map"));
     svg("rect", { class: "hit", x: 0, y: -9, width: PROBE_W, height: 18, rx: 2 }, g);
     svg("path", { class: "gv-sel", d: "M6 -9H0V9H6 M" + (PROBE_W - 6) + " -9H" + PROBE_W + "V9H" + (PROBE_W - 6) }, g);
     const mark = svg("g", { transform: "translate(13 0)" }, g);
     if (row.state === "vulnerable") svg("circle", { class: "gv-ptglow", r: 8.5 }, mark);
     svg("path", { class: "gv-dot", d: shape_ }, mark);
     if (!row.recorded && row.touched) svg("circle", { class: "gv-pip", r: 1.4 }, mark);
+    if (row.state === "follow_up") svg("circle", { class: "gv-back", r: 1.5 }, mark);
     const who = row.agents.slice(0, 4), room = Math.floor((right - 26 - count.length * 6.4 - who.length * 5 - 10) / 6.7);
     svg("text", { class: "gv-path", x: 26, y: 4 }, g, tail(row.name, room));
     const n = svg("text", { class: "gv-n", x: right, y: 4, "text-anchor": "end" }, g, count);
@@ -782,7 +785,7 @@ export function mount(root, api) {
     for (const f of findings) want.set("f:" + f.id, { kind: "finding", ref: f.id, sig: JSON.stringify([f.rule, f.title, f.level, f.raw, f.location, f.agent]), tone: f.level in LEVELS ? f.level : "note",
       draw: (g) => drawFinding(g, f), label: levelWord(f) + " finding " + (f.rule || f.id), agent: f.agent });
     for (const b of bands) for (const r of b.rows) want.set(r.key, { kind: "endpoint", ref: r.ref, sig: JSON.stringify([r, r.agents.map((a) => t.branch.get(a.agent))]), tone: r.state === "vulnerable" ? "failed" : "", agents: r.agents.map((a) => a.agent), row: r,
-      draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? (r.state === "clean" ? "judged clean" : r.state) : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
+      draw: (g) => drawProbe(g, r), label: "path " + r.name + ", " + (r.recorded ? (r.state === "clean" ? "judged clean" : r.state === "follow_up" ? "follow-up" : r.state) : r.touched ? "inferred" : "untested") + (r.on ? "" : ", off the map") + (r.count ? ", touched " + r.count + (r.count === 1 ? " time" : " times") : "") });
 
     let changed = false;
     for (const [key, n] of nodes) if (!want.has(key)) { n.g.remove(); nodes.delete(key); changed = true; }
@@ -797,7 +800,7 @@ export function mount(root, api) {
         for (const s of ["running", "waiting", "done", "failed", "stopped"]) n.g.classList.toggle("st-" + s, w.status === s);
         n.g.style.setProperty("--hue", hue(key));
       }
-      if (w.kind === "endpoint") for (const [s, on] of [["untested"], ["clean"], ["blocked"], ["vulnerable"]].map(([s]) => [s, s === w.row.state]).concat([["recorded", w.row.recorded], ["inferred", !w.row.recorded && w.row.touched], ["offmap", !w.row.on]])) n.g.classList.toggle(s, on);
+      if (w.kind === "endpoint") for (const [s, on] of [["untested"], ["follow_up"], ["clean"], ["blocked"], ["vulnerable"]].map(([s]) => [s, s === w.row.state]).concat([["recorded", w.row.recorded], ["inferred", !w.row.recorded && w.row.touched], ["offmap", !w.row.on]])) n.g.classList.toggle(s, on);
       if (w.kind === "finding") for (const l in LEVELS) n.g.classList.toggle(l, w.tone === l);
     }
     syncEdges();

@@ -150,6 +150,10 @@ through it. A call that names nothing on the target has no path, but it has a ti
 
 The detail level, the filters of findings and labels, and the minimised transcript are kept in the browser; a pin and the chips are not.
 
+The run shown has only its own traffic: a conversation placed on another run is left out, one not placed counts only inside the run's time, and
+the LIVE line says how many were "unmatched". When the stream is not readable, or a running run has had no line for over two minutes, the header
+says STREAM LOST with the age of the last line, and the figures are muted. Tokens and errors are totals over all calls, held or not.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|
@@ -240,6 +244,11 @@ Without a log the Target view is as described above. With one:
 - **Marks.** A path that answers and is not on the map is "discovered"; one that only led to the login page is "blocked by login".
 - **Errors.** A new server error flashes on its endpoint.
 - **Counts.** REQUESTS and DISCOVERED are with the figures, each agent's name carries its miss rate, and the CALL card lists the call's requests.
+
+**What the figures count.** REQUESTS is the total and its parts by answer (ok, redirect, missed, to login, refused, other, errors), with the requests
+no tool call has on a line of their own ("unassigned") and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
+newest paths are drawn. The CALL card marks a request joined to it on a guess ("ambiguous", "guessed"), and an agent name's title counts them.
+An endpoint the agent left open for later is "follow-up", with a mark of its own in the Target and the Graph view.
 
 ## The live Graph
 - **Paths touched.** Under the target are the paths that the agents touched, in two groups: on the target map and off it, with the counts also in the

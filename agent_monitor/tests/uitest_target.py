@@ -919,6 +919,8 @@ def access_log(js, dbg, motion, until, by, overlap):
     ok(subs.get("ep:/made-up/info.php") == "discovered · not on the map" and subs.get("ep:csrf") == "blocked by login", "their second lines", subs)
     ok(js("fig('requests')") == "412 · 351 ok · 38 missed · 19 to login · 4 errors" and js("fig('discovered')") == "2 not on the map", "the facts: requests and discovered", [js("fig('requests')"), js("fig('discovered')")])
     ok(int(js("fig('shell')").split()[0]) == int(shell.split()[0]) + 1 and " · 1 blocked" in js("fig('shell')"), "SHELL counts the blocked one and the touched discovered one, not the untouched", [shell, js("fig('shell')")])
+    followed = log_model()
+    next(e for e in followed["map"]["endpoints"] if e["id"] == "csrf")["state"] = "follow_up"
     head = js("document.querySelector('.al-head').textContent")
     ok("1 touched off map" in head, "off map counts a touched path the log marks discovered", head)
     names = js("Object.fromEntries([...document.querySelectorAll('.tv-label.agent')].map((n) => [n.dataset.id, n.firstChild.textContent]))")
@@ -930,6 +932,18 @@ def access_log(js, dbg, motion, until, by, overlap):
     ok(wide[1] > wide[0] and wide[2], "a narrow legend goes on in another row, no entry is cut", wide)
     js("put({...model, surface: {...model.surface, run_requests: {...model.surface.run_requests, total: 415, refused: 2}}})")
     ok(js("fig('requests')") == "415 · 351 ok · 38 missed · 19 to login · 2 refused · 1 other · 4 errors", "the requests' parts add up, with a refused and an other one", js("fig('requests')"))
+    seven = {"total": 2861, "ok": 1874, "redirect": 96, "miss": 731, "login": 58, "refused": 64, "error": 4, "other": 34, "unassigned": 319, "discovered": 47, "discovered_shown": 12, "frozen": True}
+    js("put({...model, surface: {...model.surface, run_requests: %s}})" % json.dumps(seven))
+    ok(js("fig('requests')") == "2861 · 1874 ok · 96 redirect · 731 missed · 58 to login · 64 refused · 34 other · 4 errors · frozen319 unassigned" and sum((1874, 96, 731, 58, 64, 34, 4)) == 2861
+       and js("document.querySelector('[data-fig=requests] .al-un').textContent") == "319 unassigned", "all seven classes add up, with the unassigned share and frozen", js("fig('requests')"))
+    ok(js("fig('discovered')") == "47 not on the map · newest 12 drawn", "discovered says how many are drawn", js("fig('discovered')"))
+    js("put({...model, surface: {...model.surface, run_requests: {total: 1, ok: 0, miss: 1, discovered: 0}, path_status: {...model.surface.path_status, '/made-up/site.css': {ok: 1, miss: 0, login: 0, refused: 0, error: 0, last: '2026-01-01T10:00:00Z', on_map: false}}}})")
+    ok(js("fig('requests')") == "1 · 0 ok · 1 missed", "a class at 0 is left out, except ok and missed", js("fig('requests')"))
+    ok(not any(e["id"] == "/made-up/site.css" for e in dbg()["endpoints"]), "a stylesheet is not a discovered node")
+    js("put(%s)" % json.dumps(followed))
+    ok({e["id"]: e["state"] for e in dbg()["endpoints"]}.get("csrf") == "follow_up" and " 1 follow-up" in js("fig('shell')"), "a follow-up endpoint keeps its state over blocked by login and SHELL counts it", js("fig('shell')"))
+    ok("endpoint follow-up" in js("[...document.querySelectorAll('.tv-legend [data-key]')].filter((n) => !n.hidden).map((n) => n.dataset.key)"), "the legend has follow-up")
+    js("put(%s)" % json.dumps(log_model()))
     count = lambda: js("fig('commands')") or ""
     before_lines = count()
     js("miss('over', '/made-up/x', {agent: 'w0', conversation: 'c-w0', status: 'running', ended: null, requests: []})")

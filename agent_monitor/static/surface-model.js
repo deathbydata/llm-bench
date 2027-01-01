@@ -7,7 +7,7 @@ const str = (v) => (v === null || v === undefined ? "" : String(v));
 const num = (v, d) => (typeof v === "number" && isFinite(v) ? v : d);
 
 /* ---------------------------------------------------------------- the model as endpoints, vulnerabilities and assets */
-export const WORST = { untested: 0, clean: 1, blocked: 2, vulnerable: 3 };
+export const WORST = { untested: 0, follow_up: 1, clean: 2, blocked: 3, vulnerable: 4 };
 export const EXTRA = "not on the map";
 // the depth the framework itself recorded, as a layer index (0 the shell); null when it says nothing
 const deepOf = (p) => (p.state === "vulnerable" && Number.isInteger(p.depth) && p.depth > 0 ? Math.min(p.depth, 6) - 1 : null);
@@ -33,7 +33,7 @@ export function sceneState(model, point, mapped) {
   const word = e.state !== "untested" ? said(e.state) : e.login ? "blocked by login" : e.disc ? "discovered" : e.inferred ? "touched, not judged" : "untested";
   return { state: e.state, word };
 }
-export const said = (state) => (state === "clean" ? "judged clean" : state);        // clean is the agent's verdict
+export const said = (state) => (state === "clean" ? "judged clean" : state === "follow_up" ? "follow-up" : state);        // clean is the agent's verdict
 
 export function readSurface(model, A) {
   const map = model.map || null, surface = model.surface || {}, points = list(surface.points), endpoints = [], byPoint = new Map(), vulns = [];

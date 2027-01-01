@@ -1,11 +1,15 @@
 // What the target's access log says, for the parts of the Target view.  Pure: the model in, plain data out.
 // Without a log the fields are absent and every answer here is empty.
 
+// The server's rule for "discovered" (agent-monitor-access-log.md): a file with one of these endings is not.
+const STATIC = new Set("css js map png jpg jpeg gif svg ico woff woff2 ttf".split(" "));
+const isStatic = (path) => { const name = path.slice(path.lastIndexOf("/") + 1), dot = name.lastIndexOf("."); return dot >= 0 && STATIC.has(name.slice(dot + 1).toLowerCase()); };
+
 export function answers(model) {
   const status = model.surface?.path_status;
   const byPath = new Map(Object.entries(status || {})), all = [...byPath];
   return { has: !!status, totals: (status && model.surface.run_requests) || null, byPath,
-    discovered: all.filter(([, a]) => a.ok > 0 && a.on_map === false).map(([p]) => p),
+    discovered: all.filter(([p, a]) => a.ok > 0 && a.on_map === false && !isStatic(p)).map(([p]) => p),
     blocked: all.filter(([, a]) => a.login > 0 && !a.ok && !a.miss && !a.refused && !a.error).map(([p]) => p) };
 }
 

@@ -252,6 +252,21 @@ function argText(v) {
   return text.replace(/\s+/g, " ").slice(0, 200);
 }
 
+// "4m 12s", for a whole number of seconds
+const lasting = s => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
+export const lostLine = lost => lost.age == null ? "" : `last line ${lasting(lost.age)} ago`;
+
+// An instant in ms; a time without an offset is UTC
+const instant = t => Date.parse(/T[\d:.]+$/.test(t || "") ? t + "Z" : t || "");
+// Whose traffic a conversation is, for the run shown (contract): "count", "other" (left out) or "unmatched" (left out, and counted)
+function whose(c, plugin, run) {
+  if (c.plugin !== plugin) return "other";
+  if (c.run) return c.run.plugin === plugin && c.run.id === run.id ? "count" : "other";
+  const first = instant(c.first_start), last = instant(c.last_start), from = Math.floor(instant(run.started) / 1000) * 1000;
+  const to = run.status === "running" ? Infinity : Math.ceil(instant(run.ended) / 1000) * 1000;
+  return first >= from && last <= to ? "count" : "unmatched";        // a time that is missing is NaN: neither holds
+}
+
 class Busy extends Error {}
 
 async function getJSON(url) {
@@ -266,7 +281,7 @@ async function getJSON(url) {
 export function createModel(onChange, dress = m => m) {
   const convs = new Map(), calls = new Map(), lines = new Map(), details = Object.create(null), wanted = new Set();
   let seq = 0, contact = 0, plugins = [], pluginName = null, shown = STREAM_ONLY, runs = [], runId = null, data = {}, mapData = null, info = null, selection = null;
-  let noteBase = null, seen = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0, settled = false;
+  let stream = null, dropped = 0, noteBase = null, seen = null, noteRun = null, sse = false, source = null, stopped = false, last = "", timer = 0, ticks = 0, hasPluginRoutes = true, pluginBusy = false, turn = 0, settled = false;
   const api = { model: null, plugins: () => plugins, runs: () => runs };
 
   async function loadStream() {
@@ -285,6 +300,8 @@ export function createModel(onChange, dress = m => m) {
     for (const l of s.tool_lines || []) lines.set(l.id, l);
     for (const id of lines.keys()) { if (lines.size <= KEEP_LINES) break; lines.delete(id); }
     seq = s.seq;
+    stream = s.stream || null;
+    dropped = s.conversations_dropped || 0;
     contact = Date.now();
   }
 
@@ -334,10 +351,14 @@ export function createModel(onChange, dress = m => m) {
     const plug = shown, run = pickRun(runs, plug.name), caps = plug.capabilities;
     const byConv = new Map([...convs.keys()].map(id => [id, []]));
     for (const x of calls.values()) byConv.get(x.conversation)?.push(x);
-    const conversations = [...convs.values()].map(c => {
+    const all = [...convs.values()].map(c => {
       const own = byConv.get(c.id).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
       return { id: c.id, agent: caps.includes("tree") ? c.agent || null : c.id, plugin: c.plugin, caller: c.caller || "", lane: c.lane || "", model: c.model || "",
-        state: c.running ? "running" : "idle", earlier_missing: !!c.earlier_missing, messages: c.messages, dropped: c.calls_dropped || 0, errors: c.errors || 0,
+        state: c.running ? "running" : "idle", earlier_missing: !!c.earlier_missing, messages: c.messages, dropped: c.calls_dropped || 0, returned: !!c.returned,
+        // over all its calls, those no longer held too
+        errors: c.total_errors ?? c.errors ?? 0, tokens_in: c.total_input_tokens ?? own.reduce((n, x) => n + (x.input_tokens || 0), 0),
+        tokens_out: c.total_output_tokens ?? own.reduce((n, x) => n + (x.output_tokens || 0), 0), cached: c.total_cache_read_tokens ?? own.reduce((n, x) => n + (x.cache_read_tokens || 0), 0),
+        run: c.run || null, first_start: c.first_start, last_start: c.last_start,
         calls: own.map(x => ({ span: x.span_id, state: x.status === "started" ? "running" : x.status, start: x.start_time, end: x.end_time,
           duration_ms: x.duration_ms, tokens_in: x.input_tokens, tokens_out: x.output_tokens, cached: x.cache_read_tokens, ttft_ms: x.ttft_ms,
           lane: x.lane || "", model: x.model, base: x.messages_base, error_type: x.error_type, error_message: x.error_message,
@@ -346,14 +367,16 @@ export function createModel(onChange, dress = m => m) {
           tool_time: x.end_time || x.start_time,        // when its tools were asked for
           tool_args: details[c.id]?.args.get(x.span_id) || "" })) };
     });
+    // what is not the run's is left out of everything below: calls, tokens, events, tool lines and the transcript
+    let unmatched = 0;
+    const conversations = !run || !caps.includes("tree") ? all : all.filter(c => { const w = whose(c, plug.name, run); if (w === "unmatched") unmatched++; return w === "count"; });
     // without the tree capability: one node per conversation, flat
     const agents = caps.includes("tree") ? data.tree?.agents || [] : conversations.map(c => ({ id: c.id, parent: null,
       name: c.caller || c.id, status: c.state === "running" ? "running" : "waiting", task: "", skills: [], pending: 0, error: null }));
-    const here = new Set(agents.map(a => a.id)), figures = Object.create(null);     // an id may be "constructor"
-    for (const c of conversations) c.other_run = !!run && caps.includes("tree") && !!c.agent && !here.has(c.agent);
-    for (const a of agents) figures[a.id] = { calls: 0, tokens_in: 0, tokens_out: 0, in_flight: 0, last_tool: null, last_lane: null, last_time: null };
+    const figures = Object.create(null);     // an id may be "constructor"
+    for (const a of agents) figures[a.id] = { calls: 0, tokens_in: 0, tokens_out: 0, errors: 0, in_flight: 0, last_tool: null, last_lane: null, last_time: null };
     // the lines of the plugin and run shown.  A run is given out only once its agents and the stream's lines are here, so that no view takes its history for news
-    const own = new Map(conversations.filter(c => !c.other_run && (!caps.includes("tree") || c.plugin === plug.name)).map(c => [c.id, c]));
+    const own = new Map(conversations.filter(c => (!caps.includes("tree") || c.plugin === plug.name)).map(c => [c.id, c]));
     const ready = !!run && contact > 0 && (!hasPluginRoutes || noteRun === plug.name + "/" + run.id);
     const tool_lines = run && !ready ? [] : [...lines.values()].filter(l => own.has(l.conversation)).map(l => ({ ...l, agent: own.get(l.conversation).agent }));
     const events = [];
@@ -361,19 +384,19 @@ export function createModel(onChange, dress = m => m) {
     const summed = { requests: 0, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
     for (const c of conversations) {
       const f = figures[c.agent];
-      if (c.other_run || (caps.includes("tree") && c.plugin !== plug.name)) continue;       // not this run's traffic
+      if (caps.includes("tree") && c.plugin !== plug.name) continue;       // not this plugin's traffic
       summed.requests += c.dropped + c.calls.length;
-      if (f) f.calls += c.dropped;
+      summed.input_tokens += c.tokens_in; summed.output_tokens += c.tokens_out; summed.cached_tokens += c.cached;
+      if (f) { f.calls += c.dropped; f.tokens_in += c.tokens_in; f.tokens_out += c.tokens_out; f.errors += c.errors; }
       held += c.calls.length;
       for (const k of c.calls) {
         if (k.state === "running") inFlight++;
-        summed.input_tokens += k.tokens_in || 0; summed.output_tokens += k.tokens_out || 0; summed.cached_tokens += k.cached || 0;
         const time = k.tool_time || "", more = k.tools_more ? ` +${k.tools_more}` : "", who = agents.find(a => a.id === c.agent)?.name || c.caller || c.id;
         const what = k.state === "error" ? k.error_type || "error" : (k.tool_names[0] && `${k.tool_names[0]}${more} ${k.tool_args}`.trim().slice(0, 90)) || (k.state === "running" ? "call started" : "call finished");
-        events.push({ time: k.tool_names[0] ? time : k.start || time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what });
+        events.push({ time: k.tool_names[0] ? time : k.start || time, level: k.state === "error" ? "error" : "note", state: k.state, agent: c.agent, who, what, lane: k.lane, text: who + ": " + what, ...(k.state === "ok" && k.tool_names[0] && { returned: true }) });
         if (time > lastEvent) lastEvent = time;
         if (!f) continue;
-        f.calls++; f.tokens_in += k.tokens_in || 0; f.tokens_out += k.tokens_out || 0;
+        f.calls++;
         if (k.state === "running") f.in_flight++;
         if (!f.last_time || time >= f.last_time) { f.last_time = time; f.last_lane = k.lane; if (k.tool_names[0]) f.last_tool = { name: k.tool_names[0], args: k.tool_args, more: k.tools_more }; }
       }
@@ -386,7 +409,8 @@ export function createModel(onChange, dress = m => m) {
     const rawNotes = data.notes || [];
     if (data.notes && !noteBase) noteBase = new Map(rawNotes.map(n => [n.id, JSON.stringify([n.title, n.text])]));
     const notes = rawNotes.map(n => ({ ...n, changed: !!noteBase && noteBase.get(n.id) !== JSON.stringify([n.title, n.text]) }));
-    return dress({ run: ready ? run : null, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
+    const lost = stream && (stream.state !== "ok" || stream.readable === false || (stream.last_line_age_s > 120 && run?.status === "running")) ? { age: stream.last_line_age_s ?? null } : null;
+    return dress({ lost, bad_lines: stream?.bad_lines || 0, unmatched, conversations_dropped: dropped, run: ready ? run : null, plugin: { name: plug.name, title: plug.title || plug.name, capabilities: caps, callers: plug.callers, views: plug.views || null, default_view: plug.default_view || null, looks: plug.looks || [] },
       branch: branches(agents), sequence: { steps: data.sequence?.steps || [], current: data.sequence?.current ?? null }, event_count: events.length, in_flight: inFlight, call_count: held, calls_total: summed.requests, last_event: lastEvent || null, contacted: contact > 0, settled,
       agents, figures, flags: data.tree?.flags || [], conversations, tool_lines, notes,
       plan: { todos: data.plan?.todos || [], extras: data.plan?.extras || [] }, findings,

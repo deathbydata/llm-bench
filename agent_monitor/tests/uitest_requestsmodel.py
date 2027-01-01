@@ -100,6 +100,9 @@ def main():
         bare = {"surface": {"points": [], "links": []}, "tool_lines": [line("l1")], "agents": []}
         got = ev(f"(() => {{ const m = {json.dumps(bare)}, a = R.answers(m); return [a.has, a.totals, a.byPath.size, a.discovered, a.blocked, R.callRequests(m, 'l1'), R.sparks(m, {T}, null).live]; }})()")
         check("without a log: nothing", got == [False, None, 0, [], [], [], []], got)
+        css = {"surface": {"path_status": {"/s.CSS": answer(False, ok=1), "/a.min.js": answer(False, ok=2), "/r.txt": answer(False, ok=1), "/d.x/page": answer(False, ok=1)}}}
+        got = ev(f"R.answers({json.dumps(css)}).discovered")
+        check("discovered: not a static file", got == ["/r.txt", "/d.x/page"], got)
         got = ev(f"[R.callRequests({json.dumps(MODEL)}, 'l1'), R.callRequests({json.dumps(MODEL)}, 'none')]")
         check("callRequests", got == [MODEL["tool_lines"][0]["requests"], []], got)
 

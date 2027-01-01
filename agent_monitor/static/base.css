@@ -48,7 +48,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.3; color: var(--bright); }
 /* critical is the breach coral at full strength; its word is a filled tag, so that it does not rest on the hue alone */
 .lv-critical { color: var(--am-lv-critical); } .word.lv-critical { padding: 0 6px; border-radius: 3px; background: var(--am-lv-critical); color: var(--am-bg); font-weight: 700; }
 .lv-error, .lv-stop { color: var(--am-lv-error); } .lv-warning, .lv-warn { color: var(--am-lv-warning); } .lv-note, .lv-info { color: var(--am-lv-note); }
-.pt-untested { color: var(--am-pt-untested); } .pt-clean { color: var(--am-pt-clean); } .pt-vulnerable { color: var(--am-pt-vulnerable); } .pt-blocked { color: var(--am-pt-blocked); }
+.pt-untested { color: var(--am-pt-untested); } .pt-follow_up { color: var(--am-text); } .pt-clean { color: var(--am-pt-clean); } .pt-vulnerable { color: var(--am-pt-vulnerable); } .pt-blocked { color: var(--am-pt-blocked); }
 
 /* header */
 .topbar, .titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 10px; }
@@ -69,6 +69,10 @@ nav.views button[aria-current] { background: var(--am-accent); color: var(--am-b
 .runrow { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; width: 100%; padding: 10px 14px; border-bottom: 1px solid var(--am-line); font: 13px var(--am-font-data); } .runrow:last-child { border-bottom: 0; } .runrow:hover:not(:disabled) { background: var(--am-accent-dim); } .runrow .grow { flex-basis: 160px; }
 .totals { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 32px; margin-bottom: 16px; padding: 12px 16px; background: var(--am-panel); border: 1px solid var(--am-line); border-radius: var(--am-radius); }
 .big { font-size: 17px; color: var(--bright); }
+.live.lost, .live.lost b { color: var(--am-lv-warning); }
+.live.lost .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--am-lv-warning); }
+#head.lost .totals .big { color: var(--am-muted); }
+.ghead .held { color: var(--am-lv-warning); }
 .flags { display: flex; gap: 12px; font-size: 13px; min-height: 26px; align-items: center; }
 
 /* the phases of a run */
