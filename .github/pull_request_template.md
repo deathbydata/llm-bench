@@ -9,6 +9,9 @@ Fixes #
 
 ## What changed
 
+<!-- Public repo? Reread this text first: no unfixed weakness, private host, path or run id, raw transcript, or secret (AGENTS.md rule 8.15).
+     A PR cannot be deleted afterwards. -->
+
 ## Tests run
 
 ## Changelog:
