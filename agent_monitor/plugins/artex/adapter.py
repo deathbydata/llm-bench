@@ -6,6 +6,8 @@ import math
 import os
 import time
 
+from agent_monitor.plugins import claimed
+
 SCHEMA = 1
 MAX_BYTES = 20 * 1024 * 1024
 NEAR = 120              # seconds between a conversation's first call and its row in calls.json, at most
@@ -183,7 +185,7 @@ def match(run, conversation):
     conversation = _dict(conversation)
     folder, caller, used = getattr(run, "folder", None), conversation.get("caller"), _dict(conversation.get("first_usage"))
     counts = {k: used.get(k) for k in ("input_tokens", "output_tokens")}
-    if not folder or not isinstance(caller, str) or caller not in CALLERS:
+    if not folder or not claimed(caller, CALLERS):
         return None
     if any(type(n) is not int or n < 0 for n in counts.values()) or not any(counts.values()):       # 0 and 0 is a failed call
         return None

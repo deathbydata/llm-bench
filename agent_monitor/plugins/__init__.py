@@ -132,12 +132,19 @@ def plugins(folder=None):
             for r in _registry(folder).values()]
 
 
+def claimed(caller, names):
+    """The one of `names` this caller belongs to: the caller itself, else the longest that it ends in after a `-`.  Else None."""
+    if not isinstance(caller, str):
+        return None
+    if caller in names:
+        return caller
+    return max((n for n in names if caller.endswith("-" + n)), key=len, default=None)
+
+
 def for_caller(caller, folder=None):
     """The name of the plugin that claims this `lab.caller` value; `stream` when none does."""
-    for name, r in _registry(folder).items():
-        if not r["error"] and caller in r["manifest"]["callers"]:
-            return name
-    return FALLBACK
+    owner = {c: name for name, r in _registry(folder).items() if not r["error"] for c in r["manifest"]["callers"]}
+    return owner.get(claimed(caller, owner), FALLBACK)
 
 
 def hook(plugin, function, folder=None):

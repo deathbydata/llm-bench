@@ -33,7 +33,7 @@ agent_monitor/plugins/<name>/
 | Field | Meaning |
 |---|---|
 | `contract` | The version of this file the plugin was written for. The base refuses a higher one |
-| `callers` | `lab.caller` values of the prompt stream this plugin claims. A caller claimed by no plugin goes to `stream` |
+| `callers` | `lab.caller` values of the prompt stream this plugin claims. A caller also belongs to a claimed name when it ends in `-` plus that name (`site2-strix` to `strix`); an exact claim wins, then the longest ending. A caller claimed by no plugin goes to `stream` |
 | `runs_setting` | Name of the key in the untracked settings file that holds the run folder. Never a path |
 | `capabilities` | What `adapter.py` supplies (section 3). The base hides every slot whose capability is missing |
 | `views` | Which base views make sense for it: `graph`, `target`, `panels`, `feed`. The page offers only these, and `feed` always. `orbit`, the old name of `target`, is still read |

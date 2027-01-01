@@ -143,7 +143,7 @@ export function feedPanel(box, m, api, state, extra) {
   if (state.run !== m.run?.id) { state.run = m.run?.id; state.caller = null; }        // the preference is per run
   const all = m.conversations;
   const callers = [...new Set(all.map(c => c.caller).filter(Boolean))];
-  const caller = state.caller ?? api.pref("caller") ?? (m.plugin.callers.find(c => callers.includes(c)) || "all");
+  const caller = state.caller ?? api.pref("caller") ?? (m.plugin.callers.find(c => callers.includes(c)) || callers.find(c => m.plugin.callers.some(n => c.endsWith("-" + n))) || "all");
   const chosen = caller === "all" || callers.includes(caller) ? caller : "all";
   const sel = m.selection?.kind === "agent" ? m.selection.id : null;
   let shown = all.filter(c => chosen === "all" || c.caller === chosen);
