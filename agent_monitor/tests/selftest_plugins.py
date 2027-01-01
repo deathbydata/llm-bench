@@ -1,4 +1,5 @@
 """Self-test of the plugin loader and adapters on synthetic run folders: python -m agent_monitor.tests.selftest_plugins"""
+import contextlib
 import datetime
 import json
 import shutil
@@ -470,6 +471,24 @@ def test_agents_db(ok, tmp):
         rows.append((label, tree() == {}))
     rows.append(("no adapter errors", not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"]))
     table(ok, "agents.db: unusable gives no agents", rows)
+
+    adapter = plugins._registry()["strix"]["module"]
+    for name in ("agent_sessions", "agent_messages"):
+        write_db(folder, [A, B, C], family)
+        with contextlib.closing(sqlite3.connect(path)) as con:
+            con.execute(f"ALTER TABLE {name} RENAME TO kept")
+            con.execute(f"CREATE VIEW {name} AS SELECT * FROM kept")
+            con.commit()
+        ok(tree() == {}, f"agents.db: a view in place of {name} gives no agents")
+
+    write_db(folder, [A, B, C], family * 20)
+    with mock.patch.object(adapter, "READ_SECONDS", -1):
+        ok(tree() == {}, "agents.db: a read past the time limit gives no agents")
+    with mock.patch("sqlite3.connect", side_effect=AssertionError("read again")):
+        ok(tree() == {}, "agents.db: a failed read is not tried again")
+    ok(not {p["name"]: p for p in plugins.plugins()}["strix"]["errors"], "agents.db: a failed read is no adapter error")
+    os.utime(path, ns=(os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 10 ** 9))
+    ok(len(tree()) == 4, "agents.db: a changed file is read again")
 
 
 def test_surface(ok, tmp):
