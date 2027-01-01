@@ -154,6 +154,10 @@ The run shown has only its own traffic: a conversation placed on another run is 
 the LIVE line says how many were "unmatched". When the stream is not readable, or a running run has had no line for over two minutes, the header
 says STREAM LOST with the age of the last line, and the figures are muted. Tokens and errors are totals over all calls, held or not.
 
+**SHOW**, at the far right of the LIVE row, has five toggles, all on at first: legend (the legend row), ticker (the event ticker), paths (the
+PATHS strip), labels (endpoint, asset and region names in the scene; markers, rings and lines stay) and calls (call labels and hop numbers). The
+Graph has only a legend and a ticker of these. The choice is kept in the browser and applies to both views.
+
 ## Layout
 | In `agent_monitor/` | Holds |
 |---|---|
@@ -246,7 +250,8 @@ Without a log the Target view is as described above. With one:
 - **Counts.** REQUESTS and DISCOVERED are with the figures, each agent's name carries its miss rate, and the CALL card lists the call's requests.
 
 **What the figures count.** REQUESTS is the total and its parts by answer (ok, redirect, missed, to login, refused, other, errors), with the requests
-no tool call has on a line of their own ("unassigned") and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
+no tool call has on a line of their own ("unassigned", and "from calls no longer held" for those from a time whose calls the monitor let go or never
+read, as after a restart) and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
 newest paths are drawn. The CALL card marks a request joined to it on a guess ("ambiguous", "guessed"), and an agent name's title counts them.
 An endpoint the agent left open for later is "follow-up", with a mark of its own in the Target and the Graph view.
 
@@ -264,3 +269,8 @@ An endpoint the agent left open for later is "follow-up", with a mark of its own
   At most 32 effects run at once, and none with reduced motion or in a hidden tab.
 - **Which lines.** `model.tool_lines` has the lines of the plugin and run shown. `model.run` stays `null` until the run's agents and the stream's
   first answer are there, so the history of a run is never taken for new lines.
+
+**Target view: far-side labels and the facts block.** A label whose object is on the far side of the sphere from the camera fades out as the view
+turns; its marker, ring, lines and paths draw as before. The chosen or pointed object, the pinned call and the calls in flight keep their labels,
+and in the cutaway, where the near half is gone, all labels stay. The TARGET facts block has one DETAIL button that cycles full, less (target,
+shell, touched, vulns, breach, requests) and min (target, vulns, breach); the browser remembers it. It does not change the view's own detail level.

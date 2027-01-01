@@ -3,9 +3,11 @@ joined to a run by time and to a tool call by time and path.
 
 A log line is hostile data: of it only the method, the status, the time and the path are kept, the path in the form of touches.path_of
 (no query, a value or what looks like a secret as `{id}`).  Everything stays in memory and nothing of a line is printed."""
+import bisect
 import collections
 import datetime
 import functools
+import heapq
 import itertools
 import json
 import math
@@ -24,7 +26,7 @@ MAX_HELD = 100_000          # requests kept of one target
 MAX_RECENT = 20_000         # requests of one run that can still change their tool line
 MAX_PATHS = 5000            # paths counted in one run
 MAX_SHOWN = 400             # paths sent
-MAX_PAST, MAX_PAST_PATHS = 2000, 20_000     # tool lines of one run remembered after the store let them go, and the paths they name
+MAX_PAST, MAX_PAST_PATHS = 2000, 20_000     # tool calls of one run remembered after the store let them go, and the paths they name
 MAX_LINE_REQUESTS = 8       # requests sent with one tool line
 MAX_PATH = 400
 MAX_LINE = 16 * 1024        # bytes; a longer log line is a bad one
@@ -49,6 +51,17 @@ def window(run):
     if start is None or (end is None and run.get("status") != "running"):
         return None
     return math.floor(start), None if end is None else max(math.floor(start), math.ceil(end))     # an end before the start: still closed
+
+
+def merged(times):
+    """The (from, to) times with those that overlap made one, in order."""
+    out = []
+    for start, end in sorted(times):
+        if out and start <= out[-1][1]:
+            out[-1] = out[-1][0], max(out[-1][1], end)
+        else:
+            out.append((start, end))
+    return tuple(out)
 
 
 @functools.lru_cache(4096)
@@ -168,11 +181,12 @@ class Answers:
         self.totals = collections.Counter()
         self.recent = collections.deque()       # [second, path, what is sent, line id, agent, None before its first join or "", "ambiguous", "guessed"], file order
         self.agents, self.lines = {}, {}        # what left `recent`: agent -> its AGENT_COUNTS, line id -> [first requests, count, ambiguous, guessed]
-        self.unassigned = collections.Counter()     # and per kind what of it has no line
+        self.unassigned = collections.Counter()     # and per kind what of it has no line, "not_held" for one from a time in `gaps`
         self.spans, self.held = {}, frozenset()     # line id -> Span of the acting lines held at the last look; the ids of all held then
         self.past = {**old.past, **{k: old._closed(s) for k, s in old.spans.items()}} if old else {}        # of those held no more, oldest first
         self.settled, self.turn = (old.settled, old.turn) if old else (-math.inf, 0)        # settled: the last second of a line not even in `past`
-        self.over, self.joined = frozenset(), None      # over: agents that make no call any more; joined: the lines of the last join
+        self.over, self.joined = frozenset(), None      # over: agents that make no call any more; joined: what the last join was made from
+        self.gaps, self.asked = (), (None, None, None)      # gaps: the times, as of merged, whose tool calls are not all held; asked: for the caller, as joined
 
     def fits(self, map, start, end):
         """These counts go on for a run with this map and window."""
@@ -233,11 +247,15 @@ class Answers:
         """The paths, those with any answer but a miss first, then the latest."""
         return sorted(self.paths.items(), key=lambda p: (p[1][0]["miss"] < sum(p[1][0].values()), p[1][1]), reverse=True)
 
-    @staticmethod
-    def _count(row, agents, lines, unassigned):
-        _, _, sent, line, agent, mark = row
+    def _not_held(self, sec):
+        """A tool call that is not held any more may have been in flight in that second."""
+        n = bisect.bisect_right(self.gaps, (sec + 1, -math.inf))        # those that begin after the second has passed are out
+        return n > 0 and sec < self.gaps[n - 1][1] + 1 + SLACK_S         # as the last second of a Span
+
+    def _count(self, row, agents, lines, unassigned):
+        sec, _, sent, line, agent, mark = row
         if line is None:
-            unassigned[sent["kind"]] += 1
+            unassigned["not_held" if self._not_held(sec) else sent["kind"]] += 1
             return
         ambiguous, guessed = mark == "ambiguous", mark == "guessed"
         mine = agents.setdefault(agent, [0] * len(AGENT_COUNTS))
@@ -255,7 +273,7 @@ class Answers:
         return span._replace(last=max(self.latest, span.first)) if span.last == math.inf else span
 
     def _learn(self, lines):
-        """Takes in the lines held now.  One held no more stays in `past`, so that what it asked for stays with it and the others in flight
+        """Takes in the tool calls held now.  One held no more stays in `past`, so that what it asked for stays with it and the others in flight
         beside it do not become the only one."""
         self.turn += 1
         spans = {}
@@ -284,16 +302,21 @@ class Answers:
         known = self.past.keys() | self.held
         rows = [r for r in self.recent if (r[3] is None or r[3] in known) and (r[5] is None or r[0] > self.settled)]
         later = sorted((*self.past.values(), *self.spans.values()), key=lambda s: s.order, reverse=True)
-        flying, now = {}, []                        # second -> the lines in flight, the one started latest first
-        for sec in sorted({r[0] for r in rows}):
+        now, naming, ends = {}, {}, []      # the lines in flight by id, and those of each path, in the order they started; the same by their last second
+        for row in sorted(rows, key=lambda r: r[0]):
+            sec = row[0]
             while later and later[-1].first <= sec:
-                now.append(later.pop())
-            now = [s for s in now if s.last >= sec]
-            flying[sec] = now[::-1]
-        for row in rows:
-            there = flying[row[0]]
-            named = list(itertools.islice((s for s in there if row[1] in s.paths), 2))
-            x = named[0].line if named else there[0].line if len(there) == 1 else None
+                s = later.pop()
+                now[s.line.id] = s
+                for path in s.paths:
+                    naming.setdefault(path, {})[s.line.id] = s
+                heapq.heappush(ends, (s.last, s.line.id))
+            while ends and ends[0][0] < sec:
+                s = now.pop(heapq.heappop(ends)[1])
+                for path in s.paths:
+                    del naming[path][s.line.id]
+            named = list(itertools.islice(reversed(naming.get(row[1], {}).values()), 2))
+            x = named[0].line if named else next(iter(now.values())).line if len(now) == 1 else None
             row[3:] = (x.id, x.agent, "ambiguous" if len(named) > 1 else "" if named else "guessed") if x else (None, None, "")
 
     def _settle(self):
@@ -305,7 +328,8 @@ class Answers:
 
     def join(self, lines):
         """(Shot, {line id: (requests, how many more, how many are ambiguous, how many guessed)}).  A request goes to the acting line in flight in
-        its second that names its path, the one started latest of several (ambiguous), else to the only acting line in flight (guessed), else it is unassigned."""
+        its second that names its path, the one started latest of several (ambiguous), else to the only acting line in flight (guessed), else it is unassigned,
+        or not_held when it is from a time in `gaps`."""
         self._learn(lines)
         self._assign()
         held = {x.id for x in lines}
@@ -321,6 +345,6 @@ class Answers:
                          "on_map": on} for path, (n, sec, on) in self._ranked()[:MAX_SHOWN]}
         totals = {"total": self.totals.total(), **{k: self.totals[k] for k in KINDS},
                   "discovered": len(self.found), "discovered_shown": sum(p in self.found for p in status),
-                  "unassigned": unassigned.total(), "unassigned_miss": unassigned["miss"], "unassigned_redirect": unassigned["redirect"], **({"frozen": True} if frozen else {})}
+                  "not_held": unassigned["not_held"], "unassigned": unassigned.total() - unassigned["not_held"], "unassigned_miss": unassigned["miss"], "unassigned_redirect": unassigned["redirect"], **({"frozen": True} if frozen else {})}
         return Shot(status, totals, {a: tuple(v) for a, v in agents.items()},
                     frozenset(p for p, (n, _, _) in self.paths.items() if n["miss"] == sum(n.values())))

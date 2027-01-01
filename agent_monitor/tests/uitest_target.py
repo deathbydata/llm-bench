@@ -1,7 +1,7 @@
 """Headless Edge test of the agent monitor's Target view (3D) on synthetic models: an unknown host and a host with a map.
 Prints one PASS/FAIL line per check, saves four screenshots to a temp folder, exits non-zero on any failure.
 Takes the shared test lock; give --locked when the caller (select_tests.py --run) already holds it."""
-import base64, copy, functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, copy, functools, http.server, json, math, os, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -329,6 +329,7 @@ def checks(ws, url, shots):
     load()
     js("open3d(%s)" % json.dumps(map_model()))
     print("frame rate: %.0f fps, %.1f ms a frame on the page's thread" % tuple(js("fps(90)")), flush=True)
+    far_side(js, dbg, act, by)
     js("view.destroy()")
     m = base_model()
     js("prefs.camera = {az: 0, pitch: .3, zoom: 1, auto: false}")
@@ -376,7 +377,8 @@ def checks(ws, url, shots):
     fig = lambda k: js("document.querySelector('[data-fig=%s]').textContent" % k)
     ok(fig("touched") == "10 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
     vis = [x for x in d["labels"] if x["visible"]]
-    ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1", "belt"}, "far view: the names of agents, breached endpoints and the band off the map only", [x["key"] for x in vis])
+    near = {"agent:" + a["id"] for a in d["agents"] if a["front"]} | {"ep:" + i for i in ("e-injection1", "e-client-side1", "e-file1") if by(d["endpoints"], i)["front"]} | {"belt"}
+    ok({x["key"] for x in vis} == near, "far view: the names of agents, breached endpoints and the band off the map only, on the near side", [x["key"] for x in vis])
     ok(not overlap(d), "far view: no label overlaps another", overlap(d))
     ok(js("spread()") > 12, "the canvas is not blank", js("spread()"))
     mid, bg = s["v-db"]["mid"], js("pixel(3, 3)")
@@ -596,25 +598,28 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     d = dbg()
     shot("live-rest")
 
-    ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
+    ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"] if by(d["agents"], a["id"])["front"]), "a busy run at rest: every agent on the near side is named", [x["text"] for x in d["labels"] if not x["visible"]])
 
     # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
     fresh(m, 1600, 1136, 0, 310)
     lost = lambda d, box, ids: [i for i in ids for x in [label(d, "agent:" + i)] if not x or not x["visible"] or x["box"][0] < box[2] and box[0] < x["box"][2] and x["box"][1] < box[3] and box[1] < x["box"][3]]
     panel = "(() => { const s = document.querySelector('.tv-stage').getBoundingClientRect(), b = document.querySelector('.tv-dock').getBoundingClientRect(); return [b.left - s.left, b.top - s.top, b.right - s.left, b.bottom - s.top]; })()"
     turn = "(async () => { prefs = {camera: {az: %s, pitch: .3, zoom: 1, auto: false}}; view.update({...%s, run: {...model.run, id: 'turn-%s'}}); await settle(); })()"
-    bad, under = [], 0
+    bad, under, named = [], 0, set()        # at each turn the agents on the near side are named; over the whole round, every one
     for k in range(12):
         js(turn % (k * 0.5236, "model", k))
         d, box = dbg(), js(panel)
         under += sum(box[0] < a["x"] < box[2] and box[1] < a["y"] < box[3] for a in d["agents"])
-        bad += [(k, i) for i in lost(d, box, [a["id"] for a in m["agents"]])] + [(k, o) for o in overlap(d)]
-    ok(under > 0 and box[2] - box[0] > 300 and box[3] - box[1] > 100 and not bad, "the transcript open, all the way round: every agent is named beside it, no label overlaps", [under, box, bad])
+        near = [a["id"] for a in m["agents"] if by(d["agents"], a["id"])["front"]]
+        gone = lost(d, box, near)
+        named |= set(near) - set(gone)
+        bad += [(k, i) for i in gone] + [(k, o) for o in overlap(d)]
+    ok(under > 0 and box[2] - box[0] > 300 and box[3] - box[1] > 100 and not bad and named == {a["id"] for a in m["agents"]}, "the transcript open, all the way round: every agent is named beside it, no label overlaps", [under, box, bad, sorted(named)])
     long = {**m, "agents": [agent("n%d" % i, "<b>a name longer than the stage has room for, number %d</b> " % i * 2, None if i == 0 else "n0", "failed" if i == 1 else "running") for i in range(3)],
             "map": {**m["map"], "title": "a long title of a map " * 6}}
     js(turn % (0, "(%s)" % json.dumps(long), "long"))
     d = dbg()
-    ok(not lost(d, js(panel), ["n0", "n1", "n2"]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
+    ok(not lost(d, js(panel), [i for i in ["n0", "n1", "n2"] if by(d["agents"], i)["front"]]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
     fresh(m)
     d = dbg()
 
@@ -784,12 +789,12 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
 
     fresh(ways_model(), 1500, 860, 50, 60)
     js("prefs = {camera: {az: 2.7, pitch: .3, zoom: 1, auto: false}}; view.update({...model, run: {...model.run, id: 'ways'}}); settle()")
-    ways(js, click, dbg, shot, motion, until, by)
+    ways(js, click, dbg, shot, motion, until, by, act)
     fresh(ways_model(), 1500, 860, 50, 60)
     access_log(js, dbg, motion, until, by, overlap)
 
 
-def ways(js, click, dbg, shot, motion, until, by):
+def ways(js, click, dbg, shot, motion, until, by, act):
     """The call paths in the sphere: what is bright, what it leaves behind, the pin, the filters and the levels."""
     # a made-up call: seconds from now at which it began and ended
     js("""window.P = null; import('/static/paths-model.js').then((m) => { window.P = m; });
@@ -808,13 +813,13 @@ def ways(js, click, dbg, shot, motion, until, by):
     # a call in flight that goes on to an asset
     js("lines(call('c1', 'w1', '%s', 0, null))" % way("exec")); time.sleep(0.6)
     until("""(() => { const v = view.debug().labels.filter((x) => x.visible), op = (k) => (v.find((x) => x.key === k) || {}).op;
-      return op('ep:exec') === 1 && v.some((x) => x.key.startsWith('asset:')) && op('ep:sqli') < 0.8; })()""", 5)
+      return op('ep:exec') === 1 && v.some((x) => x.key.startsWith('asset:')) && op('ep:upload') < 0.8; })()""", 5)
     d = dbg(); p = paths().get("c1")
     ok(p and p["live"] and p["pulse"] and p["end"] == "asset", "a call in flight: its path is bright, has a pulse and goes on to the asset", d["paths"])
     ok([h["n"] for h in p["hops"]] == [1, 2, 3] and js("[...document.querySelectorAll('.cp-hop')].map((n) => n.textContent).join('')") == "123", "an asset call has three hop marks", p["hops"])
     said = js("document.querySelector('.cp-ride').innerText.replace(/\\s+/g, ' ')"); cut = js("document.querySelector('.cp-ride span').textContent")
     ok("shell" in said and cut.startswith("curl -s -d") and len(cut) == 60 and cut.endswith("…"), "its label has the tool and the command cut to 60 characters", [said, cut])
-    ok(label(d, "ep:exec") and label(d, "ep:exec")["op"] == 1 and any(x["key"].startswith("asset:") and x["visible"] for x in d["labels"]) and label(d, "ep:sqli")["op"] < 0.8, "the ends of the path are named, the other breaches stand back", [x for x in d["labels"] if x["visible"]])
+    ok(label(d, "ep:exec") and label(d, "ep:exec")["op"] == 1 and any(x["key"].startswith("asset:") and x["visible"] for x in d["labels"]) and label(d, "ep:upload")["op"] < 0.8, "the ends of the path are named, the other breaches stand back", [x for x in d["labels"] if x["visible"]])
     both = lambda: (time.sleep(0.12), [js("pixel(%f, %f, 2)" % (p[k]["x"], p[k]["y"])) for k in ("mid", "deep")])[1]
     seen = [both() for _ in range(6)]    # the pulse passes over a point: judge each by its clearest sample
     a, b = max((s[0] for s in seen), key=lambda c: c[1] - c[0]), max((s[1] for s in seen), key=lambda c: c[0] - c[1])
@@ -847,7 +852,7 @@ def ways(js, click, dbg, shot, motion, until, by):
     d, p = dbg(), paths()
     ok(p["p1"]["k"] == 1 and not p["p1"]["pulse"] and len(p["p1"]["hops"]) == 3 and p["p2"]["k"] < 0.5 and not p["p2"]["pulse"] and not p["p2"]["named"], "pinned and ended: lit without a pulse, a call in flight stands far back", p)
     lit = {s["endpoint"]: s["lit"] for s in d["shafts"]}
-    ok(lit["sqli"] and not lit["exec"] and not lit["upload"] and all(t["op"] < 0.2 for t in d["trails"]) and label(d, "ep:exec")["op"] < 0.5 and label(d, "ep:sqli")["op"] == 1, "a pin dims every other breach, trail and label", [lit, d["trails"][:2]])
+    ok(lit["sqli"] and not lit["exec"] and not lit["upload"] and all(t["op"] < 0.2 for t in d["trails"]) and label(d, "ep:upload")["op"] < 0.5 and label(d, "ep:sqli")["op"] == 1, "a pin dims every other breach, trail and label", [lit, d["trails"][:2]])
     js("finish('p2')"); time.sleep(0.9)
     shot("ways-pinned")
     x = by(dbg()["endpoints"], "upload")
@@ -866,8 +871,11 @@ def ways(js, click, dbg, shot, motion, until, by):
     shot("ways-filtered")
     js("P.setPath({agents: []})")
     ok(until("view.debug().paths.length === 2", 3), "all agents again: the other call shows")
-    js("finish('a2')"); js("P.setPath({hideKinds: ['xss']})"); d = dbg()
-    ok(not by(d["shafts"], next(s["id"] for s in d["shafts"] if s["endpoint"] == "xss_r"))["shown"] and not label(d, "ep:xss_r") and label(d, "ep:upload"), "a hidden kind of finding: its breach and its name are gone, the others stay", d["shafts"])
+    js("finish('a2')"); act("cut"); time.sleep(0.6)        # xss_r is on the far side here, and the cutaway names every side
+    named = label(dbg(), "ep:xss_r")
+    js("P.setPath({hideKinds: ['xss']})"); d = dbg()
+    ok(not by(d["shafts"], next(s["id"] for s in d["shafts"] if s["endpoint"] == "xss_r"))["shown"] and named and not label(d, "ep:xss_r") and label(d, "ep:upload"), "a hidden kind of finding: its breach and its name are gone, the others stay", d["shafts"])
+    act("cut"); time.sleep(0.6)
     js("P.setPath({hideKinds: [], breachedLabelsOnly: true})"); d = dbg()
     ok(not label(d, "ep:sqli_blind") and label(d, "ep:upload"), "labels of breached endpoints only")
     js("P.setPath({breachedLabelsOnly: false})")
@@ -895,6 +903,43 @@ def ways(js, click, dbg, shot, motion, until, by):
     motion("no-preference")
     ok(js("errors") == [], "call paths: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
+
+
+def far_side(js, dbg, act, by):
+    """Far-side labels are hidden while their markers stay; the DETAIL control of the facts block."""
+    label = lambda d, k: next((x for x in d["labels"] if x["key"] == k), None)
+    turn = lambda az: js("prefs = {camera: {az: %f, pitch: 0, zoom: 1, auto: false}}; view.update({...model, selection: null, run: {...model.run, id: 'turn%f'}}); settle()" % (az, az))
+    found = None
+    for i in range(8):        # a quarter turn at a time until some endpoint with a label is behind
+        turn(i * math.pi / 4)
+        d = dbg()
+        found = next(((e, i * math.pi / 4) for e in d["endpoints"] if e["shown"] and e["visible"] and not e["front"] and label(d, "ep:" + e["id"])), None)
+        if found:
+            break
+    ok(found, "far side: an endpoint is behind the sphere", d["endpoints"])
+    if found:
+        e, az = found
+        key, now = "ep:" + e["id"], by(d["endpoints"], e["id"])
+        ok(not label(d, key)["visible"] and now["shown"] and now["visible"], "far side: the label is hidden, its marker is not", [label(d, key), now])
+        js("view.update({...model, selection: {kind: 'endpoint', id: %s, focus: null}})" % json.dumps(e["id"]))
+        d = dbg()        # before the camera has turned to it
+        ok(not by(d["endpoints"], e["id"])["front"] and label(d, key) and label(d, key)["visible"], "far side: the selected object keeps its label", label(d, key))
+        turn(az + math.pi)
+        d = dbg()
+        ok(by(d["endpoints"], e["id"])["front"] and label(d, key) and label(d, key)["visible"], "far side: turned to the front, the label shows", label(d, key))
+    rows = lambda: js("[...document.querySelectorAll('.tv-hud.tl [data-row]')].filter((n) => n.offsetParent).map((n) => n.dataset.row)")
+    level = lambda: js("document.querySelector('.tv-detail').textContent")
+    full = rows()
+    ok(level() == "DETAIL full" and js("document.querySelector('.tv-detail').tagName === 'BUTTON' && !!document.querySelector('.tv-detail').ariaLabel") and "map" in full and "shell" in full, "facts: full shows every row", [level(), full])
+    act("detail")
+    ok(level() == "DETAIL less" and rows() == [r for r in full if r in ("target", "shell", "touched", "vulns", "breach", "requests")], "facts: less", rows())
+    act("detail")
+    ok(level() == "DETAIL min" and rows() == [r for r in full if r in ("target", "vulns", "breach")], "facts: min", rows())
+    ok(js("localStorage.getItem('am.target.facts')") == "min", "facts: the level is kept")
+    js("view.destroy(); document.getElementById('root').replaceChildren(); open3d(model)")
+    ok(level() == "DETAIL min", "facts: and holds for a new mount", level())
+    act("detail")
+    ok(level() == "DETAIL full" and rows() == full, "facts: full again", rows())
 
 
 def access_log(js, dbg, motion, until, by, overlap):
@@ -936,6 +981,9 @@ def access_log(js, dbg, motion, until, by, overlap):
     js("put({...model, surface: {...model.surface, run_requests: %s}})" % json.dumps(seven))
     ok(js("fig('requests')") == "2861 · 1874 ok · 96 redirect · 731 missed · 58 to login · 64 refused · 34 other · 4 errors · frozen319 unassigned" and sum((1874, 96, 731, 58, 64, 34, 4)) == 2861
        and js("document.querySelector('[data-fig=requests] .al-un').textContent") == "319 unassigned", "all seven classes add up, with the unassigned share and frozen", js("fig('requests')"))
+    under = lambda **kw: (js("put({...model, surface: {...model.surface, run_requests: %s}})" % json.dumps({**seven, **kw})), js("(document.querySelector('[data-fig=requests] .al-un') || {}).textContent || ''"))[1]
+    got = [under(not_held=5210), under(not_held=5210, unassigned=0), under(not_held=0)]
+    ok(got == ["319 unassigned · 5210 from calls no longer held", "5210 from calls no longer held", "319 unassigned"], "the requests from calls no longer held are beside the unassigned ones, left out at 0", got)
     ok(js("fig('discovered')") == "47 not on the map · newest 12 drawn", "discovered says how many are drawn", js("fig('discovered')"))
     js("put({...model, surface: {...model.surface, run_requests: {total: 1, ok: 0, miss: 1, discovered: 0}, path_status: {...model.surface.path_status, '/made-up/site.css': {ok: 1, miss: 0, login: 0, refused: 0, error: 0, last: '2026-01-01T10:00:00Z', on_map: false}}}})")
     ok(js("fig('requests')") == "1 · 0 ok · 1 missed", "a class at 0 is left out, except ok and missed", js("fig('requests')"))
@@ -966,12 +1014,12 @@ def access_log(js, dbg, motion, until, by, overlap):
     ok(not dbg()["answers"]["flashes"], "the same error does not flash again")
 
     # misses
-    js("miss('g1', '/made-up/gone.php')"); d = dbg()
-    ok([s["path"] for s in d["answers"]["sparks"]] == ["/made-up/gone.php"] and d["answers"]["strokes"] >= 12 and js("said('404 /made-up/gone.php')"), "a miss sparks off the shell, with its status and path", d["answers"])
-    ok(not any(e["id"] == "/made-up/gone.php" for e in d["endpoints"]), "a path that is only missed has no place in the scene")
+    js("miss('g1', '/made-up/gone4.php')"); d = dbg()
+    ok([s["path"] for s in d["answers"]["sparks"]] == ["/made-up/gone4.php"] and d["answers"]["strokes"] >= 12 and js("said('404 /made-up/gone4.php')"), "a miss sparks off the shell, with its status and path", d["answers"])
+    ok(not any(e["id"] == "/made-up/gone4.php" for e in d["endpoints"]), "a path that is only missed has no place in the scene")
     ok(until("(() => { const a = view.debug().answers; return !a.sparks.length && !a.strokes && !document.querySelector('.al-miss'); })()", 5), "the spark is over")
     js("P.setPath({pinned: 'g1'})"); d = dbg()
-    ok([s["path"] for s in d["answers"]["spent"]] == ["/made-up/gone.php"] and d["answers"]["strokes"] >= 12 and not js("!!document.querySelector('.al-miss')"), "a pinned call shows its misses as spent sparks", d["answers"])
+    ok([s["path"] for s in d["answers"]["spent"]] == ["/made-up/gone4.php"] and d["answers"]["strokes"] >= 12 and not js("!!document.querySelector('.al-miss')"), "a pinned call shows its misses as spent sparks", d["answers"])
     js("P.setPath({pinned: null, follow: true})")
     ok(not dbg()["answers"]["strokes"], "without the pin they are gone")
 

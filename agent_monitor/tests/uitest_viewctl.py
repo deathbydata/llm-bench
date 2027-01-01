@@ -13,7 +13,10 @@ from agent_monitor.tests import drop_lock, take_lock
 passed, failed = [], []
 
 PAGE = """<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/static/base.css"><style>body{padding:20px}</style>
-<div id="host"></div><div id="tgt" style="height:120px">made-up target</div>
+<div id="host"></div><div id="tgt" style="height:120px">made-up target
+<div class="tv-legend">legend</div><div class="gv-legend">legend</div><div class="al-ticker">ticker</div><div class="cp-strip">paths</div>
+<span class="tv-label point">endpoint</span><span class="tv-label agent" data-kind="asset">asset</span><span class="tv-label region">region</span><span class="tv-label agent">agent name</span>
+<span class="tv-label call">call</span><button class="cp-ride" style="display:flex">ride</button><span class="cp-hop" style="display:grid">1</span></div>
 <script type="module">
 import { viewControls } from "/static/views/viewctl.js";
 import * as P from "/static/paths-model.js";
@@ -102,6 +105,38 @@ def main():
         check("the level survives a reload", ev("document.querySelector('[data-level=min]').getAttribute('aria-pressed')") == "true" and ev("P.pathState.level") == "min")
         shot("viewctl.png")
         ev("document.querySelector('[data-level=full]').click()")
+
+        order = ["legend", "ticker", "paths", "labels", "calls"]
+        owns = {"legend": [".tv-legend", ".gv-legend"], "ticker": [".al-ticker"], "paths": [".cp-strip"],
+                "labels": [".tv-label.point", ".tv-label[data-kind=asset]", ".tv-label.region"],
+                "calls": [".tv-label.call", ".cp-ride", ".cp-hop"]}
+        every = [s for p in order for s in owns[p]] + [".tv-label.agent:not([data-kind])"]
+
+        def gone():
+            return ev("%s.filter(s => getComputedStyle(document.querySelector('#tgt ' + s)).display === 'none')" % json.dumps(every))
+
+        def pressed():
+            return ev("[...document.querySelectorAll('.cp-show .cp-btn')].map(b => b.getAttribute('aria-pressed'))")
+
+        check("five toggles in order, after the view controls", ev("[...document.querySelectorAll('#host > :last-child.cp-show button.cp-btn')].map(b => b.textContent)") == order)
+        check("all on, nothing hidden", pressed() == ["true"] * 5 and gone() == [], gone())
+        for p in order:
+            click = "document.querySelector('[data-part=%s]').click()" % p
+            ev(click)
+            check(p + " off hides its part and only its part", gone() == owns[p] and pressed() == [str(q != p).lower() for q in order], gone())
+            ev(click)
+            check(p + " on again shows it", gone() == [], gone())
+        ev("document.querySelector('[data-part=ticker]').focus()")
+        for kind in ("keyDown", "keyUp"):
+            ws.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
+        check("a toggle works from the keyboard", until("document.querySelector('[data-part=ticker]').getAttribute('aria-pressed') === 'false'", 5))
+        ev("window.ready = 0")      # so that start() waits for the new page, not this one
+        start()
+        ev("mount(true)")
+        check("the choice survives a reload", gone() == owns["ticker"] and pressed() == ["true", "false", "true", "true", "true"], gone())
+        ev("c.destroy()")
+        check("destroy takes the toggles and the hiding away", ev("!document.querySelector('.cp-show')") and gone() == [], gone())
+        ev("mount(true); document.querySelector('[data-part=ticker]').click()")
 
         ev("mount(false)")
         check("no target: full screen is hidden", ev("document.querySelector('.cp-full').hidden"))

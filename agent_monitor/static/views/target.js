@@ -296,13 +296,19 @@ export function mount(root, api) {
   const probed = () => { const hit = known().filter((e) => e.links.length || e.inferred); return [hit.filter((e) => e.onMap).length, hit.filter((e) => !e.onMap).length]; };
   const known = () => sc.endpoints.filter((e) => !e.disc || e.links.length || e.inferred);        // a discovered path no agent touched is counted only under DISCOVERED
   const hud = el("div", "tv-hud tl"), hint = el("div", "tv-hud br", "drag to turn · wheel to zoom · click a call, an agent or an endpoint"), info = el("div", "tv-hud br"), rows = {};
-  [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
+  [["target", "TARGET", "strong"], ["map", "MAP", ""], ["shell", "SHELL", ""], ["probes", "PROBES", ""], ["touched", "TOUCHED", ""], ["vulns", "VULNS", "hot"], ["breach", "BREACH", "hot"]].forEach(([k, name, cls]) => { const d = el("div"), v = el("span", cls); d.dataset.row = v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; });
+  // how much of the facts block shows: one button in its header, kept per browser; the stylesheet hides the rows
+  const DETAIL = ["full", "less", "min"], DETAIL_KEY = "am.target.facts", detailBtn = el("button", "tv-detail");
+  detailBtn.type = "button"; detailBtn.dataset.act = "detail"; hud.prepend(detailBtn);
+  const setDetail = (v) => { hud.dataset.detail = v; detailBtn.textContent = "DETAIL " + v; detailBtn.setAttribute("aria-label", "facts detail: " + v + ", show " + DETAIL[(DETAIL.indexOf(v) + 1) % 3]); };
+  let kept = null; try { kept = localStorage.getItem(DETAIL_KEY); } catch (e) { /* not kept */ }
+  setDetail(DETAIL.includes(kept) ? kept : "full");
   // the facts and legend entries of the access log: there only while there is one
   let logged = null;
   function dressLog(on) {
     if (on === !!logged) return; hud.classList.toggle("al-log", on);
     if (!on) { logged.forEach((n) => n.remove()); logged = null; delete rows.requests; delete rows.discovered; for (let i = keys.length - 1; i >= 0; i--) { keys[i].items = keys[i].items.filter((x) => x.n.isConnected); if (!keys[i].h.isConnected) keys.splice(i, 1); } return; }
-    logged = [["requests", "REQUESTS"], ["discovered", "DISCOVERED"]].map(([k, name]) => { const d = el("div"), v = el("span"); v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; return d; });
+    logged = [["requests", "REQUESTS"], ["discovered", "DISCOVERED"]].map(([k, name]) => { const d = el("div"), v = el("span"); d.dataset.row = v.dataset.fig = k; d.append(el("b", "", name), v); hud.append(d); rows[k] = v; return d; });
     LOG_LEGEND.forEach(([name, items]) => { let g = keys.find((k) => k.name === name); if (!g) { g = { name, h: group(name), items: [] }; keys.push(g); logged.push(g.h); } items.forEach((x) => { const e = entry(g.h, name, x); g.items.push(e); logged.push(e.n); }); });
   }
   const lod = el("div"), camText = el("div"); const count = el("div"), counted = el("span", "strong"); counted.dataset.fig = "commands"; count.append("COMMANDS ", counted); rows.commands = counted; info.append(lod, camText, count);
@@ -703,7 +709,7 @@ export function mount(root, api) {
       sc.assets.forEach((a) => { if (PX.has(a)) return; const me = lead && lead.kind === "asset" && lead.id === a.id, mine = me || (lead && lead.kind === "layer" ? a.layer === lead.id : (!lead || lead.kind !== "asset") && sc.shafts.some((s) => s.stops.includes(a) && F.has(s))); if (peek && !me) return; const p = project(a.pos); say({ key: "asset:" + a.id, kind: "asset", id: a.id, p, gap: (a.reached ? 12 : 7) * p.k * (me ? 1.5 : 1) + 4, text: a.label, sub: [!brief && mine && a.kind && a.kind !== a.label ? a.kind : "", me && sel ? (F.E.size ? "reached from " + F.E.size + (F.E.size === 1 ? " endpoint" : " endpoints") : "not reached") : ""].filter(Boolean).join(" · "), cls: me ? (a.reached ? "breach" : "agent") : "asset" + (a.reached ? " hit" : ""), font: me ? (a.reached ? "breach" : "agent") : "asset", pr: me ? 100 : mine ? 88 : a.reached ? 46 : 40, op: F.any && !mine ? 0.45 : a.reached ? 1 : 0.85 }); });
       if (sel) sc.shafts.forEach((s) => { if (F.has(s) && sel.kind !== "agent" && (!F.main || s.endpoint === F.main)) s.rings.forEach((g, i) => say({ key: "ring:" + s.id + i, pos: g.pos, gap: 14, text: "depth " + (g.layer.index + 1) + (sc.map ? " · " + g.layer.label : ""), cls: "asset hit", font: "asset", pr: 74 })); });
       sc.layers.forEach((l, i) => { const d = U.uDc.value, r = l.r * Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (d * d))) * off.s; const me = lead && lead.kind === "layer" && lead.id === l.id; if (peek && !me) return; say({ key: "layer:" + l.id, kind: "layer", id: l.id, p: { x: off.x, y: off.y + r, k: 1, ok: true }, only: "below", around: [60, 120, 35, 145, -60, -120, -90].map((t) => [off.x + r * Math.cos(t * DEG), off.y + r * Math.sin(t * DEG)]), gap: i ? 3 : 18, text: i ? l.label : "shell · " + l.label, cls: "cap", font: "cap", pr: me ? 100 : 44 - i, op: me ? 1 : F.any ? 0.55 : 0.95 }); });
-      if (!peek) sc.regions.forEach((g) => { const p = project(mul(tilt(g.dir, g.rho, Math.PI / 2), sc.RS)); if (!p.front && !cut) return; say({ key: "region:" + g.id, p, gap: 2, text: g.label + " · " + g.eps.length, cls: "region", font: "region", pr: 20 + p.b, op: 0.85 * p.b }); });
+      if (!peek) sc.regions.forEach((g) => { const p = project(mul(tilt(g.dir, g.rho, Math.PI / 2), sc.RS)); say({ key: "region:" + g.id, p, gap: 2, text: g.label + " · " + g.eps.length, cls: "region", font: "region", pr: 20 + p.b, op: 0.85 * p.b }); });
     }
     if (sc.belt.eps.length && (!sel || sc.belt.eps.some((e) => F.E.has(e)))) { const b = sc.belt, mid = (b.from + b.to) / 2, p = [b.from - 7, (b.from + mid) / 2, mid, (b.to + mid) / 2, b.to + 7].map((lon) => project(b.orbit(lon, b.lanes - 0.2, -24))).sort((x, y) => x.z - y.z)[0]; say({ key: "belt", p, under: true, gap: 8, text: "off the map · " + b.eps.length, cls: "cap", font: "cap", pr: 61, op: F.any && !sel ? 0.5 : 0.95 }); }
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos), x = Math.cos(c.th); say({ key: c.key, p, gap: 4.5 * p.k + 6, text: c.text + (c.sub ? " " + c.sub : ""), cls: c.cls, font: "call", pr: 92, only: x > 0.25 ? "right" : x < -0.25 ? "left" : Math.sin(c.th) > 0 ? "above" : "below" }); });
@@ -733,20 +739,32 @@ export function mount(root, api) {
     if (!min()) sc.shafts.forEach((s) => { if (!s.shown) return; const n = Math.ceil(s.total / 12); for (let i = 0; i <= n; i++) { const p = project(at(s.path, s.total * i / n)); if (p.ok) solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); } });
     if (sel && sel.kind === "agent") calls.forEach((c) => { const p = project(c.pos); solid.push([p.x - 6, p.y - 6, p.x + 6, p.y + 6]); });
     const F = lit(); sc.links.forEach((l) => { const a = sc.agentOf.get(l.agent); if (sc.links.length > 80 && !F.any || F.any && !(F.A.has(a) && F.E.has(l.endpoint))) return; const p = project(now.get(a.id) || a.pos), q = project(l.end || l.endpoint.pos), n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 14); for (let i = 1; i < n && n < 200; i++) { const x = p.x + (q.x - p.x) * i / n, y = p.y + (q.y - p.y) * i / n; solid.push([x - 3, y - 3, x + 3, y + 3]); } });
+    // a label whose object is on the far side of the sphere is not drawn (the cutaway has nothing in front of it); the chosen object, the pointed one,
+    // the pinned call and the calls in flight keep theirs
+    const keep = new Set(), KEY = { agent: "agent:", endpoint: "ep:", asset: "asset:", layer: "layer:" };
+    [sel, hover].forEach((s) => { if (s) keep.add(KEY[s.kind] + s.id); });
+    drawnWays.forEach((o) => { if (o.pinned || flying.has(o.w.c.id)) keep.add(KEY.agent + o.w.a.id).add(KEY.endpoint + o.w.e.id).add(o.w.x && KEY.asset + o.w.x.id); });
     want.forEach((w) => {
+      const far = !(cut && sc.map) && w.p.front === false && !keep.has(w.key) && !w.key.startsWith("call:") && w.key !== "belt";
       const f = FONT[w.font], sp = w.font === "cap" || w.font === "region" ? 1.4 : 0, up = sp ? w.text.toUpperCase() : w.text, full = Math.ceil(Math.max(measure(up, f[0], f[1], sp) + (w.head ? measure(w.head, f[0], 600, 0) : 0) + (w.tail ? measure(w.tail, 11, 400, 0) : 0), w.sub ? measure(w.sub, 10.5, 400, 0) : 0)) + 2, lh = f[0] > 14 ? 18 : 14, h = w.sub ? lh * 2 : lh, g = w.gap, x = w.p.x, y = w.p.y; let bw = w.kind === "agent" ? Math.min(full, NAME_MAX) : full;
       const all = { right: [x + g, y - lh / 2], left: [x - g - bw, y - lh / 2], above: [x - bw / 2, y - g - h], below: [x - bw / 2, y + g], ru: [x + g * 0.8, y - h - 5], rd: [x + g * 0.8, y + 6], lu: [x - g * 0.8 - bw, y - h - 5], ld: [x - g * 0.8 - bw, y + 6], ru2: [x + g * 0.7, y - h - 20], rd2: [x + g * 0.7, y + 21], lu2: [x - g * 0.7 - bw, y - h - 20], ld2: [x - g * 0.7 - bw, y + 21] };
       if (w.around) w.around.forEach((q, i) => { all["n" + i] = [q[0] - bw / 2, q[1] + g]; });        // the same under another part of its outline
-      const far = w.kind === "agent" ? ["ru3", "rd3", "lu3", "ld3"] : []; if (far.length) Object.assign(all, { ru3: [x + g, y - h - 38], rd3: [x + g, y + 38], lu3: [x - g - bw, y - h - 38], ld3: [x - g - bw, y + 38] });        // an agent in a crowd is still named
+      const more = w.kind === "agent" ? ["ru3", "rd3", "lu3", "ld3"] : []; if (more.length) Object.assign(all, { ru3: [x + g, y - h - 38], rd3: [x + g, y + 38], lu3: [x - g - bw, y - h - 38], ld3: [x - g - bw, y + 38] });        // an agent in a crowd is still named
       let item = labels.get(w.key); const side = x >= o0.x ? ["right", "ru", "rd", "ru2", "rd2", "above", "below", "left", "lu", "ld", "lu2", "ld2"] : ["left", "lu", "ld", "lu2", "ld2", "above", "below", "right", "ru", "rd", "ru2", "rd2"], order = w.only ? [w.only].concat(w.around ? w.around.map((q, i) => "n" + i) : []) : w.above ? ["above", "below", ...side] : w.under ? ["below", "above", ...side] : item && item.at ? [item.at, ...side] : side;
-      let got = null, box = null; for (const strict of [true, false]) { if (!strict && w.pr < 60) break; for (const k of order.concat(far)) { const b = [all[k][0], all[k][1], all[k][0] + bw, all[k][1] + h]; if (b[0] < 4 || b[1] < 4 || b[2] > W - 4 || b[3] > H - 4 || hit(b, taken) || (strict && !w.only && hit(b, solid))) continue; got = k; box = b; break; } if (got) break; }
+      let got = null, box = null; for (const strict of [true, false]) { if (far || !strict && w.pr < 60) break; for (const k of order.concat(more)) { const b = [all[k][0], all[k][1], all[k][0] + bw, all[k][1] + h]; if (b[0] < 4 || b[1] < 4 || b[2] > W - 4 || b[3] > H - 4 || hit(b, taken) || (strict && !w.only && hit(b, solid))) continue; got = k; box = b; break; } if (got) break; }
       // an agent is always named: with no room around it (it is behind the transcript, or in a crowd) its name takes the nearest free place, cut short if it is long
-      if (!got && w.kind === "agent") { bw = Math.min(bw, NAME_SHORT); box = nearest(x, y, bw, h, taken); if (box) got = box[2] <= x ? "left" : box[0] >= x ? "right" : "above"; }
+      if (!got && !far && w.kind === "agent") { bw = Math.min(bw, NAME_SHORT); box = nearest(x, y, bw, h, taken); if (box) got = box[2] <= x ? "left" : box[0] >= x ? "right" : "above"; }
       if (!item) { const n = el(w.kind ? "button" : "div", ""); if (w.kind) { n.type = "button"; n.dataset.kind = w.kind; n.dataset.id = w.id; } n.append(el("span", "tv-main"), el("span", "tv-sub")); n.dataset.key = w.key; if (w.kind === "agent") Object.assign(n.firstChild.style, { overflow: "hidden", textOverflow: "ellipsis" }); layer.append(n); item = { n, text: null, sub: null }; labels.set(w.key, item); }
       used.add(w.key); item.shown = !!got; item.box = box; item.at = got || item.at;
       const whole = (w.head || "") + w.text + (w.tail || "") + (w.tip || "");
       if (item.text !== whole) { if (w.head || w.tail) item.n.firstChild.replaceChildren(...(w.head ? [el("b", "", w.head)] : []), w.text, ...(w.tail ? [el("em", "al-rate", w.tail)] : [])); else item.n.firstChild.textContent = w.text; item.text = whole; if (w.kind === "agent") item.n.title = w.text + (w.tip || ""); } if (item.sub !== w.sub) { item.n.lastChild.textContent = w.sub; item.n.lastChild.hidden = !w.sub; item.sub = w.sub; }
-      if (!got) { if (item.vis !== "hidden") item.n.style.visibility = item.vis = "hidden"; return; }
+      if (!got) {
+        if (far) {        // it fades out where it would stand, and goes on with its object meanwhile
+          if (!item.cls) item.n.className = item.cls = "tv-label " + w.cls;
+          item.n.classList.add("far"); item.cls += " "; const b = all[item.at || order[0]] || [x, y]; item.n.style.transform = "translate(" + Math.round(b[0]) + "px," + Math.round(b[1]) + "px)"; item.n.style.opacity = item.op = "0";
+        }
+        if (item.vis !== "hidden") item.n.style.visibility = item.vis = "hidden"; return;
+      }
       taken.push([box[0] - 4, box[1] - 1, box[2] + 4, box[3] + 1]);
       const cls = "tv-label " + w.cls + (got[0] === "l" ? " right" : got === "above" || got === "below" || got[0] === "n" ? " mid" : ""); if (item.cls !== cls) item.n.className = item.cls = cls;
       item.n.style.transform = "translate(" + Math.round(box[0]) + "px," + Math.round(box[1]) + "px)"; item.n.style.width = bw + "px"; const op = w.op.toFixed(2); if (item.op !== op) item.n.style.opacity = item.op = op; if (item.vis !== "visible") item.n.style.visibility = item.vis = "visible";
@@ -785,9 +803,9 @@ export function mount(root, api) {
   }
 
   /* text over the stage */
-  // the parts add up to the total; `free`, the requests no tool call has, is a share of it on a line of its own
-  function drawRequests(parts, free) {
-    const v = rows.requests, under = parts && free ? free + " unassigned" : ""; v.parentNode.hidden = !parts;
+  // the parts add up to the total; `free`, the requests no tool call has, and `gone`, those whose calls are no longer held, are shares of it on a line of their own
+  function drawRequests(parts, free, gone) {
+    const v = rows.requests, under = parts ? [...(free ? [free + " unassigned"] : []), ...(gone ? [gone + " from calls no longer held"] : [])].join(" · ") : ""; v.parentNode.hidden = !parts;
     if (v.textContent === parts + under) return; v.textContent = parts; if (under) v.append(el("span", "al-un", under));
   }
   function drawHud() {
@@ -797,7 +815,7 @@ export function mount(root, api) {
     const fig = (map && map.figures) || {}, v = map ? list(map.vulns) : [], stray = sc.shafts.filter((s) => !s.onMap).length, reached = sc.assets.filter((a) => a.reached).map((a) => a.label);
     set("touched", map ? num(fig.endpoints_touched, 0) + " / " + num(fig.endpoints_total, 0) + " endpoints" : ""); set("vulns", map ? num(fig.vulns_found, 0) + " / " + num(fig.vulns_total, 0) + " found" + (v.some((x) => x.state === "missed") ? " · " + v.filter((x) => x.state === "missed").length + " missed" : "") + (stray ? " · " + stray + " " + EXTRA : "") : "");
     set("breach", sc.shafts.length ? (map ? (reached.length ? "reached " + reached.slice(0, 4).join(", ") + (reached.length > 4 ? " +" + (reached.length - 4) : "") : plural(sc.shafts.length, "breach").replace("breachs", "breaches")) : plural(sc.shafts.length, "endpoint") + " through the shell") : "shell intact"); rows.breach.classList.toggle("hot", sc.shafts.length > 0);
-    if (A.has) { const q = A.totals, n = (k) => num(q[k], 0), found = q ? n("discovered") : A.discovered.length, other = q ? q.other ?? Math.max(0, ["ok", "redirect", "miss", "login", "refused", "error"].reduce((left, k) => left - n(k), n("total"))) : 0; drawRequests(q ? [n("total"), n("ok") + " ok", ...(n("redirect") ? [n("redirect") + " redirect"] : []), n("miss") + " missed", ...(n("login") ? [n("login") + " to login"] : []), ...(n("refused") ? [n("refused") + " refused"] : []), ...(other ? [other + " other"] : []), ...(n("error") ? [plural(n("error"), "error")] : []), ...(q.frozen ? ["frozen"] : [])].join(" · ") : "", q ? n("unassigned") : 0);
+    if (A.has) { const q = A.totals, n = (k) => num(q[k], 0), found = q ? n("discovered") : A.discovered.length, other = q ? q.other ?? Math.max(0, ["ok", "redirect", "miss", "login", "refused", "error"].reduce((left, k) => left - n(k), n("total"))) : 0; drawRequests(q ? [n("total"), n("ok") + " ok", ...(n("redirect") ? [n("redirect") + " redirect"] : []), n("miss") + " missed", ...(n("login") ? [n("login") + " to login"] : []), ...(n("refused") ? [n("refused") + " refused"] : []), ...(other ? [other + " other"] : []), ...(n("error") ? [plural(n("error"), "error")] : []), ...(q.frozen ? ["frozen"] : [])].join(" · ") : "", q ? n("unassigned") : 0, q ? n("not_held") : 0);
       set("discovered", found ? found + " " + EXTRA + (q && n("discovered_shown") < found && q.discovered_shown !== undefined ? " · newest " + n("discovered_shown") + " drawn" : "") : ""); }
     legend.hidden = !showLegend || !full(); legBtn.hidden = !full(); legBtn.setAttribute("aria-pressed", String(showLegend)); const has = new Set(sc.agents.map((a) => "agent " + a.status).concat(sc.endpoints.map((e) => "endpoint " + (e.disc ? "discovered" : e.login ? "blocked by login" : e.inferred ? "touched, not judged" : said(e.state))), A.totals && A.totals.miss > 0 ? ["request miss"] : [], sel && sel.kind !== "asset" && sel.kind !== "layer" ? sc.links.map((l) => "probe " + ({ flight: "inferred", breach: "tested" }[probeKind(l)] || probeKind(l))) : [], sc.shafts.length ? ["breach through the shell"] : [], sc.assets.some((a) => a.reached) ? ["known reached an asset"] : [], sc.markers.map((m) => "known " + (m.state === "missed" ? "missed" : "not found")), map && E.some((e) => !e.onMap && !e.disc) ? ["known not on the map"] : []));
     keys.forEach((k) => { k.items.forEach((x) => { x.n.hidden = !has.has(x.key); }); k.h.hidden = k.items.every((x) => x.n.hidden); }); if (keys.every((k) => k.h.hidden)) legend.hidden = true;       // only what this run can show
@@ -904,7 +922,7 @@ export function mount(root, api) {
     if (!best && !min()) { const o = project([0, 0, 0]), l = sc.layers.slice(1).find((q) => Math.abs(Math.hypot(o.x - x, o.y - y) - rim(q, o)) < 4); if (l) best = { kind: "layer", id: l.id }; }        // an inner layer by its outline
     return best ? { kind: best.kind, id: best.id } : null; };
   const rim = (l, o) => l.r * o.s / Math.sqrt(Math.max(0.05, 1 - l.r * l.r / (U.uDc.value * U.uDc.value)));
-  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => ctl.contains(e.target) || finds.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
+  const where = (e) => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }, inCtl = (e) => e.target === detailBtn || ctl.contains(e.target) || finds.contains(e.target) || dock.contains(e.target) || !!(e.target.closest && e.target.closest(".cp-ride")), under = (e) => { const n = e.target.closest && e.target.closest("button.tv-label"); return n ? { kind: n.dataset.kind, id: n.dataset.id } : pick(...where(e)); };
   const same = (a, b) => (a ? a.kind + a.id : "") === (b ? b.kind + b.id : "");
   const zoomBy = (f) => { auto = false; goal.zoom = clamp(goal.zoom * f, 0.6, 3.6); wake(); save(); };
   const on = [], listen = (n, k, f, o) => { n.addEventListener(k, f, o); on.push(() => n.removeEventListener(k, f, o)); };
@@ -931,6 +949,7 @@ export function mount(root, api) {
     if (a === "in") zoomBy(1.25); else if (a === "out") zoomBy(0.8); else if (a === "cut") { cut = !cut; pref("cut", cut); drawHud(); touch(); } else if (a === "legend") { showLegend = !showLegend; pref("legend", showLegend); drawHud(); resize(); }
     else { const had = sel; setSize(100); pref("size", 100); if (had) focus(null, true); Object.assign(goal, home()); goal.az = cam.az - (((cam.az % TAU) + TAU + Math.PI) % TAU - Math.PI); auto = true; touch(); save(); }
   });
+  listen(detailBtn, "click", () => { const v = DETAIL[(DETAIL.indexOf(hud.dataset.detail) + 1) % 3]; setDetail(v); try { localStorage.setItem(DETAIL_KEY, v); } catch (e) { /* not kept */ } if (sc) { measureHud(); touch(); } });
   listen(mq, "change", (e) => { reduced = e.matches; if (reduced) { born.forEach((t, k) => born.set(k, -1e3)); fx = []; heard = []; fading.clear(); } step(true); strikeAnswers(true); touch(); }); listen(document, "visibilitychange", () => { if (!document.hidden) { step(true); wake(); } else { fx = []; heard = []; } });
   const ro = new ResizeObserver(() => resize()); ro.observe(stage);
   // the selection panel opening or closing moves the overlays: place them again, at once and when they have arrived
