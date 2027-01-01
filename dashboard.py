@@ -4294,7 +4294,7 @@ def make_handler(results, ctl, lan=False, auth=None):
             if parts == ["api", "calls"]:
                 cs = ctl.calls()
                 if not is_loopback_addr(self._client()) and not self._remote_ok():     # a locked remote device: an allow-list, so a new field stays hidden
-                    cs = [{"id": c["id"], "start": {"t": c["start"].get("t")}, "end": c["end"] and {k: c["end"].get(k) for k in ("t", "seconds")},
+                    cs = [{"id": c["id"], "start": {"t": c["start"].get("t")}, "end": c["end"] and {k: c["end"].get(k) for k in ("t", "seconds", "stamps")},
                            "status": c["status"], "active": c["active"]} for c in cs]
                 return self._json({"calls": cs}, 200, head)
             if parts == ["api", "lanes"]:       # like /api/queue "lanes": nothing for a locked LAN client
@@ -4326,6 +4326,8 @@ def make_handler(results, ctl, lan=False, auth=None):
                                         if x.startswith("lane ") else x for x in w["reasons"]]
                 return self._json(st, 200, head)
             if len(parts) == 4 and parts[:2] == ["api", "call"] and parts[3] == "output":
+                if not is_loopback_addr(self._client()) and not self._remote_ok():     # a locked remote device: the console quotes names and arguments
+                    return self._json({"error": LOGIN_REASON if self._login_available() else REMOTE_REASON}, 403, head)
                 try:
                     d = ctl.output(parts[2], max(0, int(urllib.parse.parse_qs(parsed.query).get("from", ["0"])[0])))
                 except ValueError:
@@ -7008,8 +7010,23 @@ def selftest_runnames(ok):
             ok(good and calls("192.168.0.50", f"{COOKIE}={sid}") == full, "calls: a signed-in remote device gets the full records")
             lk = calls("192.168.0.50")
             ok([c["id"] for c in lk] == [c["id"] for c in full] and all(set(c) == {"id", "start", "end", "status", "active"} and set(c["start"]) == {"t"} for c in lk)
-               and next(c for c in lk if c["id"] == "c2") == {"id": "c2", "start": {"t": now - 60}, "end": {"t": now - 5, "seconds": 55.0}, "status": "error", "active": False},
-               f"calls: a locked remote device gets id, times, status and active only ({lk[:1]})")
+               and next(c for c in lk if c["id"] == "c2") == {"id": "c2", "start": {"t": now - 60}, "end": {"t": now - 5, "seconds": 55.0, "stamps": [ra]}, "status": "error", "active": False},
+               f"calls: a locked remote device gets id, times, run ids, status and active only ({lk[:1]})")
+            def output(client, cookie=None):
+                lan2._test_client = client
+                rq = urllib.request.Request(f"http://127.0.0.1:{lan2.server_address[1]}/api/call/c2/output?from=0", headers={"Cookie": cookie} if cookie else {})
+                try:
+                    with urllib.request.urlopen(rq, timeout=30) as r:
+                        return r.status, r.read().decode()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read().decode()
+            outs = os.path.join(res, "calls")
+            os.makedirs(outs, exist_ok=True)
+            with open(os.path.join(outs, "c2.log"), "w") as f:
+                f.write("console secret line\n")
+            mine, signed, locked = output(None), output("192.168.0.50", f"{COOKIE}={sid}"), output("192.168.0.50")
+            ok(mine[0] == signed[0] == 200 and "console secret line" in mine[1] and mine == signed, f"calls: this machine and a signed-in device read a call's console ({mine[0]} {signed[0]})")
+            ok(locked[0] == 403 and "console secret line" not in locked[1] and "login" in locked[1].lower(), f"calls: a locked remote device cannot read a call's console ({locked})")
             told = json.dumps(lk)
             ok(not any(x in told for c in full for x in (c["start"]["text"], *c["start"]["argv"])) and "secret detail" not in told, "calls: a locked remote device gets no note and no argument of any call")
         finally:
