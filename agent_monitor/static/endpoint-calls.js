@@ -70,7 +70,7 @@ function callRow(c, ep) {
   b.type = "button";
   b.dataset.call = c.id;
   b.dataset.key = "ec-" + encodeURIComponent(c.id);
-  b.title = `${c.tool || ""} ${c.text || ""}` + (c.unlisted ? `\n${c.unlisted} more requests of this call are not listed` : "");
+  b.title = `${c.tool || ""} ${String(c.text || "").slice(0, 300)}` + (c.unlisted ? `\n${c.unlisted} more requests of this call are not listed` : "");
   b.onclick = () => { Object.assign(origin, { call: c.id, id: ep.id, path: ep.path, points: ep.points }); setPath({ pinned: c.id }); };
   return b;
 }

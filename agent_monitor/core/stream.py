@@ -29,7 +29,8 @@ RETRY_S = 60                        # so it is from this on when the only call b
 MAX_PAST = 2000                     # conversations dropped whole that are remembered, without their calls
 MAX_GONE = 50_000                   # dropped calls that are remembered by span id
 MAX_EVENTS = 2000
-MAX_LINES, MAX_LINE_TEXT = 400, 200     # tool lines kept, and the characters of one
+MAX_LINES, MAX_LINE_TEXT = 400, 200     # tool lines kept, and the characters of a tool name or call id
+MAX_ARG_TEXT = 2000                 # characters of a tool call's arguments kept on its line
 MAX_MADE = 20_000                   # tool calls of the held calls that are known for the join with a target's log
 MAX_RAW = 16 * 1024                 # characters of a tool call's arguments read for its line
 NO_CONVERSATION = "(no conversation)"
@@ -255,12 +256,12 @@ BLANK = re.compile("[\\s\\x00-\\x1f\\x7f-\\x9f\u00ad\u034f\u061c\u115f\u1160\u17
                    "\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e0fff]+")
 
 
-def _one_line(s):
+def _one_line(s, limit=MAX_LINE_TEXT):
     """The start of a text on one line: each run of BLANK characters is one space."""
     out = BLANK.sub(" ", s[:4096])
-    if len(out) < MAX_LINE_TEXT and len(s) > 4096:
+    if len(out) < limit and len(s) > 4096:
         out = BLANK.sub(" ", s[:MAX_RAW])
-    return out[:MAX_LINE_TEXT]
+    return out[:limit]
 
 
 def _not_json(word):
@@ -307,7 +308,7 @@ def arg_text(v):
             v = clean(json.loads(v, parse_constant=_not_json))
         except (ValueError, RecursionError):
             pass                        # plain text
-    return _one_line(_start(f"{', ' if i else ''}{k[:MAX_RAW]}: {flat(x)}" for i, (k, x) in enumerate(v.items())) if isinstance(v, dict) else flat(v))
+    return _one_line(_start(f"{', ' if i else ''}{k[:MAX_RAW]}: {flat(x)}" for i, (k, x) in enumerate(v.items())) if isinstance(v, dict) else flat(v), MAX_ARG_TEXT)
 
 
 def _parts(messages, kind):

@@ -558,7 +558,7 @@ def drive_paths(p, stream, shots, name, tool, one, two, rule, site):
     ids = {i: line(n + str(i)) for i in range(1, 7)}
     q = {i: json.dumps(v) for i, v in ids.items()}
     tick = lambda i: f"[...document.querySelectorAll('.cp-tk')].find(e=>e.dataset.call==={q[i]})"
-    ride = lambda i: f"[...document.querySelectorAll('.cp-ride')].find(e=>e.dataset.call==={q[i]}&&e.style.visibility==='visible')"
+    ride = lambda i: f"[...document.querySelectorAll('.cp-ride, .cp-box')].find(e=>e.dataset.call==={q[i]}&&e.style.visibility==='visible')"
     row = lambda text: f"[...document.querySelectorAll('.tv-dock .tr-row')].filter(e=>e.textContent.includes({json.dumps(text)})).at(-1)"
     pinned = lambda i: f"(()=>{{const t=document.querySelectorAll('.cp-tk.cp-pin'),r=document.querySelectorAll('.tv-dock .tr-row.pinned'),c=document.querySelector('.cp-card');return !c.hidden&&t.length===1&&t[0].dataset.call==={q[i]}&&r.length===1&&document.querySelector('#drawer').hidden}})()"
     shot = lambda what: (time.sleep(0.8), p.shot(os.path.join(shots, f"{name}_{what}.png")))

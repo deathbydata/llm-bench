@@ -168,7 +168,7 @@ tool_lines: [{id, span_id, time, conversation, agent, tool, text, status, paths?
 - The server sends them, in `/api/state` and on `/api/events`, without a conversation's messages being loaded. `model.js`
   puts them in the model under this name, those of the open run only.
 - One entry for each tool call in a finished call's reply (none for a call that ended in an error). `text` is the arguments
-  flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 200 characters, not masked. `tool` may be empty.
+  flattened like `tool_args`, with control, bidi and zero-width characters as spaces too, at most 2,000 characters, not masked. `tool` may be empty.
 - `paths`: the paths on the target that the call names, at most 8, in alphabetical order; absent when it names none.
   `surface.path_points` (`{path: point id}`, `{}` until the run has a touch) says which point each one is.
 - `started` and `ended`: ISO times. `ended` is absent while the call is in flight, and stays absent when its result is never
