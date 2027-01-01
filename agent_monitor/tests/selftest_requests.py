@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from unittest import mock
@@ -460,6 +461,37 @@ def test_idle(ok, tmp):
         ok(len(made) == n, f"polls with nothing new join nothing ({n}, then {len(made)})")
 
 
+def test_first_load(ok, tmp):
+    """Requests over the bound are settled once, so not before the stream's first load is read and matched."""
+    root, prompts, logs = (os.path.join(tmp, "load", x) for x in ("runs", "stream", "logs"))
+    for d in (prompts, os.path.join(logs, "dvwa")):
+        os.makedirs(d)
+    d = make_run(root, "r1")
+    write(os.path.join(d, ".state", "agents.json"), {"statuses": {A: "running", B: "running"}, "parent_of": {B: A}, "metadata": {A: {"task": "root task"}, B: {"task": "look"}}})
+    does = lambda path: {"lab__caller": "strix", "gen_ai__output__messages": reply(("exec_command", {"cmd": "curl http://target.example" + path}))}
+    append(os.path.join(prompts, DAY + ".jsonl"), rec("a1", "c1", new=[f"You are {B}, above you {A}. Your task: look"], **does("/about.php")), rec("a2", "c2", new=["root task"], **does("/not/there")))
+    append(os.path.join(logs, "dvwa", DAY + ".jsonl"), *(json.dumps(entry(p)).encode() + b"\n" for p in ["/not/there"] * 4 + ["/about.php"] * 2))
+    poll, go, joins, join = stream.Tail.poll, threading.Event(), [], requests.Answers.join
+
+    def slow(self):
+        for n, x in enumerate(poll(self)):
+            if n == 1 and self.folder == prompts:       # not the target's log
+                go.wait(20)
+            yield x
+
+    with mock.patch.object(stream.Tail, "poll", slow), mock.patch.object(requests, "MAX_RECENT", 2), \
+            mock.patch.object(requests.Answers, "join", lambda self, lines: joins.append(len(lines)) or join(self, lines)), \
+            Site(tmp, settings={"strix_runs_dir": root, "prompt_stream_dir": prompts, "access_log_dir": logs}) as site:
+        try:
+            ok(until(lambda: [c["agent"] for c in site.get("/api/state")["conversations"]] == [B]), "the first conversation is matched while the load goes on")
+            time.sleep(1)
+            early = list(joins)
+        finally:
+            go.set()
+        counts = lambda: {a["id"]: a.get("requests") for a in site.get("/api/run/strix/r1/tree")["agents"]}
+        ok(until(lambda: None not in counts().values()) and not early and counts() == {A: 4, B: 2}, f"each request has the tool call that named it {early, counts()}")
+
+
 def test_join_cost(ok, tmp):
     """Many seconds and many lines: each second must not go through every line."""
     asked = [0]
@@ -567,7 +599,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_login_redirect, test_classes, test_bad, test_replaced, test_window, test_join, test_acting, test_many_paths, test_ambiguous, test_lines_gone, test_restart, test_not_held, test_live_then_gone, test_idle, test_placeholder, test_join_cost, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_login_redirect, test_classes, test_bad, test_replaced, test_window, test_join, test_acting, test_many_paths, test_ambiguous, test_lines_gone, test_restart, test_not_held, test_live_then_gone, test_idle, test_first_load, test_placeholder, test_join_cost, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:

@@ -59,7 +59,8 @@ may delete files older than 7 days.
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent
   has no result to see. The join is made again as lines gain their paths and ends.
 - **Which tool calls.** The join is made from the tool calls of every call the monitor holds (at most 20,000, the oldest go first), not only from the 400
-  lines it shows, so a restart makes it again for an older run. Only shown lines carry `requests`.
+  lines it shows, so a restart makes it again for an older run. Only shown lines carry `requests`. After a start it waits until the first load of the prompt stream
+  is read and matched: of a run's requests over the newest 20,000 each keeps the tool call it was first given.
 - **Calls no longer held.** The join remembers a run's tool calls after their call is dropped (2,000, with 20,000 paths), so its figures stay as last computed, also
   when the log is counted anew. What was dropped before the first join, as after a restart, is not known to it: a request with no line from a
   time when such tool calls were in flight, or from before the first line read of the prompt stream when the first load left its start out, is **not held**, not unassigned.

@@ -1009,6 +1009,7 @@ class App:
         self.logs = requests.Logs(d, settings["tail_mb"]) if d else None
         self.clients = threading.BoundedSemaphore(MAX_CLIENTS)
         self.stopping = threading.Event()
+        self.loaded = threading.Event()         # the stream's first load is done
         self.server = Server(("127.0.0.1", settings["port"]), Handler)
         self.server.app = self
 
@@ -1080,15 +1081,24 @@ class App:
                 return
         if self.tail:
             self.store.cut = self.tail.cut
+        self.loaded.set()
         if self.tail and self.tail.ok:      # with the folder away nobody knows whether a call still runs
             self.store.sweep()
 
     def start_watch(self):
-        """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself."""
-        jobs = [[("the stream", self._read_stream)]] + [[(f"the runs of {n}", r.poll), (f"the agents of {n}", r.match),
-                                                       (f"the touches of {n}", r.touch)] for n, r in self.runs.items()]
+        """A thread for the stream and one per plugin: a slow folder or a hanging adapter delays only itself.  A target's log is joined once the calls
+        of the stream's first load were matched and read for paths: over requests.MAX_RECENT a request keeps what its first join gave it."""
+        begun, ready = set(), set()     # plugins whose thread began a round after that load; those that went through one
+
+        def begin(n):
+            if self.loaded.is_set():
+                begun.add(n)
+
+        jobs = [[("the stream", self._read_stream)]] + [
+            [("the load", functools.partial(begin, n)), (f"the runs of {n}", r.poll), (f"the agents of {n}", r.match), (f"the touches of {n}", r.touch),
+             ("the load", lambda n=n: ready.update(begun & {n}))] for n, r in self.runs.items()]
         if self.logs:
-            jobs.append([(f"the access log for {n}", functools.partial(r.answer, self.logs)) for n, r in self.runs.items()])
+            jobs.append([(f"the access log for {n}", lambda n=n, r=r: n in ready and r.answer(self.logs)) for n, r in self.runs.items()])
         for steps in jobs:
             threading.Thread(target=self.watch, args=steps, daemon=True, name="watcher").start()
 
