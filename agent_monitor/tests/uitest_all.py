@@ -560,7 +560,6 @@ def drive_paths(p, stream, shots, name, tool, one, two, rule, site):
     tick = lambda i: f"[...document.querySelectorAll('.cp-tk')].find(e=>e.dataset.call==={q[i]})"
     ride = lambda i: f"[...document.querySelectorAll('.cp-ride')].find(e=>e.dataset.call==={q[i]}&&e.style.visibility==='visible')"
     row = lambda text: f"[...document.querySelectorAll('.tv-dock .tr-row')].filter(e=>e.textContent.includes({json.dumps(text)})).at(-1)"
-    dim = lambda who: f"Number(document.querySelector('.tv-label[data-kind=agent][data-id=\"{who[1]}\"]')?.style.opacity)"
     pinned = lambda i: f"(()=>{{const t=document.querySelectorAll('.cp-tk.cp-pin'),r=document.querySelectorAll('.tv-dock .tr-row.pinned'),c=document.querySelector('.cp-card');return !c.hidden&&t.length===1&&t[0].dataset.call==={q[i]}&&r.length===1&&document.querySelector('#drawer').hidden}})()"
     shot = lambda what: (time.sleep(0.8), p.shot(os.path.join(shots, f"{name}_{what}.png")))
 
@@ -580,10 +579,12 @@ def drive_paths(p, stream, shots, name, tool, one, two, rule, site):
     say("closing the card lets it go", "document.querySelector('.cp-card').hidden && !document.querySelector('.cp-pin, .tr-row.pinned')")
     send(n + "7", one, 0, {"text": "found it"}, "add_note")
     say("a call that ended leaves the sphere", "!document.querySelector('.cp-ride')")
-    before = js(dim(two))
+    # (a label on the far side of the sphere is not drawn, so the ones compared are those in sight before the pin)
+    rest = "[...document.querySelectorAll('.tv-label[data-kind=agent], .tv-label.breach')].filter(e=>e.style.visibility==='visible'&&Number(e.style.opacity)>0)"
+    before = js(f"Object.fromEntries({rest}.filter(e=>e.dataset.id!=={json.dumps(one[1])}&&!e.textContent.includes('/sqli/')).map(e=>[e.dataset.key,Number(e.style.opacity)]))")
     js(f"{tick(3)}.click()")
     say("a tick pins its call, a finished one too", f"{pinned(3)} && !!{ride(3)} && document.querySelector('.cp-card').textContent.includes('/sqli/')")
-    say("and the rest of the scene stands back", f"{dim(two)} < {before}*0.7")
+    say("and the rest of the scene stands back", f"((b,s)=>s.length>0&&s.every(e=>Number(e.style.opacity)<b[e.dataset.key]*0.7))({json.dumps(before)},{rest}.filter(e=>e.dataset.key in {json.dumps(before)}))")
     shot("B_pinned")
     p.click(".cp-card [data-key=next]")
     say("next moves the card, the tick, the row and the path", f"{pinned(4)} && !!{ride(4)} && !{ride(3)}")
