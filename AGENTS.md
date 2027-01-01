@@ -42,7 +42,7 @@ Read these by line range only. Find the range with `grep -n`.
 
 | File | Lines |
 |---|---|
-| `dashboard.py` | 9,410 (section ranges in `docs/code-map.md`) |
+| `dashboard.py` | 9,450 (section ranges in `docs/code-map.md`) |
 | `engine/request.py` | 2,670 |
 | `runqueue.py` | 3,020 |
 | `engine/core.py`, `engine/runner.py`, `engine/cli.py` | 760 / 1,000 / 780 |
@@ -63,7 +63,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `suites/__init__.py` | 500 |
 | `kbview.py` | 570 |
 | `prompttap.py` | 1,150 |
-| `devtools/uitest/uitest_render.py` | 740 |
+| `devtools/uitest/uitest_render.py` | 760 |
 | `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
 | `agent_monitor/core/stream.py` | 1,000 |
