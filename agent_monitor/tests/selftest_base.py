@@ -93,8 +93,8 @@ def until(f, seconds=5):
 
 
 def held(s):
-    """What s.bytes must be: the calls, the prefixes, the defs and the tool lines the store holds."""
-    size = lambda c: 2048 + stream._weight(c.input) + stream._weight(c.output) + (0 if c.tail is None else stream._size(c.tail))
+    """What s.bytes must be: the calls with their tool calls, the prefixes, the defs and the tool lines the store holds."""
+    size = lambda c: 2048 + stream._weight(c.input) + stream._weight(c.output) + (0 if c.tail is None else stream._size(c.tail)) + sum(map(stream._made_size, c.made))
     return (sum(map(size, s.calls.values())) + sum(stream._weight(c.prefix[1]) for c in s.conversations.values())
             + sum(stream._size(v) for d in s.defs.values() for v in d.values()) + sum(map(stream._line_size, s.lines.values())))
 

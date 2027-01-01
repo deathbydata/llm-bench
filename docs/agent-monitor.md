@@ -250,7 +250,8 @@ Without a log the Target view is as described above. With one:
 - **Counts.** REQUESTS and DISCOVERED are with the figures, each agent's name carries its miss rate, and the CALL card lists the call's requests.
 
 **What the figures count.** REQUESTS is the total and its parts by answer (ok, redirect, missed, to login, refused, other, errors), with the requests
-no tool call has on a line of their own ("unassigned") and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
+no tool call has on a line of their own ("unassigned", and "from calls no longer held" for those from a time whose calls the monitor let go or never
+read, as after a restart) and "frozen" when the agents' figures are as last computed. DISCOVERED says when only the
 newest paths are drawn. The CALL card marks a request joined to it on a guess ("ambiguous", "guessed"), and an agent name's title counts them.
 An endpoint the agent left open for later is "follow-up", with a mark of its own in the Target and the Graph view.
 

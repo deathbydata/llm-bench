@@ -975,6 +975,9 @@ def access_log(js, dbg, motion, until, by, overlap):
     js("put({...model, surface: {...model.surface, run_requests: %s}})" % json.dumps(seven))
     ok(js("fig('requests')") == "2861 · 1874 ok · 96 redirect · 731 missed · 58 to login · 64 refused · 34 other · 4 errors · frozen319 unassigned" and sum((1874, 96, 731, 58, 64, 34, 4)) == 2861
        and js("document.querySelector('[data-fig=requests] .al-un').textContent") == "319 unassigned", "all seven classes add up, with the unassigned share and frozen", js("fig('requests')"))
+    under = lambda **kw: (js("put({...model, surface: {...model.surface, run_requests: %s}})" % json.dumps({**seven, **kw})), js("(document.querySelector('[data-fig=requests] .al-un') || {}).textContent || ''"))[1]
+    got = [under(not_held=5210), under(not_held=5210, unassigned=0), under(not_held=0)]
+    ok(got == ["319 unassigned · 5210 from calls no longer held", "5210 from calls no longer held", "319 unassigned"], "the requests from calls no longer held are beside the unassigned ones, left out at 0", got)
     ok(js("fig('discovered')") == "47 not on the map · newest 12 drawn", "discovered says how many are drawn", js("fig('discovered')"))
     js("put({...model, surface: {...model.surface, run_requests: {total: 1, ok: 0, miss: 1, discovered: 0}, path_status: {...model.surface.path_status, '/made-up/site.css': {ok: 1, miss: 0, login: 0, refused: 0, error: 0, last: '2026-01-01T10:00:00Z', on_map: false}}}})")
     ok(js("fig('requests')") == "1 · 0 ok · 1 missed", "a class at 0 is left out, except ok and missed", js("fig('requests')"))

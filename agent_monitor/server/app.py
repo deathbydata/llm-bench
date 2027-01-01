@@ -6,6 +6,7 @@ import functools
 import http.server
 import itertools
 import json
+import math
 import os
 import re
 import select
@@ -39,6 +40,7 @@ HELD_RUNS = 8                           # runs whose data is kept parsed
 MAX_FILES, MAX_DIRS = 500, 50           # looked at per folder of a run
 MAX_CHECK = 20 * 1024 * 1024            # a larger file counts as one that cannot be read
 MAX_RETRY_S = 30
+MAX_LOST = 1000                         # times remembered of one run's conversations that are forgotten
 TOUCH_BATCH = 100                       # finished calls between two looks at who waits for the lock
 BUSY_S = 5                              # a request waits this long for a plugin that is being read
 
@@ -139,7 +141,8 @@ class LiveStore(Store):
         self.homes = {}                 # conversation id -> (plugin, run id) of its agent
         self.finished = {}              # plugin -> [(span id, the target's addresses to look for, None for all, whether counted before)] not read for touches yet
         self.answers = {}               # tool line id -> (its requests in the target's log, how many more, how many ambiguous, how many guessed)
-        self.named = {}                 # tool line id -> (its _call_of, all the paths its call named); the line itself holds those that are sent
+        self.rows = {}                  # (plugin, run id) -> (what its tool calls were made from, they as lines_of gives them)
+        self.lost = {}                  # (plugin, run id or None) -> when tool calls were in flight of the conversations not even in `past`
 
     def _link(self, c, old):
         super()._link(c, old)
@@ -157,6 +160,17 @@ class LiveStore(Store):
         conv.starts = _starts(conv)
         conv.place = self.agents.pop(conv.id, None), self.homes.pop(conv.id, None)
         self.tried.pop(conv.id, None)
+        conv.caller = _caller(conv)
+
+    def _forgotten(self, conv):
+        if conv.lost:
+            owner = self._owner(conv)
+            self.lost[owner] = requests.merged([*self.lost.get(owner, ()), conv.lost])[-MAX_LOST:]
+
+    def _owner(self, conv):
+        """(plugin, run id) of a conversation, also of a dropped one; no run id for one that was not matched."""
+        home = self.homes.get(conv.id) if conv.id in self.conversations else conv.place[1]
+        return home or (plugins.for_caller(_caller(conv), self.plugins_dir), None)
 
     def _set_gone(self, span, what):
         old = super()._set_gone(span, what)
@@ -218,33 +232,28 @@ class LiveStore(Store):
             out.update({k: n for k, n in zip(("requests_more", "requests_ambiguous", "requests_guessed"), counts) if n})
         return out
 
-    @staticmethod
-    def _call_of(x):
-        """What tells a line made again for the same call from one of another call under its id, as the base does."""
-        return x.tool, x.text, x.call
-
-    def _named(self, x):
-        call, paths = self.named.get(x.id, (None, ()))
-        return paths if call == self._call_of(x) else frozenset(x.paths or ())
-
     def add_paths(self, found):
         """found: {(span id, place in its reply): paths}, new or more of them.  Each line that changes is sent again, with an event of its
         conversation; the conversation itself is as it was."""
         with self.changed:
-            changed = {}
-            for x in self.lines.values():
-                new = found.get((x.span, x.place))
+            changed, calls = {}, [self.calls[s] for s in dict.fromkeys(span for span, _ in found) if s in self.calls]
+            made = {m.id: m for x in self.lines.values() for m in (x.made,)}       # a line may outlive its call
+            made.update((m.id, m) for c in calls for m in c.made)
+            for m in made.values():
+                new = found.get((m.span, m.place))
                 if not new:
                     continue
-                every = {*new, *self._named(x)}
-                self.named[x.id] = self._call_of(x), touches.of_join(every)
-                paths = touches.of_line(every)
-                if paths != (x.paths or []):
+                every = {*new, *m.paths}
+                m.paths = touches.of_join(every)
+                if m.conversation in self.conversations:
+                    self.conversations[m.conversation].stirred += 1
+                x, paths = self.lines.get(m.id), touches.of_line(every)
+                if x and paths != (x.paths or []):
                     x.paths = paths
                     self._resize(x)
                     changed.setdefault(x.conversation, []).append(x)
-            for gone in self.named.keys() - self.lines.keys():
-                del self.named[gone]
+            for c in calls:
+                self._weigh(c)
             self._send_again(changed)
 
     def _send_again(self, changed):
@@ -255,10 +264,29 @@ class LiveStore(Store):
                 x.seq = self.seq
 
     def lines_of(self, home):
-        """The tool lines of a run's agents, for the join with the target's log."""
+        """The tool calls of a run's agents, for the join with the target's log: those of every held call, and the lines whose call is let go.
+        The same list as before when nothing of them changed."""
         with self.changed:
-            return [requests.Line(x.id, self.agents.get(x.conversation), x.time, x.ended, self._named(x), x.tool)
-                    for x in self.lines.values() if self.homes.get(x.conversation) == home]
+            convs = [self.conversations[cid] for cid, at in self.homes.items() if at == home and cid in self.conversations]
+            now = [(v, v.stirred, self.agents.get(v.id)) for v in convs]
+            had = self.rows.get(home)
+            if not had or had[0] != now:
+                made = {x.id: x.made for x in self.lines.values() if self.homes.get(x.conversation) == home}
+                made.update((m.id, m) for v in convs for c in v.calls for m in c.made)
+                had = self.rows[home] = now, [requests.Line(m.id, self.agents.get(m.conversation), m.time, m.ended, m.paths, m.tool)
+                                              for m in sorted(made.values(), key=lambda m: m.born)]
+            return had[1]
+
+    def gaps_of(self, home, start, end):
+        """The times, as requests.merged gives them, inside `start` to `end` (None: open) for which tool calls of the run are not held any more, or may
+        have been: a dropped conversation of its plugin that no run was found for, and what is from before the first line read."""
+        end = math.inf if end is None else end
+        with self.changed:
+            out = [*self.lost.get(home, ()), *self.lost.get((home[0], None), ())]
+            out += [v.lost for d in (self.conversations, self.past) for v in d.values() if v.lost and self._owner(v) in (home, (home[0], None))]
+            if self.cut:
+                out.append((-math.inf, math.inf if self.first_at is None else self.first_at))
+        return requests.merged((max(a, start), min(b, end)) for a, b in requests.merged(out) if b >= start and a <= end)
 
     def set_answers(self, home, found):
         """found: {line id: (requests, how many more, ambiguous, guessed)}, all of the run's lines that have any.  Lines that change are sent again."""
@@ -297,12 +325,14 @@ class LiveStore(Store):
             for d in (self.agents, self.tried, self.homes):
                 for cid in [x for x in d if x not in self.conversations]:
                     del d[cid]
+            for home in self.rows.keys() - set(self.homes.values()):
+                del self.rows[home]
             out = []
             for cid, conv in self.conversations.items():
                 first = conv.calls[0] if conv.calls else None
                 if cid in self.agents or cid == NO_CONVERSATION or not first or conv.dropped or first.base or first.input is None:
                     continue
-                caller = next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), None)
+                caller = _caller(conv)
                 record = {"system": self.defs["system"].get(first.info["system_hash"]), "messages": first.input}
                 ended = itertools.takewhile(lambda c: not c.open, conv.calls)
                 used = next((c for c in ended if any(_usage(c) or ())), first)
@@ -329,6 +359,11 @@ def _usage(call):
     """(input, output) tokens of a call, or None when the stream does not give both."""
     counts = call.info["input_tokens"], call.info["output_tokens"]
     return counts if all(isinstance(n, int) for n in counts) else None
+
+
+def _caller(conv):
+    """Who made the conversation's calls: the latest that says so, or as it was when it was dropped whole."""
+    return next((c.info["caller"] for c in reversed(conv.calls) if c.info["caller"]), conv.__dict__.get("caller"))
 
 
 def _counted(conv):
@@ -691,13 +726,16 @@ class Runs:
             caps = self.held.get((name, rid))
             if caps and "tree" in caps:             # not held: as it was last known
                 mine.over = frozenset(targets._text(a.get("id")) for a in targets._rows(caps["tree"][0].get("agents")) if a.get("status") in requests.OVER)
-        lines, acts = self.store.lines_of((name, rid)), plugins.hook(name, "touch_args", self.folder)
-        if acts:                                    # by its name alone, so at once: a line's paths are read a little later
-            can = {tool: acts(tool, {}) is not None for tool in {x.tool for x in lines}}
-            lines = [x._replace(acts=can[x.tool]) for x in lines]
-        fresh = mine.take(log, lines)
-        if fresh or mine.joined != (lines, mine.over):
-            mine.joined = lines, mine.over
+        rows, acts = self.store.lines_of((name, rid)), plugins.hook(name, "touch_args", self.folder)
+        mine.gaps = self.store.gaps_of((name, rid), *span)
+        can = acts and {tool: acts(tool, {}) is not None for tool in {x.tool for x in rows}}       # by its name alone, so at once: a line's paths are read a little later
+        if mine.asked[0] is not rows or mine.asked[1] != can:
+            mine.asked = rows, can, [x._replace(acts=can[x.tool]) for x in rows] if acts else rows
+        lines = mine.asked[2]
+        now = lines, mine.gaps, mine.over
+        fresh = mine.take(log, lines if mine.joined != now else None)
+        if fresh or mine.joined != now:
+            mine.joined = now
             self._show_answers(name, rid, *mine.join(lines))
 
     def _show_answers(self, name, rid, shot, lines):
@@ -1019,9 +1057,12 @@ class App:
 
     def _read_stream(self):
         for line in self.tail.poll() if self.tail else ():
+            self.store.cut = self.tail.cut
             self.store.feed(line, *self.tail.at)
             if self.stopping.is_set():
                 return
+        if self.tail:
+            self.store.cut = self.tail.cut
         if self.tail and self.tail.ok:      # with the folder away nobody knows whether a call still runs
             self.store.sweep()
 

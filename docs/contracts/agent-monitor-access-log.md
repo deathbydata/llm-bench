@@ -58,8 +58,12 @@ may delete files older than 7 days.
   Else it is **unassigned**: no command in flight named the path, and more than one or no acting command was in flight. A line without
   `ended` is in flight, but once its agent is `done`, `failed` or `stopped` it counts as ended when it started: the last tool call of an agent
   has no result to see. The join is made again as lines gain their paths and ends.
-- **Lines no longer held.** The monitor holds the last 400 tool lines of all runs. The join remembers a run's lines after that (2,000, with 20,000 paths), so
-  its figures stay as last computed, also when the log is counted anew; lines let go before the first join, as after a restart, are not known to it.
+- **Which tool calls.** The join is made from the tool calls of every call the monitor holds (at most 20,000, the oldest go first), not only from the 400
+  lines it shows, so a restart makes it again for an older run. Only shown lines carry `requests`.
+- **Calls no longer held.** The join remembers a run's tool calls after their call is dropped (2,000, with 20,000 paths), so its figures stay as last computed, also
+  when the log is counted anew. What was dropped before the first join, as after a restart, is not known to it: a request with no line from a
+  time when such tool calls were in flight, or from before the first line read of the prompt stream when the first load left its start out, is **not held**, not unassigned.
+  A dropped conversation that no run was found for counts for every run of its plugin: it may have been that run's.
 - **Touch rule.** A touched path whose every answer is a `miss` has no point, no link and no place in `path_points`, and is not counted as
   touched. It comes back with its first other answer. A path with no answer in the log stays as it is.
 
@@ -68,7 +72,7 @@ On `surface` of a run (`/api/run/<plugin>/<run>/surface`):
 ```
 path_status:  {<path>: {ok, redirect, miss, login, refused, error, last: ISO time, on_map: true|false}}
 run_requests: {total, ok, redirect, miss, login, refused, error, other, discovered, discovered_shown,
-               unassigned, unassigned_miss, unassigned_redirect, frozen: true}
+               not_held, unassigned, unassigned_miss, unassigned_redirect, frozen: true}
 ```
 On each agent of `tree` (`/api/run/<plugin>/<run>/tree`): `requests`, `misses`, `redirects`, `ambiguous` and `guessed`: the requests joined to its tool calls, and how many
 of them are misses, `redirect` answers, ambiguous and guessed. On a tool line (`/api/state`, `/api/events`), absent for none:
@@ -78,9 +82,11 @@ requests_ambiguous: <how many of all its requests>,  requests_guessed: <the same
 ```
 - `path_status` has at most 400 paths: those with any answer but a miss first, then the latest. `other` answers are not in it, only in `run_requests`.
 - The seven kinds of `run_requests` add up to `total`.
-- `unassigned`, and the misses and `redirect` answers among them: `total` is the `requests` of all agents and `unassigned` together, and so for `miss` and `redirect`.
-- `frozen`: none of the run's tool lines is held any more, so what the agents have is as last computed. Absent otherwise, also when no agent has a request (after a restart that found no
-  tool line, all are `unassigned`).
+- `unassigned`, and the misses and `redirect` answers among them: requests from a time whose tool calls are held, that no one of them has.
+- `not_held`: requests with no tool call from a time whose tool calls are no longer all held. It is not part of `unassigned`, `unassigned_miss` or `unassigned_redirect`.
+  `total` is the `requests` of all agents, `unassigned` and `not_held` together.
+- `frozen`: none of the run's tool calls is held any more, so what the agents have is as last computed. Absent otherwise, also when no agent has a request (after a restart that found no
+  tool call, all are `unassigned` or `not_held`).
 - `ambiguous` and `guessed` on a request are there only when true, and never both; the two counts of a line are absent for none.
 - `discovered`: paths with a 2xx (a 304 alone is not enough) that are not on the map (`/` is on it) and do not end in `.css .js .map .png .jpg .jpeg .gif .svg
   .ico .woff .woff2 .ttf`. It is the full count (to 100,000), also when the paths kept or `path_status` are cut; `discovered_shown` is how many of them

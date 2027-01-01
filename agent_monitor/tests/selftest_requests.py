@@ -3,12 +3,14 @@ import json
 import os
 import sys
 import tempfile
+import time
 import traceback
+from unittest import mock
 
 from .. import targets
-from ..core import requests, touches
+from ..core import requests, stream, touches
 from ..server import app as server
-from .selftest_base import append, line, rec, until
+from .selftest_base import append, held, line, rec, until
 from .selftest_touches import reply, table
 from .selftest_wireup import A, B, Site, make_run, write
 
@@ -34,7 +36,7 @@ def three(agents):
 def adds_up(shot):
     """The run's requests and misses are its agents' and the unassigned ones."""
     run, agents = shot.run_requests, shot.agents.values()
-    return run["total"] == sum(v[0] for v in agents) + run.get("unassigned", 0) and run["miss"] == sum(v[1] for v in agents) + run.get("unassigned_miss", 0)
+    return run["total"] == sum(v[0] for v in agents) + run.get("unassigned", 0) + run.get("not_held", 0) and run["miss"] == sum(v[1] for v in agents) + run.get("unassigned_miss", 0)
 
 
 def answers(tmp, name, *entries, window=WINDOW, map=MAP):
@@ -58,7 +60,7 @@ def test_kinds(ok, tmp):
     shot = got.join([])[0]
     ok(shot.path_status["/a"] == {"ok": 0, "redirect": 1, "miss": 0, "login": 2, "refused": 1, "error": 1, "last": f"{DAY}T03:04:08Z", "on_map": True}, f"one path's answers {shot.path_status['/a']}")
     ok(shot.run_requests == {"total": 8, "ok": 1, "redirect": 1, "miss": 1, "login": 2, "refused": 1, "error": 1, "other": 1, "discovered": 1, "discovered_shown": 1,
-                              "unassigned": 8, "unassigned_miss": 1, "unassigned_redirect": 1}, f"the run's {shot.run_requests}")
+                              "not_held": 0, "unassigned": 8, "unassigned_miss": 1, "unassigned_redirect": 1}, f"the run's {shot.run_requests}")
     ok(shot.missed == {"/b/7"} and shot.path_status["/new"]["on_map"] is False and "secret" not in str(shot), "a path with only misses; one off the map; no query")
 
 
@@ -282,6 +284,161 @@ def test_placeholder(ok, tmp):
     ok(answers(tmp, "placeholder", entry("/zzz/a%20b"))[0].join([tool("t", "03:04:00", None, "/zzz/{id}"), tool("o", "03:04:00", None)])[0].agents == {"one": (1, 0, 0, 0, 0)}, "it still joins a request")
 
 
+def at(n):
+    """The n-th second of the made-up run, as a time of the stream."""
+    return f"{DAY}T{3 + n // 3600:02}:{n // 60 % 60:02}:{n % 60:02}.000Z"
+
+
+def call(span, cid, start, *tools, results=(), caller="strix", **kw):
+    """A finished call of 2 seconds; it makes these (id, path) tool calls and is sent the results of those ids."""
+    e = rec(span, cid, start=at(start), lab__caller=caller, gen_ai__output__messages=[{"role": "assistant", "parts": [
+        {"type": "tool_call", "id": i, "name": "sh", "arguments": {"cmd": path}} for i, path in tools]}], **kw)
+    e["end_time"] = at(start + 2)
+    e["attributes"]["gen_ai.input.messages"] = [{"role": "user", "parts": [{"type": "text", "text": "x"}]},
+                                                {"role": "tool", "parts": [{"type": "tool_call_response", "id": i, "result": "r"} for i in results]}]
+    return line(e)
+
+
+class Joined:
+    """A store and the join of run r1, as the server's two threads do them, without files."""
+
+    def __init__(self, tmp, name, *entries, cut=False, window=WINDOW, **kw):
+        self.store, self.runs = server.LiveStore(**kw), None
+        self.got, self.log, self.file = answers(tmp, name, *entries, window=window)
+        self.store.cut, self.home = cut, ("strix", "r1")
+
+    def feed(self, *lines, agent=None):
+        for x in lines:
+            self.store.feed(x)
+            span = json.loads(x)["span_id"]
+            c = self.store.calls.get(span)
+            if c and agent:
+                if c.info["conversation"] not in self.store.agents:
+                    self.store.set_agent(c.info["conversation"], agent, self.home)
+                self.store.add_paths({(span, (0, n)): {p["arguments"]["cmd"]} for n, p in enumerate(c.output[0]["parts"])})
+
+    def join(self):
+        self.log.poll()
+        rows = self.store.lines_of(self.home)
+        self.got.gaps = self.store.gaps_of(self.home, self.got.start, self.got.end)
+        self.got.take(self.log, rows)
+        shot, said = self.got.join(rows)
+        self.store.set_answers(self.home, said)
+        return shot
+
+
+def figures(shot):
+    q = shot.run_requests
+    return {a: v[0] for a, v in shot.agents.items()}, q["unassigned"], q["not_held"]
+
+
+OLDER = [call("a1", "c1", 0, ("1", "/a")), call("a2", "c1", 20, ("2", "/b/1"), results=["1"]), call("a3", "c1", 40, results=["2"])]
+ASKED = [entry("/a", at="03:00:05"), entry("/b/1", 404, at="03:00:25"), entry("/x", at="03:00:58")]
+
+
+def others(n, tools=1, start=100):
+    """Later calls of another caller, in conversations of their own."""
+    return [call(f"g{i}", f"g{i // 50}", start + i, *((str(k), "/a") for k in range(tools)), caller="tool-x") for i in range(n)]
+
+
+def test_restart(ok, tmp):
+    """The join is made from every held call, not from the 400 lines that are shown."""
+    j = Joined(tmp, "restart", *ASKED)
+    for x in OLDER:
+        j.feed(x, agent="one")
+    for x in others(450):
+        j.feed(x)
+    shown = j.store.state()["tool_lines"]
+    ok(len(shown) == 400 and not any(x["span_id"][0] == "a" for x in shown), "the lines shown are the newest 400, all of the other caller")
+    shot = j.join()
+    ok(figures(shot) == ({"one": 2}, 1, 0) and adds_up(shot) and "frozen" not in shot.run_requests, f"the older run has its requests all the same, and one that is nobody's {figures(shot)}")
+    ok([(x.id, x.started, x.ended) for x in j.store.lines_of(j.home)] == [("a1/0", at(2), at(20)), ("a2/0", at(22), at(40))], "with the ends of its calls, as on a line")
+    ok(not j.store.answers and j.store.bytes == held(j.store) and not any("/b/1" in repr([getattr(m, k) for k in m.__slots__ if k != "paths"]) for m in j.store.calls["a2"].made),
+       "only shown lines are marked; the bytes are counted; no text of the arguments is kept")
+    rows = j.store.lines_of(j.home)
+    j.feed(*others(3, start=900))
+    ok(j.store.lines_of(j.home) is rows, "another caller's calls change nothing of it")
+
+
+def test_not_held(ok, tmp):
+    """What can no longer be known is not called unassigned."""
+    j = Joined(tmp, "dropped", *ASKED, max_calls=2)
+    for x in OLDER:
+        j.feed(x, agent="one")
+    for x in others(450):
+        j.feed(x)
+    shot = j.join()
+    ok(figures(shot) == ({"one": 1}, 1, 1) and adds_up(shot) and shot.run_requests["unassigned_miss"] == 0, f"its first call was dropped before the join: that request is not held, the later one is unassigned {figures(shot)}")
+    j = Joined(tmp, "whole", *ASKED, max_conversations=3)
+    for x in OLDER:
+        j.feed(x, agent="one")
+    for x in others(450):
+        j.feed(x)
+    ok("c1" not in j.store.conversations and figures(j.join()) == ({}, 1, 2), f"its conversation was dropped whole {figures(j.join())}")
+    with mock.patch.object(stream, "MAX_PAST", 1):
+        for x in others(200, start=2000):
+            j.feed(x.replace(b'"g', b'"h'))
+        ok("c1" not in j.store.past and figures(j.join()) == ({}, 1, 2), f"also when it is forgotten {figures(j.join())}")
+    j = Joined(tmp, "unmatched", *ASKED, max_conversations=3)
+    for x in OLDER + others(450):
+        j.feed(x)
+    ok(figures(j.join()) == ({}, 1, 2), f"dropped before its run was found: it may have been this one's {figures(j.join())}")
+    ok(j.store.gaps_of(("other", "r1"), 0, None) == (), "but not one of another plugin")
+    j = Joined(tmp, "tail", *ASKED, cut=True)
+    j.feed(call("b1", "c2", 30, ("1", "/z")), agent="two")
+    ok(figures(j.join()) == ({"two": 1}, 0, 2), f"from before the first line read; the one in flight guesses the last {figures(j.join())}")
+    j.store.cut = False
+    ok(figures(j.join()) == ({"two": 1}, 2, 0), f"a log read from its start leaves nothing out {figures(j.join())}")
+    with mock.patch.object(stream, "MAX_MADE", 1):
+        j = Joined(tmp, "most", *ASKED)
+        for x in OLDER:
+            j.feed(x, agent="one")
+        j.store.lines.clear()
+        ok(j.store.made == 1 and len(j.store.calls) == 3 and figures(j.join()) == ({"one": 1}, 1, 1), f"the cap: the oldest call stays without its tool calls {figures(j.join())}")
+
+
+def test_live_then_gone(ok, tmp):
+    """A call that leaves takes nothing of what was counted while it was held."""
+    j = Joined(tmp, "live", *ASKED, max_calls=3)
+    for x in OLDER:
+        j.feed(x, agent="one")
+    was = j.join()
+    for x in others(450):
+        j.feed(x)
+    ok(figures(was) == figures(j.join()) == ({"one": 2}, 1, 0), "live, and when its lines are no longer shown")
+    for n in range(3):
+        j.feed(call(f"a{n + 4}", "c1", 1000 + 20 * n, base=2), agent="one")
+        now = j.join()
+        ok(now.agents == was.agents and adds_up(now) and now.run_requests["total"] == 3, f"{n + 1} of its calls left: nothing is lost or counted twice {figures(now)}")
+    ok(not [m for c in j.store.calls.values() for m in c.made if m.span[0] == "a"] and j.store.made == sum(len(c.made) for c in j.store.calls.values()) and j.store.bytes == held(j.store),
+       "a tool call goes with its call")
+    s = server.LiveStore(max_calls=1)
+    s.feed(OLDER[0])
+    s.set_agent("c1", "one", ("strix", "r1"))
+    s.feed(call("a2", "c1", 20, results=["1"]))
+    ok([(x.id, x.ended) for x in s.lines_of(("strix", "r1"))] == [("a1/0", at(20))] and s.state()["tool_lines"][0]["status"] == "ok", "a line still shown has its place in the join, and its end, after its call left")
+
+
+def test_idle(ok, tmp):
+    """Nothing changed: the join is not made again."""
+    root, prompts, logs = (os.path.join(tmp, "idle", x) for x in ("runs", "stream", "logs"))
+    for d in (prompts, os.path.join(logs, "dvwa")):
+        os.makedirs(d)
+    d = make_run(root, "r1")
+    write(os.path.join(d, ".state", "agents.json"), {"statuses": {A: "running", B: "running"}, "parent_of": {B: A}, "metadata": {A: {"task": "root task"}, B: {"task": "look"}}})
+    append(os.path.join(prompts, DAY + ".jsonl"), rec("a1", "c1", new=[f"You are {B}, above you {A}. Your task: look"], lab__caller="strix",
+                                                      gen_ai__output__messages=reply(("exec_command", {"cmd": "curl http://target.example/about.php"}))))
+    append(os.path.join(logs, "dvwa", DAY + ".jsonl"), json.dumps(entry("/about.php")).encode() + b"\n")
+    made, join = [], requests.Answers.join
+    with mock.patch.object(requests.Answers, "join", lambda self, lines: made.append(1) or join(self, lines)), \
+            Site(tmp, settings={"strix_runs_dir": root, "prompt_stream_dir": prompts, "access_log_dir": logs}) as site:
+        ok(until(lambda: "requests" in (site.get("/api/state")["tool_lines"] or [{}])[0]), "joined")
+        time.sleep(0.3)
+        n = len(made)
+        time.sleep(1)
+        ok(len(made) == n, f"polls with nothing new join nothing ({n}, then {len(made)})")
+
+
 def test_join_cost(ok, tmp):
     """Many seconds and many lines: each second must not go through every line."""
     asked = [0]
@@ -363,7 +520,7 @@ def test_server(ok, tmp):
         ok(x["requests"] == [{"path": "/vulnerabilities/brute", "status": 200, "kind": "ok", "method": "GET"}, {"path": "/not/there", "status": 404, "kind": "miss", "method": "GET"},
                                 {"path": "/robots.txt", "status": 200, "kind": "ok", "method": "GET", "guessed": True}] and x["requests_guessed"] == 1 and not {"requests_more", "requests_ambiguous"} & x.keys(), f"oldest first {x['requests']}")
         ok(s["path_status"]["/vulnerabilities/brute"]["on_map"] and s["run_requests"] == {"total": 3, "ok": 2, "redirect": 0, "miss": 1, "login": 0, "refused": 0, "error": 0, "other": 0, "discovered": 1, "discovered_shown": 1,
-                                                                                            "unassigned": 0, "unassigned_miss": 0, "unassigned_redirect": 0}, f"the run {s['run_requests']}")
+                                                                                            "not_held": 0, "unassigned": 0, "unassigned_miss": 0, "unassigned_redirect": 0}, f"the run {s['run_requests']}")
         ok({a["id"]: tuple(a[k] for k in requests.AGENT_COUNTS) for a in get(site, "tree")["agents"]} == {A: (0, 0, 0, 0, 0), B: (3, 1, 0, 0, 1)}, "each agent's counts")
         ok("/not/there" not in s["path_points"] and site.get("/api/map?plugin=strix&run=r1")["extras"]["points"].count("/not/there") == 0, "nor is it on the map")
         append(os.path.join(stream, DAY + ".jsonl"), rec("a2", "c2", new=["root task"], lab__caller="strix", gen_ai__output__messages=reply(("wait_for_message", {"seconds": 60}))))
@@ -389,7 +546,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_kinds, test_login_redirect, test_classes, test_bad, test_replaced, test_window, test_join, test_acting, test_many_paths, test_ambiguous, test_lines_gone, test_placeholder, test_join_cost, test_caps, test_missed, test_server):
+        for test in (test_kinds, test_login_redirect, test_classes, test_bad, test_replaced, test_window, test_join, test_acting, test_many_paths, test_ambiguous, test_lines_gone, test_restart, test_not_held, test_live_then_gone, test_idle, test_placeholder, test_join_cost, test_caps, test_missed, test_server):
             try:
                 test(ok, tmp)
             except Exception as e:
