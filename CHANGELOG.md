@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Dashboard: a browser tab icon, the `//` of the name as two rising bars on mint.
 - Dashboard: with `--lan`, a device that is not signed in no longer gets run notes, launch arguments or console text from `/api/calls` and `/api/call/<id>/output`; it sees only each call's id, times, run ids and status. (PR #371)
 - Every run shows its own name (the queue note) on the Live, Queue, Runs and detail pages and in `devtools/results.py`; `.run-names.json` can name older runs. (PR #364)
 - Agent monitor: after a restart, older runs get their target requests back per agent; requests from calls no longer held are counted separately, not as unassigned. (PR #368)
