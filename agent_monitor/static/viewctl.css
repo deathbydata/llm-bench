@@ -20,3 +20,13 @@
 [data-hide-paths] .cp-strip { display: none !important; }
 [data-hide-labels] :is(.tv-label:not(.call, .agent), .tv-label[data-kind="asset"]) { display: none !important; }
 [data-hide-calls] :is(.tv-label.call, .cp-ride, .cp-hop) { display: none !important; }
+/* Compact: a row too narrow for the full controls on its line (the selection panel's padding narrows it) keeps its height.
+   The group words stay for screen readers; the counts may take two of their short lines. */
+.al-head { container: al-head / inline-size; }
+@container al-head (max-width: 1279px) {
+  .al-head .al-counts { min-width: 30ch; }
+  .al-head .al-tools, .al-head :is(.cp-ctl, .cp-show) { gap: 4px; }
+  .al-head :is(.cp-ctl, .cp-show) .cp-btn { padding-inline: 4px; }
+  .al-head :is(.cp-ctl, .cp-show) .cp-lab { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .al-head .cp-show { border-left: 1px solid var(--am-line); padding-left: 4px; }
+}
