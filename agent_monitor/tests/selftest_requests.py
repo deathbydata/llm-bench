@@ -379,6 +379,10 @@ def test_not_held(ok, tmp):
         for x in others(200, start=2000):
             j.feed(x.replace(b'"g', b'"h'))
         ok("c1" not in j.store.past and figures(j.join()) == ({}, 1, 2), f"also when it is forgotten {figures(j.join())}")
+    j = Joined(tmp, "back", *ASKED, max_conversations=1)
+    for x in (OLDER[0], others(1, start=10)[0], OLDER[1]):
+        j.feed(x, agent="one" if x in OLDER else None)
+    ok(figures(j.join()) == ({"one": 2}, 0, 1), f"dropped while its tool call ran, and back: that one was in flight until the next call {figures(j.join())}")
     j = Joined(tmp, "unmatched", *ASKED, max_conversations=3)
     for x in OLDER + others(450):
         j.feed(x)

@@ -368,6 +368,7 @@ class _Conversation:
         self.prefix_size = 0
         self.seq = 0
         self.lost = None            # (from, to) in seconds: when the tool calls were in flight that are not held any more
+        self.waits = False          # the last of them had no result yet: they were in flight until the next call at most
         self.stirred = 0            # goes up when what is known of its tool calls changes
 
 
@@ -655,6 +656,9 @@ class Store:
         """Right after _link: the lines of the tool calls whose results this call was sent, and of those it makes itself."""
         span, cid = c.info["span_id"], c.info["conversation"]
         conv = self.conversations[cid]
+        at = _seconds(c.info["start_time"]) if conv.waits else None
+        if at is not None and at > conv.lost[1]:
+            conv.lost, conv.waits = (conv.lost[0], at), False
         results = _parts(input, "tool_call_response")
         if results:
             before, asked = {m.id: m for k in conv.calls if k.order < c.order for m in k.made}, {}
@@ -729,7 +733,7 @@ class Store:
             if at is not None:
                 end = _seconds(m.ended) if m.ended else after       # with no result seen: until the next call at most
                 start, last = conv.lost or (at, at)
-                conv.lost = min(start, at), max(last, at, at if end is None else end)
+                conv.lost, conv.waits = (min(start, at), max(last, at, at if end is None else end)), conv.waits or end is None
         conv.stirred += 1
 
     def _resize(self, x):
