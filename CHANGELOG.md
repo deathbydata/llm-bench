@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: a caller with a place in front of its name (`site2-strix`) goes to that name's plugin, so its commands get their agent.
 - Agent monitor: a command box that finds no free place waits for one instead of being dropped, and on a crowded view it may cover agents and path ends, never a panel or another box.
 - Agent monitor: the Target view shows the whole command of each call in a box for a few seconds, then fades it; hover holds it, a click pins the call; commands are kept up to 2,000 characters.
 - Dashboard: a browser tab icon, the `//` of the name as two rising bars on mint.

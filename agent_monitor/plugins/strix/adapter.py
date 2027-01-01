@@ -8,6 +8,8 @@ import sqlite3
 import time
 import urllib.parse
 
+from agent_monitor.plugins import claimed
+
 MAX_BYTES = 20 * 1024 * 1024
 STALE = 1800            # seconds without a write in its folder after which a run that says "running" was cut off
 STARTING = 600          # seconds a run without agents may still be about to write its root
@@ -364,7 +366,7 @@ def _rival(other, theirs, first, opening, aid):
 
 def match(run, conversation):
     """A sub-agent's first message ends in its identity block; the root's is its task and names nobody.  No guess: else None."""
-    if not getattr(run, "folder", None) or _dict(conversation).get("caller") not in CALLERS:
+    if not getattr(run, "folder", None) or not claimed(_dict(conversation).get("caller"), CALLERS):
         return None
     first, opening = _epoch(conversation.get("first_time")), _opening(conversation.get("first_record"))
     if first is None or opening is None or not _holds(run, first):

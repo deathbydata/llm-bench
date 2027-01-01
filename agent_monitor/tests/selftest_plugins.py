@@ -99,6 +99,14 @@ def test_manifests(ok, tmp):
     ok("KeyError" in err and "secret" not in err, "error recorded without content")
     ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
     ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
+    ok(plugins.for_caller("site2-strix") == "strix" and plugins.for_caller("site2-artex") == "artex", "a caller with a place in front goes to the plugin")
+    ok(all(plugins.for_caller(c) == "stream" for c in ("strixx", "site2strix", "-", "", None, 5, ["strix"])), "a near miss goes to stream")
+    claims = os.path.join(tmp, "claims")
+    for name, claimed in (("a", "strix"), ("b", "site2-strix"), ("c", "x-site2-strix")):
+        write(os.path.join(claims, name, "plugin.json"), manifest(name, callers=[claimed]))
+    table(ok, "which claim wins", [
+        ("exact over an ending", plugins.for_caller("site2-strix", claims) == "b"),
+        ("the longest ending", plugins.for_caller("y-x-site2-strix", claims) == "c" and plugins.for_caller("y-site2-strix", claims) == "b")])
 
     evil = "<img src=x onerror=1>"
     got = lambda *rows: [(f.get("id"), f["level"], f.get("raw")) for f in plugins.call("levels", "findings", list(rows), folder=folder)]
@@ -192,6 +200,7 @@ def test_shapes(ok, tmp):
     ok(conv(f"{B} look", caller="web") is None, "match only for a claimed caller")
     table(ok, "match basics", [
         ("match hit", conv(f"you are agent {B}, look") == B),
+        ("match hit for a caller with a place in front", conv(f"you are agent {B}, look", caller="site2-strix") == B),
         ("match hit in a record object", conv({"messages": [{"role": "user", "content": f"id {B}: look"}]}) == B),
         ("match miss", conv("no id here") is None and conv(f"x{B}0 look") is None),
         ("match ambiguous", conv(f"{B} and {C} look") is None),
