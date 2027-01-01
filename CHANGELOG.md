@@ -6,6 +6,16 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: after a restart, older runs get their target requests back per agent; requests from calls no longer held are counted separately, not as unassigned. (PR #368)
+- Agent monitor: SHOW toggles for the legend, ticker, paths, labels and calls; the Target view hides the labels of objects on the far side of the sphere, and its facts block has three levels of detail. (PR #368)
+- Agent monitor: the pages show redirects, unassigned and frozen requests, guessed or ambiguous matches, a "follow-up" endpoint state, STREAM LOST, whole-run totals and only the shown run's traffic. (PR #363)
+- Agent monitor: local times throughout with UTC on hover, one endpoint state rule for scene and panel, "judged clean" wording, "unfinished" Feed rows, and counts that say what they count. (PR #362)
+- Agent monitor: requests in the target's log go only to commands that can make them; what is unassigned, ambiguous or guessed is counted. (PR #361)
+- Agent monitor: a conversation dropped by the limits keeps its agent and totals when it comes back, a call whose end was lost stops showing as running after 5 minutes, and the state says whether the stream is alive. (PR #359)
+- Agent monitor: the server says which run each conversation belongs to; an ARTEX agent whose first model call failed is still placed; a retried call shows its paths. (PR #358)
+- Agent monitor: a dead Strix run's agents read stopped, follow-ups have their own state, and ended runs keep their access-log window. (PR #357)
+- Agent monitor: no endpoint touch from a Referer header, an echo, a comment or an output file name. (PR #356)
+- Agent monitor: access-log request classes add up; redirects are their own class, and "discovered" no longer counts static files, redirects or dot-segment paths. (PR #355)
 - Agent monitor: the selection panel slides in over the view instead of taking its own column; a selected endpoint lists the agent calls that touched it, and the CALL card links back to the endpoint and into the agent's history.
 - Agent monitor: a conversation that restarts from its opening is a new conversation, so each run's root agent gets its own calls.
 - Agent monitor: a live Strix run's agents are read from its database while Strix has not written, or not yet updated, agents.json.

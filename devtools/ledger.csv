@@ -580,3 +580,36 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2026-12-31,am,selection panel endpoint calls SP-S2,build,sonnet,174000,70,ok,"PR #348; over its 30-call budget (test lock waits, page stub)"
 2026-12-31,am,selection panel overlays SP-S3,fix,sonnet,107000,17,ok,PR #348; found in the integrator's screenshot read
 2026-12-31,am,selection panel screenshots,test,sonnet,95000,13,ok,"PR #348; made-up data, for the integrator's look"
+2026-12-31,am,"feed sweep reader A, prompt stream",research,opus,166000,20,ok,read-only report
+2026-12-31,am,"feed sweep reader B, access log",research,opus,135000,21,ok,read-only report
+2026-12-31,am,"feed sweep reader C, pages",research,opus,201000,21,ok,read-only report
+2026-12-31,am,feed sweep report,docs,opus,129000,14,ok,private report
+2026-12-31,am,feed sweep mock-up,docs,opus,365000,80,ok,four owner comments became VC1 and VC2
+2026-12-31,am,feed sweep page unit FS-1a,build,sonnet,126000,43,ok,PR #362 (wave 1)
+2026-12-31,am,feed sweep page unit FS-1b,build,sonnet,122000,32,ok,PR #362 (wave 1)
+2026-12-31,am,feed sweep page unit FS-1c,build,sonnet,109000,21,ok,PR #362 (wave 1)
+2026-12-31,am,feed sweep page unit FS-1d,build,sonnet,96000,20,ok,PR #362 (wave 1)
+2026-12-31,am,feed sweep page unit FS-1e,build,sonnet,88000,10,ok,PR #362 (wave 1)
+2026-12-31,am,feed sweep wire-up FS-1w,build,sonnet,168000,77,ok,PR #362; one state rule for scene and panel
+2026-12-31,am,feed sweep server unit FS-2a,build,sonnet,101000,13,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2a check,check,opus,84000,14,ok,fix mode
+2026-12-31,am,feed sweep server unit FS-2b,build,opus,167000,17,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2b check,check,opus,100000,15,ok,fix mode
+2026-12-31,am,feed sweep server unit FS-2c,build,opus,129000,14,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2c check,check,opus,95000,14,ok,fix mode
+2026-12-31,am,feed sweep server unit FS-2d,build,opus,150000,17,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2d check,check,opus,103000,16,ok,fix mode
+2026-12-31,am,feed sweep server unit FS-2e,build,sonnet,81000,10,ok,wave 2 server
+2026-12-31,am,feed sweep server unit FS-2f,build,sonnet,98000,9,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2f fix,fix,sonnet,65000,7,ok,wave 2 server
+2026-12-31,am,feed sweep FS-2f check,check,opus,68000,6,ok,fix mode
+2026-12-31,am,path colour check fix FX1,fix,sonnet,75000,35,ok,PR #360; test only
+2026-12-31,am,feed sweep page unit FS-2g-1,build,sonnet,177000,43,ok,PR #363 (wave 2 page)
+2026-12-31,am,feed sweep page unit FS-2g-2,build,sonnet,152000,30,ok,"PR #363; lost at a restart before its report, cost to its last notice, committed by the integrator"
+2026-12-31,am,feed sweep uitest_all fix FS-2g-3,fix,sonnet,108000,15,ok,PR #363; test expectations only
+2026-12-31,am,view controls SHOW toggles VC1,build,sonnet,85000,18,ok,PR #368 (wave)
+2027-01-01,am,view controls far labels and facts detail VC2,build,sonnet,114000,22,ok,PR #368 (wave)
+2027-01-01,am,request join after a restart RJ1,build,opus,202000,28,ok,PR #368; found by the integrator after a deploy
+2027-01-01,am,view controls row wrap fix VC1,fix,sonnet,78000,14,ok,PR #368; CI found the row wrapping with the panel open
+2027-01-01,am,view controls far-label check fixes VC2,fix,sonnet,127000,17,ok,PR #368; older checks expected far-side labels
+2027-01-01,am,request join after a restart check,check,opus,141000,25,ok,PR #368; fixed 4 faults in the check
