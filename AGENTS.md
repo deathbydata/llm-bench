@@ -76,9 +76,9 @@ Read these by line range only. Find the range with `grep -n`.
 | `agent_monitor/tests/uitest_target.py` | 1,150 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
-| `agent_monitor/tests/selftest_plugins.py` | 520 |
+| `agent_monitor/tests/selftest_plugins.py` | 540 |
 | `agent_monitor/tests/selftest_requests.py` | 610 |
-| `agent_monitor/plugins/strix/adapter.py` | 500 |
+| `agent_monitor/plugins/strix/adapter.py` | 520 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 

@@ -13,6 +13,9 @@ from agent_monitor.plugins import claimed
 MAX_BYTES = 20 * 1024 * 1024
 STALE = 1800            # seconds without a write in its folder after which a run that says "running" was cut off
 STARTING = 600          # seconds a run without agents may still be about to write its root
+READ_SECONDS = 2        # the whole read of agents.db
+MAX_ROWS = 100_000      # rows taken from a query of it
+MAX_VALUE = 8 * 1024 * 1024     # length of one value of it
 NEAR = 200              # characters between two parts of a sub-agent's identity block, at most
 WORD = re.compile(r"(?:(?<![0-9a-zA-Z])|(?<=\\[nrt]))[0-9a-f]{8}(?![0-9a-zA-Z]|-[0-9a-f]{4}-)")
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as _f:
@@ -104,10 +107,19 @@ def _read_db(path):
     # `immutable`: no lock and no -shm file.  Three slashes before a drive, four before a UNC host: SQLite takes no host in a URI.
     uri = "file://" + ("" if path.startswith("/") else "/") + urllib.parse.quote(path) + "?mode=ro&immutable=1"
     with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+        end = time.monotonic() + READ_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() > end, 100)
+        if hasattr(con, "setlimit"):        # new in 3.11
+            con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE)
+        con.execute("PRAGMA trusted_schema=OFF")
+        plain = {name for name, sql in con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'") if str(sql).startswith("CREATE TABLE ")}
+        if not {"agent_sessions", "agent_messages"} <= plain:       # no view, no virtual table
+            raise sqlite3.DatabaseError("agents.db lacks the expected tables")
         con.text_factory = lambda b: b.decode("utf-8", "replace")
-        sessions = [s for s, in con.execute("SELECT session_id FROM agent_sessions ORDER BY created_at, rowid") if isinstance(s, str) and s]
+        found = con.execute("SELECT session_id FROM agent_sessions ORDER BY created_at, rowid").fetchmany(MAX_ROWS)
+        sessions = [s for s, in found if isinstance(s, str) and s]
         rows = con.execute("SELECT session_id, message_data FROM agent_messages WHERE message_data LIKE '%function_call%' AND (message_data LIKE"
-                           " '%create_agent%' OR message_data LIKE '%stop_agent%' OR message_data LIKE '%agent_id%') ORDER BY id").fetchall()
+                           " '%create_agent%' OR message_data LIKE '%stop_agent%' OR message_data LIKE '%agent_id%') ORDER BY id").fetchmany(MAX_ROWS)
     calls, created, stops = {}, {}, []
     for session, text in rows:              # an output does not name its tool: its call does
         m = _parsed(text)
@@ -125,7 +137,7 @@ def _read_db(path):
     return sessions, created, stops
 
 
-_DB = {}        # run folder: ((size, mtime) of its agents.db, what _read_db gave)
+_DB = {}        # run folder: ((size, mtime) of its agents.db, what _read_db gave; None when it failed)
 
 
 def _agents(run):
@@ -153,8 +165,11 @@ def _db_agents(run, root_name=True):
         stat = os.stat(path)
         seen, kept = (stat.st_size, stat.st_mtime_ns), _DB.get(folder)
         if not kept or kept[0] != seen:
+            kept = _DB[folder] = seen, None         # stays so when the read fails
             kept = _DB[folder] = seen, _read_db(path)
     except (OSError, ValueError, sqlite3.Error):
+        return {}
+    if kept[1] is None:
         return {}
     sessions, created, stops = kept[1]
     names = {aid: _str(out.get("name")) for aid, (_, out) in created.items()}
