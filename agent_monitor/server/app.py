@@ -168,7 +168,9 @@ class LiveStore(Store):
             self.lost[owner] = requests.merged([*self.lost.get(owner, ()), conv.lost])[-MAX_LOST:]
 
     def _owner(self, conv):
-        """(plugin, run id) of a conversation, also of a dropped one; no run id for one that was not matched."""
+        """(plugin, run id) of a conversation, also of a dropped one; no run id for one that was not matched, nor a plugin for the calls without one."""
+        if conv.id == NO_CONVERSATION:      # no run is ever found for them, held or not
+            return None, None
         home = self.homes.get(conv.id) if conv.id in self.conversations else conv.place[1]
         return home or (plugins.for_caller(_caller(conv), self.plugins_dir), None)
 
@@ -277,13 +279,28 @@ class LiveStore(Store):
                                               for m in sorted(made.values(), key=lambda m: m.born)]
             return had[1]
 
+    def _unknown(self, conv):
+        """(from, to) when tool calls of the conversation were in flight that are not held any more, or None.  Also those held, when no run can be
+        found for it any more (see unmatched): its first calls are not held."""
+        first = conv.calls[0] if conv.calls else None
+        if conv.id in self.homes or not first or not (conv.dropped or first.base):
+            return conv.lost
+        had = conv.__dict__.get("unknown")
+        if not had or had[0] != conv.stirred:
+            at = [requests.epoch(t) for c in conv.calls for m in c.made for t in (m.time, m.ended)] + list(conv.lost or ())
+            if not conv.dropped:        # one from before the lines read may have been in flight until its first call
+                at += [requests.epoch(first.info["start_time"]), self.first_at if self.cut else None]
+            at = [t for t in at if t is not None]
+            had = conv.unknown = conv.stirred, (min(at), max(at)) if at else None
+        return had[1]
+
     def gaps_of(self, home, start, end):
         """The times, as requests.merged gives them, inside `start` to `end` (None: open) for which tool calls of the run are not held any more, or may
-        have been: a dropped conversation of its plugin that no run was found for, and what is from before the first line read."""
+        have been: a conversation of its plugin that no run was found for before its first calls were dropped, and what is from before the first line read."""
         end = math.inf if end is None else end
         with self.changed:
             out = [*self.lost.get(home, ()), *self.lost.get((home[0], None), ())]
-            out += [v.lost for d in (self.conversations, self.past) for v in d.values() if v.lost and self._owner(v) in (home, (home[0], None))]
+            out += [t for d in (self.conversations, self.past) for v in d.values() for t in (self._unknown(v),) if t and self._owner(v) in (home, (home[0], None))]
             if self.cut:
                 out.append((-math.inf, math.inf if self.first_at is None else self.first_at))
         return requests.merged((max(a, start), min(b, end)) for a, b in requests.merged(out) if b >= start and a <= end)

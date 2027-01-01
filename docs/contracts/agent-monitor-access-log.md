@@ -63,7 +63,8 @@ may delete files older than 7 days.
 - **Calls no longer held.** The join remembers a run's tool calls after their call is dropped (2,000, with 20,000 paths), so its figures stay as last computed, also
   when the log is counted anew. What was dropped before the first join, as after a restart, is not known to it: a request with no line from a
   time when such tool calls were in flight, or from before the first line read of the prompt stream when the first load left its start out, is **not held**, not unassigned.
-  A dropped conversation that no run was found for counts for every run of its plugin: it may have been that run's.
+  A dropped conversation that no run was found for counts for every run of its plugin: it may have been that run's. So does one still held whose first calls
+  are not (dropped, or from before the first line read): no run can be found for it any more. Calls without a conversation id never count.
 - **Touch rule.** A touched path whose every answer is a `miss` has no point, no link and no place in `path_points`, and is not counted as
   touched. It comes back with its first other answer. A path with no answer in the log stays as it is.
 

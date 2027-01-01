@@ -388,6 +388,23 @@ def test_not_held(ok, tmp):
         j.feed(x)
     ok(figures(j.join()) == ({}, 1, 2), f"dropped before its run was found: it may have been this one's {figures(j.join())}")
     ok(j.store.gaps_of(("other", "r1"), 0, None) == (), "but not one of another plugin")
+    j = Joined(tmp, "long", *ASKED, max_calls=2)
+    for x in OLDER:
+        j.feed(x)
+    ok(figures(j.join()) == ({}, 1, 2), f"its first call dropped before its run was found: none can be found now, so what it still holds may be this one's too {figures(j.join())}")
+    for cut, want in ((False, ({}, 2, 1)), (True, ({}, 1, 2))):
+        j = Joined(tmp, f"begun{cut}", *ASKED, cut=cut)
+        for x in (call("a2", "c1", 20, ("2", "/b/1"), base=2), OLDER[2]):
+            j.feed(x)
+        ok(figures(j.join()) == want, f"the same when its first calls were never read {figures(j.join())}")
+    j = Joined(tmp, "whole unmatched", *ASKED)
+    for x in OLDER:
+        j.feed(x)
+    ok(figures(j.join()) == ({}, 3, 0), f"one held from its start that no run claims is nobody's {figures(j.join())}")
+    j = Joined(tmp, "none", *ASKED, max_calls=1)
+    for x in OLDER:
+        j.feed(line({**json.loads(x), "attributes": {k: v for k, v in json.loads(x)["attributes"].items() if k != "gen_ai.conversation.id"}}))
+    ok(j.store.conversations[stream.NO_CONVERSATION].lost and figures(j.join()) == ({}, 3, 0), f"calls without a conversation are never a run's {figures(j.join())}")
     j = Joined(tmp, "tail", *ASKED, cut=True)
     j.feed(call("b1", "c2", 30, ("1", "/z")), agent="two")
     ok(figures(j.join()) == ({"two": 1}, 0, 2), f"from before the first line read; the one in flight guesses the last {figures(j.join())}")
