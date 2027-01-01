@@ -1,7 +1,7 @@
 """Headless Edge test of the agent monitor's Target view (3D) on synthetic models: an unknown host and a host with a map.
 Prints one PASS/FAIL line per check, saves four screenshots to a temp folder, exits non-zero on any failure.
 Takes the shared test lock; give --locked when the caller (select_tests.py --run) already holds it."""
-import base64, copy, functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, copy, functools, http.server, json, math, os, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -329,6 +329,7 @@ def checks(ws, url, shots):
     load()
     js("open3d(%s)" % json.dumps(map_model()))
     print("frame rate: %.0f fps, %.1f ms a frame on the page's thread" % tuple(js("fps(90)")), flush=True)
+    far_side(js, dbg, act, by)
     js("view.destroy()")
     m = base_model()
     js("prefs.camera = {az: 0, pitch: .3, zoom: 1, auto: false}")
@@ -376,7 +377,8 @@ def checks(ws, url, shots):
     fig = lambda k: js("document.querySelector('[data-fig=%s]').textContent" % k)
     ok(fig("touched") == "10 / 31 endpoints" and fig("vulns").startswith("2 / 6 found · 1 missed · 1 not on the map"), "readout: touched and found of total", [fig("touched"), fig("vulns")])
     vis = [x for x in d["labels"] if x["visible"]]
-    ok({x["key"] for x in vis} == {"agent:" + a["id"] for a in AGENTS} | {"ep:e-injection1", "ep:e-client-side1", "ep:e-file1", "belt"}, "far view: the names of agents, breached endpoints and the band off the map only", [x["key"] for x in vis])
+    near = {"agent:" + a["id"] for a in d["agents"] if a["front"]} | {"ep:" + i for i in ("e-injection1", "e-client-side1", "e-file1") if by(d["endpoints"], i)["front"]} | {"belt"}
+    ok({x["key"] for x in vis} == near, "far view: the names of agents, breached endpoints and the band off the map only, on the near side", [x["key"] for x in vis])
     ok(not overlap(d), "far view: no label overlaps another", overlap(d))
     ok(js("spread()") > 12, "the canvas is not blank", js("spread()"))
     mid, bg = s["v-db"]["mid"], js("pixel(3, 3)")
@@ -596,7 +598,7 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
     d = dbg()
     shot("live-rest")
 
-    ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"]), "a busy run at rest: every agent is named", [x["text"] for x in d["labels"] if not x["visible"]])
+    ok(all(label(d, "agent:" + a["id"])["visible"] for a in m["agents"] if by(d["agents"], a["id"])["front"]), "a busy run at rest: every agent on the near side is named", [x["text"] for x in d["labels"] if not x["visible"]])
 
     # every agent is named with the transcript open, whatever side of the scene is behind it, and after a change of run (each turn here is a run of its own)
     fresh(m, 1600, 1136, 0, 310)
@@ -614,7 +616,7 @@ def live_checks(ws, js, load, mouse, stage, click, shot, dbg, act, overlap, by):
             "map": {**m["map"], "title": "a long title of a map " * 6}}
     js(turn % (0, "(%s)" % json.dumps(long), "long"))
     d = dbg()
-    ok(not lost(d, js(panel), ["n0", "n1", "n2"]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
+    ok(not lost(d, js(panel), [i for i in ["n0", "n1", "n2"] if by(d["agents"], i)["front"]]) and not overlap(d), "another run, with very long names: every agent is named", [[x["text"][:60], x["visible"], x["box"]] for x in d["labels"]])
     fresh(m)
     d = dbg()
 
@@ -895,6 +897,43 @@ def ways(js, click, dbg, shot, motion, until, by):
     motion("no-preference")
     ok(js("errors") == [], "call paths: no page, shader or CSP errors", js("errors"))
     js("view.destroy()")
+
+
+def far_side(js, dbg, act, by):
+    """Far-side labels are hidden while their markers stay; the DETAIL control of the facts block."""
+    label = lambda d, k: next((x for x in d["labels"] if x["key"] == k), None)
+    turn = lambda az: js("prefs = {camera: {az: %f, pitch: 0, zoom: 1, auto: false}}; view.update({...model, selection: null, run: {...model.run, id: 'turn%f'}}); settle()" % (az, az))
+    found = None
+    for i in range(8):        # a quarter turn at a time until some endpoint with a label is behind
+        turn(i * math.pi / 4)
+        d = dbg()
+        found = next(((e, i * math.pi / 4) for e in d["endpoints"] if e["shown"] and e["visible"] and not e["front"] and label(d, "ep:" + e["id"])), None)
+        if found:
+            break
+    ok(found, "far side: an endpoint is behind the sphere", d["endpoints"])
+    if found:
+        e, az = found
+        key, now = "ep:" + e["id"], by(d["endpoints"], e["id"])
+        ok(not label(d, key)["visible"] and now["shown"] and now["visible"], "far side: the label is hidden, its marker is not", [label(d, key), now])
+        js("view.update({...model, selection: {kind: 'endpoint', id: %s, focus: null}})" % json.dumps(e["id"]))
+        d = dbg()        # before the camera has turned to it
+        ok(not by(d["endpoints"], e["id"])["front"] and label(d, key) and label(d, key)["visible"], "far side: the selected object keeps its label", label(d, key))
+        turn(az + math.pi)
+        d = dbg()
+        ok(by(d["endpoints"], e["id"])["front"] and label(d, key) and label(d, key)["visible"], "far side: turned to the front, the label shows", label(d, key))
+    rows = lambda: js("[...document.querySelectorAll('.tv-hud.tl [data-row]')].filter((n) => n.offsetParent).map((n) => n.dataset.row)")
+    level = lambda: js("document.querySelector('.tv-detail').textContent")
+    full = rows()
+    ok(level() == "DETAIL full" and js("document.querySelector('.tv-detail').tagName === 'BUTTON' && !!document.querySelector('.tv-detail').ariaLabel") and "map" in full and "shell" in full, "facts: full shows every row", [level(), full])
+    act("detail")
+    ok(level() == "DETAIL less" and rows() == [r for r in full if r in ("target", "shell", "touched", "vulns", "breach", "requests")], "facts: less", rows())
+    act("detail")
+    ok(level() == "DETAIL min" and rows() == [r for r in full if r in ("target", "vulns", "breach")], "facts: min", rows())
+    ok(js("localStorage.getItem('am.target.facts')") == "min", "facts: the level is kept")
+    js("view.destroy(); document.getElementById('root').replaceChildren(); open3d(model)")
+    ok(level() == "DETAIL min", "facts: and holds for a new mount", level())
+    act("detail")
+    ok(level() == "DETAIL full" and rows() == full, "facts: full again", rows())
 
 
 def access_log(js, dbg, motion, until, by, overlap):

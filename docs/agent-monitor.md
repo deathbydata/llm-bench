@@ -268,3 +268,8 @@ An endpoint the agent left open for later is "follow-up", with a mark of its own
   At most 32 effects run at once, and none with reduced motion or in a hidden tab.
 - **Which lines.** `model.tool_lines` has the lines of the plugin and run shown. `model.run` stays `null` until the run's agents and the stream's
   first answer are there, so the history of a run is never taken for new lines.
+
+**Target view: far-side labels and the facts block.** A label whose object is on the far side of the sphere from the camera fades out as the view
+turns; its marker, ring, lines and paths draw as before. The chosen or pointed object, the pinned call and the calls in flight keep their labels,
+and in the cutaway, where the near half is gone, all labels stay. The TARGET facts block has one DETAIL button that cycles full, less (target,
+shell, touched, vulns, breach, requests) and min (target, vulns, breach); the browser remembers it. It does not change the view's own detail level.
