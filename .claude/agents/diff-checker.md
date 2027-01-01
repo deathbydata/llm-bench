@@ -12,6 +12,7 @@ You check one change that you did not write, then fix the small local faults you
 - If the change is uncommitted, read it with `git diff -- <file>`; for an untracked file, read the ranges the brief names.
 - Answer every question with evidence: file and line, and the reasoning in a sentence or two. "Looks fine" is not an answer.
 - Report anything else you find that is wrong, but do not go hunting outside the diff and the code it calls.
+- In a public repo, always also ask: does the diff, a commit message, the PR text or a test fixture give away anything sensitive (AGENTS.md rule 8.15)? Report a yes only to whoever started you, never in a PR comment, and do not repeat a secret's value.
 - Stay within the tool-call budget the brief states. If you run out, report what you did not get to.
 
 Report in under 25 lines: an answer per question, then numbered faults, each with severity (breaks behaviour / wrong in an edge case / cosmetic), file and line, and a concrete input or state that shows it. If you found none, say so plainly.
