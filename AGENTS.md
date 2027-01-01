@@ -67,18 +67,18 @@ Read these by line range only. Find the range with `grep -n`.
 | `tests/prompttap_selftest.py` | 840 |
 | `agent_monitor/selftest.py` | 510 |
 | `agent_monitor/core/stream.py` | 1,000 |
-| `agent_monitor/server/app.py` | 1,140 |
+| `agent_monitor/server/app.py` | 1,180 |
 | `agent_monitor/static/views/graph.js` | 850 |
 | `agent_monitor/static/views/target.js` | 1,000 |
-| `agent_monitor/tests/selftest_base.py` | 1,280 |
+| `agent_monitor/tests/selftest_base.py` | 1,370 |
 | `agent_monitor/tests/uitest_all.py` | 830 |
 | `agent_monitor/tests/uitest_shell.py` | 800 |
 | `agent_monitor/tests/uitest_target.py` | 1,150 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
-| `agent_monitor/tests/selftest_plugins.py` | 540 |
+| `agent_monitor/tests/selftest_plugins.py` | 570 |
 | `agent_monitor/tests/selftest_requests.py` | 610 |
-| `agent_monitor/plugins/strix/adapter.py` | 520 |
+| `agent_monitor/plugins/strix/adapter.py` | 540 |
 
 The dashboard scripts (`dashboard/app.js`, `dashboard/pages/*.js`) have very long lines: grep for the function and read a narrow range.
 

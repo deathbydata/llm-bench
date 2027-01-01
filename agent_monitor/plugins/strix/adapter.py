@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 import urllib.parse
 
@@ -239,13 +240,36 @@ def _last_write(folder):
         return None
 
 
+_KEPT = {}      # runs folder -> {folder name: (size and time of run.json, the run, its addresses, its start)}, runs that are over only
+
+
+def _signature(entry):
+    """(size, time) of the folder's run.json; None for none, and for a link."""
+    if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():      # new in 3.12
+        return None
+    try:
+        st = os.lstat(os.path.join(entry.path, "run.json"))
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else None
+
+
 def runs(root):
     found = []
     try:
         entries = list(os.scandir(root)) if root else []
     except (OSError, TypeError, ValueError):
         return []
+    had, kept = _KEPT.get(root, {}), {}
     for entry in entries:
+        sig = _signature(entry)
+        old = had.get(entry.name)
+        if sig is not None and old and old[0] == sig:
+            kept[entry.name] = old
+            run = Run(old[1])           # a copy: the caller may change it
+            run.folder, run.addresses = entry.path, old[2]
+            found.append((old[3], entry.name, run))
+            continue
         meta = _load(entry.path, "run.json")
         if not isinstance(meta, dict):
             continue
@@ -270,6 +294,9 @@ def runs(root):
             except OSError:
                 began = 0
         found.append((began, entry.name, run))
+        if sig is not None and status != "running" and _str(meta.get("end_time")):
+            kept[entry.name] = sig, dict(run), run.addresses, began
+    _KEPT[root] = kept
     return [run for *_, run in sorted(found, key=lambda t: t[:2], reverse=True)]
 
 

@@ -34,6 +34,8 @@ MAX_CLIENTS = 8
 PING_S = 15
 STALL_S = 300
 POLL_S = 1
+REST_AFTER_S = 600                      # a run that is over and whose files are this long unchanged is at rest
+REST_LOOK_S = 30                        # how often the folder of a run at rest is looked into
 # A ping is also filler: small ones would sit in the socket buffers for hours, and a client that stopped reading never show.
 PING = b": ping\n" + (b":" + b"." * 1022 + b"\n") * 64 + b"\n"
 HELD_RUNS = 8                           # runs whose data is kept parsed
@@ -433,6 +435,14 @@ def _files(folder):
     return out
 
 
+def _rests(files, changed, clock):
+    """No file of the run folder was written, or seen to change, for REST_AFTER_S.  changed: when a change was last seen."""
+    if not isinstance(files, dict) or (changed is not None and clock - changed < REST_AFTER_S):
+        return False
+    before = (time.time() - REST_AFTER_S) * 1e9
+    return all(sig is not None and sig[1] <= before for sig in files.values())
+
+
 def _parses(path):
     """Not so: half-written, or larger or deeper than an adapter reads."""
     try:
@@ -505,6 +515,9 @@ class Runs:
         self.held = collections.OrderedDict()       # (plugin, run id) -> {capability: (value, its JSON)}
         self.checked = {}               # path -> (size and mtime, does it parse)
         self.version = 0
+        self.looked = {}                # plugin -> {folder: (its own size and time, when looked into, when seen to change)}
+        self.rested = set()             # (plugin, folder) the last poll did not look into
+        self.early = set()              # (plugin, run id) read for a request while its folder was not looked into
         self.touched = {}               # run id -> its touches; only the watcher changes them
         self.where = {}                 # run id -> the addresses of its target, all it ever had
         self.hosts = {}                 # run id -> (what it was made from, its target map or None)
@@ -532,13 +545,36 @@ class Runs:
         if not root:
             return
         old, now = self.seen.get(name), {}
+        had, looked, clock = self.looked.get(name, {}), {}, time.monotonic()
+        running = {self._entry(r) for r in self.runs[name] if r.get("status") == "running"}
+        over = {self._entry(r) for r in self.runs[name]} - running
+        self.rested -= {k for k in self.rested if k[0] == name}
         try:
             with os.scandir(root) as it:
                 for e in it:
-                    if not _is_link(e):
-                        now[e.name] = _files(e.path) if e.is_dir() else _stat(e.path)
+                    if _is_link(e):
+                        continue
+                    if not e.is_dir():
+                        now[e.name] = _stat(e.path)
+                        continue
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        own = st.st_size, st.st_mtime_ns
+                    except OSError:
+                        own = None
+                    was, at, changed = had.get(e.name, (None, 0, None))
+                    files = (old or {}).get(e.name)
+                    if e.name in over and own is not None and own == was and clock - at < REST_LOOK_S and _rests(files, changed, clock):
+                        now[e.name], looked[e.name] = files, had[e.name]
+                        self.rested.add((name, e.name))
+                        continue
+                    now[e.name] = _files(e.path)
+                    if old is not None and (files != now[e.name] or own != was):
+                        changed = clock
+                    looked[e.name] = own, clock, changed
         except OSError:                 # not there: no runs
             now = {}
+        self.looked[name] = looked
         if now == old:
             return
         self.version += 1
@@ -560,7 +596,8 @@ class Runs:
             if d in now and old is not None and old.get(d) == now[d]:
                 continue
             if key in self.held:
-                self._load(name, r)
+                self._load(name, r, key in self.early)
+                self.early.discard(key)
             elif r["id"] in was:                # not held, so not compared: any of it may have changed
                 for cap in self.plugins[name]["capabilities"]:
                     self.store.run_event(f"{name}/{r['id']}/{cap}")
@@ -587,8 +624,8 @@ class Runs:
                 bad = bad or not self.checked[path][1]
         return bad or _files(folder) != files
 
-    def _load(self, name, run):
-        """Reads every capability of a run; an event for each that changed."""
+    def _load(self, name, run, tell=False):
+        """Reads every capability of a run; an event for each that changed, with `tell` for every one."""
         key, d = (name, run["id"]), self._entry(run)
         files = self.seen[name].get(d)
         had = self.held.get(key, {})
@@ -597,7 +634,7 @@ class Runs:
             caps = {c: _keep_good(had[c][0], v) for c, v in caps.items()}
         self.held[key] = {c: (v, json_bytes(v)) for c, v in caps.items()}
         for c, (_, text) in self.held[key].items():
-            if had and had[c][1] != text:
+            if tell or had and had[c][1] != text:
                 self.store.run_event(f"{name}/{run['id']}/{c}")
 
     def list(self, name):
@@ -618,6 +655,8 @@ class Runs:
             key = (name, rid)
             if key not in self.held:
                 self._load(name, run)
+                if (name, self._entry(run)) in self.rested:     # it may be newer than a page has: the next look must tell
+                    self.early.add(key)
             self.held.move_to_end(key)
             while len(self.held) > HELD_RUNS:
                 self.held.popitem(last=False)

@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import random
+import shutil
 import socket
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from unittest import mock
 from .. import plugins
 from ..core import stream
 from ..server import app as server
-from .selftest_plugins import B, make_run
+from .selftest_plugins import B, make_run, write
 
 T0 = 1767323045.0       # 2026-01-02T03:04:05Z
 
@@ -982,6 +983,90 @@ def test_first_usage(ok, tmp):
     ok(store.agents == {"late": "a1", "with": B, "without": B}, f"first_usage: Strix matches the same with and without it ({store.agents})")
 
 
+def test_resting_runs(ok, tmp):
+    """A folder at rest is not looked into at every poll, and what changes in it is still seen."""
+    root = os.path.join(tmp, "rest")
+    long_ago = time.time() - 3600
+
+    def age(folder, at=long_ago):
+        for path, _, names in os.walk(folder, topdown=False):
+            for n in names:
+                os.utime(os.path.join(path, n), (at, at))
+            os.utime(path, (at, at))
+
+    def over(rid, into=root):
+        return make_run(into, rid, status="completed", end="2026-01-02T03:10:00+00:00")
+
+    rested = [f"r{n:02}" for n in range(20)]
+    for rid in rested:
+        age(over(rid))
+    make_run(root, "live")
+    store = server.LiveStore()
+    runs = server.Runs(store, {"strix_runs_dir": root}, None, "strix")
+    clock, files = [1000.0], server._files
+    status = lambda rid: next((r["status"] for r in runs.runs["strix"] if r["id"] == rid), None)
+
+    def poll(later=1):
+        """The folders looked into and the run.json opened by a poll this much later."""
+        clock[0] += later
+        real, opened = open, []
+
+        def watch(path, *a, **kw):
+            if str(path).endswith("run.json"):
+                opened.append(os.path.basename(os.path.dirname(str(path))))
+            return real(path, *a, **kw)
+
+        with mock.patch.object(server, "_files", side_effect=files) as looked, mock.patch("builtins.open", watch):
+            runs.poll()
+        return {os.path.basename(c.args[0]) for c in looked.call_args_list}, set(opened)
+
+    with mock.patch.object(server.time, "monotonic", lambda: clock[0]):
+        poll()
+        poll()
+        write(os.path.join(root, "live", "note.txt"), "x")
+        version = runs.version
+        looked, opened = poll()
+        ok(runs.version > version and looked == {"live"} and not opened & set(rested), f"rest: a running run's change is seen at once, the 20 are left ({looked}, {opened})")
+
+        write(os.path.join(root, "r00", ".state", "notes.json"), {})       # in a subfolder: the folder's own time stays
+        runs.get("strix", "r01")
+        version = runs.version
+        ok(poll(1)[0] == {"live"} and runs.version == version, "rest: a change deep in a run at rest waits")
+        looked, _ = poll(server.REST_LOOK_S)
+        ok(runs.version > version and "r00" in looked, "rest: and is seen within its time")
+        ok("r00" in poll()[0], "rest: a folder that changed lately is looked into every time")
+
+        poll(server.REST_AFTER_S)
+        age(os.path.join(root, "r00"))
+        poll(server.REST_LOOK_S)
+        poll(server.REST_AFTER_S)
+        write(os.path.join(root, "r01", ".state", "todos.json"), {})
+        runs.held.clear()
+        runs.get("strix", "r01")                        # read for a request before the folder is looked into again
+        with mock.patch.object(store, "run_event") as told:
+            poll(server.REST_LOOK_S)
+        ok(mock.call("strix/r01/plan") in told.call_args_list, "rest: what a request read first is still told to the pages")
+
+        other = over("other", os.path.join(tmp, "rest-other"))
+        write(os.path.join(other, "run.json"), {"run_name": "exchanged", "status": "failed", "end_time": "2026-01-02T03:20:00+00:00"})
+        age(other, long_ago - 100)
+        poll(server.REST_AFTER_S)
+        os.rename(os.path.join(root, "r02"), os.path.join(tmp, "rest-gone"))
+        os.rename(other, os.path.join(root, "r02"))
+        looked, _ = poll()
+        ok("r02" in looked and status("r02") == "failed", f"rest: a folder exchanged for another is seen at once ({looked})")
+
+        age(over("new"))
+        looked, _ = poll()
+        ok("new" in looked and status("new") == "ended", "rest: a new folder is seen at once")
+        write(os.path.join(root, "live", "run.json"), {"run_name": "live", "status": "completed", "end_time": "2026-01-02T03:30:00+00:00"})
+        poll()
+        ok(status("live") == "ended", "rest: a run that ends is right at once")
+        shutil.rmtree(os.path.join(root, "r03"))
+        poll()
+        ok(status("r03") is None, "rest: a run whose folder is gone leaves the list")
+
+
 def test_right_run(ok, tmp):
     """Each conversation says its run; an unplaced one says when it was; a retried call is read for touches."""
     root = os.path.join(tmp, "right")
@@ -1275,7 +1360,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_reruns, ()), (test_overtaken, ()), (test_totals, ()), (test_returned, ()), (test_health, (tmp,)), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_right_run, (tmp,)), (test_server, (tmp,))):
+        for test, args in ((test_store, ()), (test_rebuild, ()), (test_limits, ()), (test_tool_lines, ()), (test_segments, ()), (test_reruns, ()), (test_overtaken, ()), (test_totals, ()), (test_returned, ()), (test_health, (tmp,)), (test_tail, (tmp,)), (test_settings, (tmp,)), (test_app, (tmp,)), (test_first_usage, (tmp,)), (test_resting_runs, (tmp,)), (test_right_run, (tmp,)), (test_server, (tmp,))):
             try:
                 test(ok, *args)
             except Exception as e:
