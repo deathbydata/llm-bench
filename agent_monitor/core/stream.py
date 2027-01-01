@@ -30,6 +30,7 @@ MAX_PAST = 2000                     # conversations dropped whole that are remem
 MAX_GONE = 50_000                   # dropped calls that are remembered by span id
 MAX_EVENTS = 2000
 MAX_LINES, MAX_LINE_TEXT = 400, 200     # tool lines kept, and the characters of one
+MAX_MADE = 20_000                   # tool calls of the held calls that are known for the join with a target's log
 MAX_RAW = 16 * 1024                 # characters of a tool call's arguments read for its line
 NO_CONVERSATION = "(no conversation)"
 
@@ -52,6 +53,7 @@ class Tail:
         self.tail_bytes = max(1, int(tail_mb * 1024 * 1024))     # the first load's budget over all the day files
         self.files = {}             # name -> _File
         self.first = None           # the oldest file followed; None until the first load
+        self.cut = False            # the first load left out something from before
         self.unplaced = {}          # files of the first load not opened yet: name -> (its size when listed, the bytes of its end to read)
         self.ok = False             # the folder could be listed at the last poll
         self.restarts = 0           # how often a file was replaced or truncated, and so read again from its start
@@ -91,6 +93,7 @@ class Tail:
         left, take = self.tail_bytes, {}
         for i, name in enumerate(reversed(names)):
             if not left and i >= 2:
+                self.cut = True
                 break
             try:
                 size = os.path.getsize(os.path.join(self.folder, name))
@@ -110,6 +113,7 @@ class Tail:
             if start > st.st_size:  # truncated since
                 start = 0
             if start:
+                self.cut = True
                 h.seek(start - 1)
                 f.skipping = h.read(1) != b"\n"     # mid-line: drop the rest of it
             f.offset = start
@@ -319,18 +323,33 @@ class _Line:
     __slots__ = ("id", "span", "conversation", "time", "tool", "text", "status", "call", "order", "seq", "size",
                  "place",       # (message of the reply, tool call in it): the same in the reply as held, where a cut may cost later ones
                  "ended",       # when the call that brought the result began
-                 "paths")       # what the tool call named on the target, for a subclass that knows it
+                 "paths",       # what the tool call named on the target, for a subclass that knows it
+                 "made")        # its _Made, also once its call is let go
 
 
 def _line_size(x):
     return 512 + sum(_size(v) for v in (x.id, x.conversation, x.tool, x.text, x.call, x.ended, x.paths) if v)
 
 
+class _Made:
+    """One tool call of a held call, shown as a line or not.  It goes with its call."""
+    __slots__ = ("id", "span", "place", "conversation", "time", "ended", "status", "tool", "call",      # as of its line
+                 "order",       # (its call's order, the number in the reply)
+                 "born",        # a later one was read later: the order of the lines
+                 "key",         # tells it from another call's under its id; no text of the arguments is kept
+                 "paths")       # all it named on the target, for a subclass that knows it
+
+
+def _made_size(m):
+    return 512 + _size(m.tool) + _size(m.call or "") + sum(100 + _size(p) for p in m.paths)
+
+
 # ---------------------------------------------------------------- calls and conversations
 
 class _Call:
     __slots__ = ("info", "input", "output", "tail", "base", "order", "open", "log", "seq", "size", "weight", "moved", "stream",
-                 "heard")       # when its end line came, as `heard` of its log has it; None while it runs
+                 "heard",       # when its end line came, as `heard` of its log has it; None while it runs
+                 "made", "made_size")       # its _Made, in the reply's order, and what of `size` is theirs
 
 
 class _Conversation:
@@ -348,6 +367,9 @@ class _Conversation:
         self.prefix = (0, [])       # what the dropped calls leave behind, as _fold gives it
         self.prefix_size = 0
         self.seq = 0
+        self.lost = None            # (from, to) in seconds: when the tool calls were in flight that are not held any more
+        self.waits = False          # the last of them had no result yet: they were in flight until the next call at most
+        self.stirred = 0            # goes up when what is known of its tool calls changes
 
 
 def _fold(missing, messages, call):
@@ -438,7 +460,7 @@ class Store:
 
     def __init__(self, max_conversations=400, max_calls=300, clock=time.time, max_bytes=256 << 20):
         self.max_conversations, self.max_calls, self.clock = max(1, max_conversations), max(1, max_calls), clock
-        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls, the prefixes, the defs and the tool lines held, about
+        self.max_bytes, self.bytes = max_bytes, 0           # bytes: the calls with their _Made, the prefixes, the defs and the tool lines held, about
         self.changed = threading.Condition(threading.RLock())
         self.conversations = collections.OrderedDict()      # least recently changed first
         self.segments = {}          # stream id -> its conversations
@@ -450,6 +472,8 @@ class Store:
         self.defs = {"system": {}, "tools": {}}             # hash -> the first full copy
         self.gc_at = 2 * self.max_conversations
         self.lines = {}             # id -> _Line, oldest first: the newest MAX_LINES tool calls of all conversations
+        self.made, self.born = 0, 0     # how many _Made the calls hold; how many there ever were
+        self.cut, self.first_at = False, None       # cut: the first load left out the start of the log; first_at: when the first line read was written, in seconds
         self.agents = {}            # conversation id -> agent id, for a subclass that knows them
         self.heard = {}             # log -> when it got its last line
         self.last_line = None       # when the latest line of any log came
@@ -496,6 +520,8 @@ class Store:
         status = _text(e.get("status"), 40) or "unknown"
         is_open = status not in ("ok", "error") and (status == "started" or not e.get("end_time"))
         with self.changed:
+            if self.first_at is None:
+                self.first_at = _seconds(e.get("end_time") or e.get("start_time"))
             old = self.calls.get(span)
             gone = self.evicted.get(span)
             if is_open and (gone and gone[3] or old and not old.open):
@@ -510,6 +536,7 @@ class Store:
             c.open = is_open
             c.heard = None if is_open else old.heard if old and old.heard is not None else heard
             c.seq = 0
+            c.made, c.made_size = [], 0
             c.base = max(0, int(_num(a.get("lab.messages.base")) or 0))
             c.input, c.output = ([cut_message(m) for m in v] if isinstance(v, list) else None
                                  for v in (a.get("gen_ai.input.messages"), a.get("gen_ai.output.messages")))
@@ -549,7 +576,7 @@ class Store:
                 c.size += _size(c.tail)
             c.moved = bool(old) and (old.moved or old.info["conversation"] != cid)     # a reader may hold it under another one
             self._link(c, old)
-            self._follow_tools(c, a.get("gen_ai.output.messages"), a.get("gen_ai.input.messages"))
+            self._follow_tools(c, old, a.get("gen_ai.output.messages"), a.get("gen_ai.input.messages"))
             for kind, key in (("system", "gen_ai.system_instructions"), ("tools", "gen_ai.tool.definitions")):
                 h = c.info[kind + "_hash"]
                 if h and a.get(key) and h not in self.defs[kind]:
@@ -599,6 +626,8 @@ class Store:
             was = self.conversations[old.info["conversation"]]
             was.calls.remove(old)
             self.bytes -= old.size
+            self.made -= len(old.made)
+            was.stirred += bool(old.made)
             if was.id != cid:       # the start line did not name the conversation yet
                 if was.calls or was.dropped:
                     self._event("conversation", was.id)
@@ -623,46 +652,89 @@ class Store:
     # ---- tool lines.  A line's seq is that of the event that carries it, and never below its call's: a call that is sent
     # again brings all its lines.
 
-    def _follow_tools(self, c, output, input):
+    def _follow_tools(self, c, old, output, input):
         """Right after _link: the lines of the tool calls whose results this call was sent, and of those it makes itself."""
         span, cid = c.info["span_id"], c.info["conversation"]
+        conv = self.conversations[cid]
+        at = _seconds(c.info["start_time"]) if conv.waits else None
+        if at is not None and at > conv.lost[1]:
+            conv.lost, conv.waits = (conv.lost[0], at), False
         results = _parts(input, "tool_call_response")
         if results:
-            asked = {}
-            for x in sorted(self.lines.values(), key=lambda x: x.order):
+            before, asked = {m.id: m for k in conv.calls if k.order < c.order for m in k.made}, {}
+            for x in self.lines.values():       # a line may outlive its call
                 if x.conversation == cid and x.order < c.order:
-                    asked.setdefault(x.call, []).append(x)
+                    before.setdefault(x.id, x.made)
+            for m in sorted(before.values(), key=lambda m: m.order):
+                asked.setdefault(m.call, []).append(m)
             for p in reversed(results):         # from the newest on: a framework may use an id again
                 same = asked.get(_call_id(p))       # without ids: by their order
-                x = same.pop() if same else None
-                if x and x.status == "running":
-                    x.status, x.seq = "error" if p.get("is_error") is True else "ok", self.seq
-                    x.ended = c.info["start_time"] or c.info["end_time"] or x.time
-                    self._resize(x)
+                m = same.pop() if same else None
+                if m and m.status == "running":
+                    m.status = "error" if p.get("is_error") is True else "ok"
+                    m.ended = c.info["start_time"] or c.info["end_time"] or m.time
+                    conv.stirred += 1
+                    x = self.lines.get(m.id)
+                    if x:
+                        x.status, x.ended, x.seq = m.status, m.ended, self.seq
+                        self._resize(x)
         # the tool calls of a broken reply were not made
         made = [] if c.open or c.info["status"] == "error" else [
             ((m, k), p) for m, said in enumerate(output if isinstance(output, list) else ()) for k, p in enumerate(_parts([said], "tool_call"))]
         had = {k: x for k, x in self.lines.items() if x.span == span}
+        knew = {m.id: m for m in old.made} if old else {}
         self._drop_lines(had)       # its lines go last again, as in the copy a page keeps
-        for n, (place, p) in list(enumerate(made))[-MAX_LINES:]:
+        for n, (place, p) in enumerate(made):
+            m, text = _Made(), arg_text(p.get("arguments"))
+            self.born += 1
+            m.id, m.span, m.place, m.conversation, m.order, m.born = f"{span}/{n}", span, place, cid, (c.order, n), self.born
+            m.time = c.info["end_time"] or c.info["start_time"]
+            m.tool = _one_line(p["name"]) if isinstance(p.get("name"), str) else ""
+            m.call = _call_id(p)
+            m.key = hash((m.tool, text, m.call))
+            line = had.get(m.id)
+            was = knew.get(m.id) or line and line.made
+            same = was and was.key == m.key
+            m.status, m.ended, m.paths = (was.status, was.ended, was.paths) if same else ("running", None, frozenset())
+            c.made.append(m)
+            if n < len(made) - MAX_LINES:
+                continue
             x = _Line()
-            x.id, x.span, x.conversation, x.order, x.seq = f"{span}/{n}", span, cid, c.order, self.seq
-            x.time = c.info["end_time"] or c.info["start_time"]
-            x.tool = _one_line(p["name"]) if isinstance(p.get("name"), str) else ""
-            x.text = arg_text(p.get("arguments"))
-            x.call = _call_id(p)
-            was = had.get(x.id)
-            same = was and (was.tool, was.text, was.call) == (x.tool, x.text, x.call)
-            x.status, x.ended, x.paths = (was.status, was.ended, was.paths) if same else ("running", None, None)
-            x.place = place
+            x.id, x.span, x.conversation, x.order, x.seq, x.place, x.made = m.id, span, cid, c.order, self.seq, place, m
+            x.time, x.tool, x.text, x.call, x.status, x.ended = m.time, m.tool, text, m.call, m.status, m.ended
+            x.paths = line.paths if same and line else None
             x.size = _line_size(x)
             self.bytes += x.size
             self.lines[x.id] = x
+        self.made += len(c.made)
+        self._weigh(c)
+        conv.stirred += bool(c.made or knew)
         self._drop_lines(list(itertools.islice(self.lines, max(0, len(self.lines) - MAX_LINES))))
 
     def _drop_lines(self, ids):
         for k in ids:
-            self.bytes -= self.lines.pop(k).size
+            x = self.lines.pop(k)
+            self.bytes -= x.size
+            conv = self.conversations.get(x.conversation)
+            if conv:
+                conv.stirred += 1       # it may have been all that was left of its tool call
+
+    def _weigh(self, c):
+        size = sum(map(_made_size, c.made))
+        self.bytes += size - c.made_size
+        c.size += size - c.made_size
+        c.made_size = size
+
+    def _lose(self, conv, call, after):
+        """The call's tool calls are not held any more: when they were in flight is kept.  after: the conversation's next call, or None."""
+        after = after and _seconds(after.info["start_time"])
+        for m in call.made:
+            at = _seconds(m.time)
+            if at is not None:
+                end = _seconds(m.ended) if m.ended else after       # with no result seen: until the next call at most
+                start, last = conv.lost or (at, at)
+                conv.lost, conv.waits = (min(start, at), max(last, at, at if end is None else end)), conv.waits or end is None
+        conv.stirred += 1
 
     def _resize(self, x):
         size = _line_size(x)
@@ -676,6 +748,7 @@ class Store:
     def _forget(self, call):
         span = call.info["span_id"]
         self.bytes -= call.size
+        self.made -= len(call.made)
         self.calls.pop(span, None)
         self.open.pop(span, None)
 
@@ -730,12 +803,15 @@ class Store:
     def _leaving(self, conv):
         """The conversation is about to be dropped whole: for a subclass that keeps more of it."""
 
+    def _forgotten(self, conv):
+        """A conversation dropped whole is not even remembered any more: for a subclass that keeps more of it."""
+
     def _remember(self, conv):
         self.past[conv.id] = conv
         self.past_segments.setdefault(conv.stream, []).append(conv)
         self.conversations_dropped += 1
         if len(self.past) > MAX_PAST:
-            self._forget_past(next(iter(self.past)))
+            self._forgotten(self._forget_past(next(iter(self.past))))
 
     def _forget_past(self, cid):
         conv = self.past.pop(cid)
@@ -757,6 +833,7 @@ class Store:
     def _drop_call(self, conv):
         call = conv.calls.pop(0)
         self._note(conv, call)
+        self._lose(conv, call, conv.calls[0] if conv.calls else None)
         missing, messages = conv.prefix
         if call.input is None:
             size = conv.prefix_size
@@ -783,7 +860,8 @@ class Store:
             missing, messages = _fold(missing, messages, call)
         self._set_prefix(conv, (missing + len(messages), []), 0)        # all of them count as not loaded from here on
         self._drop_lines([k for k, x in self.lines.items() if x.conversation == gone])
-        for call in conv.calls:
+        for call, after in zip(conv.calls, [*conv.calls[1:], None]):
+            self._lose(conv, call, after)
             self._forget(call)
             if call.moved:      # a reader that missed the move does not know it was in this conversation
                 self._event("call_removed", gone, call.info["span_id"])
@@ -809,6 +887,15 @@ class Store:
     def _limit(self, cid):
         conv = self.conversations[cid]          # the newest: _touch put it last
         self._trim(conv)
+        for call in list(self.calls.values()) if self.made > MAX_MADE else ():      # the oldest calls stay, without their _Made
+            if call.made:
+                of = self.conversations[call.info["conversation"]]
+                self._lose(of, call, next((k for k in of.calls if k.order > call.order), None))
+                self.made -= len(call.made)
+                call.made = []
+                self._weigh(call)
+                if self.made <= MAX_MADE:
+                    break
         while len(self.conversations) > self.max_conversations:
             self._drop_conversation()
         if sum(map(len, self.defs.values())) > self.gc_at:
