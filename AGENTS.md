@@ -73,7 +73,7 @@ Read these by line range only. Find the range with `grep -n`.
 | `agent_monitor/tests/selftest_base.py` | 1,280 |
 | `agent_monitor/tests/uitest_all.py` | 830 |
 | `agent_monitor/tests/uitest_shell.py` | 800 |
-| `agent_monitor/tests/uitest_target.py` | 1,130 |
+| `agent_monitor/tests/uitest_target.py` | 1,140 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
 | `agent_monitor/tests/selftest_plugins.py` | 510 |
