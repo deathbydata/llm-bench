@@ -69,11 +69,11 @@ Read these by line range only. Find the range with `grep -n`.
 | `agent_monitor/core/stream.py` | 1,000 |
 | `agent_monitor/server/app.py` | 1,140 |
 | `agent_monitor/static/views/graph.js` | 850 |
-| `agent_monitor/static/views/target.js` | 990 |
+| `agent_monitor/static/views/target.js` | 1,000 |
 | `agent_monitor/tests/selftest_base.py` | 1,280 |
 | `agent_monitor/tests/uitest_all.py` | 830 |
 | `agent_monitor/tests/uitest_shell.py` | 800 |
-| `agent_monitor/tests/uitest_target.py` | 1,070 |
+| `agent_monitor/tests/uitest_target.py` | 1,130 |
 | `alerts.py` | 510 |
 | `tests/engine_scan_extra.py` | 520 |
 | `agent_monitor/tests/selftest_plugins.py` | 510 |
