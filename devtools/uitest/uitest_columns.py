@@ -1,19 +1,22 @@
 """Headless Edge test of the shared table-column helper (resize, reorder, reset, saved layout) on synthetic temp results.
-Prints one PASS/FAIL line per check, exits non-zero on any failure.  One Edge instance, hard 240 s limit."""
+Prints one PASS/FAIL line per check, exits non-zero on any failure.  One Edge instance, hard 420 s limit."""
 import base64, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dashboard
+import uihelp
 
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-DBG = 9391
+EDGE = uihelp.EDGE
+DBG = None      # a free port per run
 fails = []
 edge = None
 
 
 def ok(c, m):
     print(("PASS " if c else "FAIL ") + m, flush=True)
+    npass[0] += bool(c)
     if not c:
         fails.append(m)
 
@@ -82,11 +85,18 @@ def synthetic(res):
         return r
     rows = [row("2026-01-01T10:00:00", "alpha", 4096, "aaaa1111aaaa"), row("2026-01-01T11:00:00", "alpha", 4096, "aaaa1111aaaa", gen_tps=22.0, tools_ok=10),
             row("2026-01-02T10:00:00", "beta", 8192, "bbbb2222bbbb", gen_tps=31.0, tools_ok=6), row("2026-01-02T11:00:00", "beta", 8192, "bbbb2222bbbb", gen_tps=29.0, tools_ok=7)]
+    rows += [row("2026-01-03T10:00:00", "gamma", 8192, "cccc3333cccc", tools_ok=0, hard_score=7, sast_f1=0.4, sqli_f1=0.6, scan_found=3, scan_total=7, scanplus_found=11, scanplus_total=17,
+                 juice_solved=1, juice_total=5, run_s=125, live_file="live/rec1.jsonl"),
+             row("2026-01-03T11:00:00", "delta", 8192, "dddd4444dddd", error="out of memory", gen_tps=None, tools_ok=None),
+             row("2026-01-03T12:00:00", "epsilon", 8192, "eeee5555eeee", error="cancelled", gen_tps=None, tools_ok=None)]
+    with open(os.path.join(res, "live", "rec1.jsonl"), "w") as f:
+        f.write(json.dumps({"ev": "run_start", "t": 1}) + "\n" + json.dumps({"ev": "run_end", "t": 2, "status": "ok"}) + "\n")
     json.dump({"meta": {}, "rows": rows}, open(os.path.join(res, "20260101-100000.json"), "w"))
 
 
 def main():
-    global edge
+    global edge, DBG
+    DBG = uihelp.free_port()
     tmp = tempfile.mkdtemp(prefix="dash-cols-ui-")
     res = os.path.join(tmp, "res")
     os.makedirs(res)
@@ -95,17 +105,8 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1000",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    target = None
-    for _ in range(100):
-        try:
-            target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-            break
-        except Exception:
-            time.sleep(0.2)
-    ws = WS(target["webSocketDebuggerUrl"])
-    ws.call("Runtime.enable"); ws.call("Page.enable")
+    edge = uihelp.start_edge(tmp, DBG, "1500,1000")
+    ws = uihelp.connect(WS, DBG)
     ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1000, deviceScaleFactor=1, mobile=False)
     ws.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs = []; window.addEventListener('error', (e) => window.__errs.push(String(e.message)));"
             "window.addEventListener('unhandledrejection', (e) => window.__errs.push('rej ' + String(e.reason)));")
@@ -116,7 +117,7 @@ def main():
             raise RuntimeError(json.dumps(r["exceptionDetails"])[:500])
         return r["result"].get("value")
 
-    def until(js, secs=15):
+    def until(js, secs=30):
         t0 = time.time()
         while time.time() - t0 < secs:
             try:
@@ -127,10 +128,25 @@ def main():
             time.sleep(0.25)
         return False
 
+    def settled(secs=15):
+        """Wait until the table layout (header texts and widths) is identical for 0.5 s: a background re-render or a late fetch moves the grips."""
+        sig = lambda: ev("(() => { const t = document.querySelector('#main table'); return t && t.tHead ? [...t.tHead.rows[t.tHead.rows.length - 1].cells].map((c) => c.textContent + c.getBoundingClientRect().width).join('|') : ''; })()")
+        t0, prev = time.time(), None
+        while time.time() - t0 < secs:
+            cur = sig()
+            if cur and cur == prev:
+                return True
+            prev = cur; time.sleep(0.5)
+        return False
+
     def goto(url, wait):
         ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
-        ws.call("Page.navigate", url=url)
-        r = until(wait); time.sleep(0.6)
+        ws.call("Page.navigate", url=url); ws.call("Page.bringToFront")
+        r = until(wait)
+        if not r:      # a page that has not painted after the full wait gets one fresh navigation
+            ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+            ws.call("Page.navigate", url=url); ws.call("Page.bringToFront"); r = until(wait)
+        settled()
         return r
 
     def mouse(typ, x, y, **kw):
@@ -158,16 +174,16 @@ def main():
     grip_box = lambda i: box(".col-grip", i)
     RUNS = base + "/#tab=runs"
     loaded = "document.querySelectorAll('#main table tbody tr').length >= 3 && document.querySelectorAll('#main table .col-grip').length >= 3"
-    ok(goto(RUNS, loaded), "runs page loads with grips")
+    ok(goto(RUNS, loaded), "runs page loads with grips: " + str(ev("window.__errs.concat([document.querySelector('#main').innerText.slice(0, 200)])")))
     # OWASP scan (found) column exists and sorts; the two "Time" columns resize independently
     hh = heads()
-    ok("OWASP scan (found)" in hh and hh.count("Started") == 1 and hh.count("Duration") == 1, f"OWASP scan (found) header present, Started and Duration columns ({hh})")
-    ok(ev(f"{HEAD}[{hh.index('OWASP scan (found)')}].classList.contains('sortable')"), "OWASP scan (found) is sortable")
-    i1 = hh.index("Started"); i2 = hh.index("Duration")
+    ok("Scan" in hh and hh.count("Started") == 1 and hh.count("Took") == 1, f"Scan header present, Started and Took columns ({hh})")
+    ok(ev(f"{HEAD}[{hh.index('Scan')}].classList.contains('sortable')"), "Scan is sortable")
+    i1 = hh.index("Started"); i2 = hh.index("Took")
     wa = widths(); gt = grip_box(i1)
     drag(gt[0] + 4, gt[1] + gt[3] / 2, gt[0] + 44, gt[1] + gt[3] / 2)
     wb = widths()
-    ok(wb[i1] >= wa[i1] + 30 and wb[i2] == wa[i2], f"Started and Duration columns resize independently ({wa[i1]}->{wb[i1]}, {wa[i2]}->{wb[i2]})")
+    ok(wb[i1] >= wa[i1] + 30 and wb[i2] == wa[i2], f"Started and Took columns resize independently ({wa[i1]}->{wb[i1]}, {wa[i2]}->{wb[i2]})")
     ev("localStorage.clear()")
     goto(RUNS, loaded)
     h0, w0 = heads(), widths()
@@ -185,13 +201,13 @@ def main():
     goto(RUNS, loaded)
     ok(abs(widths()[3] - w1[3]) <= 1, f"1 resize survives reload ({widths()[3]} vs {w1[3]})")
     # 2. reorder: drag header 2 onto header 5
-    a, b = th_box(2), th_box(5)
+    a, b = th_box(3), th_box(6)
     drag(a[0] + a[2] / 2, a[1] + a[3] / 2, b[0] + b[2] * 0.8, b[1] + b[3] / 2)
     h1 = heads()
-    want = h0[:2] + h0[3:6] + [h0[2]] + h0[6:]
-    ok(h1 == want, f"2 reorder: header moved ({h0[2]!r} now at 5): {h1 == want}")
-    # body cells move with the header: the Model column's cells (alpha/beta) sit under the header at position 5
-    ok(ev("[...document.querySelector('#main table tbody').rows].every((r) => /alpha|beta/.test(r.cells[5].textContent))"), "2 body cells follow the moved header")
+    want = h0[:3] + h0[4:7] + [h0[3]] + h0[7:]
+    ok(h1 == want, f"2 reorder: header moved ({h0[3]!r} now at 6): {h1 == want}")
+    # body cells move with the header: the Model column's cells sit under the header at position 6
+    ok(ev("[...document.querySelector('#main table tbody').rows].every((r) => /alpha|beta|gamma|delta|epsilon/.test(r.cells[6].textContent))"), "2 body cells follow the moved header")
     ok(ev("(() => { const t = document.querySelector('#main table'); return [...t.tBodies[0].rows].every((r) => r.cells.length === t.tHead.rows[0].cells.length); })()"), "2 every body row keeps all cells")
     ok(sortmark() == sort0, "3b move does not change the sort")
     goto(RUNS, loaded)
@@ -224,7 +240,7 @@ def main():
     g = grip_box(3); drag(g[0] + 4, g[1] + g[3] / 2, g[0] + 50, g[1] + g[3] / 2)
     a, b = th_box(2), th_box(5); drag(a[0] + a[2] / 2, a[1] + a[3] / 2, b[0] + b[2] * 0.8, b[1] + b[3] / 2)
     ok(vis() and heads() != h0, f"4 Reset columns appears once a layout is saved (vis={vis()}, moved={heads() != h0}, keys={keys()}, a={a}, b={b}, {ev('document.querySelectorAll(\"#main table .col-grip\").length')})")
-    key = keys()[0]
+    key = (keys() or ["tbl:runs|runs|select"])[0]
     ev("[...document.querySelectorAll('#main .tbl-tools button')].find((b) => b.textContent === 'Reset columns').click()"); time.sleep(0.4)
     ok(heads() == h0 and all(abs(x - y) <= 1 for x, y in zip(widths(), w0)) and ev("localStorage.getItem(%s)" % json.dumps(key)) is None and not vis(),
        f"4 reset restores order, widths, clears storage and hides the link (widths {widths()} vs {w0})")
@@ -271,7 +287,7 @@ def main():
     goto(RUNS, loaded)
     ev("localStorage.clear()")
     g = grip_box(3); drag(g[0] + 4, g[1] + g[3] / 2, g[0] + 50, g[1] + g[3] / 2)
-    key = keys()[0]; goto(RUNS, loaded)
+    key = (keys() or ["tbl:runs|runs|select"])[0]; goto(RUNS, loaded)
     h0 = heads()
     dup = [h0[1], h0[1]] + h0[2:] + [h0[0]]
     ev("localStorage.setItem(%s, %s)" % (json.dumps(key), json.dumps(json.dumps({"order": [x.lower() for x in dup], "widths": {}}))))
@@ -294,6 +310,61 @@ def main():
     ev(PD("document", "pointerup", ax + 30, ay)); after = us()
     ok(during == "none" and after != "none", f"10.5 header drag has user-select none, released afterwards ({during!r} -> {after!r})")
     ev("localStorage.clear()")
+    # 11. the Runs table in the kit look
+    vis = lambda: ev("(() => { const e = document.querySelector('#main .tbl-tools'); return !!e && !e.hidden && e.offsetParent !== null; })()")
+    ev("localStorage.clear()"); goto(RUNS, loaded)
+    COLS = ["", "", "Started", "Model", "Suite", "Ctx", "Score", "Tok/s", "Tools", "Agent", "Hard", "Code F1", "Scan", "Scan+", "Took", ""]
+    ok(heads() == COLS, f"11 column set and order ({heads()})")
+    ok(ev(f"{HEAD}.every((c) => getComputedStyle(c).whiteSpace === 'nowrap' && c.getBoundingClientRect().height < 40)"), "11 every header is one line")
+    ok(not any(x in heads() for x in ("Tests run", "Turn cap", "Status", "Web scan (found)", "OWASP scan (found)")) and not ev("/PASS/.test(document.querySelector('#main table').innerText)"), "11 removed columns are gone, no PASS badge")
+    ROW = lambda m: f"[...document.querySelectorAll('#main table tbody tr')].find((r) => r.cells[3].textContent.includes('{m}'))"
+    CELL = lambda m, i: f"{ROW(m)}.cells[{i}]"
+    COLOR = lambda m, i: ev(f"getComputedStyle({CELL(m, i)}.querySelector('span')).color")
+    ok(ev(f"{CELL('gamma', 1)}.textContent") == "[ok]" and ev(f"{CELL('delta', 1)}.textContent") == "[!!]" and ev(f"{CELL('epsilon', 1)}.textContent") == "[--]", "11 status glyph text")
+    ok(ev(f"{CELL('delta', 1)}.querySelector('.k-glyph.k-fail') !== null && {CELL('epsilon', 1)}.querySelector('.k-glyph.k-warn') !== null && {CELL('gamma', 1)}.querySelector('.k-glyph.k-ok') !== null"), "11 glyph colours: ok green, failed red, stopped amber")
+    ok("out of memory" in ev(f"{CELL('delta', 3)}.textContent") and ev(f"{CELL('delta', 3)}.querySelector('.rsn.k-fail') !== null") and "stopped" in ev(f"{CELL('epsilon', 3)}.textContent"), "11 failure reason beside the model, stopped tag")
+    ok(COLOR("gamma", 8) == "rgb(255, 138, 122)" and ev(f"{CELL('gamma', 8)}.textContent") == "0/10", f"11 a zero score is red ({COLOR('gamma', 8)})")
+    ok(COLOR("gamma", 10) == "rgb(92, 242, 165)" and ev(f"{CELL('gamma', 10)}.textContent") == "7/10", f"11 a non-zero score is green ({COLOR('gamma', 10)})")
+    ok(ev(f"[...{ROW('delta')}.cells].every((c) => getComputedStyle(c).backgroundColor === 'rgba(0, 0, 0, 0)')"), "11 a failed row is not coloured")
+    ok(ev(f"{CELL('delta', 8)}.textContent") == "\u2013" and ev(f"{CELL('delta', 12)}.textContent") == "\u2013", "11 a test the run did not have shows a dash")
+    tt = lambda i: ev(f"{CELL('gamma', i)}.querySelector('span').title")
+    ok(ev(f"{CELL('gamma', 11)}.textContent") == "0.50" and "sast 0.40" in tt(11) and "sqli 0.60" in tt(11), f"11 Code F1 is the mean of the F1 values, hover lists each ({tt(11)})")
+    ok(ev(f"{CELL('gamma', 12)}.textContent") == "3/7" and "web scan 3/7" in tt(12) and "OWASP scan 1/5" in tt(12) and ev(f"{CELL('gamma', 13)}.textContent") == "11/17", f"11 Scan is web scan (hover lists OWASP scan too), Scan+ has its own column ({tt(12)})")
+    ok(ev(f"{CELL('gamma', 14)}.textContent") == "2:05", f"11 Took shows the duration ({ev(CELL('gamma', 14) + '.textContent')})")
+    ok(ev("[...document.querySelectorAll('#main table tbody tr')].every((r) => [...r.cells[15].querySelectorAll('.k-act')].some((a) => a.textContent === 'Relaunch'))"), "11 Relaunch on every row, last column")
+    ok(ev(f"{CELL('gamma', 15)}.querySelector('a.k-act.k-pri').textContent") == "Replay" and ev(f"{CELL('gamma', 15)}.querySelector('a.k-act.k-pri').getAttribute('href')") == "#tab=live&lf=rec1", "11 Replay opens the recording")
+    ok(ev(f"{CELL('alpha', 15)}.querySelector('.k-off').textContent") == "no replay" and ev(f"{CELL('alpha', 15)}.querySelector('.k-off').title") != "" and "Detail" not in ev(f"{CELL('alpha', 15)}.textContent"), "11 no recording: dim 'no replay' with a title, no Detail")
+    # the table scrolls sideways in its own box: a re-render (here: ticking a row) must not jump it back to the left
+    ev("document.querySelector('#main').style.width = '620px'")
+    ev("document.querySelector('.runs-wrap').scrollLeft = 140")
+    time.sleep(0.3)
+    ev("document.querySelector('#main table tbody input[type=checkbox]').click()")
+    time.sleep(0.6)
+    sl = ev("document.querySelector('.runs-wrap').scrollLeft")
+    ok(sl == 140, f"11 sideways scroll survives a re-render ({sl})")
+    ev("document.querySelector('#main table tbody input[type=checkbox]').click()"); ev("document.querySelector('#main').style.width = ''"); time.sleep(0.4)
+    # sort
+    hd = ev(f"{HEAD}.findIndex((c) => c.firstChild.textContent === 'Hard')"); t3 = th_box(hd)
+    click(t3[0] + 10, t3[1] + t3[3] / 2)
+    ok("Hard" in sortmark() and "gamma" in ev("document.querySelector('#main table tbody tr').cells[3].textContent"), f"11 clicking Hard sorts by it ({sortmark()!r})")
+    # status chips
+    goto(RUNS, loaded)
+    chips = lambda: ev("[...document.querySelectorAll('#main .k-chip')].map((b) => b.textContent + (b.classList.contains('k-on') ? '*' : ''))")
+    ok(chips() == ["all*", "ok 5", "failed 2"], f"11 status chips ({chips()})")
+    ev("[...document.querySelectorAll('#main .k-chip')].find((b) => b.textContent.startsWith('failed')).click()"); time.sleep(0.5)
+    ok(ev("document.querySelectorAll('#main table tbody tr').length") == 2 and "hide=f" in ev("location.hash"), "11 failed chip shows the 2 failed rows")
+    ev("[...document.querySelectorAll('#main .k-chip')].find((b) => b.textContent.startsWith('ok')).click()"); time.sleep(0.5)
+    ok(ev("document.querySelectorAll('#main table tbody tr').length") == 5, "11 ok chip shows the 5 ok rows")
+    # an old saved layout (different columns, old key) is dropped
+    ev("localStorage.clear()"); ev("localStorage.setItem('tbl:runs|runs|cmp', JSON.stringify({order: ['model', 'cmp', 'time'], widths: {ctx: 400}}))")
+    goto(RUNS, loaded)
+    ok(heads() == COLS and ev(f"{HEAD}[4].getBoundingClientRect().width") < 300 and not vis(), f"11 an old saved layout is dropped ({heads() == COLS})")
+    # the From date filter survives a Relaunch click
+    ev("localStorage.clear()"); goto(RUNS + "&from=2026-01-01", loaded)
+    ev(f"[...{ROW('gamma')}.querySelectorAll('.k-act')].find((a) => a.textContent === 'Relaunch').click()")
+    went = until("location.hash.includes('tab=launch')"); time.sleep(1.5)
+    ok(went and "from=2026-01-01" in ev("location.hash"), f"11 Relaunch keeps the From date filter ({ev('location.hash')})")
+    ev("localStorage.clear()")
     # 9. every page, no uncaught exception
     ids = ev("[...document.querySelectorAll('.navitem')].map((b) => b.title)")
     ev("window.__errs = []")
@@ -307,26 +378,35 @@ def main():
     print(f"{len(fails)} failed")
 
 
+npass = [0]
+
+
+def summary():
+    print("\nUI COLUMNS %s  (%d passed, %d failed)" % ("FAILED" if fails else "OK", npass[0], len(fails)) + "".join("\n  failed: " + m[:160] for m in fails), flush=True)
+
+
 def run():
     try:
         main()
     except Exception as e:
-        ok(False, f"test crashed: {type(e).__name__}: {e}")
+        import traceback; traceback.print_exc(); ok(False, f"test crashed: {type(e).__name__}: {e}")
     finally:
         if edge:
             edge.kill()
+    summary()
     return 1 if fails else 0
 
 
 def _timeout():
-    print("FAIL overall 240 s timeout", flush=True)
+    print("FAIL overall 420 s timeout", flush=True)
+    fails.append("overall 420 s timeout"); summary()
     if edge:
         edge.kill()
     os._exit(2)
 
 
 if __name__ == "__main__":
-    tm = threading.Timer(240, _timeout); tm.daemon = True; tm.start()
+    tm = threading.Timer(420, _timeout); tm.daemon = True; tm.start()
     code = run()
     sys.stdout.flush()
     os._exit(code)

@@ -5,7 +5,7 @@
   const { h, ctl } = B;
   const NOTE = 'Changes apply to the next run that starts; a run in progress keeps the settings it started with.';
   const RO = 'Settings can be changed only on the PC that runs the dashboard.';
-  const QSET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept']];
+  const QSET = [['min_free_ram_gb', 'min free RAM (GB)'], ['settle_s', 'settle (s)'], ['precheck_wait_s', 'precheck wait (s)'], ['load_retry_wait_s', 'load retry wait (s)'], ['default_time_limit_min', 'default time limit (min)'], ['keep_finished', 'finished items kept'], ['max_parallel', 'runs at once (one per lane)']];
   const num = (s) => { const n = parseFloat(s); return Number.isFinite(n) && String(s).trim() !== '' ? n : null; };
   const show = (v) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v));
 

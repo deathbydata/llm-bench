@@ -29,7 +29,7 @@
   const settingText = (s) => (s ? Object.keys(LABEL).map((p) => LABEL[p] + ' ' + fv(p, s[p])).join(', ') : '');
 
   function view() {
-    let info = null, files = [], cur = '', d = derive([]), busy = false, follow = false, conFor = '', off = 0;
+    let info = null, files = [], cur = '', d = derive([]), busy = false, follow = false, conFor = '', off = 0, refused = null;
     let msig = '', fsig = '', tsig = '', vsig = '', rsig = '', built = false;
     try { cur = sessionStorage.getItem('tuneId') || ''; } catch (e) { /* ignore */ }
     const setCur = (id) => { cur = id; try { sessionStorage.setItem('tuneId', id); } catch (e) { /* ignore */ } tsig = vsig = rsig = ''; };
@@ -207,8 +207,9 @@
         if (cur) { const e = await ctl.api('/api/tune/' + encodeURIComponent(cur)); d = derive(e.ok ? e.j.events || [] : []); } else d = derive([]);
         const cid = d.start && d.start.call_id || '';
         if (cid !== conFor && !follow) { conFor = cid; off = 0; con.textContent = ''; conTitle.textContent = cid ? 'console  ' + cid : 'console'; }
-        if (conFor) {
+        if (conFor && refused !== ctl.token) {
           const o = await ctl.api('/api/call/' + encodeURIComponent(conFor) + '/output?from=' + off);
+          if (o.status === 403) refused = ctl.token;      // a remote device that is not signed in: ask again only once its token changes
           if (o.ok && o.j.text) {
             const bottom = con.scrollTop + con.clientHeight >= con.scrollHeight - 8;
             con.appendChild(document.createTextNode(o.j.text)); off = o.j.next;

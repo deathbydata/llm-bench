@@ -39,7 +39,7 @@
       if (open) rows.push(h('tr', { class: 'sub-row' }, h('td', { colspan: shown.length + 2 }, expanded(c, of))));
     }
     return h('div', {}, h('div', { class: 'tablewrap' }, h('table', { class: 'scoreboard' }, h('thead', {}, head), h('tbody', {}, rows))),
-      h('p', { class: 'note' }, 'One row per configuration: model, context and config fingerprint (the fingerprint covers the model file, server arguments, sampling values and system prefix). Bars are percentages; repeats of a configuration are averaged and show n and min - max. ' +
+      h('p', { class: 'note' }, 'One row per configuration: model, context and config fingerprint (the fingerprint covers the model file, server arguments, sampling values and system prefix), and the thinking budget of a run on an endpoint. Bars are percentages; repeats of a configuration are averaged and show n and min - max. ' +
         'Read a total together with its coverage: a total over 2 domains is not comparable with one over 5 (use "common modules only" or "must include tests"). Click a column to sort, [+] to see the runs.' + (mm.size ? ' * = run with different test versions.' : '')));
   }
 

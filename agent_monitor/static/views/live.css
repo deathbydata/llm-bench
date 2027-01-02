@@ -1,0 +1,51 @@
+/* The LIVE line, the ticker and the stage texture that the Graph and the Target view share. */
+.al-head { display: flex; flex: none; flex-wrap: wrap; gap: 6px 14px; align-items: center; min-height: 44px; padding: 7px 14px; background: var(--am-panel); border-bottom: 1px solid var(--am-line); color: var(--am-muted); font: 12px/1.5 var(--am-font-data); }
+.al-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--am-accent); box-shadow: var(--am-glow); animation: al-live 1.8s ease-in-out infinite; }
+.al-live { margin-left: -4px; font-weight: 600; letter-spacing: .14em; color: var(--am-accent); }
+.al-events { padding-right: 14px; border-right: 1px solid var(--am-line); color: var(--am-text); }
+.al-counts { flex: 1 1 0; min-width: 44ch; line-height: 14px; }
+.al-head.off .al-dot { background: var(--am-muted); box-shadow: none; animation: none; }
+.al-head.off .al-live { color: var(--am-muted); }
+/* the header's right-hand controls stay clear of the selection panel */
+.al-head { padding-right: calc(14px + var(--am-over, 0px)); }
+.al-tools { display: flex; gap: 8px; align-items: center; margin-left: auto; }
+.al-ticker { display: flex; flex: none; align-items: center; height: 31px; padding: 0 14px; overflow: hidden; white-space: pre; background: var(--am-bg); border-bottom: 1px solid var(--am-line); color: var(--am-text); font: 12px/1 var(--am-font-data);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 90px), transparent); }
+.al-ticker[hidden] { display: none; }
+.al-prompt { flex: none; padding-right: 16px; color: var(--am-accent); }
+.al-cursor { display: inline-block; width: 7px; height: 13px; margin-left: 2px; vertical-align: -2px; background: var(--am-accent); animation: al-blink 1.1s steps(2, start) infinite; }
+.al-event { flex: none; padding: 0 14px; border-left: 1px solid var(--am-line); line-height: 14px; }
+.al-time { color: var(--am-muted); }
+.al-glyph { color: var(--am-st-done); } .al-glyph.s-running { color: var(--am-st-running); } .al-glyph.s-error { color: var(--am-st-failed); } .al-glyph.s-unfinished { color: var(--am-st-stopped); }
+.al-who { font-weight: 600; }
+.al-event.error .al-what, .al-event.error .s-finding, .al-event.error .s-finding ~ .al-who { color: var(--am-lv-error); }
+.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); } .al-event.critical .s-finding, .al-event.critical .s-finding ~ .al-who { color: var(--am-lv-critical); }
+.al-event.warning .s-finding, .al-event.warning .s-finding ~ .al-who { color: var(--am-lv-warning); }
+.al-event.error .s-finding ~ .al-what { color: var(--am-text); }
+.al-event.fresh { animation: al-in .5s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes al-live { 50% { opacity: .4; } }
+@keyframes al-blink { to { visibility: hidden; } }
+@keyframes al-in { from { opacity: 0; transform: translateX(-26px); } }
+
+/* the ground of a stage, by the --am-texture token */
+.am-ground { background-image: radial-gradient(circle, color-mix(in srgb, var(--am-line) 75%, transparent) 1px, transparent 1.2px); background-size: 22px 22px; }
+@container style(--am-texture: grid) { .am-ground { background-image: linear-gradient(color-mix(in srgb, var(--am-line) 42%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--am-line) 42%, transparent) 1px, transparent 1px); background-size: 32px 32px; } }
+@container style(--am-texture: scan) { .am-ground { background-image: radial-gradient(ellipse at 50% 45%, transparent 35%, color-mix(in srgb, var(--am-bg) 78%, #000) 100%), repeating-linear-gradient(0deg, color-mix(in srgb, var(--am-line) 30%, transparent) 0 1px, transparent 1px 4px); background-size: auto; } }
+@container style(--am-texture: none) { .am-ground { background-image: none; } }
+@media (prefers-reduced-motion: reduce) { .al-dot, .al-cursor, .al-event.fresh { animation: none; } }
+/* an event of the ticker is a button that opens the Feed on its call */
+button.al-event { margin: 0; border-width: 0 0 0 1px; border-style: solid; border-color: var(--am-line); border-radius: 0; background: none; color: inherit; font: inherit; white-space: pre; align-self: stretch; cursor: pointer; }
+.al-ticker button.al-event:hover { background: var(--am-accent-dim); }
+.al-ticker button.al-event.critical { border-left-color: var(--am-lv-critical); background: color-mix(in srgb, var(--am-lv-critical) 16%, transparent); }
+.al-ticker button.al-event.critical:hover { background: color-mix(in srgb, var(--am-lv-critical) 30%, transparent); }
+button.al-event:focus-visible { outline: 1px solid var(--am-accent); outline-offset: -1px; }
+.al-glyph.s-returned { color: color-mix(in srgb, var(--am-accent) 55%, var(--am-muted)); }
+/* the stream is lost: said in the warning tone, and nothing on the stage reads as live */
+.al-last { color: var(--am-lv-warning); }
+.al-head.lost { border-bottom-color: var(--am-lv-warning); background: color-mix(in srgb, var(--am-lv-warning) 9%, var(--am-panel)); }
+.al-head.lost .al-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--am-lv-warning); }
+.al-head.lost .al-live { color: var(--am-lv-warning); }
+.al-head.lost .al-events, .al-ticker.lost, .al-ticker.lost .al-prompt { color: var(--am-muted); }
+.al-ticker.lost .al-cursor { animation: none; background: var(--am-muted); }
+.am-target:has(.al-head.lost) :is(.tv-hud .strong, .tv-hud .hot, .al-un) { color: var(--am-muted); }
+:is(.am-target, .am-gv):has(.al-head.lost) :is(.tv-labels, .tr, .cp-strip, canvas, .gv-canvas, .gv-map) { filter: grayscale(.85); opacity: .6; }

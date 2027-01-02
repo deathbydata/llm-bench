@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- the "//" of "llm-bench // ops" as two rising bars; mint so it shows on light and dark tab bars -->
+  <rect width="32" height="32" rx="7" fill="#5CF2A5"/>
+  <path d="M4 27 9 14h6l-5 13z" fill="#0A0E0D" opacity=".62"/>
+  <path d="M14 27 22 5h6l-8 22z" fill="#0A0E0D"/>
+</svg>

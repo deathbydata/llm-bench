@@ -1,0 +1,32 @@
+/* The view controls of the call paths: expand, full screen, detail level. Plugins colour them through the --am-* tokens. */
+.cp-ctl, .cp-show { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cp-ctl .cp-btn, .cp-show .cp-btn { font: inherit; font-size: 12px; line-height: 1.4; color: var(--am-text); background: transparent;
+  border: 1px solid var(--am-line); border-radius: 4px; padding: 2px 9px; cursor: pointer; }
+.cp-ctl .cp-btn:hover, .cp-show .cp-btn:hover { border-color: var(--am-muted); }
+.cp-ctl .cp-btn:focus-visible, .cp-show .cp-btn:focus-visible { outline: 2px solid var(--am-accent); outline-offset: 2px; }
+.cp-ctl .cp-btn[hidden] { display: none; }
+.cp-ctl .cp-btn[aria-pressed="true"], .cp-show .cp-btn[aria-pressed="true"] { border-color: var(--am-accent); color: var(--am-accent); }
+.cp-ctl .cp-lab, .cp-show .cp-lab { color: var(--am-muted); font-size: 11px; letter-spacing: .08em; }
+.cp-ctl .cp-seg { display: inline-flex; }
+.cp-ctl .cp-seg .cp-btn { border-radius: 0; margin-left: -1px; }
+.cp-ctl .cp-seg .cp-btn:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.cp-ctl .cp-seg .cp-btn:last-child { border-radius: 0 4px 4px 0; }
+.cp-expanded { position: fixed !important; inset: 0; z-index: 900; margin: 0 !important; background: var(--am-bg); overflow: auto; }
+@media (prefers-reduced-motion: reduce) { .cp-ctl .cp-btn { transition: none; } }
+/* SHOW: last in the row. Each part goes by an attribute on the view's root; !important beats the scene's inline display. */
+.cp-show { order: 1; }
+[data-hide-legend] :is(.tv-legend, .gv-legend) { display: none !important; }
+[data-hide-ticker] .al-ticker { display: none !important; }
+[data-hide-paths] .cp-strip { display: none !important; }
+[data-hide-labels] :is(.tv-label:not(.call, .agent), .tv-label[data-kind="asset"]) { display: none !important; }
+[data-hide-calls] :is(.tv-label.call, .cp-ride, .cp-box, .cp-hop) { display: none !important; }
+/* Compact: a row too narrow for the full controls on its line (the selection panel's padding narrows it) keeps its height.
+   The group words stay for screen readers; the counts may take two of their short lines. */
+.al-head { container: al-head / inline-size; }
+@container al-head (max-width: 1279px) {
+  .al-head .al-counts { min-width: 30ch; }
+  .al-head .al-tools, .al-head :is(.cp-ctl, .cp-show) { gap: 4px; }
+  .al-head :is(.cp-ctl, .cp-show) .cp-btn { padding-inline: 4px; }
+  .al-head :is(.cp-ctl, .cp-show) .cp-lab { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .al-head .cp-show { border-left: 1px solid var(--am-line); padding-left: 4px; }
+}

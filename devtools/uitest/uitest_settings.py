@@ -8,6 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
+import uihelp
 from uitest import WS, EDGE, ok, fails, passes, EVENTS
 
 FAKE_SETTINGS_API = False       # True: serve the settings routes from this script (Fake below)
@@ -92,7 +93,7 @@ def main():
             return json.load(f)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1100,1000",
+    edge = subprocess.Popen([EDGE, *uihelp.browser_args(), "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1100,1000",
                              "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ws = None
@@ -217,7 +218,7 @@ def main():
         click(BTN("Save queue settings"))
         ok(until("window.__qp.length === 1"), "queue save posted")
         body = ev("window.__qp[0]")
-        ok(body.get("settle_s") == 3 and body.get("keep_finished") == 20 and set(body) == {"min_free_ram_gb", "settle_s", "precheck_wait_s", "load_retry_wait_s", "default_time_limit_min", "keep_finished"}, f"queue body has all six fields with the edits: {body}")
+        ok(body.get("settle_s") == 3 and body.get("keep_finished") == 20 and set(body) == {"min_free_ram_gb", "settle_s", "precheck_wait_s", "load_retry_wait_s", "default_time_limit_min", "keep_finished", "max_parallel"}, f"queue body has all seven fields with the edits: {body}")
         ok(ctl.queue.settings.get("settle_s") == 3 if hasattr(ctl.queue, "settings") and isinstance(ctl.queue.settings, dict) else True, "queue settings stored")
         # ---------------- 404
         if FAKE_SETTINGS_API:

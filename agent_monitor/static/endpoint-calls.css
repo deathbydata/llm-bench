@@ -1,0 +1,15 @@
+.ec-call { display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 3px 0 3px 12px; text-align: left; font-size: 11px; }
+.ec-call:hover .ec-text { color: var(--am-accent); }
+.ec-time, .ec-glyph, .ec-tool, .ec-answer { flex: none; white-space: nowrap; }
+.ec-time { color: var(--am-muted); }
+.ec-tool { font-weight: 600; }
+.ec-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ec-ok { color: var(--am-pt-clean); }
+.ec-error { color: var(--am-pt-vulnerable); }
+.ec-running { color: var(--am-accent); }
+.ec-unfinished, .ec-missed { color: var(--am-muted); }
+.ec-more, .ec-back, .ec-hist { font-size: 11px; color: var(--am-accent); text-align: left; }
+.ec-links { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.ec-word { flex: none; color: var(--am-muted); }
+.ec-amb { flex: none; padding: 0 5px; border: 1px dashed var(--am-muted); border-radius: 3px; color: var(--soft); font-size: 10px; line-height: 14px; }
+.ec-guess { flex: none; color: var(--am-muted); font-size: 10px; }

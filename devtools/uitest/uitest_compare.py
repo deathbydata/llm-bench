@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 import dashboard
+import uihelp
 from uitest import WS, EDGE, ok, fails, passes, EVENTS
 
 DBG = 9379
@@ -71,7 +72,7 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     print("server", base, "results:", res)
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"),
+    edge = subprocess.Popen([EDGE, *uihelp.browser_args(), "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"),
                              "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         target = None
@@ -262,6 +263,17 @@ def main():
             ok("limited to the 4 selected on the Runs page" in text() and ev("document.querySelectorAll('table.scoreboard > tbody > tr:not(.sub-row)').length") == 3, f"scoreboard: a Runs-page selection pre-filters it: {text()[:400]!r}")
             t = goto(base + "/#tab=runs", "!!document.querySelector('table')")
             ok("TOTAL SCORE" in t.upper() and "4/5 domains" in t and nofail(t), "runs list shows the total with its coverage")
+            # ---------------- runs on an endpoint: one configuration per thinking budget, as on the server
+            sent = [{"time": f"2026-01-04T1{i}:00:00", "model": "delta", "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.0, "profile": False, "tests": "tools", "error": "", "config_fp": "eeee5555eeee",
+                     "module_status": {"tools": "ok"}, "tools_ok": n, "tools_total": 10, "tool_fails": [], "remote": True, "remote_server": "llama", "reasoning_budget": b} for i, (n, b) in enumerate(((8, 4096), (6, 4096), (2, 1024), (4, None)))]
+            json.dump({"meta": {}, "rows": sent}, open(os.path.join(res, "20260104-100000.json"), "w"))
+            goto(base + "/#tab=compare", "!!document.querySelector('table.scoreboard')")
+            tab("Scoreboard")
+            rows = ev("[...document.querySelectorAll('table.scoreboard > tbody > tr:not(.sub-row)')].map((r) => [...r.cells].map((c) => c.innerText.replace(/\\n+/g, ' ')))")
+            got = sorted((r[1], r[2].split()[0], "reasoning 4096" in r[0], "reasoning 1024" in r[0]) for r in rows if r[0].startswith("[+] delta"))
+            ok(got == [("1", "20.0", False, True), ("1", "40.0", False, False), ("2", "70.0", True, False)], f"scoreboard: runs with different thinking budgets are not averaged together: {got}")
+            click("[...document.querySelectorAll('table.scoreboard tbody tr')].find((r) => /reasoning 4096/.test(r.innerText)).querySelector('button.sub')")
+            ok(until("[...document.querySelectorAll('tr.px-row.open')].some((r) => r.dataset.key === 'delta|4096|eeee5555eeee, thinking budget 4096')"), "scoreboard: 'scorecard' opens that configuration on the Model performance page")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
     finally:

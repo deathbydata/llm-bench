@@ -1,0 +1,35 @@
+{
+  "_why": "Per platform: self-test checks that fail there for a platform reason, not a code fault. linux/dashboard: the dashboard's process-control checks need CTRL_BREAK, SIGBREAK and taskkill, which exist only on Windows. A new entry needs a line saying why.",
+  "linux": {
+    "dashboard": [
+      "output tail: resumes at next offset",
+      "second launch while active -> 409",
+      "history: active call, newest first",
+      "grandchild is gone after stop",
+      "history: status cancelled",
+      "history marks the call as a tune",
+      "info: the active call is a tune",
+      "launch while a tune is running -> 409",
+      "Stop stops a tune and its child tree",
+      "history: tune cancelled",
+      "stubborn child force-stopped after ",
+      "forced kill took the grandchild too",
+      "history: dashboard wrote the missing end line (cancelled)",
+      "shutdown() stops the child and its tree",
+      "queue: a queue item does not start while a manual call runs",
+      "queue: stop of the manual call is a plain stop",
+      "queue: both items ran after the manual call ended",
+      "queue: items ran one at a time, in order",
+      "queue: stop on the queue's item goes through the queue",
+      "queue: stopped item cancelled, the next one ran",
+      "queue: Stop on a queue item records Stop button and the client",
+      "queue: slow item running for cancel-by",
+      "queue: cancel with a bad by -> 400",
+      "queue: cancel with by agent",
+      "queue: a queue cancel records by, the action and the client",
+      "queue: a row error -> failed with that error, not retried",
+      "queue: race round 0: exactly one live child",
+      "queue: race round 1: exactly one live child"
+    ]
+  }
+}

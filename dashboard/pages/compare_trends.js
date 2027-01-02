@@ -19,8 +19,8 @@
       const x = C.settingVal(r, st.tx), y = C.yValue(sc.map.get(r.id), r, st.ty);
       if (x === '' || x === 'not recorded') { noX++; continue; }
       if (!isNum(y)) { noY++; continue; }
-      if (!byModel.has(r.model)) byModel.set(r.model, []);
-      byModel.get(r.model).push({ r, x, y, sig: sig(r) });
+      if (!byModel.has(B.shown(r))) byModel.set(B.shown(r), []);
+      byModel.get(B.shown(r)).push({ r, x, y, sig: sig(r) });
     }
     const xvals = [...new Set([...byModel.values()].flat().map((p) => p.x))].sort((a, b) => (isNaN(a) ? (isNaN(b) ? a.localeCompare(b) : -1) : isNaN(b) ? 1 : a - b));
     const series = [...byModel].sort((a, b) => a[0].localeCompare(b[0])).map(([model, pts], i) => {

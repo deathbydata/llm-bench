@@ -6,19 +6,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))     # the worktree root: dashboard.py and friends
 import dashboard
+import uihelp
 from uitest import WS, EDGE, ok, fails, passes, EVENTS
 from uitest_compare import synthetic
 
-def free_port():
-    import socket
-    while True:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        if port not in (8080, 8090, 8765, 18080):
-            return port
-
-
-DBG = free_port()
+DBG = None      # a free port per run, picked in main()
 SHOTS = ""
 
 
@@ -96,8 +88,9 @@ def edited_fixture(res):
 
 
 def main():
-    global SHOTS
-    hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), os._exit(2))); hard.daemon = True; hard.start()
+    global SHOTS, DBG
+    DBG = uihelp.free_port()
+    hard = threading.Timer(240, lambda: (print("HARD TIMEOUT 240 s"), fails.append("hard timeout 240 s"), summary(), os._exit(2))); hard.daemon = True; hard.start()
     tmp = tempfile.mkdtemp(prefix="dash-perf-ui-")
     SHOTS = os.path.join(tmp, "shots")
     res = os.path.join(tmp, "res"); os.makedirs(res)
@@ -116,18 +109,10 @@ def main():
     srv = dashboard.make_server(res, 0, ctl=ro)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    edge = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={DBG}", "--user-data-dir=" + os.path.join(tmp, "edge"), "--window-size=1500,1100",
-                             "--no-first-run", "--disable-gpu", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = uihelp.start_edge(tmp, DBG, "1500,1100")
     try:
-        target = None
-        for _ in range(100):
-            try:
-                target = next(t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{DBG}/json", timeout=2)) if t.get("type") == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        ws = WS(target["webSocketDebuggerUrl"])
-        ws.call("Runtime.enable"); ws.call("Page.enable"); ws.call("Page.bringToFront")      # a page in the background gets no frames: screenshots and IntersectionObserver stall
+        ws = uihelp.connect(WS, DBG)
+        ws.call("Page.bringToFront")      # a page in the background gets no frames: screenshots and IntersectionObserver stall
         ws.call("Emulation.setDeviceMetricsOverride", width=1500, height=1100, deviceScaleFactor=1, mobile=False)
 
         def ev(js):
@@ -150,7 +135,11 @@ def main():
         def goto(url, wait):
             ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
             ws.call("Page.navigate", url=url)
-            r = until(wait); time.sleep(0.5)
+            r = until(wait, 30)
+            if not r:      # a page that has not painted after the full wait gets one fresh navigation
+                ws.call("Page.navigate", url="about:blank"); time.sleep(0.2)
+                ws.call("Page.navigate", url=url); r = until(wait, 30)
+            time.sleep(0.5)
             return r
 
         def shot(name, selector=None):
@@ -165,84 +154,85 @@ def main():
             return path
         text = lambda: ev("document.querySelector('#main').innerText")
         click = lambda js: (ev(js + ".click()"), time.sleep(0.6))
-        CARD = lambda model_fp: f"[...document.querySelectorAll('.scard')].find((c) => c.id.includes('{model_fp}'))"
-        A = CARD("aaaa1111aaaa")
         shots = []
-        # ---------------- Model performance
-        ok(goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length >= 5"), "perf: scorecards load")
-        ok(ev("[...document.querySelectorAll('.navitem')].map((b) => b.title)").count("Model performance") == 1 and ev("document.querySelectorAll('.scard').length") == 5, "perf: one scorecard per configuration (5)")
+        # ---------------- Model performance: the Explorer
+        ROWS = "document.querySelectorAll('tr.px-row').length"
+        ROW = lambda fp: f"[...document.querySelectorAll('tr.px-row')].find((r) => r.dataset.key.includes('{fp}'))"
+        keys = lambda: ev("[...document.querySelectorAll('tr.px-row')].map((r) => r.dataset.key)")
+        press = lambda label: click(f"[...document.querySelectorAll('.perf button')].find((b) => b.textContent.startsWith('{label}'))")
+        def typed(q):
+            ev(f"(() => {{ const s = document.querySelector('.px-search'); s.value = '{q}'; s.dispatchEvent(new Event('input', {{bubbles: true}})); }})()"); time.sleep(0.4)
+        ok(goto(base + "/#tab=perf", ROWS + " >= 5"), "perf: the table loads")
+        ok(ev("[...document.querySelectorAll('.navitem')].map((b) => b.title)").count("Model performance") == 1 and ev(ROWS) == 5, "perf: one row per configuration (5)")
         t = text()
-        ok("7 finished runs in 5 configurations" in t and "1 failed or cancelled run is excluded" in t and "2 of the 7 finished runs have a live recording" in t, f"perf: note counts runs, excluded failures and recordings: {t.splitlines()[[i for i, l in enumerate(t.splitlines()) if 'finished run' in l][0]][:200]}")
-        print("totals of the three runs:", [r["scores"]["total"] for r in json.load(urllib.request.urlopen(base + "/api/runs"))["rows"] if r.get("config_fp") == "aaaa1111aaaa"])
+        ok("7 finished runs in 5 configurations" in t and "1 failed or cancelled run is excluded" in t and "2 of the 7 finished runs have a live recording" in t and "5 of 5 configurations, 3 models" in t, f"perf: note and count line: {[l for l in t.splitlines() if 'finished run' in l][:1]}")
+        ok("older runs: grouped by model and context" in ev(ROW("no-fingerprint") + ".innerText") and "+1 failed" in ev(ROW("dddd4444dddd") + ".innerText"), "perf: old rows and a failed run are shown on their rows")
+        ev("document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true}))")
+        ok(ev("document.activeElement === document.querySelector('.px-search')"), "perf: '/' focuses the search box")
+        typed("beta")
+        ok(ev(ROWS) == 1 and "1 of 5 configurations, 1 models" in text(), "perf: search narrows the rows")
+        tot = ev("fetch('/api/configs').then((r) => r.json()).then((d) => d.configs.map((c) => [c.key, c.total.mean]))")
+        cut = int(sorted(v for _k, v in tot)[2])
+        typed(f"total>{cut}")
+        ok(sorted(keys()) == sorted(k for k, v in tot if v > cut) and 0 < ev(ROWS) < 5, f"perf: a total>N term filters on the total ({cut}: {ev(ROWS)} rows)")
+        typed("")
+        press("No score")
+        ok(ev(ROWS) == 0 and "No configuration matches" in text(), "perf: the 'No score' view")
+        press("Repeated, 3+ runs")
+        ok(ev(ROWS) == 1 and "aaaa1111aaaa" in keys()[0], f"perf: the 'Repeated' view: {keys()}")
+        press("All")
+        desc = keys()
+        ok(desc == [k for k, _v in sorted(tot, key=lambda x: -x[1])], "perf: sorted by total, highest first")
+        click("document.querySelector('[data-f=\"sort|t\"]')")
+        ok(keys()[0] == desc[-1] and ev("document.querySelector('[data-f=\"sort|t\"]').closest('th').getAttribute('aria-sort')") == "ascending", "perf: sort by a column, with aria-sort")
+        click("document.querySelector('[data-f=\"sort|t\"]')")
+        press("One row per model")
+        ok(ev(ROWS) == 3, "perf: one row per model")
+        click("document.querySelector('[data-f=\"more|alpha\"]')")
+        ok(ev(ROWS) == 5, "perf: a model's other configurations expand")
+        press("One row per model")
+        # the scorecard and one case drill-down
+        SIDE = "document.querySelector('.px-side')"
+        click(ROW("aaaa1111aaaa") + ".querySelector('.px-open')")
         want = round(sum([(80 + 100 * 2 + 100 * 3 + 100 * 2) / 8, (100 + 100 * 11 / 13 * 2 + 300 + 200) / 8, (90 + 100 * 12 / 13 * 2 + 150 + 0) / 8]) / 3, 1)
-        ok(ev(f"{A}.querySelector('.pc-big').textContent") == f"{want:.1f}" and ev(f"{A}.querySelector('.pc-cov').textContent") == "4 of 5 domains" and "3 runs" in ev(f"{A}.querySelector('.pc-quiet').textContent"),
-           f"perf: total prominent with its coverage and run count: {ev(A + '.querySelector(String.fromCharCode(46,112,99,45,104,101,114,111)).innerText')!r}")
-        ok(ev(f"{A}.querySelectorAll('svg.pm-profile .pp-track').length") == 5 and ev(f"{A}.querySelectorAll('svg.pm-profile .pp-track.none').length") == 1 and "not run" in ev(f"{A}.querySelector('svg.pm-profile').textContent")
-           and "Scanning" in ev(f"{A}.querySelector('svg.pm-profile').textContent"), "perf: the five domains as one profile; a domain without a score is drawn empty and says 'not run'")
-        rows = ev(f"[...{A}.querySelectorAll('.pc-mods > .pc-dom, .pc-mods > .pc-row:not(.pc-head)')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
-        ok(rows[0].upper() == "TOOL USE" and rows[1].startswith("[+] Tool calling 90.0 n=3 80-100") and rows[2].upper() == "CODE REVIEW" and "MIXED VERSIONS" in rows[3] and rows[4].upper() == "INVESTIGATION",
-           f"perf: modules under their domain with n and range; mixed test versions flagged: {rows}")
-        ok("dddd4444" in ev("[...document.querySelectorAll('.scard')].map((c) => c.id).join(' ')") and "1 failed excluded" in ev(CARD("dddd4444dddd") + ".innerText"), "perf: a configuration's failed run is counted on its card")
-        ok("no fingerprint" not in t.lower() or True, "perf: old rows render")
-        ok("older runs: grouped by model and context" in ev(CARD("no-fingerprint") + ".innerText"), "perf: old rows without the new fields render as their own card")
-        vis = lambda cls: ev(f"getComputedStyle({A}.querySelector('.pc-row:not(.pc-head) .{cls}')).visibility")
-        ok(vis("s-time") == "hidden" and vis("s-turns") == "hidden" and vis("s-tokens") == "hidden", "perf: statistics are off by default")
-        shots.append(shot("perf-single-scorecard-stats-off.png", A))
-        time.sleep(0.5)
-        box0 = ev(f"JSON.stringify({A}.getBoundingClientRect())")
-        for k in ("time", "turns", "tokens"):
-            click(f"document.querySelector('#pf-{k}')")
-            ok(vis(f"s-{k}") == "visible" and ev(f"JSON.stringify({A}.getBoundingClientRect())") == box0, f"perf: '{k}' appears in place; the card does not move or resize: {box0} -> {ev(f'JSON.stringify({A}.getBoundingClientRect())')}")
-        r1 = ev(f"[...{A}.querySelectorAll('.pc-mods > .pc-row:not(.pc-head)')].map((e) => [...e.querySelectorAll('.pc-stat')].map((x) => x.textContent))")
-        ok(r1[0] == ["0:40", "10", "355", "4.0k"] and r1[1] == ["7:30", "12", "7.2k", "18.0k"] and r1[2] == ["", "", "", ""], f"perf: time, turns, generated and processed tokens per module, mean over the recorded runs; blank without a recording: {r1}")
-        ok(ev(CARD("bbbb2222bbbb") + ".querySelector('.pc-row:not(.pc-head) .pc-stat').textContent") == "", "perf: a configuration without a recording shows blanks, not zeros")
-        shots.append(shot("perf-single-scorecard-stats-on.png", A))
-        labs = ev(f"[...document.querySelectorAll('svg.pm-profile')].flatMap((svg) => {{ const sr = svg.getBoundingClientRect(); return [...svg.querySelectorAll('.pp-lab')].map((t) => {{ const r = t.getBoundingClientRect(); return {{ text: t.textContent, left: r.left - sr.left, sw: t.scrollWidth, cw: t.clientWidth }}; }}); }})")
-        ok(len(labs) >= 25 and any(l["text"] == "Injection resistance" for l in labs) and all(l["left"] >= 0 and (l["sw"] is None or l["cw"] is None or l["sw"] <= l["cw"]) for l in labs),
-           f"perf CHECK-A: every domain label is shown in full, not left of its profile: {[l for l in labs if l['left'] < 0][:2]}")
-        names = ev("fetch('/api/configs').then((r) => r.json()).then((d) => Object.values(d.modules))")
-        mods = ev(f"[...{A}.querySelectorAll('.pc-mods button.pc-name')].map((b) => ({{ title: b.title, text: b.textContent, sw: b.scrollWidth, cw: b.clientWidth, ws: getComputedStyle(b).whiteSpace }}))")
-        ok(max(len(n) for n in names) >= 15 and mods and all(m["title"] in names and m["title"] in m["text"] and (m["sw"] <= m["cw"] or m["ws"] in ("normal", "pre-wrap", "break-spaces")) for m in mods),
-           f"perf CHECK-B: module names are not truncated (or wrap) and carry their full name as title: {[m for m in mods if m['title'] not in names][:2]}")
-        click(f"[...{A}.querySelectorAll('button.pc-name')].find((b) => /SQL/.test(b.textContent))")
-        ok(until(f"{A}.querySelectorAll('.pc-drill .pc-case:not(.pc-head)').length === 12"), "perf: expanding a module lists its individual cases")
-        dr = ev(f"[...{A}.querySelectorAll('.pc-drill .pc-case:not(.pc-head)')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
-        ok(any(x.startswith("~ q03") and "1/3" in x for x in dr) and any(x.startswith("+ q01") and "3/3" in x and "0:33" in x for x in dr) and "pass rate over 3 of 3 run(s)" in ev(f"{A}.querySelector('.pc-drill').innerText").lower(),
-           f"perf: per-case pass rate across the runs, with per-case time / turns / tokens where recorded: {dr[:3]}")
-        shots.append(shot("perf-scorecard-drilldown.png", A))
-        click(f"[...{A}.querySelectorAll('button.pc-name')].find((b) => /SQL/.test(b.textContent))")
-        # side by side
-        for fp in ("aaaa1111aaaa", "bbbb2222bbbb"):
-            click(CARD(fp) + ".querySelector('.pc-pick input')")
-        ok(until("!!document.querySelector('table.sbtable')") and ev("document.querySelectorAll('table.sbtable thead th').length") == 3, "perf: two ticked scorecards appear side by side")
-        click(CARD("dddd4444dddd") + ".querySelector('.pc-pick input')")
-        sb = ev("[...document.querySelectorAll('table.sbtable tbody tr')].map((r) => [...r.cells].map((c) => c.innerText.replace(/\\s+/g, ' ').trim()))")
-        ok(len(sb[0]) == 4 and sb[0][0] == "Total" and [c.startswith("▲ 100.0") for c in sb[0][1:]].count(True) == 1 and sum(c.startswith("▲") for c in sb[0][1:]) == 1 and any(r[0] == "Tool calling" and any(c.startswith("60.0") for c in r[1:]) for r in sb)
-           and any(r[0] == "Scanning" and r[1:].count("not run") == 2 for r in sb), f"perf: three side by side in aligned rows; the best value carries a mark, not only colour: {sb[0]}")
-        ok(ev("document.querySelectorAll('table.sbtable td.sb-best').length") >= 3 and ev("getComputedStyle(document.querySelector('td.sb-best .sb-num')).fontWeight") in ("700", "bold"), "perf: the better value is also bold and underlined")
-        shots.append(shot("perf-three-side-by-side-stats-on.png", "document.querySelector('.sbs')"))
-        sbs = ev("[...document.querySelectorAll('.sbs .sb-stats .pc-stat')].filter((c) => getComputedStyle(c).display !== 'none' && /[0-9]/.test(c.textContent)).map((c) => c.innerText.trim())")
-        ok(sbs and all(any(x.startswith(l + " ") for x in sbs) for l in ("time", "turns", "gen tok", "processed")),
-           f"perf CHECK-C: statistics under the bars in the side-by-side table carry labels: {sbs[:4]}")
-        for k in ("time", "turns", "tokens"):
-            click(f"document.querySelector('#pf-{k}')")
-        shots.append(shot("perf-three-side-by-side-stats-off.png", "document.querySelector('.sbs')"))
-        shots.append(shot("perf-page-full.png"))
-        click("document.querySelector('#pf-time')")
-        goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length >= 5")
-        ok(ev("document.querySelectorAll('table.sbtable thead th').length") == 4 and ev("document.querySelector('#pf-time').checked") is True and ev("document.querySelector('#pf-turns').checked") is False,
-           "perf: the comparison and the chosen statistics survive a refresh")
-        click("[...document.querySelectorAll('.cmpf .chipbtn')].find((b) => b.textContent === 'alpha')")
-        ok(until("document.querySelectorAll('.scard').length === 3") and "5 finished runs in 3 configurations" in text(), "perf: model filter")
-        goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length === 3")
-        ok(ev("document.querySelectorAll('.scard').length") == 3, "perf: filter state survives a refresh")
-        click("[...document.querySelectorAll('.cmpf .chipbtn')].find((b) => b.textContent === 'alpha')")
-        until("document.querySelectorAll('.scard').length === 5")
-        click("[...document.querySelectorAll('.sbs button')].find((b) => b.textContent === 'Open in Compare')")
-        ok(until("/tab=compare/.test(location.hash) && !!document.querySelector('table.scoreboard')") and "sel=" in ev("location.hash") and len(ev("location.hash").split("sel=")[1].split("&")[0].split("%2C")) == 5
-           and "limited to the 5 selected" in text(), f"perf: 'Open in Compare' sends the ticked configurations' runs to Compare: {ev('location.hash')[:120]}")
+        ok(ev(f"{SIDE}.querySelector('.px-big').textContent") == f"{want:.1f}" and ev(f"{SIDE}.querySelector('.px-herocov').textContent") == "4 of 5 domains" and "3 runs" in ev(f"{SIDE}.querySelector('.px-heroruns').textContent"),
+           "perf: the scorecard shows the total with its coverage and run count")
+        ok(ev(f"{SIDE}.querySelectorAll('.px-dom').length") == 5 and ev(f"{SIDE}.querySelectorAll('.px-dom.off').length") == 1 and "not run" in ev(f"{SIDE}.querySelector('.px-dom.off').textContent"), "perf: five domains; one without a score says 'not run'")
+        tests = ev(f"[...{SIDE}.querySelectorAll('.px-test')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
+        ok(tests[0].startswith("[+] Tool calling") and "90.0" in tests[0] and "n=3 80 to 100" in tests[0] and all(x in tests[0] for x in ("time 0:40", "10 turns", "355 gen", "4.0k processed")) and any("MIXED VERSIONS" in x for x in tests) and any("no recording" in x for x in tests),
+           f"perf: tests with n, range, time / turns / tokens and mixed versions: {tests}")
+        ok(ev(f"{SIDE}.querySelectorAll('.px-run').length") == 3, "perf: the scorecard lists the runs")
+        click(f"[...{SIDE}.querySelectorAll('button.pc-name')].find((b) => /SQL/.test(b.textContent))")
+        ok(until("document.querySelectorAll('.pc-drill .pc-case').length === 12"), "perf: expanding a test lists its individual cases")
+        dr = ev("[...document.querySelectorAll('.pc-drill .pc-case')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
+        ok(any(x.startswith("~ q03") and "1/3" in x for x in dr) and any(x.startswith("+ q01") and "3/3" in x and "0:33" in x for x in dr) and "pass rate over 3 of 3 run(s)" in ev("document.querySelector('.pc-drill').innerText"),
+           f"perf: per-case pass rate across the runs: {dr[:3]}")
+        shots.append(shot("perf-scorecard.png"))
+        # pins: a configuration and a single run, compared
+        click(ROW("bbbb2222bbbb") + ".querySelector('input')")
+        ok("Pin one more to compare" in text(), "perf: one pin asks for a second")
+        click(f"{SIDE}.querySelector('.px-run input')")
+        ok(ev("document.querySelectorAll('.px-chip').length") == 2, "perf: the tray holds a configuration and a single run")
+        press("Compare 2")
+        t = text()
+        ok(ev("document.querySelectorAll('.px-ctable thead th').length") == 3 and "SINGLE RUN" in t and "NOT LIKE FOR LIKE" in t and ev("document.querySelectorAll('.px-ctable td.px-amber').length") >= 1, "perf: compare marks what differs from the baseline in amber")
+        total = lambda: ev("[...document.querySelector('.px-ctable tr.px-r-total').cells].map((c) => c.innerText.replace(/\\s+/g, ' ').trim())")
+        first = total()
+        press("Shared tests only")
+        ok(first[0].startswith("Total as scored") and total()[0].startswith("Total on the 3 shared tests"), f"perf: 'Shared tests only' changes the total row: {total()[0]!r}")
+        press("Shared tests only")
+        sign = lambda: ev("[...document.querySelectorAll('.px-ctable .px-r-total .px-delta')].map((e) => e.textContent).filter(Boolean)[0]")
+        s1 = sign()
+        press("Set as baseline")
+        ok({s1[0], sign()[0]} == {"\u25b2", "\u25bc"}, f"perf: a baseline change flips the delta sign: {s1!r} -> {sign()!r}")
+        goto(base + "/#tab=perf", "!!document.querySelector('.px-ctable')")
+        ok(ev("document.querySelectorAll('.px-ctable thead th').length") == 3, "perf: pins and the compare view survive a refresh")
+        press("Open in Compare")
+        ok(until("/tab=compare/.test(location.hash) && !!document.querySelector('table.scoreboard')") and "sel=" in ev("location.hash") and len(ev("location.hash").split("sel=")[1].split("&")[0].split("%2C")) == 2,
+           f"perf: 'Open in Compare' sends the runs of all columns: {ev('location.hash')[:120]}")
         click("[...document.querySelectorAll('table.scoreboard button')].find((b) => b.textContent === 'scorecard')")
-        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.scard.focus')"), "compare scoreboard: each row links to its scorecard")
+        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.px-side')"), "compare scoreboard: each row links to its scorecard")
+        click("[...document.querySelectorAll('.px-tray button')].find((b) => b.textContent === 'Clear')")
         # ---------------- Leaderboard
         ok(goto(base + "/#tab=board", "!!document.querySelector('table.board')"), "leaderboard: loads")
         t = text()
@@ -282,8 +272,9 @@ def main():
         choose("rank by", "total"); choose("what is ranked", "run")
         ok(until("document.querySelectorAll('table.board')[0].tBodies[0].rows.length >= 3") and ev("document.querySelector('table.board thead th:nth-child(2)').textContent") == "Run", "leaderboard: switch to single runs")
         choose("what is ranked", "config")
+        want_key = ev("document.querySelector('table.board tbody .link').textContent")
         click("document.querySelector('table.board tbody .link')")
-        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.scard.focus')"), "leaderboard: an entry opens its scorecard")
+        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.px-side') && !!document.querySelector('tr.px-row.open')") and ev("document.querySelector('.px-side h3').textContent").startswith(want_key.split(" @ ")[0]), f"leaderboard: an entry opens its scorecard ({want_key})")
         goto(base + "/#tab=detail&run=20260101-100000-0", "/Configuration/.test(document.querySelector('#main').innerText)")
         ok("Rank among comparable runs" in text() and " on tools" in text() and " of " in text(), "run detail shows the run's ranks")
         # hosted-endpoint and approximate rows: badges everywhere, blank hardware fields, no "undefined" / "NaN"
@@ -304,7 +295,8 @@ def main():
         goto(base + "/#tab=detail&run=20260104-100000-1", "/Configuration/.test(document.querySelector('#main').innerText)")
         t = text()
         ok("APPROX" in t and "Original score" in t and "replayed from digest" in t and not bad(t), "detail (approx row): badge, note and original value")
-        goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length >= 6")
+        ev("localStorage.removeItem('perf2')")
+        goto(base + "/#tab=perf", "document.querySelectorAll('tr.px-row').length >= 6")
         t = text()
         ok("REMOTE" in t and "APPROX 1" in t and not bad(t), "model performance: REMOTE and APPROX badges, no undefined/NaN")
         goto(base + "/#tab=board", "!!document.querySelector('table.board')")
@@ -339,21 +331,19 @@ def main():
         goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=board", "document.querySelectorAll('table.board tbody tr').length > 0")
         ev(SHOWALL()); time.sleep(0.5)
         ok(nrows() == ntot, f"lazy board: away and back, {nrows()} rows after Show all (expected {ntot}), not duplicated")
-        # perf: cards; the focused card is always drawn
-        ok(goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length > 0"), "lazy perf: loads")
-        ncards = lambda: ev("document.querySelectorAll('.scard').length")
-        mp = re.search(r"Showing 24 of (\d+)", ev(FOOT()) or ""); mcards = int(mp.group(1)) if mp else 0
-        ok(mcards > 70 and ncards() == 24, f"lazy perf: first batch of 24 of {mcards} cards ({ncards()}; {ev(FOOT())!r})")
-        ev(SHOWALL()); time.sleep(0.6)
-        ok(ncards() == mcards, f"lazy perf: Show all draws every card ({ncards()} of {mcards})")
-        goto(base + "/#tab=runs", "document.querySelector('table.runs')"); goto(base + "/#tab=perf", "document.querySelectorAll('.scard').length > 0")
-        ev(SHOWALL()); time.sleep(0.6)
-        ok(ncards() == mcards, f"lazy perf: away and back, {ncards()} cards after Show all, not duplicated")
+        # perf: 40 rows at a time; the row a link opens is always drawn
+        ev("localStorage.removeItem('perf2')")
+        ok(goto(base + "/#tab=perf", "document.querySelectorAll('tr.px-row').length > 0"), "lazy perf: loads")
+        ncards = lambda: ev("document.querySelectorAll('tr.px-row').length")
+        mp = re.search(r"(\d+) of \d+ configurations", text()); mcards = int(mp.group(1)) if mp else 0
+        ok(mcards > 70 and ncards() == 40 and f"Show 40 more ({mcards - 40} left)" in text(), f"lazy perf: the first 40 of {mcards} rows ({ncards()})")
+        click("document.querySelector('[data-f=more]')")
+        ok(ncards() == min(80, mcards), f"lazy perf: 'Show 40 more' adds the next rows ({ncards()})")
+        ev("localStorage.removeItem('perf2')")
         goto(base + "/#tab=board", "document.querySelectorAll('table.board tbody tr').length > 0"); ev(SHOWALL()); time.sleep(0.5)
         last = ev("document.querySelector('table.board tbody').lastElementChild.querySelector('button.link').textContent")
         ev("document.querySelector('table.board tbody').lastElementChild.querySelector('button.link').click()")
-        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.scard.focus')"), f"lazy perf: the focused card of the last ranked entry ({last}) is drawn although it is past the first batch")
-        ok(ev("document.querySelector('.scard.focus').id") == ev("document.querySelectorAll('.scard')[0].id") and ncards() < mcards, f"lazy perf: the focused card comes first and the rest stays lazy ({ncards()} of {mcards})")
+        ok(until("/tab=perf/.test(location.hash) && !!document.querySelector('.px-side') && !!document.querySelector('tr.px-row.open')"), f"lazy perf: the row of the last ranked entry ({last}) is drawn although it is past the first 40")
         # compare Tests grid: 70 cases of the sqli module of one run
         RID = "20260301-000000-70"
         tests_tab = lambda: (goto(base + "/#tab=compare&sel=" + RID, "!!document.querySelector('.tabs')"), ev("[...document.querySelectorAll('.tabbtn')].find((b) => b.textContent === 'Tests').click()"), time.sleep(0.8))
@@ -437,6 +427,41 @@ def main():
         ok(heads == ["tools attempt 1 (2)", "tools attempt 2 (2)"] and "request 2 of 2 (attempt 2)" in ev("document.querySelector('.hero .label').textContent"), f"edited: requests are grouped by attempt and numbered inside it: {heads}")
         marks = ev("[...document.querySelectorAll('.reqitem')].map((e) => e.querySelector('.mk').textContent)")
         ok(marks[0] != marks[2], f"edited: the same label in two attempts has its own score mark: {marks}")
+        # ---------------- Model performance: the By model view (last: it adds a dev-suite configuration to alpha)
+        sr = {"time": "2026-01-04T10:00:00", "model": "alpha", "ctx": 4096, "repeat": 1, "seed": 42, "temperature": 0.0, "top_p": None, "top_k": None, "min_p": None, "repeat_penalty": None, "profile": False, "system_prefix": "",
+              "tests": "tools", "error": "", "config_fp": "suite0000001", "module_status": {"tools": "ok"}, "module_fps": {"tools": "tools-v1"}, "gen_tps": 20.0, "prefill": [], "tools_ok": 5, "tools_total": 10, "tool_fails": [], "suite": "agentic", "suite_v": "3"}
+        json.dump({"meta": {}, "rows": [sr]}, open(os.path.join(res, "20260304-000000.json"), "w"))
+        ev("localStorage.removeItem('perf2')")
+        goto(base + "/#tab=perf", "document.querySelectorAll('tr.px-row').length > 0")
+        chips = lambda: ev("document.querySelectorAll('.px-chip').length")
+        click("document.querySelector('tr.px-row input')")
+        press("By model")
+        names = lambda: ev("[...document.querySelectorAll('.pm-pick')].map((b) => b.dataset.model)")
+        ok(chips() == 1 and "1 pinned" in text(), "by model: switching views keeps the pins")
+        click("document.querySelector('[data-f=\\'mm|clear\\']')")
+        ev("(() => { const s = document.querySelector('.pm-search'); s.focus(); s.value = 'alph'; s.dispatchEvent(new Event('input', {bubbles: true})); })()"); time.sleep(0.4)
+        ok(names() == ["alpha"] and ev("document.activeElement === document.querySelector('.pm-search')"), f"by model: the model search narrows the list and keeps focus: {names()}")
+        ev("(() => { const s = document.querySelector('.pm-search'); s.value = ''; s.dispatchEvent(new Event('input', {bubbles: true})); })()"); time.sleep(0.4)
+        first = names()[0]
+        press("Most recent")
+        ok(first == "alpha" and names()[0] == "lzedit", f"by model: sorting changes the first model: {first} -> {names()[0]}")
+        click("document.querySelector('.pm-pick[data-model=alpha]')")
+        grid = lambda: ev("document.querySelectorAll('tr.pm-row').length")
+        ok(ev("document.querySelector('.pm-title').textContent") == "alpha" and grid() == 4 and ev("document.querySelectorAll('.pm-tile').length") == 4, f"by model: selecting a model fills the grid ({grid()})")
+        press("agentic 3")
+        ok(grid() == 1, f"by model: a suite chip narrows the grid ({grid()})")
+        press("All 4")
+        cols = lambda: ev("document.querySelectorAll('.pm-model .px-ctable thead th').length")
+        click("document.querySelector('tr.pm-row input')")
+        ok(cols() == 0 and ev("!!document.querySelector('.pm-hint')"), "by model: one pin shows the hint")
+        click("document.querySelector('.pm-dot')")
+        ok(cols() == 3 and ev("document.querySelector('.pm-dot').getAttribute('aria-pressed')") == "true" and "total" in ev("document.querySelector('.pm-dot').title"), f"by model: a pin from the grid and one from a chart dot appear in compare ({cols()})")
+        click("document.querySelector('.pm-pick[data-model=beta]').nextElementSibling")
+        ok(cols() == 4 and "beta" in ev("document.querySelector('.pm-model .px-ctable thead').textContent"), f"by model: a pin from the list + appears in compare ({cols()})")
+        click("document.querySelector('tr.pm-row .px-open')")
+        ok(ev("!!document.querySelector('.pm-model .px-side .px-big')"), "by model: a configuration's name opens the scorecard")
+        click("document.querySelector('.pm-model .px-close')")
+        ok(not ev("!!document.querySelector('.px-side')"), "by model: the scorecard closes")
         errs = [json.dumps(e)[:300] for e in EVENTS if e.get("method") == "Runtime.exceptionThrown" or (e.get("params", {}).get("type") == "error")]
         ok(not errs, f"no uncaught JS exceptions or console errors: {errs[:3]}")
         print("screenshots:", *shots, sep="\n  ")
@@ -445,9 +470,21 @@ def main():
         srv.shutdown(); srv.server_close()
         time.sleep(1)
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nPERF UI TEST {'FAILED (%d)' % len(fails) if fails else 'OK'}  ({passes[0]} passed)")
+
+
+def summary():
+    print("\nPERF UI TEST %s  (%d passed, %d failed)" % ("FAILED" if fails else "OK", passes[0], len(fails)) + "".join("\n  failed: " + m[:160] for m in fails), flush=True)
+
+
+def run():
+    try:
+        main()
+    except BaseException as e:
+        import traceback; traceback.print_exc()
+        ok(False, "test crashed: %s: %s" % (type(e).__name__, e))
+    summary()
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.stdout.flush(); os._exit(run())

@@ -66,7 +66,7 @@
     let sig = '', paintSig = '';
     const feed = liveFeed(() => S.lf, (f, changed) => {
       const ids = f.files.map((x) => x.id).join(',');
-      if (ids !== sig) { sig = ids; picker.textContent = ''; for (const x of f.files) picker.appendChild(h('option', { value: x.id, selected: x.id === f.id }, x.id + (x.active ? '  [LIVE]' : ''))); picker.value = f.id; }
+      if (ids !== sig) { sig = ids; picker.textContent = ''; for (const x of f.files) picker.appendChild(h('option', { value: x.id, selected: x.id === f.id }, B.runText(x, x.id) + (x.active ? '  [LIVE]' : ''))); picker.value = f.id; }
       if (f.err) { body.textContent = ''; body.appendChild(emptyState('Could not read /api/live: ' + f.err)); return; }
       if (!f.file) { body.textContent = ''; body.appendChild(emptyState('No live recordings yet. Run', 'run-bench.cmd --demo-viz')); return; }
       if (changed || !m) {
@@ -90,7 +90,7 @@
       cur = m.reqs[i]; const q = cur.req, p = cur.resp, sc = scoreFor(m, cur);
       let pos = 0, tot = 0; m.reqs.forEach((r, k) => { if (r.req.module === q.module && att(r.req) === att(q)) { tot++; if (k <= i) pos++; } });      // request k of N inside this attempt
       // header
-      body.appendChild(h('div', { class: 'hero' }, h('div', {}, h('div', { class: 'label' }, (m.start ? m.start.model + ' ctx ' + m.start.ctx : feed.id) + '  /  ' + q.module + '  /  request ' + pos + ' of ' + tot + (att(q) > 1 ? ' (attempt ' + att(q) + ')' : '')),
+      body.appendChild(h('div', { class: 'hero' }, h('div', {}, h('div', { class: 'label' }, B.runText(feed.file, m.start ? (m.start.served_name || m.start.model) + ' ctx ' + m.start.ctx : feed.id) + '  /  ' + q.module + '  /  request ' + pos + ' of ' + tot + (att(q) > 1 ? ' (attempt ' + att(q) + ')' : '')),
         h('h1', {}, q.label, / continue \d+$/.test(q.label || '') ? [' ', h('span', { class: 'tag', title: 'continues the reply cut off at the token limit' }, 'continued')] : null)),
         h('div', { class: 'row' },
           h('button', { class: 'btn', type: 'button', disabled: i === 0, on: { click: () => select(m.reqs[i - 1].req.id) } }, 'Previous'),

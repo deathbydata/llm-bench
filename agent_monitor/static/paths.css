@@ -1,0 +1,31 @@
+/* The PATHS strip (views/paths.js). */
+.cp-strip { display: grid; flex: none; grid-template-columns: 12ch minmax(0, 1fr) auto; gap: 0 16px; padding: 8px 14px 9px; background: var(--am-panel); border-bottom: 1px solid var(--am-line); color: var(--am-muted); font: 12px/20px var(--am-font-data); }
+.cp-strip[hidden] { display: none; }
+.cp-names { display: flex; flex-direction: column; min-width: 0; }
+.cp-names .cp-lab { height: 18px; line-height: 16px; font-size: 11px; letter-spacing: .14em; }
+.cp-name { height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.cp-axis { position: relative; height: 18px; font-size: 11px; line-height: 16px; }
+.cp-axis span { position: absolute; transform: translateX(-50%); }
+.cp-axis .cp-live { right: 0; transform: none; color: var(--am-accent); }
+.cp-axis .cp-last { right: 0; transform: none; }
+.cp-axis .cp-window { left: 0; transform: none; white-space: nowrap; }
+.cp-lanes { position: relative; min-width: 0; }
+.cp-lane { position: relative; height: 20px; }
+.cp-lane::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 1px; background: var(--am-line); }
+.cp-edge { position: absolute; right: 0; top: 19px; bottom: 0; width: 2px; background: var(--am-accent); box-shadow: var(--am-glow); }
+.cp-tk { position: absolute; top: 0; width: 7px; height: 20px; margin: 0; padding: 0; border: 0; background: none; transform: translateX(-50%); cursor: pointer; }
+.cp-tk::before { content: ""; position: absolute; left: 2.5px; top: 8px; width: 2px; height: 5px; background: var(--am-muted); opacity: .75; }
+.cp-tk.cp-endpoint::before { top: 4px; height: 13px; background: var(--am-accent); opacity: 1; }
+.cp-tk.cp-asset::before { left: 2px; width: 3px; top: 2px; height: 17px; background: var(--am-pt-vulnerable); opacity: 1; }
+.cp-tk.cp-now::before { box-shadow: 0 0 8px var(--am-accent); }
+.cp-tk.cp-run { min-width: 7px; transform: none; }
+.cp-tk.cp-run::before { left: 0; width: 100%; opacity: .55; }
+.cp-tk.cp-pin { z-index: 2; }
+.cp-tk.cp-pin::after { content: ""; position: absolute; left: -3.5px; top: -1px; width: 14px; height: 23px; box-sizing: border-box; border: 1.5px solid var(--am-text); border-radius: 5px; background: color-mix(in srgb, var(--am-accent) 22%, transparent); box-shadow: 0 0 10px var(--am-accent); }
+.cp-strip .cp-dim { opacity: .28; }
+.cp-chips { display: flex; flex-wrap: wrap; gap: 6px; width: 236px; align-content: center; padding-left: 14px; border-left: 1px solid var(--am-line); }
+.cp-chip { min-height: 28px; padding: 3px 12px; border: 1px solid var(--am-line); border-radius: 999px; background: var(--am-panel); color: var(--am-text); font: inherit; white-space: nowrap; cursor: pointer; }
+.cp-chip:hover { border-color: var(--am-muted); }
+.cp-chip[aria-pressed=true] { background: var(--am-accent); border-color: var(--am-accent); color: var(--am-bg); font-weight: 600; }
+.cp-tk:focus-visible, .cp-chip:focus-visible { outline: 2px solid var(--am-accent); outline-offset: 1px; }
+@media (max-width: 900px) { .cp-strip { grid-template-columns: 10ch minmax(0, 1fr); } .cp-chips { grid-column: 1 / -1; width: auto; border-left: 0; padding: 6px 0 0; } }

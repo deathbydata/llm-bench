@@ -1,0 +1,9 @@
+{
+  "contract": 1,
+  "name": "stream",
+  "title": "Prompt stream",
+  "callers": [],
+  "capabilities": [],
+  "views": ["graph", "target", "panels", "feed"],
+  "default_view": "feed"
+}
