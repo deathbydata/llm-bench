@@ -623,3 +623,5 @@ date,build,unit,kind,model,tokens,tool_calls,outcome,note
 2027-01-02,command-box,command box waits for a place LC2,fix,sonnet,100267,10,ok,"PR #378; a fault of LC1 that the integrator's read missed, found by CI"
 2027-01-02,command-box,time limit on a run's agent database RL1,build,sonnet,70982,12,ok,PR #377
 2027-01-02,command-box,caller with a place in front CP1,build,sonnet,68550,10,ok,PR #379
+2027-01-02,command-box,a change in one run rereads only that run RP1,build,sonnet,97693,12,ok,PR #381
+2027-01-02,command-box,caller with an addition behind check CP2,check,sonnet,28397,4,ok,PR #382; the change itself written by the integrator
