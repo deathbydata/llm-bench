@@ -48,15 +48,20 @@ Times are ISO 8601 UTC. `depth` only if ARTEX records how far a breach went. A t
 | task.json `target` | `task_scope.domain` | The first root domain |
 | task.json `addresses` | the distinct scheme://host:port of the task's `assets` URLs | Optional. Without it only a target written with its port is matched |
 | task.json `status` | derived | `tasks.status` can say "created" for a task that runs, so it is not used. `running`: a model call in the last 3 minutes, or an open run segment. `ended`: `completed_at` is set. Otherwise `interrupted` once it has calls; a task without calls is left out |
-| agents.json | the distinct `llm_usage.worker` values; `agents` where it adds a name | One agent per role (`goals`, `planner`, `worker`), no parent. Two workers at once are both `worker` |
+| agents.json | the distinct `llm_usage.worker` values; `agents` where it adds a name | One agent per role (`goals`, `planner`, `worker`), no parent. Two workers at once are both `worker`. `reporter` is added when the task has reporter calls (below) |
 | findings.json | `findings`, and `finding_cases` where it holds the severity | |
 | findings.json `level` | severity | critical: `critical`; high: `error`; medium: `warning`; low, info and anything else: `note`. The page shows ARTEX's own word, from `raw`; the level picks the colour and the order |
 | findings.json `location` | `findings.asset_ids` to `assets.url` | The path of the first asset, without its query; left out when there is none |
 | surface.json `points` | `assets`, `task_asset_links` | One point per distinct URL path. `vulnerable` when a finding names the asset, otherwise `untested`. ARTEX does not record "tested and clean", so `clean` is never written |
 | surface.json `links` | none | Left out: the monitor adds touched paths from the tool calls it sees |
-| usage.json | sums over `llm_usage` | `cached_tokens` is the sum of `cache_read` |
-| calls.json | `llm_usage` | One row per model call. **Rows with 0 input and 0 output tokens are left out**: they are failed calls and look alike |
+| usage.json | sums over `llm_usage` | `cached_tokens` is the sum of `cache_read`. The reporter's calls are included |
+| calls.json | `llm_usage` | One row per model call. **Rows with 0 input and 0 output tokens are left out**: they are failed calls and look alike. The reporter's calls are included, with the agent `reporter` |
 | plan.json | `exploration_nodes` (title, state, owner) | ARTEX's states (open, running, done, confirmed, blocked, origin) are steps of its exploration, not of an endpoint, so they are the plan and not on the target map |
+
+**The reporter.** ARTEX logs the calls of its report-writing agent in `llm_usage` with no `task_id` and an empty `worker`. The exporter gives such a row to
+the one task whose span holds its time, and leaves it out when no task or more than one does. The span starts at `first_run_at`, else `created_at`. It ends
+at `completed_at`; without one, at the present for the task that started last, and at the task's own last call for any other. So a task left open long
+ago does not claim a later task's reports.
 
 The plugin shows plan steps as `todo` (open, blocked and any other word), `active` (running) or `done` (done, confirmed), with
 ARTEX's word in `raw`.
