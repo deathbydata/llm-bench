@@ -6,6 +6,7 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: a caller with an addition behind its name (`strix-site2`) goes to that name's plugin too.
 - Agent monitor: a change in one run no longer rereads all the other run folders; a run that is over and unchanged for 10 minutes is looked into every 30 s.
 - Agent monitor: a caller with a place in front of its name (`site2-strix`) goes to that name's plugin, so its commands get their agent.
 - Agent monitor: reading a run's agent database has a time limit.
