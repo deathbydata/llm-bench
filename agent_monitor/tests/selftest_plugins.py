@@ -101,7 +101,9 @@ def test_manifests(ok, tmp):
     ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
     ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
     ok(plugins.for_caller("site2-strix") == "strix" and plugins.for_caller("site2-artex") == "artex", "a caller with a place in front goes to the plugin")
-    ok(all(plugins.for_caller(c) == "stream" for c in ("strixx", "site2strix", "-", "", None, 5, ["strix"])), "a near miss goes to stream")
+    ok(plugins.for_caller("strix-site2") == "strix" and plugins.for_caller("artex-site2-x") == "artex", "a caller with an addition behind goes to the plugin")
+    ok(plugins.for_caller("artex-strix") == "strix", "an ending wins over a beginning")
+    ok(all(plugins.for_caller(c) == "stream" for c in ("strixx", "strixx-site2", "x-strix-site2", "site2strix", "-", "", None, 5, ["strix"])), "a near miss goes to stream")
     claims = os.path.join(tmp, "claims")
     for name, claimed in (("a", "strix"), ("b", "site2-strix"), ("c", "x-site2-strix")):
         write(os.path.join(claims, name, "plugin.json"), manifest(name, callers=[claimed]))

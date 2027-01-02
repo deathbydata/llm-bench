@@ -133,12 +133,13 @@ def plugins(folder=None):
 
 
 def claimed(caller, names):
-    """The one of `names` this caller belongs to: the caller itself, else the longest that it ends in after a `-`.  Else None."""
+    """The one of `names` this caller belongs to: the caller itself, else the longest that it ends in after a `-`, else the longest it begins with before a `-`.  Else None."""
     if not isinstance(caller, str):
         return None
     if caller in names:
         return caller
-    return max((n for n in names if caller.endswith("-" + n)), key=len, default=None)
+    ends = [n for n in names if caller.endswith("-" + n)]
+    return max(ends or [n for n in names if caller.startswith(n + "-")], key=len, default=None)
 
 
 def for_caller(caller, folder=None):
