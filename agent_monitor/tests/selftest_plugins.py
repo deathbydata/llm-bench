@@ -101,7 +101,9 @@ def test_manifests(ok, tmp):
     ok(plugins.for_caller("strix") == "strix", "strix claims its caller")
     ok(all(plugins.for_caller(c) == "stream" for c in ("web", "bugtrace", None)), "unclaimed callers go to stream")
     ok(plugins.for_caller("site2-strix") == "strix" and plugins.for_caller("site2-artex") == "artex", "a caller with a place in front goes to the plugin")
-    ok(all(plugins.for_caller(c) == "stream" for c in ("strixx", "site2strix", "-", "", None, 5, ["strix"])), "a near miss goes to stream")
+    ok(plugins.for_caller("strix-site2") == "strix" and plugins.for_caller("artex-site2-x") == "artex", "a caller with an addition behind goes to the plugin")
+    ok(plugins.for_caller("artex-strix") == "strix", "an ending wins over a beginning")
+    ok(all(plugins.for_caller(c) == "stream" for c in ("strixx", "strixx-site2", "x-strix-site2", "site2strix", "-", "", None, 5, ["strix"])), "a near miss goes to stream")
     claims = os.path.join(tmp, "claims")
     for name, claimed in (("a", "strix"), ("b", "site2-strix"), ("c", "x-site2-strix")):
         write(os.path.join(claims, name, "plugin.json"), manifest(name, callers=[claimed]))
@@ -252,6 +254,37 @@ def test_shapes(ok, tmp):
         rows.append((part, "nested_3" not in [r["id"] for r in got] if cap == "runs" else not got["agents"]))
     table(ok, "a link is not followed", rows)
     ok(plugins.call("strix", "runs", os.path.join(tmp, "nowhere")) == [] and plugins.call("strix", "runs", None) == [], "no run folder")
+
+
+def test_kept_runs(ok, tmp):
+    """The run.json of a run that is over is read once."""
+    root = os.path.join(tmp, "kept")
+    for rid in ("a", "b"):
+        make_run(root, rid, status="completed", end="2026-01-02T03:10:00+00:00")
+    make_run(root, "live")
+    make_run(root, "no-end", status="completed")
+
+    def look():
+        real, opened = open, []
+
+        def watch(path, *a, **kw):
+            if str(path).endswith("run.json"):
+                opened.append(os.path.basename(os.path.dirname(str(path))))
+            return real(path, *a, **kw)
+
+        with mock.patch("builtins.open", watch):
+            return {r["id"]: r for r in plugins.call("strix", "runs", root)}, sorted(opened)
+
+    first, _ = look()
+    first["a"]["status"] = "changed by the caller"
+    got, opened = look()
+    ok(opened == ["live", "no-end"], f"kept: only a running run and one without an end are read again ({opened})")
+    ok(got["a"]["status"] == "ended" and got["a"].folder and got["a"].addresses == got["live"].addresses, "kept: a fresh copy, with its folder and addresses")
+    write(os.path.join(root, "a", "run.json"), {"run_name": "a", "status": "failed", "end_time": "2026-01-02T03:20:00+00:00"})
+    got, opened = look()
+    ok("a" in opened and got["a"]["status"] == "failed", "kept: a changed run.json is read")
+    shutil.rmtree(os.path.join(root, "b"))
+    ok("b" not in look()[0] and "b" not in sys.modules[type(got["a"]).__module__]._KEPT[root], "kept: a folder that is gone is forgotten")
 
 
 def test_match(ok, tmp):
@@ -526,7 +559,7 @@ def run():
             print("FAIL", name)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_manifests, test_shapes, test_match, test_agents_db, test_surface):
+        for test in (test_manifests, test_shapes, test_kept_runs, test_match, test_agents_db, test_surface):
             try:
                 test(ok, tmp)
             except Exception as e:

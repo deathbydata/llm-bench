@@ -6,6 +6,9 @@ A change that alters test content or scoring changes that module's fingerprint, 
 
 ## Unreleased
 
+- Agent monitor: the ARTEX export's contract covers the report-writing agent, whose chats now go to a `reporter` agent.
+- Agent monitor: a caller with an addition behind its name (`strix-site2`) goes to that name's plugin too.
+- Agent monitor: a change in one run no longer rereads all the other run folders; a run that is over and unchanged for 10 minutes is looked into every 30 s.
 - Agent monitor: a caller with a place in front of its name (`site2-strix`) goes to that name's plugin, so its commands get their agent.
 - Agent monitor: reading a run's agent database has a time limit.
 - Agent monitor: a command box that finds no free place waits for one instead of being dropped, and on a crowded view it may cover agents and path ends, never a panel or another box.
