@@ -141,6 +141,7 @@ Front-end scripts have few lines but very long ones. Grep for the function, read
 |---|---|---|
 | `dashboard/index.html` | 48 | page shell |
 | `dashboard/app.css` | 632 | dark theme, all styles |
+| `dashboard/favicon.svg` | 6 | browser tab icon |
 | `dashboard/app.js` | 754 | router, DOM helpers, API, live feed, shared tables |
 | `dashboard/pages/board.js` | 108 | Leaderboard |
 | `dashboard/pages/builder.js` | 176 | query builder |

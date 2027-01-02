@@ -138,6 +138,7 @@
     {"match": "modules_store.py", "tests": ["modules", "dashboard"]},
     {"match": "dashboard/app.js", "tests": ["syntax", "ui-render", "ui-columns"]},
     {"match": "dashboard/app.css", "tests": ["syntax", "ui-render", "ui-columns"]},
+    {"match": "dashboard/favicon.svg", "tests": ["dashboard"]},
     {"match": "dashboard/pages/runs_test.js", "tests": ["syntax", "ui-render", "ui-runs-test"]},
     {"match": "dashboard/pages/perf.js", "tests": ["syntax", "ui-render", "ui-perf"]},
     {"match": "dashboard/pages/perf_compare.js", "tests": ["syntax", "ui-render", "ui-perf"]},
